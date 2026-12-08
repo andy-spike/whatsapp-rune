@@ -1,0 +1,55 @@
+[package]
+name = "whatsapp-rune"
+version = "0.1.0"
+edition = "2024"
+description = "Native, high-performance desktop WhatsApp client built with Rune and Rust."
+
+[features]
+hot = ["rune/hot"]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
+# Ready to enable at the same pinned rev as we build UI controls & desktop notifications:
+# rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781", default-features = false }
+# rune-notify = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
+
+# Cargo does not inherit [patch.crates-io] from git dependencies.
+# Keep every Rune dependency and patch on the exact same URL and rev.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
+
+# Keep dev builds light on RAM while preserving backtrace file:line info (per Rune's workspace config).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+opt-level = 2
+
+[profile.test.package."*"]
+opt-level = 2
+
+[profile.rune-hot]
+inherits = "dev"
+debug = 0
+incremental = true
+
+[profile.rune-hot.package.png]
+opt-level = 3
+
+[profile.rune-hot.package.fdeflate]
+opt-level = 3
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"

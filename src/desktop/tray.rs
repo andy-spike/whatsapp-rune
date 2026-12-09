@@ -1,4 +1,4 @@
-//! StatusNotifierItem tray with a rasterized icon: no image files needed at runtime.
+//! Monochrome black-and-white WhatsApp StatusNotifierItem tray icon with unread count badge.
 
 use std::sync::mpsc::{self, Receiver};
 
@@ -11,15 +11,36 @@ const SHOW: &str = "show";
 const HIDE: &str = "hide";
 const QUIT: &str = "quit";
 
-const EMERALD: [u8; 3] = [0x00, 0xa8, 0x84];
-const OFFLINE: [u8; 3] = [0x8a, 0x96, 0x9c];
-const WHITE: [u8; 3] = [0xff, 0xff, 0xff];
-const RED: [u8; 3] = [0xf1, 0x3b, 0x4f];
+/// Antialiased 8-bit alpha masks rasterized from the official Simple Icons WhatsApp SVG.
+const MASK_32: &[u8; 32 * 32] = include_bytes!("../../assets/tray-32.alpha");
+const MASK_64: &[u8; 64 * 64] = include_bytes!("../../assets/tray-64.alpha");
 
 /// Pixel sizes offered to the tray host.
 const SIZES: [u32; 2] = [32, 64];
-/// Samples per pixel side, for anti-aliasing.
-const SAMPLES: u32 = 4;
+
+const WHITE: [u8; 3] = [0xff, 0xff, 0xff];
+const BLACK: [u8; 3] = [0x00, 0x00, 0x00];
+
+/// Compact 3×5 monochrome bitmap font (3 bits per row, MSB left) for sharp unread digits.
+const GLYPH_W: usize = 3;
+const GLYPH_H: usize = 5;
+
+fn glyph_bits(ch: char) -> [u8; GLYPH_H] {
+    match ch {
+        '0' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        '1' => [0b010, 0b110, 0b010, 0b010, 0b111],
+        '2' => [0b111, 0b001, 0b111, 0b100, 0b111],
+        '3' => [0b111, 0b001, 0b111, 0b001, 0b111],
+        '4' => [0b101, 0b101, 0b111, 0b001, 0b001],
+        '5' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        '6' => [0b111, 0b100, 0b111, 0b101, 0b111],
+        '7' => [0b111, 0b001, 0b010, 0b010, 0b010],
+        '8' => [0b111, 0b101, 0b111, 0b101, 0b111],
+        '9' => [0b111, 0b101, 0b111, 0b001, 0b111],
+        '+' => [0b000, 0b010, 0b111, 0b010, 0b000],
+        _ => [0; GLYPH_H],
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
@@ -29,74 +50,134 @@ pub enum TrayAction {
     Quit,
 }
 
-fn in_circle(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> bool {
-    (x - cx).powi(2) + (y - cy).powi(2) <= r * r
+fn badge_label(unread: u32) -> String {
+    match unread {
+        0 => String::new(),
+        1..=99 => unread.to_string(),
+        _ => "99+".to_owned(),
+    }
 }
 
-fn in_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
-    let side = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
-    let (x, y, z) = (side(a, b), side(b, c), side(c, a));
-    (x >= 0.0 && y >= 0.0 && z >= 0.0) || (x <= 0.0 && y <= 0.0 && z <= 0.0)
+/// Signed distance to a horizontal stadium (pill) centred at `(cx, cy)` with half-width `hw`
+/// and radius `r` (`hw >= r`). Negative inside, positive outside.
+fn sdf_pill(x: f32, y: f32, cx: f32, cy: f32, hw: f32, r: f32) -> f32 {
+    let dx = ((x - cx).abs() - (hw - r)).max(0.0);
+    let dy = y - cy;
+    (dx * dx + dy * dy).sqrt() - r
 }
 
-/// Colour at a point of the unit square, or `None` where transparent.
-fn sample(x: f32, y: f32, body: [u8; 3], unread: bool) -> Option<[u8; 3]> {
-    if unread {
-        if in_circle(x, y, 0.77, 0.23, 0.21) {
-            return Some(RED);
-        }
-        // A clear ring keeps the dot crisp against the bubble.
-        if in_circle(x, y, 0.77, 0.23, 0.28) {
-            return None;
+/// Straight (not premultiplied) monochrome black-and-white RGBA, `size × size × 4` bytes.
+fn rasterize(size: u32, unread: u32, connected: bool) -> Vec<u8> {
+    let mask: &[u8] = match size {
+        32 => MASK_32,
+        64 => MASK_64,
+        _ => unreachable!("unsupported tray icon size: {size}"),
+    };
+    let scale = (size / 32) as usize;
+    let logo_alpha_mul: f32 = if connected { 1.0 } else { 0.55 };
+
+    let mut out = vec![0u8; (size * size * 4) as usize];
+    for (i, &alpha) in mask.iter().enumerate() {
+        let a = ((f32::from(alpha) * logo_alpha_mul).round() as u32).min(255) as u8;
+        if a > 0 {
+            let p = i * 4;
+            out[p..p + 3].copy_from_slice(&WHITE);
+            out[p + 3] = a;
         }
     }
-    let bubble = in_circle(x, y, 0.52, 0.48, 0.44)
-        || in_triangle((x, y), (0.04, 0.96), (0.13, 0.64), (0.36, 0.87));
-    if !bubble {
-        return None;
-    }
-    let dot = [0.31, 0.52, 0.73]
-        .iter()
-        .any(|&cx| in_circle(x, y, cx, 0.50, 0.075));
-    Some(if dot { WHITE } else { body })
-}
 
-/// Straight (not premultiplied) RGBA, `size × size × 4` bytes.
-fn rasterize(size: u32, unread: bool, connected: bool) -> Vec<u8> {
-    let body = if connected { EMERALD } else { OFFLINE };
-    let step = 1.0 / (size * SAMPLES) as f32;
-    let mut out = Vec::with_capacity((size * size * 4) as usize);
+    if unread == 0 {
+        return out;
+    }
+
+    let label = badge_label(unread);
+    let chars: Vec<char> = label.chars().collect();
+    let count = chars.len();
+
+    // Scale glyph pixels cleanly for 32px (1x or 2x) and 64px (2x or 4x).
+    let glyph_px = if count <= 2 { 2 * scale } else { scale };
+    let gap_px = scale.max(1);
+    let text_w = count * GLYPH_W * glyph_px + count.saturating_sub(1) * gap_px;
+    let text_h = GLYPH_H * glyph_px;
+
+    let pad_x = (3 * scale) as f32;
+    let pad_y = (3 * scale) as f32;
+    let r = (text_h as f32 * 0.5 + pad_y).max(7.5 * scale as f32);
+    let hw = (text_w as f32 * 0.5 + pad_x).max(r);
+    let border = 1.6 * scale as f32;
+
+    // Anchor pill in the top-right corner with 1px breathing room.
+    let cx = size as f32 - hw - border - 0.5 * scale as f32;
+    let cy = r + border + 0.5 * scale as f32;
+
+    // Draw crisp black border + solid white fill over the top-right of the logo.
     for py in 0..size {
         for px in 0..size {
-            let mut sum = [0u32; 3];
-            let mut hits = 0u32;
-            for sy in 0..SAMPLES {
-                for sx in 0..SAMPLES {
-                    let x = ((px * SAMPLES + sx) as f32 + 0.5) * step;
-                    let y = ((py * SAMPLES + sy) as f32 + 0.5) * step;
-                    if let Some(rgb) = sample(x, y, body, unread) {
-                        for (total, channel) in sum.iter_mut().zip(rgb) {
-                            *total += u32::from(channel);
-                        }
-                        hits += 1;
+            let d = sdf_pill(px as f32 + 0.5, py as f32 + 0.5, cx, cy, hw, r);
+            let p = ((py * size + px) * 4) as usize;
+            if d <= 0.0 {
+                // Solid white badge interior (anti-aliased against black border).
+                let t = (-d).clamp(0.0, 1.0);
+                let v = (t * 255.0).round() as u8;
+                out[p..p + 3].copy_from_slice(&[v, v, v]);
+                out[p + 3] = 255;
+            } else if d <= border {
+                // Solid black halo separating the white badge from the white WhatsApp logo.
+                let cov = (border - d).clamp(0.0, 1.0);
+                let a = (cov * 255.0).round() as u8;
+                if a == 255 {
+                    out[p..p + 3].copy_from_slice(&BLACK);
+                    out[p + 3] = 255;
+                } else {
+                    // Blend black border over existing white logo pixel.
+                    let inv = 1.0 - cov;
+                    let dst_a = f32::from(out[p + 3]) / 255.0;
+                    let out_a = cov + dst_a * inv;
+                    if out_a > 0.0 {
+                        let c = ((f32::from(out[p]) * dst_a * inv) / out_a).round() as u8;
+                        out[p..p + 3].copy_from_slice(&[c, c, c]);
+                        out[p + 3] = (out_a * 255.0).round().min(255.0) as u8;
                     }
                 }
             }
-            for total in sum {
-                out.push(total.checked_div(hits).unwrap_or(0) as u8);
-            }
-            out.push((hits * 255 / (SAMPLES * SAMPLES)) as u8);
         }
     }
+
+    // Stamp crisp black digits centred inside the white badge.
+    let origin_x = (cx - text_w as f32 * 0.5).round() as isize;
+    let origin_y = (cy - text_h as f32 * 0.5).round() as isize;
+    for (ci, ch) in chars.iter().enumerate() {
+        let bits = glyph_bits(*ch);
+        let gx = origin_x + (ci * (GLYPH_W * glyph_px + gap_px)) as isize;
+        for (row, &mask_row) in bits.iter().enumerate() {
+            for col in 0..GLYPH_W {
+                if (mask_row >> (GLYPH_W - 1 - col)) & 1 == 0 {
+                    continue;
+                }
+                for dy in 0..glyph_px {
+                    for dx in 0..glyph_px {
+                        let x = gx + (col * glyph_px + dx) as isize;
+                        let y = origin_y + (row * glyph_px + dy) as isize;
+                        if x >= 0 && y >= 0 && (x as u32) < size && (y as u32) < size {
+                            let p = ((y as u32 * size + x as u32) * 4) as usize;
+                            out[p..p + 3].copy_from_slice(&BLACK);
+                            out[p + 3] = 255;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     out
 }
 
 fn icon(unread: u32, connected: bool) -> TrayIcon {
     let [small, large] = SIZES;
-    TrayIcon::rgba(small, small, rasterize(small, unread > 0, connected)).with_rgba(
+    TrayIcon::rgba(small, small, rasterize(small, unread, connected)).with_rgba(
         large,
         large,
-        rasterize(large, unread > 0, connected),
+        rasterize(large, unread, connected),
     )
 }
 
@@ -125,7 +206,7 @@ fn menu(unread: u32, connected: bool, window_visible: bool) -> Vec<TrayItem> {
 }
 
 pub fn build_tray_spec(unread: u32, connected: bool, window_visible: bool) -> TraySpec {
-    // No `icon_name`: hosts would prefer it over the pixels and hide the unread dot.
+    // No `icon_name`: hosts would prefer it over the pixels and hide the unread badge.
     TraySpec::new(APP_ID, TITLE, icon(unread, connected))
         .tooltip(tooltip(unread, connected))
         .menu(menu(unread, connected, window_visible))
@@ -182,17 +263,38 @@ mod tests {
     }
 
     #[test]
-    fn icon_has_valid_dimensions_and_the_unread_dot_changes_pixels() {
+    fn icon_is_strictly_monochrome_and_reflects_unread_counts() {
         for size in SIZES {
-            let plain = rasterize(size, false, true);
-            let unread = rasterize(size, true, true);
+            let plain = rasterize(size, 0, true);
+            let one = rasterize(size, 1, true);
+            let twelve = rasterize(size, 12, true);
+            let offline = rasterize(size, 0, false);
+
             assert_eq!(plain.len(), (size * size * 4) as usize);
-            assert_eq!(unread.len(), plain.len());
-            assert_ne!(plain, unread);
-            assert_ne!(plain, rasterize(size, false, false));
+            assert_eq!(one.len(), plain.len());
+            assert_ne!(plain, one);
+            assert_ne!(one, twelve);
+            assert_ne!(plain, offline);
+            // Corner stays transparent.
             assert_eq!(pixel(&plain, size, 0, 0)[3], 0);
-            let (x, y) = (size * 77 / 100, size * 23 / 100);
-            assert_eq!(pixel(&unread, size, x, y), [0xf1, 0x3b, 0x4f, 0xff]);
+            // Every pixel across all variants is strictly monochrome (R == G == B).
+            for img in [&plain, &one, &twelve, &offline] {
+                for px in img.as_chunks::<4>().0 {
+                    assert_eq!(px[0], px[1]);
+                    assert_eq!(px[1], px[2]);
+                }
+            }
+            // Unread badge contains both crisp white fill and crisp black ink.
+            assert!(
+                one.as_chunks::<4>()
+                    .0
+                    .contains(&[0xff, 0xff, 0xff, 0xff])
+            );
+            assert!(
+                one.as_chunks::<4>()
+                    .0
+                    .contains(&[0x00, 0x00, 0x00, 0xff])
+            );
         }
     }
 

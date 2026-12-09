@@ -20,6 +20,9 @@ fn main() {
         return;
     }
     rune::set_app_id(APP_ID);
+    if let Err(error) = rune::set_app_icon(include_bytes!("../assets/whatsapp-rune.png")) {
+        tracing::warn!(%error, "could not set runtime window icon");
+    }
 
     let spec = AppSpec {
         min_size: Some((760.0, 520.0)),

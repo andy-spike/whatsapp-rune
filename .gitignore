@@ -1,5 +1,6 @@
 /target
 *.png
+!assets/whatsapp-rune.png
 *.db
 *.db-wal
 *.db-shm

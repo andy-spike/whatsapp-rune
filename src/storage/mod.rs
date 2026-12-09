@@ -3,6 +3,9 @@
 //! Separate from `whatsapp-rust`'s `SqliteStore`, which keeps the protocol session in its own
 //! file. The trait is synchronous: call it from the worker, never from the UI thread.
 
+pub mod sqlite;
+pub use sqlite::SqliteChatStore;
+
 use std::path::Path;
 
 use crate::domain::{

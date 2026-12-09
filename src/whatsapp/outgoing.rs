@@ -1,0 +1,566 @@
+//! Outgoing messages: building protobufs, sending, retrying and forwarding.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use whatsapp_rust::download::MediaType;
+use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
+use whatsapp_rust::upload::{UploadOptions, UploadResponse};
+use whatsapp_rust::waproto::codec;
+use whatsapp_rust::waproto::protobuf::{Message as _, MessageField};
+use whatsapp_rust::{SendOptions, SendRequest};
+
+use super::core::{Core, jid_of, lock, new_message_id, now, set_last};
+use crate::bridge::{BackendEvent, OutgoingMediaKind};
+use crate::domain::{
+    ChatId, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind, QuotedMessage,
+    ReceiptState, UserId,
+};
+
+const SEND_TIMEOUT: Duration = Duration::from_secs(90);
+const MAX_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const NOT_CONNECTED: &str = "Not connected to WhatsApp";
+
+/// A message ready for the wire.
+pub struct Delivery {
+    pub chat: ChatId,
+    pub id: MessageId,
+    pub message: wa::Message,
+}
+
+/// Stores a new outgoing message as `Pending` and announces it.
+fn record(core: &Core, item: &MessageItem, raw: Option<&wa::Message>) -> Option<()> {
+    core.checked(core.store.upsert_message(item))?;
+    if let Some(raw) = raw {
+        core.checked(
+            core.store
+                .set_raw_message(&item.chat_id, &item.id, &raw.encode_to_vec()),
+        );
+    }
+    lock(&core.sending).insert(item.id.0.clone(), item.chat_id.clone());
+    core.emit(BackendEvent::MessageUpserted(item.clone()));
+    core.upsert_chat(&item.chat_id, |chat| {
+        if item.timestamp >= chat.last_message_ts {
+            set_last(chat, item);
+        }
+        chat.unread_count = 0;
+    });
+    Some(())
+}
+
+fn pending(
+    core: &Core,
+    chat: &ChatId,
+    kind: MessageKind,
+    reply_to: Option<&MessageId>,
+) -> MessageItem {
+    let reply_to = reply_to.and_then(|id| {
+        let original = core.checked(core.store.get_message(chat, id)).flatten()?;
+        Some(QuotedMessage {
+            message_id: original.id,
+            sender_name: original.sender_name,
+            preview: original.kind.preview(),
+        })
+    });
+    MessageItem {
+        id: new_message_id(),
+        chat_id: chat.clone(),
+        sender_id: UserId::new(core.own().id()),
+        sender_name: "You".to_owned(),
+        outgoing: true,
+        timestamp: now(),
+        kind,
+        reply_to,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Pending,
+        edited: false,
+        deleted: false,
+        starred: false,
+    }
+}
+
+pub fn raw_message(core: &Core, chat: &ChatId, id: &MessageId) -> Option<wa::Message> {
+    let raw = core
+        .checked(core.store.get_raw_message(chat, id))
+        .flatten()?;
+    codec::message_decode(&raw).ok()
+}
+
+/// The `ContextInfo` that makes a message a reply.
+fn reply_context(
+    core: &Core,
+    chat: &ChatId,
+    reply_to: Option<&MessageId>,
+) -> Option<wa::ContextInfo> {
+    let original = core
+        .checked(core.store.get_message(chat, reply_to?))
+        .flatten()?;
+    let quoted = match raw_message(core, chat, &original.id) {
+        Some(raw) => *raw.prepare_for_quote(),
+        None => wa::Message::text(original.kind.preview()),
+    };
+    let mut context = wa::ContextInfo::default();
+    context.stanza_id = Some(original.id.0.clone());
+    context.participant = Some(if original.outgoing {
+        core.own().id()
+    } else {
+        core.wire_sender(&original)
+    });
+    context.quoted_message = MessageField::some(quoted);
+    Some(context)
+}
+
+fn text_message(text: &str, context: Option<wa::ContextInfo>) -> wa::Message {
+    match context {
+        Some(context) => wa::Message::text_with_context(text, context),
+        None => wa::Message::text(text),
+    }
+}
+
+pub fn text(
+    core: &Core,
+    chat: &ChatId,
+    body: String,
+    reply_to: Option<&MessageId>,
+) -> Option<Delivery> {
+    if body.trim().is_empty() {
+        return None;
+    }
+    let message = text_message(&body, reply_context(core, chat, reply_to));
+    let item = pending(core, chat, MessageKind::Text(body), reply_to);
+    record(core, &item, Some(&message))?;
+    Some(Delivery {
+        chat: chat.clone(),
+        id: item.id,
+        message,
+    })
+}
+
+/// Marks the message sent or failed once the server answered.
+pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Delivery) {
+    let Delivery { chat, id, message } = delivery;
+    // Deleted while it was waiting (or uploading): do not send it.
+    if core.checked(core.store.get_message(&chat, &id)) == Some(None) {
+        lock(&core.sending).remove(id.as_str());
+        return;
+    }
+    let result = send(client.as_deref(), &chat, &id, message).await;
+    lock(&core.sending).remove(id.as_str());
+    match result {
+        Ok(()) => core.receipts(&chat, &[id], ReceiptState::Sent),
+        Err(error) => fail(&core, &chat, &id, &error),
+    }
+}
+
+fn fail(core: &Core, chat: &ChatId, id: &MessageId, error: &str) {
+    lock(&core.sending).remove(id.as_str());
+    core.receipts(chat, std::slice::from_ref(id), ReceiptState::Failed);
+    core.error(Some(chat.clone()), format!("Message not sent: {error}"));
+}
+
+async fn send(
+    client: Option<&Client>,
+    chat: &ChatId,
+    id: &MessageId,
+    message: wa::Message,
+) -> Result<(), String> {
+    let client = client.ok_or(NOT_CONNECTED)?;
+    let to = jid_of(chat.as_str())?;
+    let id = whatsapp_rust::MessageId::new(id.as_str()).map_err(|e| e.to_string())?;
+    let request =
+        SendRequest::new(&to, message).with_options(SendOptions::default().with_message_id(id));
+    tokio::time::timeout(SEND_TIMEOUT, client.send(request))
+        .await
+        .map_err(|_| "timed out".to_owned())?
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
+pub fn mime_for(path: &Path, kind: OutgoingMediaKind) -> &'static str {
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "ogg" | "opus" => "audio/ogg; codecs=opus",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "pdf" => "application/pdf",
+        "txt" | "log" | "md" => "text/plain",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => match kind {
+            OutgoingMediaKind::Image => "image/jpeg",
+            OutgoingMediaKind::Video => "video/mp4",
+            OutgoingMediaKind::Audio => "audio/ogg; codecs=opus",
+            OutgoingMediaKind::Sticker => "image/webp",
+            OutgoingMediaKind::Document => "application/octet-stream",
+        },
+    }
+}
+
+/// Pixel size of a PNG, GIF or JPEG, so recipients can lay the bubble out before downloading.
+pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |i: usize| {
+        Some(u32::from(u16::from_be_bytes(
+            bytes.get(i..i + 2)?.try_into().ok()?,
+        )))
+    };
+    let le16 = |i: usize| {
+        Some(u32::from(u16::from_le_bytes(
+            bytes.get(i..i + 2)?.try_into().ok()?,
+        )))
+    };
+    let be32 = |i: usize| Some(u32::from_be_bytes(bytes.get(i..i + 4)?.try_into().ok()?));
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some((be32(16)?, be32(20)?));
+    }
+    if bytes.starts_with(b"GIF8") {
+        return Some((le16(6)?, le16(8)?));
+    }
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut at = 2;
+    loop {
+        if *bytes.get(at)? != 0xff {
+            return None;
+        }
+        let marker = *bytes.get(at + 1)?;
+        // Start-of-frame markers, excluding DHT, JPG and DAC.
+        if (0xc0..=0xcf).contains(&marker) && ![0xc4, 0xc8, 0xcc].contains(&marker) {
+            return Some((be16(at + 7)?, be16(at + 5)?));
+        }
+        at += 2 + be16(at + 2)? as usize;
+    }
+}
+
+pub struct Attachment {
+    pub chat: ChatId,
+    pub path: PathBuf,
+    pub kind: OutgoingMediaKind,
+    pub caption: Option<String>,
+    pub reply_to: Option<MessageId>,
+    /// `(duration seconds, waveform)` for voice notes.
+    pub voice: Option<(u32, Vec<u8>)>,
+}
+
+/// Copies the file into the cache (so retries survive the original moving), records the
+/// `Pending` message, then uploads it. `None` when there is nothing left to send.
+pub async fn attachment(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    attachment: Attachment,
+) -> Option<Delivery> {
+    let Attachment {
+        chat,
+        path,
+        kind,
+        caption,
+        reply_to,
+        voice,
+    } = attachment;
+    let reject = |message: &str| {
+        core.error(Some(chat.clone()), message);
+        None::<Delivery>
+    };
+    let size = match tokio::fs::metadata(&path).await {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => meta.len(),
+        _ => return reject("Could not read the file"),
+    };
+    if size > MAX_UPLOAD_BYTES {
+        return reject("Files larger than 2 GB cannot be sent");
+    }
+    let mime = mime_for(&path, kind);
+    if kind == OutgoingMediaKind::Sticker && mime != "image/webp" {
+        return reject("Stickers must be WebP images");
+    }
+    let file_name = path
+        .file_name()
+        .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
+
+    let mut item = pending(
+        &core,
+        &chat,
+        MessageKind::System(String::new()),
+        reply_to.as_ref(),
+    );
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let cached = core.media_path(&chat, &item.id, extension);
+    let copied = match tokio::fs::create_dir_all(&core.media_dir).await {
+        Ok(()) => tokio::fs::copy(&path, &cached).await.is_ok(),
+        Err(_) => false,
+    };
+    let dimensions = match kind {
+        OutgoingMediaKind::Image => tokio::fs::read(&path)
+            .await
+            .ok()
+            .and_then(|bytes| image_size(&bytes)),
+        _ => None,
+    };
+    let media = MediaMeta {
+        mime_type: mime.to_owned(),
+        size_bytes: Some(size),
+        width: dimensions.map(|d| d.0),
+        height: dimensions.map(|d| d.1),
+        local_path: Some(if copied { cached } else { path }),
+        status: MediaStatus::Ready,
+        ..MediaMeta::default()
+    };
+    let caption = caption.filter(|c| !c.trim().is_empty());
+    item.kind = match kind {
+        OutgoingMediaKind::Image => MessageKind::Image { media, caption },
+        OutgoingMediaKind::Video => MessageKind::Video {
+            media,
+            caption,
+            duration_secs: None,
+        },
+        OutgoingMediaKind::Audio => {
+            let ptt = voice.is_some();
+            let (duration, waveform) = voice.unzip();
+            MessageKind::Audio {
+                media,
+                duration_secs: duration,
+                ptt,
+                waveform: waveform.unwrap_or_default(),
+            }
+        }
+        OutgoingMediaKind::Document => MessageKind::Document {
+            media,
+            file_name,
+            caption,
+        },
+        OutgoingMediaKind::Sticker => MessageKind::Sticker { media },
+    };
+    record(&core, &item, None)?;
+    upload(&core, client.as_deref(), &item).await
+}
+
+/// Uploads a recorded message's file and builds its protobuf.
+async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) -> Option<Delivery> {
+    let built = async {
+        let client = client.ok_or(NOT_CONNECTED)?;
+        let media = item.kind.media().ok_or("Nothing to upload")?;
+        let path = media.local_path.as_ref().ok_or("The file is gone")?;
+        let bytes = tokio::fs::read(path)
+            .await
+            .map_err(|_| "Could not read the file")?;
+        let media_type = match item.kind {
+            MessageKind::Image { .. } => MediaType::Image,
+            MessageKind::Video { .. } => MediaType::Video,
+            MessageKind::Audio { ptt: true, .. } => MediaType::Ptt,
+            MessageKind::Audio { .. } => MediaType::Audio,
+            MessageKind::Sticker { .. } => MediaType::Sticker,
+            _ => MediaType::Document,
+        };
+        let uploaded = client
+            .upload(bytes, media_type, UploadOptions::new())
+            .await
+            .map_err(|e| e.to_string())?;
+        let context = reply_context(
+            core,
+            &item.chat_id,
+            item.reply_to.as_ref().map(|q| &q.message_id),
+        );
+        media_message(&item.kind, uploaded, context).ok_or_else(|| "Nothing to upload".to_owned())
+    };
+    match built.await {
+        Ok(message) => {
+            core.checked(core.store.set_raw_message(
+                &item.chat_id,
+                &item.id,
+                &message.encode_to_vec(),
+            ));
+            Some(Delivery {
+                chat: item.chat_id.clone(),
+                id: item.id.clone(),
+                message,
+            })
+        }
+        Err(error) => {
+            fail(core, &item.chat_id, &item.id, &error);
+            None
+        }
+    }
+}
+
+/// Protobuf structs are non-exhaustive: every one is `default()` plus assignments.
+fn media_message(
+    kind: &MessageKind,
+    up: UploadResponse,
+    context: Option<wa::ContextInfo>,
+) -> Option<wa::Message> {
+    let context = context.map_or_else(MessageField::none, MessageField::some);
+    let mut message = wa::Message::default();
+    macro_rules! upload_fields {
+        ($target:ident) => {
+            $target.url = Some(up.url);
+            $target.direct_path = Some(up.direct_path);
+            $target.media_key = Some(up.media_key.to_vec());
+            $target.file_enc_sha256 = Some(up.file_enc_sha256.to_vec());
+            $target.file_sha256 = Some(up.file_sha256.to_vec());
+            $target.file_length = Some(up.file_length);
+            $target.media_key_timestamp = Some(up.media_key_timestamp);
+            $target.context_info = context;
+        };
+    }
+    match kind {
+        MessageKind::Image { media, caption } => {
+            let mut image = wa::message::ImageMessage::default();
+            upload_fields!(image);
+            image.mimetype = Some(media.mime_type.clone());
+            image.caption = caption.clone();
+            image.width = media.width;
+            image.height = media.height;
+            message.image_message = MessageField::some(image);
+        }
+        MessageKind::Video {
+            media,
+            caption,
+            duration_secs,
+        } => {
+            let mut video = wa::message::VideoMessage::default();
+            upload_fields!(video);
+            video.mimetype = Some(media.mime_type.clone());
+            video.caption = caption.clone();
+            video.seconds = *duration_secs;
+            video.streaming_sidecar = up.streaming_sidecar;
+            message.video_message = MessageField::some(video);
+        }
+        MessageKind::Audio {
+            media,
+            duration_secs,
+            ptt,
+            waveform,
+        } => {
+            let mut audio = wa::message::AudioMessage::default();
+            upload_fields!(audio);
+            audio.mimetype = Some(media.mime_type.clone());
+            audio.seconds = *duration_secs;
+            audio.ptt = Some(*ptt);
+            if !waveform.is_empty() {
+                audio.waveform = Some(waveform.clone());
+            }
+            audio.streaming_sidecar = up.streaming_sidecar;
+            message.audio_message = MessageField::some(audio);
+        }
+        MessageKind::Document {
+            media,
+            file_name,
+            caption,
+        } => {
+            let mut document = wa::message::DocumentMessage::default();
+            upload_fields!(document);
+            document.mimetype = Some(media.mime_type.clone());
+            document.file_name = Some(file_name.clone());
+            document.title = Some(file_name.clone());
+            document.caption = caption.clone();
+            message.document_message = MessageField::some(document);
+        }
+        MessageKind::Sticker { media } => {
+            let mut sticker = wa::message::StickerMessage::default();
+            upload_fields!(sticker);
+            sticker.mimetype = Some(media.mime_type.clone());
+            message.sticker_message = MessageField::some(sticker);
+        }
+        MessageKind::Text(_) | MessageKind::System(_) => return None,
+    }
+    Some(message)
+}
+
+/// Resends a failed message (or one left `Pending` by an earlier run).
+pub async fn retry(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    id: MessageId,
+) -> Option<Delivery> {
+    let item = core.checked(core.store.get_message(&chat, &id)).flatten()?;
+    let stuck = item.receipt == ReceiptState::Pending && !lock(&core.sending).contains_key(&id.0);
+    if !item.outgoing || !(item.receipt == ReceiptState::Failed || stuck) {
+        return None;
+    }
+    lock(&core.sending).insert(id.0.clone(), chat.clone());
+    core.checked(core.store.update_receipt(&chat, &id, ReceiptState::Pending))?;
+    core.emit(BackendEvent::ReceiptChanged {
+        chat: chat.clone(),
+        message_ids: vec![id.clone()],
+        receipt: ReceiptState::Pending,
+    });
+    match raw_message(&core, &chat, &id) {
+        Some(message) => Some(Delivery { chat, id, message }),
+        None => upload(&core, client.as_deref(), &item).await,
+    }
+}
+
+/// Records one forwarded copy per message and destination.
+pub fn forward(
+    core: &Core,
+    from: &ChatId,
+    message_ids: &[MessageId],
+    to: &[ChatId],
+) -> Vec<Delivery> {
+    let mut deliveries = Vec::new();
+    for id in message_ids {
+        let original = core.checked(core.store.get_message(from, id)).flatten();
+        let (Some(original), Some(raw)) = (original, raw_message(core, from, id)) else {
+            core.error(Some(from.clone()), "That message cannot be forwarded");
+            continue;
+        };
+        if original.deleted {
+            continue;
+        }
+        let message = raw.get_base_message().prepare_for_forward();
+        for chat in to {
+            let item = pending(core, chat, original.kind.clone(), None);
+            if record(core, &item, Some(&message)).is_some() {
+                deliveries.push(Delivery {
+                    chat: chat.clone(),
+                    id: item.id,
+                    message: message.clone(),
+                });
+            }
+        }
+    }
+    deliveries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_image_sizes() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&640u32.to_be_bytes());
+        png.extend_from_slice(&480u32.to_be_bytes());
+        assert_eq!(image_size(&png), Some((640, 480)));
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xe0, 0x00, 0x02, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x20, 0x00,
+            0x40,
+        ];
+        assert_eq!(image_size(&jpeg), Some((64, 32)));
+        assert_eq!(image_size(b"nope"), None);
+        assert_eq!(image_size(&[0xff, 0xd8, 0xff]), None);
+    }
+}

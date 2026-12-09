@@ -205,13 +205,13 @@ impl AppUiState {
         self.highlighted_message = None;
         self.active_chat = Some(chat_id.clone());
 
-        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
-            if chat.unread_count > 0 {
-                chat.unread_count = 0;
-                self.dispatch(UiCommand::MarkRead {
-                    chat: chat_id.clone(),
-                });
-            }
+        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id)
+            && chat.unread_count > 0
+        {
+            chat.unread_count = 0;
+            self.dispatch(UiCommand::MarkRead {
+                chat: chat_id.clone(),
+            });
         }
 
         self.dispatch(UiCommand::OpenChat {
@@ -380,7 +380,7 @@ impl AppUiState {
                 } else {
                     *entry = messages;
                 }
-                entry.sort_by(|a, b| a.cursor().cmp(&b.cursor()));
+                entry.sort_by_key(MessageItem::cursor);
             }
             BackendEvent::MessagesAroundLoaded {
                 chat,
@@ -394,7 +394,7 @@ impl AppUiState {
             BackendEvent::MessageUpserted(msg) => {
                 let entry = self.messages.entry(msg.chat_id.clone()).or_default();
                 upsert_message_vec(entry, msg);
-                entry.sort_by(|a, b| a.cursor().cmp(&b.cursor()));
+                entry.sort_by_key(MessageItem::cursor);
             }
             BackendEvent::MessageRemoved { chat, message_id } => {
                 if let Some(list) = self.messages.get_mut(&chat) {
@@ -419,12 +419,11 @@ impl AppUiState {
                 message_id,
                 media,
             } => {
-                if let Some(list) = self.messages.get_mut(&chat) {
-                    if let Some(msg) = list.iter_mut().find(|m| m.id == message_id) {
-                        if let Some(slot) = msg.kind.media_mut() {
-                            *slot = media;
-                        }
-                    }
+                if let Some(list) = self.messages.get_mut(&chat)
+                    && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
+                    && let Some(slot) = msg.kind.media_mut()
+                {
+                    *slot = media;
                 }
             }
             BackendEvent::SearchResults { request_id, hits } => {

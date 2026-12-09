@@ -1,8 +1,3 @@
-//! Device linking QR / pairing-code screen (owned by Wave 1C).
-//!
-//! The QR matrix is drawn natively: each row's contiguous dark modules become one rect, so a
-//! typical WhatsApp code (~50×50 modules) costs a few hundred instances instead of thousands.
-
 use rune::tok::type_;
 use rune::{Color, Cx, El, TextEdit, TextStyle, col, el, icon, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, Spinner, TextInput, glyphs};
@@ -12,15 +7,11 @@ use crate::domain::{AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::state::AppUiState;
 
-/// Light modules around the code, as the QR spec asks.
 const QUIET_ZONE: usize = 4;
-/// Target edge of the QR card's drawing area, in points.
 const QR_TARGET: f32 = 264.0;
 
-/// One horizontal run of dark modules: `(row, first column, length)`.
 pub type QrRun = (usize, usize, usize);
 
-/// Encodes `data` and returns the module width and the dark runs, row by row.
 pub fn qr_runs(data: &str) -> Option<(usize, Vec<QrRun>)> {
     let code = qrcode::QrCode::new(data.as_bytes()).ok()?;
     let width = code.width();
@@ -179,9 +170,6 @@ fn mode_toggle(label: &str, key: &str, t: &WhatsAppTheme, f: fn(&mut AppUiState)
     )
 }
 
-// ---------------------------------------------------------------------------------------------
-// QR mode
-
 fn qr_mode(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let panel = match &s.auth {
         AuthPrompt::QrCode { data, .. } => match qr_runs(data) {
@@ -211,7 +199,6 @@ fn qr_card(width: usize, runs: &[QrRun]) -> El {
     let modules = width + QUIET_ZONE * 2;
     let module = (QR_TARGET / modules as f32).floor().max(2.0);
     let side = module * modules as f32;
-    // Always black on white, whatever the theme: phone cameras need the contrast.
     let ink = oklch(0.17, 0.0, 0.0);
     let mut canvas = el()
         .key("qr-code")
@@ -293,10 +280,6 @@ fn error_panel(message: &str, t: &WhatsAppTheme) -> El {
         )
 }
 
-// ---------------------------------------------------------------------------------------------
-// Phone-number pairing mode
-
-/// Digits only: what `RequestPairingCode` expects.
 pub fn normalize_phone(input: &str) -> String {
     input.chars().filter(char::is_ascii_digit).collect()
 }
@@ -421,7 +404,6 @@ fn error_banner(message: &str, t: &WhatsAppTheme) -> El {
         )
 }
 
-/// The pairing code as tiles: "ABCD-EFGH" → `ABCD` · `EFGH`, one monospace tile per char.
 pub fn pairing_code_groups(code: &str) -> Vec<String> {
     let clean: Vec<char> = code
         .chars()
@@ -491,7 +473,6 @@ mod tests {
             .count();
         assert_eq!(runs.iter().map(|r| r.2).sum::<usize>(), dark);
         assert!(runs.len() < dark, "runs are merged");
-        // Top-left finder pattern: a 7-module dark run on row 0.
         assert_eq!(runs[0], (0, 0, 7));
     }
 

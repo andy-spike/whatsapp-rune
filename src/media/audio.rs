@@ -1,5 +1,3 @@
-//! One-at-a-time voice note and audio playback.
-
 use std::path::{Path, PathBuf};
 
 use rune::{AudioClip, AudioClipPlayer, AudioOutputState, Waker};
@@ -14,7 +12,6 @@ pub struct PlaybackStatus {
     pub playing: bool,
     pub position_secs: f32,
     pub duration_secs: f32,
-    /// `0.0..=1.0`.
     pub progress: f32,
 }
 
@@ -25,11 +22,6 @@ struct Track {
     player: AudioClipPlayer,
 }
 
-/// Plays one clip at a time. Nothing wakes the UI as the position advances: while
-/// [`status`](Self::status) says `playing`, poll it on a timer.
-///
-/// Headless Rune runs get a silent output automatically. Without a usable audio device,
-/// [`play`](Self::play) returns an error.
 #[derive(Default)]
 pub struct AudioPlayback {
     track: Option<Track>,
@@ -42,7 +34,6 @@ impl AudioPlayback {
         Self::default()
     }
 
-    /// Never touches audio hardware: for tests.
     pub fn silent() -> Self {
         Self {
             silent: true,
@@ -50,7 +41,6 @@ impl AudioPlayback {
         }
     }
 
-    /// Wakes the UI when a clip ends or the output device is lost.
     pub fn set_waker(&mut self, waker: Waker) {
         if let Some(track) = &self.track {
             track.player.set_waker(waker.clone());
@@ -58,8 +48,6 @@ impl AudioPlayback {
         self.waker = Some(waker);
     }
 
-    /// Starts `path`, replacing whatever was playing. The same message resumes where it was
-    /// (from the start once ended). Decodes on the calling thread.
     pub fn play(&mut self, chat_id: ChatId, message_id: MessageId, path: &Path) -> Result<()> {
         if let Some(track) = &self.track
             && track.chat_id == chat_id
@@ -90,8 +78,6 @@ impl AudioPlayback {
         Ok(())
     }
 
-    /// Returns whether it's playing now. After a lost device the track is dropped, so the next
-    /// [`play`](Self::play) reopens the output.
     pub fn toggle_pause(&mut self) -> bool {
         let Some(track) = &self.track else {
             return false;
@@ -114,14 +100,12 @@ impl AudioPlayback {
         }
     }
 
-    /// Jumps to a fraction of the clip, keeping it playing or paused. Non-finite is ignored.
     pub fn seek(&mut self, fraction: f32) {
         if let Some(track) = &self.track
             && fraction.is_finite()
         {
             let total = track.player.total_frames();
             let frame = (f64::from(fraction.clamp(0.0, 1.0)) * total as f64) as u64;
-            // An ended player restarts from zero on `play`, discarding the seek.
             if matches!(track.player.state(), AudioOutputState::Ended) {
                 track.player.stop();
             }

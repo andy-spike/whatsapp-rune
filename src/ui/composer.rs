@@ -1,5 +1,3 @@
-//! Message composer, reply/edit banner and emoji picker (owned by Wave 1D).
-
 use std::path::{Path, PathBuf};
 
 use rune::tok::TextStyle;
@@ -13,7 +11,6 @@ use crate::ui::format::{ATTACH_ICON, EMOJI_ICON, SEND_ICON};
 use crate::ui::state::AppUiState;
 use crate::ui::widgets::icon_disc;
 
-/// Focus key of the message field, for shortcuts that jump into the composer.
 pub const COMPOSER_INPUT_KEY: &str = "composer/input";
 pub const SEND_BUTTON_KEY: &str = "composer/send";
 pub const MIC_BUTTON_KEY: &str = "composer/mic";
@@ -24,7 +21,6 @@ pub const BANNER_CLOSE_KEY: &str = "composer/banner-close";
 const SMALL: TextStyle = TextStyle::new(12.5, 400.0);
 const SMALL_STRONG: TextStyle = TextStyle::new(12.5, 600.0);
 
-/// The emoji picker's tabs: label, tab glyph and `emojis` group.
 pub const EMOJI_CATEGORIES: [(&str, &str, emojis::Group); 8] = [
     ("Smileys", "😀", emojis::Group::SmileysAndEmotion),
     ("People", "👋", emojis::Group::PeopleAndBody),
@@ -38,12 +34,6 @@ pub const EMOJI_CATEGORIES: [(&str, &str, emojis::Group); 8] = [
 
 const EMOJI_SEARCH_LIMIT: usize = 160;
 
-// ---------------------------------------------------------------------------------------------
-// Actions (shared by buttons, keyboard shortcuts and tests)
-// ---------------------------------------------------------------------------------------------
-
-/// Sends the draft (or submits the pending edit). Clears the draft, reply and edit state.
-/// Returns whether anything was dispatched.
 pub fn submit_composer(s: &mut AppUiState) -> bool {
     let body = s.composer_draft.text.trim().to_owned();
     if body.is_empty() {
@@ -76,7 +66,6 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
     true
 }
 
-/// Tells the peer we are typing while the draft has text, and stops when it empties.
 pub fn note_draft_changed(s: &mut AppUiState) {
     let Some(chat) = s.active_chat.clone() else {
         return;
@@ -103,13 +92,11 @@ fn stop_typing(s: &mut AppUiState) {
     }
 }
 
-/// Inserts `emoji` at the composer's caret (replacing any selection).
 pub fn insert_emoji(s: &mut AppUiState, emoji: &str) {
     s.composer_draft.insert(emoji);
     note_draft_changed(s);
 }
 
-/// Clears a pending reply or edit. Cancelling an edit also drops the edit text.
 pub fn cancel_banner(s: &mut AppUiState) -> bool {
     if s.editing_message.take().is_some() {
         s.composer_draft.clear();
@@ -118,13 +105,10 @@ pub fn cancel_banner(s: &mut AppUiState) -> bool {
     s.reply_to.take().is_some()
 }
 
-/// What WhatsApp would send a file as. Delegates to [`crate::media::infer_outgoing_kind`] so
-/// the file picker, drag-and-drop and the media cache always agree.
 pub fn infer_media_kind(path: &Path) -> OutgoingMediaKind {
     crate::media::infer_outgoing_kind(path)
 }
 
-/// Sends a picked file to the active chat, quoting the pending reply.
 pub fn send_attachment(s: &mut AppUiState, path: PathBuf) {
     let Some(chat) = s.active_chat.clone() else {
         return;
@@ -154,11 +138,6 @@ fn open_attach_dialog(tx: &mut Tx) {
     });
 }
 
-// ---------------------------------------------------------------------------------------------
-// View
-// ---------------------------------------------------------------------------------------------
-
-/// The composer pinned under the timeline: reply/edit banner, then the input row.
 pub fn composer_view(
     s: &AppUiState,
     t: &WhatsAppTheme,
@@ -604,7 +583,6 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.composer_draft.text, "Hi 😀");
 
-        // Search narrows across every category.
         rt.update(|s, _| s.emoji_search = TextEdit::new("pizza"));
         rt.frame(0.0);
         assert!(has_key(&rt, "emoji/🍕"));

@@ -1,5 +1,3 @@
-//! Applies protocol events to the store, in the order the library delivered them.
-
 use whatsapp_rust::Jid;
 use whatsapp_rust::prelude::{MessageExt, wa};
 use whatsapp_rust::types::events::{Event, GroupUpdate, InboundMessage, Receipt};
@@ -18,12 +16,10 @@ use crate::domain::{
     MessageKind, NotificationPayload, PresenceState, QuotedMessage, Reaction, ReceiptState, UserId,
 };
 
-/// What the worker has to do about an event beyond what was already applied here.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Signal {
     Connected,
     LoggedOut,
-    /// The library gave up on this session: the next `Connect` needs a fresh client.
     Ended,
     Syncing {
         done: bool,
@@ -311,8 +307,6 @@ pub fn remove_message(core: &Core, chat: &ChatId, id: &MessageId) {
     }
 }
 
-/// A delete or clear synced from another device. Replayed old actions must not destroy newer
-/// messages.
 fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool) {
     let Some(summary) = core.get_chat(chat) else {
         return;
@@ -410,7 +404,6 @@ fn receipt(core: &Core, update: &Receipt) {
         ReceiptType::Read | ReceiptType::Played if source.is_from_me => {
             read_elsewhere(core, &chat, &ids);
         }
-        // Our own other devices acknowledging delivery says nothing about the recipient.
         ReceiptType::Delivered if !source.is_from_me => {
             core.receipts(&chat, &ids, ReceiptState::Delivered);
         }
@@ -429,7 +422,6 @@ fn receipt(core: &Core, update: &Receipt) {
     }
 }
 
-/// We read these messages on another device.
 fn read_elsewhere(core: &Core, chat: &ChatId, ids: &[MessageId]) {
     for id in ids {
         core.checked(core.store.update_receipt(chat, id, ReceiptState::Read));
@@ -441,7 +433,6 @@ fn read_elsewhere(core: &Core, chat: &ChatId, ids: &[MessageId]) {
     });
 }
 
-/// Who wrote a protocol message, in canonical form.
 struct Author {
     id: String,
     from_me: bool,
@@ -485,8 +476,7 @@ fn quoted(core: &Core, chat: &ChatId, message: &wa::Message) -> Option<QuotedMes
     })
 }
 
-/// Builds a history entry for a message that is not stored yet.
-#[allow(clippy::too_many_arguments)] // one call per field of a flat record
+#[allow(clippy::too_many_arguments)]
 fn item(
     core: &Core,
     chat: &ChatId,
@@ -574,7 +564,6 @@ fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> 
     match convert::classify(&inbound.message) {
         Content::Message(kind) => {
             if core.checked(core.store.get_message(&chat, &id))?.is_some() {
-                // Redelivery: keep what we have (edits, reactions, stars).
                 return None;
             }
             let name = sender_name(core, &author.id, from_me, info.push_name.as_str());
@@ -603,7 +592,6 @@ fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> 
                 if new.timestamp >= summary.last_message_ts {
                     set_last(summary, &new);
                 }
-                // Replying from another device means we have read the chat.
                 summary.unread_count = if from_me {
                     0
                 } else {
@@ -649,7 +637,6 @@ fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> 
     }
 }
 
-/// Only the author may edit a message.
 fn edit(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, body: &str) {
     let Some(original) = core.get_message(chat, target) else {
         return;
@@ -662,7 +649,6 @@ fn edit(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, body: &
     }
 }
 
-/// The author, or a group admin, may delete for everyone.
 fn revoke(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, admin: bool) {
     let Some(original) = core.get_message(chat, target) else {
         return;
@@ -686,7 +672,6 @@ fn react(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, emoji:
     }
 }
 
-/// One history-sync chunk.
 pub fn history(core: &Core, data: &wa::HistorySync) {
     for mapping in &data.phone_number_to_lid_mappings {
         if let (Some(pn), Some(lid)) = (
@@ -729,7 +714,6 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) {
     let group = address.is_group();
     let chat = ChatId::new(core.canonical(&address, pn.as_ref()));
 
-    // History is newest first; apply it in the order it happened.
     let mut entries: Vec<&wa::WebMessageInfo> = conversation
         .messages
         .iter()
@@ -886,7 +870,6 @@ fn update_history_summary(
     group: bool,
     conversation: &wa::Conversation,
 ) {
-    // Read back, so edits and deletions applied above show in the preview.
     let newest = core
         .checked(core.store.list_messages(chat, None, 1))
         .and_then(|mut page| page.pop());
@@ -910,7 +893,6 @@ fn update_history_summary(
             summary.initials = jid::initials(name);
         }
         let latest = newest.map_or(0, |m| m.timestamp).max(timestamp);
-        // Older chunks must not rewind a count that live messages already advanced.
         if latest >= summary.last_message_ts
             && let Some(unread) = conversation.unread_count
         {

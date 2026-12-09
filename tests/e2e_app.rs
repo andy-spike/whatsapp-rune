@@ -1,7 +1,3 @@
-//! End-to-end journeys over the real subsystems: SQLite store, worker, bridge, UI state and the
-//! root view on a headless Rune runtime. No network: no test ever sends `Connect` or a pairing
-//! request to a worker, and nothing is handed to a desktop app.
-
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
@@ -57,9 +53,6 @@ impl Drop for TempDir {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Fixtures
 
 fn chat(id: &str, kind: ChatKind, title: &str, ts: i64, unread: u32) -> ChatSummary {
     ChatSummary {
@@ -126,9 +119,6 @@ fn seed(store: &SqliteChatStore) {
         .unwrap();
 }
 
-// ---------------------------------------------------------------------------------------------
-// Real worker plumbing
-
 struct Backend {
     worker: Option<JoinHandle<()>>,
     store: Arc<SqliteChatStore>,
@@ -136,7 +126,6 @@ struct Backend {
 }
 
 impl Backend {
-    /// A seeded on-disk store, the real worker, and `s` wired to it.
     fn start(s: &mut AppUiState) -> Self {
         let dir = TempDir::new();
         let store = Arc::new(SqliteChatStore::open(dir.0.join("app.db")).unwrap());
@@ -169,7 +158,6 @@ impl Backend {
     }
 }
 
-/// Applies worker events, as `app::poll` does, until `done` holds.
 fn pump_until(s: &mut AppUiState, what: &str, done: impl Fn(&AppUiState) -> bool) {
     let deadline = Instant::now() + TIMEOUT;
     let mut events: Vec<BackendEvent> = Vec::new();
@@ -186,16 +174,12 @@ fn pump_until(s: &mut AppUiState, what: &str, done: impl Fn(&AppUiState) -> bool
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Headless runtime helpers
-
 fn runtime(s: AppUiState) -> Runtime<AppUiState> {
     let mut rt = Runtime::new(s, root_view, (1280.0, 820.0), Env::new(true, 1.0));
     settle(&mut rt);
     rt
 }
 
-/// Lets enter and exit transitions finish so hit targets are where they will rest.
 fn settle(rt: &mut Runtime<AppUiState>) {
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
@@ -207,7 +191,6 @@ fn click(rt: &mut Runtime<AppUiState>, key: &str) {
     settle(rt);
 }
 
-/// Mirrors the app: `App::on_key_capture` sees the key first, then the focused element.
 fn press(rt: &mut Runtime<AppUiState>, key: Key, mods: Mods) {
     let event = KeyEvent { key, mods };
     let mut taken = false;
@@ -232,7 +215,6 @@ fn has(rt: &Runtime<AppUiState>, key: &str) -> bool {
         .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
 }
 
-/// Clicks the element whose key ends with `suffix` (menu items are namespaced by the menu).
 fn click_suffix(rt: &mut Runtime<AppUiState>, suffix: &str) {
     let key = rt
         .elements()
@@ -262,7 +244,6 @@ fn commands(rt: &mut Runtime<AppUiState>) -> Vec<UiCommand> {
     std::mem::take(&mut rt.state.dispatched_commands)
 }
 
-/// A linked UI with one open direct chat and no backend: commands are recorded.
 fn linked(messages: Vec<MessageItem>) -> AppUiState {
     let mut s = AppUiState {
         connection: ConnectionState::Connected,
@@ -277,14 +258,10 @@ fn linked(messages: Vec<MessageItem>) -> AppUiState {
     s
 }
 
-// ---------------------------------------------------------------------------------------------
-// SQLite + worker + bridge + UI state
-
 #[test]
 fn store_worker_bridge_and_ui_state_round_trip() {
     let mut s = AppUiState::default();
     let mut backend = Backend::start(&mut s);
-    // Something no default equals, so `SettingsLoaded` is observable.
     s.settings.theme = ThemePreference::Light;
 
     pump_until(&mut s, "cached settings and chats", |s| {
@@ -311,7 +288,6 @@ fn store_worker_bridge_and_ui_state_round_trip() {
         st.keep_running_in_tray = false;
     });
     let wanted = s.settings.clone();
-    // Forget the optimistic copy: only the worker's answer can restore it.
     s.settings = AppSettings::default();
     pump_until(&mut s, "saved settings", |s| s.settings == wanted);
 
@@ -329,7 +305,6 @@ fn settings_dialog_theme_and_logout_against_the_real_worker() {
     let mut s = AppUiState::default();
     let mut backend = Backend::start(&mut s);
     pump_until(&mut s, "chats", |s| s.chats.len() == 2);
-    // Linked and online, with account data that must not outlive the logout.
     s.connection = ConnectionState::Connected;
     s.pairing_phone_mode = true;
     s.phone_input = TextEdit::new("15551230001");
@@ -353,7 +328,6 @@ fn settings_dialog_theme_and_logout_against_the_real_worker() {
     pump_until(&mut rt.state, "logout", |s| {
         s.connection == ConnectionState::Unlinked && s.chats.is_empty()
     });
-    // The events were applied outside the runtime: ask it to rebuild.
     rt.update(|_, _| {});
     settle(&mut rt);
     assert!(has(&rt, "linking") && !has(&rt, "shell"));
@@ -370,9 +344,6 @@ fn settings_dialog_theme_and_logout_against_the_real_worker() {
         ThemePreference::Dark
     );
 }
-
-// ---------------------------------------------------------------------------------------------
-// root_view journeys
 
 #[test]
 fn linking_by_phone_number_lands_in_the_shell() {
@@ -485,7 +456,6 @@ fn escape_closes_one_layer_at_a_time() {
     s.select_chat(ChatId::new(ADA));
     let mut rt = runtime(s);
 
-    // Open each layer the way a user can, to learn the pointer position for the menu.
     right_click(&mut rt, "bubble/img");
     let at = rt.state.context_menu.as_ref().expect("menu opened").at;
     press(&mut rt, Key::Escape, Mods::default());
@@ -532,9 +502,6 @@ fn escape_closes_one_layer_at_a_time() {
     assert_eq!(rt.state.active_chat, Some(ChatId::new(ADA)));
 }
 
-// ---------------------------------------------------------------------------------------------
-// Files
-
 #[test]
 fn dropped_files_are_classified_and_sent() {
     let dir = TempDir::new();
@@ -579,7 +546,6 @@ fn runnable_attachments_are_never_opened() {
         );
     }
 
-    // The same refusal through the timeline's document card.
     let script = dir.file("invoice.sh", b"#!/bin/sh\n");
     let document = message(
         ADA,

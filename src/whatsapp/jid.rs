@@ -1,6 +1,3 @@
-//! JID canonicalization: device suffixes are stripped and `@lid` addresses are folded onto the
-//! phone-number JID, so one contact never splits into two chats.
-
 use std::collections::HashMap;
 
 use whatsapp_rust::Jid;
@@ -8,14 +5,12 @@ use whatsapp_rust::wacore_binary::JidExt;
 
 use crate::domain::ChatKind;
 
-/// In-memory LID <-> phone-number map, keyed by non-AD JID strings.
 #[derive(Default)]
 pub struct LidMap {
     pn_by_lid: HashMap<String, String>,
 }
 
 impl LidMap {
-    /// Records a pair given in either order. Returns the LID when the mapping is new.
     pub fn learn(&mut self, a: &Jid, b: &Jid) -> Option<String> {
         let (lid, pn) = match (a.is_lid(), b.is_lid()) {
             (true, false) if b.is_pn() => (a, b),
@@ -38,8 +33,6 @@ impl LidMap {
         self.pn_by_lid.clear();
     }
 
-    /// The canonical form of `jid`: non-AD, and the phone number when it can be known from
-    /// `alt` or from a mapping seen earlier.
     pub fn canonical(&self, jid: &Jid, alt: Option<&Jid>) -> String {
         let own = jid.to_non_ad_string();
         if !jid.is_lid() {
@@ -51,7 +44,6 @@ impl LidMap {
         self.pn_for(&own).map_or(own, str::to_owned)
     }
 
-    /// [`LidMap::canonical`] for a JID in string form; unparsable input is returned unchanged.
     pub fn canonical_str(&self, jid: &str) -> String {
         parse(jid).map_or_else(|| jid.to_owned(), |jid| self.canonical(&jid, None))
     }
@@ -64,7 +56,6 @@ pub fn parse(jid: &str) -> Option<Jid> {
     jid.parse().ok()
 }
 
-/// Status updates, broadcast lists and newsletters are not chats in this client.
 pub fn is_chat(jid: &Jid) -> bool {
     !(jid.is_status_broadcast() || jid.is_broadcast_list() || jid.is_newsletter())
 }
@@ -77,13 +68,11 @@ pub fn kind_of(chat: &str) -> ChatKind {
     }
 }
 
-/// Phone digits of a phone-number JID.
 pub fn phone_of(jid: &str) -> Option<String> {
     let user = jid.strip_suffix("@s.whatsapp.net")?;
     (!user.is_empty() && user.bytes().all(|b| b.is_ascii_digit())).then(|| user.to_owned())
 }
 
-/// Title for a chat or person with no known name.
 pub fn fallback_name(jid: &str) -> String {
     match phone_of(jid) {
         Some(phone) => format!("+{phone}"),
@@ -92,7 +81,6 @@ pub fn fallback_name(jid: &str) -> String {
     }
 }
 
-/// Up to two initials; `#` when the title has no letters.
 pub fn initials(title: &str) -> String {
     let letters: String = title
         .split_whitespace()
@@ -136,7 +124,6 @@ mod tests {
         assert_eq!(map.learn(&pn, &lid), Some("999@lid".into()));
         assert_eq!(map.learn(&lid, &pn), None, "already known");
         assert_eq!(map.canonical(&lid, None), "15551234567@s.whatsapp.net");
-        // A phone-number address is never rewritten to a LID.
         assert_eq!(map.canonical(&pn, Some(&lid)), "15551234567@s.whatsapp.net");
         assert_eq!(map.learn(&pn, &pn), None);
     }

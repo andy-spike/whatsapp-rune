@@ -11,11 +11,9 @@ use whatsapp_rune::ui::{AppUiState, root::handle_global_key, root_view};
 fn main() {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,whatsapp_rust=warn"));
-    // Already initialised (e.g. by a test harness) is fine.
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 
     let headless = rune::is_headless();
-    // A second launch hands over to the running app (which comes to the front) and exits.
     if !headless && !rune::single_instance(APP_ID) {
         return;
     }
@@ -42,7 +40,6 @@ fn main() {
     let handle = app.handle();
     let mut started = false;
     app.on_ready(move |_window| {
-        // Runs after the first frame; headless `--snap` runs skip it, so they never connect.
         if !std::mem::replace(&mut started, true) {
             app::start(handle.clone());
         }

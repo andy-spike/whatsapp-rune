@@ -1,9 +1,3 @@
-//! Desktop notifications over `rune-notify`.
-//!
-//! On Linux `rune-notify` leaves out reply text boxes and has no app badge, so
-//! [`NotificationAction::QuickReply`] never fires there and [`DesktopNotifier::set_badge`]
-//! returns false. Show unread counts with the tray instead.
-
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
@@ -13,12 +7,10 @@ use rune_notify::{Click, Identity, Notification};
 use super::APP_ID;
 use crate::domain::{AppSettings, ChatId, NotificationPayload};
 
-/// Older notifications of one chat are withdrawn beyond this many.
 const MAX_PER_CHAT: usize = 8;
 const CHAT_KEY: &str = "chat";
 const REPLY_ID: &str = "reply";
 
-/// `QuickReply` holds message text: do not log with `{:?}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotificationAction {
     FocusChat(ChatId),
@@ -46,11 +38,9 @@ fn action_for(click: &Click) -> Option<NotificationAction> {
 }
 
 impl DesktopNotifier {
-    /// Call once at startup. Clicks arrive on the returned channel after `wake` is invoked.
     pub fn register(wake: Option<rune::Waker>) -> (Self, Receiver<NotificationAction>) {
         static IDENTITY: Once = Once::new();
         IDENTITY.call_once(|| {
-            // Best effort: without an identity notifications still post under the binary name.
             let _ = rune_notify::register(&Identity::new(APP_ID, "WhatsApp"));
         });
 
@@ -68,7 +58,6 @@ impl DesktopNotifier {
                 wake();
             }
         });
-        // The first D-Bus connect can take seconds: do it off-thread, before the first post.
         rune_notify::permission(|_| {});
 
         let notifier = Self {
@@ -78,8 +67,6 @@ impl DesktopNotifier {
         (notifier, rx)
     }
 
-    /// The XDG activation token of the last click. Wayland needs it to focus the window:
-    /// pass it to `rune::AppHandle::activate`.
     pub fn take_activation_token(&self) -> Option<String> {
         lock(&self.activation_token).take()
     }
@@ -93,7 +80,6 @@ impl DesktopNotifier {
         settings.notifications_enabled && !(window_focused && active_chat == Some(&payload.chat_id))
     }
 
-    /// False when suppressed or there is no notification server.
     pub fn post(
         &self,
         payload: &NotificationPayload,
@@ -104,7 +90,6 @@ impl DesktopNotifier {
         if !Self::should_notify(payload, active_chat, window_focused, settings) {
             return false;
         }
-        // Message ids are only unique within a chat.
         let id = format!("{}/{}", payload.chat_id, payload.message_id);
         let notification = Notification::new(id.clone(), payload.title.clone())
             .body(payload.body.clone())
@@ -121,7 +106,6 @@ impl DesktopNotifier {
         true
     }
 
-    /// Records a posted id; returns the one that fell off the end.
     fn track(&self, chat: &ChatId, id: String) -> Option<String> {
         let mut posted = lock(&self.posted);
         let ids = posted.entry(chat.clone()).or_default();
@@ -132,15 +116,12 @@ impl DesktopNotifier {
         (ids.len() > MAX_PER_CHAT).then(|| ids.remove(0))
     }
 
-    /// Withdraws this chat's notifications (it was opened or read).
     pub fn clear_chat(&self, chat_id: &ChatId) {
         let ids = lock(&self.posted).remove(chat_id).unwrap_or_default();
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        // `remove` returns early for an empty list without touching D-Bus.
         rune_notify::remove(&ids);
     }
 
-    /// False where the platform has no app badge (Linux).
     pub fn set_badge(&self, total_unread: u32) -> bool {
         rune_notify::set_badge(total_unread)
     }

@@ -1,5 +1,3 @@
-//! Demo data for headless `--snap` scenes. Never used by the running app.
-
 use crate::domain::{
     AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
     GroupParticipant, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind,
@@ -17,10 +15,8 @@ pub const MIA: &str = "15551230003@s.whatsapp.net";
 const DEMO_QR: &str = "2@Xk9vQ2lB7tR4mN1pZ8wJ6sH3dF5gA0cE,pR7tU2vW9xY4zB1nM6kL3jH8gF5dS0aQ,\
                        c2VjcmV0LWlkZW50aXR5LWtleS0xMjM0NTY3ODkw,AQIDBAUGBwgJCgsMDQ4PEA==";
 
-/// A named change to the initial state.
 pub type Scene = (&'static str, fn(&mut AppUiState));
 
-/// Every scene the binary offers to `--snap --scene`.
 pub const SCENES: &[Scene] = &[
     ("default", |_| {}),
     ("linking-qr", linking_qr),
@@ -134,7 +130,6 @@ fn participant(id: &str, name: &str, admin: bool) -> GroupParticipant {
     }
 }
 
-/// A populated, linked workspace with the design-team group open.
 pub fn workspace(s: &mut AppUiState) {
     s.connection = ConnectionState::Connected;
     s.auth = AuthPrompt::None;

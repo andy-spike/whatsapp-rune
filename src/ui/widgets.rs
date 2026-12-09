@@ -1,5 +1,3 @@
-//! Small shared UI building blocks used across multiple panes and overlays.
-
 use std::path::Path;
 
 use rune::tok::TextStyle;
@@ -14,14 +12,12 @@ use crate::ui::state::AppUiState;
 const ROW_BODY: TextStyle = TextStyle::new(13.0, 400.0);
 const ROW_NOTE: TextStyle = TextStyle::new(12.0, 400.0);
 
-/// Stable 64-bit FNV-1a hash across runs and platforms (unlike `DefaultHasher`).
 pub(crate) fn fnv1a(seed: &str) -> u64 {
     seed.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0193)
     })
 }
 
-/// Up to two uppercase initials taken from the first characters of words in `title`.
 pub(crate) fn initials_of(title: &str) -> String {
     title
         .split_whitespace()
@@ -31,7 +27,6 @@ pub(crate) fn initials_of(title: &str) -> String {
         .to_uppercase()
 }
 
-/// A stable, legible colour per participant or chat (group sender names, quote bars, avatars).
 pub fn identity_color(t: &WhatsAppTheme, id: &str) -> Color {
     const HUES: [f32; 10] = [
         20.0, 48.0, 85.0, 140.0, 175.0, 205.0, 240.0, 275.0, 310.0, 340.0,
@@ -44,11 +39,6 @@ pub fn identity_color(t: &WhatsAppTheme, id: &str) -> Color {
     }
 }
 
-/// Circular avatar showing a cached photo when available (with deterministic coloured initials
-/// underneath while decoding or when no photo is set).
-///
-/// The photo overlay is attached even while decoding so Rune keeps the `Pixels` handle alive in
-/// [`rune::ImageCache`] and paints the image automatically the moment decoding finishes.
 pub(crate) fn photo_avatar(
     s: &AppUiState,
     t: &WhatsAppTheme,
@@ -98,7 +88,6 @@ pub(crate) fn photo_avatar(
     avatar
 }
 
-/// Circular chat avatar: the cached photo once decoded, else deterministic coloured initials.
 pub(crate) fn chat_avatar(
     s: &AppUiState,
     chat: &ChatSummary,
@@ -125,7 +114,6 @@ pub(crate) fn chat_avatar(
     )
 }
 
-/// Circular clickable icon button (`size × size`) with accessible role and label.
 pub(crate) fn icon_disc(
     key: impl Into<String>,
     size: f32,
@@ -144,12 +132,10 @@ pub(crate) fn icon_disc(
         .child(icon(glyph, icon_size).color(ink))
 }
 
-/// Message body formatted with the active theme's text, link and inline-code colours.
 pub(crate) fn formatted_body(t: &WhatsAppTheme, body: &str) -> El {
     render_formatted_text(body, t.text, t.link, t.text.alpha(0.09))
 }
 
-/// Fill and hover colours for a selectable list row.
 pub(crate) fn row_surface(t: &WhatsAppTheme, selected: bool) -> (Color, Color) {
     if selected {
         (t.row_selected, t.row_selected)
@@ -158,8 +144,6 @@ pub(crate) fn row_surface(t: &WhatsAppTheme, selected: bool) -> (Color, Color) {
     }
 }
 
-/// A settings/toggle row: label (and optional description) on the left, switch on the right.
-/// The switch keeps `label` as its accessible name; `key/control` is the track.
 pub(crate) fn setting_row(
     t: &WhatsAppTheme,
     key: &str,
@@ -198,9 +182,7 @@ pub(crate) fn setting_row(
         .child(switch.label(label).hide_label().build(&t.kit))
 }
 
-/// Opens a received file in its default app, surfacing any refusal or launch failure as a toast.
 pub(crate) fn open_external(s: &mut AppUiState, path: &Path) {
-    // Unit tests must not launch desktop apps.
     #[cfg(not(test))]
     if let Err(error) = crate::media::open_externally(path) {
         s.push_toast(format!("Couldn't open the file: {error}"), true);

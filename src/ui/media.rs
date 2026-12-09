@@ -1,12 +1,3 @@
-//! Media bubbles, lightbox viewer and voice-recording bar.
-//!
-//! * [`rich_media_body`] renders every non-text [`MessageKind`]: decoded photos and stickers
-//!   (through [`AppUiState::image_cache`]), video posters, voice notes with a waveform, and
-//!   document cards. Every action goes through state or [`UiCommand`]s.
-//! * [`lightbox_overlay`] pushes the full-window photo viewer onto an overlay layer, backed by
-//!   [`AppUiState::lightbox`] and [`AppUiState::lightbox_zoom`].
-//! * [`voice_recording_bar`] replaces the composer while [`AppUiState::recording_voice`] is set.
-
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,13 +16,9 @@ use crate::ui::format::{
 use crate::ui::state::{AppUiState, LightboxState, VoiceRecordingAction};
 use crate::ui::widgets::{fnv1a, formatted_body, icon_disc, open_external};
 
-/// Photo frames never exceed this box (points).
 pub const IMAGE_MAX: (f32, f32) = (340.0, 320.0);
-/// Stickers never exceed this square (points).
 pub const STICKER_MAX: f32 = 160.0;
-/// Width of audio and document cards.
 const CARD_W: f32 = 300.0;
-/// Bars in a voice-note waveform.
 const WAVE_BARS: usize = 40;
 const FRAME_RADIUS: f32 = 8.0;
 
@@ -41,13 +28,9 @@ const FILE_NAME: TextStyle = TextStyle::new(13.5, 500.0);
 const BADGE: TextStyle = TextStyle::new(8.5, 700.0);
 const TIMER: TextStyle = TextStyle::new(15.0, 500.0);
 
-/// Key of the lightbox scrim.
 pub const LIGHTBOX_KEY: &str = "lightbox";
-/// Key of the lightbox's top-bar close button.
 pub const LIGHTBOX_CLOSE_KEY: &str = "lightbox-close";
-/// Key of the lightbox's "Open externally" button.
 pub const LIGHTBOX_OPEN_KEY: &str = "lightbox-open";
-/// Key of the voice-recording bar.
 pub const VOICE_BAR_KEY: &str = "voice-bar";
 pub const VOICE_CANCEL_KEY: &str = "voice-cancel";
 pub const VOICE_SEND_KEY: &str = "voice-send";
@@ -63,13 +46,6 @@ pub static TRASH_ICON: Icon = Icon {
     body: r#"<path d="M4.5 7h15M9.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2A1.5 1.5 0 0 1 14.5 5v2M6.5 7l.8 11.6A2 2 0 0 0 9.3 20.5h5.4a2 2 0 0 0 2-1.9L17.5 7M10.2 11v5.5M13.8 11v5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-// ---------------------------------------------------------------------------------------------
-// Entry point
-// ---------------------------------------------------------------------------------------------
-
-/// The body of a media message: a decoded photo, sticker, video poster, voice note or document
-/// card, plus its caption. Text and system kinds fall back to formatted text so the function is
-/// total.
 pub fn rich_media_body(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme) -> El {
     match &msg.kind {
         MessageKind::Image { media, caption } => with_caption(
@@ -112,10 +88,6 @@ fn with_caption(t: &WhatsAppTheme, body: El, caption: &Option<String>, max_w: f3
     c
 }
 
-// ---------------------------------------------------------------------------------------------
-// Shared helpers
-// ---------------------------------------------------------------------------------------------
-
 fn download(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
     let chat = msg.chat_id.clone();
     let message_id = msg.id.clone();
@@ -127,7 +99,6 @@ fn download(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
     }
 }
 
-/// The local file when the media is downloaded.
 fn ready_path(media: &MediaMeta) -> Option<&PathBuf> {
     match media.status {
         MediaStatus::Ready => media.local_path.as_ref(),
@@ -135,7 +106,6 @@ fn ready_path(media: &MediaMeta) -> Option<&PathBuf> {
     }
 }
 
-/// Reads a file only on a cache miss: [`rune::ImageCache::load_keyed`] calls `into()` lazily.
 struct LazyFile(PathBuf);
 
 impl From<LazyFile> for Arc<[u8]> {
@@ -144,8 +114,6 @@ impl From<LazyFile> for Arc<[u8]> {
     }
 }
 
-/// A stable 32-byte cache key for a media file path (WhatsApp media files are immutable once
-/// written, so the path identifies the content).
 fn path_key(path: &Path) -> [u8; 32] {
     let mut key = [0u8; 32];
     for (i, chunk) in key.chunks_mut(8).enumerate() {
@@ -156,14 +124,11 @@ fn path_key(path: &Path) -> [u8; 32] {
     key
 }
 
-/// The decoded image for `path`, if a cache is attached. Decoding runs off-thread; the handle
-/// paints nothing until ready.
 fn load_image(s: &AppUiState, path: &Path) -> Option<Image> {
     let cache = s.image_cache.as_ref()?;
     Some(cache.load_keyed(path_key(path), LazyFile(path.to_path_buf())))
 }
 
-/// Natural pixel size: declared metadata first, then the decoded image.
 fn natural_size(media: &MediaMeta, image: Option<&Image>) -> Option<(f32, f32)> {
     match (media.width, media.height) {
         (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as f32, h as f32)),
@@ -174,8 +139,6 @@ fn natural_size(media: &MediaMeta, image: Option<&Image>) -> Option<(f32, f32)> 
     }
 }
 
-/// Fits `natural` inside `max`, never upscaling past it, with a floor so tiny or extreme images
-/// still make a tappable frame. Unknown sizes get a 4:3 box.
 pub fn fit_box(natural: Option<(f32, f32)>, max: (f32, f32), min: (f32, f32)) -> (f32, f32) {
     let Some((w, h)) = natural.filter(|(w, h)| *w > 0.0 && *h > 0.0) else {
         return (max.0, (max.0 * 0.75).min(max.1));
@@ -184,7 +147,6 @@ pub fn fit_box(natural: Option<(f32, f32)>, max: (f32, f32), min: (f32, f32)) ->
     ((w * k).clamp(min.0, max.0), (h * k).clamp(min.1, max.1))
 }
 
-/// A translucent dark disc or pill that reads on any photo.
 fn scrim_pill() -> El {
     row()
         .h(34.0)
@@ -195,7 +157,6 @@ fn scrim_pill() -> El {
         .fill(Color::BLACK.alpha(0.5))
 }
 
-/// The overlay control for a frame that isn't ready: download, progress or retry.
 fn status_overlay(msg: &MessageItem, t: &WhatsAppTheme, media: &MediaMeta) -> Option<El> {
     match &media.status {
         MediaStatus::Ready if media.local_path.is_some() => None,
@@ -241,7 +202,6 @@ fn status_overlay(msg: &MessageItem, t: &WhatsAppTheme, media: &MediaMeta) -> Op
     }
 }
 
-/// A thin determinate bar along the bottom of a frame while downloading.
 fn progress_strip(t: &WhatsAppTheme, media: &MediaMeta) -> Option<El> {
     let MediaStatus::Downloading(p) = media.status else {
         return None;
@@ -252,7 +212,6 @@ fn progress_strip(t: &WhatsAppTheme, media: &MediaMeta) -> Option<El> {
     )
 }
 
-/// A rounded, softly tinted frame: the canvas every photo-like tile draws on.
 fn frame(t: &WhatsAppTheme, key: String, (w, h): (f32, f32)) -> El {
     el().key(key)
         .size(w, h)
@@ -287,10 +246,6 @@ fn open_lightbox(
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Image
-// ---------------------------------------------------------------------------------------------
-
 fn image_frame(
     msg: &MessageItem,
     s: &AppUiState,
@@ -299,7 +254,6 @@ fn image_frame(
     caption: &Option<String>,
 ) -> El {
     let ready = ready_path(media).cloned();
-    // A downloaded photo decodes from its file; otherwise a thumbnail (if any) previews it.
     let source = ready.as_ref().or(media.thumbnail_path.as_ref());
     let image = source.and_then(|p| load_image(s, p));
     let size = fit_box(
@@ -316,7 +270,6 @@ fn image_frame(
     }
     if let Some(overlay) = status_overlay(msg, t, media) {
         if image.is_some() {
-            // Dim the preview so the control reads.
             tile = tile.child(
                 el().absolute(0.0, 0.0)
                     .w_full()
@@ -339,10 +292,6 @@ fn image_frame(
     tile
 }
 
-// ---------------------------------------------------------------------------------------------
-// Sticker
-// ---------------------------------------------------------------------------------------------
-
 fn sticker_frame(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, media: &MediaMeta) -> El {
     let image = ready_path(media)
         .or(media.thumbnail_path.as_ref())
@@ -352,7 +301,6 @@ fn sticker_frame(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, media: &M
         (STICKER_MAX, STICKER_MAX),
         (64.0, 64.0),
     );
-    // No card chrome: stickers are transparent artwork that sits straight on the bubble.
     let mut tile = el()
         .key(format!("media/{}", msg.id))
         .size(size.0, size.1)
@@ -383,10 +331,6 @@ fn sticker_frame(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, media: &M
     tile
 }
 
-// ---------------------------------------------------------------------------------------------
-// Video
-// ---------------------------------------------------------------------------------------------
-
 fn video_frame(
     msg: &MessageItem,
     s: &AppUiState,
@@ -395,7 +339,6 @@ fn video_frame(
     duration: Option<u32>,
 ) -> El {
     let poster = media.thumbnail_path.as_ref().and_then(|p| load_image(s, p));
-    // Video posters keep the clip's shape, 16:9 when unknown.
     let natural = natural_size(media, poster.as_ref()).or(Some((16.0, 9.0)));
     let size = fit_box(
         natural.map(|(w, h)| {
@@ -458,13 +401,6 @@ fn video_frame(
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Audio
-// ---------------------------------------------------------------------------------------------
-
-/// Resamples `waveform` (0..=100) to `bars` peak heights in `0.1..=1.0`. An empty waveform gets
-/// a deterministic, speech-like pattern seeded by `seed` (two blended sines plus jitter), so the
-/// same message always draws the same shape.
 pub fn waveform_heights(waveform: &[u8], bars: usize, seed: &str) -> Vec<f32> {
     if bars == 0 {
         return Vec::new();
@@ -571,7 +507,6 @@ fn audio_card(
     {
         let mut bar = el().w(2.5).h(3.0 + 23.0 * amp).radius(1.25).fill(tint);
         if playing {
-            // A soft shimmer that sweeps left to right while the note plays.
             bar = bar.looping(LoopSpec::opacity(1.1, i as f64 * 0.03, 0.45, 1.0));
         }
         wave = wave.child(bar);
@@ -617,11 +552,6 @@ fn audio_card(
         .child(col().grow(1.0).shrink().gap(3.0).child(wave).child(meta))
 }
 
-// ---------------------------------------------------------------------------------------------
-// Document
-// ---------------------------------------------------------------------------------------------
-
-/// Upper-case extension (max 4 chars) from the file name, else from the MIME subtype.
 pub fn extension_badge(file_name: &str, mime: &str) -> String {
     let from_name = Path::new(file_name)
         .extension()
@@ -727,10 +657,6 @@ fn document_card(msg: &MessageItem, t: &WhatsAppTheme, media: &MediaMeta, file_n
     card
 }
 
-// ---------------------------------------------------------------------------------------------
-// Lightbox
-// ---------------------------------------------------------------------------------------------
-
 const ZOOM_STEP: f32 = std::f32::consts::SQRT_2;
 const ZOOM_MAX: f32 = 8.0;
 
@@ -801,10 +727,6 @@ fn lightbox_viewport(s: &AppUiState, path: &Path, zoom: f32) -> El {
         .child(child)
 }
 
-/// Pushes the full-window photo viewer onto `layer` while [`AppUiState::lightbox`] is set: a
-/// dark scrim, a top bar (file name, open externally, close), the photo fitted and zoomable
-/// (⌘ +/−/0 and the kit's zoom pill), and the caption. Escape, the close buttons or a click
-/// on the backdrop close it.
 pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     let Some(lb) = &s.lightbox else {
         return;
@@ -849,7 +771,6 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
             .icons(&glyphs::MINUS, &glyphs::PLUS)
             .labels("Zoom out", "Fit to window", "Zoom in", "Close")
             .on_key(|s: &mut AppUiState, ev, _| {
-                // Bare 0 fits, like the kit's Preview.
                 let m = ev.mods;
                 if matches!(&ev.key, Key::Text(c) if c == "0") && !m.cmd && !m.ctrl && !m.alt {
                     s.lightbox_zoom = 1.0;
@@ -862,10 +783,6 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// Voice-recording bar
-// ---------------------------------------------------------------------------------------------
-
 fn end_recording(s: &mut AppUiState, action: VoiceRecordingAction) {
     s.voice_recording_action = action;
     s.recording_voice = false;
@@ -873,15 +790,10 @@ fn end_recording(s: &mut AppUiState, action: VoiceRecordingAction) {
     s.recording_level.set(0.0);
 }
 
-/// Replaces the composer while recording: cancel, a pulsing red dot with the elapsed time, a
-/// live input-level meter bound to [`AppUiState::recording_level`] (no rebuilds), and send.
-/// Both buttons end the recording and record a [`VoiceRecordingAction`] for the runtime, which
-/// finishes (and sends) or cancels the recorder.
 pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let cancel = icon_disc(VOICE_CANCEL_KEY, 40.0, "Cancel recording", &TRASH_ICON, 20.0, t.danger)
         .on_press(|s: &mut AppUiState| end_recording(s, VoiceRecordingAction::Cancel));
 
-    // The halo breathes with the input level; the dot pulses on its own.
     let dot = el()
         .size(22.0, 22.0)
         .center()
@@ -945,10 +857,6 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .child(send)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use rune::{Env, KeyEvent, Runtime};
@@ -989,7 +897,6 @@ mod tests {
         }
     }
 
-    /// Renders every message in the active chat through `rich_media_body`, plus overlays.
     fn view(s: &AppUiState, _cx: &mut rune::Cx<AppUiState>) -> El {
         let t = WhatsAppTheme::new(true);
         let mut layer = Vec::new();
@@ -1030,7 +937,6 @@ mod tests {
             (w - 160.0).abs() < 0.01 && (h - 320.0).abs() < 0.01,
             "{w}x{h}"
         );
-        // Small images never upscale past their pixels, but keep a tappable floor.
         assert_eq!(
             fit_box(Some((50.0, 40.0)), IMAGE_MAX, (140.0, 96.0)),
             (140.0, 96.0)

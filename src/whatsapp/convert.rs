@@ -1,10 +1,7 @@
-//! Pure conversion from `wa::Message` protobufs to domain types.
-
 use whatsapp_rust::prelude::{MessageExt, wa};
 
 use crate::domain::{AppSettings, ChatSummary, MUTED_FOREVER, MediaMeta, MessageKind};
 
-/// What a protobuf message means to the chat history.
 #[derive(Debug, PartialEq)]
 pub enum Content {
     Message(MessageKind),
@@ -15,12 +12,10 @@ pub enum Content {
     Revoke {
         target: String,
     },
-    /// Empty `emoji` removes the sender's reaction.
     Reaction {
         target: String,
         emoji: String,
     },
-    /// Protocol plumbing with nothing to show.
     Ignore,
 }
 
@@ -82,7 +77,6 @@ fn media(
     }
 }
 
-/// The visible content of an already unwrapped message.
 pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
     if let Some(text) = base.text_content() {
         return Some(MessageKind::Text(text.to_owned()));
@@ -151,7 +145,6 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
     placeholder(base).map(MessageKind::System)
 }
 
-/// Message types this client cannot render yet.
 fn placeholder(base: &wa::Message) -> Option<String> {
     if base.location_message.is_set() || base.live_location_message.is_set() {
         Some("Location".to_owned())
@@ -171,7 +164,6 @@ fn placeholder(base: &wa::Message) -> Option<String> {
     }
 }
 
-/// Embedded JPEG preview, if the message carries one.
 pub fn thumbnail(message: &wa::Message) -> Option<&[u8]> {
     let base = message.get_base_message();
     let bytes = if let Some(m) = base.image_message.as_option() {
@@ -186,7 +178,6 @@ pub fn thumbnail(message: &wa::Message) -> Option<&[u8]> {
     bytes.filter(|b| !b.is_empty())
 }
 
-/// The quoted message of a reply: `(stanza id, author JID, preview)`.
 pub fn quote(message: &wa::Message) -> Option<(String, Option<String>, String)> {
     let context = message.context_info()?;
     let id = context.stanza_id.clone().filter(|id| !id.is_empty())?;
@@ -199,8 +190,6 @@ pub fn quote(message: &wa::Message) -> Option<(String, Option<String>, String)> 
     Some((id, context.participant.clone(), preview))
 }
 
-/// App-state mute fields (`mute_end_timestamp` in **milliseconds**, `-1` = forever) to
-/// [`ChatSummary::muted_until`].
 pub fn muted_until(muted: Option<bool>, end_ms: Option<i64>) -> Option<i64> {
     if !muted.unwrap_or(false) {
         return None;
@@ -211,8 +200,6 @@ pub fn muted_until(muted: Option<bool>, end_ms: Option<i64>) -> Option<i64> {
     }
 }
 
-/// History-sync `mute_end_time`: unsigned, `0` = not muted, `-1` wrapped = forever. Phones
-/// have sent both seconds and milliseconds.
 pub fn history_muted_until(end: Option<u64>) -> Option<i64> {
     match end? {
         0 => None,
@@ -222,8 +209,6 @@ pub fn history_muted_until(end: Option<u64>) -> Option<i64> {
     }
 }
 
-/// The body of a desktop notification, or `None` when it must be suppressed.
-/// `sender` is given for group chats.
 pub fn notification_body(
     settings: &AppSettings,
     chat: &ChatSummary,

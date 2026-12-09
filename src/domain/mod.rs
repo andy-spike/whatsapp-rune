@@ -1,7 +1,3 @@
-//! Frozen domain types shared by storage, transport and UI.
-//!
-//! Every `i64` timestamp is **Unix seconds, UTC**.
-
 use std::cmp::Reverse;
 use std::fmt;
 use std::path::PathBuf;
@@ -34,19 +30,15 @@ macro_rules! string_id {
 }
 
 string_id!(
-    /// Chat JID without a device suffix, e.g. `15551234567@s.whatsapp.net` or `1203…@g.us`.
     ChatId
 );
 string_id!(
-    /// WhatsApp message id. Unique only within a chat, so always pair it with a [`ChatId`].
     MessageId
 );
 string_id!(
-    /// User JID without a device suffix.
     UserId
 );
 
-/// `muted_until` value for "muted forever".
 pub const MUTED_FOREVER: i64 = i64::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +57,6 @@ pub enum ChatFilter {
 }
 
 impl ChatFilter {
-    /// Archived chats appear only under [`ChatFilter::Archived`].
     pub fn matches(self, chat: &ChatSummary) -> bool {
         match self {
             Self::All => !chat.archived,
@@ -89,15 +80,12 @@ pub struct ChatSummary {
     pub last_receipt: Option<ReceiptState>,
     pub unread_count: u32,
     pub pinned: bool,
-    /// `None` = not muted, [`MUTED_FOREVER`] = until unmuted.
     pub muted_until: Option<i64>,
     pub archived: bool,
-    /// Display names of people typing now. Runtime only: storage never persists it.
     pub typing_users: Vec<String>,
 }
 
 impl ChatSummary {
-    /// Chat list order (ascending): pinned first, then newest message, then id.
     pub fn sort_key(&self) -> (Reverse<bool>, Reverse<i64>, &ChatId) {
         (
             Reverse(self.pinned),
@@ -122,10 +110,8 @@ pub struct MessageItem {
     pub kind: MessageKind,
     pub reply_to: Option<QuotedMessage>,
     pub reactions: Vec<Reaction>,
-    /// Meaningful for outgoing messages. For incoming ones, `Read` once we have read it.
     pub receipt: ReceiptState,
     pub edited: bool,
-    /// Deleted for everyone: render a tombstone and ignore `kind`.
     pub deleted: bool,
     pub starred: bool,
 }
@@ -139,8 +125,6 @@ impl MessageItem {
     }
 }
 
-/// Pagination position. Messages order by `(timestamp, id)`, so same-second messages are
-/// never skipped or repeated across pages.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MessageCursor {
     pub timestamp: i64,
@@ -163,7 +147,6 @@ pub enum MessageKind {
         media: MediaMeta,
         duration_secs: Option<u32>,
         ptt: bool,
-        /// Amplitude samples, 0..=100.
         waveform: Vec<u8>,
     },
     Document {
@@ -200,7 +183,6 @@ impl MessageKind {
         }
     }
 
-    /// The user-authored text (body, caption or file name): what search indexes.
     pub fn searchable_text(&self) -> Option<String> {
         match self {
             Self::Text(body) => Some(body.clone()),
@@ -215,7 +197,6 @@ impl MessageKind {
         }
     }
 
-    /// One-line text for chat rows, quotes and notifications.
     pub fn preview(&self) -> String {
         let or = |text: &Option<String>, fallback: &str| {
             text.clone().unwrap_or_else(|| fallback.to_owned())
@@ -242,7 +223,6 @@ pub struct MediaMeta {
     pub local_path: Option<PathBuf>,
     pub thumbnail_path: Option<PathBuf>,
     pub status: MediaStatus,
-    /// Opaque to everyone but the transport: whatever it needs to download the file.
     pub remote_ref: Option<String>,
 }
 
@@ -250,7 +230,6 @@ pub struct MediaMeta {
 pub enum MediaStatus {
     #[default]
     NotDownloaded,
-    /// Progress in `0.0..=1.0`.
     Downloading(f32),
     Ready,
     Failed(String),
@@ -263,10 +242,8 @@ pub struct QuotedMessage {
     pub preview: String,
 }
 
-/// At most one reaction per sender per message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reaction {
-    /// Empty means "remove this sender's reaction" in updates; never stored.
     pub emoji: String,
     pub sender_id: UserId,
     pub sender_name: Option<String>,
@@ -283,8 +260,6 @@ pub enum ReceiptState {
 }
 
 impl ReceiptState {
-    /// Applies an update without going backwards (receipts arrive out of order).
-    /// `Failed` only replaces `Pending`; anything replaces `Failed` (a retry).
     #[must_use]
     pub fn advance(self, next: Self) -> Self {
         let rank = |s| match s {
@@ -319,7 +294,6 @@ pub enum ConnectionState {
     Linking,
     Connecting,
     Syncing {
-        /// `0.0..=1.0` when known.
         progress: Option<f32>,
     },
     Connected,
@@ -328,12 +302,10 @@ pub enum ConnectionState {
     },
 }
 
-/// What the linking screen shows. Holds secrets: never log it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum AuthPrompt {
     #[default]
     None,
-    /// `data` is the string to encode as a QR image.
     QrCode {
         data: String,
         expires_at: Option<i64>,
@@ -347,11 +319,8 @@ pub enum AuthPrompt {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactInfo {
     pub id: UserId,
-    /// Name from the user's address book.
     pub name: Option<String>,
-    /// Name the contact chose for themselves.
     pub push_name: Option<String>,
-    /// Digits only, with country code.
     pub phone: Option<String>,
     pub about: Option<String>,
     pub avatar_path: Option<PathBuf>,
@@ -383,7 +352,6 @@ pub struct GroupInfo {
     pub owner: Option<UserId>,
     pub created_at: Option<i64>,
     pub participants: Vec<GroupParticipant>,
-    /// Only admins can send messages.
     pub admins_only: bool,
 }
 
@@ -395,7 +363,6 @@ pub struct SearchHit {
     pub sender_name: String,
     pub timestamp: i64,
     pub snippet: String,
-    /// Byte ranges of the matches within `snippet`.
     pub highlights: Vec<(usize, usize)>,
 }
 
@@ -404,7 +371,6 @@ pub struct NotificationPayload {
     pub chat_id: ChatId,
     pub message_id: MessageId,
     pub title: String,
-    /// Already redacted when the preview setting is off.
     pub body: String,
     pub avatar_path: Option<PathBuf>,
 }
@@ -424,7 +390,6 @@ pub struct AppSettings {
     pub notifications_enabled: bool,
     pub notification_preview: bool,
     pub keep_running_in_tray: bool,
-    /// `None` = the platform's Downloads folder.
     pub download_dir: Option<PathBuf>,
     pub auto_download_images: bool,
 }

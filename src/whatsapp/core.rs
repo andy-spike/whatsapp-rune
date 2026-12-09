@@ -1,8 +1,3 @@
-//! State shared by the event pipeline and the command handlers: the store, the event sink and
-//! the in-memory maps. Everything here is synchronous and needs no network.
-//!
-//! Chat rows are read-modify-written from several tasks, so every such update holds `writes`.
-
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher, RandomState};
 use std::path::PathBuf;
@@ -26,7 +21,6 @@ pub fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// A new outgoing message id in WhatsApp Web's `3EB0…` shape. Works offline.
 pub fn new_message_id() -> MessageId {
     use std::hash::BuildHasher;
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -34,7 +28,6 @@ pub fn new_message_id() -> MessageId {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let count = COUNTER.fetch_add(1, Ordering::Relaxed);
-    // `RandomState` is randomly seeded per instance.
     let a = RandomState::new().hash_one((nanos, count));
     let b = RandomState::new().hash_one((count, nanos));
     MessageId::new(format!("3EB0{a:016X}{:02X}", b & 0xff))
@@ -44,7 +37,6 @@ pub fn jid_of(chat: &str) -> Result<Jid, String> {
     jid::parse(chat).ok_or_else(|| "Invalid chat address".to_owned())
 }
 
-/// Our own account addresses, known once paired.
 #[derive(Clone, Default)]
 pub struct Own {
     pub pn: Option<String>,
@@ -64,7 +56,6 @@ impl Own {
     }
 }
 
-/// Chat flags that arrived (app-state sync) before the chat itself.
 #[derive(Clone, Copy, Default)]
 pub struct ChatFlags {
     pub pinned: Option<bool>,
@@ -117,22 +108,16 @@ pub struct Core {
     lids: Mutex<LidMap>,
     own: Mutex<Own>,
     writes: Mutex<()>,
-    /// chat -> user -> display name, for people typing now.
     typing: Mutex<HashMap<ChatId, HashMap<UserId, String>>>,
     deferred: Mutex<HashMap<ChatId, ChatFlags>>,
-    /// Our unacknowledged sends: message id -> chat.
     pub sending: Mutex<HashMap<String, ChatId>>,
-    /// Group read receipts seen so far.
     readers: Mutex<HashMap<MessageKey, HashSet<UserId>>>,
-    /// The address a group message's author used on the wire (LID or phone). Replies,
-    /// reactions and read receipts must echo it; storage only keeps the canonical form.
     wire_senders: Mutex<HashMap<MessageKey, String>>,
     linking: Mutex<Linking>,
 }
 
 #[derive(Default)]
 struct Linking {
-    /// Latest QR code and its expiry.
     qr: Option<(String, i64)>,
     by_code: bool,
 }
@@ -150,7 +135,6 @@ impl Core {
         Self {
             store,
             sink,
-            // Our own subdirectory, so logout never deletes files we did not create.
             media_dir: media_cache_dir.join("wa"),
             settings: Mutex::new(settings),
             lids: Mutex::default(),
@@ -176,7 +160,6 @@ impl Core {
         });
     }
 
-    /// Logs and reports a storage failure; the value on success.
     pub fn checked<T>(&self, result: Result<T, StorageError>) -> Option<T> {
         result
             .map_err(|error| {
@@ -226,8 +209,6 @@ impl Core {
         lock(&self.lids).pn_for(lid).is_some()
     }
 
-    /// Records a LID/phone pair and folds any chat already stored under the LID into the
-    /// phone-number chat.
     pub fn learn(&self, a: &Jid, b: &Jid) {
         let learned = {
             let mut lids = lock(&self.lids);
@@ -305,15 +286,12 @@ impl Core {
         self.checked(self.store.get_group(id)).flatten()
     }
 
-    /// Best display name for a user.
     pub fn name_of(&self, user: &str) -> String {
         self.contact(user)
             .and_then(|c| c.name.or(c.push_name))
             .unwrap_or_else(|| jid::fallback_name(user))
     }
 
-    /// Merges what we just learned about a person; `None` never erases a stored value. Renames
-    /// their direct chat when the display name changed.
     pub fn update_contact(&self, user: &str, name: Option<&str>, push_name: Option<&str>) {
         let keep = |new: Option<&str>| new.filter(|s| !s.is_empty()).map(str::to_owned);
         let (name, push_name) = (keep(name), keep(push_name));
@@ -382,7 +360,6 @@ impl Core {
         chat
     }
 
-    /// Creates the chat if needed, applies `change`, saves and announces it.
     pub fn upsert_chat(
         &self,
         id: &ChatId,
@@ -398,7 +375,6 @@ impl Core {
         Some(chat)
     }
 
-    /// Like [`Core::upsert_chat`] for existing chats only; `change` returns whether it changed.
     pub fn update_chat(&self, id: &ChatId, change: impl FnOnce(&mut ChatSummary) -> bool) {
         let _guard = lock(&self.writes);
         let Some(Some(mut chat)) = self.checked(self.store.get_chat(id)) else {
@@ -409,7 +385,6 @@ impl Core {
         }
     }
 
-    /// Sets pinned / muted / archived, remembering them for chats not stored yet.
     pub fn set_flags(&self, id: &ChatId, flags: ChatFlags) {
         {
             let _guard = lock(&self.writes);
@@ -473,7 +448,6 @@ impl Core {
         });
     }
 
-    /// A message arrived from `user`, so they stopped typing.
     pub fn stopped_typing(&self, chat: &ChatId, user: &UserId) {
         let was_typing = lock(&self.typing)
             .get(chat)
@@ -483,7 +457,6 @@ impl Core {
         }
     }
 
-    /// Rewrites the chat row's preview from its newest stored message.
     pub fn refresh_preview(&self, chat: &ChatId) {
         let Some(newest) = self.checked(self.store.list_messages(chat, None, 1)) else {
             return;
@@ -506,13 +479,11 @@ impl Core {
         }
     }
 
-    /// Announces an updated message and refreshes the chat's last-message preview.
     pub fn emit_message_and_preview(&self, chat: &ChatId, id: &MessageId) {
         self.emit_message(chat, id);
         self.refresh_preview(chat);
     }
 
-    /// Advances receipts of our messages and the chat row's tick.
     pub fn receipts(&self, chat: &ChatId, ids: &[MessageId], receipt: ReceiptState) {
         let mut changed = Vec::new();
         let mut newest = 0;
@@ -550,8 +521,6 @@ impl Core {
         });
     }
 
-    /// A group message is read only once every other participant has read it. Returns the ids
-    /// that reached that point; unknown membership never does.
     pub fn group_reads(&self, chat: &ChatId, ids: &[MessageId], reader: &UserId) -> Vec<MessageId> {
         let Some(group) = self.get_group(chat) else {
             return Vec::new();
@@ -568,8 +537,6 @@ impl Core {
             .collect()
     }
 
-    /// Where a downloaded or outgoing file lives. Ids come from the network, so the name is a
-    /// hash and the extension is restricted.
     pub fn media_path(&self, chat: &ChatId, id: &MessageId, extension: &str) -> PathBuf {
         let mut hasher = DefaultHasher::new();
         (chat, id).hash(&mut hasher);
@@ -588,8 +555,6 @@ impl Core {
             .join(format!("{:016x}.{extension}", hasher.finish()))
     }
 
-    /// Cached path for a chat or contact profile picture; hashing `pic_id` busts the UI image
-    /// cache automatically whenever a user changes their photo.
     pub fn avatar_path(&self, chat: &ChatId, pic_id: &str) -> PathBuf {
         let mut hasher = DefaultHasher::new();
         (chat.as_str(), pic_id).hash(&mut hasher);
@@ -598,7 +563,6 @@ impl Core {
             .join(format!("{:016x}.jpg", hasher.finish()))
     }
 
-    /// Updates a chat's cached avatar path (and the matching direct contact when applicable).
     pub fn set_avatar(&self, chat: &ChatId, path: Option<PathBuf>) {
         self.update_chat(chat, |summary| {
             if summary.avatar_path == path {
@@ -652,7 +616,6 @@ impl Core {
             .unwrap_or_else(|| message.sender_id.0.clone())
     }
 
-    /// A new QR code from the server. Not shown while the user is linking by pairing code.
     pub fn show_qr(&self, data: String, expires_at: i64) {
         let by_code = {
             let mut linking = lock(&self.linking);
@@ -667,8 +630,6 @@ impl Core {
         }
     }
 
-    /// Switches the linking screen to or from pairing-code mode. Leaving it brings the
-    /// current QR code back.
     pub fn link_by_code(&self, by_code: bool) {
         let qr = {
             let mut linking = lock(&self.linking);
@@ -691,7 +652,6 @@ impl Core {
         *lock(&self.linking) = Linking::default();
     }
 
-    /// Logout: removes every trace of the account except settings.
     pub fn wipe(&self) {
         {
             let _guard = lock(&self.writes);
@@ -713,7 +673,6 @@ impl Core {
     }
 }
 
-/// Copies a message into the chat row's "last message" fields.
 pub fn set_last(chat: &mut ChatSummary, message: &MessageItem) {
     chat.last_message_preview = if message.deleted {
         "This message was deleted".to_owned()

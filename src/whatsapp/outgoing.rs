@@ -1,5 +1,3 @@
-//! Outgoing messages: building protobufs, sending, retrying and forwarding.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,14 +20,12 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const NOT_CONNECTED: &str = "Not connected to WhatsApp";
 
-/// A message ready for the wire.
 pub struct Delivery {
     pub chat: ChatId,
     pub id: MessageId,
     pub message: wa::Message,
 }
 
-/// Stores a new outgoing message as `Pending` and announces it.
 fn record(core: &Core, item: &MessageItem, raw: Option<&wa::Message>) -> Option<()> {
     core.checked(core.store.upsert_message(item))?;
     if let Some(raw) = raw {
@@ -87,7 +83,6 @@ pub fn raw_message(core: &Core, chat: &ChatId, id: &MessageId) -> Option<wa::Mes
     codec::message_decode(&raw).ok()
 }
 
-/// The `ContextInfo` that makes a message a reply.
 fn reply_context(
     core: &Core,
     chat: &ChatId,
@@ -135,10 +130,8 @@ pub fn text(
     })
 }
 
-/// Marks the message sent or failed once the server answered.
 pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Delivery) {
     let Delivery { chat, id, message } = delivery;
-    // Deleted while it was waiting (or uploading): do not send it.
     if core.checked(core.store.get_message(&chat, &id)) == Some(None) {
         lock(&core.sending).remove(id.as_str());
         return;
@@ -217,7 +210,6 @@ pub fn mime_for(path: &Path, kind: OutgoingMediaKind) -> &'static str {
     }
 }
 
-/// Pixel size of a PNG, GIF or JPEG, so recipients can lay the bubble out before downloading.
 pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let be16 = |i: usize| {
         Some(u32::from(u16::from_be_bytes(
@@ -245,7 +237,6 @@ pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
             return None;
         }
         let marker = *bytes.get(at + 1)?;
-        // Start-of-frame markers, excluding DHT, JPG and DAC.
         if (0xc0..=0xcf).contains(&marker) && ![0xc4, 0xc8, 0xcc].contains(&marker) {
             return Some((be16(at + 7)?, be16(at + 5)?));
         }
@@ -259,7 +250,6 @@ pub struct Attachment {
     pub kind: OutgoingMediaKind,
     pub caption: Option<String>,
     pub reply_to: Option<MessageId>,
-    /// `(duration seconds, waveform)` for voice notes.
     pub voice: Option<(u32, Vec<u8>)>,
 }
 
@@ -312,8 +302,6 @@ fn build_attachment_kind(
     }
 }
 
-/// Copies the file into the cache (so retries survive the original moving), records the
-/// `Pending` message, then uploads it. `None` when there is nothing left to send.
 pub async fn attachment(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
@@ -371,7 +359,6 @@ pub async fn attachment(
     upload(&core, client.as_deref(), &item).await
 }
 
-/// Uploads a recorded message's file and builds its protobuf.
 async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) -> Option<Delivery> {
     let built = async {
         let client = client.ok_or(NOT_CONNECTED)?;
@@ -419,7 +406,6 @@ async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) -> Opt
     }
 }
 
-/// Protobuf structs are non-exhaustive: every one is `default()` plus assignments.
 fn media_message(
     kind: &MessageKind,
     up: UploadResponse,
@@ -503,7 +489,6 @@ fn media_message(
     Some(message)
 }
 
-/// Resends a failed message (or one left `Pending` by an earlier run).
 pub async fn retry(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
@@ -528,7 +513,6 @@ pub async fn retry(
     }
 }
 
-/// Records one forwarded copy per message and destination.
 pub fn forward(
     core: &Core,
     from: &ChatId,

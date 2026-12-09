@@ -1,9 +1,3 @@
-//! The worker loop: owns the client session and dispatches commands.
-//!
-//! Three kinds of task keep the loop responsive: the **pump** applies protocol events in
-//! order, the **outbox** performs sends and server actions in order, and slow transfers and
-//! lookups run on their own.
-
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -26,19 +20,15 @@ use crate::bridge::{BackendEvent, OutgoingMediaKind, UiCommand, WorkerBridge};
 use crate::domain::{AuthPrompt, ChatFilter, ChatId, ConnectionState, MessageId};
 use crate::storage::ChatStore;
 
-/// History sync is over when no chunk arrived for this long.
 const SYNC_IDLE: Duration = Duration::from_secs(20);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
-/// Cap parallel profile picture lookups so we don't trip WhatsApp rate limits.
 const AVATAR_CONCURRENCY: usize = 4;
 const AVATAR_BATCH_LIMIT: usize = 80;
 
-/// The library calls this inline, so pushing into an unbounded channel keeps events ordered.
 struct Forward(mpsc::UnboundedSender<Arc<Event>>);
 
 impl EventHandler for Forward {
     fn handle_event(&self, event: Arc<Event>) {
-        // Fails only while the session is being torn down.
         let _ = self.0.send(event);
     }
 }
@@ -52,7 +42,6 @@ struct Session {
     pump: JoinHandle<()>,
     outbox: mpsc::UnboundedSender<Job>,
     outbox_task: JoinHandle<()>,
-    /// The library stopped reconnecting.
     ended: bool,
 }
 
@@ -63,9 +52,7 @@ struct Worker {
     session_db: PathBuf,
     session: Option<Session>,
     signals: mpsc::UnboundedSender<(u64, Signal)>,
-    /// Counts sessions, so signals from a replaced one are ignored.
     generation: u64,
-    /// Transfers and lookups; dropped with the session.
     tasks: JoinSet<()>,
     downloads: Downloads,
     avatar_checked: HashSet<ChatId>,
@@ -135,7 +122,6 @@ async fn pump(
         let Some(event) = event else { break };
         learn_identities(&core, &client, &event).await;
         let results = if matches!(&*event, Event::HistorySync(_)) {
-            // Inflating and storing a chunk is CPU and disk heavy.
             let core = core.clone();
             tokio::task::spawn_blocking(move || ingest::handle(&core, &event))
                 .await
@@ -160,7 +146,6 @@ async fn pump(
     }
 }
 
-/// Ingestion is synchronous, so look up what it will need from the session store first.
 async fn learn_identities(core: &Core, client: &Client, event: &Event) {
     if core.own().pn.is_none() {
         core.set_own(client.pn().as_ref(), client.lid().as_ref());
@@ -278,8 +263,6 @@ impl Worker {
             .map(|s| s.client.clone())
     }
 
-    /// Runs after every job queued before it. Without a session it runs at once and reports
-    /// that it is offline.
     fn enqueue(&mut self, job: impl Future<Output = ()> + Send + 'static) {
         match &self.session {
             Some(session) => {
@@ -298,7 +281,6 @@ impl Worker {
         }
     }
 
-    /// For sends that upload first: the upload runs alongside, the send joins the outbox.
     fn prepare_then_send(
         &mut self,
         prepare: impl Future<Output = Option<outgoing::Delivery>> + Send + 'static,
@@ -404,7 +386,6 @@ impl Worker {
         }
     }
 
-    /// `drain` lets queued sends finish first (shutdown); otherwise they are dropped.
     async fn end_session(&mut self, drain: bool) {
         let Some(session) = self.session.take() else {
             self.tasks.shutdown().await;
@@ -419,7 +400,6 @@ impl Worker {
             mut outbox_task,
             ..
         } = session;
-        // Transfers hold outbox senders, so they go first or the queue never closes.
         self.tasks.shutdown().await;
         lock(&self.downloads).clear();
         self.avatar_checked.clear();
@@ -431,7 +411,6 @@ impl Worker {
         {
             outbox_task.abort();
         }
-        // The pump finishes its current event, so nothing writes after this returns.
         let _ = stop.send(());
         let _ = pump.await;
         drop(client);
@@ -563,7 +542,6 @@ impl Worker {
                 core.link_by_code(false);
             }
             UiCommand::Logout => self.logout().await,
-            // Handled by the loop.
             UiCommand::Shutdown => {}
 
             UiCommand::LoadChats { filter } => {

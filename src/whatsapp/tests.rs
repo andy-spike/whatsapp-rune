@@ -1,5 +1,3 @@
-//! Pipeline tests against an in-memory [`ChatStore`], with no network.
-
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -342,7 +340,6 @@ fn a_new_message_updates_the_chat_and_notifies_once() {
     );
     assert_eq!(rig.chat(ANA).unread_count, 1);
 
-    // Muted chats stay quiet.
     rig.core.set_flags(
         &ChatId::new(ANA),
         ChatFlags {
@@ -406,10 +403,8 @@ fn lid_and_phone_addresses_share_one_chat() {
         sender_alt: alt,
         from_me: false,
     };
-    // First contact without a mapping lands under the LID...
     rig.receive(by_lid("M1", None), wa::Message::text("one"));
     assert_eq!(rig.store.list_chats(ChatFilter::All).unwrap().len(), 1);
-    // ...and is folded into the phone-number chat once the mapping shows up.
     rig.receive(by_lid("M2", Some(ANA)), wa::Message::text("two"));
     rig.receive(by_lid("M3", None), wa::Message::text("three"));
     let chats = rig.store.list_chats(ChatFilter::All).unwrap();
@@ -423,7 +418,6 @@ fn lid_and_phone_addresses_share_one_chat() {
 fn history_sync_ingests_conversations_and_keeps_early_flags() {
     let rig = Rig::new();
     let chat = ChatId::new(ANA);
-    // App state can arrive before the history does.
     rig.core.set_flags(
         &chat,
         ChatFlags {
@@ -448,7 +442,6 @@ fn history_sync_ingests_conversations_and_keeps_early_flags() {
     conversation.name = Some("Ana Pérez".into());
     conversation.unread_count = Some(2);
     conversation.mute_end_time = Some(u64::MAX);
-    // Newest first, as phones send it.
     conversation.messages = vec![
         entry("H3", 300, revoke("H2")),
         entry("H2", 200, wa::Message::text("second")),
@@ -603,10 +596,8 @@ fn set_avatar_persists_on_chat_and_contact() {
         .iter()
         .any(|e| matches!(e, BackendEvent::ContactInfoLoaded(c) if c.avatar_path == Some(path.clone()))));
 
-    // A different picture ID produces a distinct cache path so Rune's ImageCache refreshes.
     assert_ne!(rig.core.avatar_path(&chat, "pic-2"), path);
 
-    // Clearing the avatar removes it from both chat and contact.
     rig.core.set_avatar(&chat, None);
     assert_eq!(rig.chat(ANA).avatar_path, None);
     assert_eq!(rig.core.contact(ANA).and_then(|c| c.avatar_path), None);

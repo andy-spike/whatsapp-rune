@@ -1,10 +1,3 @@
-//! The running desktop app: lifecycle hooks, the per-frame `poll`, and the glue between the UI
-//! state and the worker, notifications, tray, audio playback and voice recording.
-//!
-//! Everything that is not plain UI state lives in a thread-local [`DesktopRuntime`] on the UI
-//! thread. It is created by [`start`] (from `App::on_ready`, which headless `--snap` runs skip),
-//! so snapshots and unit tests never touch the network, D-Bus or audio hardware.
-
 pub mod demo;
 
 use std::cell::RefCell;
@@ -25,9 +18,7 @@ use crate::storage::SqliteChatStore;
 use crate::ui::{AppUiState, VoiceRecordingAction};
 use crate::whatsapp::{self, WorkerConfig};
 
-/// Media cache cap; older files are pruned in the background at startup.
 pub const MEDIA_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
-/// Recorder level/timer refresh while recording (~30 Hz).
 const RECORDING_TICK: Duration = Duration::from_millis(33);
 
 static WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
@@ -36,7 +27,6 @@ thread_local! {
     static RUNTIME: RefCell<Option<DesktopRuntime>> = const { RefCell::new(None) };
 }
 
-/// Desktop services owned by the UI thread.
 pub struct DesktopRuntime {
     handle: AppHandle<AppUiState>,
     notifier: Option<DesktopNotifier>,
@@ -46,19 +36,14 @@ pub struct DesktopRuntime {
     playback: AudioPlayback,
     recorder: VoiceRecorder,
     events: Vec<BackendEvent>,
-    /// Last `(unread, connected, visible)` pushed to the tray and badge.
     tray_state: Option<(u32, bool, bool)>,
     last_active_chat: Option<ChatId>,
-    /// What `playback` is playing (or waiting to download).
     playing: Option<(ChatId, MessageId)>,
     download_requested: Option<(ChatId, MessageId)>,
-    /// Chat (and quoted message) a recording in progress belongs to.
     recording_chat: Option<ChatId>,
     recording_secs: u32,
-    /// The next window close hides to the tray even without the setting (tray menu "Hide").
     hiding: bool,
     shut_down: bool,
-    /// Set by `ImageCache`'s waker so newly decoded avatars/photos always trigger a repaint.
     images_dirty: Arc<AtomicBool>,
 }
 
@@ -113,7 +98,6 @@ fn init_worker_and_cache(wake: &rune::Waker) -> (Option<AppBridge>, PathBuf, Opt
     }
 }
 
-/// Starts every background service. Call once, on the UI thread, after the first frame.
 pub fn start(handle: AppHandle<AppUiState>) {
     if RUNTIME.with(|rt| rt.borrow().is_some()) {
         return;
@@ -159,7 +143,6 @@ pub fn start(handle: AppHandle<AppUiState>) {
         });
     });
 
-    // The bridge and image cache move into state on the UI thread's next turn.
     handle.update(move |s: &mut AppUiState, _tx| {
         s.image_cache = Some(rune::ImageCache::new(image_wake));
         if let Some(app_bridge) = app_bridge {
@@ -172,7 +155,6 @@ pub fn start(handle: AppHandle<AppUiState>) {
     });
 }
 
-/// Waits up to `timeout` for the worker to finish after `Shutdown` (session database flush).
 pub fn join_worker(timeout: Duration) {
     let Some(worker) = WORKER.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         return;
@@ -186,17 +168,10 @@ pub fn join_worker(timeout: Duration) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// AppSpec / App hooks
-// ---------------------------------------------------------------------------------------------
-
-/// `AppSpec::poll`. Does nothing without a runtime (headless) and nothing at rest: every
-/// branch only acts on a queued event or a state transition.
 pub fn poll(s: &mut AppUiState, _t: f64, tx: &mut Tx) -> bool {
     with_runtime(|rt| rt.poll(s, tx)).unwrap_or(false)
 }
 
-/// `App::on_focus`.
 pub fn on_focus(s: &mut AppUiState, focused: bool, _tx: &mut Tx) {
     if s.window_focused == focused {
         return;
@@ -215,18 +190,14 @@ pub fn on_focus(s: &mut AppUiState, focused: bool, _tx: &mut Tx) {
     s.dispatch(UiCommand::SetOnline(focused));
 }
 
-/// `App::on_visibility`.
 pub fn on_visibility(s: &mut AppUiState, visible: bool, tx: &mut Tx) {
     s.window_visible = visible;
     tx.request_poll();
 }
 
-/// `App::on_close`: hide to the tray when it is enabled and a tray host shows the icon,
-/// otherwise shut down.
 pub fn on_close(s: &mut AppUiState, tx: &mut Tx) {
     let keep = with_runtime(|rt| {
         let hiding = std::mem::take(&mut rt.hiding);
-        // `None` means the host has not answered yet; only `Some(false)` is a known miss.
         let tray_shown = rt.tray.as_ref().is_some_and(|t| t.host_shown() != Some(false));
         tray_shown && (hiding || s.settings.keep_running_in_tray)
     })
@@ -241,7 +212,6 @@ pub fn on_close(s: &mut AppUiState, tx: &mut Tx) {
     }
 }
 
-/// `App::on_quit`: every quit path ends the worker cleanly.
 pub fn on_quit(s: &mut AppUiState, _tx: &mut Tx) {
     shutdown(s);
 }
@@ -296,7 +266,6 @@ impl DesktopRuntime {
             let logged_out = matches!(event, BackendEvent::LoggedOut);
             s.apply_event(event);
             if logged_out {
-                // The worker dropped its session; start a new one so a fresh QR code appears.
                 s.dispatch(UiCommand::Connect);
             }
         }
@@ -348,7 +317,6 @@ impl DesktopRuntime {
                 TrayAction::HideWindow => false,
                 TrayAction::ToggleWindow => !(s.window_visible && s.window_focused),
                 TrayAction::Quit => {
-                    // `on_quit` sends `Shutdown`.
                     tx.quit();
                     continue;
                 }
@@ -390,8 +358,6 @@ impl DesktopRuntime {
         s.playing_audio = None;
     }
 
-    /// Starts, switches or stops playback to follow `s.playing_audio`, and clears it once the
-    /// clip ends (the player wakes the UI then).
     fn sync_playback(&mut self, s: &mut AppUiState) -> bool {
         if s.playing_audio != self.playing {
             self.playback.stop();
@@ -441,7 +407,6 @@ impl DesktopRuntime {
         }
     }
 
-    /// Drives the recorder from `s.recording_voice` and the bar's Send / Cancel choice.
     fn sync_recording(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
         match (s.recording_voice, self.recorder.is_recording()) {
             (true, false) => self.start_recording(s, tx),

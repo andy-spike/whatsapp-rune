@@ -1,8 +1,3 @@
-//! Voice note recording.
-//!
-//! `rune::Recorder` only records on macOS (and from a `FakeMicrophone`). Everywhere else this
-//! captures PCM with `rune::AudioInputStream` and writes the WAV itself.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,47 +10,36 @@ use rune::{
 use super::cache::{WAVEFORM_BINS, compute_waveform, save_temp_attachment, unique_path};
 use super::{MediaError, Result};
 
-/// Capture rate: WhatsApp voice notes are 16 kHz mono.
 const SAMPLE_RATE: u32 = 16_000;
-/// Longest note kept in memory; later audio is dropped.
 const MAX_SAMPLES: usize = SAMPLE_RATE as usize * 60 * 15;
-/// Samples per live waveform measurement (100 ms).
 const BLOCK: usize = SAMPLE_RATE as usize / 10;
-/// Anything shorter is an accidental tap.
 const MIN_SECS: f64 = 0.5;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedVoiceNote {
-    /// `.m4a` or `.wav`: see the [module docs](super).
     pub path: PathBuf,
     pub duration_secs: u32,
-    /// [`WAVEFORM_BINS`] values in `0..=100`.
     pub waveform: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordingPhase {
-    /// Waiting for permission or the device.
     Starting,
     Recording,
-    /// Capture ended early (device lost, length limit, ...). Finish to keep it, or cancel.
     Interrupted(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordingStatus {
     pub phase: RecordingPhase,
-    /// Input level, `0.0..=1.0`.
     pub level: f32,
     pub elapsed_secs: f32,
-    /// The whole recording so far in [`WAVEFORM_BINS`] bars.
     pub waveform: Vec<u8>,
 }
 
 #[derive(Default)]
 struct Capture {
     samples: Vec<f32>,
-    /// RMS of each complete [`BLOCK`].
     blocks: Vec<f32>,
 }
 
@@ -77,7 +61,6 @@ fn lock(capture: &Mutex<Capture>) -> MutexGuard<'_, Capture> {
 }
 
 enum Source {
-    /// Encodes and writes the file itself. `levels` collects one RMS value per poll.
     Rune {
         recorder: Recorder,
         levels: Vec<f32>,
@@ -95,10 +78,6 @@ enum Input {
     Synthetic(Arc<Mutex<Option<rune::AudioInputFeeder>>>),
 }
 
-/// Records one voice note at a time into `cache_dir`. Dropping it discards a recording in
-/// progress. While recording, call [`poll`](Self::poll) about every 33 ms.
-///
-/// Headless Rune runs never open the real microphone.
 pub struct VoiceRecorder {
     cache_dir: PathBuf,
     input: Input,
@@ -110,7 +89,6 @@ impl VoiceRecorder {
         Self::with_input(cache_dir.into(), Input::Device)
     }
 
-    /// Records from a fake microphone. Its elapsed time follows Rune's virtual clock.
     pub fn fake(cache_dir: impl Into<PathBuf>, microphone: FakeMicrophone) -> Self {
         Self::with_input(cache_dir.into(), Input::Fake(microphone))
     }
@@ -127,7 +105,6 @@ impl VoiceRecorder {
         self.active.is_some()
     }
 
-    /// Fails when there is no microphone, access is denied, or one is already recording.
     pub fn start(&mut self) -> Result<()> {
         if self.active.is_some() {
             return Err(MediaError::AlreadyRecording);
@@ -169,7 +146,6 @@ impl VoiceRecorder {
         })
     }
 
-    /// `None` when not recording.
     pub fn poll(&mut self) -> Option<RecordingStatus> {
         let status = match self.active.as_mut()? {
             Source::Rune { recorder, levels } => {
@@ -216,7 +192,6 @@ impl VoiceRecorder {
         Some(status)
     }
 
-    /// Discards the recording and its file. Does nothing when not recording.
     pub fn cancel(&mut self) {
         match self.active.take() {
             Some(Source::Rune { recorder, .. }) => recorder.cancel(),
@@ -225,7 +200,6 @@ impl VoiceRecorder {
         }
     }
 
-    /// Stops and saves the note. [`MediaError::TooShort`] leaves no file behind.
     pub fn finish(&mut self) -> Result<RecordedVoiceNote> {
         match self.active.take().ok_or(MediaError::NotRecording)? {
             Source::Rune { recorder, .. } => {
@@ -256,7 +230,6 @@ impl VoiceRecorder {
 
 impl Drop for VoiceRecorder {
     fn drop(&mut self) {
-        // A dropped `rune::Recorder` would otherwise keep its file.
         self.cancel();
     }
 }
@@ -281,7 +254,6 @@ fn read_note(path: &Path, seconds: f64) -> Result<RecordedVoiceNote> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
-    // Both recorder formats are mono.
     let clip = AudioClip::from_file(path)?;
     Ok(RecordedVoiceNote {
         path: path.to_path_buf(),
@@ -294,7 +266,6 @@ fn whole_secs(seconds: f64) -> u32 {
     (seconds.round() as u32).max(1)
 }
 
-/// A mono 16-bit PCM WAV file. Callers keep `samples` far below the 4 GiB format limit.
 pub(crate) fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
     let data = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + samples.len() * 2);
@@ -302,8 +273,8 @@ pub(crate) fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
     out.extend_from_slice(&(36 + data).to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
     out.extend_from_slice(&16_u32.to_le_bytes());
-    out.extend_from_slice(&1_u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&1_u16.to_le_bytes()); // mono
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
     out.extend_from_slice(&rate.to_le_bytes());
     out.extend_from_slice(&(rate * 2).to_le_bytes());
     out.extend_from_slice(&2_u16.to_le_bytes());
@@ -397,8 +368,6 @@ mod tests {
         assert_eq!(files(&dir), 0);
     }
 
-    // Without a headless Rune runtime the virtual clock stands still, so these cover state
-    // changes; the synthetic tests above cover captured audio.
     #[test]
     fn fake_microphone_state_changes() {
         let dir = TestDir::new();

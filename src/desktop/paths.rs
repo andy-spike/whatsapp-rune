@@ -1,5 +1,3 @@
-//! XDG base directories.
-
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -12,21 +10,17 @@ use super::APP_ID;
 pub struct AppPaths {
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
-    /// Our chats and messages.
     pub app_db: PathBuf,
-    /// `whatsapp-rust`'s session store. Always a different file from `app_db`.
     pub session_db: PathBuf,
     pub media_cache_dir: PathBuf,
 }
 
 impl AppPaths {
-    /// Reads the environment only; call [`Self::ensure_dirs`] before opening anything.
     pub fn resolve() -> io::Result<Self> {
         Self::resolve_from(|key| std::env::var_os(key))
     }
 
     fn resolve_from(var: impl Fn(&str) -> Option<OsString>) -> io::Result<Self> {
-        // The XDG spec says to ignore empty and relative values.
         let absolute = |key: &str| var(key).map(PathBuf::from).filter(|p| p.is_absolute());
         let base = |xdg: &str, fallback: &str| {
             absolute(xdg)
@@ -50,7 +44,6 @@ impl AppPaths {
         })
     }
 
-    /// Creates the directories, readable by the owner only (they hold keys and messages).
     pub fn ensure_dirs(&self) -> io::Result<()> {
         for dir in [&self.data_dir, &self.cache_dir, &self.media_cache_dir] {
             create_private_dir(dir)?;
@@ -64,7 +57,6 @@ pub(super) fn create_private_dir(dir: &Path) -> io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
-    // Tighten a directory that already existed.
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
 }
 

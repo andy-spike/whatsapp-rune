@@ -1,8 +1,3 @@
-//! Everything else the UI asks for: queries, message and chat actions, downloads and lookups.
-//!
-//! Actions that change local state do so before returning, so the UI reacts at once even
-//! while the outbox is busy; the returned future is the server half.
-
 use std::future::Future;
 use std::sync::Arc;
 
@@ -24,7 +19,6 @@ use crate::domain::{
     MessageId, MessageItem, MessageKind, PresenceState, Reaction, ReceiptState, UserId,
 };
 
-/// Runs a server call that requires a live client, reporting offline or server errors.
 async fn run_remote<F, Fut>(
     core: &Core,
     client: Option<Arc<Client>>,
@@ -55,8 +49,6 @@ pub fn offline(core: &Core, chat: &ChatId, what: &str) {
         format!("Could not {what}: {NOT_CONNECTED}"),
     );
 }
-
-// ---- queries ----
 
 pub fn load_messages(
     core: &Core,
@@ -94,7 +86,6 @@ pub fn load_around(core: &Core, chat: ChatId, anchor: MessageId, limit: usize) {
     else {
         return;
     };
-    // The store only pages backwards, so walk from the newest message down to the anchor.
     let mut newer: Vec<MessageItem> = Vec::new();
     let mut before = None;
     loop {
@@ -129,9 +120,6 @@ pub fn search(core: &Core, request_id: u64, query: &str, chat: Option<&ChatId>, 
     }
 }
 
-// ---- message actions ----
-
-/// Owned parts of a [`MessageRef`].
 struct Target {
     chat: Jid,
     id: whatsapp_rust::MessageId,
@@ -246,8 +234,6 @@ pub fn delete_message(
     for_everyone: bool,
 ) -> impl Future<Output = ()> + Send + 'static {
     let message = core.get_message(&chat, &id);
-    // A message that never left this device only needs removing here. One still in flight
-    // is revoked after it goes out.
     let unsent = message.as_ref().is_some_and(|m| {
         m.outgoing
             && match m.receipt {
@@ -335,9 +321,6 @@ pub fn set_starred(
     }
 }
 
-// ---- chat actions ----
-
-/// Read receipts still to send: per sender, since groups address them that way.
 type Unread = Vec<(Option<String>, Vec<String>)>;
 
 fn mark_read_locally(core: &Core, chat: &ChatId) -> Option<Unread> {
@@ -378,7 +361,6 @@ pub fn mark_read(
 ) -> impl Future<Output = ()> + Send + 'static {
     let unread = mark_read_locally(&core, &chat);
     async move {
-        // Opening a chat while offline is normal: no error, the phone stays unread.
         let (Some(by_sender), Some(client), Ok(address)) = (unread, client, jid_of(chat.as_str()))
         else {
             return;
@@ -504,9 +486,6 @@ pub fn delete_chat(
     }
 }
 
-// ---- presence ----
-
-/// Ephemeral signals: failures are not worth telling the user about.
 pub async fn set_typing(client: Arc<Client>, chat: ChatId, state: PresenceState) {
     let Ok(address) = jid_of(chat.as_str()) else {
         return;
@@ -544,8 +523,6 @@ pub async fn subscribe_presence(client: Arc<Client>, chat: ChatId) {
         tracing::debug!(%error, "presence subscription failed");
     }
 }
-
-// ---- media ----
 
 fn downloadable(message: &wa::Message) -> Option<&dyn Downloadable> {
     let base = message.get_base_message();
@@ -630,7 +607,6 @@ pub async fn download(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId
             .download(source, DownloadLimits::default())
             .await
             .map_err(|e| e.to_string())?;
-        // Write aside and rename, so a crash never leaves a truncated file marked ready.
         let partial = path.with_extension("part");
         tokio::fs::create_dir_all(&core.media_dir)
             .await
@@ -647,8 +623,6 @@ pub async fn download(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId
         Err(error) => media_status(&core, &chat, &id, MediaStatus::Failed(error), None),
     }
 }
-
-// ---- lookups ----
 
 pub async fn group_info(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId) {
     if let Some(cached) = core.get_group(&chat) {
@@ -737,10 +711,8 @@ pub async fn contact_info(core: Arc<Core>, client: Option<Arc<Client>>, user: Us
     }
 }
 
-/// Maximum accepted profile picture download size (5 MiB).
 const MAX_AVATAR_BYTES: usize = 5 * 1024 * 1024;
 
-/// Looks up and caches a contact or group profile picture without surfacing noisy UI errors.
 pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, full: bool) {
     let raw = chat.as_str();
     if raw.is_empty() || raw.ends_with("@broadcast") || raw.ends_with("@newsletter") {

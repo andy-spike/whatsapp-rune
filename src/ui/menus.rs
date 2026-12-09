@@ -1,8 +1,3 @@
-//! Context menus, reaction picker, forward dialog and toast stack (owned by Wave 2C).
-//!
-//! Everything here renders into the overlay layer the app appends to its root
-//! ([`overlays_view`]). Every surface dismisses with Escape or an outside click.
-
 use rune::{Cursor, Cx, El, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, Checkbox, Dialog, MenuItem, TextInput, Toast, ToastRegion, context_menu,
@@ -19,13 +14,11 @@ use crate::ui::format::now_ts;
 use crate::ui::state::{AppUiState, ContextMenuTarget, ForwardDialogState};
 use crate::ui::widgets::{chat_avatar, icon_disc, row_surface};
 
-/// WhatsApp's six quick reactions.
 pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
 const EIGHT_HOURS: i64 = 8 * 60 * 60;
 const ONE_WEEK: i64 = 7 * 24 * 60 * 60;
 
-/// Context menu, quick reaction picker, forward dialog and toasts, pushed onto `layer`.
 pub fn overlays_view(
     s: &AppUiState,
     t: &WhatsAppTheme,
@@ -38,11 +31,6 @@ pub fn overlays_view(
     toast_overlay(s, t, layer);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Shared chat actions (also used by the info drawer)
-// ---------------------------------------------------------------------------------------------
-
-/// Pins or unpins `chat`, updating the list at once and telling the backend.
 pub fn set_pinned(s: &mut AppUiState, chat: &ChatId, pinned: bool) {
     if let Some(c) = s.chat_mut(chat) {
         c.pinned = pinned;
@@ -54,7 +42,6 @@ pub fn set_pinned(s: &mut AppUiState, chat: &ChatId, pinned: bool) {
     });
 }
 
-/// Mutes `chat` until `until` (Unix seconds, or [`MUTED_FOREVER`]); `None` unmutes.
 pub fn set_muted(s: &mut AppUiState, chat: &ChatId, until: Option<i64>) {
     if let Some(c) = s.chat_mut(chat) {
         c.muted_until = until;
@@ -75,7 +62,6 @@ pub fn set_archived(s: &mut AppUiState, chat: &ChatId, archived: bool) {
     });
 }
 
-/// The message's text body or caption, when it has one.
 pub fn message_text(msg: &MessageItem) -> Option<String> {
     if msg.deleted {
         return None;
@@ -90,15 +76,10 @@ pub fn message_text(msg: &MessageItem) -> Option<String> {
     .filter(|t| !t.is_empty())
 }
 
-// ---------------------------------------------------------------------------------------------
-// Context menu
-// ---------------------------------------------------------------------------------------------
-
 fn close_menu(s: &mut AppUiState) {
     s.context_menu = None;
 }
 
-/// A menu entry that closes the context menu after running `action`.
 fn menu_action(
     label: impl Into<String>,
     key: &'static str,
@@ -138,7 +119,6 @@ fn context_menu_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
     m.build_overlay(&t.kit, layer);
 }
 
-/// `None` entries are separators.
 fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
     let mut items = Vec::new();
     if let Some(c) = s.chats.iter().find(|c| &c.id == chat) {
@@ -297,10 +277,6 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
     items
 }
 
-// ---------------------------------------------------------------------------------------------
-// Quick reaction picker
-// ---------------------------------------------------------------------------------------------
-
 fn close_reactions(s: &mut AppUiState) {
     s.reaction_picker_for = None;
 }
@@ -321,7 +297,6 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
     for (i, emoji) in QUICK_REACTIONS.iter().enumerate() {
         let mine = current.as_deref() == Some(*emoji);
         let (c, m) = (chat.clone(), id.clone());
-        // Picking your current reaction again removes it, as on the phone.
         let send = if mine {
             String::new()
         } else {
@@ -378,11 +353,6 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// Forward dialog
-// ---------------------------------------------------------------------------------------------
-
-/// Opens the forward dialog for `message_ids` with the search field focused.
 pub fn open_forward_dialog(s: &mut AppUiState, from_chat: ChatId, message_ids: Vec<MessageId>) {
     let mut query = TextEdit::default();
     query.focused = true;
@@ -398,7 +368,6 @@ fn close_forward(s: &mut AppUiState) {
     s.forward_dialog = None;
 }
 
-/// Non-archived chats in list order, filtered by the dialog's query.
 pub fn forward_candidates<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ChatSummary> {
     let q = query.trim().to_lowercase();
     let mut list: Vec<&ChatSummary> = s
@@ -419,7 +388,6 @@ fn submit_forward(s: &mut AppUiState) {
         s.forward_dialog = Some(fd);
         return;
     }
-    // Keep the chat list's order so the backend forwards predictably.
     let mut to: Vec<ChatId> = s
         .chats
         .iter()
@@ -460,7 +428,6 @@ fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         .width(None)
         .on_edit(|s: &mut AppUiState| match s.forward_dialog {
             Some(ref mut fd) => &mut fd.query,
-            // Unreachable while the field is mounted; a harmless scratch buffer otherwise.
             None => &mut s.emoji_search,
         })
         .on_submit(|s: &mut AppUiState, _tx| submit_forward(s))
@@ -561,10 +528,6 @@ fn forward_row(s: &AppUiState, chat: &ChatSummary, checked: bool, t: &WhatsAppTh
             ),
         )
 }
-
-// ---------------------------------------------------------------------------------------------
-// Toasts
-// ---------------------------------------------------------------------------------------------
 
 fn toast_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     if s.toasts.is_empty() {
@@ -916,7 +879,6 @@ mod tests {
 
         click(&mut rt, "fwd-team@g.us");
         assert_eq!(rt.state.forward_dialog.as_ref().unwrap().selected.len(), 1);
-        // The checkbox itself toggles exactly once (no double toggle through the row).
         click(&mut rt, "fwd-alice@s.whatsapp.net/control");
         assert_eq!(rt.state.forward_dialog.as_ref().unwrap().selected.len(), 2);
         click(&mut rt, "fwd-alice@s.whatsapp.net/control");

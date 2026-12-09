@@ -1,6 +1,3 @@
-//! Root composition: linking screen or the three-pane desktop shell, plus every overlay, and the
-//! window-wide keyboard shortcuts.
-
 use rune::{Cx, El, Key, KeyEvent, Tx, col, el, row};
 use rune_kit::{IconButton, IconButtonVariant};
 
@@ -10,11 +7,9 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::state::AppUiState;
 use crate::ui::{chat, info_drawer, linking, media, menus, search, settings, sidebar};
 
-/// Sidebar width in points; the chat pane takes the rest.
 pub const SIDEBAR_WIDTH: f32 = 380.0;
 pub const DROP_ZONE_KEY: &str = "chat-drop-zone";
 
-/// Whether the QR / phone-pairing screen replaces the shell.
 pub fn shows_linking(s: &AppUiState) -> bool {
     s.chats.is_empty()
         && (matches!(s.connection, ConnectionState::Unlinked | ConnectionState::Linking)
@@ -106,7 +101,6 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
     shell
 }
 
-/// Sends each dropped file to the active chat; the pending reply quotes the first one.
 pub fn send_dropped_files(s: &mut AppUiState, paths: &[std::path::PathBuf]) {
     let Some(chat) = s.active_chat.clone() else {
         return;
@@ -127,7 +121,6 @@ fn toggle_settings(s: &mut AppUiState) {
     if s.settings_open {
         settings::close(s);
     } else {
-        // One modal at a time: settings replaces the switcher.
         search::close_switcher(s);
         s.settings_open = true;
     }
@@ -144,7 +137,6 @@ fn toggle_switcher(s: &mut AppUiState) {
     }
 }
 
-/// Closes the topmost open overlay. False when nothing was open.
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
     if s.lightbox.is_some() {
         media::close_lightbox(s);
@@ -168,8 +160,6 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
     true
 }
 
-/// Window-wide shortcuts, run before any element sees the key (`App::on_key_capture`).
-/// Returns true when the key was taken.
 pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     let m = ev.mods;
     let primary = m.cmd || m.ctrl;
@@ -272,7 +262,6 @@ mod tests {
 
     fn runtime(s: AppUiState) -> Runtime<AppUiState> {
         let mut rt = Runtime::new(s, root_view, (1200.0, 800.0), Env::new(true, 1.0));
-        // Headless runtimes have no capture phase; `on_key` hears the same keys here.
         rt.on_key = Some(handle_global_key);
         rt.frame(0.0);
         rt
@@ -304,7 +293,6 @@ mod tests {
         assert!(rt.state.settings_open);
         assert!(!rt.state.quick_switcher_open);
 
-        // Escape closes the topmost overlay first (context menu over the open info drawer).
         rt.update(|s, _| {
             s.settings_open = false;
             s.info_drawer_open = true;
@@ -314,7 +302,6 @@ mod tests {
         assert!(!rt.state.emoji_picker_open && rt.state.info_drawer_open);
         assert!(close_topmost_overlay(&mut rt.state));
         assert!(!rt.state.info_drawer_open);
-        // Nothing open: Escape falls through.
         assert!(!close_topmost_overlay(&mut rt.state));
     }
 

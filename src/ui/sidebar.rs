@@ -1,8 +1,3 @@
-//! Sidebar chat list view (owned by Wave 1C).
-//!
-//! Header (title, connection pill, quick-switcher and settings buttons), search field, filter
-//! pills, and a virtualized chat list (or inline search results while a search is active).
-
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -21,7 +16,6 @@ use crate::ui::format::{TICK_DOUBLE, TICK_SINGLE, format_chat_timestamp, now_ts}
 use crate::ui::state::{AppUiState, ContextMenuState, ContextMenuTarget};
 use crate::ui::widgets::{chat_avatar, row_surface};
 
-/// Estimated height of one chat row, for the virtual list.
 pub const ROW_HEIGHT: f32 = 72.0;
 const AVATAR: f32 = 46.0;
 
@@ -84,9 +78,6 @@ pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) 
         .child(body)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Header
-
 fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let k = &t.kit;
     let switcher = IconButton::new(&JUMP)
@@ -130,7 +121,6 @@ pub(crate) fn open_quick_switcher(s: &mut AppUiState) {
     s.quick_switcher_input.focused = true;
 }
 
-/// Label and dot colour for the connection pill.
 pub(crate) fn connection_label(state: &ConnectionState, t: &WhatsAppTheme) -> (String, Color) {
     match state {
         ConnectionState::Unlinked => ("Not linked".into(), t.text_secondary),
@@ -167,9 +157,6 @@ fn connection_pill(state: &ConnectionState, t: &WhatsAppTheme) -> El {
     pill
 }
 
-// ---------------------------------------------------------------------------------------------
-// Search & filters
-
 fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let input = TextInput::new(&s.search_input)
         .placeholder("Search or start a new chat")
@@ -197,13 +184,11 @@ fn run_search(s: &mut AppUiState) {
     s.trigger_search(query, None);
 }
 
-/// Empties the search field and returns the sidebar to the chat list.
 pub(crate) fn clear_search(s: &mut AppUiState) {
     s.search_input = TextEdit::default();
     s.trigger_search(String::new(), None);
 }
 
-/// Switches the list filter and asks the worker for that list.
 pub fn set_filter(s: &mut AppUiState, filter: ChatFilter) {
     if s.filter == filter {
         return;
@@ -273,10 +258,6 @@ fn pill_selected_ink(t: &WhatsAppTheme) -> Color {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Chat list
-
-/// Indices into `s.chats` for the current filter, in chat-list order.
 pub fn visible_chat_indices(s: &AppUiState) -> Vec<usize> {
     let mut order: Vec<usize> = (0..s.chats.len())
         .filter(|&i| s.filter.matches(&s.chats[i]))
@@ -478,7 +459,6 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         })
 }
 
-/// "typing…", "Alice is typing…", "Alice and Bob are typing…", "4 people are typing…".
 pub fn typing_label(chat: &ChatSummary) -> Option<String> {
     match chat.typing_users.as_slice() {
         [] => None,
@@ -525,7 +505,6 @@ fn unread_badge(count: u32, muted: bool, t: &WhatsAppTheme) -> El {
         .child(text(label).font(TextStyle::new(11.5, 700.0)).color(ink))
 }
 
-/// Chat-list timestamp: "14:05" today, "Yesterday", weekday within a week, else a short date.
 pub fn short_timestamp(ts: i64, now: i64) -> String {
     if ts <= 0 {
         return String::new();
@@ -596,7 +575,6 @@ mod tests {
                 filter: ChatFilter::Unread
             }]
         );
-        // Only the unread chat is listed now.
         assert!(rt.find("chat-alice@s.whatsapp.net").is_some());
         assert!(rt.find("chat-team@g.us").is_none());
 
@@ -681,7 +659,7 @@ mod tests {
     fn timestamps_shorten_by_age() {
         let now = 1_700_000_000;
         assert_eq!(short_timestamp(0, now), "");
-        assert_eq!(short_timestamp(now, now).len(), 5); // HH:MM
+        assert_eq!(short_timestamp(now, now).len(), 5);
         assert!(!short_timestamp(now - 400 * 86_400, now).is_empty());
     }
 }

@@ -1,6 +1,3 @@
-//! WhatsApp look: Rune's base tokens and a `rune-kit` [`Kit`] from one OKLCH palette, plus the
-//! chat-specific colours neither has. Build once per view pass and pass `&WhatsAppTheme` down.
-
 use rune::{Color, oklch, oklcha, tok};
 use rune_kit::{Kit, PaletteFocus, PaletteSeed};
 
@@ -9,13 +6,10 @@ use crate::domain::ThemePreference;
 #[derive(Clone)]
 pub struct WhatsAppTheme {
     pub dark: bool,
-    /// Rune base tokens (`bg` is the chat canvas, `card` is panels and fields).
     pub tok: tok::Theme,
-    /// For `rune-kit` widgets: `Button::new("…").build(&theme.kit)`.
     pub kit: Kit,
 
     pub accent: Color,
-    /// Text and icons on `accent`.
     pub on_accent: Color,
     pub sidebar: Color,
     pub header: Color,
@@ -24,7 +18,6 @@ pub struct WhatsAppTheme {
     pub bubble_incoming: Color,
     pub bubble_outgoing: Color,
     pub bubble_border: Color,
-    /// Timestamps and ticks inside bubbles.
     pub bubble_meta: Color,
     pub read_tick: Color,
     pub link: Color,
@@ -37,7 +30,6 @@ pub struct WhatsAppTheme {
 
 impl WhatsAppTheme {
     pub fn new(dark: bool) -> Self {
-        // (dark, light)
         let pick = |d: Color, l: Color| if dark { d } else { l };
 
         let bg = pick(oklch(0.185, 0.012, 235.0), oklch(0.975, 0.004, 100.0));

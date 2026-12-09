@@ -1,8 +1,3 @@
-//! Application Settings modal dialog (owned by Wave 2C).
-//!
-//! Appearance, notifications, desktop behaviour and the linked session. Every change is
-//! applied locally at once and sent to the worker as `UiCommand::UpdateSettings`.
-
 use rune::{El, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, SegmentedControl, Switch};
 
@@ -23,7 +18,6 @@ const HEADING: TextStyle = TextStyle::new(12.0, 600.0);
 const BODY: TextStyle = TextStyle::new(13.0, 400.0);
 const NOTE: TextStyle = TextStyle::new(12.0, 400.0);
 
-/// Applies `f` to the settings and sends the result to the worker.
 pub fn update_settings(s: &mut AppUiState, f: impl FnOnce(&mut AppSettings)) {
     f(&mut s.settings);
     let settings = s.settings.clone();
@@ -320,7 +314,6 @@ mod tests {
         click(&mut rt, "theme-picker/segment2");
         assert_eq!(rt.state.settings.theme, ThemePreference::Dark);
         assert_eq!(last_settings(&rt).theme, ThemePreference::Dark);
-        // Picking the current theme again sends nothing.
         click(&mut rt, "theme-picker/segment2");
         assert_eq!(rt.state.dispatched_commands.len(), 1);
     }
@@ -339,7 +332,6 @@ mod tests {
         assert!(!st.notifications_enabled);
         assert_eq!(rt.state.dispatched_commands.len(), 4);
 
-        // Preview is disabled while notifications are off.
         click(&mut rt, "set-preview/control");
         assert_eq!(rt.state.dispatched_commands.len(), 4);
     }

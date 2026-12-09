@@ -1,5 +1,3 @@
-//! [`ChatStore`] backed by a single SQLite database file.
-
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -16,9 +14,6 @@ use crate::domain::{
 
 const SCHEMA_VERSION: u32 = 1;
 
-// `messages.row_id` is an explicit rowid so it survives VACUUM: it is also the FTS rowid, which
-// makes index maintenance a key lookup instead of a scan over the UNINDEXED columns.
-// Messages have no foreign key to chats: they may be stored before their chat row.
 const SCHEMA_V1: &str = "
 CREATE TABLE chats (
     id                    TEXT PRIMARY KEY NOT NULL,
@@ -92,17 +87,14 @@ const MESSAGE_COLUMNS: &str = "chat_id, id, timestamp, sender_id, sender_name, o
      kind_json, reply_json, receipt, edited, deleted, starred, media_local_path, \
      media_thumbnail_path, media_status_json";
 
-// Control characters `snippet()` wraps matches in; they are stripped from indexed text.
 const MARK_START: char = '\u{1}';
 const MARK_END: char = '\u{2}';
 
-/// The app database. Share it behind an `Arc`; calls serialize on one connection.
 pub struct SqliteChatStore {
     conn: Mutex<Connection>,
 }
 
 impl SqliteChatStore {
-    /// Opens or creates the database at `path`, creating parent directories.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -111,14 +103,12 @@ impl SqliteChatStore {
         Self::init(Connection::open(path)?)
     }
 
-    /// A private database that vanishes on drop.
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
 
     fn init(mut conn: Connection) -> Result<Self> {
         conn.busy_timeout(Duration::from_millis(5000))?;
-        // Checked before anything that writes, so a newer database is left untouched.
         check_version(&conn)?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -138,7 +128,6 @@ impl SqliteChatStore {
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
-        // A panic while locked rolls its transaction back on unwind, so the data stays sound.
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -150,8 +139,6 @@ impl SqliteChatStore {
         Ok(out)
     }
 
-    /// Up to `limit` messages centred on `id` (included), oldest first. Near either end of the
-    /// chat the page is filled from the other side. Empty when the message does not exist.
     pub fn list_messages_around(
         &self,
         chat: &ChatId,
@@ -240,7 +227,6 @@ impl ChatStore for SqliteChatStore {
     }
 
     fn list_chats(&self, filter: ChatFilter) -> Result<Vec<ChatSummary>> {
-        // Mirrors `ChatFilter::matches`.
         let condition = match filter {
             ChatFilter::All => "archived = 0",
             ChatFilter::Unread => "archived = 0 AND unread_count > 0",
@@ -261,7 +247,6 @@ impl ChatStore for SqliteChatStore {
 
     fn delete_chat(&self, chat: &ChatId) -> Result<bool> {
         self.with_tx(|tx| {
-            // Reactions cascade and the trigger drops the index entries.
             tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&chat.0])?;
             Ok(tx.execute("DELETE FROM chats WHERE id = ?1", [&chat.0])? > 0)
         })
@@ -426,7 +411,6 @@ impl ChatStore for SqliteChatStore {
         chat: Option<&ChatId>,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
-        // FTS5 treats NUL as the end of the expression, leaving a quote unterminated.
         let Some(expression) = fts5_query(&query.replace('\0', " ")) else {
             return Ok(Vec::new());
         };
@@ -635,7 +619,6 @@ fn chat_from_row(row: &Row<'_>) -> Result<ChatSummary> {
     })
 }
 
-/// A message row without its reactions.
 fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
     let mut kind: MessageKind = serde_json::from_str(&row.get::<_, String>(6)?)?;
     if let Some(media) = kind.media_mut() {
@@ -695,7 +678,6 @@ fn older_than(
     before: Option<&MessageCursor>,
     limit: usize,
 ) -> Result<Vec<MessageItem>> {
-    // Two statements so that each one can seek in the `(chat_id, timestamp, id)` index.
     let mut page = match before {
         Some(cursor) => query_messages(
             conn,
@@ -719,7 +701,6 @@ fn older_than(
     Ok(page)
 }
 
-/// Media paths and status are persisted in dedicated columns rather than `kind_json`.
 struct MediaColumns {
     local_path: Option<std::path::PathBuf>,
     thumbnail_path: Option<std::path::PathBuf>,
@@ -741,7 +722,6 @@ fn take_media_columns(kind: &mut MessageKind) -> MediaColumns {
     }
 }
 
-/// Preserves monotonic receipts and already-downloaded media status when replaying a message.
 fn merge_with_existing(
     conn: &Connection,
     message: &MessageItem,
@@ -761,7 +741,6 @@ fn merge_with_existing(
     let mut status_json = media.status.as_ref().map(to_json).transpose()?;
     if let Some((old_receipt, old_path, old_status)) = stored {
         receipt = serde_json::from_str::<ReceiptState>(&old_receipt)?.advance(receipt);
-        // A replay that knows nothing of the download must not undo it.
         if media.local_path.is_none()
             && old_path.is_some()
             && media.status == Some(MediaStatus::NotDownloaded)
@@ -773,7 +752,6 @@ fn merge_with_existing(
     Ok((receipt, status_json))
 }
 
-/// Upserts one message inside the caller's transaction. `raw_proto` is never touched.
 fn write_message(conn: &Connection, message: &MessageItem) -> Result<()> {
     let mut kind = message.kind.clone();
     let media = take_media_columns(&mut kind);
@@ -885,7 +863,6 @@ fn reindex(
     Ok(())
 }
 
-/// Removes the match markers, returning the plain one-line snippet and the matched byte ranges.
 fn split_highlights(marked: &str) -> (String, Vec<(usize, usize)>) {
     let mut snippet = String::with_capacity(marked.len());
     let mut highlights = Vec::new();
@@ -1270,7 +1247,6 @@ mod tests {
                 .unwrap()
         );
 
-        // An upsert replaces reactions and never stores empty ones.
         let mut replaced = item;
         replaced.reactions = vec![reaction("z", "🔥"), reaction("y", "")];
         store.upsert_message(&replaced).unwrap();

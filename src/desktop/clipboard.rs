@@ -1,8 +1,3 @@
-//! Clipboard and file-drop helpers.
-//!
-//! The clipboard calls wait on Rune's clipboard worker (up to 5 s if the owner stalls). Inside
-//! UI handlers prefer `rune::Tx`'s async clipboard methods where they fit.
-
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -18,10 +13,8 @@ pub fn copy_text(text: &str) -> bool {
     rune::clipboard::clipboard_write_formats(ClipboardOffer::new().text(text)).is_ok()
 }
 
-/// Saves a PNG on the clipboard to `cache_dir/paste/`. `None` when there is no image.
 pub fn read_pasted_image_to_file(cache_dir: &Path) -> Option<PathBuf> {
     let bytes = rune::clipboard::clipboard_read_format("image/png")?;
-    // Checks the PNG header and Rune's clipboard size cap.
     let image = ClipboardImage::from_png(bytes)?;
     save_paste(cache_dir, image.png()).ok()
 }
@@ -42,12 +35,10 @@ fn save_paste(cache_dir: &Path, png: &[u8]) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// One classifier for the file picker, drag-and-drop and the media cache.
 fn kind_for(path: &Path) -> OutgoingMediaKind {
     crate::media::infer_outgoing_kind(path)
 }
 
-/// Keeps drop order; directories are skipped.
 pub fn classify_dropped_files(paths: &[PathBuf]) -> Vec<(PathBuf, OutgoingMediaKind)> {
     paths
         .iter()

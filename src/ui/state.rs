@@ -1,9 +1,3 @@
-//! Shared UI state owned by the Rune main thread.
-//!
-//! All Wave 1 & Wave 2 UI modules render from `&AppUiState` and mutate `&mut AppUiState`
-//! through Rune event closures (`|s: &mut AppUiState| ...`). Commands flow out via
-//! [`AppUiState::dispatch`] (either across [`AppBridge`] or into `dispatched_commands` in tests).
-
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -47,7 +41,6 @@ pub struct LightboxState {
     pub caption: Option<String>,
 }
 
-/// How the voice-recording bar ended a recording, so the runtime knows whether to send it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VoiceRecordingAction {
     #[default]
@@ -64,13 +57,11 @@ pub struct ForwardDialogState {
 }
 
 pub struct AppUiState {
-    // Connection & linking
     pub connection: ConnectionState,
     pub auth: AuthPrompt,
     pub pairing_phone_mode: bool,
     pub phone_input: TextEdit,
 
-    // Sidebar & search
     pub chats: Vec<ChatSummary>,
     pub filter: ChatFilter,
     pub active_chat: Option<ChatId>,
@@ -82,7 +73,6 @@ pub struct AppUiState {
     pub quick_switcher_input: TextEdit,
     pub quick_switcher_index: usize,
 
-    // Messages & composer
     pub messages: HashMap<ChatId, Vec<MessageItem>>,
     pub has_more: HashMap<ChatId, bool>,
     pub loading_older: HashSet<ChatId>,
@@ -97,7 +87,6 @@ pub struct AppUiState {
     pub reaction_picker_for: Option<(ChatId, MessageId)>,
     pub typing_sent_for: Option<ChatId>,
 
-    // Presence, contacts, groups & drawers
     pub presences: HashMap<ChatId, PresenceState>,
     pub contacts: HashMap<UserId, ContactInfo>,
     pub group_info: HashMap<ChatId, GroupInfo>,
@@ -106,7 +95,6 @@ pub struct AppUiState {
     pub confirm_logout: bool,
     pub settings: AppSettings,
 
-    // Overlays, media & voice recording
     pub context_menu: Option<ContextMenuState>,
     pub forward_dialog: Option<ForwardDialogState>,
     pub lightbox: Option<LightboxState>,
@@ -116,16 +104,13 @@ pub struct AppUiState {
     pub recording_voice: bool,
     pub recording_elapsed_secs: f32,
     pub recording_level: Live<f32>,
-    /// Set by the recording bar's buttons; the runtime consumes it and resets it to `None`.
     pub voice_recording_action: VoiceRecordingAction,
     pub playing_audio: Option<(ChatId, MessageId)>,
     pub image_cache: Option<ImageCache>,
 
-    // Window (kept in sync by the desktop runtime)
     pub window_focused: bool,
     pub window_visible: bool,
 
-    // Backend bridge (None in standalone headless tests; commands record to dispatched_commands)
     pub bridge: Option<AppBridge>,
     pub dispatched_commands: Vec<UiCommand>,
 }
@@ -188,7 +173,6 @@ impl Default for AppUiState {
 }
 
 impl AppUiState {
-    /// Sends a command to the backend worker if attached, otherwise records it for unit tests.
     pub fn dispatch(&mut self, command: UiCommand) {
         if let Some(bridge) = &self.bridge {
             let _ = bridge.send(command);
@@ -197,7 +181,6 @@ impl AppUiState {
         }
     }
 
-    /// Selects a conversation, preserving per-chat drafts and requesting initial history.
     pub fn select_chat(&mut self, chat_id: ChatId) {
         if self.active_chat.as_ref() == Some(&chat_id) {
             return;
@@ -373,15 +356,12 @@ impl AppUiState {
         });
     }
 
-    /// Drops everything belonging to the account (drafts and contacts included), keeping the
-    /// window, settings and backend handles.
     fn reset_account(&mut self) {
         let old = std::mem::take(self);
         *self = Self {
             settings: old.settings,
             toasts: old.toasts,
             next_toast_id: old.next_toast_id,
-            // Kept so a late search answer stays stale.
             search_request_id: old.search_request_id,
             image_cache: old.image_cache,
             window_focused: old.window_focused,
@@ -392,7 +372,6 @@ impl AppUiState {
         };
     }
 
-    /// Applies one event from the backend worker to UI state.
     pub fn apply_event(&mut self, event: BackendEvent) {
         match event {
             BackendEvent::ConnectionChanged(state) => {
@@ -524,7 +503,6 @@ impl AppUiState {
                 self.settings = settings;
             }
             BackendEvent::Notify(_) => {
-                // Handled by desktop notification router in AppSpec::poll.
             }
             BackendEvent::Error { chat: _, message } => {
                 self.push_toast(message, true);

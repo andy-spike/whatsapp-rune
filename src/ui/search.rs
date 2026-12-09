@@ -1,5 +1,3 @@
-//! Global search results & Ctrl+K quick-switcher modal (owned by Wave 1C).
-
 use rune::tok::type_;
 use rune::{Color, El, Span, TextEdit, TextStyle, col, el, rich, row, text};
 use rune_kit::{Dialog, TextInput, glyphs};
@@ -12,16 +10,10 @@ use crate::ui::sidebar::{clear_search, short_timestamp};
 use crate::ui::state::AppUiState;
 use crate::ui::widgets::{chat_avatar, row_surface};
 
-/// Rows shown in the quick switcher.
 const SWITCHER_LIMIT: usize = 50;
-/// Chat-title matches shown above message hits.
 const CHAT_MATCH_LIMIT: usize = 8;
-/// Device scale used for avatar images where no `Cx` is at hand.
 const AVATAR_SCALE: f32 = 2.0;
 
-/// Chats matching `query` for the quick switcher, best first. Title prefix beats word prefix
-/// beats title substring beats preview substring (or a phone-number match on the id); ties keep
-/// chat-list order. An empty query lists every chat, archived ones last.
 pub fn filter_chats_for_switcher<'a>(chats: &'a [ChatSummary], query: &str) -> Vec<&'a ChatSummary> {
     let q = query.trim().to_lowercase();
     let digits: String = q.chars().filter(char::is_ascii_digit).collect();
@@ -56,9 +48,6 @@ pub fn filter_chats_for_switcher<'a>(chats: &'a [ChatSummary], query: &str) -> V
     ranked.sort_by(|(ra, a), (rb, b)| ra.cmp(rb).then_with(|| a.sort_key().cmp(&b.sort_key())));
     ranked.into_iter().map(|(_, chat)| chat).collect()
 }
-
-// ---------------------------------------------------------------------------------------------
-// Inline search results (sidebar body while searching)
 
 pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let query = s.search_input.text.trim().to_owned();
@@ -251,8 +240,6 @@ fn hit_row(hit: &SearchHit, t: &WhatsAppTheme, now: i64) -> El {
         )
 }
 
-/// Text with `ranges` (byte offsets) drawn bold in `strong`. Ranges off char boundaries or
-/// overlapping are dropped.
 fn highlighted(content: &str, ranges: &[(usize, usize)], font: TextStyle, base: Color, strong: Color) -> El {
     let mut spans = Vec::new();
     let mut last_end = 0;
@@ -266,7 +253,6 @@ fn highlighted(content: &str, ranges: &[(usize, usize)], font: TextStyle, base: 
     rich(content.to_owned(), spans).font(font).color(base)
 }
 
-/// Case-insensitive byte ranges of `needle` in `hay` (ASCII-case folding keeps offsets exact).
 fn find_ranges(hay: &str, needle: &str) -> Vec<(usize, usize)> {
     let needle = needle.trim();
     if needle.is_empty() {
@@ -285,7 +271,6 @@ fn open_chat_from_search(s: &mut AppUiState, chat: ChatId) {
     s.select_chat(chat);
 }
 
-/// Opens the hit's chat centred on the matched message and leaves search.
 pub fn open_search_hit(s: &mut AppUiState, chat: ChatId, message_id: MessageId) {
     clear_search(s);
     s.select_chat(chat.clone());
@@ -297,16 +282,12 @@ pub fn open_search_hit(s: &mut AppUiState, chat: ChatId, message_id: MessageId) 
     });
 }
 
-// ---------------------------------------------------------------------------------------------
-// Quick switcher
-
 pub(crate) fn close_switcher(s: &mut AppUiState) {
     s.quick_switcher_open = false;
     s.quick_switcher_index = 0;
     s.quick_switcher_input = TextEdit::default();
 }
 
-/// Opens the chat at `index` of the switcher's filtered list and closes the switcher.
 pub fn switcher_choose(s: &mut AppUiState, index: usize) {
     let chosen = filter_chats_for_switcher(&s.chats, &s.quick_switcher_input.text)
         .get(index)
@@ -317,7 +298,6 @@ pub fn switcher_choose(s: &mut AppUiState, index: usize) {
     }
 }
 
-/// Moves the switcher's highlighted row by `delta`, clamped to the filtered list.
 pub fn switcher_move(s: &mut AppUiState, delta: isize) {
     let len = filter_chats_for_switcher(&s.chats, &s.quick_switcher_input.text)
         .len()
@@ -482,7 +462,6 @@ fn switcher_row(
         .hover(hover)
         .press(t.tok.press)
         .on_press(move |s: &mut AppUiState| {
-            // Find by id, never by the row index: the list may have changed.
             let pos = filter_chats_for_switcher(&s.chats, &s.quick_switcher_input.text)
                 .iter()
                 .position(|c| c.id == id);
@@ -675,7 +654,6 @@ mod tests {
     fn highlight_ranges_skip_invalid_bounds() {
         assert_eq!(find_ranges("Anna and ANNA", "anna"), vec![(0, 4), (9, 13)]);
         assert!(find_ranges("x", " ").is_empty());
-        // Must not panic on a non-boundary range.
         let _ = highlighted("héllo", &[(1, 2), (0, 99)], type_::BODY, Color::default(), Color::default());
     }
 }

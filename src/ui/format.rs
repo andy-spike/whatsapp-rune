@@ -1,8 +1,3 @@
-//! WhatsApp inline text formatting, URL detection, timestamp formatting and the custom vector
-//! glyphs `rune-kit` does not ship (owned by Wave 1D).
-//!
-//! Everything here except [`render_formatted_text`] is pure and unit tested.
-
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -12,11 +7,6 @@ use rune::{Color, El, Icon, Link, Span, rich};
 
 use crate::ui::state::AppUiState;
 
-// ---------------------------------------------------------------------------------------------
-// Inline formatting
-// ---------------------------------------------------------------------------------------------
-
-/// One styled run of a WhatsApp message body, markers stripped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InlineSpan {
     Plain(String),
@@ -24,7 +14,6 @@ pub enum InlineSpan {
     Italic(String),
     Strike(String),
     Code(String),
-    /// The URL exactly as written in the message (see [`link_target`] for what opens).
     Link(String),
 }
 
@@ -41,9 +30,6 @@ impl InlineSpan {
     }
 }
 
-/// Parses WhatsApp's inline formatting (`*bold*`, `_italic_`, `~strike~`, `` `mono` ``,
-/// ```` ```code``` ````) and bare URLs. Formatting does not nest; markers that do not form a
-/// valid pair stay as plain text. Never panics on any UTF-8 input.
 pub fn parse_whatsapp_text(input: &str) -> Vec<InlineSpan> {
     let mut out = Vec::new();
     let mut rest = input;
@@ -71,7 +57,6 @@ pub fn parse_whatsapp_text(input: &str) -> Vec<InlineSpan> {
     out
 }
 
-/// Appends `span`, merging adjacent plain runs and dropping empty ones.
 fn push(out: &mut Vec<InlineSpan>, span: InlineSpan) {
     if span.text().is_empty() {
         return;
@@ -83,7 +68,6 @@ fn push(out: &mut Vec<InlineSpan>, span: InlineSpan) {
     out.push(span);
 }
 
-/// Splits out URLs first so `_` and `*` inside them are never read as markers.
 fn parse_links(text: &str, out: &mut Vec<InlineSpan>) {
     let mut finder = LinkFinder::new();
     finder.kinds(&[LinkKind::Url]).url_must_have_scheme(false);
@@ -100,9 +84,6 @@ fn is_marker(c: char) -> bool {
     matches!(c, '*' | '_' | '~' | '`')
 }
 
-/// WhatsApp's rules: an opening marker follows the start or a non-alphanumeric character and
-/// precedes a non-space; a closing marker follows a non-space and precedes the end or a
-/// non-alphanumeric character; the pair stays on one line.
 fn parse_markers(text: &str, out: &mut Vec<InlineSpan>) {
     let mut plain_from = 0;
     let mut i = 0;
@@ -172,7 +153,6 @@ fn find_close(text: &str, open: usize, marker: char) -> Option<usize> {
     None
 }
 
-/// What a detected link opens: `www.example.com` gains `https://`; only http(s) URLs open.
 pub fn link_target(raw: &str) -> Option<String> {
     let lower = raw.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
@@ -184,7 +164,6 @@ pub fn link_target(raw: &str) -> Option<String> {
     }
 }
 
-/// Opens `url` in the default browser without blocking the UI thread.
 pub fn open_link(url: &str) {
     if let Some(target) = link_target(url) {
         #[cfg(not(test))]
@@ -194,10 +173,8 @@ pub fn open_link(url: &str) {
     }
 }
 
-/// Message body type: slightly larger than the kit's 13 pt body for reading comfort.
 pub const MESSAGE_TEXT: TextStyle = TextStyle::new(14.0, 400.0);
 
-/// A message body with WhatsApp formatting applied and clickable links.
 pub fn render_formatted_text(
     input: &str,
     text_color: Color,
@@ -242,10 +219,6 @@ pub fn render_formatted_text(
     e
 }
 
-// ---------------------------------------------------------------------------------------------
-// Time
-// ---------------------------------------------------------------------------------------------
-
 fn local_date(ts: i64, tz: &TimeZone) -> Option<Date> {
     Some(
         Timestamp::from_second(ts)
@@ -261,7 +234,6 @@ fn strftime(ts: i64, tz: &TimeZone, fmt: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Whole local calendar days from `ts` to `now_ts` (negative for the future).
 fn days_between(ts: i64, now_ts: i64, tz: &TimeZone) -> Option<(i64, Date, Date)> {
     let (then, now) = (local_date(ts, tz)?, local_date(now_ts, tz)?);
     Some((then.duration_until(now).as_secs() / 86_400, then, now))
@@ -303,39 +275,31 @@ pub(crate) fn format_last_seen_in(ts: i64, now_ts: i64, tz: &TimeZone) -> String
     }
 }
 
-/// Local `HH:MM`.
 pub fn format_time(ts: i64) -> String {
     format_time_in(ts, &TimeZone::system())
 }
 
-/// Chat-list stamp: `HH:MM` today, `Yesterday`, a weekday within the week, else a short date.
 pub fn format_chat_timestamp(ts: i64, now_ts: i64) -> String {
     format_chat_timestamp_in(ts, now_ts, &TimeZone::system())
 }
 
-/// Timeline divider: `Today`, `Yesterday`, a weekday within the week, else `Mon, Dec 8`
-/// (with the year when it differs).
 pub fn format_date_divider(ts: i64, now_ts: i64) -> String {
     format_date_divider_in(ts, now_ts, &TimeZone::system())
 }
 
-/// Header subtitle for [`PresenceState::LastSeen`](crate::domain::PresenceState::LastSeen).
 pub fn format_last_seen(ts: i64, now_ts: i64) -> String {
     format_last_seen_in(ts, now_ts, &TimeZone::system())
 }
 
-/// Whether both instants fall on the same local calendar day.
 pub fn same_local_day(a: i64, b: i64) -> bool {
     let tz = TimeZone::system();
     local_date(a, &tz).is_some() && local_date(a, &tz) == local_date(b, &tz)
 }
 
-/// Unix seconds now.
 pub fn now_ts() -> i64 {
     Timestamp::now().as_second()
 }
 
-/// `m:ss`, or `h:mm:ss` past an hour.
 pub fn format_duration(secs: u32) -> String {
     let (h, m, s) = (secs / 3600, (secs / 60) % 60, secs % 60);
     if h > 0 {
@@ -345,7 +309,6 @@ pub fn format_duration(secs: u32) -> String {
     }
 }
 
-/// `532 B`, `12 kB`, `3.4 MB`.
 pub fn format_file_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["kB", "MB", "GB", "TB"];
     if bytes < 1000 {
@@ -363,10 +326,6 @@ pub fn format_file_size(bytes: u64) -> String {
         format!("{value:.0} {}", UNITS[unit])
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Glyphs `rune-kit` lacks (24-point grid, drawn in the element's colour)
-// ---------------------------------------------------------------------------------------------
 
 pub static SEND_ICON: Icon = Icon {
     name: "wa-send",
@@ -516,7 +475,6 @@ mod tests {
                 Strike("ünï".into()),
             ]
         );
-        // Every prefix of a tricky string parses without panicking and round-trips its text.
         let s = "*é_🎉~`x`~_*```ü";
         for (i, _) in s.char_indices() {
             let _ = p(&s[..i]);
@@ -557,7 +515,6 @@ mod tests {
         assert_eq!(link_target("file:///etc/passwd"), None);
     }
 
-    // 2026-12-08 (a Tuesday) 15:30:00 UTC.
     const NOW: i64 = 1_796_743_800;
     const DAY: i64 = 86_400;
 
@@ -596,7 +553,6 @@ mod tests {
             format_last_seen_in(NOW - DAY, NOW, &tz),
             "last seen yesterday at 15:30"
         );
-        // Just after midnight still counts as a new day.
         let midnight = NOW - 15 * 3600 - 30 * 60;
         assert_eq!(format_date_divider_in(midnight - 1, NOW, &tz), "Yesterday");
     }

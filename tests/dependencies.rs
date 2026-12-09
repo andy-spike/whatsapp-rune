@@ -1,6 +1,3 @@
-//! Proves every declared dependency compiles, links together and does its basic job.
-//! No network and no desktop services are touched.
-
 use whatsapp_rune::domain::AppSettings;
 use whatsapp_rune::theme::WhatsAppTheme;
 
@@ -12,7 +9,6 @@ fn rune_kit_and_notify_and_file_dialog() {
         .build(&theme.kit);
     let _notification = rune_notify::Notification::new("chat-1", "Ada").body("Hi");
     let _identity = rune_notify::Identity::new("whatsapp-rune", "WhatsApp");
-    // Only exists with rune's `native-file-dialog` feature.
     let _options = rune::FileDialogOptions::default();
 }
 

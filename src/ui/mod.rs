@@ -1,5 +1,3 @@
-//! Rune views and shared UI state, built on [`WhatsAppTheme`](crate::theme::WhatsAppTheme).
-
 pub mod chat;
 pub mod composer;
 pub mod format;

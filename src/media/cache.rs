@@ -1,5 +1,3 @@
-//! The media cache directory and small file helpers.
-
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -9,14 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::{MediaError, Result};
 use crate::bridge::OutgoingMediaKind;
 
-/// Bars in a WhatsApp voice-note waveform.
 pub const WAVEFORM_BINS: usize = 64;
 
-/// RMS below which a waveform isn't stretched to full height, so silence stays flat.
 const WAVEFORM_FLOOR: f64 = 0.01;
 
-/// Writes `bytes` to a new, uniquely named file in `cache_dir` (created if needed), readable
-/// only by the current user. `extension` may have a leading dot; anything unusual becomes `bin`.
 pub fn save_temp_attachment(cache_dir: &Path, bytes: &[u8], extension: &str) -> Result<PathBuf> {
     fs::create_dir_all(cache_dir)?;
     let path = unique_path(cache_dir, extension);
@@ -48,10 +42,6 @@ pub(crate) fn unique_path(dir: &Path, extension: &str) -> PathBuf {
     ))
 }
 
-/// How to send a file: by extension, or by its first bytes when it has none.
-///
-/// Only `.webp` becomes a sticker. GIFs go as documents, because a WhatsApp image message
-/// would lose the animation.
 pub fn infer_outgoing_kind(path: &Path) -> OutgoingMediaKind {
     use OutgoingMediaKind::{Audio, Document, Image, Sticker, Video};
     match path.extension().and_then(|e| e.to_str()) {
@@ -68,7 +58,6 @@ pub fn infer_outgoing_kind(path: &Path) -> OutgoingMediaKind {
 
 fn sniff(path: &Path) -> Option<OutgoingMediaKind> {
     use OutgoingMediaKind::{Audio, Image, Sticker, Video};
-    // Regular files only: opening a FIFO would block.
     if !fs::metadata(path).ok()?.is_file() {
         return None;
     }
@@ -101,8 +90,6 @@ fn sniff(path: &Path) -> Option<OutgoingMediaKind> {
     }
 }
 
-/// `bins` bars of RMS amplitude in `0..=100`, scaled so the loudest bar is 100 unless the whole
-/// signal is near silent. Empty input gives all zeros.
 pub fn compute_waveform(samples: &[f32], bins: usize) -> Vec<u8> {
     if samples.is_empty() {
         return vec![0; bins];
@@ -110,7 +97,6 @@ pub fn compute_waveform(samples: &[f32], bins: usize) -> Vec<u8> {
     let len = samples.len() as u128;
     let rms: Vec<f64> = (0..bins as u128)
         .map(|bin| {
-            // With fewer samples than bins, neighbouring bins share a sample.
             let start = (bin * len / bins as u128) as usize;
             let end = ((bin + 1) * len / bins as u128) as usize;
             let slice = &samples[start..end.max(start + 1)];
@@ -128,7 +114,6 @@ pub fn compute_waveform(samples: &[f32], bins: usize) -> Vec<u8> {
         .collect()
 }
 
-/// Marks a cached file as just used, so [`prune_cache`] keeps it longer.
 pub fn touch(path: &Path) -> Result<()> {
     File::options()
         .write(true)
@@ -137,11 +122,6 @@ pub fn touch(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Deletes the least recently modified files under `cache_dir` until at most `max_bytes` remain,
-/// returning how many went. Recurses, never follows symlinks, and leaves directories.
-///
-/// Every file below `cache_dir` is fair game: never point it at a directory holding anything
-/// that can't be downloaded again.
 pub fn prune_cache(cache_dir: &Path, max_bytes: u64) -> Result<usize> {
     let mut files = Vec::new();
     let mut dirs = vec![cache_dir.to_path_buf()];
@@ -153,7 +133,6 @@ pub fn prune_cache(cache_dir: &Path, max_bytes: u64) -> Result<usize> {
         };
         for entry in entries {
             let entry = entry?;
-            // Neither call follows symlinks. A file can vanish while we look.
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
@@ -175,7 +154,6 @@ pub fn prune_cache(cache_dir: &Path, max_bytes: u64) -> Result<usize> {
         match fs::remove_file(path) {
             Ok(()) => removed += 1,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            // Busy or read-only: try the next oldest.
             Err(_) => continue,
         }
         total -= len;
@@ -183,10 +161,7 @@ pub fn prune_cache(cache_dir: &Path, max_bytes: u64) -> Result<usize> {
     Ok(removed)
 }
 
-/// Opens a file in the system's default app. Attachments come from other people, so files the
-/// desktop might execute are refused.
 pub fn open_externally(path: &Path) -> Result<()> {
-    // Absolute, so a name starting with `-` isn't read as an option by the opener.
     let path = fs::canonicalize(path)?;
     if is_runnable(&path) {
         return Err(MediaError::UnsafeToOpen);
@@ -228,7 +203,6 @@ mod tests {
         assert!(compute_waveform(&[0.5], 0).is_empty());
         assert_eq!(compute_waveform(&[0.5, 0.0], 4), [100, 100, 0, 0]);
         assert_eq!(compute_waveform(&[f32::NAN, f32::INFINITY], 2), [0, 0]);
-        // Faint noise isn't blown up to full height.
         assert_eq!(compute_waveform(&[0.001; 8], 2), [10, 10]);
         assert_eq!(compute_waveform(&[4.0; 8], 2), [100, 100]);
     }

@@ -1,8 +1,3 @@
-//! Conversation pane & message timeline.
-//!
-//! [`chat_pane_view`] is the whole right-hand side: header, timeline and the composer from
-//! [`crate::ui::composer`]. Media bubbles delegate to [`crate::ui::media::rich_media_body`].
-
 use rune::tok::TextStyle;
 use rune::{Color, Cx, El, PointerPress, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Spinner, glyphs};
@@ -25,9 +20,7 @@ use crate::ui::widgets::{fnv1a, formatted_body, initials_of, photo_avatar};
 
 pub use crate::ui::widgets::identity_color;
 
-/// Key of the scrolling message list.
 pub const TIMELINE_KEY: &str = "chat/timeline";
-/// Element the header's search button focuses (the sidebar's search field wrapper).
 pub const SEARCH_FOCUS_KEY: &str = "sidebar-search";
 
 const BUBBLE_MAX_W: f32 = 560.0;
@@ -39,14 +32,9 @@ const META: TextStyle = TextStyle::new(11.0, 400.0);
 const SENDER: TextStyle = TextStyle::new(12.5, 600.0);
 const PILL: TextStyle = TextStyle::new(12.0, 500.0);
 
-/// Message key in the timeline, for `Tx::scroll_into_view`.
 pub fn message_key(id: &MessageId) -> String {
     format!("msg/{id}")
 }
-
-// ---------------------------------------------------------------------------------------------
-// Pane
-// ---------------------------------------------------------------------------------------------
 
 pub fn chat_pane_view(
     s: &AppUiState,
@@ -131,10 +119,6 @@ fn empty_state(t: &WhatsAppTheme) -> El {
         .child(col().grow(1.0))
         .child(lock)
 }
-
-// ---------------------------------------------------------------------------------------------
-// Header
-// ---------------------------------------------------------------------------------------------
 
 fn header(
     s: &AppUiState,
@@ -225,7 +209,6 @@ fn header(
         .child(info_button)
 }
 
-/// Flips the info drawer, fetching group metadata as it opens.
 pub fn toggle_info_drawer(s: &mut AppUiState, is_group: bool) {
     s.info_drawer_open = !s.info_drawer_open;
     if s.info_drawer_open
@@ -236,7 +219,6 @@ pub fn toggle_info_drawer(s: &mut AppUiState, is_group: bool) {
     }
 }
 
-/// The header's second line and whether it is live activity (drawn in the accent colour).
 pub fn header_subtitle(
     s: &AppUiState,
     chat_id: &ChatId,
@@ -300,10 +282,6 @@ fn group_subtitle(s: &AppUiState, chat_id: &ChatId) -> String {
         format!("{} participants · {}", info.participants.len(), names.join(", "))
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Timeline
-// ---------------------------------------------------------------------------------------------
 
 fn timeline(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
     let msgs = s.messages.get(chat_id).map(Vec::as_slice).unwrap_or(&[]);
@@ -412,7 +390,6 @@ fn date_divider(t: &WhatsAppTheme, ts: i64, now: i64) -> El {
         )
 }
 
-/// Our own user id, learned from any outgoing message.
 pub fn own_user_id(msgs: &[MessageItem]) -> Option<UserId> {
     msgs.iter()
         .find(|m| m.outgoing && !m.sender_id.as_str().is_empty())
@@ -484,7 +461,6 @@ fn bubble(
     } else {
         t.bubble_incoming
     };
-    // The first bubble of a run gets a squared corner on the sender's side.
     let corners = match (continued, msg.outgoing) {
         (false, true) => [9.0, 2.0, 9.0, 9.0],
         (false, false) => [2.0, 9.0, 9.0, 9.0],
@@ -561,7 +537,6 @@ fn bubble(
         );
     }
     match &msg.kind {
-        // Short single-line text sits beside its timestamp, as on the phone.
         MessageKind::Text(body) if body.chars().count() <= 40 && !body.contains('\n') => b.child(
             row()
                 .gap(10.0)
@@ -618,7 +593,6 @@ fn quote_card(
         )
 }
 
-/// Highlights `message_id`, scrolling to it when loaded and fetching its page otherwise.
 pub fn jump_to_message(s: &mut AppUiState, tx: &mut Tx, chat: &ChatId, message_id: &MessageId) {
     s.highlighted_message = Some(message_id.clone());
     let loaded = s
@@ -700,7 +674,6 @@ fn receipt(t: &WhatsAppTheme, msg: &MessageItem) -> El {
     }
 }
 
-/// `(emoji, count, includes ours)` in first-reacted order.
 pub fn aggregate_reactions(msg: &MessageItem, own: Option<&UserId>) -> Vec<(String, usize, bool)> {
     let mut out: Vec<(String, usize, bool)> = Vec::new();
     for r in msg.reactions.iter().filter(|r| !r.emoji.is_empty()) {
@@ -766,12 +739,6 @@ fn reactions_row(t: &WhatsAppTheme, msg: &MessageItem, own: Option<&UserId>) -> 
     Some(pills)
 }
 
-// ---------------------------------------------------------------------------------------------
-// ---------------------------------------------------------------------------------------------
-// Waveform helper
-// ---------------------------------------------------------------------------------------------
-
-/// Resamples `waveform` (0..=100) to `bars` heights, or a gentle pseudo-wave when empty.
 pub fn waveform_bars(waveform: &[u8], bars: usize, seed: &str) -> Vec<f32> {
     if waveform.is_empty() {
         let h = fnv1a(seed);
@@ -932,7 +899,6 @@ mod tests {
         assert!(has_key(&rt, "quote/m2"));
         assert!(has_key(&rt, "chat/load-older"));
 
-        // Our own 👍 is part of the aggregate: pressing it removes it.
         rt.click("reaction/m2/👍");
         rt.frame(0.0);
         assert_eq!(

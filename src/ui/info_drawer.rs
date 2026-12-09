@@ -1,9 +1,3 @@
-//! Right-side Contact & Group Info drawer (owned by Wave 2C).
-//!
-//! Profile header, about / description, quick toggles (mute, pin, archive), shared media
-//! scanned from the loaded timeline, and the group's participants (admins first).
-
-
 use rune::{Cursor, El, ScrollSpec, TextStyle, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, IconButton, IconButtonVariant, Spinner, Switch, glyphs};
 
@@ -137,7 +131,6 @@ fn section(t: &WhatsAppTheme, key: &str) -> El {
         .fill(t.sidebar)
 }
 
-/// `+15551234567` from the contact, or from a phone-number JID.
 pub fn phone_label(chat_id: &ChatId, contact: Option<&ContactInfo>) -> Option<String> {
     if let Some(phone) = contact.and_then(|c| c.phone.clone()) {
         return Some(format!("+{phone}"));
@@ -286,10 +279,6 @@ fn quick_actions(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
                 .on_toggle(move |s: &mut AppUiState| set_archived(s, &c, !archived)),
         ))
 }
-
-// ---------------------------------------------------------------------------------------------
-// Shared media
-// ---------------------------------------------------------------------------------------------
 
 fn ready_path(msg: &MessageItem) -> Option<std::path::PathBuf> {
     let media = msg.kind.media()?;
@@ -452,10 +441,6 @@ fn doc_row(t: &WhatsAppTheme, msg: &MessageItem) -> El {
     line
 }
 
-// ---------------------------------------------------------------------------------------------
-// Participants
-// ---------------------------------------------------------------------------------------------
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
     Owner,
@@ -488,7 +473,6 @@ fn participant_name(s: &AppUiState, p: &GroupParticipant) -> String {
         })
 }
 
-/// Owner first, then admins, then everyone else; by name within each.
 pub fn sorted_participants<'a>(
     s: &AppUiState,
     group: &'a GroupInfo,

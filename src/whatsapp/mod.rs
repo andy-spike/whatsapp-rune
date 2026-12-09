@@ -1,9 +1,3 @@
-//! WhatsApp transport worker: owns the `whatsapp-rust` client, consumes
-//! [`UiCommand`](crate::bridge::UiCommand)s and emits [`BackendEvent`](crate::bridge::BackendEvent)s.
-//!
-//! The worker does nothing on the network until it receives `Connect`; cached chats and
-//! settings are emitted as soon as it starts.
-
 mod actions;
 mod convert;
 mod core;
@@ -25,14 +19,10 @@ use crate::storage::ChatStore;
 
 #[derive(Clone, Debug)]
 pub struct WorkerConfig {
-    /// `whatsapp-rust`'s session database. Deleted on logout.
     pub session_db_path: PathBuf,
-    /// Downloaded and sent media are kept in a `wa/` subdirectory, removed on logout.
     pub media_cache_dir: PathBuf,
 }
 
-/// Runs [`run_worker`] on its own thread and Tokio runtime until `UiCommand::Shutdown` or
-/// until the UI drops its bridge.
 pub fn spawn_worker(
     config: WorkerConfig,
     store: Arc<dyn ChatStore>,

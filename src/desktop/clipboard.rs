@@ -42,20 +42,9 @@ fn save_paste(cache_dir: &Path, png: &[u8]) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Only formats WhatsApp renders inline get a media kind; everything else is sent as a file.
+/// One classifier for the file picker, drag-and-drop and the media cache.
 fn kind_for(path: &Path) -> OutgoingMediaKind {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    match ext.as_str() {
-        "jpg" | "jpeg" | "png" => OutgoingMediaKind::Image,
-        "webp" => OutgoingMediaKind::Sticker,
-        "mp4" | "m4v" | "mov" => OutgoingMediaKind::Video,
-        "mp3" | "ogg" | "oga" | "opus" | "m4a" | "aac" => OutgoingMediaKind::Audio,
-        _ => OutgoingMediaKind::Document,
-    }
+    crate::media::infer_outgoing_kind(path)
 }
 
 /// Keeps drop order; directories are skipped.
@@ -85,7 +74,7 @@ mod tests {
             ("h.m4a", Audio),
             ("i.pdf", Document),
             ("j.gif", Document),
-            ("k.mkv", Document),
+            ("k.mkv", Video),
             ("Makefile", Document),
             ("l.webp", Sticker),
         ];

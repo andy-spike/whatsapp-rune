@@ -47,6 +47,15 @@ pub struct LightboxState {
     pub caption: Option<String>,
 }
 
+/// How the voice-recording bar ended a recording, so the runtime knows whether to send it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VoiceRecordingAction {
+    #[default]
+    None,
+    Send,
+    Cancel,
+}
+
 pub struct ForwardDialogState {
     pub from_chat: ChatId,
     pub message_ids: Vec<MessageId>,
@@ -105,8 +114,14 @@ pub struct AppUiState {
     pub recording_voice: bool,
     pub recording_elapsed_secs: f32,
     pub recording_level: Live<f32>,
+    /// Set by the recording bar's buttons; the runtime consumes it and resets it to `None`.
+    pub voice_recording_action: VoiceRecordingAction,
     pub playing_audio: Option<(ChatId, MessageId)>,
     pub image_cache: Option<ImageCache>,
+
+    // Window (kept in sync by the desktop runtime)
+    pub window_focused: bool,
+    pub window_visible: bool,
 
     // Backend bridge (None in standalone headless tests; commands record to dispatched_commands)
     pub bridge: Option<AppBridge>,
@@ -157,8 +172,11 @@ impl Default for AppUiState {
             recording_voice: false,
             recording_elapsed_secs: 0.0,
             recording_level: Live::new(0.0),
+            voice_recording_action: VoiceRecordingAction::None,
             playing_audio: None,
             image_cache: None,
+            window_focused: true,
+            window_visible: true,
             bridge: None,
             dispatched_commands: Vec::new(),
         }

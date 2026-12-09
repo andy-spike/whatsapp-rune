@@ -9,7 +9,7 @@ use rune_kit::{IconButton, IconButtonVariant, Placement, Popover, TextArea, Text
 use crate::bridge::{OutgoingMediaKind, UiCommand};
 use crate::domain::PresenceState;
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::{ATTACH_ICON, EMOJI_ICON, SEND_ICON, format_duration};
+use crate::ui::format::{ATTACH_ICON, EMOJI_ICON, SEND_ICON};
 use crate::ui::state::AppUiState;
 
 /// Focus key of the message field, for shortcuts that jump into the composer.
@@ -117,23 +117,10 @@ pub fn cancel_banner(s: &mut AppUiState) -> bool {
     s.reply_to.take().is_some()
 }
 
-/// What WhatsApp would send a file as, from its extension.
+/// What WhatsApp would send a file as. Delegates to [`crate::media::infer_outgoing_kind`] so
+/// the file picker, drag-and-drop and the media cache always agree.
 pub fn infer_media_kind(path: &Path) -> OutgoingMediaKind {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    match ext.as_str() {
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "heic" | "heif" | "bmp" => {
-            OutgoingMediaKind::Image
-        }
-        "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" | "3gp" => OutgoingMediaKind::Video,
-        "mp3" | "ogg" | "oga" | "opus" | "m4a" | "aac" | "wav" | "flac" | "amr" => {
-            OutgoingMediaKind::Audio
-        }
-        _ => OutgoingMediaKind::Document,
-    }
+    crate::media::infer_outgoing_kind(path)
 }
 
 /// Sends a picked file to the active chat, quoting the pending reply.
@@ -188,12 +175,10 @@ pub fn composer_view(
     if let Some(banner) = banner(s, t) {
         bar = bar.child(banner);
     }
-    let input_row = if s.recording_voice {
-        recording_row(s, t)
-    } else {
-        input_row(s, t, layer)
-    };
-    bar.child(input_row)
+    if s.recording_voice {
+        return bar.child(crate::ui::media::voice_recording_bar(s, t));
+    }
+    bar.child(input_row(s, t, layer))
 }
 
 fn banner(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
@@ -318,8 +303,9 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
             .variant(IconButtonVariant::GhostMuted)
             .label("Record voice message")
             .on_press(|s: &mut AppUiState| {
-                s.recording_voice = !s.recording_voice;
+                s.recording_voice = true;
                 s.recording_elapsed_secs = 0.0;
+                s.voice_recording_action = crate::ui::state::VoiceRecordingAction::None;
             })
             .build(k)
             .key(MIC_BUTTON_KEY)
@@ -333,39 +319,6 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
         .child(row().h(40.0).center_y().gap(2.0).child(emoji).child(attach))
         .child(field)
         .child(row().h(40.0).center_y().child(action))
-}
-
-fn recording_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let k = &t.kit;
-    let cancel = IconButton::new(&glyphs::CLOSE)
-        .variant(IconButtonVariant::GhostDanger)
-        .label("Cancel recording")
-        .on_press(|s: &mut AppUiState| {
-            s.recording_voice = false;
-            s.recording_elapsed_secs = 0.0;
-        })
-        .build(k)
-        .key("composer/record-cancel");
-    let elapsed = format_duration(s.recording_elapsed_secs.max(0.0) as u32);
-    row()
-        .key("composer/recording")
-        .w_full()
-        .h(40.0)
-        .center_y()
-        .gap(10.0)
-        .child(cancel)
-        .child(el().size(10.0, 10.0).radius(5.0).fill(t.danger))
-        .child(
-            text(elapsed)
-                .font(TextStyle::new(14.0, 500.0))
-                .color(t.text),
-        )
-        .child(
-            text("Recording…")
-                .font(SMALL)
-                .color(t.text_secondary)
-                .grow(1.0),
-        )
 }
 
 fn emoji_picker(s: &AppUiState, t: &WhatsAppTheme) -> El {
@@ -664,7 +617,7 @@ mod tests {
         rt.click(MIC_BUTTON_KEY);
         rt.frame(0.0);
         assert!(rt.state.recording_voice);
-        assert!(has_key(&rt, "composer/recording"));
+        assert!(has_key(&rt, crate::ui::media::VOICE_BAR_KEY));
     }
 
     #[test]
@@ -686,7 +639,7 @@ mod tests {
             OutgoingMediaKind::Document
         );
         assert_eq!(
-            infer_media_kind(Path::new("Makefile")),
+            infer_media_kind(Path::new("does-not-exist/Makefile")),
             OutgoingMediaKind::Document
         );
     }

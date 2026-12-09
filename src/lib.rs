@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app;
 pub mod bridge;
 pub mod desktop;
 pub mod domain;

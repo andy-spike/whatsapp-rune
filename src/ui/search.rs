@@ -306,7 +306,7 @@ pub fn open_search_hit(s: &mut AppUiState, chat: ChatId, message_id: MessageId) 
 // ---------------------------------------------------------------------------------------------
 // Quick switcher
 
-fn close_switcher(s: &mut AppUiState) {
+pub(crate) fn close_switcher(s: &mut AppUiState) {
     s.quick_switcher_open = false;
     s.quick_switcher_index = 0;
     s.quick_switcher_input = TextEdit::default();

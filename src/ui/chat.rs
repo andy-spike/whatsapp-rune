@@ -618,7 +618,9 @@ fn bubble(
                 .child(footer.mb(-1.0)),
         ),
         MessageKind::Text(body) => b.child(formatted(t, body)).child(footer.self_end()),
-        _ => b.child(media_body(s, t, msg)).child(footer.self_end()),
+        _ => b
+            .child(crate::ui::media::rich_media_body(msg, s, t))
+            .child(footer.self_end()),
     }
 }
 
@@ -1454,7 +1456,7 @@ mod tests {
             caption: None,
         };
         let mut rt = runtime(chat_state(vec![msg("d1", false, now, doc)]));
-        assert!(texts(&rt).iter().any(|t| t == "PDF · 2.4 MB"));
+        assert!(texts(&rt).iter().any(|t| t.contains("2.4 MB") && t.contains("PDF")));
         rt.click("media-download/d1");
         rt.frame(0.0);
         assert_eq!(

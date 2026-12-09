@@ -1,0 +1,339 @@
+//! Demo data for headless `--snap` scenes. Never used by the running app.
+
+use crate::domain::{
+    AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
+    GroupParticipant, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind,
+    PresenceState, QuotedMessage, Reaction, ReceiptState, ThemePreference, UserId,
+};
+use crate::ui::AppUiState;
+use crate::ui::format::now_ts;
+
+pub const ME: &str = "15550000000@s.whatsapp.net";
+pub const TEAM: &str = "120363025@g.us";
+pub const ADA: &str = "15551230001@s.whatsapp.net";
+pub const BOB: &str = "15551230002@s.whatsapp.net";
+pub const MIA: &str = "15551230003@s.whatsapp.net";
+
+const DEMO_QR: &str = "2@Xk9vQ2lB7tR4mN1pZ8wJ6sH3dF5gA0cE,pR7tU2vW9xY4zB1nM6kL3jH8gF5dS0aQ,\
+                       c2VjcmV0LWlkZW50aXR5LWtleS0xMjM0NTY3ODkw,AQIDBAUGBwgJCgsMDQ4PEA==";
+
+/// A named change to the initial state.
+pub type Scene = (&'static str, fn(&mut AppUiState));
+
+/// Every scene the binary offers to `--snap --scene`.
+pub const SCENES: &[Scene] = &[
+    ("default", |_| {}),
+    ("linking-qr", linking_qr),
+    ("linking-phone", linking_phone),
+    ("chat-dark", chat_dark),
+    ("chat-light", chat_light),
+    ("chat-info", chat_info),
+    ("settings", settings),
+];
+
+pub fn linking_qr(s: &mut AppUiState) {
+    s.connection = ConnectionState::Linking;
+    s.auth = AuthPrompt::QrCode {
+        data: DEMO_QR.into(),
+        expires_at: Some(now_ts() + 20),
+    };
+}
+
+pub fn linking_phone(s: &mut AppUiState) {
+    s.connection = ConnectionState::Linking;
+    s.pairing_phone_mode = true;
+    s.phone_input = rune::TextEdit::new("+1 555 123 4567");
+    s.auth = AuthPrompt::PairingCode {
+        code: "ABCD1234".into(),
+    };
+}
+
+pub fn chat_dark(s: &mut AppUiState) {
+    workspace(s);
+    s.settings.theme = ThemePreference::Dark;
+}
+
+pub fn chat_light(s: &mut AppUiState) {
+    workspace(s);
+    s.settings.theme = ThemePreference::Light;
+}
+
+pub fn chat_info(s: &mut AppUiState) {
+    chat_dark(s);
+    s.info_drawer_open = true;
+}
+
+pub fn settings(s: &mut AppUiState) {
+    chat_dark(s);
+    s.settings_open = true;
+}
+
+fn chat(id: &str, kind: ChatKind, title: &str, preview: &str, ago: i64) -> ChatSummary {
+    let initials = title
+        .split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    ChatSummary {
+        id: ChatId::new(id),
+        kind,
+        title: title.into(),
+        avatar_path: None,
+        initials,
+        last_message_preview: preview.into(),
+        last_message_ts: now_ts() - ago,
+        last_message_outgoing: false,
+        last_receipt: None,
+        unread_count: 0,
+        pinned: false,
+        muted_until: None,
+        archived: false,
+        typing_users: Vec::new(),
+    }
+}
+
+struct Msg {
+    id: &'static str,
+    from: &'static str,
+    name: &'static str,
+    ago: i64,
+    kind: MessageKind,
+}
+
+fn msg(m: Msg) -> MessageItem {
+    MessageItem {
+        id: MessageId::new(m.id),
+        chat_id: ChatId::new(TEAM),
+        sender_id: UserId::new(m.from),
+        sender_name: m.name.into(),
+        outgoing: m.from == ME,
+        timestamp: now_ts() - m.ago,
+        kind: m.kind,
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Read,
+        edited: false,
+        deleted: false,
+        starred: false,
+    }
+}
+
+fn text(body: &str) -> MessageKind {
+    MessageKind::Text(body.into())
+}
+
+fn react(emoji: &str, who: &str, name: &str) -> Reaction {
+    Reaction {
+        emoji: emoji.into(),
+        sender_id: UserId::new(who),
+        sender_name: Some(name.into()),
+    }
+}
+
+fn participant(id: &str, name: &str, admin: bool) -> GroupParticipant {
+    GroupParticipant {
+        id: UserId::new(id),
+        name: Some(name.into()),
+        is_admin: admin,
+        is_super_admin: false,
+    }
+}
+
+/// A populated, linked workspace with the design-team group open.
+pub fn workspace(s: &mut AppUiState) {
+    s.connection = ConnectionState::Connected;
+    s.auth = AuthPrompt::None;
+
+    let mut team = chat(TEAM, ChatKind::Group, "Design Team", "Bob: Shipping it tonight 🚀", 120);
+    team.pinned = true;
+    team.typing_users = vec!["Ada".into()];
+    let mut ada = chat(ADA, ChatKind::Direct, "Ada Lovelace", "See you at 6!", 900);
+    ada.unread_count = 3;
+    ada.pinned = true;
+    let mut bob = chat(BOB, ChatKind::Direct, "Bob Martínez", "Voice message", 3_600);
+    bob.last_message_outgoing = true;
+    bob.last_receipt = Some(ReceiptState::Read);
+    let mut family = chat(
+        "120363099@g.us",
+        ChatKind::Group,
+        "Family ❤️",
+        "Mom: Photo",
+        5 * 3_600,
+    );
+    family.unread_count = 12;
+    family.muted_until = Some(crate::domain::MUTED_FOREVER);
+    let mut mia = chat(MIA, ChatKind::Direct, "Mia Chen", "quarterly-report.pdf", 26 * 3_600);
+    mia.last_message_outgoing = true;
+    mia.last_receipt = Some(ReceiptState::Delivered);
+    let climbing = chat(
+        "120363111@g.us",
+        ChatKind::Group,
+        "Climbing crew 🧗",
+        "Sam: Saturday at the gym?",
+        3 * 86_400,
+    );
+    let landlord = chat(
+        "15551230009@s.whatsapp.net",
+        ChatKind::Direct,
+        "Landlord",
+        "The plumber comes Tuesday",
+        9 * 86_400,
+    );
+    s.chats = vec![team, ada, bob, family, mia, climbing, landlord];
+    s.chats.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+
+    let photo = MediaMeta {
+        mime_type: "image/jpeg".into(),
+        size_bytes: Some(482_113),
+        width: Some(1600),
+        height: Some(1000),
+        status: MediaStatus::NotDownloaded,
+        ..MediaMeta::default()
+    };
+    let pdf = MediaMeta {
+        mime_type: "application/pdf".into(),
+        size_bytes: Some(2_450_000),
+        status: MediaStatus::NotDownloaded,
+        ..MediaMeta::default()
+    };
+    let voice = MediaMeta {
+        mime_type: "audio/ogg; codecs=opus".into(),
+        size_bytes: Some(38_000),
+        status: MediaStatus::Downloading(0.6),
+        ..MediaMeta::default()
+    };
+
+    let mut m1 = msg(Msg {
+        id: "m1",
+        from: ADA,
+        name: "Ada",
+        ago: 26 * 3_600,
+        kind: text("Morning team! The *new onboarding flow* is ready for review 🎉"),
+    });
+    m1.reactions = vec![react("🎉", BOB, "Bob"), react("🎉", MIA, "Mia"), react("❤️", ME, "You")];
+    let m2 = msg(Msg {
+        id: "m2",
+        from: MIA,
+        name: "Mia",
+        ago: 26 * 3_600 - 300,
+        kind: MessageKind::Image {
+            media: photo,
+            caption: Some("Latest mockups from the workshop".into()),
+        },
+    });
+    let mut m3 = msg(Msg {
+        id: "m3",
+        from: ME,
+        name: "You",
+        ago: 40 * 60,
+        kind: text("Looks great. Two notes:\n• the _Continue_ button needs more contrast\n• use `--radius-lg` on the cards"),
+    });
+    m3.reply_to = Some(QuotedMessage {
+        message_id: MessageId::new("m2"),
+        sender_name: "Mia".into(),
+        preview: "Latest mockups from the workshop".into(),
+    });
+    let m4 = msg(Msg {
+        id: "m4",
+        from: BOB,
+        name: "Bob",
+        ago: 30 * 60,
+        kind: MessageKind::Audio {
+            media: voice,
+            duration_secs: Some(42),
+            ptt: true,
+            waveform: vec![
+                12, 30, 55, 80, 64, 40, 22, 35, 70, 92, 75, 50, 28, 18, 40, 66, 88, 60, 33, 20,
+                45, 72, 58, 30, 15, 25, 52, 78, 61, 38, 20, 10,
+            ],
+        },
+    });
+    let m5 = msg(Msg {
+        id: "m5",
+        from: MIA,
+        name: "Mia",
+        ago: 20 * 60,
+        kind: MessageKind::Document {
+            media: pdf,
+            file_name: "onboarding-research-v3.pdf".into(),
+            caption: None,
+        },
+    });
+    let mut m6 = msg(Msg {
+        id: "m6",
+        from: ME,
+        name: "You",
+        ago: 10 * 60,
+        kind: text("Merged the contrast fix ✅ https://github.com/example/app/pull/482"),
+    });
+    m6.receipt = ReceiptState::Delivered;
+    m6.edited = true;
+    let mut m7 = msg(Msg {
+        id: "m7",
+        from: BOB,
+        name: "Bob",
+        ago: 2 * 60,
+        kind: text("Shipping it tonight 🚀"),
+    });
+    m7.reactions = vec![react("👍", ADA, "Ada")];
+    s.messages
+        .insert(ChatId::new(TEAM), vec![m1, m2, m3, m4, m5, m6, m7]);
+    s.has_more.insert(ChatId::new(TEAM), false);
+
+    s.group_info.insert(
+        ChatId::new(TEAM),
+        GroupInfo {
+            id: ChatId::new(TEAM),
+            subject: "Design Team".into(),
+            description: Some("Product design crit, launches and memes. Be kind ✨".into()),
+            owner: Some(UserId::new(ADA)),
+            created_at: Some(now_ts() - 400 * 86_400),
+            participants: vec![
+                participant(ME, "You", true),
+                participant(ADA, "Ada Lovelace", true),
+                participant(BOB, "Bob Martínez", false),
+                participant(MIA, "Mia Chen", false),
+                participant("15551230004@s.whatsapp.net", "Sam Okafor", false),
+            ],
+            admins_only: false,
+        },
+    );
+    s.contacts.insert(
+        UserId::new(ADA),
+        ContactInfo {
+            id: UserId::new(ADA),
+            name: Some("Ada Lovelace".into()),
+            push_name: Some("Ada".into()),
+            phone: Some("15551230001".into()),
+            about: Some("Analytical engines & tea".into()),
+            avatar_path: None,
+        },
+    );
+    s.presences
+        .insert(ChatId::new(TEAM), PresenceState::Composing);
+    s.active_chat = Some(ChatId::new(TEAM));
+    s.composer_draft = rune::TextEdit::new("");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn every_scene_renders() {
+        for (name, scene) in SCENES {
+            let mut s = AppUiState::default();
+            scene(&mut s);
+            let mut rt = Runtime::new(
+                s,
+                crate::ui::root_view,
+                (1280.0, 800.0),
+                Env::new(true, 1.0),
+            );
+            rt.frame(0.0);
+            assert!(!rt.elements().is_empty(), "scene {name} rendered nothing");
+        }
+    }
+}

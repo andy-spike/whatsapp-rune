@@ -46,7 +46,7 @@ pub fn update_settings(s: &mut AppUiState, f: impl FnOnce(&mut AppSettings)) {
     s.dispatch(UiCommand::UpdateSettings(settings));
 }
 
-fn close(s: &mut AppUiState) {
+pub(crate) fn close(s: &mut AppUiState) {
     set_confirming(false);
     s.settings_open = false;
 }

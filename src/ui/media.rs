@@ -27,7 +27,7 @@ use crate::ui::format::{
     DOCUMENT_ICON, DOWNLOAD_ICON, IMAGE_ICON, MESSAGE_TEXT, PAUSE_ICON, PLAY_ICON, RETRY_ICON,
     SEND_ICON, format_duration, format_file_size, render_formatted_text,
 };
-use crate::ui::state::{AppUiState, LightboxState};
+use crate::ui::state::{AppUiState, LightboxState, VoiceRecordingAction};
 
 /// Photo frames never exceed this box (points).
 pub const IMAGE_MAX: (f32, f32) = (340.0, 320.0);
@@ -786,7 +786,7 @@ fn set_zoom(f: impl Fn(f32) -> f32) {
     });
 }
 
-fn close_lightbox(s: &mut AppUiState) {
+pub(crate) fn close_lightbox(s: &mut AppUiState) {
     s.lightbox = None;
     LIGHTBOX_ZOOM.with(|z| z.set((None, 1.0)));
 }
@@ -926,7 +926,8 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
 // Voice-recording bar
 // ---------------------------------------------------------------------------------------------
 
-fn stop_recording(s: &mut AppUiState) {
+fn end_recording(s: &mut AppUiState, action: VoiceRecordingAction) {
+    s.voice_recording_action = action;
     s.recording_voice = false;
     s.recording_elapsed_secs = 0.0;
     s.recording_level.set(0.0);
@@ -934,7 +935,8 @@ fn stop_recording(s: &mut AppUiState) {
 
 /// Replaces the composer while recording: cancel, a pulsing red dot with the elapsed time, a
 /// live input-level meter bound to [`AppUiState::recording_level`] (no rebuilds), and send.
-/// Both buttons end the recording here; Wave 3A hooks the recorder's completion into send.
+/// Both buttons end the recording and record a [`VoiceRecordingAction`] for the runtime, which
+/// finishes (and sends) or cancels the recorder.
 pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let cancel = el()
         .key(VOICE_CANCEL_KEY)
@@ -945,7 +947,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .label("Cancel recording")
         .cursor(rune::Cursor::Pointer)
         .child(icon(&TRASH_ICON, 20.0).color(t.danger))
-        .on_press(stop_recording);
+        .on_press(|s: &mut AppUiState| end_recording(s, VoiceRecordingAction::Cancel));
 
     // The halo breathes with the input level; the dot pulses on its own.
     let dot = el()
@@ -996,7 +998,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .label("Send voice message")
         .cursor(rune::Cursor::Pointer)
         .child(icon(&SEND_ICON, 20.0).color(t.on_accent))
-        .on_press(stop_recording);
+        .on_press(|s: &mut AppUiState| end_recording(s, VoiceRecordingAction::Send));
 
     row()
         .key(VOICE_BAR_KEY)
@@ -1343,6 +1345,7 @@ mod tests {
 
         rt.click(VOICE_CANCEL_KEY);
         assert!(!rt.state.recording_voice);
+        assert_eq!(rt.state.voice_recording_action, VoiceRecordingAction::Cancel);
         assert_eq!(rt.state.recording_level.get(), 0.0);
     }
 }

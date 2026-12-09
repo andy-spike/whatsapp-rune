@@ -21,7 +21,7 @@ use crate::ui::format::{
 use crate::ui::state::{
     AppUiState, ContextMenuState, ContextMenuTarget, DEFAULT_MESSAGE_PAGE_SIZE,
 };
-use crate::ui::widgets::{fnv1a, formatted_body, initials_avatar, initials_of};
+use crate::ui::widgets::{fnv1a, formatted_body, initials_of, photo_avatar};
 
 pub use crate::ui::widgets::identity_color;
 
@@ -166,6 +166,7 @@ fn header(
         );
     }
     let toggle_info = move |s: &mut AppUiState| toggle_info_drawer(s, is_group);
+    let avatar_path = summary.and_then(|c| c.avatar_path.as_deref());
     let identity = row()
         .key("chat/identity")
         .grow(1.0)
@@ -174,7 +175,15 @@ fn header(
         .gap(12.0)
         .cursor(rune::Cursor::Pointer)
         .on_press(toggle_info)
-        .child(initials_avatar(t, chat_id.as_str(), &initials, 40.0))
+        .child(photo_avatar(
+            s,
+            t,
+            chat_id.as_str(),
+            &initials,
+            avatar_path,
+            40.0,
+            2.0,
+        ))
         .child(info);
 
     let search = IconButton::new(&glyphs::SEARCH)

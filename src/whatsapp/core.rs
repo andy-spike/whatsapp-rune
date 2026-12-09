@@ -588,6 +588,44 @@ impl Core {
             .join(format!("{:016x}.{extension}", hasher.finish()))
     }
 
+    /// Cached path for a chat or contact profile picture; hashing `pic_id` busts the UI image
+    /// cache automatically whenever a user changes their photo.
+    pub fn avatar_path(&self, chat: &ChatId, pic_id: &str) -> PathBuf {
+        let mut hasher = DefaultHasher::new();
+        (chat.as_str(), pic_id).hash(&mut hasher);
+        self.media_dir
+            .join("avatars")
+            .join(format!("{:016x}.jpg", hasher.finish()))
+    }
+
+    /// Updates a chat's cached avatar path (and the matching direct contact when applicable).
+    pub fn set_avatar(&self, chat: &ChatId, path: Option<PathBuf>) {
+        self.update_chat(chat, |summary| {
+            if summary.avatar_path == path {
+                return false;
+            }
+            summary.avatar_path = path.clone();
+            true
+        });
+        if !chat.as_str().ends_with("@g.us") {
+            let user_id = UserId::new(chat.0.clone());
+            let mut contact = self.contact(chat.as_str()).unwrap_or_else(|| ContactInfo {
+                id: user_id,
+                name: None,
+                push_name: None,
+                phone: jid::phone_of(chat.as_str()),
+                about: None,
+                avatar_path: None,
+            });
+            if contact.avatar_path != path {
+                contact.avatar_path = path;
+                if self.checked(self.store.upsert_contact(&contact)).is_some() {
+                    self.emit(BackendEvent::ContactInfoLoaded(contact));
+                }
+            }
+        }
+    }
+
     pub fn save_thumbnail(&self, item: &mut MessageItem, bytes: &[u8]) {
         let path = self
             .media_path(&item.chat_id, &item.id, "jpg")

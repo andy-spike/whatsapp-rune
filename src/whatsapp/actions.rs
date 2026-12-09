@@ -7,8 +7,13 @@ use std::future::Future;
 use std::sync::Arc;
 
 use whatsapp_rust::download::{DownloadLimits, Downloadable};
+use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
-use whatsapp_rust::{EditRequest, Jid, MessageRef};
+use whatsapp_rust::wacore_binary::JidExt;
+use whatsapp_rust::{
+    EditRequest, Jid, MessageRef, ProfilePictureLookup, ProfilePictureRequest,
+    ProfilePictureTarget, ProfilePictureType,
+};
 
 use super::core::{ChatFlags, Core, jid_of, lock, now};
 use super::jid;
@@ -729,5 +734,91 @@ pub async fn contact_info(core: Arc<Core>, client: Option<Arc<Client>>, user: Us
             core.emit(BackendEvent::ContactInfoLoaded(contact));
         }
         Err(error) => core.error(None, format!("Could not load contact info: {error}")),
+    }
+}
+
+/// Maximum accepted profile picture download size (5 MiB).
+const MAX_AVATAR_BYTES: usize = 5 * 1024 * 1024;
+
+/// Looks up and caches a contact or group profile picture without surfacing noisy UI errors.
+pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, full: bool) {
+    let raw = chat.as_str();
+    if raw.is_empty() || raw.ends_with("@broadcast") || raw.ends_with("@newsletter") {
+        return;
+    }
+    let Ok(address) = jid_of(raw) else {
+        return;
+    };
+    let target = if address.is_group() {
+        ProfilePictureTarget::Group(&address)
+    } else {
+        ProfilePictureTarget::Contact(&address)
+    };
+    let kind = if full {
+        ProfilePictureType::Full
+    } else {
+        ProfilePictureType::Preview
+    };
+    let lookup = match client
+        .pictures()
+        .lookup(ProfilePictureRequest::new(target, kind))
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            tracing::debug!(%error, chat = %chat, "profile picture lookup failed");
+            return;
+        }
+    };
+    match lookup {
+        ProfilePictureLookup::Found(pic) => {
+            let path = core.avatar_path(&chat, &pic.id);
+            if path.is_file() {
+                core.set_avatar(&chat, Some(path));
+                return;
+            }
+            let response = match client
+                .http_client()
+                .execute(HttpRequest::get(pic.url))
+                .await
+            {
+                Ok(resp) => resp,
+                Err(error) => {
+                    tracing::debug!(%error, chat = %chat, "profile picture download failed");
+                    return;
+                }
+            };
+            if !(200..300).contains(&response.status_code)
+                || response.body.is_empty()
+                || response.body.len() > MAX_AVATAR_BYTES
+            {
+                tracing::debug!(
+                    status = response.status_code,
+                    bytes = response.body.len(),
+                    chat = %chat,
+                    "ignoring unexpected profile picture response"
+                );
+                return;
+            }
+            if let Some(parent) = path.parent()
+                && let Err(error) = tokio::fs::create_dir_all(parent).await
+            {
+                tracing::warn!(%error, "could not create avatar cache directory");
+                return;
+            }
+            let partial = path.with_extension("part");
+            if let Err(error) = tokio::fs::write(&partial, &response.body).await {
+                tracing::warn!(%error, "could not write avatar cache file");
+                return;
+            }
+            if let Err(error) = tokio::fs::rename(&partial, &path).await {
+                let _ = tokio::fs::remove_file(&partial).await;
+                tracing::warn!(%error, "could not finalize avatar cache file");
+                return;
+            }
+            core.set_avatar(&chat, Some(path));
+        }
+        ProfilePictureLookup::NotFound => core.set_avatar(&chat, None),
+        ProfilePictureLookup::NotAuthorized | ProfilePictureLookup::Unchanged | _ => {}
     }
 }

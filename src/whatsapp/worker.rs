@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::{Bot, Client, SqliteStore};
@@ -29,6 +29,9 @@ use crate::storage::ChatStore;
 /// History sync is over when no chunk arrived for this long.
 const SYNC_IDLE: Duration = Duration::from_secs(20);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Cap parallel profile picture lookups so we don't trip WhatsApp rate limits.
+const AVATAR_CONCURRENCY: usize = 4;
+const AVATAR_BATCH_LIMIT: usize = 80;
 
 /// The library calls this inline, so pushing into an unbounded channel keeps events ordered.
 struct Forward(mpsc::UnboundedSender<Arc<Event>>);
@@ -65,6 +68,8 @@ struct Worker {
     /// Transfers and lookups; dropped with the session.
     tasks: JoinSet<()>,
     downloads: Downloads,
+    avatar_checked: HashSet<ChatId>,
+    avatar_permits: Arc<Semaphore>,
     online: bool,
     open_chat: Option<ChatId>,
 }
@@ -83,6 +88,8 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         generation: 0,
         tasks: JoinSet::new(),
         downloads: Downloads::default(),
+        avatar_checked: HashSet::new(),
+        avatar_permits: Arc::new(Semaphore::new(AVATAR_CONCURRENCY)),
         online: false,
         open_chat: None,
     };
@@ -144,6 +151,7 @@ async fn pump(
                 syncing = !done;
                 if done {
                     core.emit(BackendEvent::ConnectionChanged(ConnectionState::Connected));
+                    let _ = signals.send((generation, Signal::RefreshAvatars));
                 }
             } else if signals.send((generation, signal)).is_err() {
                 return;
@@ -325,6 +333,44 @@ impl Worker {
         });
     }
 
+    fn queue_avatar(&mut self, chat: ChatId, full: bool, force: bool) {
+        let Some(client) = self.client() else {
+            return;
+        };
+        if !force {
+            let has_file = self
+                .core
+                .get_chat(&chat)
+                .and_then(|c| c.avatar_path)
+                .is_some_and(|p| p.is_file());
+            if has_file || !self.avatar_checked.insert(chat.clone()) {
+                return;
+            }
+        } else {
+            self.avatar_checked.insert(chat.clone());
+        }
+        let core = self.core.clone();
+        let permits = self.avatar_permits.clone();
+        self.tasks.spawn(async move {
+            let Ok(_permit) = permits.acquire_owned().await else {
+                return;
+            };
+            actions::fetch_avatar(core, client, chat, full).await;
+        });
+    }
+
+    fn queue_missing_avatars(&mut self, filter: ChatFilter) {
+        if self.client().is_none() {
+            return;
+        }
+        let Some(chats) = self.core.checked(self.core.store.list_chats(filter)) else {
+            return;
+        };
+        for chat in chats.into_iter().take(AVATAR_BATCH_LIMIT) {
+            self.queue_avatar(chat.id, false, false);
+        }
+    }
+
     async fn connect(&mut self) {
         if self.session.as_ref().is_some_and(|s| !s.ended) {
             return;
@@ -376,6 +422,7 @@ impl Worker {
         // Transfers hold outbox senders, so they go first or the queue never closes.
         self.tasks.shutdown().await;
         lock(&self.downloads).clear();
+        self.avatar_checked.clear();
         drop(outbox);
         if !drain
             || tokio::time::timeout(Duration::from_secs(5), &mut outbox_task)
@@ -437,8 +484,10 @@ impl Worker {
                 self.tasks
                     .spawn(actions::set_online(client.clone(), self.online));
                 if let Some(chat) = self.open_chat.clone() {
-                    self.tasks.spawn(actions::subscribe_presence(client, chat));
+                    self.tasks.spawn(actions::subscribe_presence(client, chat.clone()));
+                    self.queue_avatar(chat, true, false);
                 }
+                self.queue_missing_avatars(ChatFilter::All);
             }
             Signal::LoggedOut => self.logged_out().await,
             Signal::Ended => {
@@ -447,6 +496,15 @@ impl Worker {
                 }
             }
             Signal::AutoDownload(chat, id) => self.download(chat, id),
+            Signal::RefreshAvatar { chat, removed } => {
+                if removed {
+                    self.avatar_checked.remove(&chat);
+                    self.core.set_avatar(&chat, None);
+                } else {
+                    self.queue_avatar(chat, false, true);
+                }
+            }
+            Signal::RefreshAvatars => self.queue_missing_avatars(ChatFilter::All),
             Signal::Syncing { .. } => {}
         }
     }
@@ -508,12 +566,17 @@ impl Worker {
             // Handled by the loop.
             UiCommand::Shutdown => {}
 
-            UiCommand::LoadChats { filter } => core.load_chats(filter),
+            UiCommand::LoadChats { filter } => {
+                core.load_chats(filter);
+                self.queue_missing_avatars(filter);
+            }
             UiCommand::OpenChat { chat } => {
                 self.open_chat = Some(chat.clone());
                 if let Some(client) = client {
-                    self.tasks.spawn(actions::subscribe_presence(client, chat));
+                    self.tasks
+                        .spawn(actions::subscribe_presence(client, chat.clone()));
                 }
+                self.queue_avatar(chat, true, false);
             }
             UiCommand::LoadMessages {
                 chat,
@@ -655,9 +718,11 @@ impl Worker {
 
             UiCommand::DownloadMedia { chat, message_id } => self.download(chat, message_id),
             UiCommand::FetchGroupInfo { chat } => {
+                self.queue_avatar(chat.clone(), true, false);
                 self.tasks.spawn(actions::group_info(core, client, chat));
             }
             UiCommand::FetchContactInfo { user } => {
+                self.queue_avatar(ChatId::new(user.0.clone()), true, false);
                 self.tasks.spawn(actions::contact_info(core, client, user));
             }
 

@@ -29,6 +29,11 @@ pub enum Signal {
         done: bool,
     },
     AutoDownload(ChatId, MessageId),
+    RefreshAvatar {
+        chat: ChatId,
+        removed: bool,
+    },
+    RefreshAvatars,
 }
 
 fn state(core: &Core, state: ConnectionState) {
@@ -75,7 +80,16 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
                 done: sync.progress().is_some_and(|p| p >= 100),
             }];
         }
-        Event::OfflineSyncCompleted(_) => state(core, ConnectionState::Connected),
+        Event::OfflineSyncCompleted(_) => {
+            state(core, ConnectionState::Connected);
+            return vec![Signal::RefreshAvatars];
+        }
+        Event::PictureUpdate(update) => {
+            return vec![Signal::RefreshAvatar {
+                chat: chat_id(core, &update.jid),
+                removed: update.removed,
+            }];
+        }
         Event::Receipt(update) => receipt(core, update),
         Event::ServerAck(ack) => server_ack(core, ack),
         Event::ChatPresence(update) => chat_presence(core, update),

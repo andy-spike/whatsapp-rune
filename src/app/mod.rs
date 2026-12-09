@@ -9,6 +9,7 @@ pub mod demo;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -57,6 +58,8 @@ pub struct DesktopRuntime {
     /// The next window close hides to the tray even without the setting (tray menu "Hide").
     hiding: bool,
     shut_down: bool,
+    /// Set by `ImageCache`'s waker so newly decoded avatars/photos always trigger a repaint.
+    images_dirty: Arc<AtomicBool>,
 }
 
 fn with_runtime<R>(f: impl FnOnce(&mut DesktopRuntime) -> R) -> Option<R> {
@@ -126,6 +129,13 @@ pub fn start(handle: AppHandle<AppUiState>) {
     };
     let mut playback = AudioPlayback::new();
     playback.set_waker(wake.clone());
+    let images_dirty = Arc::new(AtomicBool::new(false));
+    let image_wake_dirty = images_dirty.clone();
+    let image_wake_handle = handle.clone();
+    let image_wake: rune::Waker = Arc::new(move || {
+        image_wake_dirty.store(true, Ordering::Release);
+        image_wake_handle.wake();
+    });
 
     RUNTIME.with(|rt| {
         *rt.borrow_mut() = Some(DesktopRuntime {
@@ -145,12 +155,13 @@ pub fn start(handle: AppHandle<AppUiState>) {
             recording_secs: 0,
             hiding: false,
             shut_down: false,
+            images_dirty,
         });
     });
 
     // The bridge and image cache move into state on the UI thread's next turn.
     handle.update(move |s: &mut AppUiState, _tx| {
-        s.image_cache = Some(rune::ImageCache::new(wake));
+        s.image_cache = Some(rune::ImageCache::new(image_wake));
         if let Some(app_bridge) = app_bridge {
             s.bridge = Some(app_bridge);
             s.dispatch(UiCommand::Connect);
@@ -252,7 +263,8 @@ fn shutdown(s: &mut AppUiState) {
 
 impl DesktopRuntime {
     fn poll(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
-        let mut changed = self.drain_backend(s);
+        let mut changed = self.images_dirty.swap(false, Ordering::AcqRel);
+        changed |= self.drain_backend(s);
         changed |= self.drain_notifications(s);
         changed |= self.drain_tray(s, tx);
         changed |= self.sync_playback(s);

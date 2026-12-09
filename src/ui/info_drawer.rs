@@ -15,7 +15,7 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::format::{format_date_divider, format_file_size, now_ts};
 use crate::ui::menus::{set_archived, set_muted, set_pinned};
 use crate::ui::state::{AppUiState, LightboxState};
-use crate::ui::widgets::{initials_avatar, initials_of, open_external, setting_row};
+use crate::ui::widgets::{initials_of, open_external, photo_avatar, setting_row};
 
 pub const DRAWER_WIDTH: f32 = 320.0;
 const SECTION_PX: f32 = 20.0;
@@ -167,10 +167,21 @@ fn profile(
         .filter(|i| !i.is_empty())
         .unwrap_or_else(|| initials_of(&title));
 
+    let avatar_path = summary
+        .and_then(|c| c.avatar_path.as_deref())
+        .or_else(|| contact.and_then(|c| c.avatar_path.as_deref()));
     let card = section(t, "info-profile")
         .items_center()
         .py(24.0)
-        .child(initials_avatar(t, chat_id.as_str(), &initials, 96.0))
+        .child(photo_avatar(
+            s,
+            t,
+            chat_id.as_str(),
+            &initials,
+            avatar_path,
+            96.0,
+            2.0,
+        ))
         .child(el().h(4.0))
         .child(
             text(title)
@@ -527,13 +538,25 @@ fn participants(s: &AppUiState, t: &WhatsAppTheme, group: Option<&GroupInfo>) ->
     }
     for (p, role, name) in sorted_participants(s, group) {
         let initials = initials_of(&name);
+        let avatar_path = s
+            .contacts
+            .get(&p.id)
+            .and_then(|c| c.avatar_path.as_deref());
         let mut line = row()
             .key(format!("participant-{}", p.id))
             .w_full()
             .py(6.0)
             .gap(12.0)
             .center_y()
-            .child(initials_avatar(t, p.id.as_str(), &initials, 36.0))
+            .child(photo_avatar(
+                s,
+                t,
+                p.id.as_str(),
+                &initials,
+                avatar_path,
+                36.0,
+                2.0,
+            ))
             .child(
                 text(name)
                     .font(BODY)

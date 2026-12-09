@@ -294,6 +294,7 @@ fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for &i in &order {
         s.chats[i].id.hash(&mut hasher);
+        s.chats[i].avatar_path.hash(&mut hasher);
     }
     let version = hasher.finish();
 

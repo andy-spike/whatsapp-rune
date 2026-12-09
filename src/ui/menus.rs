@@ -17,7 +17,7 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::chat::own_user_id;
 use crate::ui::format::now_ts;
 use crate::ui::state::{AppUiState, ContextMenuTarget, ForwardDialogState};
-use crate::ui::widgets::{icon_disc, initials_avatar, row_surface};
+use crate::ui::widgets::{chat_avatar, icon_disc, row_surface};
 
 /// WhatsApp's six quick reactions.
 pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
@@ -479,7 +479,7 @@ fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
     }
     for chat in candidates {
         let checked = fd.selected.contains(&chat.id);
-        list = list.child(forward_row(chat, checked, t));
+        list = list.child(forward_row(s, chat, checked, t));
     }
 
     let n = fd.selected.len();
@@ -527,13 +527,8 @@ fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         .build(k, layer);
 }
 
-fn forward_row(chat: &ChatSummary, checked: bool, t: &WhatsAppTheme) -> El {
+fn forward_row(s: &AppUiState, chat: &ChatSummary, checked: bool, t: &WhatsAppTheme) -> El {
     let id = chat.id.clone();
-    let initials = if chat.initials.is_empty() {
-        chat.title.chars().take(1).collect()
-    } else {
-        chat.initials.clone()
-    };
     let toggle = |id: ChatId| {
         move |s: &mut AppUiState| {
             if let Some(fd) = s.forward_dialog.as_mut()
@@ -556,7 +551,7 @@ fn forward_row(chat: &ChatSummary, checked: bool, t: &WhatsAppTheme) -> El {
         .hover(hover)
         .cursor(Cursor::Pointer)
         .on_press(toggle(id.clone()))
-        .child(initials_avatar(t, chat.id.as_str(), &initials, 32.0))
+        .child(chat_avatar(s, chat, t, 32.0, 2.0))
         .child(
             el().grow(1.0).shrink().min_w(0.0).child(
                 Checkbox::new(checked)

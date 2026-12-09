@@ -44,19 +44,58 @@ pub fn identity_color(t: &WhatsAppTheme, id: &str) -> Color {
     }
 }
 
-/// Circular initials badge tinted from [`identity_color`].
-pub(crate) fn initials_avatar(t: &WhatsAppTheme, id: &str, initials: &str, size: f32) -> El {
-    let tint = identity_color(t, id);
-    el().size(size, size)
+/// Circular avatar showing a cached photo when available (with deterministic coloured initials
+/// underneath while decoding or when no photo is set).
+///
+/// The photo overlay is attached even while decoding so Rune keeps the `Pixels` handle alive in
+/// [`rune::ImageCache`] and paints the image automatically the moment decoding finishes.
+pub(crate) fn photo_avatar(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    id: &str,
+    initials: &str,
+    avatar_path: Option<&Path>,
+    size: f32,
+    scale: f32,
+) -> El {
+    let hue = (fnv1a(id) % 360) as f32;
+    let (fill, ink) = if t.dark {
+        (oklch(0.40, 0.08, hue), oklch(0.93, 0.03, hue))
+    } else {
+        (oklch(0.88, 0.06, hue), oklch(0.36, 0.09, hue))
+    };
+    let label = if initials.trim().is_empty() {
+        "?".to_owned()
+    } else {
+        initials
+            .chars()
+            .take(2)
+            .collect::<String>()
+            .to_uppercase()
+    };
+    let mut avatar = el()
+        .size(size, size)
         .radius(size / 2.0)
+        .clip_rounded(size / 2.0)
         .center()
-        .fill(tint.alpha(0.22))
+        .fill(fill)
         .a11y_hidden()
         .child(
-            text(initials.to_owned())
-                .font(TextStyle::new(size * 0.38, 600.0))
-                .color(tint),
-        )
+            text(label)
+                .font(TextStyle::new((size * 0.36).round(), 600.0))
+                .color(ink),
+        );
+    if let (Some(cache), Some(path)) = (s.image_cache.as_ref(), avatar_path) {
+        let image = cache.file_scaled(path, size, scale);
+        if image.error().is_none() {
+            avatar = avatar.child(
+                el().absolute(0.0, 0.0)
+                    .size(size, size)
+                    .pixels_fit(image.pixels(), SurfaceFit::Fill),
+            );
+        }
+    }
+    avatar
 }
 
 /// Circular chat avatar: the cached photo once decoded, else deterministic coloured initials.
@@ -67,45 +106,23 @@ pub(crate) fn chat_avatar(
     size: f32,
     scale: f32,
 ) -> El {
-    if let (Some(cache), Some(path)) = (s.image_cache.as_ref(), chat.avatar_path.as_deref()) {
-        let image = cache.file_scaled(path, size, scale);
-        if image.is_ready() && image.error().is_none() {
-            return el()
-                .size(size, size)
-                .radius(size / 2.0)
-                .clip_rounded(size / 2.0)
-                .pixels_fit(image.pixels(), SurfaceFit::Fill)
-                .a11y_hidden();
-        }
-    }
-    let hue = (fnv1a(chat.id.as_str()) % 360) as f32;
-    let (fill, ink) = if t.dark {
-        (oklch(0.40, 0.08, hue), oklch(0.93, 0.03, hue))
-    } else {
-        (oklch(0.88, 0.06, hue), oklch(0.36, 0.09, hue))
-    };
-    let label = if chat.initials.trim().is_empty() {
+    let fallback = if chat.initials.trim().is_empty() {
         match chat.kind {
-            ChatKind::Group => "#".to_owned(),
-            ChatKind::Direct => "?".to_owned(),
+            ChatKind::Group => "#",
+            ChatKind::Direct => "?",
         }
     } else {
-        chat.initials
-            .chars()
-            .take(2)
-            .collect::<String>()
-            .to_uppercase()
+        chat.initials.as_str()
     };
-    el().size(size, size)
-        .radius(size / 2.0)
-        .center()
-        .fill(fill)
-        .a11y_hidden()
-        .child(
-            text(label)
-                .font(TextStyle::new((size * 0.36).round(), 600.0))
-                .color(ink),
-        )
+    photo_avatar(
+        s,
+        t,
+        chat.id.as_str(),
+        fallback,
+        chat.avatar_path.as_deref(),
+        size,
+        scale,
+    )
 }
 
 /// Circular clickable icon button (`size × size`) with accessible role and label.

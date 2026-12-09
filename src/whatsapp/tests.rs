@@ -577,3 +577,37 @@ async fn worker_hydrates_offline_then_shuts_down() {
     );
     assert_eq!(store.load_settings().unwrap(), settings);
 }
+
+#[test]
+fn set_avatar_persists_on_chat_and_contact() {
+    let rig = Rig::new();
+    let chat = ChatId::new(ANA);
+    rig.core.upsert_chat(&chat, |c| {
+        c.title = "Ana".into();
+        c.initials = "A".into();
+    });
+    let _ = rig.events();
+
+    let path = rig.core.avatar_path(&chat, "pic-1");
+    rig.core.set_avatar(&chat, Some(path.clone()));
+    assert_eq!(rig.chat(ANA).avatar_path, Some(path.clone()));
+    assert_eq!(
+        rig.core.contact(ANA).and_then(|c| c.avatar_path),
+        Some(path.clone())
+    );
+    let events = rig.events();
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, BackendEvent::ChatUpserted(c) if c.avatar_path == Some(path.clone()))));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, BackendEvent::ContactInfoLoaded(c) if c.avatar_path == Some(path.clone()))));
+
+    // A different picture ID produces a distinct cache path so Rune's ImageCache refreshes.
+    assert_ne!(rig.core.avatar_path(&chat, "pic-2"), path);
+
+    // Clearing the avatar removes it from both chat and contact.
+    rig.core.set_avatar(&chat, None);
+    assert_eq!(rig.chat(ANA).avatar_path, None);
+    assert_eq!(rig.core.contact(ANA).and_then(|c| c.avatar_path), None);
+}

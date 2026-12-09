@@ -9,15 +9,17 @@ use std::rc::Rc;
 
 use rune::tok::type_;
 use rune::{
-    Color, Cx, El, GrowthSpec, Icon, PointerPress, ScrollSpec, SurfaceFit, TextEdit, TextStyle,
-    col, el, icon, oklch, row, text,
+    Color, Cx, El, GrowthSpec, Icon, PointerPress, ScrollSpec, TextEdit, TextStyle, col, el, icon,
+    oklch, row, text,
 };
 use rune_kit::{IconButton, IconButtonVariant, Progress, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
 use crate::domain::{ChatFilter, ChatKind, ChatSummary, ConnectionState, ReceiptState};
 use crate::theme::WhatsAppTheme;
+use crate::ui::format::{TICK_DOUBLE, TICK_SINGLE, format_chat_timestamp, now_ts};
 use crate::ui::state::{AppUiState, ContextMenuState, ContextMenuTarget};
+use crate::ui::widgets::{chat_avatar, row_surface};
 
 /// Estimated height of one chat row, for the virtual list.
 pub const ROW_HEIGHT: f32 = 72.0;
@@ -32,16 +34,6 @@ pub(crate) static MUTED: Icon = Icon {
     name: "wa-muted",
     view: 16.0,
     body: r#"<path d="M2 2L14 14M6.5 3.2C7 3.07 7.5 3 8 3C10.2 3 12 4.8 12 7V9.5M4.3 4.9C4.1 5.55 4 6.25 4 7V10L2.5 11.5H11.5M6.5 13.5H9.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-pub(crate) static TICK: Icon = Icon {
-    name: "wa-tick",
-    view: 16.0,
-    body: r#"<path d="M3.5 8.5L6.5 11.5L12.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-pub(crate) static DOUBLE_TICK: Icon = Icon {
-    name: "wa-double-tick",
-    view: 16.0,
-    body: r#"<path d="M1.5 8.5L4.5 11.5L10.5 4.5M7.5 10.5L8.5 11.5L14.5 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 pub(crate) static GEAR: Icon = Icon {
     name: "wa-gear",
@@ -309,7 +301,7 @@ fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
     let order = Rc::new(order);
     let theme = Rc::new(t.clone());
     let key_order = Rc::clone(&order);
-    let now = now_secs();
+    let now = now_ts();
 
     col()
         .key("chat-scroll")
@@ -418,13 +410,8 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         {
             bottom = bottom.child(receipt_mark(receipt, t, 15.0));
         }
-        let preview = if chat.last_message_preview.is_empty() {
-            String::new()
-        } else {
-            chat.last_message_preview.clone()
-        };
         bottom = bottom.child(
-            text(preview)
+            text(chat.last_message_preview.clone())
                 .font(TextStyle::new(13.5, 400.0))
                 .color(t.text_secondary)
                 .grow(1.0)
@@ -447,6 +434,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         bottom = bottom.child(unread_badge(chat.unread_count, muted, t));
     }
 
+    let (fill, hover) = row_surface(t, selected);
     let id = chat.id.clone();
     let menu_id = chat.id.clone();
     row()
@@ -466,10 +454,10 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
                 .gap(12.0)
                 .center_y()
                 .radius(10.0)
-                .fill(if selected { t.row_selected } else { Color::default() })
-                .hover(if selected { t.row_selected } else { t.tok.hover })
+                .fill(fill)
+                .hover(hover)
                 .press(t.tok.press)
-                .child(avatar(s, &chat.id.0, &chat.initials, chat.avatar_path.as_deref(), chat.kind, t, AVATAR, scale))
+                .child(chat_avatar(s, chat, t, AVATAR, scale))
                 .child(
                     col()
                         .grow(1.0)
@@ -505,11 +493,11 @@ pub(crate) fn receipt_mark(receipt: ReceiptState, t: &WhatsAppTheme, size: f32) 
         ReceiptState::Pending => icon(&glyphs::CLOCK, size - 2.0)
             .color(t.text_secondary)
             .help("Sending"),
-        ReceiptState::Sent => icon(&TICK, size).color(t.text_secondary).help("Sent"),
-        ReceiptState::Delivered => icon(&DOUBLE_TICK, size)
+        ReceiptState::Sent => icon(&TICK_SINGLE, size).color(t.text_secondary).help("Sent"),
+        ReceiptState::Delivered => icon(&TICK_DOUBLE, size)
             .color(t.text_secondary)
             .help("Delivered"),
-        ReceiptState::Read => icon(&DOUBLE_TICK, size).color(t.read_tick).help("Read"),
+        ReceiptState::Read => icon(&TICK_DOUBLE, size).color(t.read_tick).help("Read"),
         ReceiptState::Failed => icon(&glyphs::WARNING, size - 2.0)
             .color(t.danger)
             .help("Not sent"),
@@ -536,95 +524,12 @@ fn unread_badge(count: u32, muted: bool, t: &WhatsAppTheme) -> El {
         .child(text(label).font(TextStyle::new(11.5, 700.0)).color(ink))
 }
 
-/// Circular avatar: the cached image once decoded, else coloured initials.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn avatar(
-    s: &AppUiState,
-    seed: &str,
-    initials: &str,
-    path: Option<&std::path::Path>,
-    kind: ChatKind,
-    t: &WhatsAppTheme,
-    size: f32,
-    scale: f32,
-) -> El {
-    if let (Some(cache), Some(path)) = (s.image_cache.as_ref(), path) {
-        let image = cache.file_scaled(path, size, scale);
-        if image.is_ready() && image.error().is_none() {
-            return el()
-                .size(size, size)
-                .radius(size / 2.0)
-                .clip_rounded(size / 2.0)
-                .pixels_fit(image.pixels(), SurfaceFit::Fill)
-                .a11y_hidden();
-        }
-    }
-    let hue = seed_hue(seed);
-    let (fill, ink) = if t.dark {
-        (oklch(0.40, 0.08, hue), oklch(0.93, 0.03, hue))
-    } else {
-        (oklch(0.88, 0.06, hue), oklch(0.36, 0.09, hue))
-    };
-    let label = if initials.trim().is_empty() {
-        match kind {
-            ChatKind::Group => "#".to_owned(),
-            ChatKind::Direct => "?".to_owned(),
-        }
-    } else {
-        initials.chars().take(2).collect::<String>().to_uppercase()
-    };
-    el().size(size, size)
-        .radius(size / 2.0)
-        .center()
-        .fill(fill)
-        .a11y_hidden()
-        .child(
-            text(label)
-                .font(TextStyle::new((size * 0.36).round(), 600.0))
-                .color(ink),
-        )
-}
-
-fn seed_hue(seed: &str) -> f32 {
-    // FNV-1a: stable across runs and platforms (unlike `DefaultHasher`).
-    let mut h: u32 = 0x811c_9dc5;
-    for b in seed.bytes() {
-        h ^= u32::from(b);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    (h % 360) as f32
-}
-
-// ---------------------------------------------------------------------------------------------
-// Time
-
-pub(crate) fn now_secs() -> i64 {
-    jiff::Timestamp::now().as_second()
-}
-
 /// Chat-list timestamp: "14:05" today, "Yesterday", weekday within a week, else a short date.
 pub fn short_timestamp(ts: i64, now: i64) -> String {
     if ts <= 0 {
         return String::new();
     }
-    let tz = jiff::tz::TimeZone::system();
-    let (Ok(at), Ok(now)) = (
-        jiff::Timestamp::from_second(ts),
-        jiff::Timestamp::from_second(now),
-    ) else {
-        return String::new();
-    };
-    let at = at.to_zoned_datetime(tz.clone());
-    let today = now.to_zoned_datetime(tz).date();
-    let day = at.date();
-    let days = today.since(day).map(|span| span.get_days()).unwrap_or(i32::MAX);
-    match days {
-        0 => at.strftime("%H:%M").to_string(),
-        1 => "Yesterday".into(),
-        2..=6 => at.strftime("%A").to_string(),
-        _ if day.year() == today.year() => at.strftime("%-d %b").to_string(),
-        _ => at.strftime("%-d/%-m/%y").to_string(),
-    }
+    format_chat_timestamp(ts, now)
 }
 
 #[cfg(test)]

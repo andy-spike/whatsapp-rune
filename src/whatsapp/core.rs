@@ -73,6 +73,27 @@ pub struct ChatFlags {
 }
 
 impl ChatFlags {
+    pub fn pinned(pinned: bool) -> Self {
+        Self {
+            pinned: Some(pinned),
+            ..Self::default()
+        }
+    }
+
+    pub fn muted(until: Option<i64>) -> Self {
+        Self {
+            muted_until: Some(until),
+            ..Self::default()
+        }
+    }
+
+    pub fn archived(archived: bool) -> Self {
+        Self {
+            archived: Some(archived),
+            ..Self::default()
+        }
+    }
+
     fn apply(self, chat: &mut ChatSummary) {
         if let Some(pinned) = self.pinned {
             chat.pinned = pinned;
@@ -272,6 +293,18 @@ impl Core {
             .flatten()
     }
 
+    pub fn get_chat(&self, id: &ChatId) -> Option<ChatSummary> {
+        self.checked(self.store.get_chat(id)).flatten()
+    }
+
+    pub fn get_message(&self, chat: &ChatId, id: &MessageId) -> Option<MessageItem> {
+        self.checked(self.store.get_message(chat, id)).flatten()
+    }
+
+    pub fn get_group(&self, id: &ChatId) -> Option<crate::domain::GroupInfo> {
+        self.checked(self.store.get_group(id)).flatten()
+    }
+
     /// Best display name for a user.
     pub fn name_of(&self, user: &str) -> String {
         self.contact(user)
@@ -323,10 +356,7 @@ impl Core {
 
     fn blank_chat(&self, id: &ChatId) -> ChatSummary {
         let title = match jid::kind_of(id.as_str()) {
-            crate::domain::ChatKind::Group => self
-                .checked(self.store.get_group(id))
-                .flatten()
-                .map(|g| g.subject),
+            crate::domain::ChatKind::Group => self.get_group(id).map(|g| g.subject),
             crate::domain::ChatKind::Direct => self.contact(id.as_str()).map(|c| c.display_name()),
         }
         .unwrap_or_else(|| jid::fallback_name(id.as_str()));
@@ -471,9 +501,15 @@ impl Core {
     }
 
     pub fn emit_message(&self, chat: &ChatId, id: &MessageId) {
-        if let Some(Some(message)) = self.checked(self.store.get_message(chat, id)) {
+        if let Some(message) = self.get_message(chat, id) {
             self.emit(BackendEvent::MessageUpserted(message));
         }
+    }
+
+    /// Announces an updated message and refreshes the chat's last-message preview.
+    pub fn emit_message_and_preview(&self, chat: &ChatId, id: &MessageId) {
+        self.emit_message(chat, id);
+        self.refresh_preview(chat);
     }
 
     /// Advances receipts of our messages and the chat row's tick.
@@ -481,7 +517,7 @@ impl Core {
         let mut changed = Vec::new();
         let mut newest = 0;
         for id in ids {
-            let Some(Some(message)) = self.checked(self.store.get_message(chat, id)) else {
+            let Some(message) = self.get_message(chat, id) else {
                 continue;
             };
             if !message.outgoing || message.receipt.advance(receipt) == message.receipt {
@@ -517,7 +553,7 @@ impl Core {
     /// A group message is read only once every other participant has read it. Returns the ids
     /// that reached that point; unknown membership never does.
     pub fn group_reads(&self, chat: &ChatId, ids: &[MessageId], reader: &UserId) -> Vec<MessageId> {
-        let Some(group) = self.checked(self.store.get_group(chat)).flatten() else {
+        let Some(group) = self.get_group(chat) else {
             return Vec::new();
         };
         let needed = group.participants.len().saturating_sub(1).max(1);

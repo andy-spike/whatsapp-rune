@@ -5,7 +5,7 @@ use rune::{Cx, El, Key, KeyEvent, Tx, col, el, row};
 use rune_kit::{IconButton, IconButtonVariant};
 
 use crate::bridge::UiCommand;
-use crate::domain::{AuthPrompt, ChatKind, ConnectionState};
+use crate::domain::{AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::state::AppUiState;
 use crate::ui::{chat, info_drawer, linking, media, menus, search, settings, sidebar};
@@ -189,9 +189,7 @@ pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, _tx: &mut Tx) -> boo
             }
             ("i", true) => {
                 if s.active_chat.is_some() {
-                    let is_group = s
-                        .active_chat_summary()
-                        .is_some_and(|c| c.kind == ChatKind::Group);
+                    let is_group = s.is_active_chat_group();
                     chat::toggle_info_drawer(s, is_group);
                 }
                 return true;
@@ -228,7 +226,7 @@ pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, _tx: &mut Tx) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{ChatId, ChatSummary};
+    use crate::domain::{ChatId, ChatKind, ChatSummary};
     use rune::{Env, Mods, Runtime};
 
     fn chat(id: &str, title: &str) -> ChatSummary {

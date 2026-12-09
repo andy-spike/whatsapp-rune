@@ -8,15 +8,14 @@ use rune::{Cursor, El, ScrollSpec, TextStyle, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, IconButton, IconButtonVariant, Spinner, Switch, glyphs};
 
 use crate::domain::{
-    ChatId, ChatKind, ContactInfo, GroupInfo, GroupParticipant, MUTED_FOREVER, MediaStatus,
-    MessageItem, MessageKind, UserId,
+    ChatId, ContactInfo, GroupInfo, GroupParticipant, MUTED_FOREVER, MediaStatus, MessageItem,
+    MessageKind, UserId,
 };
 use crate::theme::WhatsAppTheme;
-use crate::ui::chat::identity_color;
 use crate::ui::format::{format_date_divider, format_file_size, now_ts};
 use crate::ui::menus::{set_archived, set_muted, set_pinned};
-use crate::ui::settings::setting_row;
 use crate::ui::state::{AppUiState, LightboxState};
+use crate::ui::widgets::{initials_avatar, initials_of, open_external, setting_row};
 
 pub const DRAWER_WIDTH: f32 = 320.0;
 const SECTION_PX: f32 = 20.0;
@@ -34,10 +33,7 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
         return None;
     }
     let chat_id = s.active_chat.as_ref()?;
-    let summary = s.active_chat_summary();
-    let is_group = summary.map_or(chat_id.as_str().ends_with("@g.us"), |c| {
-        c.kind == ChatKind::Group
-    });
+    let is_group = s.is_active_chat_group();
     let group = s.group_info.get(chat_id);
     let contact = s.contacts.get(&UserId::new(chat_id.as_str()));
 
@@ -141,29 +137,6 @@ fn section(t: &WhatsAppTheme, key: &str) -> El {
         .fill(t.sidebar)
 }
 
-fn avatar(t: &WhatsAppTheme, id: &str, initials: &str, size: f32) -> El {
-    let tint = identity_color(t, id);
-    el().size(size, size)
-        .radius(size / 2.0)
-        .center()
-        .fill(tint.alpha(0.22))
-        .a11y_hidden()
-        .child(
-            text(initials.to_owned())
-                .font(TextStyle::new(size * 0.38, 600.0))
-                .color(tint),
-        )
-}
-
-fn initials_of(title: &str) -> String {
-    title
-        .split_whitespace()
-        .filter_map(|w| w.chars().next())
-        .take(2)
-        .collect::<String>()
-        .to_uppercase()
-}
-
 /// `+15551234567` from the contact, or from a phone-number JID.
 pub fn phone_label(chat_id: &ChatId, contact: Option<&ContactInfo>) -> Option<String> {
     if let Some(phone) = contact.and_then(|c| c.phone.clone()) {
@@ -194,10 +167,10 @@ fn profile(
         .filter(|i| !i.is_empty())
         .unwrap_or_else(|| initials_of(&title));
 
-    let mut card = section(t, "info-profile")
+    let card = section(t, "info-profile")
         .items_center()
         .py(24.0)
-        .child(avatar(t, chat_id.as_str(), &initials, 96.0))
+        .child(initials_avatar(t, chat_id.as_str(), &initials, 96.0))
         .child(el().h(4.0))
         .child(
             text(title)
@@ -208,48 +181,62 @@ fn profile(
                 .align(rune::Align::Center),
         );
     if is_group {
-        let subtitle = match group {
-            Some(g) => format!(
-                "Group · {} participant{}",
-                g.participants.len(),
-                if g.participants.len() == 1 { "" } else { "s" }
-            ),
-            None => "Group".into(),
-        };
-        card = card.child(
-            text(subtitle)
-                .key("info-subtitle")
-                .font(BODY)
-                .color(t.text_secondary),
-        );
-        if let Some(created) = group.and_then(|g| g.created_at) {
-            card = card.child(
-                text(format!(
-                    "Created {}",
-                    format_date_divider(created, now_ts())
-                ))
-                .key("info-created")
-                .font(META)
-                .color(t.text_secondary),
-            );
-        }
+        append_group_meta(card, t, group)
     } else {
-        if let Some(phone) = phone_label(chat_id, contact) {
-            card = card.child(
-                text(phone)
-                    .key("info-phone")
-                    .font(BODY)
-                    .color(t.text_secondary)
-                    .selectable(true),
-            );
-        }
-        if let Some(push) = contact.and_then(|c| c.push_name.clone())
-            && contact
-                .and_then(|c| c.name.as_ref())
-                .is_some_and(|n| n != &push)
-        {
-            card = card.child(text(format!("~{push}")).font(META).color(t.text_secondary));
-        }
+        append_contact_meta(card, t, chat_id, contact)
+    }
+}
+
+fn append_group_meta(mut card: El, t: &WhatsAppTheme, group: Option<&GroupInfo>) -> El {
+    let subtitle = match group {
+        Some(g) => format!(
+            "Group · {} participant{}",
+            g.participants.len(),
+            if g.participants.len() == 1 { "" } else { "s" }
+        ),
+        None => "Group".into(),
+    };
+    card = card.child(
+        text(subtitle)
+            .key("info-subtitle")
+            .font(BODY)
+            .color(t.text_secondary),
+    );
+    if let Some(created) = group.and_then(|g| g.created_at) {
+        card = card.child(
+            text(format!(
+                "Created {}",
+                format_date_divider(created, now_ts())
+            ))
+            .key("info-created")
+            .font(META)
+            .color(t.text_secondary),
+        );
+    }
+    card
+}
+
+fn append_contact_meta(
+    mut card: El,
+    t: &WhatsAppTheme,
+    chat_id: &ChatId,
+    contact: Option<&ContactInfo>,
+) -> El {
+    if let Some(phone) = phone_label(chat_id, contact) {
+        card = card.child(
+            text(phone)
+                .key("info-phone")
+                .font(BODY)
+                .color(t.text_secondary)
+                .selectable(true),
+        );
+    }
+    if let Some(push) = contact.and_then(|c| c.push_name.clone())
+        && contact
+            .and_then(|c| c.name.as_ref())
+            .is_some_and(|n| n != &push)
+    {
+        card = card.child(text(format!("~{push}")).font(META).color(t.text_secondary));
     }
     card
 }
@@ -395,9 +382,9 @@ fn media_tile(t: &WhatsAppTheme, msg: &MessageItem, size: f32) -> El {
             .hover(t.text.alpha(0.12))
             .on_press(move |s: &mut AppUiState| {
                 if video {
-                    crate::ui::media::open_external(s, &path);
+                    open_external(s, &path);
                 } else {
-                    s.lightbox = Some(LightboxState {
+                    s.open_lightbox(LightboxState {
                         chat_id: chat_id.clone(),
                         message_id: message_id.clone(),
                         path: path.clone(),
@@ -449,7 +436,7 @@ fn doc_row(t: &WhatsAppTheme, msg: &MessageItem) -> El {
             .label(format!("Open {file_name}"))
             .cursor(Cursor::Pointer)
             .hover(t.tok.hover)
-            .on_press(move |s: &mut AppUiState| crate::ui::media::open_external(s, &path));
+            .on_press(move |s: &mut AppUiState| open_external(s, &path));
     }
     line
 }
@@ -546,7 +533,7 @@ fn participants(s: &AppUiState, t: &WhatsAppTheme, group: Option<&GroupInfo>) ->
             .py(6.0)
             .gap(12.0)
             .center_y()
-            .child(avatar(t, p.id.as_str(), &initials, 36.0))
+            .child(initials_avatar(t, p.id.as_str(), &initials, 36.0))
             .child(
                 text(name)
                     .font(BODY)
@@ -576,7 +563,7 @@ fn participants(s: &AppUiState, t: &WhatsAppTheme, group: Option<&GroupInfo>) ->
 mod tests {
     use super::*;
     use crate::bridge::UiCommand;
-    use crate::domain::{ChatSummary, MediaMeta, ReceiptState};
+    use crate::domain::{ChatKind, ChatSummary, MediaMeta, ReceiptState};
     use rune::{Cx, Env, Runtime};
 
     const DIRECT: &str = "15551234567@s.whatsapp.net";

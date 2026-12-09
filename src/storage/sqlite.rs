@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -142,6 +142,14 @@ impl SqliteChatStore {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn with_tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
     /// Up to `limit` messages centred on `id` (included), oldest first. Near either end of the
     /// chat the page is filled from the other side. Empty when the message does not exist.
     pub fn list_messages_around(
@@ -243,32 +251,20 @@ impl ChatStore for SqliteChatStore {
             "SELECT {CHAT_COLUMNS} FROM chats WHERE {condition}
              ORDER BY pinned DESC, last_message_ts DESC, id"
         );
-        let conn = self.conn();
-        let mut statement = conn.prepare_cached(&sql)?;
-        let mut rows = statement.query([])?;
-        let mut chats = Vec::new();
-        while let Some(row) = rows.next()? {
-            chats.push(chat_from_row(row)?);
-        }
-        Ok(chats)
+        query_rows(&self.conn(), &sql, [], chat_from_row)
     }
 
     fn get_chat(&self, chat: &ChatId) -> Result<Option<ChatSummary>> {
         let sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE id = ?1");
-        let conn = self.conn();
-        let mut statement = conn.prepare_cached(&sql)?;
-        let mut rows = statement.query([&chat.0])?;
-        rows.next()?.map(chat_from_row).transpose()
+        Ok(query_rows(&self.conn(), &sql, [&chat.0], chat_from_row)?.pop())
     }
 
     fn delete_chat(&self, chat: &ChatId) -> Result<bool> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        // Reactions cascade and the trigger drops the index entries.
-        tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&chat.0])?;
-        let existed = tx.execute("DELETE FROM chats WHERE id = ?1", [&chat.0])? > 0;
-        tx.commit()?;
-        Ok(existed)
+        self.with_tx(|tx| {
+            // Reactions cascade and the trigger drops the index entries.
+            tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&chat.0])?;
+            Ok(tx.execute("DELETE FROM chats WHERE id = ?1", [&chat.0])? > 0)
+        })
     }
 
     fn set_pinned(&self, chat: &ChatId, pinned: bool) -> Result<bool> {
@@ -292,13 +288,12 @@ impl ChatStore for SqliteChatStore {
     }
 
     fn upsert_messages(&self, messages: &[MessageItem]) -> Result<()> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        for message in messages {
-            write_message(&tx, message)?;
-        }
-        tx.commit()?;
-        Ok(())
+        self.with_tx(|tx| {
+            for message in messages {
+                write_message(tx, message)?;
+            }
+            Ok(())
+        })
     }
 
     fn list_messages(
@@ -323,99 +318,86 @@ impl ChatStore for SqliteChatStore {
     }
 
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let row_id: Option<i64> = tx
-            .query_row(
-                "UPDATE messages SET deleted = 1 WHERE chat_id = ?1 AND id = ?2 RETURNING row_id",
-                [&chat.0, &id.0],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(row_id) = row_id {
-            tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
-        }
-        tx.commit()?;
-        Ok(row_id.is_some())
+        self.with_tx(|tx| {
+            let row_id: Option<i64> = tx
+                .query_row(
+                    "UPDATE messages SET deleted = 1 WHERE chat_id = ?1 AND id = ?2 RETURNING row_id",
+                    [&chat.0, &id.0],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(row_id) = row_id {
+                tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
+            }
+            Ok(row_id.is_some())
+        })
     }
 
     fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let stored: Option<(i64, String, bool)> = tx
-            .query_row(
-                "SELECT row_id, kind_json, deleted FROM messages WHERE chat_id = ?1 AND id = ?2",
-                [&chat.0, &id.0],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        let Some((row_id, kind_json, deleted)) = stored else {
-            return Ok(false);
-        };
-        let mut kind: MessageKind = serde_json::from_str(&kind_json)?;
-        match &mut kind {
-            MessageKind::Text(text) => body.clone_into(text),
-            MessageKind::Image { caption, .. }
-            | MessageKind::Video { caption, .. }
-            | MessageKind::Document { caption, .. } => {
-                *caption = (!body.is_empty()).then(|| body.to_owned());
-            }
-            // Nothing editable.
-            MessageKind::Audio { .. } | MessageKind::Sticker { .. } | MessageKind::System(_) => {
+        self.with_tx(|tx| {
+            let stored: Option<(i64, String, bool)> = tx
+                .query_row(
+                    "SELECT row_id, kind_json, deleted FROM messages WHERE chat_id = ?1 AND id = ?2",
+                    [&chat.0, &id.0],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            let Some((row_id, kind_json, deleted)) = stored else {
+                return Ok(false);
+            };
+            let mut kind: MessageKind = serde_json::from_str(&kind_json)?;
+            if !apply_body_edit(&mut kind, body) {
                 return Ok(true);
             }
-        }
-        tx.execute(
-            "UPDATE messages SET kind_json = ?2, edited = 1 WHERE row_id = ?1",
-            params![row_id, to_json(&kind)?],
-        )?;
-        reindex(&tx, row_id, chat, id, &kind, deleted)?;
-        tx.commit()?;
-        Ok(true)
+            tx.execute(
+                "UPDATE messages SET kind_json = ?2, edited = 1 WHERE row_id = ?1",
+                params![row_id, to_json(&kind)?],
+            )?;
+            reindex(tx, row_id, chat, id, &kind, deleted)?;
+            Ok(true)
+        })
     }
 
     fn update_receipt(&self, chat: &ChatId, id: &MessageId, receipt: ReceiptState) -> Result<bool> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let stored: Option<String> = tx
-            .query_row(
-                "SELECT receipt FROM messages WHERE chat_id = ?1 AND id = ?2",
-                [&chat.0, &id.0],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(stored) = stored else {
-            return Ok(false);
-        };
-        let next = serde_json::from_str::<ReceiptState>(&stored)?.advance(receipt);
-        tx.execute(
-            "UPDATE messages SET receipt = ?3 WHERE chat_id = ?1 AND id = ?2",
-            params![chat.0, id.0, to_json(&next)?],
-        )?;
-        tx.commit()?;
-        Ok(true)
+        self.with_tx(|tx| {
+            let stored: Option<String> = tx
+                .query_row(
+                    "SELECT receipt FROM messages WHERE chat_id = ?1 AND id = ?2",
+                    [&chat.0, &id.0],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(stored) = stored else {
+                return Ok(false);
+            };
+            let next = serde_json::from_str::<ReceiptState>(&stored)?.advance(receipt);
+            tx.execute(
+                "UPDATE messages SET receipt = ?3 WHERE chat_id = ?1 AND id = ?2",
+                params![chat.0, id.0, to_json(&next)?],
+            )?;
+            Ok(true)
+        })
     }
 
     fn set_reaction(&self, chat: &ChatId, id: &MessageId, reaction: &Reaction) -> Result<bool> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let exists = tx
-            .prepare_cached("SELECT 1 FROM messages WHERE chat_id = ?1 AND id = ?2")?
-            .exists([&chat.0, &id.0])?;
-        if !exists {
-            return Ok(false);
-        }
-        if reaction.emoji.is_empty() {
-            tx.execute(
-                "DELETE FROM message_reactions
-                 WHERE chat_id = ?1 AND message_id = ?2 AND sender_id = ?3",
-                [&chat.0, &id.0, &reaction.sender_id.0],
-            )?;
-        } else {
-            write_reaction(&tx, chat, id, reaction)?;
-        }
-        tx.commit()?;
-        Ok(true)
+        self.with_tx(|tx| {
+            let exists = tx
+                .prepare_cached("SELECT 1 FROM messages WHERE chat_id = ?1 AND id = ?2")?
+                .exists([&chat.0, &id.0])?;
+            if !exists {
+                return Ok(false);
+            }
+            if reaction.emoji.is_empty() {
+                tx.execute(
+                    "DELETE FROM message_reactions
+                     WHERE chat_id = ?1 AND message_id = ?2 AND sender_id = ?3",
+                    [&chat.0, &id.0, &reaction.sender_id.0],
+                )?;
+            } else {
+                write_reaction(tx, chat, id, reaction)?;
+            }
+            Ok(true)
+        })
     }
 
     fn set_starred(&self, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool> {
@@ -448,8 +430,8 @@ impl ChatStore for SqliteChatStore {
         let Some(expression) = fts5_query(&query.replace('\0', " ")) else {
             return Ok(Vec::new());
         };
-        let conn = self.conn();
-        let mut statement = conn.prepare_cached(
+        query_rows(
+            &self.conn(),
             "SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
                     snippet(messages_fts, 2, char(1), char(2), '…', 12)
              FROM messages_fts
@@ -458,26 +440,9 @@ impl ChatStore for SqliteChatStore {
              WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2)
              ORDER BY m.timestamp DESC, m.id DESC
              LIMIT ?3",
-        )?;
-        let mut rows = statement.query(params![
-            expression,
-            chat.map(ChatId::as_str),
-            sql_limit(limit)
-        ])?;
-        let mut hits = Vec::new();
-        while let Some(row) = rows.next()? {
-            let (snippet, highlights) = split_highlights(&row.get::<_, String>(5)?);
-            hits.push(SearchHit {
-                chat_id: ChatId(row.get(0)?),
-                chat_title: row.get(1)?,
-                message_id: MessageId(row.get(2)?),
-                sender_name: row.get(3)?,
-                timestamp: row.get(4)?,
-                snippet,
-                highlights,
-            });
-        }
-        Ok(hits)
+            params![expression, chat.map(ChatId::as_str), sql_limit(limit)],
+            search_hit_from_row,
+        )
     }
 
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()> {
@@ -550,18 +515,17 @@ impl ChatStore for SqliteChatStore {
     }
 
     fn clear_account_data(&self) -> Result<()> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        tx.execute_batch(
-            "DELETE FROM message_reactions;
-             DELETE FROM messages;
-             DELETE FROM messages_fts;
-             DELETE FROM chats;
-             DELETE FROM contacts;
-             DELETE FROM groups;",
-        )?;
-        tx.commit()?;
-        Ok(())
+        self.with_tx(|tx| {
+            tx.execute_batch(
+                "DELETE FROM message_reactions;
+                 DELETE FROM messages;
+                 DELETE FROM messages_fts;
+                 DELETE FROM chats;
+                 DELETE FROM contacts;
+                 DELETE FROM groups;",
+            )?;
+            Ok(())
+        })
     }
 }
 
@@ -590,6 +554,50 @@ fn read_json<T: DeserializeOwned>(
     params: impl rusqlite::Params,
 ) -> Result<Option<T>> {
     from_json_opt(conn.query_row(sql, params, |row| row.get(0)).optional()?)
+}
+
+fn query_rows<T>(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    mut map: impl FnMut(&Row<'_>) -> Result<T>,
+) -> Result<Vec<T>> {
+    let mut statement = conn.prepare_cached(sql)?;
+    let mut rows = statement.query(params)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(map(row)?);
+    }
+    Ok(out)
+}
+
+fn apply_body_edit(kind: &mut MessageKind, body: &str) -> bool {
+    match kind {
+        MessageKind::Text(text) => {
+            body.clone_into(text);
+            true
+        }
+        MessageKind::Image { caption, .. }
+        | MessageKind::Video { caption, .. }
+        | MessageKind::Document { caption, .. } => {
+            *caption = (!body.is_empty()).then(|| body.to_owned());
+            true
+        }
+        MessageKind::Audio { .. } | MessageKind::Sticker { .. } | MessageKind::System(_) => false,
+    }
+}
+
+fn search_hit_from_row(row: &Row<'_>) -> Result<SearchHit> {
+    let (snippet, highlights) = split_highlights(&row.get::<_, String>(5)?);
+    Ok(SearchHit {
+        chat_id: ChatId(row.get(0)?),
+        chat_title: row.get(1)?,
+        message_id: MessageId(row.get(2)?),
+        sender_name: row.get(3)?,
+        timestamp: row.get(4)?,
+        snippet,
+        highlights,
+    })
 }
 
 fn path_text(path: Option<&Path>) -> Result<Option<&str>> {
@@ -657,13 +665,7 @@ fn query_messages(
     sql: &str,
     params: impl rusqlite::Params,
 ) -> Result<Vec<MessageItem>> {
-    let mut statement = conn.prepare_cached(sql)?;
-    let mut rows = statement.query(params)?;
-    let mut messages = Vec::new();
-    while let Some(row) = rows.next()? {
-        messages.push(message_from_row(row)?);
-    }
-
+    let mut messages = query_rows(conn, sql, params, message_from_row)?;
     let mut reactions = conn.prepare_cached(
         "SELECT emoji, sender_id, sender_name FROM message_reactions
          WHERE chat_id = ?1 AND message_id = ?2 ORDER BY rowid",
@@ -717,8 +719,34 @@ fn older_than(
     Ok(page)
 }
 
-/// Upserts one message inside the caller's transaction. `raw_proto` is never touched.
-fn write_message(conn: &Connection, message: &MessageItem) -> Result<()> {
+/// Media paths and status are persisted in dedicated columns rather than `kind_json`.
+struct MediaColumns {
+    local_path: Option<std::path::PathBuf>,
+    thumbnail_path: Option<std::path::PathBuf>,
+    status: Option<MediaStatus>,
+}
+
+fn take_media_columns(kind: &mut MessageKind) -> MediaColumns {
+    let Some(media) = kind.media_mut() else {
+        return MediaColumns {
+            local_path: None,
+            thumbnail_path: None,
+            status: None,
+        };
+    };
+    MediaColumns {
+        local_path: media.local_path.take(),
+        thumbnail_path: media.thumbnail_path.take(),
+        status: Some(std::mem::take(&mut media.status)),
+    }
+}
+
+/// Preserves monotonic receipts and already-downloaded media status when replaying a message.
+fn merge_with_existing(
+    conn: &Connection,
+    message: &MessageItem,
+    media: &MediaColumns,
+) -> Result<(ReceiptState, Option<String>)> {
     let stored: Option<(String, Option<String>, Option<String>)> = conn
         .prepare_cached(
             "SELECT receipt, media_local_path, media_status_json FROM messages
@@ -729,30 +757,27 @@ fn write_message(conn: &Connection, message: &MessageItem) -> Result<()> {
         })
         .optional()?;
 
-    // Media paths and status live only in their columns.
-    let mut kind = message.kind.clone();
-    let mut local_path = None;
-    let mut thumbnail_path = None;
-    let mut status = None;
-    if let Some(media) = kind.media_mut() {
-        local_path = media.local_path.take();
-        thumbnail_path = media.thumbnail_path.take();
-        status = Some(std::mem::take(&mut media.status));
-    }
-
     let mut receipt = message.receipt;
-    let mut status_json = status.as_ref().map(to_json).transpose()?;
+    let mut status_json = media.status.as_ref().map(to_json).transpose()?;
     if let Some((old_receipt, old_path, old_status)) = stored {
         receipt = serde_json::from_str::<ReceiptState>(&old_receipt)?.advance(receipt);
         // A replay that knows nothing of the download must not undo it.
-        if local_path.is_none()
+        if media.local_path.is_none()
             && old_path.is_some()
-            && status == Some(MediaStatus::NotDownloaded)
+            && media.status == Some(MediaStatus::NotDownloaded)
             && old_status.is_some()
         {
             status_json = old_status;
         }
     }
+    Ok((receipt, status_json))
+}
+
+/// Upserts one message inside the caller's transaction. `raw_proto` is never touched.
+fn write_message(conn: &Connection, message: &MessageItem) -> Result<()> {
+    let mut kind = message.kind.clone();
+    let media = take_media_columns(&mut kind);
+    let (receipt, status_json) = merge_with_existing(conn, message, &media)?;
 
     let row_id: i64 = conn
         .prepare_cached(
@@ -791,8 +816,8 @@ fn write_message(conn: &Connection, message: &MessageItem) -> Result<()> {
                 message.edited,
                 message.deleted,
                 message.starred,
-                path_text(local_path.as_deref())?,
-                path_text(thumbnail_path.as_deref())?,
+                path_text(media.local_path.as_deref())?,
+                path_text(media.thumbnail_path.as_deref())?,
                 status_json,
             ],
             |row| row.get(0),

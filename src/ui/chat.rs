@@ -4,23 +4,26 @@
 //! [`crate::ui::composer`]. Media bubbles delegate to [`crate::ui::media::rich_media_body`].
 
 use rune::tok::TextStyle;
-use rune::{Color, Cx, El, PointerPress, ScrollSpec, Tx, col, el, icon, oklch, row, text};
+use rune::{Color, Cx, El, PointerPress, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Spinner, glyphs};
 
 use crate::bridge::UiCommand;
 use crate::domain::{
-    ChatId, ChatKind, ChatSummary, MessageId, MessageItem, MessageKind, PresenceState,
-    QuotedMessage, ReceiptState, UserId,
+    ChatId, ChatSummary, MessageId, MessageItem, MessageKind, PresenceState, QuotedMessage,
+    ReceiptState, UserId,
 };
 use crate::theme::WhatsAppTheme;
 use crate::ui::composer::composer_view;
 use crate::ui::format::{
     INFO_ICON, MESSAGE_TEXT, RETRY_ICON, TICK_DOUBLE, TICK_SINGLE, format_date_divider,
-    format_last_seen, format_time, now_ts, render_formatted_text, same_local_day,
+    format_last_seen, format_time, now_ts, same_local_day,
 };
 use crate::ui::state::{
     AppUiState, ContextMenuState, ContextMenuTarget, DEFAULT_MESSAGE_PAGE_SIZE,
 };
+use crate::ui::widgets::{fnv1a, formatted_body, initials_avatar, initials_of};
+
+pub use crate::ui::widgets::identity_color;
 
 /// Key of the scrolling message list.
 pub const TIMELINE_KEY: &str = "chat/timeline";
@@ -64,7 +67,7 @@ pub fn chat_pane_view(
         .shrink()
         .fill(t.chat_bg)
         .child(header(s, t, &chat_id, summary))
-        .child(timeline(s, t, &chat_id, summary))
+        .child(timeline(s, t, &chat_id))
         .child(composer_view(s, t, cx, layer))
 }
 
@@ -145,9 +148,7 @@ fn header(
         |c| c.title.clone(),
     );
     let initials = summary.map_or_else(|| initials_of(&title), |c| c.initials.clone());
-    let is_group = summary.map_or(chat_id.as_str().ends_with("@g.us"), |c| {
-        c.kind == ChatKind::Group
-    });
+    let is_group = s.is_active_chat_group();
     let (subtitle, live) = header_subtitle(s, chat_id, summary, is_group);
 
     let mut info = col()
@@ -173,7 +174,7 @@ fn header(
         .gap(12.0)
         .cursor(rune::Cursor::Pointer)
         .on_press(toggle_info)
-        .child(avatar(t, chat_id.as_str(), &initials, 40.0))
+        .child(initials_avatar(t, chat_id.as_str(), &initials, 40.0))
         .child(info);
 
     let search = IconButton::new(&glyphs::SEARCH)
@@ -258,36 +259,7 @@ pub fn header_subtitle(
         _ => {}
     }
     if is_group {
-        return match s.group_info.get(chat_id) {
-            Some(info) => {
-                let mut names: Vec<String> = info
-                    .participants
-                    .iter()
-                    .take(5)
-                    .map(|p| {
-                        p.name.clone().unwrap_or_else(|| {
-                            p.id.as_str().split('@').next().unwrap_or("").to_owned()
-                        })
-                    })
-                    .collect();
-                if info.participants.len() > 5 {
-                    names.push(format!("+{} more", info.participants.len() - 5));
-                }
-                if names.is_empty() {
-                    ("No participants".into(), false)
-                } else {
-                    (
-                        format!(
-                            "{} participants · {}",
-                            info.participants.len(),
-                            names.join(", ")
-                        ),
-                        false,
-                    )
-                }
-            }
-            None => ("Click here for group info".into(), false),
-        };
+        return (group_subtitle(s, chat_id), false);
     }
     match presence {
         Some(PresenceState::Available) => ("online".into(), false),
@@ -296,61 +268,37 @@ pub fn header_subtitle(
     }
 }
 
-fn initials_of(title: &str) -> String {
-    title
-        .split_whitespace()
-        .filter_map(|w| w.chars().next())
-        .take(2)
-        .collect::<String>()
-        .to_uppercase()
-}
-
-fn hash(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
-/// A stable, legible colour per participant (group sender names, quote bars, avatars).
-pub fn identity_color(t: &WhatsAppTheme, id: &str) -> Color {
-    const HUES: [f32; 10] = [
-        20.0, 48.0, 85.0, 140.0, 175.0, 205.0, 240.0, 275.0, 310.0, 340.0,
-    ];
-    let hue = HUES[(hash(id) % HUES.len() as u64) as usize];
-    if t.dark {
-        oklch(0.78, 0.12, hue)
-    } else {
-        oklch(0.50, 0.15, hue)
+fn group_subtitle(s: &AppUiState, chat_id: &ChatId) -> String {
+    let Some(info) = s.group_info.get(chat_id) else {
+        return "Click here for group info".into();
+    };
+    let mut names: Vec<String> = info
+        .participants
+        .iter()
+        .take(5)
+        .map(|p| {
+            p.name.clone().unwrap_or_else(|| {
+                p.id.as_str().split('@').next().unwrap_or("").to_owned()
+            })
+        })
+        .collect();
+    if info.participants.len() > 5 {
+        names.push(format!("+{} more", info.participants.len() - 5));
     }
-}
-
-fn avatar(t: &WhatsAppTheme, id: &str, initials: &str, size: f32) -> El {
-    let tint = identity_color(t, id);
-    el().size(size, size)
-        .radius(size / 2.0)
-        .center()
-        .fill(tint.alpha(0.22))
-        .child(
-            text(initials.to_owned())
-                .font(TextStyle::new(size * 0.38, 600.0))
-                .color(tint),
-        )
+    if names.is_empty() {
+        "No participants".into()
+    } else {
+        format!("{} participants · {}", info.participants.len(), names.join(", "))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
 // Timeline
 // ---------------------------------------------------------------------------------------------
 
-fn timeline(
-    s: &AppUiState,
-    t: &WhatsAppTheme,
-    chat_id: &ChatId,
-    summary: Option<&ChatSummary>,
-) -> El {
+fn timeline(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
     let msgs = s.messages.get(chat_id).map(Vec::as_slice).unwrap_or(&[]);
-    let is_group = summary.map_or(chat_id.as_str().ends_with("@g.us"), |c| {
-        c.kind == ChatKind::Group
-    });
+    let is_group = s.is_active_chat_group();
     let own = own_user_id(msgs);
     let now = now_ts();
     let has_more = s.has_more.get(chat_id).copied();
@@ -609,18 +557,16 @@ fn bubble(
             row()
                 .gap(10.0)
                 .items_end()
-                .child(formatted(t, body).shrink())
+                .child(formatted_body(t, body).shrink())
                 .child(footer.mb(-1.0)),
         ),
-        MessageKind::Text(body) => b.child(formatted(t, body)).child(footer.self_end()),
+        MessageKind::Text(body) => b
+            .child(formatted_body(t, body))
+            .child(footer.self_end()),
         _ => b
             .child(crate::ui::media::rich_media_body(msg, s, t))
             .child(footer.self_end()),
     }
-}
-
-fn formatted(t: &WhatsAppTheme, body: &str) -> El {
-    render_formatted_text(body, t.text, t.link, t.text.alpha(0.09))
 }
 
 fn quote_card(
@@ -819,7 +765,7 @@ fn reactions_row(t: &WhatsAppTheme, msg: &MessageItem, own: Option<&UserId>) -> 
 /// Resamples `waveform` (0..=100) to `bars` heights, or a gentle pseudo-wave when empty.
 pub fn waveform_bars(waveform: &[u8], bars: usize, seed: &str) -> Vec<f32> {
     if waveform.is_empty() {
-        let h = hash(seed);
+        let h = fnv1a(seed);
         return (0..bars)
             .map(|i| 0.25 + 0.5 * (((h >> (i % 60)) & 7) as f32 / 7.0))
             .collect();
@@ -841,7 +787,7 @@ mod tests {
     use rune::{Env, Runtime};
 
     use super::*;
-    use crate::domain::{ChatSummary, MediaMeta, Reaction};
+    use crate::domain::{ChatKind, ChatSummary, MediaMeta, Reaction};
 
     const CHAT: &str = "1555@s.whatsapp.net";
 

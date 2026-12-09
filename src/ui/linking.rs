@@ -320,70 +320,78 @@ fn back_to_qr(s: &mut AppUiState) {
 }
 
 fn phone_mode(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let k = &t.kit;
-    let mut panel = col().key("phone-mode").w(QR_TARGET + 40.0).gap(14.0);
-
-    match &s.auth {
-        AuthPrompt::PairingCode { code } => {
-            panel = panel
-                .child(
-                    text("Enter this code on your phone")
-                        .font(TextStyle::new(16.0, 600.0))
-                        .color(t.text),
-                )
-                .child(pairing_code_tiles(code, t))
-                .child(
-                    text(format!("Linking +{}", normalize_phone(&s.phone_input.text)))
-                        .font(type_::BODY)
-                        .color(t.text_secondary),
-                );
-        }
-        other => {
-            let digits = normalize_phone(&s.phone_input.text);
-            let input = TextInput::new(&s.phone_input)
-                .placeholder("Country code + number (e.g. 15551234567)")
-                .label("Phone number")
-                .leading(text("+").font(TextStyle::new(15.0, 500.0)).color(t.text_secondary))
-                .large()
-                .width(None)
-                .invalid(matches!(other, AuthPrompt::Error(_)))
-                .on_edit(|s: &mut AppUiState| &mut s.phone_input)
-                .on_submit(|s: &mut AppUiState, _tx| submit_phone(s))
-                .build(k);
-            panel = panel
-                .child(
-                    text("Enter your phone number")
-                        .font(TextStyle::new(16.0, 600.0))
-                        .color(t.text),
-                )
-                .child(
-                    text("We'll show a code to type into WhatsApp on your phone.")
-                        .font(type_::BODY)
-                        .color(t.text_secondary)
-                        .wrap(),
-                )
-                .child(el().key("phone-input").w_full().child(input));
-            if let AuthPrompt::Error(message) = other {
-                panel = panel.child(error_banner(message, t));
-            }
-            panel = panel.child(
-                el().key("phone-submit").w_full().child(
-                    Button::new("Get code")
-                        .variant(ButtonVariant::Submit)
-                        .on_press(submit_phone)
-                        .build(k)
-                        .w_full()
-                        .opacity(if digits.len() >= 7 { 1.0 } else { 0.55 }),
-                ),
-            );
-        }
-    }
-
+    let panel = match &s.auth {
+        AuthPrompt::PairingCode { code } => pairing_code_panel(s, code, t),
+        other => phone_entry_panel(s, other, t),
+    };
     col()
         .gap(14.0)
         .items_center()
         .child(panel)
         .child(mode_toggle("Use QR code instead", "use-qr", t, back_to_qr))
+}
+
+fn pairing_code_panel(s: &AppUiState, code: &str, t: &WhatsAppTheme) -> El {
+    col()
+        .key("phone-mode")
+        .w(QR_TARGET + 40.0)
+        .gap(14.0)
+        .child(
+            text("Enter this code on your phone")
+                .font(TextStyle::new(16.0, 600.0))
+                .color(t.text),
+        )
+        .child(pairing_code_tiles(code, t))
+        .child(
+            text(format!("Linking +{}", normalize_phone(&s.phone_input.text)))
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        )
+}
+
+fn phone_entry_panel(s: &AppUiState, auth: &AuthPrompt, t: &WhatsAppTheme) -> El {
+    let k = &t.kit;
+    let digits = normalize_phone(&s.phone_input.text);
+    let input = TextInput::new(&s.phone_input)
+        .placeholder("Country code + number (e.g. 15551234567)")
+        .label("Phone number")
+        .leading(text("+").font(TextStyle::new(15.0, 500.0)).color(t.text_secondary))
+        .large()
+        .width(None)
+        .invalid(matches!(auth, AuthPrompt::Error(_)))
+        .on_edit(|s: &mut AppUiState| &mut s.phone_input)
+        .on_submit(|s: &mut AppUiState, _tx| submit_phone(s))
+        .build(k);
+
+    let mut panel = col()
+        .key("phone-mode")
+        .w(QR_TARGET + 40.0)
+        .gap(14.0)
+        .child(
+            text("Enter your phone number")
+                .font(TextStyle::new(16.0, 600.0))
+                .color(t.text),
+        )
+        .child(
+            text("We'll show a code to type into WhatsApp on your phone.")
+                .font(type_::BODY)
+                .color(t.text_secondary)
+                .wrap(),
+        )
+        .child(el().key("phone-input").w_full().child(input));
+    if let AuthPrompt::Error(message) = auth {
+        panel = panel.child(error_banner(message, t));
+    }
+    panel.child(
+        el().key("phone-submit").w_full().child(
+            Button::new("Get code")
+                .variant(ButtonVariant::Submit)
+                .on_press(submit_phone)
+                .build(k)
+                .w_full()
+                .opacity(if digits.len() >= 7 { 1.0 } else { 0.55 }),
+        ),
+    )
 }
 
 fn error_banner(message: &str, t: &WhatsAppTheme) -> El {

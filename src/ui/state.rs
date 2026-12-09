@@ -103,12 +103,14 @@ pub struct AppUiState {
     pub group_info: HashMap<ChatId, GroupInfo>,
     pub info_drawer_open: bool,
     pub settings_open: bool,
+    pub confirm_logout: bool,
     pub settings: AppSettings,
 
     // Overlays, media & voice recording
     pub context_menu: Option<ContextMenuState>,
     pub forward_dialog: Option<ForwardDialogState>,
     pub lightbox: Option<LightboxState>,
+    pub lightbox_zoom: f32,
     pub toasts: Vec<ToastEntry>,
     pub next_toast_id: u64,
     pub recording_voice: bool,
@@ -163,10 +165,12 @@ impl Default for AppUiState {
             group_info: HashMap::new(),
             info_drawer_open: false,
             settings_open: false,
+            confirm_logout: false,
             settings: AppSettings::default(),
             context_menu: None,
             forward_dialog: None,
             lightbox: None,
+            lightbox_zoom: 1.0,
             toasts: Vec::new(),
             next_toast_id: 1,
             recording_voice: false,
@@ -248,6 +252,45 @@ impl AppUiState {
     pub fn active_chat_summary(&self) -> Option<&ChatSummary> {
         let id = self.active_chat.as_ref()?;
         self.chats.iter().find(|c| &c.id == id)
+    }
+
+    pub fn is_active_chat_group(&self) -> bool {
+        let Some(chat_id) = self.active_chat.as_ref() else {
+            return false;
+        };
+        self.active_chat_summary()
+            .map_or(chat_id.as_str().ends_with("@g.us"), |c| {
+                c.kind == crate::domain::ChatKind::Group
+            })
+    }
+
+    pub fn chat_mut(&mut self, chat_id: &ChatId) -> Option<&mut ChatSummary> {
+        self.chats.iter_mut().find(|c| &c.id == chat_id)
+    }
+
+    pub fn sort_chats(&mut self) {
+        self.chats.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+    }
+
+    pub fn message(&self, chat_id: &ChatId, id: &MessageId) -> Option<&MessageItem> {
+        self.messages.get(chat_id)?.iter().find(|m| &m.id == id)
+    }
+
+    pub fn message_mut(&mut self, chat_id: &ChatId, id: &MessageId) -> Option<&mut MessageItem> {
+        self.messages
+            .get_mut(chat_id)?
+            .iter_mut()
+            .find(|m| &m.id == id)
+    }
+
+    pub fn open_lightbox(&mut self, state: LightboxState) {
+        self.lightbox = Some(state);
+        self.lightbox_zoom = 1.0;
+    }
+
+    pub fn close_lightbox(&mut self) {
+        self.lightbox = None;
+        self.lightbox_zoom = 1.0;
     }
 
     pub fn active_messages(&self) -> &[MessageItem] {
@@ -370,13 +413,11 @@ impl AppUiState {
                         upsert_chat_vec(&mut self.chats, chat);
                     }
                 }
-                self.chats
-                    .sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+                self.sort_chats();
             }
             BackendEvent::ChatUpserted(chat) => {
                 upsert_chat_vec(&mut self.chats, chat);
-                self.chats
-                    .sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+                self.sort_chats();
             }
             BackendEvent::ChatRemoved(chat_id) => {
                 self.chats.retain(|c| c.id != chat_id);
@@ -441,8 +482,7 @@ impl AppUiState {
                 message_id,
                 media,
             } => {
-                if let Some(list) = self.messages.get_mut(&chat)
-                    && let Some(msg) = list.iter_mut().find(|m| m.id == message_id)
+                if let Some(msg) = self.message_mut(&chat, &message_id)
                     && let Some(slot) = msg.kind.media_mut()
                 {
                     *slot = media;

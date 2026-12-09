@@ -157,6 +157,19 @@ async fn learn_identities(core: &Core, client: &Client, event: &Event) {
     if core.own().pn.is_none() {
         core.set_own(client.pn().as_ref(), client.lid().as_ref());
     }
+    for address in event_addresses(event) {
+        if !address.is_lid() || address.is_group() || core.knows_lid(&address.to_non_ad_string()) {
+            continue;
+        }
+        if let Ok(Some(entry)) = client.get_lid_pn_entry(address).await
+            && let Some(pn) = super::jid::parse(&format!("{}@s.whatsapp.net", entry.phone_number))
+        {
+            core.learn(address, &pn);
+        }
+    }
+}
+
+fn event_addresses(event: &Event) -> Vec<&whatsapp_rust::Jid> {
     let mut addresses = Vec::new();
     match event {
         Event::Messages(batch) => {
@@ -182,18 +195,9 @@ async fn learn_identities(core: &Core, client: &Client, event: &Event) {
         Event::ClearChatUpdate(u) => addresses.push(&u.jid),
         Event::StarUpdate(u) => addresses.push(&u.chat_jid),
         Event::DeleteMessageForMeUpdate(u) => addresses.push(&u.chat_jid),
-        _ => return,
+        _ => {}
     }
-    for address in addresses {
-        if !address.is_lid() || address.is_group() || core.knows_lid(&address.to_non_ad_string()) {
-            continue;
-        }
-        if let Ok(Some(entry)) = client.get_lid_pn_entry(address).await
-            && let Some(pn) = super::jid::parse(&format!("{}@s.whatsapp.net", entry.phone_number))
-        {
-            core.learn(address, &pn);
-        }
-    }
+    addresses
 }
 
 fn remove_session_files(path: &Path) {
@@ -619,33 +623,20 @@ impl Worker {
             UiCommand::MarkUnread { chat } => {
                 self.enqueue(actions::mark_unread(core, client, chat));
             }
-            UiCommand::SetPinned { chat, pinned } => self.enqueue(actions::set_flags(
-                core,
-                client,
-                chat,
-                ChatFlags {
-                    pinned: Some(pinned),
-                    ..ChatFlags::default()
-                },
-            )),
-            UiCommand::SetMuted { chat, until } => self.enqueue(actions::set_flags(
-                core,
-                client,
-                chat,
-                ChatFlags {
-                    muted_until: Some(until),
-                    ..ChatFlags::default()
-                },
-            )),
-            UiCommand::SetArchived { chat, archived } => self.enqueue(actions::set_flags(
-                core,
-                client,
-                chat,
-                ChatFlags {
-                    archived: Some(archived),
-                    ..ChatFlags::default()
-                },
-            )),
+            UiCommand::SetPinned { chat, pinned } => {
+                self.enqueue(actions::set_flags(core, client, chat, ChatFlags::pinned(pinned)));
+            }
+            UiCommand::SetMuted { chat, until } => {
+                self.enqueue(actions::set_flags(core, client, chat, ChatFlags::muted(until)));
+            }
+            UiCommand::SetArchived { chat, archived } => {
+                self.enqueue(actions::set_flags(
+                    core,
+                    client,
+                    chat,
+                    ChatFlags::archived(archived),
+                ));
+            }
             UiCommand::DeleteChat { chat } => {
                 self.enqueue(actions::delete_chat(core, client, chat));
             }

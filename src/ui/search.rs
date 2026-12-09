@@ -7,8 +7,10 @@ use rune_kit::{Dialog, TextInput, glyphs};
 use crate::bridge::UiCommand;
 use crate::domain::{ChatId, ChatSummary, MessageId, SearchHit};
 use crate::theme::WhatsAppTheme;
-use crate::ui::sidebar::{avatar, clear_search, now_secs, short_timestamp};
+use crate::ui::format::now_ts;
+use crate::ui::sidebar::{clear_search, short_timestamp};
 use crate::ui::state::AppUiState;
+use crate::ui::widgets::{chat_avatar, row_surface};
 
 /// Rows shown in the quick switcher.
 const SWITCHER_LIMIT: usize = 50;
@@ -60,7 +62,7 @@ pub fn filter_chats_for_switcher<'a>(chats: &'a [ChatSummary], query: &str) -> V
 
 pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let query = s.search_input.text.trim().to_owned();
-    let now = now_secs();
+    let now = now_ts();
     let chats: Vec<&ChatSummary> = filter_chats_for_switcher(&s.chats, &query)
         .into_iter()
         .filter(|c| !query.is_empty() && c.title.to_lowercase().contains(&query.to_lowercase()))
@@ -120,6 +122,7 @@ fn section_label(label: &str, t: &WhatsAppTheme) -> El {
 }
 
 fn result_shell(key: String, label: String, t: &WhatsAppTheme, selected: bool) -> (El, El) {
+    let (fill, hover) = row_surface(t, selected);
     let outer = row()
         .key(key)
         .role("button")
@@ -134,8 +137,8 @@ fn result_shell(key: String, label: String, t: &WhatsAppTheme, selected: bool) -
         .gap(12.0)
         .center_y()
         .radius(10.0)
-        .fill(if selected { t.row_selected } else { Color::default() })
-        .hover(if selected { t.row_selected } else { t.tok.hover })
+        .fill(fill)
+        .hover(hover)
         .press(t.tok.press);
     (outer, inner)
 }
@@ -152,16 +155,7 @@ fn chat_match_row(s: &AppUiState, chat: &ChatSummary, query: &str, t: &WhatsAppT
         .on_press(move |s: &mut AppUiState| open_chat_from_search(s, id.clone()))
         .child(
             inner
-                .child(avatar(
-                    s,
-                    &chat.id.0,
-                    &chat.initials,
-                    chat.avatar_path.as_deref(),
-                    chat.kind,
-                    t,
-                    40.0,
-                    AVATAR_SCALE,
-                ))
+                .child(chat_avatar(s, chat, t, 40.0, AVATAR_SCALE))
                 .child(
                     col()
                         .grow(1.0)
@@ -473,6 +467,7 @@ fn switcher_row(
                 ),
         );
     }
+    let (fill, hover) = row_surface(t, selected);
     row()
         .key(format!("switcher-{}", chat.id))
         .role("option")
@@ -483,8 +478,8 @@ fn switcher_row(
         .gap(12.0)
         .center_y()
         .radius(10.0)
-        .fill(if selected { t.row_selected } else { Color::default() })
-        .hover(if selected { t.row_selected } else { t.tok.hover })
+        .fill(fill)
+        .hover(hover)
         .press(t.tok.press)
         .on_press(move |s: &mut AppUiState| {
             // Find by id, never by the row index: the list may have changed.
@@ -495,16 +490,7 @@ fn switcher_row(
                 switcher_choose(s, pos);
             }
         })
-        .child(avatar(
-            s,
-            &chat.id.0,
-            &chat.initials,
-            chat.avatar_path.as_deref(),
-            chat.kind,
-            t,
-            34.0,
-            AVATAR_SCALE,
-        ))
+        .child(chat_avatar(s, chat, t, 34.0, AVATAR_SCALE))
         .child(
             col()
                 .grow(1.0)

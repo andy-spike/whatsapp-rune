@@ -50,6 +50,42 @@ fn ended(core: &Core, reason: impl Into<String>) -> Vec<Signal> {
 }
 
 pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
+    if let Some(signals) = handle_connection_event(core, event) {
+        return signals;
+    }
+    match event {
+        Event::Messages(batch) => {
+            let live = matches!(
+                batch.origin,
+                whatsapp_rust::types::events::BatchOrigin::Live
+            );
+            return batch
+                .iter()
+                .filter_map(|inbound| message(core, inbound, live))
+                .collect();
+        }
+        Event::HistorySync(sync) => {
+            let progress = sync.progress().map(|p| (p.min(100) as f32) / 100.0);
+            state(core, ConnectionState::Syncing { progress });
+            match sync.get() {
+                Some(data) => history(core, data),
+                None => core.error(None, "Could not read part of the chat history"),
+            }
+            return vec![Signal::Syncing {
+                done: sync.progress().is_some_and(|p| p >= 100),
+            }];
+        }
+        Event::OfflineSyncCompleted(_) => state(core, ConnectionState::Connected),
+        Event::Receipt(update) => receipt(core, update),
+        Event::ServerAck(ack) => server_ack(core, ack),
+        Event::ChatPresence(update) => chat_presence(core, update),
+        Event::Presence(update) => user_presence(core, update),
+        _ => handle_app_state_event(core, event),
+    }
+    Vec::new()
+}
+
+fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>> {
     match event {
         Event::PairingQrCode(qr) => {
             state(core, ConnectionState::Linking);
@@ -77,7 +113,7 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
                 AuthPrompt::Error("The QR code expired. Try linking again.".into()),
             );
             state(core, ConnectionState::Unlinked);
-            return vec![Signal::Ended];
+            return Some(vec![Signal::Ended]);
         }
         Event::QrScannedWithoutMultidevice(_) => auth(
             core,
@@ -100,7 +136,7 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
         Event::Connected(_) => {
             auth(core, AuthPrompt::None);
             state(core, ConnectionState::Connected);
-            return vec![Signal::Connected];
+            return Some(vec![Signal::Connected]);
         }
         Event::Disconnected(disconnected) => state(
             core,
@@ -108,129 +144,96 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
                 reason: disconnected.reason.to_string(),
             },
         ),
-        Event::LoggedOut(_) => return vec![Signal::LoggedOut],
-        Event::StreamReplaced(_) => return ended(core, "WhatsApp was opened somewhere else"),
+        Event::LoggedOut(_) => return Some(vec![Signal::LoggedOut]),
+        Event::StreamReplaced(_) => return Some(ended(core, "WhatsApp was opened somewhere else")),
         Event::ConnectFailure(failure) => {
             let reason = format!("Connection refused ({:?})", failure.reason);
             if failure.reason.should_reconnect() {
                 state(core, ConnectionState::Disconnected { reason });
             } else {
-                return ended(core, reason);
+                return Some(ended(core, reason));
             }
         }
         Event::TemporaryBan(ban) => {
-            return ended(
+            return Some(ended(
                 core,
                 format!(
                     "Account temporarily banned for {} hours ({})",
                     ban.expire.as_secs().div_ceil(3600),
                     ban.code
                 ),
-            );
+            ));
         }
         Event::ClientOutdated(_) => {
-            return ended(core, "This app is out of date. Update it to connect.");
+            return Some(ended(core, "This app is out of date. Update it to connect."));
         }
+        _ => return None,
+    }
+    Some(Vec::new())
+}
 
-        Event::Messages(batch) => {
-            let live = matches!(
-                batch.origin,
-                whatsapp_rust::types::events::BatchOrigin::Live
-            );
-            return batch
-                .iter()
-                .filter_map(|inbound| message(core, inbound, live))
-                .collect();
-        }
-        Event::HistorySync(sync) => {
-            let progress = sync.progress().map(|p| (p.min(100) as f32) / 100.0);
-            state(core, ConnectionState::Syncing { progress });
-            match sync.get() {
-                Some(data) => history(core, data),
-                None => core.error(None, "Could not read part of the chat history"),
-            }
-            return vec![Signal::Syncing {
-                done: sync.progress().is_some_and(|p| p >= 100),
-            }];
-        }
-        Event::OfflineSyncCompleted(_) => state(core, ConnectionState::Connected),
+fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
+    if ack.class.as_deref().is_some_and(|class| class != "message") {
+        return;
+    }
+    let chat = super::core::lock(&core.sending)
+        .remove(&ack.id)
+        .or_else(|| ack.from.as_ref().map(|from| chat_id(core, from)));
+    if let Some(chat) = chat {
+        let next = if ack.error.is_some() {
+            ReceiptState::Failed
+        } else {
+            ReceiptState::Sent
+        };
+        core.receipts(&chat, &[MessageId::new(ack.id.as_str())], next);
+    }
+}
 
-        Event::Receipt(update) => receipt(core, update),
-        Event::ServerAck(ack) => {
-            if ack.class.as_deref().is_some_and(|class| class != "message") {
-                return Vec::new();
-            }
-            let chat = super::core::lock(&core.sending)
-                .remove(&ack.id)
-                .or_else(|| {
-                    ack.from
-                        .as_ref()
-                        .map(|from| ChatId::new(core.canonical(from, None)))
-                });
-            if let Some(chat) = chat {
-                let next = if ack.error.is_some() {
-                    ReceiptState::Failed
-                } else {
-                    ReceiptState::Sent
-                };
-                core.receipts(&chat, &[MessageId::new(ack.id.as_str())], next);
-            }
-        }
-        Event::ChatPresence(update) => {
-            let source = &update.source;
-            if source.is_from_me {
-                return Vec::new();
-            }
-            let chat = if source.is_group {
-                source.chat.to_non_ad_string()
-            } else {
-                core.canonical(&source.chat, source.sender_alt.as_ref())
-            };
-            let user = core.canonical(&source.sender, source.sender_alt.as_ref());
-            let presence = match update.state {
-                ChatActivity::Typing => PresenceState::Composing,
-                ChatActivity::RecordingAudio => PresenceState::Recording,
-                _ => PresenceState::Available,
-            };
-            core.set_presence(&ChatId::new(chat), &UserId::new(user), presence);
-        }
-        Event::Presence(update) => {
-            let user = core.canonical(&update.from, None);
-            let presence = match (&update.status, update.last_seen) {
-                (PresenceStatus::Available, _) => PresenceState::Available,
-                (_, Some(seen)) => PresenceState::LastSeen(seen.as_secs()),
-                _ => PresenceState::Unavailable,
-            };
-            core.set_presence(
-                &ChatId::new(user.as_str()),
-                &UserId::new(user.as_str()),
-                presence,
-            );
-        }
+fn chat_presence(core: &Core, update: &whatsapp_rust::types::events::ChatPresenceUpdate) {
+    let source = &update.source;
+    if source.is_from_me {
+        return;
+    }
+    let chat = if source.is_group {
+        source.chat.to_non_ad_string()
+    } else {
+        core.canonical(&source.chat, source.sender_alt.as_ref())
+    };
+    let user = core.canonical(&source.sender, source.sender_alt.as_ref());
+    let presence = match update.state {
+        ChatActivity::Typing => PresenceState::Composing,
+        ChatActivity::RecordingAudio => PresenceState::Recording,
+        _ => PresenceState::Available,
+    };
+    core.set_presence(&ChatId::new(chat), &UserId::new(user), presence);
+}
 
+fn user_presence(core: &Core, update: &whatsapp_rust::types::events::PresenceUpdate) {
+    let user = core.canonical(&update.from, None);
+    let presence = match (&update.status, update.last_seen) {
+        (PresenceStatus::Available, _) => PresenceState::Available,
+        (_, Some(seen)) => PresenceState::LastSeen(seen.as_secs()),
+        _ => PresenceState::Unavailable,
+    };
+    core.set_presence(&ChatId::new(user.as_str()), &UserId::new(user.as_str()), presence);
+}
+
+fn handle_app_state_event(core: &Core, event: &Event) {
+    match event {
         Event::PinUpdate(update) => core.set_flags(
             &chat_id(core, &update.jid),
-            ChatFlags {
-                pinned: Some(update.action.pinned.unwrap_or(false)),
-                ..ChatFlags::default()
-            },
+            ChatFlags::pinned(update.action.pinned.unwrap_or(false)),
         ),
         Event::MuteUpdate(update) => core.set_flags(
             &chat_id(core, &update.jid),
-            ChatFlags {
-                muted_until: Some(convert::muted_until(
-                    update.action.muted,
-                    update.action.mute_end_timestamp,
-                )),
-                ..ChatFlags::default()
-            },
+            ChatFlags::muted(convert::muted_until(
+                update.action.muted,
+                update.action.mute_end_timestamp,
+            )),
         ),
         Event::ArchiveUpdate(update) => core.set_flags(
             &chat_id(core, &update.jid),
-            ChatFlags {
-                archived: Some(update.action.archived.unwrap_or(false)),
-                ..ChatFlags::default()
-            },
+            ChatFlags::archived(update.action.archived.unwrap_or(false)),
         ),
         Event::MarkChatAsReadUpdate(update) => {
             let read = update.action.read.unwrap_or(true);
@@ -278,7 +281,6 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
         Event::GroupUpdate(update) => group_update(core, update),
         _ => {}
     }
-    Vec::new()
 }
 
 fn chat_id(core: &Core, jid: &Jid) -> ChatId {
@@ -298,7 +300,7 @@ pub fn remove_message(core: &Core, chat: &ChatId, id: &MessageId) {
 /// A delete or clear synced from another device. Replayed old actions must not destroy newer
 /// messages.
 fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool) {
-    let Some(Some(summary)) = core.checked(core.store.get_chat(chat)) else {
+    let Some(summary) = core.get_chat(chat) else {
         return;
     };
     if summary.last_message_ts > at {
@@ -325,7 +327,7 @@ fn group_update(core: &Core, update: &GroupUpdate) {
     if let Action::Subject { subject, .. } = &*update.action {
         core.rename_chat(&chat, subject);
     }
-    let Some(mut group) = core.checked(core.store.get_group(&chat)).flatten() else {
+    let Some(mut group) = core.get_group(&chat) else {
         return;
     };
     let ids =
@@ -444,7 +446,7 @@ impl Author {
 fn quoted(core: &Core, chat: &ChatId, message: &wa::Message) -> Option<QuotedMessage> {
     let (id, participant, preview) = convert::quote(message)?;
     let id = MessageId::new(id);
-    let original = core.checked(core.store.get_message(chat, &id)).flatten();
+    let original = core.get_message(chat, &id);
     let sender_name = match (participant, &original) {
         (Some(participant), _) => {
             let participant = core.canonical_str(&participant);
@@ -635,29 +637,27 @@ fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> 
 
 /// Only the author may edit a message.
 fn edit(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, body: &str) {
-    let Some(Some(original)) = core.checked(core.store.get_message(chat, target)) else {
+    let Some(original) = core.get_message(chat, target) else {
         return;
     };
     if original.deleted || !author.wrote(core, &original) {
         return;
     }
     if core.checked(core.store.update_body(chat, target, body)) == Some(true) {
-        core.emit_message(chat, target);
-        core.refresh_preview(chat);
+        core.emit_message_and_preview(chat, target);
     }
 }
 
 /// The author, or a group admin, may delete for everyone.
 fn revoke(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, admin: bool) {
-    let Some(Some(original)) = core.checked(core.store.get_message(chat, target)) else {
+    let Some(original) = core.get_message(chat, target) else {
         return;
     };
     if !admin && !author.wrote(core, &original) {
         return;
     }
     if core.checked(core.store.mark_deleted(chat, target)) == Some(true) {
-        core.emit_message(chat, target);
-        core.refresh_preview(chat);
+        core.emit_message_and_preview(chat, target);
     }
 }
 
@@ -723,6 +723,18 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) {
         .collect();
     entries.sort_by_key(|m| m.message_timestamp.unwrap_or(0));
 
+    if !ingest_history_entries(core, &chat, group, &entries) {
+        return;
+    }
+    update_history_summary(core, &chat, group, conversation);
+}
+
+fn ingest_history_entries(
+    core: &Core,
+    chat: &ChatId,
+    group: bool,
+    entries: &[&wa::WebMessageInfo],
+) -> bool {
     let own = core.own();
     let author_of = |from_me: bool, participant: Option<&str>| -> Author {
         let id = if from_me {
@@ -761,7 +773,7 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) {
         };
         match content {
             Content::Message(kind) => {
-                if core.checked(core.store.get_message(&chat, &id)) != Some(None) {
+                if core.checked(core.store.get_message(chat, &id)) != Some(None) {
                     continue;
                 }
                 let name = sender_name(
@@ -772,7 +784,7 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) {
                 );
                 let mut new_item = item(
                     core,
-                    &chat,
+                    chat,
                     id.clone(),
                     (&author.id, &name),
                     from_me,
@@ -787,22 +799,7 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) {
                 };
                 new_item.deleted = revoked;
                 new_item.starred = entry.starred.unwrap_or(false);
-                for reaction in &entry.reactions {
-                    let Some(key) = reaction.key.as_option() else {
-                        continue;
-                    };
-                    let who = author_of(key.from_me.unwrap_or(false), key.participant.as_deref());
-                    let emoji = reaction.text.clone().unwrap_or_default();
-                    let sender_id = UserId::new(who.id.as_str());
-                    new_item.reactions.retain(|r| r.sender_id != sender_id);
-                    if !emoji.is_empty() {
-                        new_item.reactions.push(Reaction {
-                            emoji,
-                            sender_name: Some(sender_name(core, &who.id, who.from_me, "")),
-                            sender_id,
-                        });
-                    }
-                }
+                apply_history_reactions(core, &mut new_item, &entry.reactions, &author_of);
                 if let Some(message) = message {
                     raw.push((id, message.get_base_message().encode_to_vec()));
                 }
@@ -823,37 +820,68 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) {
     }
 
     if core.checked(core.store.upsert_messages(&new)).is_none() {
-        return;
+        return false;
     }
     for (id, bytes) in raw {
-        core.checked(core.store.set_raw_message(&chat, &id, &bytes));
+        core.checked(core.store.set_raw_message(chat, &id, &bytes));
     }
     for (author, change, admin) in changes {
         match change {
             Content::Edit { target, body } => {
-                edit(core, &chat, &MessageId::new(target), &author, &body);
+                edit(core, chat, &MessageId::new(target), &author, &body);
             }
             Content::Revoke { target } => {
-                revoke(core, &chat, &MessageId::new(target), &author, admin);
+                revoke(core, chat, &MessageId::new(target), &author, admin);
             }
             Content::Reaction { target, emoji } => {
-                react(core, &chat, &MessageId::new(target), &author, emoji);
+                react(core, chat, &MessageId::new(target), &author, emoji);
             }
             Content::Message(_) | Content::Ignore => {}
         }
     }
+    true
+}
 
+fn apply_history_reactions(
+    core: &Core,
+    item: &mut MessageItem,
+    reactions: &[wa::Reaction],
+    author_of: &impl Fn(bool, Option<&str>) -> Author,
+) {
+    for reaction in reactions {
+        let Some(key) = reaction.key.as_option() else {
+            continue;
+        };
+        let who = author_of(key.from_me.unwrap_or(false), key.participant.as_deref());
+        let emoji = reaction.text.clone().unwrap_or_default();
+        let sender_id = UserId::new(who.id.as_str());
+        item.reactions.retain(|r| r.sender_id != sender_id);
+        if !emoji.is_empty() {
+            item.reactions.push(Reaction {
+                emoji,
+                sender_name: Some(sender_name(core, &who.id, who.from_me, "")),
+                sender_id,
+            });
+        }
+    }
+}
+
+fn update_history_summary(
+    core: &Core,
+    chat: &ChatId,
+    group: bool,
+    conversation: &wa::Conversation,
+) {
     // Read back, so edits and deletions applied above show in the preview.
     let newest = core
-        .checked(core.store.list_messages(&chat, None, 1))
+        .checked(core.store.list_messages(chat, None, 1))
         .and_then(|mut page| page.pop());
     let newest = newest.as_ref();
     let timestamp = conversation
         .conversation_timestamp
         .or(conversation.last_msg_timestamp)
         .unwrap_or(0) as i64;
-    let known = core.checked(core.store.get_chat(&chat)).flatten();
-    if known.is_none() && newest.is_none() && timestamp == 0 {
+    if core.get_chat(chat).is_none() && newest.is_none() && timestamp == 0 {
         return;
     }
     let name = conversation
@@ -862,7 +890,7 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) {
         .or(conversation.display_name.as_deref())
         .filter(|n| !n.is_empty());
     let has_address_book_name = !group && core.contact(&chat.0).is_some_and(|c| c.name.is_some());
-    core.upsert_chat(&chat, |summary| {
+    core.upsert_chat(chat, |summary| {
         if let Some(name) = name.filter(|_| !has_address_book_name) {
             summary.title = name.to_owned();
             summary.initials = jid::initials(name);

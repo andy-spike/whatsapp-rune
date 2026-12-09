@@ -14,8 +14,10 @@ use crate::domain::{
     ChatId, ChatSummary, MUTED_FOREVER, MessageId, MessageItem, MessageKind, QuotedMessage,
 };
 use crate::theme::WhatsAppTheme;
-use crate::ui::chat::{identity_color, own_user_id};
+use crate::ui::chat::own_user_id;
+use crate::ui::format::now_ts;
 use crate::ui::state::{AppUiState, ContextMenuTarget, ForwardDialogState};
+use crate::ui::widgets::{icon_disc, initials_avatar, row_surface};
 
 /// WhatsApp's six quick reactions.
 pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
@@ -40,20 +42,12 @@ pub fn overlays_view(
 // Shared chat actions (also used by the info drawer)
 // ---------------------------------------------------------------------------------------------
 
-fn chat_mut<'a>(s: &'a mut AppUiState, chat: &ChatId) -> Option<&'a mut ChatSummary> {
-    s.chats.iter_mut().find(|c| &c.id == chat)
-}
-
-fn resort(s: &mut AppUiState) {
-    s.chats.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-}
-
 /// Pins or unpins `chat`, updating the list at once and telling the backend.
 pub fn set_pinned(s: &mut AppUiState, chat: &ChatId, pinned: bool) {
-    if let Some(c) = chat_mut(s, chat) {
+    if let Some(c) = s.chat_mut(chat) {
         c.pinned = pinned;
     }
-    resort(s);
+    s.sort_chats();
     s.dispatch(UiCommand::SetPinned {
         chat: chat.clone(),
         pinned,
@@ -62,7 +56,7 @@ pub fn set_pinned(s: &mut AppUiState, chat: &ChatId, pinned: bool) {
 
 /// Mutes `chat` until `until` (Unix seconds, or [`MUTED_FOREVER`]); `None` unmutes.
 pub fn set_muted(s: &mut AppUiState, chat: &ChatId, until: Option<i64>) {
-    if let Some(c) = chat_mut(s, chat) {
+    if let Some(c) = s.chat_mut(chat) {
         c.muted_until = until;
     }
     s.dispatch(UiCommand::SetMuted {
@@ -72,21 +66,13 @@ pub fn set_muted(s: &mut AppUiState, chat: &ChatId, until: Option<i64>) {
 }
 
 pub fn set_archived(s: &mut AppUiState, chat: &ChatId, archived: bool) {
-    if let Some(c) = chat_mut(s, chat) {
+    if let Some(c) = s.chat_mut(chat) {
         c.archived = archived;
     }
     s.dispatch(UiCommand::SetArchived {
         chat: chat.clone(),
         archived,
     });
-}
-
-fn mute_until(now: i64, secs: i64) -> i64 {
-    now.saturating_add(secs)
-}
-
-fn find_message<'a>(s: &'a AppUiState, chat: &ChatId, id: &MessageId) -> Option<&'a MessageItem> {
-    s.messages.get(chat)?.iter().find(|m| &m.id == id)
 }
 
 /// The message's text body or caption, when it has one.
@@ -110,6 +96,18 @@ pub fn message_text(msg: &MessageItem) -> Option<String> {
 
 fn close_menu(s: &mut AppUiState) {
     s.context_menu = None;
+}
+
+/// A menu entry that closes the context menu after running `action`.
+fn menu_action(
+    label: impl Into<String>,
+    key: &'static str,
+    action: impl Fn(&mut AppUiState) + 'static,
+) -> MenuItem {
+    MenuItem::new(label).key(key).on_select(move |s: &mut AppUiState| {
+        action(s);
+        close_menu(s);
+    })
 }
 
 fn context_menu_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
@@ -143,30 +141,22 @@ fn context_menu_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
 /// `None` entries are separators.
 fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
     let mut items = Vec::new();
-    let summary = s.chats.iter().find(|c| &c.id == chat);
-    if let Some(c) = summary {
+    if let Some(c) = s.chats.iter().find(|c| &c.id == chat) {
         let id = chat.clone();
         let pinned = c.pinned;
-        items.push(Some(
-            MenuItem::new(if pinned { "Unpin chat" } else { "Pin chat" })
-                .key("ctx-pin")
-                .on_select(move |s: &mut AppUiState| {
-                    set_pinned(s, &id, !pinned);
-                    close_menu(s);
-                }),
-        ));
+        items.push(Some(menu_action(
+            if pinned { "Unpin chat" } else { "Pin chat" },
+            "ctx-pin",
+            move |s| set_pinned(s, &id, !pinned),
+        )));
 
-        let now = crate::ui::format::now_ts();
-        if c.is_muted(now) {
+        if c.is_muted(now_ts()) {
             let id = chat.clone();
-            items.push(Some(
-                MenuItem::new("Unmute notifications")
-                    .key("ctx-unmute")
-                    .on_select(move |s: &mut AppUiState| {
-                        set_muted(s, &id, None);
-                        close_menu(s);
-                    }),
-            ));
+            items.push(Some(menu_action(
+                "Unmute notifications",
+                "ctx-unmute",
+                move |s| set_muted(s, &id, None),
+            )));
         } else {
             for (label, key, secs) in [
                 ("Mute for 8 hours", "ctx-mute-8h", Some(EIGHT_HOURS)),
@@ -174,75 +164,49 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
                 ("Mute always", "ctx-mute-forever", None),
             ] {
                 let id = chat.clone();
-                items.push(Some(MenuItem::new(label).key(key).on_select(
-                    move |s: &mut AppUiState| {
-                        let until = match secs {
-                            Some(secs) => mute_until(crate::ui::format::now_ts(), secs),
-                            None => MUTED_FOREVER,
-                        };
-                        set_muted(s, &id, Some(until));
-                        close_menu(s);
-                    },
-                )));
+                items.push(Some(menu_action(label, key, move |s| {
+                    let until = secs.map_or(MUTED_FOREVER, |secs| now_ts().saturating_add(secs));
+                    set_muted(s, &id, Some(until));
+                })));
             }
         }
 
         let id = chat.clone();
         let archived = c.archived;
-        items.push(Some(
-            MenuItem::new(if archived {
-                "Unarchive chat"
-            } else {
-                "Archive chat"
-            })
-            .key("ctx-archive")
-            .on_select(move |s: &mut AppUiState| {
-                set_archived(s, &id, !archived);
-                close_menu(s);
-            }),
-        ));
+        items.push(Some(menu_action(
+            if archived { "Unarchive chat" } else { "Archive chat" },
+            "ctx-archive",
+            move |s| set_archived(s, &id, !archived),
+        )));
 
         let id = chat.clone();
         if c.unread_count > 0 {
-            items.push(Some(
-                MenuItem::new("Mark as read").key("ctx-read").on_select(
-                    move |s: &mut AppUiState| {
-                        if let Some(c) = chat_mut(s, &id) {
-                            c.unread_count = 0;
-                        }
-                        s.dispatch(UiCommand::MarkRead { chat: id.clone() });
-                        close_menu(s);
-                    },
-                ),
-            ));
+            items.push(Some(menu_action("Mark as read", "ctx-read", move |s| {
+                if let Some(c) = s.chat_mut(&id) {
+                    c.unread_count = 0;
+                }
+                s.dispatch(UiCommand::MarkRead { chat: id.clone() });
+            })));
         } else {
-            items.push(Some(
-                MenuItem::new("Mark as unread").key("ctx-unread").on_select(
-                    move |s: &mut AppUiState| {
-                        s.dispatch(UiCommand::MarkUnread { chat: id.clone() });
-                        close_menu(s);
-                    },
-                ),
-            ));
+            items.push(Some(menu_action("Mark as unread", "ctx-unread", move |s| {
+                s.dispatch(UiCommand::MarkUnread { chat: id.clone() });
+            })));
         }
         items.push(None);
     }
 
     let id = chat.clone();
     items.push(Some(
-        MenuItem::new("Delete chat")
-            .key("ctx-delete-chat")
-            .danger(true)
-            .on_select(move |s: &mut AppUiState| {
-                s.dispatch(UiCommand::DeleteChat { chat: id.clone() });
-                close_menu(s);
-            }),
+        menu_action("Delete chat", "ctx-delete-chat", move |s| {
+            s.dispatch(UiCommand::DeleteChat { chat: id.clone() });
+        })
+        .danger(true),
     ));
     items
 }
 
 fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<MenuItem>> {
-    let msg = find_message(s, chat, id);
+    let msg = s.message(chat, id);
     let deleted = msg.is_some_and(|m| m.deleted);
     let outgoing = msg.is_some_and(|m| m.outgoing);
     let body = msg.and_then(message_text);
@@ -251,29 +215,19 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
     if let Some(m) = msg.filter(|m| !m.deleted) {
         let quote = QuotedMessage {
             message_id: m.id.clone(),
-            sender_name: if m.outgoing {
-                "You".into()
-            } else {
-                m.sender_name.clone()
-            },
+            sender_name: if m.outgoing { "You".into() } else { m.sender_name.clone() },
             preview: m.kind.preview(),
         };
-        items.push(Some(MenuItem::new("Reply").key("ctx-reply").on_select(
-            move |s: &mut AppUiState| {
-                s.editing_message = None;
-                s.reply_to = Some(quote.clone());
-                s.composer_draft.focused = true;
-                close_menu(s);
-            },
-        )));
+        items.push(Some(menu_action("Reply", "ctx-reply", move |s| {
+            s.editing_message = None;
+            s.reply_to = Some(quote.clone());
+            s.composer_draft.focused = true;
+        })));
 
         let (c, i) = (chat.clone(), id.clone());
-        items.push(Some(MenuItem::new("React").key("ctx-react").on_select(
-            move |s: &mut AppUiState| {
-                s.reaction_picker_for = Some((c.clone(), i.clone()));
-                close_menu(s);
-            },
-        )));
+        items.push(Some(menu_action("React", "ctx-react", move |s| {
+            s.reaction_picker_for = Some((c.clone(), i.clone()));
+        })));
     }
 
     if let Some(body) = body.clone() {
@@ -289,91 +243,56 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         ));
     }
 
-    if !deleted && msg.is_some() {
+    if let Some(m) = msg.filter(|m| !m.deleted) {
         let (c, i) = (chat.clone(), id.clone());
-        items.push(Some(MenuItem::new("Forward").key("ctx-forward").on_select(
-            move |s: &mut AppUiState| {
-                open_forward_dialog(s, c.clone(), vec![i.clone()]);
-                close_menu(s);
-            },
-        )));
+        items.push(Some(menu_action("Forward", "ctx-forward", move |s| {
+            open_forward_dialog(s, c.clone(), vec![i.clone()]);
+        })));
 
-        let starred = msg.is_some_and(|m| m.starred);
+        let starred = m.starred;
         let (c, i) = (chat.clone(), id.clone());
         items.push(Some(
-            MenuItem::new(if starred { "Unstar" } else { "Star" })
-                .key("ctx-star")
-                .icon(if starred {
-                    &glyphs::STAR
-                } else {
-                    &glyphs::STAR_FILLED
-                })
-                .on_select(move |s: &mut AppUiState| {
-                    if let Some(m) = s
-                        .messages
-                        .get_mut(&c)
-                        .and_then(|l| l.iter_mut().find(|m| m.id == i))
-                    {
-                        m.starred = !starred;
-                    }
-                    s.dispatch(UiCommand::SetStarred {
-                        chat: c.clone(),
-                        message_id: i.clone(),
-                        starred: !starred,
-                    });
-                    close_menu(s);
-                }),
+            menu_action(if starred { "Unstar" } else { "Star" }, "ctx-star", move |s| {
+                if let Some(m) = s.message_mut(&c, &i) {
+                    m.starred = !starred;
+                }
+                s.dispatch(UiCommand::SetStarred {
+                    chat: c.clone(),
+                    message_id: i.clone(),
+                    starred: !starred,
+                });
+            })
+            .icon(if starred { &glyphs::STAR } else { &glyphs::STAR_FILLED }),
         ));
     }
 
-    if outgoing
-        && !deleted
-        && let Some(body) = body
-    {
+    if outgoing && !deleted && let Some(body) = body {
         let (c, i) = (chat.clone(), id.clone());
-        items.push(Some(MenuItem::new("Edit").key("ctx-edit").on_select(
-            move |s: &mut AppUiState| {
-                s.reply_to = None;
-                s.editing_message = Some((c.clone(), i.clone()));
-                s.composer_draft = TextEdit::new(body.clone());
-                s.composer_draft.focused = true;
-                close_menu(s);
-            },
-        )));
+        items.push(Some(menu_action("Edit", "ctx-edit", move |s| {
+            s.reply_to = None;
+            s.editing_message = Some((c.clone(), i.clone()));
+            s.composer_draft = TextEdit::new(body.clone());
+            s.composer_draft.focused = true;
+        })));
     }
 
     if !items.is_empty() {
         items.push(None);
     }
-    let (c, i) = (chat.clone(), id.clone());
-    items.push(Some(
-        MenuItem::new("Delete for me")
-            .key("ctx-delete-me")
-            .danger(true)
-            .on_select(move |s: &mut AppUiState| {
-                s.dispatch(UiCommand::DeleteMessage {
-                    chat: c.clone(),
-                    message_id: i.clone(),
-                    for_everyone: false,
-                });
-                close_menu(s);
-            }),
-    ));
-    if outgoing && !deleted {
+    let delete_item = |label: &'static str, key: &'static str, for_everyone: bool| {
         let (c, i) = (chat.clone(), id.clone());
-        items.push(Some(
-            MenuItem::new("Delete for everyone")
-                .key("ctx-delete-all")
-                .danger(true)
-                .on_select(move |s: &mut AppUiState| {
-                    s.dispatch(UiCommand::DeleteMessage {
-                        chat: c.clone(),
-                        message_id: i.clone(),
-                        for_everyone: true,
-                    });
-                    close_menu(s);
-                }),
-        ));
+        menu_action(label, key, move |s| {
+            s.dispatch(UiCommand::DeleteMessage {
+                chat: c.clone(),
+                message_id: i.clone(),
+                for_everyone,
+            });
+        })
+        .danger(true)
+    };
+    items.push(Some(delete_item("Delete for me", "ctx-delete-me", false)));
+    if outgoing && !deleted {
+        items.push(Some(delete_item("Delete for everyone", "ctx-delete-all", true)));
     }
     items
 }
@@ -391,7 +310,7 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         return;
     };
     let own = s.messages.get(chat).and_then(|l| own_user_id(l));
-    let current = find_message(s, chat, id).and_then(|m| {
+    let current = s.message(chat, id).and_then(|m| {
         m.reactions
             .iter()
             .find(|r| own.as_ref() == Some(&r.sender_id))
@@ -439,15 +358,8 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
     pill = pill
         .child(el().w(1.0).h(24.0).mx(4.0).fill(t.separator))
         .child(
-            el().key("react-close")
-                .size(32.0, 32.0)
-                .radius(16.0)
-                .center()
-                .role("button")
-                .label("Close")
-                .cursor(Cursor::Pointer)
+            icon_disc("react-close", 32.0, "Close", &glyphs::CLOSE, 14.0, t.text_secondary)
                 .hover(t.tok.hover)
-                .child(icon(&glyphs::CLOSE, 14.0).color(t.text_secondary))
                 .on_press(close_reactions),
         );
 
@@ -566,57 +478,8 @@ fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         );
     }
     for chat in candidates {
-        let id = chat.id.clone();
         let checked = fd.selected.contains(&chat.id);
-        let tint = identity_color(t, chat.id.as_str());
-        let initials = if chat.initials.is_empty() {
-            chat.title.chars().take(1).collect()
-        } else {
-            chat.initials.clone()
-        };
-        let toggle = move |id: ChatId| {
-            move |s: &mut AppUiState| {
-                if let Some(fd) = s.forward_dialog.as_mut()
-                    && !fd.selected.remove(&id)
-                {
-                    fd.selected.insert(id.clone());
-                }
-            }
-        };
-        list = list.child(
-            row()
-                .key(format!("fwd-{}", chat.id))
-                .w_full()
-                .px(8.0)
-                .py(6.0)
-                .gap(12.0)
-                .center_y()
-                .radius(8.0)
-                .fill(if checked {
-                    t.row_selected
-                } else {
-                    t.header.alpha(0.0)
-                })
-                .hover(if checked { t.row_selected } else { t.tok.hover })
-                .cursor(Cursor::Pointer)
-                .on_press(toggle(id.clone()))
-                .child(
-                    el().size(32.0, 32.0)
-                        .radius(16.0)
-                        .center()
-                        .fill(tint.alpha(0.22))
-                        .a11y_hidden()
-                        .child(text(initials).font(TextStyle::new(12.5, 600.0)).color(tint)),
-                )
-                .child(
-                    el().grow(1.0).shrink().min_w(0.0).child(
-                        Checkbox::new(checked)
-                            .label(chat.title.clone())
-                            .on_toggle(toggle(id))
-                            .build(k),
-                    ),
-                ),
-        );
+        list = list.child(forward_row(chat, checked, t));
     }
 
     let n = fd.selected.len();
@@ -662,6 +525,46 @@ fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         .footer(footer)
         .on_close(close_forward)
         .build(k, layer);
+}
+
+fn forward_row(chat: &ChatSummary, checked: bool, t: &WhatsAppTheme) -> El {
+    let id = chat.id.clone();
+    let initials = if chat.initials.is_empty() {
+        chat.title.chars().take(1).collect()
+    } else {
+        chat.initials.clone()
+    };
+    let toggle = |id: ChatId| {
+        move |s: &mut AppUiState| {
+            if let Some(fd) = s.forward_dialog.as_mut()
+                && !fd.selected.remove(&id)
+            {
+                fd.selected.insert(id.clone());
+            }
+        }
+    };
+    let (fill, hover) = row_surface(t, checked);
+    row()
+        .key(format!("fwd-{}", chat.id))
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .gap(12.0)
+        .center_y()
+        .radius(8.0)
+        .fill(fill)
+        .hover(hover)
+        .cursor(Cursor::Pointer)
+        .on_press(toggle(id.clone()))
+        .child(initials_avatar(t, chat.id.as_str(), &initials, 32.0))
+        .child(
+            el().grow(1.0).shrink().min_w(0.0).child(
+                Checkbox::new(checked)
+                    .label(chat.title.clone())
+                    .on_toggle(toggle(id))
+                    .build(&t.kit),
+            ),
+        )
 }
 
 // ---------------------------------------------------------------------------------------------

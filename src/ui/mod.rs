@@ -12,6 +12,7 @@ pub mod search;
 pub mod settings;
 pub mod sidebar;
 pub mod state;
+pub mod widgets;
 
 pub use root::root_view;
 pub use state::{AppUiState, VoiceRecordingAction};

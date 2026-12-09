@@ -3,8 +3,6 @@
 //! Appearance, notifications, desktop behaviour and the linked session. Every change is
 //! applied locally at once and sent to the worker as `UiCommand::UpdateSettings`.
 
-use std::cell::Cell;
-
 use rune::{El, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, SegmentedControl, Switch};
 
@@ -13,6 +11,7 @@ use crate::domain::{AppSettings, ConnectionState, ThemePreference};
 use crate::theme::WhatsAppTheme;
 use crate::ui::sidebar::connection_label;
 use crate::ui::state::AppUiState;
+use crate::ui::widgets::setting_row;
 
 const THEMES: [(ThemePreference, &str); 3] = [
     (ThemePreference::System, "System"),
@@ -24,21 +23,6 @@ const HEADING: TextStyle = TextStyle::new(12.0, 600.0);
 const BODY: TextStyle = TextStyle::new(13.0, 400.0);
 const NOTE: TextStyle = TextStyle::new(12.0, 400.0);
 
-thread_local! {
-    // The "are you sure?" step of Log out. `AppUiState` has no field for it and this module may
-    // not add one; Rune views and handlers all run on the UI thread, so a thread-local is safe.
-    // Cleared whenever the dialog is closed.
-    static CONFIRM_LOGOUT: Cell<bool> = const { Cell::new(false) };
-}
-
-fn confirming() -> bool {
-    CONFIRM_LOGOUT.with(Cell::get)
-}
-
-fn set_confirming(on: bool) {
-    CONFIRM_LOGOUT.with(|c| c.set(on));
-}
-
 /// Applies `f` to the settings and sends the result to the worker.
 pub fn update_settings(s: &mut AppUiState, f: impl FnOnce(&mut AppSettings)) {
     f(&mut s.settings);
@@ -47,19 +31,17 @@ pub fn update_settings(s: &mut AppUiState, f: impl FnOnce(&mut AppSettings)) {
 }
 
 pub(crate) fn close(s: &mut AppUiState) {
-    set_confirming(false);
+    s.confirm_logout = false;
     s.settings_open = false;
 }
 
 fn logout(s: &mut AppUiState) {
-    set_confirming(false);
-    s.settings_open = false;
+    close(s);
     s.dispatch(UiCommand::Logout);
 }
 
 pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     if !s.settings_open {
-        set_confirming(false);
         return;
     }
     let content = col()
@@ -89,46 +71,6 @@ fn section(t: &WhatsAppTheme, key: &str, title: &str) -> El {
             .font(HEADING.tracking(0.4))
             .color(t.text_secondary),
     )
-}
-
-/// A settings line: label (and optional description) on the left, the switch on the right.
-/// The switch keeps `label` as its accessible name; `key/control` is the track.
-pub(crate) fn setting_row(
-    t: &WhatsAppTheme,
-    key: &str,
-    label: &str,
-    description: Option<&str>,
-    switch: Switch,
-) -> El {
-    let mut copy = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(2.0)
-        .a11y_hidden()
-        .child(
-            text(label.to_owned())
-                .font(BODY)
-                .color(t.text)
-                .wrap()
-                .w_full(),
-        );
-    if let Some(d) = description {
-        copy = copy.child(
-            text(d.to_owned())
-                .font(NOTE)
-                .color(t.text_secondary)
-                .wrap()
-                .w_full(),
-        );
-    }
-    row()
-        .key(key)
-        .w_full()
-        .gap(16.0)
-        .center_y()
-        .child(copy)
-        .child(switch.label(label).hide_label().build(&t.kit))
 }
 
 fn appearance(s: &AppUiState, t: &WhatsAppTheme) -> El {
@@ -224,7 +166,6 @@ fn desktop(s: &AppUiState, t: &WhatsAppTheme) -> El {
 }
 
 fn account(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let k = &t.kit;
     let (label, dot) = connection_label(&s.connection, t);
     let mut status = row()
         .key("settings-connection")
@@ -248,7 +189,7 @@ fn account(s: &AppUiState, t: &WhatsAppTheme) -> El {
         );
     }
 
-    let mut card = section(t, "settings-account", "Account & session").child(status);
+    let card = section(t, "settings-account", "Account & session").child(status);
     if matches!(s.connection, ConnectionState::Unlinked) {
         return card.child(
             text("This computer isn't linked to a phone.")
@@ -256,77 +197,80 @@ fn account(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .color(t.text_secondary),
         );
     }
-
-    if confirming() {
-        card = card.child(
-            col()
-                .key("settings-logout-confirmation")
-                .role("alertdialog")
-                .label("Confirm log out")
-                .w_full()
-                .gap(10.0)
-                .padding(12.0)
-                .radius(8.0)
-                .fill(t.danger.alpha(0.08))
-                .border(1.0, t.danger.alpha(0.35))
-                .child(
-                    text(
-                        "Log out of WhatsApp on this computer? Chats stored here will be \
-                         removed. Your phone keeps everything.",
-                    )
-                    .font(BODY)
-                    .color(t.text)
-                    .wrap()
-                    .w_full(),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .child(el().grow(1.0))
-                        .child(
-                            el().key("settings-logout-cancel").child(
-                                Button::new("Cancel")
-                                    .variant(ButtonVariant::Ghost)
-                                    .on_press(|_s: &mut AppUiState| set_confirming(false))
-                                    .build(k),
-                            ),
-                        )
-                        .child(
-                            el().key("settings-logout-confirm").child(
-                                Button::new("Log out")
-                                    .variant(ButtonVariant::Danger)
-                                    .on_press(logout)
-                                    .build(k),
-                            ),
-                        ),
-                ),
-        );
+    card.child(if s.confirm_logout {
+        logout_confirmation(t)
     } else {
-        card = card.child(
+        logout_row(t)
+    })
+}
+
+fn logout_confirmation(t: &WhatsAppTheme) -> El {
+    let k = &t.kit;
+    col()
+        .key("settings-logout-confirmation")
+        .role("alertdialog")
+        .label("Confirm log out")
+        .w_full()
+        .gap(10.0)
+        .padding(12.0)
+        .radius(8.0)
+        .fill(t.danger.alpha(0.08))
+        .border(1.0, t.danger.alpha(0.35))
+        .child(
+            text(
+                "Log out of WhatsApp on this computer? Chats stored here will be \
+                 removed. Your phone keeps everything.",
+            )
+            .font(BODY)
+            .color(t.text)
+            .wrap()
+            .w_full(),
+        )
+        .child(
             row()
                 .w_full()
-                .gap(12.0)
-                .center_y()
+                .gap(8.0)
+                .child(el().grow(1.0))
                 .child(
-                    text("Unlink this computer from your phone")
-                        .font(NOTE)
-                        .color(t.text_secondary)
-                        .grow(1.0)
-                        .shrink()
-                        .wrap(),
+                    el().key("settings-logout-cancel").child(
+                        Button::new("Cancel")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(|s: &mut AppUiState| s.confirm_logout = false)
+                            .build(k),
+                    ),
                 )
                 .child(
-                    el().key("settings-logout").child(
+                    el().key("settings-logout-confirm").child(
                         Button::new("Log out")
-                            .variant(ButtonVariant::Outline)
-                            .on_press(|_s: &mut AppUiState| set_confirming(true))
+                            .variant(ButtonVariant::Danger)
+                            .on_press(logout)
                             .build(k),
                     ),
                 ),
-        );
-    }
-    card
+        )
+}
+
+fn logout_row(t: &WhatsAppTheme) -> El {
+    row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(
+            text("Unlink this computer from your phone")
+                .font(NOTE)
+                .color(t.text_secondary)
+                .grow(1.0)
+                .shrink()
+                .wrap(),
+        )
+        .child(
+            el().key("settings-logout").child(
+                Button::new("Log out")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(|s: &mut AppUiState| s.confirm_logout = true)
+                    .build(&t.kit),
+            ),
+        )
 }
 
 #[cfg(test)]
@@ -342,7 +286,6 @@ mod tests {
     }
 
     fn runtime() -> Runtime<AppUiState> {
-        set_confirming(false);
         let s = AppUiState {
             settings_open: true,
             connection: ConnectionState::Connected,
@@ -416,7 +359,7 @@ mod tests {
         click(&mut rt, "settings-logout-confirm");
         assert_eq!(rt.state.dispatched_commands, vec![UiCommand::Logout]);
         assert!(!rt.state.settings_open);
-        assert!(!confirming());
+        assert!(!rt.state.confirm_logout);
     }
 
     #[test]

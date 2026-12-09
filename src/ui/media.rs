@@ -1,17 +1,12 @@
-//! Media bubbles, lightbox viewer and voice-recording bar (owned by Wave 2B).
+//! Media bubbles, lightbox viewer and voice-recording bar.
 //!
 //! * [`rich_media_body`] renders every non-text [`MessageKind`]: decoded photos and stickers
 //!   (through [`AppUiState::image_cache`]), video posters, voice notes with a waveform, and
 //!   document cards. Every action goes through state or [`UiCommand`]s.
-//! * [`lightbox_overlay`] pushes the full-window photo viewer onto an overlay layer.
+//! * [`lightbox_overlay`] pushes the full-window photo viewer onto an overlay layer, backed by
+//!   [`AppUiState::lightbox`] and [`AppUiState::lightbox_zoom`].
 //! * [`voice_recording_bar`] replaces the composer while [`AppUiState::recording_voice`] is set.
-//!
-//! The lightbox uses [`rune_kit::PreviewFrame`] (the stateless sibling of `ImageZoom`'s
-//! `Preview`: same modal root, Escape, backdrop dismissal and zoom bar). `Preview` needs a lens to
-//! an `ImageZoom` owned by state, and `AppUiState` has none, so the zoom level lives in a
-//! thread-local cell keyed by the open message and resets whenever another photo opens.
 
-use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,13 +16,14 @@ use rune::{Color, El, Icon, Image, Key, LoopSpec, SurfaceFit, col, el, icon, row
 use rune_kit::{PreviewFrame, Progress, Spinner, glyphs};
 
 use crate::bridge::UiCommand;
-use crate::domain::{MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind};
+use crate::domain::{MediaMeta, MediaStatus, MessageItem, MessageKind};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{
     DOCUMENT_ICON, DOWNLOAD_ICON, IMAGE_ICON, MESSAGE_TEXT, PAUSE_ICON, PLAY_ICON, RETRY_ICON,
     SEND_ICON, format_duration, format_file_size, render_formatted_text,
 };
 use crate::ui::state::{AppUiState, LightboxState, VoiceRecordingAction};
+use crate::ui::widgets::{fnv1a, formatted_body, icon_disc, open_external};
 
 /// Photo frames never exceed this box (points).
 pub const IMAGE_MAX: (f32, f32) = (340.0, 320.0);
@@ -104,18 +100,14 @@ pub fn rich_media_body(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme) -> 
             caption,
         } => with_caption(t, document_card(msg, t, media, file_name), caption, CARD_W),
         MessageKind::Sticker { media } => sticker_frame(msg, s, t, media),
-        MessageKind::Text(body) | MessageKind::System(body) => formatted(t, body),
+        MessageKind::Text(body) | MessageKind::System(body) => formatted_body(t, body),
     }
-}
-
-fn formatted(t: &WhatsAppTheme, body: &str) -> El {
-    render_formatted_text(body, t.text, t.link, t.text.alpha(0.09))
 }
 
 fn with_caption(t: &WhatsAppTheme, body: El, caption: &Option<String>, max_w: f32) -> El {
     let mut c = col().gap(6.0).child(body);
     if let Some(caption) = caption.as_deref().filter(|c| !c.trim().is_empty()) {
-        c = c.child(formatted(t, caption).max_w(max_w).px(2.0));
+        c = c.child(formatted_body(t, caption).max_w(max_w).px(2.0));
     }
     c
 }
@@ -133,18 +125,6 @@ fn download(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
             message_id: message_id.clone(),
         })
     }
-}
-
-/// Opens a received file in its default app. Goes through
-/// [`open_externally`](crate::media::open_externally), which refuses runnable files.
-pub(crate) fn open_external(s: &mut AppUiState, path: &Path) {
-    // Unit tests must not launch desktop apps.
-    #[cfg(not(test))]
-    if let Err(error) = crate::media::open_externally(path) {
-        s.push_toast(format!("Couldn't open the file: {error}"), true);
-    }
-    #[cfg(test)]
-    let _ = (s, path);
 }
 
 /// The local file when the media is downloaded.
@@ -298,7 +278,7 @@ fn open_lightbox(
     let chat_id = msg.chat_id.clone();
     let message_id = msg.id.clone();
     move |s: &mut AppUiState| {
-        s.lightbox = Some(LightboxState {
+        s.open_lightbox(LightboxState {
             chat_id: chat_id.clone(),
             message_id: message_id.clone(),
             path: path.clone(),
@@ -482,12 +462,6 @@ fn video_frame(
 // Audio
 // ---------------------------------------------------------------------------------------------
 
-fn hash(seed: &str) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    seed.hash(&mut h);
-    h.finish()
-}
-
 /// Resamples `waveform` (0..=100) to `bars` peak heights in `0.1..=1.0`. An empty waveform gets
 /// a deterministic, speech-like pattern seeded by `seed` (two blended sines plus jitter), so the
 /// same message always draws the same shape.
@@ -496,7 +470,7 @@ pub fn waveform_heights(waveform: &[u8], bars: usize, seed: &str) -> Vec<f32> {
         return Vec::new();
     }
     if waveform.is_empty() {
-        let h = hash(seed);
+        let h = fnv1a(seed);
         let phase = (h % 628) as f32 / 100.0;
         return (0..bars)
             .map(|i| {
@@ -520,6 +494,49 @@ pub fn waveform_heights(waveform: &[u8], bars: usize, seed: &str) -> Vec<f32> {
         .collect()
 }
 
+fn audio_play_button(
+    msg: &MessageItem,
+    t: &WhatsAppTheme,
+    media: &MediaMeta,
+    ready: bool,
+    playing: bool,
+) -> El {
+    let key = format!("audio-play/{}", msg.id);
+    match &media.status {
+        MediaStatus::Downloading(_) => el()
+            .key(key)
+            .size(38.0, 38.0)
+            .radius(19.0)
+            .center()
+            .role("button")
+            .label("Downloading")
+            .cursor(rune::Cursor::Pointer)
+            .child(Spinner::new().size(18.0).build(&t.kit)),
+        _ if ready => {
+            let chat = msg.chat_id.clone();
+            let id = msg.id.clone();
+            let glyph = if playing { &PAUSE_ICON } else { &PLAY_ICON };
+            let ink = if playing { t.accent } else { t.text_secondary };
+            icon_disc(key, 38.0, if playing { "Pause" } else { "Play" }, glyph, 22.0, ink)
+                .fill(t.accent.alpha(if playing { 0.22 } else { 0.0 }))
+                .on_press(move |s: &mut AppUiState| {
+                    let this = (chat.clone(), id.clone());
+                    s.playing_audio = if s.playing_audio.as_ref() == Some(&this) {
+                        None
+                    } else {
+                        Some(this)
+                    };
+                })
+        }
+        MediaStatus::Failed(_) => icon_disc(key, 38.0, "Retry download", &RETRY_ICON, 17.0, t.danger)
+            .border(1.5, t.danger.alpha(0.7))
+            .on_press(download(msg)),
+        _ => icon_disc(key, 38.0, "Download", &DOWNLOAD_ICON, 17.0, t.text_secondary)
+            .border(1.5, t.text_secondary.alpha(0.6))
+            .on_press(download(msg)),
+    }
+}
+
 fn audio_card(
     msg: &MessageItem,
     s: &AppUiState,
@@ -534,48 +551,7 @@ fn audio_card(
         .as_ref()
         .is_some_and(|(c, m)| c == &msg.chat_id && m == &msg.id);
     let ready = ready_path(media).is_some();
-    let button = el()
-        .key(format!("audio-play/{}", msg.id))
-        .size(38.0, 38.0)
-        .radius(19.0)
-        .center()
-        .role("button")
-        .cursor(rune::Cursor::Pointer);
-    let button =
-        match &media.status {
-            MediaStatus::Downloading(_) => button
-                .label("Downloading")
-                .child(Spinner::new().size(18.0).build(&t.kit)),
-            _ if ready => {
-                let chat = msg.chat_id.clone();
-                let id = msg.id.clone();
-                button
-                    .label(if playing { "Pause" } else { "Play" })
-                    .fill(t.accent.alpha(if playing { 0.22 } else { 0.0 }))
-                    .child(
-                        icon(if playing { &PAUSE_ICON } else { &PLAY_ICON }, 22.0)
-                            .color(if playing { t.accent } else { t.text_secondary }),
-                    )
-                    .on_press(move |s: &mut AppUiState| {
-                        let this = (chat.clone(), id.clone());
-                        s.playing_audio = if s.playing_audio.as_ref() == Some(&this) {
-                            None
-                        } else {
-                            Some(this)
-                        };
-                    })
-            }
-            MediaStatus::Failed(_) => button
-                .label("Retry download")
-                .border(1.5, t.danger.alpha(0.7))
-                .child(icon(&RETRY_ICON, 17.0).color(t.danger))
-                .on_press(download(msg)),
-            _ => button
-                .label("Download")
-                .border(1.5, t.text_secondary.alpha(0.6))
-                .child(icon(&DOWNLOAD_ICON, 17.0).color(t.text_secondary))
-                .on_press(download(msg)),
-        };
+    let button = audio_play_button(msg, t, media, ready, playing);
 
     let tint = if playing {
         t.accent
@@ -600,6 +576,7 @@ fn audio_card(
         }
         wave = wave.child(bar);
     }
+
     let length = duration
         .map(format_duration)
         .unwrap_or_else(|| "--:--".into());
@@ -615,31 +592,28 @@ fn audio_card(
         );
     }
 
-    let mut card = row()
+    let leading = if ptt {
+        el().size(44.0, 44.0)
+            .radius(22.0)
+            .center()
+            .fill(t.accent.alpha(if playing { 0.28 } else { 0.16 }))
+            .child(icon(&glyphs::MIC, 20.0).color(t.accent))
+    } else {
+        el().size(44.0, 44.0)
+            .radius(8.0)
+            .center()
+            .fill(t.warning.alpha(0.18))
+            .child(icon(&PLAY_ICON, 18.0).color(t.warning))
+    };
+
+    row()
         .key(format!("audio/{}", msg.id))
         .w(CARD_W)
         .gap(10.0)
         .center_y()
-        .py(3.0);
-    if ptt {
-        // Voice notes carry a mic avatar; the dot turns accent while playing.
-        card = card.child(
-            el().size(44.0, 44.0)
-                .radius(22.0)
-                .center()
-                .fill(t.accent.alpha(if playing { 0.28 } else { 0.16 }))
-                .child(icon(&glyphs::MIC, 20.0).color(t.accent)),
-        );
-    } else {
-        card = card.child(
-            el().size(44.0, 44.0)
-                .radius(8.0)
-                .center()
-                .fill(t.warning.alpha(0.18))
-                .child(icon(&PLAY_ICON, 18.0).color(t.warning)),
-        );
-    }
-    card.child(button)
+        .py(3.0)
+        .child(leading)
+        .child(button)
         .child(col().grow(1.0).shrink().gap(3.0).child(wave).child(meta))
 }
 
@@ -674,15 +648,7 @@ fn document_card(msg: &MessageItem, t: &WhatsAppTheme, media: &MediaMeta, file_n
     meta.push(ext.clone());
     let ready = ready_path(media).cloned();
     let action_btn = |key: String, label: &str, glyph: &'static Icon, color: Color| {
-        el().key(key)
-            .size(34.0, 34.0)
-            .radius(17.0)
-            .center()
-            .border(1.5, color.alpha(0.55))
-            .role("button")
-            .label(label)
-            .cursor(rune::Cursor::Pointer)
-            .child(icon(glyph, 16.0).color(color))
+        icon_disc(key, 34.0, label, glyph, 16.0, color).border(1.5, color.alpha(0.55))
     };
     let trailing = match &media.status {
         MediaStatus::Downloading(p) => col()
@@ -768,63 +734,24 @@ fn document_card(msg: &MessageItem, t: &WhatsAppTheme, media: &MediaMeta, file_n
 const ZOOM_STEP: f32 = std::f32::consts::SQRT_2;
 const ZOOM_MAX: f32 = 8.0;
 
-thread_local! {
-    /// `(open message, zoom)`: the lightbox's zoom, reset when another photo opens.
-    static LIGHTBOX_ZOOM: Cell<(Option<u64>, f32)> = const { Cell::new((None, 1.0)) };
-}
-
-fn zoom_for(id: &MessageId) -> f32 {
-    let h = hash(id.as_str());
-    LIGHTBOX_ZOOM.with(|z| match z.get() {
-        (Some(open), zoom) if open == h => zoom,
-        _ => {
-            z.set((Some(h), 1.0));
-            1.0
-        }
-    })
-}
-
-fn set_zoom(f: impl Fn(f32) -> f32) {
-    LIGHTBOX_ZOOM.with(|z| {
-        let (id, zoom) = z.get();
-        z.set((id, f(zoom).clamp(1.0, ZOOM_MAX)));
-    });
+fn adjust_zoom(s: &mut AppUiState, f: impl FnOnce(f32) -> f32) {
+    s.lightbox_zoom = f(s.lightbox_zoom).clamp(1.0, ZOOM_MAX);
 }
 
 pub(crate) fn close_lightbox(s: &mut AppUiState) {
-    s.lightbox = None;
-    LIGHTBOX_ZOOM.with(|z| z.set((None, 1.0)));
+    s.close_lightbox();
 }
 
-/// Pushes the full-window photo viewer onto `layer` while [`AppUiState::lightbox`] is set: a
-/// dark scrim, a top bar (file name, open externally, close), the photo fitted and zoomable
-/// (⌘ +/−/0 and the kit's zoom pill), and the caption. Escape, the close buttons or a click
-/// on the backdrop close it.
-pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(lb) = &s.lightbox else {
-        return;
-    };
-    let zoom = zoom_for(&lb.message_id);
-    let k = &t.kit;
-    let file_name = lb
-        .path
+fn lightbox_top_bar(path: &Path) -> El {
+    let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-
     let top_btn = |key: &str, label: &str, glyph: &'static Icon| {
-        el().key(key)
-            .size(36.0, 36.0)
-            .radius(18.0)
-            .center()
-            .fill(Color::WHITE.alpha(0.10))
-            .role("button")
-            .label(label)
-            .cursor(rune::Cursor::Pointer)
-            .child(icon(glyph, 18.0).color(Color::WHITE))
+        icon_disc(key, 36.0, label, glyph, 18.0, Color::WHITE).fill(Color::WHITE.alpha(0.10))
     };
-    let open_path = lb.path.clone();
-    let top_bar = row()
+    let open_path = path.to_path_buf();
+    row()
         .key("lightbox-top")
         .w_full()
         .h(48.0)
@@ -843,45 +770,53 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
             top_btn(LIGHTBOX_OPEN_KEY, "Open externally", &OPEN_EXTERNAL_ICON)
                 .on_press(move |s: &mut AppUiState| open_external(s, &open_path)),
         )
-        .child(top_btn(LIGHTBOX_CLOSE_KEY, "Close", &glyphs::CLOSE).on_press(close_lightbox));
+        .child(top_btn(LIGHTBOX_CLOSE_KEY, "Close", &glyphs::CLOSE).on_press(close_lightbox))
+}
 
-    // The photo, letterboxed into a clipped viewport and scaled about its centre.
-    let mut viewport = el()
-        .key("lightbox-viewport")
+fn lightbox_viewport(s: &AppUiState, path: &Path, zoom: f32) -> El {
+    let child = match load_image(s, path) {
+        Some(img) => el()
+            .key("lightbox-image")
+            .w_full()
+            .h_full()
+            .pixels_fit(img.pixels(), SurfaceFit::Fit)
+            .scale(zoom),
+        None => col()
+            .key("lightbox-image")
+            .center()
+            .gap(10.0)
+            .child(icon(&IMAGE_ICON, 64.0).color(Color::WHITE.alpha(0.35)))
+            .child(
+                text("Preview unavailable")
+                    .font(MESSAGE_TEXT)
+                    .color(Color::WHITE.alpha(0.6)),
+            ),
+    };
+    el().key("lightbox-viewport")
         .w_full()
         .grow(1.0)
         .shrink()
         .clip_soft(0.0)
-        .center();
-    viewport = match load_image(s, &lb.path) {
-        Some(img) => viewport.child(
-            el().key("lightbox-image")
-                .w_full()
-                .h_full()
-                .pixels_fit(img.pixels(), SurfaceFit::Fit)
-                .scale(zoom),
-        ),
-        None => viewport.child(
-            col()
-                .key("lightbox-image")
-                .center()
-                .gap(10.0)
-                .child(icon(&IMAGE_ICON, 64.0).color(Color::WHITE.alpha(0.35)))
-                .child(
-                    text("Preview unavailable")
-                        .font(MESSAGE_TEXT)
-                        .color(Color::WHITE.alpha(0.6)),
-                ),
-        ),
-    };
+        .center()
+        .child(child)
+}
 
+/// Pushes the full-window photo viewer onto `layer` while [`AppUiState::lightbox`] is set: a
+/// dark scrim, a top bar (file name, open externally, close), the photo fitted and zoomable
+/// (⌘ +/−/0 and the kit's zoom pill), and the caption. Escape, the close buttons or a click
+/// on the backdrop close it.
+pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(lb) = &s.lightbox else {
+        return;
+    };
+    let zoom = s.lightbox_zoom.clamp(1.0, ZOOM_MAX);
     let mut content = col()
         .key("lightbox-content")
         .w_full()
         .h_full()
         .gap(12.0)
-        .child(top_bar)
-        .child(viewport);
+        .child(lightbox_top_bar(&lb.path))
+        .child(lightbox_viewport(s, &lb.path, zoom));
     if let Some(caption) = lb.caption.as_deref().filter(|c| !c.trim().is_empty()) {
         content = content.child(
             row().key("lightbox-caption").w_full().center().child(
@@ -907,23 +842,23 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         PreviewFrame::new(content)
             .zoom(
                 format!("{:.0}%", zoom * 100.0),
-                |_: &mut AppUiState, _| set_zoom(|z| z / ZOOM_STEP),
-                |_: &mut AppUiState, _| set_zoom(|_| 1.0),
-                |_: &mut AppUiState, _| set_zoom(|z| z * ZOOM_STEP),
+                |s: &mut AppUiState, _| adjust_zoom(s, |z| z / ZOOM_STEP),
+                |s: &mut AppUiState, _| s.lightbox_zoom = 1.0,
+                |s: &mut AppUiState, _| adjust_zoom(s, |z| z * ZOOM_STEP),
             )
             .icons(&glyphs::MINUS, &glyphs::PLUS)
             .labels("Zoom out", "Fit to window", "Zoom in", "Close")
-            .on_key(|_: &mut AppUiState, ev, _| {
+            .on_key(|s: &mut AppUiState, ev, _| {
                 // Bare 0 fits, like the kit's Preview.
                 let m = ev.mods;
                 if matches!(&ev.key, Key::Text(c) if c == "0") && !m.cmd && !m.ctrl && !m.alt {
-                    set_zoom(|_| 1.0);
+                    s.lightbox_zoom = 1.0;
                     return true;
                 }
                 false
             })
             .on_close(|s: &mut AppUiState, _| close_lightbox(s))
-            .build(k),
+            .build(&t.kit),
     );
 }
 
@@ -943,15 +878,7 @@ fn end_recording(s: &mut AppUiState, action: VoiceRecordingAction) {
 /// Both buttons end the recording and record a [`VoiceRecordingAction`] for the runtime, which
 /// finishes (and sends) or cancels the recorder.
 pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let cancel = el()
-        .key(VOICE_CANCEL_KEY)
-        .size(40.0, 40.0)
-        .radius(20.0)
-        .center()
-        .role("button")
-        .label("Cancel recording")
-        .cursor(rune::Cursor::Pointer)
-        .child(icon(&TRASH_ICON, 20.0).color(t.danger))
+    let cancel = icon_disc(VOICE_CANCEL_KEY, 40.0, "Cancel recording", &TRASH_ICON, 20.0, t.danger)
         .on_press(|s: &mut AppUiState| end_recording(s, VoiceRecordingAction::Cancel));
 
     // The halo breathes with the input level; the dot pulses on its own.
@@ -993,17 +920,16 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .live_w_frac(&s.recording_level),
         );
 
-    let send = el()
-        .key(VOICE_SEND_KEY)
-        .size(44.0, 44.0)
-        .radius(22.0)
-        .center()
-        .fill(t.accent)
-        .role("button")
-        .label("Send voice message")
-        .cursor(rune::Cursor::Pointer)
-        .child(icon(&SEND_ICON, 20.0).color(t.on_accent))
-        .on_press(|s: &mut AppUiState| end_recording(s, VoiceRecordingAction::Send));
+    let send = icon_disc(
+        VOICE_SEND_KEY,
+        44.0,
+        "Send voice message",
+        &SEND_ICON,
+        20.0,
+        t.on_accent,
+    )
+    .fill(t.accent)
+    .on_press(|s: &mut AppUiState| end_recording(s, VoiceRecordingAction::Send));
 
     row()
         .key(VOICE_BAR_KEY)
@@ -1028,7 +954,7 @@ mod tests {
     use rune::{Env, KeyEvent, Runtime};
 
     use super::*;
-    use crate::domain::{ChatId, ReceiptState, UserId};
+    use crate::domain::{ChatId, MessageId, ReceiptState, UserId};
 
     const CHAT: &str = "1555@s.whatsapp.net";
 

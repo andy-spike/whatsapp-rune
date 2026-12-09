@@ -69,18 +69,12 @@ pub fn settings(s: &mut AppUiState) {
 }
 
 fn chat(id: &str, kind: ChatKind, title: &str, preview: &str, ago: i64) -> ChatSummary {
-    let initials = title
-        .split_whitespace()
-        .filter_map(|w| w.chars().next())
-        .take(2)
-        .collect::<String>()
-        .to_uppercase();
     ChatSummary {
         id: ChatId::new(id),
         kind,
         title: title.into(),
         avatar_path: None,
-        initials,
+        initials: crate::ui::widgets::initials_of(title),
         last_message_preview: preview.into(),
         last_message_ts: now_ts() - ago,
         last_message_outgoing: false,
@@ -181,7 +175,7 @@ pub fn workspace(s: &mut AppUiState) {
         9 * 86_400,
     );
     s.chats = vec![team, ada, bob, family, mia, climbing, landlord];
-    s.chats.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+    s.sort_chats();
 
     let photo = MediaMeta {
         mime_type: "image/jpeg".into(),

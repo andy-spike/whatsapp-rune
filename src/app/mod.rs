@@ -8,6 +8,7 @@
 pub mod demo;
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use rune::{AppHandle, Tray, Tx};
 
-use crate::bridge::{self, BackendEvent, UiCommand};
+use crate::bridge::{self, AppBridge, BackendEvent, UiCommand};
 use crate::desktop::{self, AppPaths, DesktopNotifier, NotificationAction, TrayAction};
 use crate::domain::{ChatId, ConnectionState, MediaStatus, MessageId, MessageKind, PresenceState};
 use crate::media::{AudioPlayback, RecordingPhase, VoiceRecorder};
@@ -62,6 +63,53 @@ fn with_runtime<R>(f: impl FnOnce(&mut DesktopRuntime) -> R) -> Option<R> {
     RUNTIME.with(|rt| rt.borrow_mut().as_mut().map(f))
 }
 
+fn init_worker_and_cache(wake: &rune::Waker) -> (Option<AppBridge>, PathBuf, Option<String>) {
+    let paths = match AppPaths::resolve().and_then(|p| p.ensure_dirs().map(|()| p)) {
+        Ok(paths) => paths,
+        Err(error) => {
+            tracing::error!(%error, "could not resolve the data directories");
+            return (
+                None,
+                std::env::temp_dir().join(desktop::APP_ID),
+                Some(format!("Could not create the data directories: {error}")),
+            );
+        }
+    };
+
+    let prune_dir = paths.media_cache_dir.clone();
+    let _ = std::thread::Builder::new()
+        .name("media-cache-prune".into())
+        .spawn(move || {
+            if let Err(error) = crate::media::prune_cache(&prune_dir, MEDIA_CACHE_MAX_BYTES) {
+                tracing::warn!(%error, "media cache prune failed");
+            }
+        });
+
+    let (ui_end, worker_end) = bridge::channel(Some(wake.clone()));
+    match SqliteChatStore::open(&paths.app_db) {
+        Ok(store) => {
+            let worker = whatsapp::spawn_worker(
+                WorkerConfig {
+                    session_db_path: paths.session_db,
+                    media_cache_dir: paths.media_cache_dir.clone(),
+                },
+                Arc::new(store),
+                worker_end,
+            );
+            *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
+            (Some(ui_end), paths.media_cache_dir, None)
+        }
+        Err(error) => {
+            tracing::error!(%error, "could not open the app database");
+            (
+                None,
+                paths.media_cache_dir,
+                Some(format!("Could not open the message database: {error}")),
+            )
+        }
+    }
+}
+
 /// Starts every background service. Call once, on the UI thread, after the first frame.
 pub fn start(handle: AppHandle<AppUiState>) {
     if RUNTIME.with(|rt| rt.borrow().is_some()) {
@@ -70,48 +118,7 @@ pub fn start(handle: AppHandle<AppUiState>) {
     let wake_handle = handle.clone();
     let wake: rune::Waker = Arc::new(move || wake_handle.wake());
 
-    let paths = AppPaths::resolve().and_then(|p| p.ensure_dirs().map(|()| p));
-    let mut startup_error = None;
-    let mut app_bridge = None;
-    let media_cache_dir = match &paths {
-        Ok(paths) => {
-            let (ui_end, worker_end) = bridge::channel(Some(wake.clone()));
-            match SqliteChatStore::open(&paths.app_db) {
-                Ok(store) => {
-                    let worker = whatsapp::spawn_worker(
-                        WorkerConfig {
-                            session_db_path: paths.session_db.clone(),
-                            media_cache_dir: paths.media_cache_dir.clone(),
-                        },
-                        Arc::new(store),
-                        worker_end,
-                    );
-                    *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(worker);
-                    app_bridge = Some(ui_end);
-                }
-                Err(error) => {
-                    tracing::error!(%error, "could not open the app database");
-                    startup_error = Some(format!("Could not open the message database: {error}"));
-                }
-            }
-            let dir = paths.media_cache_dir.clone();
-            let prune_dir = dir.clone();
-            let _ = std::thread::Builder::new()
-                .name("media-cache-prune".into())
-                .spawn(move || {
-                    if let Err(error) = crate::media::prune_cache(&prune_dir, MEDIA_CACHE_MAX_BYTES) {
-                        tracing::warn!(%error, "media cache prune failed");
-                    }
-                });
-            dir
-        }
-        Err(error) => {
-            tracing::error!(%error, "could not resolve the data directories");
-            startup_error = Some(format!("Could not create the data directories: {error}"));
-            std::env::temp_dir().join(desktop::APP_ID)
-        }
-    };
-
+    let (app_bridge, media_cache_dir, startup_error) = init_worker_and_cache(&wake);
     let (notifier, notify_rx) = DesktopNotifier::register(Some(wake.clone()));
     let (tray, tray_rx) = match desktop::spawn_tray(0, false, Some(wake.clone())) {
         Some((tray, rx)) => (Some(tray), Some(rx)),
@@ -365,6 +372,12 @@ impl DesktopRuntime {
         }
     }
 
+    fn clear_playing(&mut self, s: &mut AppUiState) {
+        self.playback.stop();
+        self.playing = None;
+        s.playing_audio = None;
+    }
+
     /// Starts, switches or stops playback to follow `s.playing_audio`, and clears it once the
     /// clip ends (the player wakes the UI then).
     fn sync_playback(&mut self, s: &mut AppUiState) -> bool {
@@ -380,31 +393,22 @@ impl DesktopRuntime {
             if status.playing || status.message_id != id || status.chat_id != chat {
                 return false;
             }
-            // Ended.
-            self.playback.stop();
-            self.playing = None;
-            s.playing_audio = None;
+            self.clear_playing(s);
             return true;
         }
-        let media = s
-            .messages
-            .get(&chat)
-            .and_then(|list| list.iter().find(|m| m.id == id))
-            .and_then(|m| match &m.kind {
-                MessageKind::Audio { media, .. } => Some(media.clone()),
-                _ => None,
-            });
+        let media = s.message(&chat, &id).and_then(|m| match &m.kind {
+            MessageKind::Audio { media, .. } => Some(media.clone()),
+            _ => None,
+        });
         let Some(media) = media else {
-            self.playing = None;
-            s.playing_audio = None;
+            self.clear_playing(s);
             return true;
         };
         match (&media.status, media.local_path) {
             (MediaStatus::Ready, Some(path)) => {
                 if let Err(error) = self.playback.play(chat, id, &path) {
                     tracing::warn!(%error, "audio playback failed");
-                    self.playing = None;
-                    s.playing_audio = None;
+                    self.clear_playing(s);
                     s.push_toast(format!("Couldn't play audio: {error}"), true);
                     return true;
                 }
@@ -412,8 +416,9 @@ impl DesktopRuntime {
             }
             (MediaStatus::Downloading(_), _) => false,
             _ => {
-                if self.download_requested.as_ref() != Some(&(chat.clone(), id.clone())) {
-                    self.download_requested = Some((chat.clone(), id.clone()));
+                let target = (chat.clone(), id.clone());
+                if self.download_requested.as_ref() != Some(&target) {
+                    self.download_requested = Some(target);
                     s.dispatch(UiCommand::DownloadMedia {
                         chat,
                         message_id: id,
@@ -426,52 +431,55 @@ impl DesktopRuntime {
 
     /// Drives the recorder from `s.recording_voice` and the bar's Send / Cancel choice.
     fn sync_recording(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
-        let recording = self.recorder.is_recording();
-        if s.recording_voice && !recording {
-            let Some(chat) = s.active_chat.clone() else {
-                s.recording_voice = false;
-                return true;
-            };
-            if let Err(error) = self.recorder.start() {
-                s.recording_voice = false;
-                s.push_toast(format!("Couldn't record: {error}"), true);
-                return true;
-            }
-            s.voice_recording_action = VoiceRecordingAction::None;
-            s.dispatch(UiCommand::SetTyping {
-                chat: chat.clone(),
-                state: PresenceState::Recording,
-            });
-            self.recording_chat = Some(chat);
-            self.recording_secs = 0;
-            tx.wake_after(RECORDING_TICK);
-            return false;
+        match (s.recording_voice, self.recorder.is_recording()) {
+            (true, false) => self.start_recording(s, tx),
+            (true, true) => self.poll_recording(s, tx),
+            (false, true) => self.finish_recording(s),
+            (false, false) => false,
         }
-        if s.recording_voice && recording {
-            let mut changed = false;
-            if let Some(status) = self.recorder.poll() {
-                s.recording_level.set(status.level);
-                s.recording_elapsed_secs = status.elapsed_secs;
-                let secs = status.elapsed_secs as u32;
-                if secs != self.recording_secs {
-                    self.recording_secs = secs;
-                    changed = true;
-                }
-                if let RecordingPhase::Interrupted(reason) = status.phase {
-                    s.push_toast(format!("Recording stopped: {reason}"), true);
-                    s.recording_voice = false;
-                    s.voice_recording_action = VoiceRecordingAction::Send;
-                    self.finish_recording(s);
-                    return true;
-                }
-            }
-            tx.wake_after(RECORDING_TICK);
-            return changed;
+    }
+
+    fn start_recording(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
+        let Some(chat) = s.active_chat.clone() else {
+            s.recording_voice = false;
+            return true;
+        };
+        if let Err(error) = self.recorder.start() {
+            s.recording_voice = false;
+            s.push_toast(format!("Couldn't record: {error}"), true);
+            return true;
         }
-        if !s.recording_voice && recording {
-            return self.finish_recording(s);
-        }
+        s.voice_recording_action = VoiceRecordingAction::None;
+        s.dispatch(UiCommand::SetTyping {
+            chat: chat.clone(),
+            state: PresenceState::Recording,
+        });
+        self.recording_chat = Some(chat);
+        self.recording_secs = 0;
+        tx.wake_after(RECORDING_TICK);
         false
+    }
+
+    fn poll_recording(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        if let Some(status) = self.recorder.poll() {
+            s.recording_level.set(status.level);
+            s.recording_elapsed_secs = status.elapsed_secs;
+            let secs = status.elapsed_secs as u32;
+            if secs != self.recording_secs {
+                self.recording_secs = secs;
+                changed = true;
+            }
+            if let RecordingPhase::Interrupted(reason) = status.phase {
+                s.push_toast(format!("Recording stopped: {reason}"), true);
+                s.recording_voice = false;
+                s.voice_recording_action = VoiceRecordingAction::Send;
+                self.finish_recording(s);
+                return true;
+            }
+        }
+        tx.wake_after(RECORDING_TICK);
+        changed
     }
 
     fn finish_recording(&mut self, s: &mut AppUiState) -> bool {

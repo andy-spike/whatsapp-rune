@@ -56,7 +56,7 @@ fn pending(
     reply_to: Option<&MessageId>,
 ) -> MessageItem {
     let reply_to = reply_to.and_then(|id| {
-        let original = core.checked(core.store.get_message(chat, id)).flatten()?;
+        let original = core.get_message(chat, id)?;
         Some(QuotedMessage {
             message_id: original.id,
             sender_name: original.sender_name,
@@ -93,9 +93,7 @@ fn reply_context(
     chat: &ChatId,
     reply_to: Option<&MessageId>,
 ) -> Option<wa::ContextInfo> {
-    let original = core
-        .checked(core.store.get_message(chat, reply_to?))
-        .flatten()?;
+    let original = core.get_message(chat, reply_to?)?;
     let quoted = match raw_message(core, chat, &original.id) {
         Some(raw) => *raw.prepare_for_quote(),
         None => wa::Message::text(original.kind.preview()),
@@ -265,6 +263,55 @@ pub struct Attachment {
     pub voice: Option<(u32, Vec<u8>)>,
 }
 
+async fn validate_attachment(path: &Path, kind: OutgoingMediaKind) -> Result<(u64, &'static str), &'static str> {
+    let size = match tokio::fs::metadata(path).await {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => meta.len(),
+        _ => return Err("Could not read the file"),
+    };
+    if size > MAX_UPLOAD_BYTES {
+        return Err("Files larger than 2 GB cannot be sent");
+    }
+    let mime = mime_for(path, kind);
+    if kind == OutgoingMediaKind::Sticker && mime != "image/webp" {
+        return Err("Stickers must be WebP images");
+    }
+    Ok((size, mime))
+}
+
+fn build_attachment_kind(
+    kind: OutgoingMediaKind,
+    media: MediaMeta,
+    file_name: String,
+    caption: Option<String>,
+    voice: Option<(u32, Vec<u8>)>,
+) -> MessageKind {
+    let caption = caption.filter(|c| !c.trim().is_empty());
+    match kind {
+        OutgoingMediaKind::Image => MessageKind::Image { media, caption },
+        OutgoingMediaKind::Video => MessageKind::Video {
+            media,
+            caption,
+            duration_secs: None,
+        },
+        OutgoingMediaKind::Audio => {
+            let ptt = voice.is_some();
+            let (duration_secs, waveform) = voice.unzip();
+            MessageKind::Audio {
+                media,
+                duration_secs,
+                ptt,
+                waveform: waveform.unwrap_or_default(),
+            }
+        }
+        OutgoingMediaKind::Document => MessageKind::Document {
+            media,
+            file_name,
+            caption,
+        },
+        OutgoingMediaKind::Sticker => MessageKind::Sticker { media },
+    }
+}
+
 /// Copies the file into the cache (so retries survive the original moving), records the
 /// `Pending` message, then uploads it. `None` when there is nothing left to send.
 pub async fn attachment(
@@ -280,21 +327,13 @@ pub async fn attachment(
         reply_to,
         voice,
     } = attachment;
-    let reject = |message: &str| {
-        core.error(Some(chat.clone()), message);
-        None::<Delivery>
+    let (size, mime) = match validate_attachment(&path, kind).await {
+        Ok(info) => info,
+        Err(message) => {
+            core.error(Some(chat), message);
+            return None;
+        }
     };
-    let size = match tokio::fs::metadata(&path).await {
-        Ok(meta) if meta.is_file() && meta.len() > 0 => meta.len(),
-        _ => return reject("Could not read the file"),
-    };
-    if size > MAX_UPLOAD_BYTES {
-        return reject("Files larger than 2 GB cannot be sent");
-    }
-    let mime = mime_for(&path, kind);
-    if kind == OutgoingMediaKind::Sticker && mime != "image/webp" {
-        return reject("Stickers must be WebP images");
-    }
     let file_name = path
         .file_name()
         .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
@@ -307,10 +346,10 @@ pub async fn attachment(
     );
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let cached = core.media_path(&chat, &item.id, extension);
-    let copied = match tokio::fs::create_dir_all(&core.media_dir).await {
-        Ok(()) => tokio::fs::copy(&path, &cached).await.is_ok(),
-        Err(_) => false,
-    };
+    let copied = tokio::fs::create_dir_all(&core.media_dir)
+        .await
+        .is_ok()
+        && tokio::fs::copy(&path, &cached).await.is_ok();
     let dimensions = match kind {
         OutgoingMediaKind::Image => tokio::fs::read(&path)
             .await
@@ -327,31 +366,7 @@ pub async fn attachment(
         status: MediaStatus::Ready,
         ..MediaMeta::default()
     };
-    let caption = caption.filter(|c| !c.trim().is_empty());
-    item.kind = match kind {
-        OutgoingMediaKind::Image => MessageKind::Image { media, caption },
-        OutgoingMediaKind::Video => MessageKind::Video {
-            media,
-            caption,
-            duration_secs: None,
-        },
-        OutgoingMediaKind::Audio => {
-            let ptt = voice.is_some();
-            let (duration, waveform) = voice.unzip();
-            MessageKind::Audio {
-                media,
-                duration_secs: duration,
-                ptt,
-                waveform: waveform.unwrap_or_default(),
-            }
-        }
-        OutgoingMediaKind::Document => MessageKind::Document {
-            media,
-            file_name,
-            caption,
-        },
-        OutgoingMediaKind::Sticker => MessageKind::Sticker { media },
-    };
+    item.kind = build_attachment_kind(kind, media, file_name, caption, voice);
     record(&core, &item, None)?;
     upload(&core, client.as_deref(), &item).await
 }
@@ -495,7 +510,7 @@ pub async fn retry(
     chat: ChatId,
     id: MessageId,
 ) -> Option<Delivery> {
-    let item = core.checked(core.store.get_message(&chat, &id)).flatten()?;
+    let item = core.get_message(&chat, &id)?;
     let stuck = item.receipt == ReceiptState::Pending && !lock(&core.sending).contains_key(&id.0);
     if !item.outgoing || !(item.receipt == ReceiptState::Failed || stuck) {
         return None;
@@ -522,7 +537,7 @@ pub fn forward(
 ) -> Vec<Delivery> {
     let mut deliveries = Vec::new();
     for id in message_ids {
-        let original = core.checked(core.store.get_message(from, id)).flatten();
+        let original = core.get_message(from, id);
         let (Some(original), Some(raw)) = (original, raw_message(core, from, id)) else {
             core.error(Some(from.clone()), "That message cannot be forwarded");
             continue;

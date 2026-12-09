@@ -19,15 +19,28 @@ use crate::domain::{
     MessageId, MessageItem, MessageKind, PresenceState, Reaction, ReceiptState, UserId,
 };
 
-/// Runs a server call and reports its failure.
-pub async fn remote<E: std::fmt::Display>(
-    core: Arc<Core>,
-    chat: ChatId,
+/// Runs a server call that requires a live client, reporting offline or server errors.
+async fn run_remote<F, Fut>(
+    core: &Core,
+    client: Option<Arc<Client>>,
+    chat: &ChatId,
     what: &'static str,
-    call: impl Future<Output = Result<(), E>>,
-) {
-    if let Err(error) = call.await {
-        core.error(Some(chat), format!("Could not {what}: {error}"));
+    call: F,
+) -> bool
+where
+    F: FnOnce(Arc<Client>) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
+    let Some(client) = client else {
+        offline(core, chat, what);
+        return false;
+    };
+    match call(client).await {
+        Ok(()) => true,
+        Err(error) => {
+            core.error(Some(chat.clone()), format!("Could not {what}: {error}"));
+            false
+        }
     }
 }
 
@@ -66,7 +79,7 @@ pub fn load_messages(
 }
 
 pub fn load_around(core: &Core, chat: ChatId, anchor: MessageId, limit: usize) {
-    let Some(Some(target)) = core.checked(core.store.get_message(&chat, &anchor)) else {
+    let Some(target) = core.get_message(&chat, &anchor) else {
         core.error(Some(chat), "That message is no longer available");
         return;
     };
@@ -148,10 +161,6 @@ impl Target {
     }
 }
 
-fn stored(core: &Core, chat: &ChatId, id: &MessageId) -> Option<MessageItem> {
-    core.checked(core.store.get_message(chat, id)).flatten()
-}
-
 pub async fn react(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
@@ -159,32 +168,31 @@ pub async fn react(
     id: MessageId,
     emoji: String,
 ) {
-    let Some(client) = client else {
-        return offline(&core, &chat, "react");
-    };
-    let Some(message) = stored(&core, &chat, &id) else {
+    let Some(message) = core.get_message(&chat, &id) else {
         return;
     };
-    let result = async {
-        let target = Target::of(&core, &message)?;
-        client
-            .send_reaction(&target.as_ref()?, &emoji)
-            .await
-            .map_err(|e| e.to_string())
-    };
-    match result.await {
-        Ok(_) => {
-            let own = UserId::new(core.own().id());
-            let reaction = Reaction {
-                emoji,
-                sender_id: own,
-                sender_name: Some("You".to_owned()),
-            };
-            if core.checked(core.store.set_reaction(&chat, &id, &reaction)) == Some(true) {
-                core.emit_message(&chat, &id);
-            }
+    let ok = run_remote(&core, client, &chat, "react", |client| {
+        let core = core.clone();
+        let emoji = emoji.clone();
+        async move {
+            let target = Target::of(&core, &message)?;
+            client
+                .send_reaction(&target.as_ref()?, &emoji)
+                .await
+                .map(drop)
+                .map_err(|e| e.to_string())
         }
-        Err(error) => core.error(Some(chat), format!("Could not react: {error}")),
+    })
+    .await;
+    if ok {
+        let reaction = Reaction {
+            emoji,
+            sender_id: UserId::new(core.own().id()),
+            sender_name: Some("You".to_owned()),
+        };
+        if core.checked(core.store.set_reaction(&chat, &id, &reaction)) == Some(true) {
+            core.emit_message(&chat, &id);
+        }
     }
 }
 
@@ -195,10 +203,7 @@ pub async fn edit(
     id: MessageId,
     text: String,
 ) {
-    let Some(client) = client else {
-        return offline(&core, &chat, "edit the message");
-    };
-    let Some(message) = stored(&core, &chat, &id).filter(|m| m.outgoing && !m.deleted) else {
+    let Some(message) = core.get_message(&chat, &id).filter(|m| m.outgoing && !m.deleted) else {
         return;
     };
     let content = match &message.kind {
@@ -211,21 +216,20 @@ pub async fn edit(
     let Some(content) = content else {
         return core.error(Some(chat), "This message cannot be edited");
     };
-    let result = async {
-        let target = Target::of(&core, &message)?;
-        client
-            .edit_message(EditRequest::new(target.as_ref()?, content))
-            .await
-            .map_err(|e| e.to_string())
-    };
-    match result.await {
-        Ok(_) => {
-            if core.checked(core.store.update_body(&chat, &id, &text)) == Some(true) {
-                core.emit_message(&chat, &id);
-                core.refresh_preview(&chat);
-            }
+    let ok = run_remote(&core, client, &chat, "edit the message", |client| {
+        let core = core.clone();
+        async move {
+            let target = Target::of(&core, &message)?;
+            client
+                .edit_message(EditRequest::new(target.as_ref()?, content))
+                .await
+                .map(drop)
+                .map_err(|e| e.to_string())
         }
-        Err(error) => core.error(Some(chat), format!("Could not edit the message: {error}")),
+    })
+    .await;
+    if ok && core.checked(core.store.update_body(&chat, &id, &text)) == Some(true) {
+        core.emit_message_and_preview(&chat, &id);
     }
 }
 
@@ -236,7 +240,7 @@ pub fn delete_message(
     id: MessageId,
     for_everyone: bool,
 ) -> impl Future<Output = ()> + Send + 'static {
-    let message = stored(&core, &chat, &id);
+    let message = core.get_message(&chat, &id);
     // A message that never left this device only needs removing here. One still in flight
     // is revoked after it goes out.
     let unsent = message.as_ref().is_some_and(|m| {
@@ -265,35 +269,29 @@ async fn delete_remote(
     message: MessageItem,
     for_everyone: bool,
 ) {
-    let Some(client) = client else {
-        return offline(&core, &chat, "delete the message");
-    };
-    let result = async {
-        let target = Target::of(&core, &message)?;
-        let target = target.as_ref()?;
-        if for_everyone {
-            client
-                .revoke_message(&target)
-                .await
-                .map(drop)
-                .map_err(|e| e.to_string())
-        } else {
-            client
-                .chat_actions()
-                .delete_message_for_me(&target, true, Some(message.timestamp))
-                .await
-                .map_err(|e| e.to_string())
-        }
-    };
-    match result.await {
-        Ok(()) if for_everyone => {
-            if core.checked(core.store.mark_deleted(&chat, &id)) == Some(true) {
-                core.emit_message(&chat, &id);
-                core.refresh_preview(&chat);
+    let ok = run_remote(&core, client, &chat, "delete the message", |client| {
+        let core = core.clone();
+        async move {
+            let target = Target::of(&core, &message)?;
+            let target = target.as_ref()?;
+            if for_everyone {
+                client
+                    .revoke_message(&target)
+                    .await
+                    .map(drop)
+                    .map_err(|e| e.to_string())
+            } else {
+                client
+                    .chat_actions()
+                    .delete_message_for_me(&target, true, Some(message.timestamp))
+                    .await
+                    .map_err(|e| e.to_string())
             }
         }
-        Ok(()) => {}
-        Err(error) => core.error(Some(chat), format!("Could not delete the message: {error}")),
+    })
+    .await;
+    if ok && for_everyone && core.checked(core.store.mark_deleted(&chat, &id)) == Some(true) {
+        core.emit_message_and_preview(&chat, &id);
     }
 }
 
@@ -304,7 +302,8 @@ pub fn set_starred(
     id: MessageId,
     starred: bool,
 ) -> impl Future<Output = ()> + Send + 'static {
-    let message = stored(&core, &chat, &id)
+    let message = core
+        .get_message(&chat, &id)
         .filter(|_| core.checked(core.store.set_starred(&chat, &id, starred)) == Some(true));
     if message.is_some() {
         core.emit_message(&chat, &id);
@@ -313,21 +312,21 @@ pub fn set_starred(
         let Some(message) = message else {
             return;
         };
-        let Some(client) = client else {
-            return offline(&core, &chat, "sync the star");
-        };
-        let result = async {
-            let target = Target::of(&core, &message)?;
-            let target = target.as_ref()?;
-            let actions = client.chat_actions();
-            if starred {
-                actions.star_message(&target).await
-            } else {
-                actions.unstar_message(&target).await
+        run_remote(&core, client, &chat, "sync the star", |client| {
+            let core = core.clone();
+            async move {
+                let target = Target::of(&core, &message)?;
+                let target = target.as_ref()?;
+                let actions = client.chat_actions();
+                if starred {
+                    actions.star_message(&target).await
+                } else {
+                    actions.unstar_message(&target).await
+                }
+                .map_err(|e| e.to_string())
             }
-            .map_err(|e| e.to_string())
-        };
-        remote(core.clone(), chat.clone(), "sync the star", result).await;
+        })
+        .await;
     }
 }
 
@@ -337,10 +336,7 @@ pub fn set_starred(
 type Unread = Vec<(Option<String>, Vec<String>)>;
 
 fn mark_read_locally(core: &Core, chat: &ChatId) -> Option<Unread> {
-    let summary = core
-        .checked(core.store.get_chat(chat))
-        .flatten()
-        .filter(|c| c.unread_count > 0)?;
+    let summary = core.get_chat(chat).filter(|c| c.unread_count > 0)?;
     let recent = core
         .checked(core.store.list_messages(
             chat,
@@ -409,17 +405,17 @@ pub fn mark_unread(
         true
     });
     async move {
-        let Some(client) = client else {
-            return offline(&core, &chat, "mark the chat unread");
-        };
-        let result = async {
-            client
-                .chat_actions()
-                .mark_chat_as_read(&jid_of(chat.as_str())?, false, None)
-                .await
-                .map_err(|e| e.to_string())
-        };
-        remote(core.clone(), chat.clone(), "mark the chat unread", result).await;
+        run_remote(&core, client, &chat, "mark the chat unread", |client| {
+            let chat = chat.clone();
+            async move {
+                client
+                    .chat_actions()
+                    .mark_chat_as_read(&jid_of(chat.as_str())?, false, None)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+        })
+        .await;
     }
 }
 
@@ -434,43 +430,43 @@ pub fn set_flags(
 }
 
 async fn sync_flags(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId, flags: ChatFlags) {
-    let Some(client) = client else {
-        return offline(&core, &chat, "sync the chat setting");
-    };
-    let result = async {
-        let address = jid_of(chat.as_str())?;
-        let actions = client.chat_actions();
-        if let Some(pinned) = flags.pinned {
-            if pinned {
-                actions.pin_chat(&address).await
-            } else {
-                actions.unpin_chat(&address).await
-            }
-            .map_err(|e| e.to_string())?;
-        }
-        if let Some(until) = flags.muted_until {
-            match until {
-                Some(MUTED_FOREVER) => actions.mute_chat(&address).await,
-                Some(until) if until > now() => {
-                    actions
-                        .mute_chat_until(&address, until.saturating_mul(1000))
-                        .await
+    run_remote(&core, client, &chat, "sync the chat setting", |client| {
+        let chat = chat.clone();
+        async move {
+            let address = jid_of(chat.as_str())?;
+            let actions = client.chat_actions();
+            if let Some(pinned) = flags.pinned {
+                if pinned {
+                    actions.pin_chat(&address).await
+                } else {
+                    actions.unpin_chat(&address).await
                 }
-                _ => actions.unmute_chat(&address).await,
+                .map_err(|e| e.to_string())?;
             }
-            .map_err(|e| e.to_string())?;
-        }
-        if let Some(archived) = flags.archived {
-            if archived {
-                actions.archive_chat(&address, None).await
-            } else {
-                actions.unarchive_chat(&address, None).await
+            if let Some(until) = flags.muted_until {
+                match until {
+                    Some(MUTED_FOREVER) => actions.mute_chat(&address).await,
+                    Some(until) if until > now() => {
+                        actions
+                            .mute_chat_until(&address, until.saturating_mul(1000))
+                            .await
+                    }
+                    _ => actions.unmute_chat(&address).await,
+                }
+                .map_err(|e| e.to_string())?;
             }
-            .map_err(|e| e.to_string())?;
+            if let Some(archived) = flags.archived {
+                if archived {
+                    actions.archive_chat(&address, None).await
+                } else {
+                    actions.unarchive_chat(&address, None).await
+                }
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(())
         }
-        Ok::<(), String>(())
-    };
-    remote(core.clone(), chat.clone(), "sync the chat setting", result).await;
+    })
+    .await;
 }
 
 pub fn delete_chat(
@@ -489,14 +485,17 @@ pub fn delete_chat(
         let Some(client) = client else {
             return offline(&core, &chat, "delete the chat on your other devices");
         };
-        let result = async {
-            client
-                .chat_actions()
-                .delete_chat(&jid_of(chat.as_str())?, true, None)
-                .await
-                .map_err(|e| e.to_string())
-        };
-        remote(core.clone(), chat.clone(), "delete the chat", result).await;
+        run_remote(&core, Some(client), &chat, "delete the chat", |client| {
+            let chat = chat.clone();
+            async move {
+                client
+                    .chat_actions()
+                    .delete_chat(&jid_of(chat.as_str())?, true, None)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+        })
+        .await;
     }
 }
 
@@ -597,7 +596,7 @@ fn media_status(
     if core.checked(core.store.update_media(chat, id, &status, path, None)) != Some(true) {
         return;
     }
-    if let Some(media) = stored(core, chat, id).and_then(|m| m.kind.media().cloned()) {
+    if let Some(media) = core.get_message(chat, id).and_then(|m| m.kind.media().cloned()) {
         core.emit(BackendEvent::MediaUpdated {
             chat: chat.clone(),
             message_id: id.clone(),
@@ -607,7 +606,7 @@ fn media_status(
 }
 
 pub async fn download(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId, id: MessageId) {
-    let Some(message) = stored(&core, &chat, &id) else {
+    let Some(message) = core.get_message(&chat, &id) else {
         return;
     };
     let Some(media) = message.kind.media() else {
@@ -647,7 +646,7 @@ pub async fn download(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId
 // ---- lookups ----
 
 pub async fn group_info(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId) {
-    if let Some(cached) = core.checked(core.store.get_group(&chat)).flatten() {
+    if let Some(cached) = core.get_group(&chat) {
         core.emit(BackendEvent::GroupInfoLoaded(cached));
     }
     let Some(client) = client else {

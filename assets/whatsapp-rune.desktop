@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=WhatsApp (Rune)
+GenericName=Instant Messenger
+Comment=Native WhatsApp client built with Rune
+Exec=whatsapp-rune
+Icon=whatsapp-rune
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=chat;message;messaging;
+StartupNotify=true
+StartupWMClass=whatsapp-rune
+SingleMainWindow=true

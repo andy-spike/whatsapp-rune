@@ -1,10 +1,7 @@
-//! Conversation pane & message timeline (owned by Wave 1D).
+//! Conversation pane & message timeline.
 //!
 //! [`chat_pane_view`] is the whole right-hand side: header, timeline and the composer from
-//! [`crate::ui::composer`]. Media renderers ([`media_body`]) are public so Wave 2A can swap the
-//! placeholder tiles for real thumbnails and players.
-
-use std::path::Path;
+//! [`crate::ui::composer`]. Media bubbles delegate to [`crate::ui::media::rich_media_body`].
 
 use rune::tok::TextStyle;
 use rune::{Color, Cx, El, PointerPress, ScrollSpec, Tx, col, el, icon, oklch, row, text};
@@ -12,18 +9,17 @@ use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Spinner, gl
 
 use crate::bridge::UiCommand;
 use crate::domain::{
-    ChatId, ChatKind, ChatSummary, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind,
-    PresenceState, QuotedMessage, ReceiptState, UserId,
+    ChatId, ChatKind, ChatSummary, MessageId, MessageItem, MessageKind, PresenceState,
+    QuotedMessage, ReceiptState, UserId,
 };
 use crate::theme::WhatsAppTheme;
 use crate::ui::composer::composer_view;
 use crate::ui::format::{
-    DOCUMENT_ICON, DOWNLOAD_ICON, IMAGE_ICON, INFO_ICON, MESSAGE_TEXT, PAUSE_ICON, PLAY_ICON,
-    RETRY_ICON, TICK_DOUBLE, TICK_SINGLE, format_date_divider, format_duration, format_file_size,
+    INFO_ICON, MESSAGE_TEXT, RETRY_ICON, TICK_DOUBLE, TICK_SINGLE, format_date_divider,
     format_last_seen, format_time, now_ts, render_formatted_text, same_local_day,
 };
 use crate::ui::state::{
-    AppUiState, ContextMenuState, ContextMenuTarget, DEFAULT_MESSAGE_PAGE_SIZE, LightboxState,
+    AppUiState, ContextMenuState, ContextMenuTarget, DEFAULT_MESSAGE_PAGE_SIZE,
 };
 
 /// Key of the scrolling message list.
@@ -33,7 +29,6 @@ pub const SEARCH_FOCUS_KEY: &str = "sidebar-search";
 
 const BUBBLE_MAX_W: f32 = 560.0;
 const PANE_PX: f32 = 56.0;
-const MEDIA_W: f32 = 280.0;
 
 const TITLE: TextStyle = TextStyle::new(15.0, 600.0);
 const SUBTITLE: TextStyle = TextStyle::new(12.5, 400.0);
@@ -817,202 +812,9 @@ fn reactions_row(t: &WhatsAppTheme, msg: &MessageItem, own: Option<&UserId>) -> 
 }
 
 // ---------------------------------------------------------------------------------------------
-// Media
 // ---------------------------------------------------------------------------------------------
-
-/// The body of a media message: a tile or card plus its caption. Placeholders until Wave 2A
-/// adds thumbnails and players; every action already goes through state/commands.
-pub fn media_body(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem) -> El {
-    match &msg.kind {
-        MessageKind::Image { media, caption } => with_caption(
-            t,
-            image_tile(t, msg, media, caption.clone(), false, None),
-            caption,
-        ),
-        MessageKind::Video {
-            media,
-            caption,
-            duration_secs,
-        } => with_caption(
-            t,
-            image_tile(t, msg, media, caption.clone(), true, *duration_secs),
-            caption,
-        ),
-        MessageKind::Audio {
-            media,
-            duration_secs,
-            ptt,
-            waveform,
-        } => audio_card(s, t, msg, media, *duration_secs, *ptt, waveform),
-        MessageKind::Document {
-            media,
-            file_name,
-            caption,
-        } => with_caption(t, document_card(t, msg, media, file_name), caption),
-        MessageKind::Sticker { media } => sticker_tile(t, msg, media),
-        MessageKind::Text(body) | MessageKind::System(body) => formatted(t, body),
-    }
-}
-
-fn with_caption(t: &WhatsAppTheme, tile: El, caption: &Option<String>) -> El {
-    let mut c = col().gap(5.0).child(tile);
-    if let Some(caption) = caption.as_deref().filter(|c| !c.trim().is_empty()) {
-        c = c.child(formatted(t, caption).max_w(MEDIA_W));
-    }
-    c
-}
-
-fn download(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
-    let chat = msg.chat_id.clone();
-    let message_id = msg.id.clone();
-    move |s: &mut AppUiState| {
-        s.dispatch(UiCommand::DownloadMedia {
-            chat: chat.clone(),
-            message_id: message_id.clone(),
-        })
-    }
-}
-
-fn open_local(path: &Path) {
-    #[cfg(not(test))]
-    let _ = open::that_detached(path);
-    #[cfg(test)]
-    let _ = path;
-}
-
-/// A round control centred on a tile: download, progress, retry or play.
-fn status_disc(
-    t: &WhatsAppTheme,
-    msg: &MessageItem,
-    media: &MediaMeta,
-    ready_icon: Option<&'static rune::Icon>,
-) -> Option<El> {
-    let disc = || {
-        el().size(44.0, 44.0)
-            .radius(22.0)
-            .center()
-            .fill(Color::BLACK.alpha(0.45))
-    };
-    match &media.status {
-        MediaStatus::Downloading(p) => Some(
-            col()
-                .center()
-                .gap(4.0)
-                .child(disc().child(Spinner::new().size(20.0).color(Color::WHITE).build(&t.kit)))
-                .child(
-                    text(format!("{:.0}%", p.clamp(0.0, 1.0) * 100.0))
-                        .font(META)
-                        .color(Color::WHITE),
-                ),
-        ),
-        MediaStatus::Failed(_) => Some(
-            disc()
-                .key(format!("media-retry/{}", msg.id))
-                .role("button")
-                .label("Retry download")
-                .child(icon(&RETRY_ICON, 20.0).color(Color::WHITE))
-                .on_press(download(msg)),
-        ),
-        MediaStatus::Ready if media.local_path.is_some() => {
-            ready_icon.map(|i| disc().child(icon(i, 20.0).color(Color::WHITE)))
-        }
-        _ => {
-            let size = media.size_bytes.map(format_file_size).unwrap_or_default();
-            Some(
-                row()
-                    .key(format!("media-download/{}", msg.id))
-                    .role("button")
-                    .label("Download")
-                    .h(34.0)
-                    .px(12.0)
-                    .gap(6.0)
-                    .center_y()
-                    .radius(17.0)
-                    .fill(Color::BLACK.alpha(0.45))
-                    .child(icon(&DOWNLOAD_ICON, 16.0).color(Color::WHITE))
-                    .child(text(size).font(PILL).color(Color::WHITE))
-                    .on_press(download(msg)),
-            )
-        }
-    }
-}
-
-fn tile_size(media: &MediaMeta, max_w: f32) -> (f32, f32) {
-    match (media.width, media.height) {
-        (Some(w), Some(h)) if w > 0 && h > 0 => {
-            let w_pts = max_w.min(w as f32).max(160.0);
-            (w_pts, (w_pts * h as f32 / w as f32).clamp(100.0, 340.0))
-        }
-        _ => (max_w, max_w * 0.66),
-    }
-}
-
-fn image_tile(
-    t: &WhatsAppTheme,
-    msg: &MessageItem,
-    media: &MediaMeta,
-    caption: Option<String>,
-    video: bool,
-    duration: Option<u32>,
-) -> El {
-    let (w, h) = tile_size(media, MEDIA_W);
-    let mut tile = el()
-        .key(format!("media/{}", msg.id))
-        .size(w, h)
-        .radius(6.0)
-        .clip_rounded(6.0)
-        .center()
-        .fill(t.text.alpha(0.07));
-    tile = match status_disc(t, msg, media, video.then_some(&PLAY_ICON)) {
-        Some(disc) => tile.child(disc),
-        None => tile.child(icon(&IMAGE_ICON, 36.0).color(t.text_secondary.alpha(0.6))),
-    };
-    if video && let Some(secs) = duration {
-        tile = tile.child(
-            row()
-                .pin(Some(8.0), None, None, Some(6.0))
-                .gap(4.0)
-                .center_y()
-                .child(icon(&PLAY_ICON, 10.0).color(Color::WHITE))
-                .child(text(format_duration(secs)).font(META).color(Color::WHITE)),
-        );
-    }
-    if let (MediaStatus::Ready, Some(path)) = (&media.status, media.local_path.clone()) {
-        let chat_id = msg.chat_id.clone();
-        let message_id = msg.id.clone();
-        tile = tile
-            .role("button")
-            .label(if video { "Play video" } else { "View photo" })
-            .cursor(rune::Cursor::Pointer)
-            .on_press(move |s: &mut AppUiState| {
-                if video {
-                    open_local(&path);
-                } else {
-                    s.lightbox = Some(LightboxState {
-                        chat_id: chat_id.clone(),
-                        message_id: message_id.clone(),
-                        path: path.clone(),
-                        caption: caption.clone(),
-                    });
-                }
-            });
-    }
-    tile
-}
-
-fn sticker_tile(t: &WhatsAppTheme, msg: &MessageItem, media: &MediaMeta) -> El {
-    let mut tile = el()
-        .key(format!("media/{}", msg.id))
-        .size(140.0, 140.0)
-        .radius(12.0)
-        .center()
-        .fill(t.text.alpha(0.05));
-    tile = match status_disc(t, msg, media, None) {
-        Some(disc) => tile.child(disc),
-        None => tile.child(text("Sticker").font(PILL).color(t.text_secondary)),
-    };
-    tile
-}
+// Waveform helper
+// ---------------------------------------------------------------------------------------------
 
 /// Resamples `waveform` (0..=100) to `bars` heights, or a gentle pseudo-wave when empty.
 pub fn waveform_bars(waveform: &[u8], bars: usize, seed: &str) -> Vec<f32> {
@@ -1034,176 +836,12 @@ pub fn waveform_bars(waveform: &[u8], bars: usize, seed: &str) -> Vec<f32> {
         .collect()
 }
 
-fn audio_card(
-    s: &AppUiState,
-    t: &WhatsAppTheme,
-    msg: &MessageItem,
-    media: &MediaMeta,
-    duration: Option<u32>,
-    ptt: bool,
-    waveform: &[u8],
-) -> El {
-    let playing = s
-        .playing_audio
-        .as_ref()
-        .is_some_and(|(c, m)| c == &msg.chat_id && m == &msg.id);
-    let ready = matches!(media.status, MediaStatus::Ready) && media.local_path.is_some();
-    let button = el()
-        .key(format!("audio-play/{}", msg.id))
-        .size(36.0, 36.0)
-        .radius(18.0)
-        .center()
-        .role("button");
-    let button = match &media.status {
-        MediaStatus::Downloading(_) => button.child(Spinner::new().size(18.0).build(&t.kit)),
-        _ if ready => {
-            let chat = msg.chat_id.clone();
-            let id = msg.id.clone();
-            button
-                .label(if playing { "Pause" } else { "Play" })
-                .child(
-                    icon(if playing { &PAUSE_ICON } else { &PLAY_ICON }, 22.0)
-                        .color(t.text_secondary),
-                )
-                .on_press(move |s: &mut AppUiState| {
-                    let this = (chat.clone(), id.clone());
-                    s.playing_audio = if s.playing_audio.as_ref() == Some(&this) {
-                        None
-                    } else {
-                        Some(this)
-                    };
-                })
-        }
-        _ => button
-            .label("Download")
-            .border(1.5, t.text_secondary.alpha(0.6))
-            .child(icon(&DOWNLOAD_ICON, 18.0).color(t.text_secondary))
-            .on_press(download(msg)),
-    };
-    let tint = if playing {
-        t.accent
-    } else {
-        t.text_secondary.alpha(0.75)
-    };
-    let mut wave = row().h(26.0).gap(2.0).center_y();
-    for amp in waveform_bars(waveform, 36, msg.id.as_str()) {
-        wave = wave.child(el().w(2.5).h(3.0 + 21.0 * amp).radius(1.25).fill(tint));
-    }
-    let length = duration
-        .map(format_duration)
-        .unwrap_or_else(|| "--:--".into());
-    let mut card = row()
-        .key(format!("audio/{}", msg.id))
-        .w(MEDIA_W)
-        .gap(8.0)
-        .center_y()
-        .py(2.0);
-    if ptt {
-        card = card.child(
-            el().size(40.0, 40.0)
-                .radius(20.0)
-                .center()
-                .fill(t.accent.alpha(0.18))
-                .child(icon(&glyphs::MIC, 18.0).color(t.accent)),
-        );
-    }
-    card.child(button).child(
-        col()
-            .grow(1.0)
-            .shrink()
-            .gap(2.0)
-            .child(wave)
-            .child(text(length).font(META).color(t.bubble_meta)),
-    )
-}
-
-fn document_card(t: &WhatsAppTheme, msg: &MessageItem, media: &MediaMeta, file_name: &str) -> El {
-    let ext = Path::new(file_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_uppercase)
-        .unwrap_or_else(|| "FILE".into());
-    let mut meta = vec![ext.clone()];
-    if let Some(size) = media.size_bytes {
-        meta.push(format_file_size(size));
-    }
-    let trailing = match &media.status {
-        MediaStatus::Downloading(p) => text(format!("{:.0}%", p.clamp(0.0, 1.0) * 100.0))
-            .font(META)
-            .color(t.text_secondary),
-        MediaStatus::Ready if media.local_path.is_some() => el(),
-        MediaStatus::Failed(_) => el()
-            .key(format!("media-retry/{}", msg.id))
-            .size(32.0, 32.0)
-            .radius(16.0)
-            .center()
-            .role("button")
-            .label("Retry download")
-            .child(icon(&RETRY_ICON, 16.0).color(t.danger))
-            .on_press(download(msg)),
-        _ => el()
-            .key(format!("media-download/{}", msg.id))
-            .size(32.0, 32.0)
-            .radius(16.0)
-            .center()
-            .border(1.5, t.text_secondary.alpha(0.6))
-            .role("button")
-            .label("Download")
-            .child(icon(&DOWNLOAD_ICON, 16.0).color(t.text_secondary))
-            .on_press(download(msg)),
-    };
-    let mut card = row()
-        .key(format!("document/{}", msg.id))
-        .w(MEDIA_W)
-        .gap(10.0)
-        .center_y()
-        .padding(8.0)
-        .radius(6.0)
-        .fill(t.text.alpha(0.06))
-        .child(
-            col()
-                .size(36.0, 42.0)
-                .radius(4.0)
-                .center()
-                .gap(1.0)
-                .fill(t.accent.alpha(0.16))
-                .child(icon(&DOCUMENT_ICON, 18.0).color(t.accent))
-                .child(
-                    text(ext.chars().take(4).collect::<String>())
-                        .font(TextStyle::new(8.0, 700.0))
-                        .color(t.accent),
-                ),
-        )
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .gap(2.0)
-                .child(
-                    text(file_name.to_owned())
-                        .font(TextStyle::new(13.5, 500.0))
-                        .color(t.text)
-                        .truncate_middle(),
-                )
-                .child(text(meta.join(" · ")).font(META).color(t.bubble_meta)),
-        )
-        .child(trailing);
-    if let (MediaStatus::Ready, Some(path)) = (&media.status, media.local_path.clone()) {
-        card = card
-            .role("button")
-            .label(format!("Open {file_name}"))
-            .cursor(rune::Cursor::Pointer)
-            .on_press(move |_: &mut AppUiState| open_local(&path));
-    }
-    card
-}
-
 #[cfg(test)]
 mod tests {
     use rune::{Env, Runtime};
 
     use super::*;
-    use crate::domain::{ChatSummary, Reaction};
+    use crate::domain::{ChatSummary, MediaMeta, Reaction};
 
     const CHAT: &str = "1555@s.whatsapp.net";
 

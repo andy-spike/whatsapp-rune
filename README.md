@@ -1,30 +1,104 @@
 # whatsapp-rune
 
-A native, high-performance desktop WhatsApp client built on [Rune](https://github.com/anomalyco/rune) and Rust.
+A native desktop WhatsApp client for Linux, written in Rust. No Electron, no web view.
+
+- UI: [Rune](https://github.com/anomalyco/rune), `rune-kit` components, `rune-notify` notifications
+- Protocol: [`whatsapp-rust`](https://crates.io/crates/whatsapp-rust)
+- Storage and search: `rusqlite` (bundled SQLite) with FTS5
+
+> `whatsapp-rust` is an **unofficial** protocol client, not affiliated with or endorsed by
+> WhatsApp or Meta. Using it may break WhatsApp's terms and could get an account restricted.
+
+## Prerequisites
+
+A recent stable Rust (edition 2024), a C compiler, and these runtime libraries: Wayland or
+X11, `libxkbcommon`, fontconfig, a Vulkan loader plus your GPU's driver, and ALSA or
+PulseAudio/PipeWire for voice notes.
+
+```sh
+# Arch (pick the vulkan-* driver for your GPU)
+sudo pacman -S base-devel wayland libxkbcommon fontconfig vulkan-icd-loader vulkan-radeon alsa-lib libpulse
+# Fedora
+sudo dnf install gcc wayland-devel libxkbcommon fontconfig vulkan-loader mesa-vulkan-drivers alsa-lib pulseaudio-libs
+# Debian / Ubuntu
+sudo apt install build-essential libwayland-client0 libxkbcommon0 libfontconfig1 libvulkan1 mesa-vulkan-drivers libasound2 libpulse0
+```
+
+The system tray needs a StatusNotifier host. Without one, closing the window quits.
 
 ## Run
 
 ```sh
-cargo run
+cargo run              # debug
+cargo run --release    # optimised
 ```
 
-## Verify (tests & headless snapshot)
+Link the app from your phone (Linked devices) with the QR code or a phone-number pairing code.
+
+Data lives in `~/.local/share/whatsapp-rune/` (messages and session keys) and
+`~/.cache/whatsapp-rune/` (media), honouring `XDG_DATA_HOME` and `XDG_CACHE_HOME`.
+The databases are not encrypted.
+
+### Desktop entry and icon
 
 ```sh
-cargo test
-cargo run -- --snap preview.png --scene default
+cargo install --path .        # puts `whatsapp-rune` on PATH
+./assets/install-desktop.sh
 ```
 
-## Optional: Rune CLI live dev loop
+### Optional: `rune dev`
 
-Install the `rune` CLI pinned to the same Rune revision to enable `rune dev`, `rune check`, and `rune doctor`:
+Install the CLI at the same Rune revision as the app:
 
 ```sh
 cargo install --git https://github.com/anomalyco/rune --rev 4c118ea1a8c826f4e08534c7c63dcc09cac70781 rune-cli
 rune dev
 ```
 
+## Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| `Ctrl+K` | Quick chat switcher (`↑`/`↓`, `Enter`) |
+| `Ctrl+,` | Settings |
+| `Ctrl+Shift+I` | Contact or group info |
+| `Enter` | Send message |
+| `Shift+Enter` | New line |
+| `Escape` | Close the topmost overlay, or cancel a reply or edit |
+
+## Test and preview
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo run -- --snap preview.png --scene chat-dark
+```
+
+`--snap` renders one scene with demo data to a PNG, without connecting.
+Scenes: `chat-dark`, `chat-light`, `chat-info`, `linking-qr`, `linking-phone`, `settings`.
+
+## Architecture
+
+| Module | Role |
+|---|---|
+| `domain` | Shared types: chats, messages, settings |
+| `bridge` | Channels: `UiCommand` to the worker, `BackendEvent` back |
+| `storage` | `ChatStore` trait and the SQLite/FTS5 implementation |
+| `whatsapp` | Worker thread (Tokio) that owns the protocol client |
+| `media` | Playback, voice recording, media cache, safe file opening |
+| `desktop` | XDG paths, tray, notifications, clipboard, dropped files |
+| `ui` | `AppUiState` and the Rune views |
+| `app` | Runtime wiring, lifecycle hooks, demo scenes |
+
+The UI thread never touches the network or database. See `docs/CONTRACTS.md` for API notes.
+
+## Known limitations
+
+- Voice notes are recorded as **WAV** on Linux until an Opus encoder is added. WhatsApp's own
+  voice notes are OGG/Opus, so some recipients may be unable to play them.
+
 ## Rune pin
 
-Pinned to Rune `dev` revision `4c118ea1a8c8` (`4c118ea1a8c826f4e08534c7c63dcc09cac70781`).
-When bumping Rune, update `rune` (plus any optional Rune crates like `rune-kit` / `rune-notify`) and every `[patch.crates-io]` entry in `Cargo.toml` to the same revision and verify zero unused-patch warnings with `cargo check`.
+Pinned to revision `4c118ea1a8c826f4e08534c7c63dcc09cac70781`. When bumping it, update `rune`,
+`rune-kit`, `rune-notify` and every `[patch.crates-io]` entry in `Cargo.toml` together, then
+check that `cargo check` reports no unused patches.

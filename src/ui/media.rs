@@ -135,11 +135,16 @@ fn download(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
     }
 }
 
-fn open_external(path: &Path) {
+/// Opens a received file in its default app. Goes through
+/// [`open_externally`](crate::media::open_externally), which refuses runnable files.
+pub(crate) fn open_external(s: &mut AppUiState, path: &Path) {
+    // Unit tests must not launch desktop apps.
     #[cfg(not(test))]
-    let _ = open::that_detached(path);
+    if let Err(error) = crate::media::open_externally(path) {
+        s.push_toast(format!("Couldn't open the file: {error}"), true);
+    }
     #[cfg(test)]
-    let _ = path;
+    let _ = (s, path);
 }
 
 /// The local file when the media is downloaded.
@@ -463,7 +468,7 @@ fn video_frame(
             .role("button")
             .label("Play video")
             .cursor(rune::Cursor::Pointer)
-            .on_press(move |_: &mut AppUiState| open_external(&path)),
+            .on_press(move |s: &mut AppUiState| open_external(s, &path)),
         None if matches!(media.status, MediaStatus::NotDownloaded) => tile
             .role("button")
             .label("Download video")
@@ -751,7 +756,7 @@ fn document_card(msg: &MessageItem, t: &WhatsAppTheme, media: &MediaMeta, file_n
             .role("button")
             .label(format!("Open {file_name}"))
             .cursor(rune::Cursor::Pointer)
-            .on_press(move |_: &mut AppUiState| open_external(&path));
+            .on_press(move |s: &mut AppUiState| open_external(s, &path));
     }
     card
 }
@@ -836,7 +841,7 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         )
         .child(
             top_btn(LIGHTBOX_OPEN_KEY, "Open externally", &OPEN_EXTERNAL_ICON)
-                .on_press(move |_: &mut AppUiState| open_external(&open_path)),
+                .on_press(move |s: &mut AppUiState| open_external(s, &open_path)),
         )
         .child(top_btn(LIGHTBOX_CLOSE_KEY, "Close", &glyphs::CLOSE).on_press(close_lightbox));
 

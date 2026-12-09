@@ -1,0 +1,600 @@
+//! End-to-end journeys over the real subsystems: SQLite store, worker, bridge, UI state and the
+//! root view on a headless Rune runtime. No network: no test ever sends `Connect` or a pairing
+//! request to a worker, and nothing is handed to a desktop app.
+
+#![forbid(unsafe_code)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
+use whatsapp_rune::bridge::{self, BackendEvent, OutgoingMediaKind, UiCommand};
+use whatsapp_rune::desktop::classify_dropped_files;
+use whatsapp_rune::domain::{
+    AppSettings, AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, MediaMeta,
+    MediaStatus, MessageId, MessageItem, MessageKind, ReceiptState, ThemePreference, UserId,
+};
+use whatsapp_rune::media::{MediaError, open_externally};
+use whatsapp_rune::storage::{ChatStore, SqliteChatStore};
+use whatsapp_rune::theme::WhatsAppTheme;
+use whatsapp_rune::ui::composer::COMPOSER_INPUT_KEY;
+use whatsapp_rune::ui::root::{DROP_ZONE_KEY, handle_global_key};
+use whatsapp_rune::ui::state::{ContextMenuState, ContextMenuTarget, LightboxState};
+use whatsapp_rune::ui::{AppUiState, root_view};
+use whatsapp_rune::whatsapp::{WorkerConfig, spawn_worker};
+
+const ADA: &str = "15551230001@s.whatsapp.net";
+const TEAM: &str = "120363025@g.us";
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "whatsapp-rune-e2e-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fixtures
+
+fn chat(id: &str, kind: ChatKind, title: &str, ts: i64, unread: u32) -> ChatSummary {
+    ChatSummary {
+        id: ChatId::new(id),
+        kind,
+        title: title.into(),
+        avatar_path: None,
+        initials: title[..1].into(),
+        last_message_preview: "latest".into(),
+        last_message_ts: ts,
+        last_message_outgoing: false,
+        last_receipt: None,
+        unread_count: unread,
+        pinned: false,
+        muted_until: None,
+        archived: false,
+        typing_users: Vec::new(),
+    }
+}
+
+fn message(chat: &str, id: &str, ts: i64, kind: MessageKind) -> MessageItem {
+    MessageItem {
+        id: MessageId::new(id),
+        chat_id: ChatId::new(chat),
+        sender_id: UserId::new(ADA),
+        sender_name: "Ada".into(),
+        outgoing: false,
+        timestamp: ts,
+        kind,
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Read,
+        edited: false,
+        deleted: false,
+        starred: false,
+    }
+}
+
+fn text(chat: &str, id: &str, ts: i64, body: &str) -> MessageItem {
+    message(chat, id, ts, MessageKind::Text(body.into()))
+}
+
+fn ready_media(path: &Path) -> MediaMeta {
+    MediaMeta {
+        local_path: Some(path.to_owned()),
+        status: MediaStatus::Ready,
+        ..MediaMeta::default()
+    }
+}
+
+fn seed(store: &SqliteChatStore) {
+    store
+        .upsert_chat(&chat(ADA, ChatKind::Direct, "Ada", 1_700_000_200, 2))
+        .unwrap();
+    store
+        .upsert_chat(&chat(TEAM, ChatKind::Group, "Team", 1_700_000_100, 0))
+        .unwrap();
+    store
+        .upsert_messages(&[
+            text(ADA, "a1", 1_700_000_150, "Lunch tomorrow?"),
+            text(ADA, "a2", 1_700_000_200, "Bring the zeppelin blueprints"),
+            text(TEAM, "t1", 1_700_000_100, "Standup moved to ten"),
+        ])
+        .unwrap();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Real worker plumbing
+
+struct Backend {
+    worker: Option<JoinHandle<()>>,
+    store: Arc<SqliteChatStore>,
+    dir: TempDir,
+}
+
+impl Backend {
+    /// A seeded on-disk store, the real worker, and `s` wired to it.
+    fn start(s: &mut AppUiState) -> Self {
+        let dir = TempDir::new();
+        let store = Arc::new(SqliteChatStore::open(dir.0.join("app.db")).unwrap());
+        seed(&store);
+        let (app, worker_end) = bridge::channel(None);
+        let worker = spawn_worker(
+            WorkerConfig {
+                session_db_path: dir.0.join("session.db"),
+                media_cache_dir: dir.0.join("media"),
+            },
+            store.clone(),
+            worker_end,
+        );
+        s.bridge = Some(app);
+        Self {
+            worker: Some(worker),
+            store,
+            dir,
+        }
+    }
+
+    fn join(&mut self) {
+        let worker = self.worker.take().expect("worker still running");
+        let deadline = Instant::now() + TIMEOUT;
+        while !worker.is_finished() {
+            assert!(Instant::now() < deadline, "worker did not stop");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        worker.join().unwrap();
+    }
+}
+
+/// Applies worker events, as `app::poll` does, until `done` holds.
+fn pump_until(s: &mut AppUiState, what: &str, done: impl Fn(&AppUiState) -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    let mut events: Vec<BackendEvent> = Vec::new();
+    loop {
+        s.bridge.as_ref().unwrap().drain_events(&mut events);
+        for event in events.drain(..) {
+            s.apply_event(event);
+        }
+        if done(s) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Headless runtime helpers
+
+fn runtime(s: AppUiState) -> Runtime<AppUiState> {
+    let mut rt = Runtime::new(s, root_view, (1280.0, 820.0), Env::new(true, 1.0));
+    settle(&mut rt);
+    rt
+}
+
+/// Lets enter and exit transitions finish so hit targets are where they will rest.
+fn settle(rt: &mut Runtime<AppUiState>) {
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn click(rt: &mut Runtime<AppUiState>, key: &str) {
+    rt.click(key);
+    settle(rt);
+}
+
+/// Mirrors the app: `App::on_key_capture` sees the key first, then the focused element.
+fn press(rt: &mut Runtime<AppUiState>, key: Key, mods: Mods) {
+    let event = KeyEvent { key, mods };
+    let mut taken = false;
+    rt.update(|s, tx| taken = handle_global_key(s, &event, tx));
+    if !taken {
+        rt.key(event);
+    }
+    settle(rt);
+}
+
+fn ctrl() -> Mods {
+    Mods {
+        cmd: true,
+        ctrl: true,
+        ..Mods::default()
+    }
+}
+
+fn has(rt: &Runtime<AppUiState>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
+}
+
+/// Clicks the element whose key ends with `suffix` (menu items are namespaced by the menu).
+fn click_suffix(rt: &mut Runtime<AppUiState>, suffix: &str) {
+    let key = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key)
+        .find(|k| k.ends_with(suffix))
+        .unwrap_or_else(|| panic!("no element ending in {suffix}"));
+    click(rt, &key);
+}
+
+fn right_click(rt: &mut Runtime<AppUiState>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    settle(rt);
+}
+
+fn root_fill_is(rt: &Runtime<AppUiState>, dark: bool) -> bool {
+    let expected = WhatsAppTheme::new(dark).chat_bg;
+    rt.elements()
+        .iter()
+        .any(|e| e.key.as_deref() == Some("root") && e.fill == expected)
+}
+
+fn commands(rt: &mut Runtime<AppUiState>) -> Vec<UiCommand> {
+    std::mem::take(&mut rt.state.dispatched_commands)
+}
+
+/// A linked UI with one open direct chat and no backend: commands are recorded.
+fn linked(messages: Vec<MessageItem>) -> AppUiState {
+    let mut s = AppUiState {
+        connection: ConnectionState::Connected,
+        ..AppUiState::default()
+    };
+    s.chats = vec![
+        chat(ADA, ChatKind::Direct, "Ada", 1_700_000_200, 0),
+        chat(TEAM, ChatKind::Group, "Team", 1_700_000_100, 0),
+    ];
+    s.messages.insert(ChatId::new(ADA), messages);
+    s.has_more.insert(ChatId::new(ADA), false);
+    s
+}
+
+// ---------------------------------------------------------------------------------------------
+// SQLite + worker + bridge + UI state
+
+#[test]
+fn store_worker_bridge_and_ui_state_round_trip() {
+    let mut s = AppUiState::default();
+    let mut backend = Backend::start(&mut s);
+    // Something no default equals, so `SettingsLoaded` is observable.
+    s.settings.theme = ThemePreference::Light;
+
+    pump_until(&mut s, "cached settings and chats", |s| {
+        s.settings == AppSettings::default() && s.chats.len() == 2
+    });
+    assert_eq!(s.chats[0].id.as_str(), ADA, "newest chat first");
+    assert_eq!(s.total_unread(), 2);
+
+    s.select_chat(ChatId::new(ADA));
+    pump_until(&mut s, "messages", |s| s.active_messages().len() == 2);
+    assert_eq!(s.active_messages()[0].id.as_str(), "a1", "oldest first");
+    assert_eq!(s.total_unread(), 0);
+
+    s.trigger_search("zeppel".into(), None);
+    pump_until(&mut s, "search results", |s| !s.search_hits.is_empty());
+    assert_eq!(s.search_hits.len(), 1);
+    let hit = &s.search_hits[0];
+    assert_eq!((hit.message_id.as_str(), hit.chat_title.as_str()), ("a2", "Ada"));
+    let (start, end) = hit.highlights[0];
+    assert_eq!(&hit.snippet[start..end], "zeppelin");
+
+    whatsapp_rune::ui::settings::update_settings(&mut s, |st| {
+        st.theme = ThemePreference::Dark;
+        st.keep_running_in_tray = false;
+    });
+    let wanted = s.settings.clone();
+    // Forget the optimistic copy: only the worker's answer can restore it.
+    s.settings = AppSettings::default();
+    pump_until(&mut s, "saved settings", |s| s.settings == wanted);
+
+    s.dispatch(UiCommand::Shutdown);
+    backend.join();
+    assert!(!s.bridge.as_ref().unwrap().send(UiCommand::LoadSettings));
+
+    let reopened = SqliteChatStore::open(backend.dir.0.join("app.db")).unwrap();
+    assert_eq!(reopened.load_settings().unwrap(), wanted);
+    assert!(!backend.dir.0.join("session.db").exists(), "never connected");
+}
+
+#[test]
+fn settings_dialog_theme_and_logout_against_the_real_worker() {
+    let mut s = AppUiState::default();
+    let mut backend = Backend::start(&mut s);
+    pump_until(&mut s, "chats", |s| s.chats.len() == 2);
+    // Linked and online, with account data that must not outlive the logout.
+    s.connection = ConnectionState::Connected;
+    s.pairing_phone_mode = true;
+    s.phone_input = TextEdit::new("15551230001");
+    s.drafts.insert(ChatId::new(TEAM), "unsent".into());
+
+    let mut rt = runtime(s);
+    press(&mut rt, Key::Text(",".into()), ctrl());
+    assert!(has(&rt, "settings-content"));
+
+    click(&mut rt, "theme-picker/segment1");
+    assert_eq!(rt.state.settings.theme, ThemePreference::Light);
+    assert!(root_fill_is(&rt, false));
+    click(&mut rt, "theme-picker/segment2");
+    assert_eq!(rt.state.settings.theme, ThemePreference::Dark);
+    assert!(root_fill_is(&rt, true));
+
+    click(&mut rt, "settings-logout");
+    assert!(has(&rt, "settings-logout-confirmation"));
+    click(&mut rt, "settings-logout-confirm");
+
+    pump_until(&mut rt.state, "logout", |s| {
+        s.connection == ConnectionState::Unlinked && s.chats.is_empty()
+    });
+    // The events were applied outside the runtime: ask it to rebuild.
+    rt.update(|_, _| {});
+    settle(&mut rt);
+    assert!(has(&rt, "linking") && !has(&rt, "shell"));
+    assert!(has(&rt, "qr-mode"), "back to QR, not the old phone form");
+    assert!(rt.state.phone_input.text.is_empty());
+    assert!(rt.state.drafts.is_empty() && rt.state.messages.is_empty());
+    assert_eq!(rt.state.settings.theme, ThemePreference::Dark);
+
+    rt.state.dispatch(UiCommand::Shutdown);
+    backend.join();
+    assert!(backend.store.get_chat(&ChatId::new(ADA)).unwrap().is_none());
+    assert_eq!(
+        backend.store.load_settings().unwrap().theme,
+        ThemePreference::Dark
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// root_view journeys
+
+#[test]
+fn linking_by_phone_number_lands_in_the_shell() {
+    let mut rt = runtime(AppUiState::default());
+    rt.update(|s, _| {
+        s.apply_event(BackendEvent::ConnectionChanged(ConnectionState::Linking));
+        s.apply_event(BackendEvent::Auth(AuthPrompt::QrCode {
+            data: "2@pairing-payload".into(),
+            expires_at: None,
+        }));
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "linking") && has(&rt, "qr-code"));
+
+    click(&mut rt, "use-phone");
+    assert!(has(&rt, "phone-mode"));
+    click(&mut rt, "phone-input");
+    rt.paste("+1 (555) 123-4567");
+    settle(&mut rt);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(
+        commands(&mut rt),
+        [UiCommand::RequestPairingCode {
+            phone: "15551234567".into()
+        }]
+    );
+
+    rt.update(|s, _| {
+        s.apply_event(BackendEvent::Auth(AuthPrompt::PairingCode {
+            code: "ABCD1234".into(),
+        }));
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "linking"));
+
+    rt.update(|s, _| {
+        s.apply_event(BackendEvent::ConnectionChanged(ConnectionState::Connected));
+        s.apply_event(BackendEvent::ChatsLoaded {
+            filter: s.filter,
+            chats: vec![chat(ADA, ChatKind::Direct, "Ada", 1_700_000_200, 0)],
+        });
+    });
+    settle(&mut rt);
+    assert!(!has(&rt, "linking"));
+    assert!(has(&rt, "shell") && has(&rt, "sidebar") && has(&rt, "chat-empty"));
+}
+
+#[test]
+fn open_chat_send_reply_insert_emoji_and_switch() {
+    let mut rt = runtime(linked(vec![text(ADA, "a1", 1_700_000_150, "Lunch tomorrow?")]));
+
+    click(&mut rt, &format!("chat-{ADA}"));
+    assert_eq!(rt.state.active_chat, Some(ChatId::new(ADA)));
+    assert!(has(&rt, "bubble/a1"));
+    commands(&mut rt);
+
+    click(&mut rt, COMPOSER_INPUT_KEY);
+    rt.paste("On my way");
+    settle(&mut rt);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(commands(&mut rt).contains(&UiCommand::SendText {
+        chat: ChatId::new(ADA),
+        text: "On my way".into(),
+        reply_to: None,
+    }));
+    assert!(rt.state.composer_draft.text.is_empty());
+
+    right_click(&mut rt, "bubble/a1");
+    click_suffix(&mut rt, "ctx-reply");
+    assert!(has(&rt, "composer/banner"));
+
+    click(&mut rt, "composer/emoji");
+    let first = emojis::Group::SmileysAndEmotion.emojis().next().unwrap().as_str();
+    click(&mut rt, &format!("emoji/{first}"));
+    assert_eq!(rt.state.composer_draft.text, first);
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.emoji_picker_open);
+
+    click(&mut rt, "composer/send");
+    assert!(commands(&mut rt).contains(&UiCommand::SendText {
+        chat: ChatId::new(ADA),
+        text: first.into(),
+        reply_to: Some(MessageId::new("a1")),
+    }));
+    assert!(!has(&rt, "composer/banner"));
+
+    press(&mut rt, Key::Text("k".into()), ctrl());
+    assert!(rt.state.quick_switcher_open);
+    rt.paste("tea");
+    settle(&mut rt);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(!rt.state.quick_switcher_open);
+    assert_eq!(rt.state.active_chat, Some(ChatId::new(TEAM)));
+}
+
+#[test]
+fn escape_closes_one_layer_at_a_time() {
+    let dir = TempDir::new();
+    let photo = dir.file("photo.png", b"not really a png");
+    let image = message(
+        ADA,
+        "img",
+        1_700_000_150,
+        MessageKind::Image {
+            media: ready_media(&photo),
+            caption: None,
+        },
+    );
+    let mut s = linked(vec![image]);
+    s.select_chat(ChatId::new(ADA));
+    let mut rt = runtime(s);
+
+    // Open each layer the way a user can, to learn the pointer position for the menu.
+    right_click(&mut rt, "bubble/img");
+    let at = rt.state.context_menu.as_ref().expect("menu opened").at;
+    press(&mut rt, Key::Escape, Mods::default());
+    click(&mut rt, "media/img");
+    assert!(rt.state.lightbox.is_some());
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.lightbox.is_none());
+
+    rt.update(|s, _| {
+        s.info_drawer_open = true;
+        s.settings_open = true;
+        s.quick_switcher_open = true;
+        s.context_menu = Some(ContextMenuState {
+            target: ContextMenuTarget::Message {
+                chat_id: ChatId::new(ADA),
+                message_id: MessageId::new("img"),
+            },
+            at,
+        });
+        s.lightbox = Some(LightboxState {
+            chat_id: ChatId::new(ADA),
+            message_id: MessageId::new("img"),
+            path: photo.clone(),
+            caption: None,
+        });
+    });
+    settle(&mut rt);
+
+    let open = |s: &AppUiState| {
+        [
+            s.lightbox.is_some(),
+            s.context_menu.is_some(),
+            s.quick_switcher_open,
+            s.settings_open,
+            s.info_drawer_open,
+        ]
+    };
+    assert_eq!(open(&rt.state), [true; 5]);
+    for closed in 1..=5 {
+        press(&mut rt, Key::Escape, Mods::default());
+        let expected: [bool; 5] = std::array::from_fn(|i| i >= closed);
+        assert_eq!(open(&rt.state), expected, "after {closed} Escape presses");
+    }
+    assert_eq!(rt.state.active_chat, Some(ChatId::new(ADA)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files
+
+#[test]
+fn dropped_files_are_classified_and_sent() {
+    let dir = TempDir::new();
+    let files = vec![
+        dir.file("a.png", b"png"),
+        dir.file("b.mp4", b"mp4"),
+        dir.file("c.pdf", b"pdf"),
+        dir.0.clone(),
+    ];
+    let kinds: Vec<_> = classify_dropped_files(&files)
+        .into_iter()
+        .map(|(_, kind)| kind)
+        .collect();
+    use OutgoingMediaKind::{Document, Image, Video};
+    assert_eq!(kinds, [Image, Video, Document], "directories are skipped");
+
+    let mut s = linked(Vec::new());
+    s.select_chat(ChatId::new(ADA));
+    let mut rt = runtime(s);
+    commands(&mut rt);
+    let at = rt.find(DROP_ZONE_KEY);
+    rt.drop_files(files, at);
+    settle(&mut rt);
+    let sent: Vec<_> = commands(&mut rt)
+        .into_iter()
+        .filter_map(|c| match c {
+            UiCommand::SendMedia { kind, .. } => Some(kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [Image, Video, Document]);
+}
+
+#[test]
+fn runnable_attachments_are_never_opened() {
+    let dir = TempDir::new();
+    for name in ["x.sh", "x.desktop", "x.AppImage", "x.jar"] {
+        let path = dir.file(name, b"#!/bin/sh\n");
+        assert!(
+            matches!(open_externally(&path), Err(MediaError::UnsafeToOpen)),
+            "{name}"
+        );
+    }
+
+    // The same refusal through the timeline's document card.
+    let script = dir.file("invoice.sh", b"#!/bin/sh\n");
+    let document = message(
+        ADA,
+        "doc",
+        1_700_000_150,
+        MessageKind::Document {
+            media: ready_media(&script),
+            file_name: "invoice.sh".into(),
+            caption: None,
+        },
+    );
+    let mut s = linked(vec![document]);
+    s.select_chat(ChatId::new(ADA));
+    let mut rt = runtime(s);
+    click(&mut rt, "document/doc");
+    let toast = rt.state.toasts.last().expect("refusal is shown");
+    assert!(toast.is_error && toast.message.contains("could run as a program"));
+}

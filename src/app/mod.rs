@@ -274,7 +274,12 @@ impl DesktopRuntime {
             {
                 n.post(payload, s.active_chat.as_ref(), s.window_focused, &s.settings);
             }
+            let logged_out = matches!(event, BackendEvent::LoggedOut);
             s.apply_event(event);
+            if logged_out {
+                // The worker dropped its session; start a new one so a fresh QR code appears.
+                s.dispatch(UiCommand::Connect);
+            }
         }
         true
     }

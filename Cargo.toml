@@ -66,8 +66,3 @@ opt-level = 3
 [lints.rust]
 unsafe_code = "deny"
 unused_must_use = "deny"
-
-# The manifest is frozen ahead of the code that uses it (docs/CONTRACTS.md).
-# Remove once every dependency is referenced from `src/`.
-[lints.cargo]
-unused_dependencies = "allow"

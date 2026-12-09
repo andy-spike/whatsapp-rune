@@ -3,7 +3,6 @@
 //! Profile header, about / description, quick toggles (mute, pin, archive), shared media
 //! scanned from the loaded timeline, and the group's participants (admins first).
 
-use std::path::Path;
 
 use rune::{Cursor, El, ScrollSpec, TextStyle, col, el, icon, row, text};
 use rune_kit::{Badge, BadgeVariant, IconButton, IconButtonVariant, Spinner, Switch, glyphs};
@@ -294,13 +293,6 @@ fn quick_actions(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
 // Shared media
 // ---------------------------------------------------------------------------------------------
 
-fn open_path(path: &Path) {
-    #[cfg(not(test))]
-    let _ = open::that_detached(path);
-    #[cfg(test)]
-    let _ = path;
-}
-
 fn ready_path(msg: &MessageItem) -> Option<std::path::PathBuf> {
     let media = msg.kind.media()?;
     match media.status {
@@ -403,7 +395,7 @@ fn media_tile(t: &WhatsAppTheme, msg: &MessageItem, size: f32) -> El {
             .hover(t.text.alpha(0.12))
             .on_press(move |s: &mut AppUiState| {
                 if video {
-                    open_path(&path);
+                    crate::ui::media::open_external(s, &path);
                 } else {
                     s.lightbox = Some(LightboxState {
                         chat_id: chat_id.clone(),
@@ -457,7 +449,7 @@ fn doc_row(t: &WhatsAppTheme, msg: &MessageItem) -> El {
             .label(format!("Open {file_name}"))
             .cursor(Cursor::Pointer)
             .hover(t.tok.hover)
-            .on_press(move |_s: &mut AppUiState| open_path(&path));
+            .on_press(move |s: &mut AppUiState| crate::ui::media::open_external(s, &path));
     }
     line
 }

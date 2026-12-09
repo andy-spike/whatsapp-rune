@@ -330,6 +330,25 @@ impl AppUiState {
         });
     }
 
+    /// Drops everything belonging to the account (drafts and contacts included), keeping the
+    /// window, settings and backend handles.
+    fn reset_account(&mut self) {
+        let old = std::mem::take(self);
+        *self = Self {
+            settings: old.settings,
+            toasts: old.toasts,
+            next_toast_id: old.next_toast_id,
+            // Kept so a late search answer stays stale.
+            search_request_id: old.search_request_id,
+            image_cache: old.image_cache,
+            window_focused: old.window_focused,
+            window_visible: old.window_visible,
+            bridge: old.bridge,
+            dispatched_commands: old.dispatched_commands,
+            ..Self::default()
+        };
+    }
+
     /// Applies one event from the backend worker to UI state.
     pub fn apply_event(&mut self, event: BackendEvent) {
         match event {
@@ -342,22 +361,7 @@ impl AppUiState {
             BackendEvent::Auth(prompt) => {
                 self.auth = prompt;
             }
-            BackendEvent::LoggedOut => {
-                self.connection = ConnectionState::Unlinked;
-                self.auth = AuthPrompt::None;
-                self.chats.clear();
-                self.messages.clear();
-                self.has_more.clear();
-                self.loading_older.clear();
-                self.active_chat = None;
-                self.search_hits.clear();
-                self.search_active = false;
-                self.reply_to = None;
-                self.editing_message = None;
-                self.context_menu = None;
-                self.lightbox = None;
-                self.info_drawer_open = false;
-            }
+            BackendEvent::LoggedOut => self.reset_account(),
             BackendEvent::ChatsLoaded { filter, chats } => {
                 if filter == self.filter || self.chats.is_empty() {
                     self.chats = chats;

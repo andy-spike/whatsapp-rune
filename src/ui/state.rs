@@ -1,7 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
-use rune::{ImageCache, Live, PointerPress, TextEdit};
+use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit};
 
 use crate::bridge::{AppBridge, BackendEvent, UiCommand};
 use crate::domain::{
@@ -10,6 +11,29 @@ use crate::domain::{
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
+const PINNED_IMAGE_CAPACITY: usize = 256;
+
+#[derive(Default)]
+pub struct ImagePinCache {
+    order: VecDeque<(ImageId, Image)>,
+    ids: HashSet<ImageId>,
+}
+
+impl ImagePinCache {
+    pub fn pin(&mut self, image: &Image) {
+        let id = image.id();
+        if self.ids.contains(&id) {
+            return;
+        }
+        if self.order.len() >= PINNED_IMAGE_CAPACITY
+            && let Some((evicted, _)) = self.order.pop_front()
+        {
+            self.ids.remove(&evicted);
+        }
+        self.ids.insert(id);
+        self.order.push_back((id, image.clone()));
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToastEntry {
@@ -107,6 +131,7 @@ pub struct AppUiState {
     pub voice_recording_action: VoiceRecordingAction,
     pub playing_audio: Option<(ChatId, MessageId)>,
     pub image_cache: Option<ImageCache>,
+    pub pinned_images: RefCell<ImagePinCache>,
 
     pub window_focused: bool,
     pub window_visible: bool,
@@ -164,6 +189,7 @@ impl Default for AppUiState {
             voice_recording_action: VoiceRecordingAction::None,
             playing_audio: None,
             image_cache: None,
+            pinned_images: RefCell::new(ImagePinCache::default()),
             window_focused: true,
             window_visible: true,
             bridge: None,
@@ -173,6 +199,10 @@ impl Default for AppUiState {
 }
 
 impl AppUiState {
+    pub fn pin_image(&self, image: &Image) {
+        self.pinned_images.borrow_mut().pin(image);
+    }
+
     pub fn dispatch(&mut self, command: UiCommand) {
         if let Some(bridge) = &self.bridge {
             let _ = bridge.send(command);
@@ -372,18 +402,28 @@ impl AppUiState {
         };
     }
 
-    pub fn apply_event(&mut self, event: BackendEvent) {
+    pub fn apply_event(&mut self, event: BackendEvent) -> bool {
         match event {
             BackendEvent::ConnectionChanged(state) => {
-                if matches!(state, ConnectionState::Connected) {
+                let auth_cleared = matches!(state, ConnectionState::Connected)
+                    && !matches!(self.auth, AuthPrompt::None);
+                if auth_cleared {
                     self.auth = AuthPrompt::None;
                 }
+                if self.connection == state && !auth_cleared {
+                    return false;
+                }
                 self.connection = state;
+                true
             }
             BackendEvent::Auth(prompt) => {
                 self.auth = prompt;
+                true
             }
-            BackendEvent::LoggedOut => self.reset_account(),
+            BackendEvent::LoggedOut => {
+                self.reset_account();
+                true
+            }
             BackendEvent::ChatsLoaded { filter, chats } => {
                 if filter == self.filter || self.chats.is_empty() {
                     self.chats = chats;
@@ -393,18 +433,42 @@ impl AppUiState {
                     }
                 }
                 self.sort_chats();
+                true
             }
             BackendEvent::ChatUpserted(chat) => {
-                upsert_chat_vec(&mut self.chats, chat);
+                let is_active = self.active_chat.as_ref() == Some(&chat.id);
+                let new_matches = self.filter.matches(&chat);
+                let new_unread = !chat.archived && chat.unread_count > 0;
+                if let Some(existing) = self.chats.iter().find(|c| c.id == chat.id) {
+                    let prev_matches = self.filter.matches(existing);
+                    let prev_unread = !existing.archived && existing.unread_count > 0;
+                    let mut compared = chat.clone();
+                    if compared.typing_users.is_empty() {
+                        compared.typing_users = existing.typing_users.clone();
+                    }
+                    if existing == &compared {
+                        return false;
+                    }
+                    upsert_chat_vec(&mut self.chats, chat);
+                    self.sort_chats();
+                    return is_active
+                        || prev_matches
+                        || new_matches
+                        || prev_unread != new_unread;
+                }
+                self.chats.push(chat);
                 self.sort_chats();
+                is_active || new_matches || new_unread
             }
             BackendEvent::ChatRemoved(chat_id) => {
+                let before = self.chats.len();
                 self.chats.retain(|c| c.id != chat_id);
                 self.messages.remove(&chat_id);
                 self.has_more.remove(&chat_id);
                 if self.active_chat.as_ref() == Some(&chat_id) {
                     self.active_chat = None;
                 }
+                self.chats.len() != before
             }
             BackendEvent::MessagesLoaded {
                 chat,
@@ -412,6 +476,7 @@ impl AppUiState {
                 messages,
                 has_more,
             } => {
+                let visible = self.active_chat.as_ref() == Some(&chat);
                 self.loading_older.remove(&chat);
                 self.has_more.insert(chat.clone(), has_more);
                 let entry = self.messages.entry(chat).or_default();
@@ -423,53 +488,76 @@ impl AppUiState {
                     *entry = messages;
                 }
                 entry.sort_by_key(MessageItem::cursor);
+                visible
             }
             BackendEvent::MessagesAroundLoaded {
                 chat,
                 anchor,
                 messages,
             } => {
+                let visible = self.active_chat.as_ref() == Some(&chat);
                 self.loading_older.remove(&chat);
                 self.messages.insert(chat, messages);
                 self.highlighted_message = Some(anchor);
+                visible
             }
             BackendEvent::MessageUpserted(msg) => {
+                let visible = self.active_chat.as_ref() == Some(&msg.chat_id);
                 let entry = self.messages.entry(msg.chat_id.clone()).or_default();
                 upsert_message_vec(entry, msg);
                 entry.sort_by_key(MessageItem::cursor);
+                visible
             }
             BackendEvent::MessageRemoved { chat, message_id } => {
+                let visible = self.active_chat.as_ref() == Some(&chat);
+                let mut removed = false;
                 if let Some(list) = self.messages.get_mut(&chat) {
+                    let before = list.len();
                     list.retain(|m| m.id != message_id);
+                    removed = list.len() != before;
                 }
+                visible && removed
             }
             BackendEvent::ReceiptChanged {
                 chat,
                 message_ids,
                 receipt,
             } => {
+                let mut any_changed = false;
                 if let Some(list) = self.messages.get_mut(&chat) {
                     for msg in list.iter_mut() {
                         if message_ids.contains(&msg.id) {
-                            msg.receipt = msg.receipt.advance(receipt);
+                            let next = msg.receipt.advance(receipt);
+                            if next != msg.receipt {
+                                msg.receipt = next;
+                                any_changed = true;
+                            }
                         }
                     }
                 }
+                any_changed && self.active_chat.as_ref() == Some(&chat)
             }
             BackendEvent::MediaUpdated {
                 chat,
                 message_id,
                 media,
             } => {
+                let mut updated = false;
                 if let Some(msg) = self.message_mut(&chat, &message_id)
                     && let Some(slot) = msg.kind.media_mut()
+                    && *slot != media
                 {
                     *slot = media;
+                    updated = true;
                 }
+                updated && self.active_chat.as_ref() == Some(&chat)
             }
             BackendEvent::SearchResults { request_id, hits } => {
                 if request_id == self.search_request_id {
                     self.search_hits = hits;
+                    true
+                } else {
+                    false
                 }
             }
             BackendEvent::PresenceChanged {
@@ -478,34 +566,53 @@ impl AppUiState {
                 name,
                 state,
             } => {
-                self.presences.insert(chat.clone(), state);
+                let prev = self.presences.insert(chat.clone(), state);
+                let mut typing_changed = false;
                 if let Some(summary) = self.chats.iter_mut().find(|c| c.id == chat) {
                     let label = name.unwrap_or_else(|| summary.title.clone());
                     match state {
                         PresenceState::Composing | PresenceState::Recording => {
                             if !summary.typing_users.contains(&label) {
                                 summary.typing_users.push(label);
+                                typing_changed = true;
                             }
                         }
                         _ => {
+                            let before = summary.typing_users.len();
                             summary.typing_users.retain(|u| u != &label);
+                            typing_changed = summary.typing_users.len() != before;
                         }
                     }
                 }
+                typing_changed || (self.active_chat.as_ref() == Some(&chat) && prev != Some(state))
             }
             BackendEvent::ContactInfoLoaded(info) => {
+                let visible = self.info_drawer_open
+                    || self
+                        .active_chat
+                        .as_ref()
+                        .is_some_and(|c| c.as_str() == info.id.as_str());
+                let changed = self.contacts.get(&info.id) != Some(&info);
                 self.contacts.insert(info.id.clone(), info);
+                changed && visible
             }
             BackendEvent::GroupInfoLoaded(info) => {
+                let visible = self.active_chat.as_ref() == Some(&info.id);
+                let changed = self.group_info.get(&info.id) != Some(&info);
                 self.group_info.insert(info.id.clone(), info);
+                changed && visible
             }
             BackendEvent::SettingsLoaded(settings) => {
+                if self.settings == settings {
+                    return false;
+                }
                 self.settings = settings;
+                true
             }
-            BackendEvent::Notify(_) => {
-            }
+            BackendEvent::Notify(_) => false,
             BackendEvent::Error { chat: _, message } => {
                 self.push_toast(message, true);
+                true
             }
         }
     }

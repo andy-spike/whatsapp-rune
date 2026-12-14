@@ -1,11 +1,17 @@
+use std::borrow::Cow;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
 use rune::tok::TextStyle;
-use rune::{Color, Cx, El, PointerPress, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{
+    Color, Cx, El, GrowthSpec, PointerPress, ScrollSpec, Tx, col, el, icon, memo, row, text,
+};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Spinner, glyphs};
 
 use crate::bridge::UiCommand;
 use crate::domain::{
-    ChatId, ChatSummary, MessageId, MessageItem, MessageKind, PresenceState, QuotedMessage,
-    ReceiptState, UserId,
+    ChatId, ChatSummary, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind,
+    PresenceState, QuotedMessage, ReceiptState, UserId,
 };
 use crate::theme::WhatsAppTheme;
 use crate::ui::composer::composer_view;
@@ -45,6 +51,7 @@ pub fn chat_pane_view(
     let Some(chat_id) = s.active_chat.clone() else {
         return empty_state(t);
     };
+    let scale = cx.env().scale;
     let summary = s.active_chat_summary();
     col()
         .key("chat-pane")
@@ -54,8 +61,8 @@ pub fn chat_pane_view(
         .grow(1.0)
         .shrink()
         .fill(t.chat_bg)
-        .child(header(s, t, &chat_id, summary))
-        .child(timeline(s, t, &chat_id))
+        .child(header(s, t, &chat_id, summary, scale))
+        .child(timeline(s, t, &chat_id, scale))
         .child(composer_view(s, t, cx, layer))
 }
 
@@ -125,6 +132,7 @@ fn header(
     t: &WhatsAppTheme,
     chat_id: &ChatId,
     summary: Option<&ChatSummary>,
+    scale: f32,
 ) -> El {
     let k = &t.kit;
     let title = summary.map_or_else(
@@ -166,7 +174,7 @@ fn header(
             &initials,
             avatar_path,
             40.0,
-            2.0,
+            scale,
         ))
         .child(info);
 
@@ -283,52 +291,233 @@ fn group_subtitle(s: &AppUiState, chat_id: &ChatId) -> String {
     }
 }
 
-fn timeline(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
+fn timeline(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId, scale: f32) -> El {
     let msgs = s.messages.get(chat_id).map(Vec::as_slice).unwrap_or(&[]);
     let is_group = s.is_active_chat_group();
-    let own = own_user_id(msgs);
+    let own = Rc::new(own_user_id(msgs));
     let now = now_ts();
     let has_more = s.has_more.get(chat_id).copied();
 
-    let mut list = col().key("chat/messages").w_full().pt(12.0).pb(16.0);
-    if msgs.is_empty() && has_more.is_none() {
-        list = list.child(
-            row()
-                .w_full()
-                .py(40.0)
-                .center()
-                .child(Spinner::new().build(&t.kit)),
-        );
+    let banner = if msgs.is_empty() && has_more.is_none() {
+        row()
+            .w_full()
+            .py(40.0)
+            .center()
+            .child(Spinner::new().build(&t.kit))
     } else if has_more != Some(false) && !msgs.is_empty() {
-        list = list.child(load_older(s, t, chat_id));
+        load_older(s, t, chat_id)
     } else {
-        list = list.child(encryption_notice(t));
-    }
+        encryption_notice(t)
+    };
 
-    for (i, msg) in msgs.iter().enumerate() {
-        let prev = i.checked_sub(1).map(|j| &msgs[j]);
-        let new_day = prev.is_none_or(|p| !same_local_day(p.timestamp, msg.timestamp));
-        if new_day {
-            list = list.child(date_divider(t, msg.timestamp, now));
-        }
-        let continued = !new_day
-            && prev.is_some_and(|p| {
-                p.sender_id == msg.sender_id
-                    && p.outgoing == msg.outgoing
-                    && !matches!(p.kind, MessageKind::System(_))
-                    && msg.timestamp - p.timestamp < 15 * 60
-            });
-        list = list.child(message_row(s, t, msg, is_group, continued, own.as_ref()));
-    }
-
-    col()
+    let mut scroll = col()
         .key(TIMELINE_KEY)
         .w_full()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
-        .child(list)
+        .child(col().w_full().pt(12.0).child(banner));
+
+    if msgs.is_empty() {
+        return scroll.child(col().key("chat/messages").w_full().pb(16.0));
+    }
+
+    let mut version_hasher = std::collections::hash_map::DefaultHasher::new();
+    chat_id.hash(&mut version_hasher);
+    for msg in msgs {
+        msg.id.hash(&mut version_hasher);
+    }
+    let version = version_hasher.finish();
+
+    let count = msgs.len();
+    let key_chat = chat_id.clone();
+    let build_chat = chat_id.clone();
+    let theme = Rc::new(t.clone());
+
+    scroll = scroll.child(
+        col()
+            .key("chat/messages")
+            .w_full()
+            .pb(16.0)
+            .growth(GrowthSpec::default())
+            .virtual_rows_version(version)
+            .virtual_rows(
+                count,
+                64.0,
+                move |s: &AppUiState, i| -> Cow<'_, str> {
+                    match s.messages.get(&key_chat).and_then(|list| list.get(i)) {
+                        Some(msg) => Cow::Owned(message_key(&msg.id)),
+                        None => Cow::Owned(format!("msg-missing-{i}")),
+                    }
+                },
+                move |s: &AppUiState, i| {
+                    let Some(list) = s.messages.get(&build_chat) else {
+                        return el().h(64.0);
+                    };
+                    let Some(msg) = list.get(i) else {
+                        return el().h(64.0);
+                    };
+                    let prev = i.checked_sub(1).and_then(|j| list.get(j));
+                    let new_day =
+                        prev.is_none_or(|p| !same_local_day(p.timestamp, msg.timestamp));
+                    let continued = !new_day
+                        && prev.is_some_and(|p| {
+                            p.sender_id == msg.sender_id
+                                && p.outgoing == msg.outgoing
+                                && !matches!(p.kind, MessageKind::System(_))
+                                && msg.timestamp - p.timestamp < 15 * 60
+                        });
+                    let row_version = message_row_version(
+                        s,
+                        msg,
+                        &theme,
+                        is_group,
+                        new_day,
+                        continued,
+                        own.as_ref().as_ref(),
+                        scale,
+                        now,
+                    );
+                    memo(message_key(&msg.id), row_version, || {
+                        message_row(
+                            s,
+                            &theme,
+                            msg,
+                            is_group,
+                            new_day,
+                            continued,
+                            own.as_ref().as_ref(),
+                            scale,
+                            now,
+                        )
+                    })
+                },
+            ),
+    );
+    scroll
+}
+
+#[allow(clippy::too_many_arguments)]
+fn message_row_version(
+    s: &AppUiState,
+    msg: &MessageItem,
+    t: &WhatsAppTheme,
+    is_group: bool,
+    new_day: bool,
+    continued: bool,
+    own: Option<&UserId>,
+    scale: f32,
+    now: i64,
+) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    msg.id.hash(&mut h);
+    msg.timestamp.hash(&mut h);
+    msg.sender_id.hash(&mut h);
+    msg.sender_name.hash(&mut h);
+    msg.outgoing.hash(&mut h);
+    msg.edited.hash(&mut h);
+    msg.deleted.hash(&mut h);
+    msg.starred.hash(&mut h);
+    msg.receipt.hash(&mut h);
+    if let Some(q) = &msg.reply_to {
+        q.message_id.hash(&mut h);
+        q.sender_name.hash(&mut h);
+        q.preview.hash(&mut h);
+    }
+    for r in &msg.reactions {
+        r.emoji.hash(&mut h);
+        r.sender_id.hash(&mut h);
+    }
+    hash_message_kind(&msg.kind, &mut h);
+    is_group.hash(&mut h);
+    new_day.hash(&mut h);
+    continued.hash(&mut h);
+    own.hash(&mut h);
+    (s.highlighted_message.as_ref() == Some(&msg.id)).hash(&mut h);
+    (s.playing_audio.as_ref() == Some(&(msg.chat_id.clone(), msg.id.clone()))).hash(&mut h);
+    t.dark.hash(&mut h);
+    scale.to_bits().hash(&mut h);
+    s.image_cache.is_some().hash(&mut h);
+    if new_day {
+        (now / 3600).hash(&mut h);
+    }
+    h.finish()
+}
+
+fn hash_media_meta(media: &MediaMeta, h: &mut impl Hasher) {
+    media.mime_type.hash(h);
+    media.size_bytes.hash(h);
+    media.width.hash(h);
+    media.height.hash(h);
+    media.local_path.hash(h);
+    media.thumbnail_path.hash(h);
+    match &media.status {
+        MediaStatus::NotDownloaded => 0u8.hash(h),
+        MediaStatus::Downloading(p) => {
+            1u8.hash(h);
+            ((p.clamp(0.0, 1.0) * 100.0).round() as u32).hash(h);
+        }
+        MediaStatus::Ready => 2u8.hash(h),
+        MediaStatus::Failed(err) => {
+            3u8.hash(h);
+            err.hash(h);
+        }
+    }
+}
+
+fn hash_message_kind(kind: &MessageKind, h: &mut impl Hasher) {
+    match kind {
+        MessageKind::Text(body) => {
+            0u8.hash(h);
+            body.hash(h);
+        }
+        MessageKind::Image { media, caption } => {
+            1u8.hash(h);
+            hash_media_meta(media, h);
+            caption.hash(h);
+        }
+        MessageKind::Video {
+            media,
+            caption,
+            duration_secs,
+        } => {
+            2u8.hash(h);
+            hash_media_meta(media, h);
+            caption.hash(h);
+            duration_secs.hash(h);
+        }
+        MessageKind::Audio {
+            media,
+            duration_secs,
+            ptt,
+            waveform,
+        } => {
+            3u8.hash(h);
+            hash_media_meta(media, h);
+            duration_secs.hash(h);
+            ptt.hash(h);
+            waveform.hash(h);
+        }
+        MessageKind::Document {
+            media,
+            file_name,
+            caption,
+        } => {
+            4u8.hash(h);
+            hash_media_meta(media, h);
+            file_name.hash(h);
+            caption.hash(h);
+        }
+        MessageKind::Sticker { media } => {
+            5u8.hash(h);
+            hash_media_meta(media, h);
+        }
+        MessageKind::System(body) => {
+            6u8.hash(h);
+            body.hash(h);
+        }
+    }
 }
 
 fn load_older(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
@@ -396,54 +585,68 @@ pub fn own_user_id(msgs: &[MessageItem]) -> Option<UserId> {
         .map(|m| m.sender_id.clone())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn message_row(
     s: &AppUiState,
     t: &WhatsAppTheme,
     msg: &MessageItem,
     is_group: bool,
+    new_day: bool,
     continued: bool,
     own: Option<&UserId>,
+    scale: f32,
+    now: i64,
 ) -> El {
     let key = message_key(&msg.id);
-    if let MessageKind::System(body) = &msg.kind
+    let inner = if let MessageKind::System(body) = &msg.kind
         && !msg.deleted
     {
-        return row().key(key).w_full().center().py(6.0).px(PANE_PX).child(
+        row().w_full().center().py(6.0).px(PANE_PX).child(
             el().px(12.0)
                 .py(5.0)
                 .radius(8.0)
                 .fill(t.header)
                 .max_w(BUBBLE_MAX_W)
                 .child(text(body.clone()).font(PILL).color(t.text_secondary).wrap()),
-        );
-    }
-
-    let mut stack = col().max_w(BUBBLE_MAX_W).shrink();
-    stack = if msg.outgoing {
-        stack.items_end()
+        )
     } else {
-        stack.self_start()
-    };
-    stack = stack.child(bubble(
-        s,
-        t,
-        msg,
-        is_group && !msg.outgoing && !continued,
-        continued,
-    ));
-    if let Some(reactions) = reactions_row(t, msg, own) {
-        stack = stack.child(reactions);
-    }
+        let mut stack = col().max_w(BUBBLE_MAX_W).shrink();
+        stack = if msg.outgoing {
+            stack.items_end()
+        } else {
+            stack.self_start()
+        };
+        stack = stack.child(bubble(
+            s,
+            t,
+            msg,
+            is_group && !msg.outgoing && !continued,
+            continued,
+            scale,
+        ));
+        if let Some(reactions) = reactions_row(t, msg, own) {
+            stack = stack.child(reactions);
+        }
 
-    let mut line = row()
-        .key(key)
-        .w_full()
-        .px(PANE_PX)
-        .pt(if continued { 2.0 } else { 8.0 });
-    if msg.outgoing {
-        line = line.justify_end();
+        let mut line = row()
+            .w_full()
+            .px(PANE_PX)
+            .pt(if continued { 2.0 } else { 8.0 });
+        if msg.outgoing {
+            line = line.justify_end();
+        }
+        line.child(stack)
+    };
+
+    if new_day {
+        col()
+            .key(key)
+            .w_full()
+            .child(date_divider(t, msg.timestamp, now))
+            .child(inner)
+    } else {
+        inner.key(key)
     }
-    line.child(stack)
 }
 
 fn bubble(
@@ -452,6 +655,7 @@ fn bubble(
     msg: &MessageItem,
     show_sender: bool,
     continued: bool,
+    scale: f32,
 ) -> El {
     let sticker = matches!(msg.kind, MessageKind::Sticker { .. }) && !msg.deleted;
     let fill = if sticker {
@@ -548,7 +752,7 @@ fn bubble(
             .child(formatted_body(t, body))
             .child(footer.self_end()),
         _ => b
-            .child(crate::ui::media::rich_media_body(msg, s, t))
+            .child(crate::ui::media::rich_media_body_scaled(msg, s, t, scale))
             .child(footer.self_end()),
     }
 }

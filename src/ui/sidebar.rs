@@ -5,7 +5,7 @@ use std::rc::Rc;
 use rune::tok::type_;
 use rune::{
     Color, Cx, El, GrowthSpec, Icon, PointerPress, ScrollSpec, TextEdit, TextStyle, col, el, icon,
-    oklch, row, text,
+    memo, oklch, row, text,
 };
 use rune_kit::{IconButton, IconButtonVariant, Progress, TextInput, glyphs};
 
@@ -275,7 +275,6 @@ fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for &i in &order {
         s.chats[i].id.hash(&mut hasher);
-        s.chats[i].avatar_path.hash(&mut hasher);
     }
     let version = hasher.finish();
 
@@ -309,11 +308,43 @@ fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
                         }
                     },
                     move |s: &AppUiState, i| match order.get(i).and_then(|&idx| s.chats.get(idx)) {
-                        Some(chat) => chat_row(s, chat, &theme, scale, now),
+                        Some(chat) => {
+                            let row_key = chat_row_key(chat);
+                            let row_version = chat_row_version(s, chat, &theme, scale, now);
+                            memo(row_key, row_version, || chat_row(s, chat, &theme, scale, now))
+                        }
                         None => el().h(ROW_HEIGHT),
                     },
                 ),
         )
+}
+
+fn chat_row_version(
+    s: &AppUiState,
+    chat: &ChatSummary,
+    t: &WhatsAppTheme,
+    scale: f32,
+    now: i64,
+) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    chat.id.hash(&mut h);
+    chat.title.hash(&mut h);
+    chat.initials.hash(&mut h);
+    chat.avatar_path.hash(&mut h);
+    chat.last_message_preview.hash(&mut h);
+    chat.last_message_ts.hash(&mut h);
+    chat.last_message_outgoing.hash(&mut h);
+    chat.last_receipt.hash(&mut h);
+    chat.unread_count.hash(&mut h);
+    chat.pinned.hash(&mut h);
+    chat.is_muted(now).hash(&mut h);
+    chat.typing_users.hash(&mut h);
+    (s.active_chat.as_ref() == Some(&chat.id)).hash(&mut h);
+    t.dark.hash(&mut h);
+    scale.to_bits().hash(&mut h);
+    s.image_cache.is_some().hash(&mut h);
+    (now / 60).hash(&mut h);
+    h.finish()
 }
 
 pub(crate) fn chat_row_key(chat: &ChatSummary) -> String {

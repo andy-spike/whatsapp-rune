@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -69,6 +71,10 @@ fn push(out: &mut Vec<InlineSpan>, span: InlineSpan) {
 }
 
 fn parse_links(text: &str, out: &mut Vec<InlineSpan>) {
+    if !text.contains('.') && !text.contains("://") {
+        parse_markers(text, out);
+        return;
+    }
     let mut finder = LinkFinder::new();
     finder.kinds(&[LinkKind::Url]).url_must_have_scheme(false);
     let mut last = 0;
@@ -85,6 +91,10 @@ fn is_marker(c: char) -> bool {
 }
 
 fn parse_markers(text: &str, out: &mut Vec<InlineSpan>) {
+    if !text.contains(['*', '_', '~', '`']) {
+        push(out, InlineSpan::Plain(text.to_owned()));
+        return;
+    }
     let mut plain_from = 0;
     let mut i = 0;
     while i < text.len() {
@@ -275,25 +285,30 @@ pub(crate) fn format_last_seen_in(ts: i64, now_ts: i64, tz: &TimeZone) -> String
     }
 }
 
+fn system_tz() -> &'static TimeZone {
+    static TZ: OnceLock<TimeZone> = OnceLock::new();
+    TZ.get_or_init(TimeZone::system)
+}
+
 pub fn format_time(ts: i64) -> String {
-    format_time_in(ts, &TimeZone::system())
+    format_time_in(ts, system_tz())
 }
 
 pub fn format_chat_timestamp(ts: i64, now_ts: i64) -> String {
-    format_chat_timestamp_in(ts, now_ts, &TimeZone::system())
+    format_chat_timestamp_in(ts, now_ts, system_tz())
 }
 
 pub fn format_date_divider(ts: i64, now_ts: i64) -> String {
-    format_date_divider_in(ts, now_ts, &TimeZone::system())
+    format_date_divider_in(ts, now_ts, system_tz())
 }
 
 pub fn format_last_seen(ts: i64, now_ts: i64) -> String {
-    format_last_seen_in(ts, now_ts, &TimeZone::system())
+    format_last_seen_in(ts, now_ts, system_tz())
 }
 
 pub fn same_local_day(a: i64, b: i64) -> bool {
-    let tz = TimeZone::system();
-    local_date(a, &tz).is_some() && local_date(a, &tz) == local_date(b, &tz)
+    let tz = system_tz();
+    local_date(a, tz).is_some() && local_date(a, tz) == local_date(b, tz)
 }
 
 pub fn now_ts() -> i64 {

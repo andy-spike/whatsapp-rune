@@ -3,7 +3,6 @@ pub mod demo;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -48,7 +47,6 @@ pub struct DesktopRuntime {
     recording_secs: u32,
     hiding: bool,
     shut_down: bool,
-    images_dirty: Arc<AtomicBool>,
 }
 
 fn with_runtime<R>(f: impl FnOnce(&mut DesktopRuntime) -> R) -> Option<R> {
@@ -117,11 +115,8 @@ pub fn start(handle: AppHandle<AppUiState>) {
     };
     let mut playback = AudioPlayback::new();
     playback.set_waker(wake.clone());
-    let images_dirty = Arc::new(AtomicBool::new(false));
-    let image_wake_dirty = images_dirty.clone();
     let image_wake_handle = handle.clone();
     let image_wake: rune::Waker = Arc::new(move || {
-        image_wake_dirty.store(true, Ordering::Release);
         image_wake_handle.wake();
     });
 
@@ -143,7 +138,6 @@ pub fn start(handle: AppHandle<AppUiState>) {
             recording_secs: 0,
             hiding: false,
             shut_down: false,
-            images_dirty,
         });
     });
 
@@ -248,8 +242,7 @@ fn shutdown(s: &mut AppUiState) {
 
 impl DesktopRuntime {
     fn poll(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
-        let mut changed = self.images_dirty.swap(false, Ordering::AcqRel);
-        changed |= self.drain_backend(s);
+        let mut changed = self.drain_backend(s);
         changed |= self.drain_notifications(s);
         changed |= self.drain_tray(s, tx);
         changed |= self.sync_playback(s);
@@ -272,6 +265,7 @@ impl DesktopRuntime {
         if !app_bridge.drain_events(&mut self.events) {
             return false;
         }
+        let mut changed = false;
         for event in self.events.drain(..) {
             if let BackendEvent::Notify(payload) = &event
                 && let Some(n) = &self.notifier
@@ -279,12 +273,12 @@ impl DesktopRuntime {
                 n.post(payload, s.active_chat.as_ref(), s.window_focused, &s.settings);
             }
             let logged_out = matches!(event, BackendEvent::LoggedOut);
-            s.apply_event(event);
+            changed |= s.apply_event(event);
             if logged_out {
                 s.dispatch(UiCommand::Connect);
             }
         }
-        true
+        changed
     }
 
     fn drain_notifications(&mut self, s: &mut AppUiState) -> bool {

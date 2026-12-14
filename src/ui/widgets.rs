@@ -77,6 +77,7 @@ pub(crate) fn photo_avatar(
         );
     if let (Some(cache), Some(path)) = (s.image_cache.as_ref(), avatar_path) {
         let image = cache.file_scaled(path, size, scale);
+        s.pin_image(&image);
         if image.error().is_none() {
             avatar = avatar.child(
                 el().absolute(0.0, 0.0)

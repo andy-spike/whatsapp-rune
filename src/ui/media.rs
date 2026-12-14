@@ -1,6 +1,4 @@
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use rune::tok::TextStyle;
 use rune::{Color, El, Icon, Image, Key, LoopSpec, SurfaceFit, col, el, icon, row, text};
@@ -47,10 +45,19 @@ pub static TRASH_ICON: Icon = Icon {
 };
 
 pub fn rich_media_body(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme) -> El {
+    rich_media_body_scaled(msg, s, t, 2.0)
+}
+
+pub fn rich_media_body_scaled(
+    msg: &MessageItem,
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    scale: f32,
+) -> El {
     match &msg.kind {
         MessageKind::Image { media, caption } => with_caption(
             t,
-            image_frame(msg, s, t, media, caption),
+            image_frame(msg, s, t, media, caption, scale),
             caption,
             IMAGE_MAX.0,
         ),
@@ -60,7 +67,7 @@ pub fn rich_media_body(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme) -> 
             duration_secs,
         } => with_caption(
             t,
-            video_frame(msg, s, t, media, *duration_secs),
+            video_frame(msg, s, t, media, *duration_secs, scale),
             caption,
             IMAGE_MAX.0,
         ),
@@ -75,7 +82,7 @@ pub fn rich_media_body(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme) -> 
             file_name,
             caption,
         } => with_caption(t, document_card(msg, t, media, file_name), caption, CARD_W),
-        MessageKind::Sticker { media } => sticker_frame(msg, s, t, media),
+        MessageKind::Sticker { media } => sticker_frame(msg, s, t, media, scale),
         MessageKind::Text(body) | MessageKind::System(body) => formatted_body(t, body),
     }
 }
@@ -106,27 +113,18 @@ fn ready_path(media: &MediaMeta) -> Option<&PathBuf> {
     }
 }
 
-struct LazyFile(PathBuf);
-
-impl From<LazyFile> for Arc<[u8]> {
-    fn from(file: LazyFile) -> Self {
-        std::fs::read(&file.0).unwrap_or_default().into()
-    }
-}
-
-fn path_key(path: &Path) -> [u8; 32] {
-    let mut key = [0u8; 32];
-    for (i, chunk) in key.chunks_mut(8).enumerate() {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (i as u64, "wa-media", path).hash(&mut h);
-        chunk.copy_from_slice(&h.finish().to_le_bytes());
-    }
-    key
-}
-
-fn load_image(s: &AppUiState, path: &Path) -> Option<Image> {
+fn load_image_scaled(s: &AppUiState, path: &Path, size_pt: f32, scale: f32) -> Option<Image> {
     let cache = s.image_cache.as_ref()?;
-    Some(cache.load_keyed(path_key(path), LazyFile(path.to_path_buf())))
+    let image = cache.file_scaled(path, size_pt, scale);
+    s.pin_image(&image);
+    Some(image)
+}
+
+fn load_image_full(s: &AppUiState, path: &Path) -> Option<Image> {
+    let cache = s.image_cache.as_ref()?;
+    let image = cache.file(path, 1024.0, 2.0);
+    s.pin_image(&image);
+    Some(image)
 }
 
 fn natural_size(media: &MediaMeta, image: Option<&Image>) -> Option<(f32, f32)> {
@@ -222,11 +220,11 @@ fn frame(t: &WhatsAppTheme, key: String, (w, h): (f32, f32)) -> El {
         .border(1.0, t.bubble_border)
 }
 
-fn photo_layer(image: &Image) -> El {
+fn photo_layer(image: &Image, fit: SurfaceFit) -> El {
     el().absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .pixels_fit(image.pixels(), SurfaceFit::Fill)
+        .pixels_fit(image.pixels(), fit)
 }
 
 fn open_lightbox(
@@ -252,18 +250,21 @@ fn image_frame(
     t: &WhatsAppTheme,
     media: &MediaMeta,
     caption: &Option<String>,
+    scale: f32,
 ) -> El {
     let ready = ready_path(media).cloned();
     let source = ready.as_ref().or(media.thumbnail_path.as_ref());
-    let image = source.and_then(|p| load_image(s, p));
-    let size = fit_box(
-        natural_size(media, image.as_ref()),
-        IMAGE_MAX,
-        (140.0, 96.0),
-    );
+    let image = source.and_then(|p| load_image_scaled(s, p, IMAGE_MAX.0.max(IMAGE_MAX.1), scale));
+    let natural = natural_size(media, image.as_ref());
+    let fit = if natural.is_some() {
+        SurfaceFit::Fill
+    } else {
+        SurfaceFit::Fit
+    };
+    let size = fit_box(natural, IMAGE_MAX, (140.0, 96.0));
     let mut tile = frame(t, format!("media/{}", msg.id), size);
     match &image {
-        Some(img) => tile = tile.child(photo_layer(img)),
+        Some(img) => tile = tile.child(photo_layer(img, fit)),
         None => {
             tile = tile.child(icon(&IMAGE_ICON, 40.0).color(t.text_secondary.alpha(0.55)));
         }
@@ -292,10 +293,16 @@ fn image_frame(
     tile
 }
 
-fn sticker_frame(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, media: &MediaMeta) -> El {
+fn sticker_frame(
+    msg: &MessageItem,
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    media: &MediaMeta,
+    scale: f32,
+) -> El {
     let image = ready_path(media)
         .or(media.thumbnail_path.as_ref())
-        .and_then(|p| load_image(s, p));
+        .and_then(|p| load_image_scaled(s, p, STICKER_MAX, scale));
     let size = fit_box(
         natural_size(media, image.as_ref()),
         (STICKER_MAX, STICKER_MAX),
@@ -337,9 +344,19 @@ fn video_frame(
     t: &WhatsAppTheme,
     media: &MediaMeta,
     duration: Option<u32>,
+    scale: f32,
 ) -> El {
-    let poster = media.thumbnail_path.as_ref().and_then(|p| load_image(s, p));
-    let natural = natural_size(media, poster.as_ref()).or(Some((16.0, 9.0)));
+    let poster = media
+        .thumbnail_path
+        .as_ref()
+        .and_then(|p| load_image_scaled(s, p, IMAGE_MAX.0.max(IMAGE_MAX.1), scale));
+    let known = natural_size(media, poster.as_ref());
+    let fit = if known.is_some() {
+        SurfaceFit::Fill
+    } else {
+        SurfaceFit::Fit
+    };
+    let natural = known.or(Some((16.0, 9.0)));
     let size = fit_box(
         natural.map(|(w, h)| {
             let k = IMAGE_MAX.0 / w;
@@ -350,7 +367,7 @@ fn video_frame(
     );
     let mut tile = frame(t, format!("media/{}", msg.id), size).fill(Color::BLACK.alpha(0.82));
     if let Some(img) = &poster {
-        tile = tile.child(photo_layer(img)).child(
+        tile = tile.child(photo_layer(img, fit)).child(
             el().absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
@@ -700,7 +717,7 @@ fn lightbox_top_bar(path: &Path) -> El {
 }
 
 fn lightbox_viewport(s: &AppUiState, path: &Path, zoom: f32) -> El {
-    let child = match load_image(s, path) {
+    let child = match load_image_full(s, path) {
         Some(img) => el()
             .key("lightbox-image")
             .w_full()
@@ -1157,7 +1174,7 @@ mod tests {
                 caption: None,
             },
         )]);
-        rt.update(|s, _| s.image_cache = Some(rune::ImageCache::new(Arc::new(|| {}))));
+        rt.update(|s, _| s.image_cache = Some(rune::ImageCache::new(std::sync::Arc::new(|| {}))));
         rt.frame(0.1);
         assert!(has(&rt, "media/img"));
         rt.click("media/img");

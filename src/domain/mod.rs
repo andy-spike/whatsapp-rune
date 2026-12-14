@@ -249,7 +249,7 @@ pub struct Reaction {
     pub sender_name: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ReceiptState {
     #[default]
     Pending,

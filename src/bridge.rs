@@ -150,6 +150,7 @@ pub enum UiCommand {
 pub enum BackendEvent {
     ConnectionChanged(ConnectionState),
     Auth(AuthPrompt),
+    OwnUserLoaded(UserId),
     LoggedOut,
 
     ChatsLoaded {
@@ -157,6 +158,10 @@ pub enum BackendEvent {
         chats: Vec<ChatSummary>,
     },
     ChatUpserted(ChatSummary),
+    ChatMerged {
+        from: ChatId,
+        into: ChatSummary,
+    },
     ChatRemoved(ChatId),
 
     MessagesLoaded {

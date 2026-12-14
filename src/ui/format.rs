@@ -216,7 +216,11 @@ pub fn render_formatted_text(
         }
     }
     let has_links = !links.is_empty();
-    let mut e = rich(content, styles).font(MESSAGE_TEXT).color(text_color);
+    let mut e = rich(content, styles)
+        .font(MESSAGE_TEXT)
+        .color(text_color)
+        .wrap_anywhere()
+        .selectable(true);
     if !strikes.is_empty() {
         e = e.strikes(strikes);
     }

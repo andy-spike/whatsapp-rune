@@ -7,7 +7,7 @@ pub mod recorder;
 pub use audio::{AudioPlayback, PlaybackStatus};
 pub use cache::{
     WAVEFORM_BINS, compute_waveform, infer_outgoing_kind, open_externally, prune_cache,
-    save_temp_attachment, touch,
+    prune_cache_paths, save_temp_attachment, touch,
 };
 pub use recorder::{RecordedVoiceNote, RecordingPhase, RecordingStatus, VoiceRecorder};
 

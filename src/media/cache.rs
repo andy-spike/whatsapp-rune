@@ -123,6 +123,10 @@ pub fn touch(path: &Path) -> Result<()> {
 }
 
 pub fn prune_cache(cache_dir: &Path, max_bytes: u64) -> Result<usize> {
+    Ok(prune_cache_paths(cache_dir, max_bytes)?.len())
+}
+
+pub fn prune_cache_paths(cache_dir: &Path, max_bytes: u64) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut dirs = vec![cache_dir.to_path_buf()];
     while let Some(dir) = dirs.pop() {
@@ -146,13 +150,13 @@ pub fn prune_cache(cache_dir: &Path, max_bytes: u64) -> Result<usize> {
     }
     let mut total: u64 = files.iter().map(|f| f.2).sum();
     files.sort();
-    let mut removed = 0;
+    let mut removed = Vec::new();
     for (_, path, len) in files {
         if total <= max_bytes {
             break;
         }
-        match fs::remove_file(path) {
-            Ok(()) => removed += 1,
+        match fs::remove_file(&path) {
+            Ok(()) => removed.push(path),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => continue,
         }

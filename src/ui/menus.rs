@@ -28,6 +28,7 @@ pub fn overlays_view(
     context_menu_overlay(s, t, layer);
     reaction_picker_overlay(s, t, layer);
     forward_dialog_overlay(s, t, layer);
+    delete_confirm_overlays(s, t, layer);
     toast_overlay(s, t, layer);
 }
 
@@ -109,6 +110,7 @@ fn context_menu_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
     let mut m = context_menu("ctx-menu", el(), Some(menu.at))
         .label(label)
         .min_width(200.0)
+        .modal_secondary_repost(true)
         .on_close(close_menu);
     for entry in items {
         m = match entry {
@@ -162,6 +164,7 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
         let id = chat.clone();
         if c.unread_count > 0 {
             items.push(Some(menu_action("Mark as read", "ctx-read", move |s| {
+                s.manually_marked_unread.remove(&id);
                 if let Some(c) = s.chat_mut(&id) {
                     c.unread_count = 0;
                 }
@@ -169,6 +172,7 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
             })));
         } else {
             items.push(Some(menu_action("Mark as unread", "ctx-unread", move |s| {
+                s.manually_marked_unread.insert(id.clone());
                 s.dispatch(UiCommand::MarkUnread { chat: id.clone() });
             })));
         }
@@ -178,7 +182,7 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
     let id = chat.clone();
     items.push(Some(
         menu_action("Delete chat", "ctx-delete-chat", move |s| {
-            s.dispatch(UiCommand::DeleteChat { chat: id.clone() });
+            s.confirm_delete_chat = Some(id.clone());
         })
         .danger(true),
     ));
@@ -199,9 +203,10 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
             preview: m.kind.preview(),
         };
         items.push(Some(menu_action("Reply", "ctx-reply", move |s| {
-            s.editing_message = None;
+            s.cancel_edit_preserving_draft();
             s.reply_to = Some(quote.clone());
             s.composer_draft.focused = true;
+            s.pending_focus_composer = true;
         })));
 
         let (c, i) = (chat.clone(), id.clone());
@@ -246,33 +251,50 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         ));
     }
 
-    if outgoing && !deleted && let Some(body) = body {
+    let can_edit_kind = msg.is_some_and(|m| {
+        matches!(
+            m.kind,
+            MessageKind::Text(_) | MessageKind::Image { .. } | MessageKind::Video { .. }
+        )
+    });
+    if outgoing && !deleted && can_edit_kind && let Some(body) = body {
         let (c, i) = (chat.clone(), id.clone());
         items.push(Some(menu_action("Edit", "ctx-edit", move |s| {
-            s.reply_to = None;
+            if s.editing_message.is_none() {
+                s.stashed_draft_for_edit = Some(s.composer_draft.text.clone());
+                s.stashed_reply_for_edit = s.reply_to.take();
+            } else {
+                s.reply_to = None;
+            }
             s.editing_message = Some((c.clone(), i.clone()));
             s.composer_draft = TextEdit::new(body.clone());
             s.composer_draft.focused = true;
+            s.pending_focus_composer = true;
         })));
     }
 
     if !items.is_empty() {
         items.push(None);
     }
-    let delete_item = |label: &'static str, key: &'static str, for_everyone: bool| {
-        let (c, i) = (chat.clone(), id.clone());
-        menu_action(label, key, move |s| {
+    let (c, i) = (chat.clone(), id.clone());
+    items.push(Some(
+        menu_action("Delete for me", "ctx-delete-me", move |s| {
             s.dispatch(UiCommand::DeleteMessage {
                 chat: c.clone(),
                 message_id: i.clone(),
-                for_everyone,
+                for_everyone: false,
             });
         })
-        .danger(true)
-    };
-    items.push(Some(delete_item("Delete for me", "ctx-delete-me", false)));
+        .danger(true),
+    ));
     if outgoing && !deleted {
-        items.push(Some(delete_item("Delete for everyone", "ctx-delete-all", true)));
+        let (c, i) = (chat.clone(), id.clone());
+        items.push(Some(
+            menu_action("Delete for everyone", "ctx-delete-all", move |s| {
+                s.confirm_delete_for_everyone = Some((c.clone(), i.clone()));
+            })
+            .danger(true),
+        ));
     }
     items
 }
@@ -285,7 +307,10 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
     let Some((chat, id)) = &s.reaction_picker_for else {
         return;
     };
-    let own = s.messages.get(chat).and_then(|l| own_user_id(l));
+    let own = s
+        .own_user_id
+        .clone()
+        .or_else(|| s.messages.get(chat).and_then(|l| own_user_id(l)));
     let current = s.message(chat, id).and_then(|m| {
         m.reactions
             .iter()
@@ -520,13 +545,122 @@ fn forward_row(s: &AppUiState, chat: &ChatSummary, checked: bool, t: &WhatsAppTh
         .on_press(toggle(id.clone()))
         .child(chat_avatar(s, chat, t, 32.0, 2.0))
         .child(
-            el().grow(1.0).shrink().min_w(0.0).child(
-                Checkbox::new(checked)
-                    .label(chat.title.clone())
-                    .on_toggle(toggle(id))
-                    .build(&t.kit),
-            ),
+            Checkbox::new(checked)
+                .label(chat.title.clone())
+                .hide_label()
+                .on_toggle(toggle(id))
+                .build(&t.kit),
         )
+        .child(
+            text(chat.title.clone())
+                .font(TextStyle::new(14.0, 500.0))
+                .color(t.text)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+}
+
+fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let k = &t.kit;
+    if let Some(chat_id) = s.confirm_delete_chat.clone() {
+        let title = s
+            .chats
+            .iter()
+            .find(|c| c.id == chat_id)
+            .map_or_else(|| "this chat".to_owned(), |c| format!("“{}”", c.title));
+        let confirm_id = chat_id.clone();
+        let footer = row()
+            .w_full()
+            .gap(8.0)
+            .child(el().grow(1.0))
+            .child(
+                el().key("cancel-delete-chat").child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut AppUiState| s.confirm_delete_chat = None)
+                        .build(k),
+                ),
+            )
+            .child(
+                el().key("confirm-delete-chat").child(
+                    Button::new("Delete chat")
+                        .variant(ButtonVariant::Danger)
+                        .on_press(move |s: &mut AppUiState| {
+                            s.confirm_delete_chat = None;
+                            s.dispatch(UiCommand::DeleteChat {
+                                chat: confirm_id.clone(),
+                            });
+                        })
+                        .build(k),
+                ),
+            );
+        Dialog::new("confirm-delete-chat-dialog", "Delete chat?")
+            .open(true)
+            .width(400.0)
+            .fit()
+            .body_padded(true)
+            .child(
+                text(format!(
+                    "Delete {title} and its message history for you across your linked devices?"
+                ))
+                .font(TextStyle::new(13.5, 400.0))
+                .color(t.text_secondary)
+                .wrap_anywhere()
+                .max_lines(5)
+                .w_full(),
+            )
+            .footer(footer)
+            .on_close(|s: &mut AppUiState| s.confirm_delete_chat = None)
+            .build(k, layer);
+    }
+
+    if let Some((chat_id, msg_id)) = s.confirm_delete_for_everyone.clone() {
+        let footer = row()
+            .w_full()
+            .gap(8.0)
+            .child(el().grow(1.0))
+            .child(
+                el().key("cancel-delete-msg").child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut AppUiState| s.confirm_delete_for_everyone = None)
+                        .build(k),
+                ),
+            )
+            .child(
+                el().key("confirm-delete-msg").child(
+                    Button::new("Delete for everyone")
+                        .variant(ButtonVariant::Danger)
+                        .on_press(move |s: &mut AppUiState| {
+                            s.confirm_delete_for_everyone = None;
+                            s.dispatch(UiCommand::DeleteMessage {
+                                chat: chat_id.clone(),
+                                message_id: msg_id.clone(),
+                                for_everyone: true,
+                            });
+                        })
+                        .build(k),
+                ),
+            );
+        Dialog::new("confirm-delete-msg-dialog", "Delete for everyone?")
+            .open(true)
+            .width(400.0)
+            .fit()
+            .body_padded(true)
+            .child(
+                text("This message will be removed for everyone in this chat.")
+                    .font(TextStyle::new(13.5, 400.0))
+                    .color(t.text_secondary)
+                    .wrap_anywhere()
+                    .max_lines(4)
+                    .w_full(),
+            )
+            .footer(footer)
+            .on_close(|s: &mut AppUiState| s.confirm_delete_for_everyone = None)
+            .build(k, layer);
+    }
 }
 
 fn toast_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
@@ -534,7 +668,7 @@ fn toast_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         return;
     }
     let k = &t.kit;
-    let mut region = ToastRegion::new().pin(None, None, Some(20.0), Some(20.0));
+    let mut region = ToastRegion::new().pin(None, Some(68.0), Some(20.0), None);
     for entry in &s.toasts {
         let id = entry.id;
         let (glyph, tint) = if entry.is_error {
@@ -601,6 +735,7 @@ mod tests {
             edited: false,
             deleted: false,
             starred: false,
+            forwarded: false,
         }
     }
 
@@ -722,6 +857,9 @@ mod tests {
         reopen(&mut rt, ContextMenuTarget::Chat(ChatId::new(CHAT)));
         assert!(has_key(&rt, "ctx-unmute"));
         click(&mut rt, "ctx-delete-chat");
+        assert_eq!(rt.state.confirm_delete_chat, Some(ChatId::new(CHAT)));
+        assert!(rt.state.dispatched_commands.last() != Some(&UiCommand::DeleteChat { chat: ChatId::new(CHAT) }));
+        click(&mut rt, "confirm-delete-chat");
         assert_eq!(
             rt.state.dispatched_commands.last(),
             Some(&UiCommand::DeleteChat {
@@ -801,6 +939,12 @@ mod tests {
 
         reopen(&mut rt, message_target("out1"));
         click(&mut rt, "ctx-delete-all");
+        assert_eq!(
+            rt.state.confirm_delete_for_everyone,
+            Some((ChatId::new(CHAT), MessageId::new("out1")))
+        );
+        assert!(rt.state.dispatched_commands.is_empty());
+        click(&mut rt, "confirm-delete-msg");
         assert_eq!(
             rt.state.dispatched_commands,
             vec![UiCommand::DeleteMessage {

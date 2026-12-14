@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -43,6 +44,7 @@ struct Session {
     outbox: mpsc::UnboundedSender<Job>,
     outbox_task: JoinHandle<()>,
     ended: bool,
+    disconnected: bool,
 }
 
 type Downloads = Arc<Mutex<HashSet<(ChatId, MessageId)>>>;
@@ -55,7 +57,10 @@ struct Worker {
     generation: u64,
     tasks: JoinSet<()>,
     downloads: Downloads,
-    avatar_checked: HashSet<ChatId>,
+    avatar_checked: Arc<Mutex<HashSet<ChatId>>>,
+    avatar_in_flight: Arc<Mutex<HashSet<(ChatId, bool)>>>,
+    group_info_in_flight: Arc<Mutex<HashSet<ChatId>>>,
+    pairing_in_flight: Arc<AtomicBool>,
     avatar_permits: Arc<Semaphore>,
     online: bool,
     open_chat: Option<ChatId>,
@@ -63,6 +68,7 @@ struct Worker {
 
 pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bridge: WorkerBridge) {
     let core = Arc::new(Core::new(store, bridge.sink(), config.media_cache_dir));
+    let _ = core.checked(core.store.fail_all_pending_outgoing());
     core.emit(BackendEvent::SettingsLoaded(core.settings()));
     core.load_chats(ChatFilter::All);
 
@@ -75,7 +81,10 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         generation: 0,
         tasks: JoinSet::new(),
         downloads: Downloads::default(),
-        avatar_checked: HashSet::new(),
+        avatar_checked: Arc::new(Mutex::new(HashSet::new())),
+        avatar_in_flight: Arc::new(Mutex::new(HashSet::new())),
+        group_info_in_flight: Arc::new(Mutex::new(HashSet::new())),
+        pairing_in_flight: Arc::new(AtomicBool::new(false)),
         avatar_permits: Arc::new(Semaphore::new(AVATAR_CONCURRENCY)),
         online: false,
         open_chat: None,
@@ -252,6 +261,7 @@ async fn start_session(
         outbox,
         outbox_task,
         ended: false,
+        disconnected: false,
     })
 }
 
@@ -325,19 +335,45 @@ impl Worker {
                 .get_chat(&chat)
                 .and_then(|c| c.avatar_path)
                 .is_some_and(|p| p.is_file());
-            if has_file || !self.avatar_checked.insert(chat.clone()) {
+            if has_file || !lock(&self.avatar_checked).insert(chat.clone()) {
                 return;
             }
         } else {
-            self.avatar_checked.insert(chat.clone());
+            lock(&self.avatar_checked).insert(chat.clone());
+        }
+        if !lock(&self.avatar_in_flight).insert((chat.clone(), full)) {
+            return;
         }
         let core = self.core.clone();
         let permits = self.avatar_permits.clone();
+        let checked = self.avatar_checked.clone();
+        let in_flight = self.avatar_in_flight.clone();
         self.tasks.spawn(async move {
-            let Ok(_permit) = permits.acquire_owned().await else {
-                return;
-            };
-            actions::fetch_avatar(core, client, chat, full).await;
+            let _permit = permits.acquire_owned().await;
+            if _permit.is_ok() {
+                let ok = actions::fetch_avatar(core, client, chat.clone(), full).await;
+                if !ok {
+                    lock(&checked).remove(&chat);
+                }
+            } else {
+                lock(&checked).remove(&chat);
+            }
+            lock(&in_flight).remove(&(chat, full));
+        });
+    }
+
+    fn queue_group_info(&mut self, chat: ChatId) {
+        let Some(client) = self.client() else {
+            return;
+        };
+        if !lock(&self.group_info_in_flight).insert(chat.clone()) {
+            return;
+        }
+        let core = self.core.clone();
+        let in_flight = self.group_info_in_flight.clone();
+        self.tasks.spawn(async move {
+            actions::group_info(core, Some(client), chat.clone()).await;
+            lock(&in_flight).remove(&chat);
         });
     }
 
@@ -348,13 +384,28 @@ impl Worker {
         let Some(chats) = self.core.checked(self.core.store.list_chats(filter)) else {
             return;
         };
-        for chat in chats.into_iter().take(AVATAR_BATCH_LIMIT) {
+        let mut queued = 0usize;
+        for chat in chats {
+            if queued >= AVATAR_BATCH_LIMIT {
+                break;
+            }
+            let has_file = chat.avatar_path.as_ref().is_some_and(|p| p.is_file());
+            let already = lock(&self.avatar_checked).contains(&chat.id)
+                || lock(&self.avatar_in_flight).contains(&(chat.id.clone(), false));
+            if has_file || already {
+                continue;
+            }
             self.queue_avatar(chat.id, false, false);
+            queued += 1;
         }
     }
 
     async fn connect(&mut self) {
-        if self.session.as_ref().is_some_and(|s| !s.ended) {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| !s.ended && !s.disconnected)
+        {
             return;
         }
         if self.session.is_some() {
@@ -386,23 +437,63 @@ impl Worker {
         }
     }
 
+    fn fail_inflight_sends(&self) {
+        let stuck_sending: Vec<(String, ChatId)> = lock(&self.core.sending).drain().collect();
+        for (raw_id, chat) in stuck_sending {
+            let chat = self.core.resolve_merged(&chat);
+            let id = MessageId::new(raw_id);
+            if self
+                .core
+                .get_message(&chat, &id)
+                .is_some_and(|m| m.receipt == crate::domain::ReceiptState::Pending)
+            {
+                self.core
+                    .receipts(&chat, &[id], crate::domain::ReceiptState::Failed);
+            }
+        }
+    }
+
     async fn end_session(&mut self, drain: bool) {
+        self.pairing_in_flight.store(false, Ordering::SeqCst);
         let Some(session) = self.session.take() else {
             self.tasks.shutdown().await;
+            self.fail_inflight_sends();
             return;
         };
         let Session {
             client,
             handle,
             stop,
-            pump,
+            mut pump,
             outbox,
             mut outbox_task,
             ..
         } = session;
         self.tasks.shutdown().await;
-        lock(&self.downloads).clear();
-        self.avatar_checked.clear();
+        let stuck_downloads: Vec<(ChatId, MessageId)> =
+            lock(&self.downloads).drain().collect();
+        for (chat, id) in stuck_downloads {
+            let chat = self.core.resolve_merged(&chat);
+            let _ = self.core.checked(self.core.store.update_media(
+                &chat,
+                &id,
+                &crate::domain::MediaStatus::NotDownloaded,
+                None,
+                None,
+            ));
+            if let Some(msg) = self.core.get_message(&chat, &id)
+                && let Some(media) = msg.kind.media().cloned()
+            {
+                self.core.emit(BackendEvent::MediaUpdated {
+                    chat,
+                    message_id: id,
+                    media,
+                });
+            }
+        }
+        lock(&self.avatar_checked).clear();
+        lock(&self.avatar_in_flight).clear();
+        lock(&self.group_info_in_flight).clear();
         drop(outbox);
         if !drain
             || tokio::time::timeout(Duration::from_secs(5), &mut outbox_task)
@@ -411,8 +502,14 @@ impl Worker {
         {
             outbox_task.abort();
         }
+        self.fail_inflight_sends();
         let _ = stop.send(());
-        let _ = pump.await;
+        if tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut pump)
+            .await
+            .is_err()
+        {
+            pump.abort();
+        }
         drop(client);
         if tokio::time::timeout(SHUTDOWN_TIMEOUT, handle.shutdown())
             .await
@@ -457,33 +554,45 @@ impl Worker {
     async fn signal(&mut self, signal: Signal) {
         match signal {
             Signal::Connected => {
+                if let Some(session) = &mut self.session {
+                    session.disconnected = false;
+                }
                 let Some(client) = self.client() else {
                     return;
                 };
                 self.tasks
                     .spawn(actions::set_online(client.clone(), self.online));
+                self.tasks
+                    .spawn(actions::flush_pending_reads(self.core.clone(), client.clone()));
                 if let Some(chat) = self.open_chat.clone() {
                     self.tasks.spawn(actions::subscribe_presence(client, chat.clone()));
                     self.queue_avatar(chat, true, false);
                 }
                 self.queue_missing_avatars(ChatFilter::All);
             }
+            Signal::Disconnected => {
+                if let Some(session) = &mut self.session {
+                    session.disconnected = true;
+                }
+            }
             Signal::LoggedOut => self.logged_out().await,
             Signal::Ended => {
                 if let Some(session) = &mut self.session {
                     session.ended = true;
                 }
+                self.end_session(false).await;
             }
             Signal::AutoDownload(chat, id) => self.download(chat, id),
             Signal::RefreshAvatar { chat, removed } => {
                 if removed {
-                    self.avatar_checked.remove(&chat);
+                    lock(&self.avatar_checked).remove(&chat);
                     self.core.set_avatar(&chat, None);
                 } else {
                     self.queue_avatar(chat, false, true);
                 }
             }
             Signal::RefreshAvatars => self.queue_missing_avatars(ChatFilter::All),
+            Signal::FetchGroupInfo(chat) => self.queue_group_info(chat),
             Signal::Syncing { .. } => {}
         }
     }
@@ -496,11 +605,16 @@ impl Worker {
             )));
             return;
         }
+        if self.pairing_in_flight.swap(true, Ordering::SeqCst) {
+            return;
+        }
         self.connect().await;
         let Some(client) = self.client() else {
+            self.pairing_in_flight.store(false, Ordering::SeqCst);
             return;
         };
         let core = self.core.clone();
+        let in_flight = self.pairing_in_flight.clone();
         core.link_by_code(true);
         self.tasks.spawn(async move {
             let result = async {
@@ -520,12 +634,15 @@ impl Worker {
             match result.await {
                 Ok(code) => core.emit(BackendEvent::Auth(AuthPrompt::PairingCode { code })),
                 Err(error) => {
-                    core.link_by_code(false);
-                    core.emit(BackendEvent::Auth(AuthPrompt::Error(format!(
-                        "Could not get a pairing code: {error}"
-                    ))));
+                    if !error.to_ascii_lowercase().contains("already") {
+                        core.link_by_code(false);
+                        core.emit(BackendEvent::Auth(AuthPrompt::Error(format!(
+                            "Could not get a pairing code: {error}"
+                        ))));
+                    }
                 }
             }
+            in_flight.store(false, Ordering::SeqCst);
         });
     }
 
@@ -536,6 +653,7 @@ impl Worker {
             UiCommand::Connect => self.connect().await,
             UiCommand::RequestPairingCode { phone } => self.request_pairing_code(phone).await,
             UiCommand::CancelPairingCode => {
+                self.pairing_in_flight.store(false, Ordering::SeqCst);
                 if let Some(client) = client {
                     client.cancel_pair_code().await;
                 }
@@ -549,10 +667,25 @@ impl Worker {
                 self.queue_missing_avatars(filter);
             }
             UiCommand::OpenChat { chat } => {
+                let chat = core.resolve_merged(&chat);
                 self.open_chat = Some(chat.clone());
+                if let Some(summary) = core.get_chat(&chat) {
+                    core.emit_chat(summary);
+                }
                 if let Some(client) = client {
                     self.tasks
-                        .spawn(actions::subscribe_presence(client, chat.clone()));
+                        .spawn(actions::subscribe_presence(client.clone(), chat.clone()));
+                    if chat.as_str().ends_with("@g.us")
+                        && core.checked(core.store.get_group(&chat)).flatten().is_none()
+                    {
+                        let core_for_group = core.clone();
+                        let chat_for_group = chat.clone();
+                        self.tasks.spawn(actions::group_info(
+                            core_for_group,
+                            Some(client),
+                            chat_for_group,
+                        ));
+                    }
                 }
                 self.queue_avatar(chat, true, false);
             }

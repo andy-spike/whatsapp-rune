@@ -45,7 +45,7 @@ pub static TRASH_ICON: Icon = Icon {
 };
 
 pub fn rich_media_body(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme) -> El {
-    rich_media_body_scaled(msg, s, t, 2.0)
+    rich_media_body_scaled(msg, s, t, 2.0, IMAGE_MAX.0)
 }
 
 pub fn rich_media_body_scaled(
@@ -53,13 +53,17 @@ pub fn rich_media_body_scaled(
     s: &AppUiState,
     t: &WhatsAppTheme,
     scale: f32,
+    max_width: f32,
 ) -> El {
+    let media_w = max_width.max(140.0);
+    let img_max = IMAGE_MAX.0.min(media_w);
+    let card_w = CARD_W.min(media_w);
     match &msg.kind {
         MessageKind::Image { media, caption } => with_caption(
             t,
-            image_frame(msg, s, t, media, caption, scale),
+            image_frame(msg, s, t, media, caption, scale, img_max),
             caption,
-            IMAGE_MAX.0,
+            img_max,
         ),
         MessageKind::Video {
             media,
@@ -67,22 +71,27 @@ pub fn rich_media_body_scaled(
             duration_secs,
         } => with_caption(
             t,
-            video_frame(msg, s, t, media, *duration_secs, scale),
+            video_frame(msg, s, t, media, *duration_secs, scale, img_max),
             caption,
-            IMAGE_MAX.0,
+            img_max,
         ),
         MessageKind::Audio {
             media,
             duration_secs,
             ptt,
             waveform,
-        } => audio_card(msg, s, t, media, *duration_secs, *ptt, waveform),
+        } => audio_card(msg, s, t, media, *duration_secs, *ptt, waveform, card_w),
         MessageKind::Document {
             media,
             file_name,
             caption,
-        } => with_caption(t, document_card(msg, t, media, file_name), caption, CARD_W),
-        MessageKind::Sticker { media } => sticker_frame(msg, s, t, media, scale),
+        } => with_caption(
+            t,
+            document_card(s, msg, t, media, file_name, card_w),
+            caption,
+            card_w,
+        ),
+        MessageKind::Sticker { media } => sticker_frame(msg, s, t, media, scale, STICKER_MAX.min(media_w)),
         MessageKind::Text(body) | MessageKind::System(body) => formatted_body(t, body),
     }
 }
@@ -106,9 +115,12 @@ fn download(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
     }
 }
 
-fn ready_path(media: &MediaMeta) -> Option<&PathBuf> {
+fn ready_path<'a>(s: &AppUiState, media: &'a MediaMeta) -> Option<&'a PathBuf> {
     match media.status {
-        MediaStatus::Ready => media.local_path.as_ref(),
+        MediaStatus::Ready => media
+            .local_path
+            .as_ref()
+            .filter(|p| s.bridge.is_none() || p.is_file()),
         _ => None,
     }
 }
@@ -155,9 +167,14 @@ fn scrim_pill() -> El {
         .fill(Color::BLACK.alpha(0.5))
 }
 
-fn status_overlay(msg: &MessageItem, t: &WhatsAppTheme, media: &MediaMeta) -> Option<El> {
+fn status_overlay(
+    s: &AppUiState,
+    msg: &MessageItem,
+    t: &WhatsAppTheme,
+    media: &MediaMeta,
+) -> Option<El> {
     match &media.status {
-        MediaStatus::Ready if media.local_path.is_some() => None,
+        MediaStatus::Ready if ready_path(s, media).is_some() => None,
         MediaStatus::Downloading(p) => Some(
             col()
                 .center()
@@ -251,17 +268,18 @@ fn image_frame(
     media: &MediaMeta,
     caption: &Option<String>,
     scale: f32,
+    max_w: f32,
 ) -> El {
-    let ready = ready_path(media).cloned();
+    let ready = ready_path(s, media).cloned();
     let source = ready.as_ref().or(media.thumbnail_path.as_ref());
-    let image = source.and_then(|p| load_image_scaled(s, p, IMAGE_MAX.0.max(IMAGE_MAX.1), scale));
+    let image = source.and_then(|p| load_image_scaled(s, p, max_w.max(IMAGE_MAX.1), scale));
     let natural = natural_size(media, image.as_ref());
     let fit = if natural.is_some() {
         SurfaceFit::Fill
     } else {
         SurfaceFit::Fit
     };
-    let size = fit_box(natural, IMAGE_MAX, (140.0, 96.0));
+    let size = fit_box(natural, (max_w, IMAGE_MAX.1), (140.0f32.min(max_w), 96.0));
     let mut tile = frame(t, format!("media/{}", msg.id), size);
     match &image {
         Some(img) => tile = tile.child(photo_layer(img, fit)),
@@ -269,7 +287,7 @@ fn image_frame(
             tile = tile.child(icon(&IMAGE_ICON, 40.0).color(t.text_secondary.alpha(0.55)));
         }
     }
-    if let Some(overlay) = status_overlay(msg, t, media) {
+    if let Some(overlay) = status_overlay(s, msg, t, media) {
         if image.is_some() {
             tile = tile.child(
                 el().absolute(0.0, 0.0)
@@ -299,20 +317,21 @@ fn sticker_frame(
     t: &WhatsAppTheme,
     media: &MediaMeta,
     scale: f32,
+    max_side: f32,
 ) -> El {
-    let image = ready_path(media)
+    let image = ready_path(s, media)
         .or(media.thumbnail_path.as_ref())
-        .and_then(|p| load_image_scaled(s, p, STICKER_MAX, scale));
+        .and_then(|p| load_image_scaled(s, p, max_side, scale));
     let size = fit_box(
         natural_size(media, image.as_ref()),
-        (STICKER_MAX, STICKER_MAX),
+        (max_side, max_side),
         (64.0, 64.0),
     );
     let mut tile = el()
         .key(format!("media/{}", msg.id))
         .size(size.0, size.1)
         .center();
-    let ready = ready_path(media).is_some();
+    let ready = ready_path(s, media).is_some();
     match &image {
         Some(img) => {
             tile = tile.child(
@@ -332,7 +351,7 @@ fn sticker_frame(
                 .border(1.0, t.bubble_border);
         }
     }
-    if let Some(overlay) = status_overlay(msg, t, media) {
+    if let Some(overlay) = status_overlay(s, msg, t, media) {
         tile = tile.child(overlay);
     }
     tile
@@ -345,11 +364,12 @@ fn video_frame(
     media: &MediaMeta,
     duration: Option<u32>,
     scale: f32,
+    max_w: f32,
 ) -> El {
     let poster = media
         .thumbnail_path
         .as_ref()
-        .and_then(|p| load_image_scaled(s, p, IMAGE_MAX.0.max(IMAGE_MAX.1), scale));
+        .and_then(|p| load_image_scaled(s, p, max_w.max(IMAGE_MAX.1), scale));
     let known = natural_size(media, poster.as_ref());
     let fit = if known.is_some() {
         SurfaceFit::Fill
@@ -359,11 +379,11 @@ fn video_frame(
     let natural = known.or(Some((16.0, 9.0)));
     let size = fit_box(
         natural.map(|(w, h)| {
-            let k = IMAGE_MAX.0 / w;
+            let k = max_w / w;
             (w * k, h * k)
         }),
-        IMAGE_MAX,
-        (180.0, 110.0),
+        (max_w, IMAGE_MAX.1),
+        (180.0f32.min(max_w), 110.0),
     );
     let mut tile = frame(t, format!("media/{}", msg.id), size).fill(Color::BLACK.alpha(0.82));
     if let Some(img) = &poster {
@@ -374,8 +394,8 @@ fn video_frame(
                 .fill(Color::BLACK.alpha(0.18)),
         );
     }
-    let ready = ready_path(media).cloned();
-    tile = match status_overlay(msg, t, media) {
+    let ready = ready_path(s, media).cloned();
+    tile = match status_overlay(s, msg, t, media) {
         Some(overlay) => tile.child(overlay),
         None => tile.child(
             el().size(52.0, 52.0)
@@ -464,6 +484,7 @@ fn audio_play_button(
             .role("button")
             .label("Downloading")
             .cursor(rune::Cursor::Pointer)
+            .on_press(download(msg))
             .child(Spinner::new().size(18.0).build(&t.kit)),
         _ if ready => {
             let chat = msg.chat_id.clone();
@@ -474,11 +495,14 @@ fn audio_play_button(
                 .fill(t.accent.alpha(if playing { 0.22 } else { 0.0 }))
                 .on_press(move |s: &mut AppUiState| {
                     let this = (chat.clone(), id.clone());
-                    s.playing_audio = if s.playing_audio.as_ref() == Some(&this) {
-                        None
+                    if s.playing_audio.as_ref() == Some(&this) {
+                        s.audio_paused = !s.audio_paused;
                     } else {
-                        Some(this)
-                    };
+                        s.playing_audio = Some(this);
+                        s.audio_paused = false;
+                        s.audio_position_secs = 0.0;
+                        s.audio_progress = 0.0;
+                    }
                 })
         }
         MediaStatus::Failed(_) => icon_disc(key, 38.0, "Retry download", &RETRY_ICON, 17.0, t.danger)
@@ -490,6 +514,7 @@ fn audio_play_button(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn audio_card(
     msg: &MessageItem,
     s: &AppUiState,
@@ -498,40 +523,64 @@ fn audio_card(
     duration: Option<u32>,
     ptt: bool,
     waveform: &[u8],
+    card_w: f32,
 ) -> El {
-    let playing = s
+    let is_active = s
         .playing_audio
         .as_ref()
         .is_some_and(|(c, m)| c == &msg.chat_id && m == &msg.id);
-    let ready = ready_path(media).is_some();
+    let playing = is_active && !s.audio_paused;
+    let ready = ready_path(s, media).is_some();
     let button = audio_play_button(msg, t, media, ready, playing);
 
-    let tint = if playing {
+    let tint = if is_active {
         t.accent
     } else if ready {
         t.text_secondary.alpha(0.8)
     } else {
         t.text_secondary.alpha(0.45)
     };
+    let bars = (((card_w - 104.0).max(40.0)) / 4.5).floor() as usize;
+    let bars = bars.clamp(12, WAVE_BARS);
+    let filled_bars = if is_active {
+        ((s.audio_progress.clamp(0.0, 1.0)) * bars as f32).round() as usize
+    } else {
+        0
+    };
     let mut wave = row()
         .key(format!("audio-wave/{}", msg.id))
         .h(28.0)
         .gap(2.0)
         .center_y();
-    for (i, amp) in waveform_heights(waveform, WAVE_BARS, msg.id.as_str())
+    for (i, amp) in waveform_heights(waveform, bars, msg.id.as_str())
         .into_iter()
         .enumerate()
     {
-        let mut bar = el().w(2.5).h(3.0 + 23.0 * amp).radius(1.25).fill(tint);
+        let bar_fill = if is_active && i < filled_bars {
+            t.accent
+        } else if is_active {
+            t.text_secondary.alpha(0.35)
+        } else {
+            tint
+        };
+        let mut bar = el().w(2.5).h(3.0 + 23.0 * amp).radius(1.25).fill(bar_fill);
         if playing {
-            bar = bar.looping(LoopSpec::opacity(1.1, i as f64 * 0.03, 0.45, 1.0));
+            bar = bar.looping(LoopSpec::opacity(1.1, i as f64 * 0.03, 0.55, 1.0));
         }
         wave = wave.child(bar);
     }
 
-    let length = duration
-        .map(format_duration)
-        .unwrap_or_else(|| "--:--".into());
+    let length = if is_active {
+        let elapsed = format_duration(s.audio_position_secs as u32);
+        match duration {
+            Some(total) => format!("{elapsed} / {}", format_duration(total)),
+            None => elapsed,
+        }
+    } else {
+        duration
+            .map(format_duration)
+            .unwrap_or_else(|| "--:--".into())
+    };
     let mut meta = row()
         .gap(6.0)
         .center_y()
@@ -560,13 +609,13 @@ fn audio_card(
 
     row()
         .key(format!("audio/{}", msg.id))
-        .w(CARD_W)
+        .w(card_w)
         .gap(10.0)
         .center_y()
         .py(3.0)
         .child(leading)
         .child(button)
-        .child(col().grow(1.0).shrink().gap(3.0).child(wave).child(meta))
+        .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(wave).child(meta))
 }
 
 pub fn extension_badge(file_name: &str, mime: &str) -> String {
@@ -586,14 +635,21 @@ pub fn extension_badge(file_name: &str, mime: &str) -> String {
         .unwrap_or_else(|| "FILE".into())
 }
 
-fn document_card(msg: &MessageItem, t: &WhatsAppTheme, media: &MediaMeta, file_name: &str) -> El {
+fn document_card(
+    s: &AppUiState,
+    msg: &MessageItem,
+    t: &WhatsAppTheme,
+    media: &MediaMeta,
+    file_name: &str,
+    card_w: f32,
+) -> El {
     let ext = extension_badge(file_name, &media.mime_type);
     let mut meta = Vec::new();
     if let Some(size) = media.size_bytes {
         meta.push(format_file_size(size));
     }
     meta.push(ext.clone());
-    let ready = ready_path(media).cloned();
+    let ready = ready_path(s, media).cloned();
     let action_btn = |key: String, label: &str, glyph: &'static Icon, color: Color| {
         icon_disc(key, 34.0, label, glyph, 16.0, color).border(1.5, color.alpha(0.55))
     };
@@ -642,7 +698,7 @@ fn document_card(msg: &MessageItem, t: &WhatsAppTheme, media: &MediaMeta, file_n
         .child(text(ext).font(BADGE).color(t.accent));
     let mut card = row()
         .key(format!("document/{}", msg.id))
-        .w(CARD_W)
+        .w(card_w)
         .gap(10.0)
         .center_y()
         .padding(9.0)
@@ -654,6 +710,7 @@ fn document_card(msg: &MessageItem, t: &WhatsAppTheme, media: &MediaMeta, file_n
             col()
                 .grow(1.0)
                 .shrink()
+                .min_w(0.0)
                 .gap(3.0)
                 .child(
                     text(file_name.to_owned())
@@ -898,6 +955,7 @@ mod tests {
             edited: false,
             deleted: false,
             starred: false,
+            forwarded: false,
         }
     }
 
@@ -1121,9 +1179,17 @@ mod tests {
             rt.state.playing_audio,
             Some((ChatId::new(CHAT), MessageId::new("voice")))
         );
+        assert!(!rt.state.audio_paused);
         rt.frame(0.1);
         rt.click("audio-play/voice");
-        assert_eq!(rt.state.playing_audio, None);
+        assert_eq!(
+            rt.state.playing_audio,
+            Some((ChatId::new(CHAT), MessageId::new("voice")))
+        );
+        assert!(rt.state.audio_paused);
+        rt.frame(0.1);
+        rt.click("audio-play/voice");
+        assert!(!rt.state.audio_paused);
 
         rt.click("media/img-ready");
         let lb = rt.state.lightbox.clone().expect("lightbox opens");

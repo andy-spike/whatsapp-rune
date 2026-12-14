@@ -12,7 +12,7 @@ use crate::domain::{
     MessageCursor, MessageId, MessageItem, MessageKind, Reaction, ReceiptState, SearchHit, UserId,
 };
 
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 3;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -46,6 +46,7 @@ CREATE TABLE messages (
     edited               INTEGER NOT NULL,
     deleted              INTEGER NOT NULL,
     starred              INTEGER NOT NULL,
+    forwarded            INTEGER NOT NULL DEFAULT 0,
     media_local_path     TEXT,
     media_thumbnail_path TEXT,
     media_status_json    TEXT,
@@ -85,7 +86,7 @@ const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message
 
 const MESSAGE_COLUMNS: &str = "chat_id, id, timestamp, sender_id, sender_name, outgoing, \
      kind_json, reply_json, receipt, edited, deleted, starred, media_local_path, \
-     media_thumbnail_path, media_status_json";
+     media_thumbnail_path, media_status_json, forwarded";
 
 const MARK_START: char = '\u{1}';
 const MARK_END: char = '\u{2}';
@@ -116,10 +117,27 @@ impl SqliteChatStore {
              PRAGMA foreign_keys = ON;",
         )?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if check_version(&tx)? == 0 {
+        let version = check_version(&tx)?;
+        if version == 0 {
             tx.execute_batch(SCHEMA_V1)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        } else {
+            if version < 3 {
+                migrate_v2_to_v3(&tx)?;
+            }
+            if version < 2 {
+                migrate_v1_to_v2(&tx)?;
+            }
+            if version < SCHEMA_VERSION {
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            }
         }
+        tx.execute(
+            "UPDATE messages
+             SET media_status_json = '\"NotDownloaded\"'
+             WHERE media_status_json LIKE '{\"Downloading\":%'",
+            [],
+        )?;
         tx.commit()?;
         conn.set_prepared_statement_cache_capacity(32);
         Ok(Self {
@@ -137,39 +155,6 @@ impl SqliteChatStore {
         let out = f(&tx)?;
         tx.commit()?;
         Ok(out)
-    }
-
-    pub fn list_messages_around(
-        &self,
-        chat: &ChatId,
-        id: &MessageId,
-        limit: usize,
-    ) -> Result<Vec<MessageItem>> {
-        let conn = self.conn();
-        let Some(target) = read_message(&conn, chat, id)? else {
-            return Ok(Vec::new());
-        };
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let cursor = target.cursor();
-        let mut older = older_than(&conn, chat, Some(&cursor), limit - 1)?;
-        let mut newer = query_messages(
-            &conn,
-            &format!(
-                "SELECT {MESSAGE_COLUMNS} FROM messages
-                 WHERE chat_id = ?1 AND (timestamp, id) > (?2, ?3)
-                 ORDER BY timestamp, id LIMIT ?4"
-            ),
-            params![chat.0, cursor.timestamp, cursor.id.0, sql_limit(limit - 1)],
-        )?;
-        let half = (limit - 1) / 2;
-        let take_older = older.len().min(half.max(limit - 1 - newer.len()));
-        newer.truncate(limit - 1 - take_older);
-        let mut page = older.split_off(older.len() - take_older);
-        page.push(target);
-        page.append(&mut newer);
-        Ok(page)
     }
 
     fn update_message_column(
@@ -252,6 +237,205 @@ impl ChatStore for SqliteChatStore {
         })
     }
 
+    fn merge_chat_atomic(&self, from: &ChatId, into: &ChatId) -> Result<Option<(ChatSummary, bool)>> {
+        self.with_tx(|tx| {
+            let chat_sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE id = ?1");
+            let Some(old) = tx
+                .query_row(&chat_sql, [&from.0], |row| Ok(chat_from_row(row)))
+                .optional()?
+                .transpose()?
+            else {
+                return Ok(None);
+            };
+            let existing_target = tx
+                .query_row(&chat_sql, [&into.0], |row| Ok(chat_from_row(row)))
+                .optional()?
+                .transpose()?;
+            let msgs_sql = format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 ORDER BY timestamp, id"
+            );
+            let source_msgs = query_messages(tx, &msgs_sql, [&from.0])?;
+            let mut moved_any = false;
+            let mut dup_unread: u32 = 0;
+            for mut message in source_msgs {
+                let raw: Option<Vec<u8>> = tx
+                    .query_row(
+                        "SELECT raw_proto FROM messages WHERE chat_id = ?1 AND id = ?2",
+                        [&from.0, &message.id.0],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                message.chat_id = into.clone();
+                if message.sender_id.as_str() == from.as_str() {
+                    message.sender_id = UserId::new(into.as_str());
+                }
+                for reaction in &mut message.reactions {
+                    if reaction.sender_id.as_str() == from.as_str() {
+                        reaction.sender_id = UserId::new(into.as_str());
+                    }
+                }
+                if let Some(existing) = read_message(tx, into, &message.id)? {
+                    if !message.outgoing && message.receipt != ReceiptState::Read {
+                        dup_unread = dup_unread.saturating_add(1);
+                    }
+                    if message.starred && !existing.starred {
+                        tx.execute(
+                            "UPDATE messages SET starred = 1 WHERE chat_id = ?1 AND id = ?2",
+                            [&into.0, &message.id.0],
+                        )?;
+                    }
+                    if message.forwarded && !existing.forwarded {
+                        tx.execute(
+                            "UPDATE messages SET forwarded = 1 WHERE chat_id = ?1 AND id = ?2",
+                            [&into.0, &message.id.0],
+                        )?;
+                    }
+                    let row_id: Option<i64> = tx
+                        .query_row(
+                            "SELECT row_id FROM messages WHERE chat_id = ?1 AND id = ?2",
+                            [&into.0, &message.id.0],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if message.deleted && !existing.deleted {
+                        tx.execute(
+                            "UPDATE messages SET deleted = 1 WHERE chat_id = ?1 AND id = ?2",
+                            [&into.0, &message.id.0],
+                        )?;
+                        if let Some(row_id) = row_id {
+                            tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
+                        }
+                    } else if message.edited && !existing.edited && !existing.deleted {
+                        tx.execute(
+                            "UPDATE messages SET kind_json = ?3, edited = 1 WHERE chat_id = ?1 AND id = ?2",
+                            params![&into.0, &message.id.0, to_json(&message.kind)?],
+                        )?;
+                        if let Some(raw) = raw {
+                            tx.execute(
+                                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+                                params![&into.0, &message.id.0, raw],
+                            )?;
+                        }
+                        if let Some(row_id) = row_id {
+                            reindex(tx, row_id, into, &message.id, &message.kind, false)?;
+                        }
+                    }
+                    for reaction in message.reactions.iter().filter(|r| !r.emoji.is_empty()) {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO message_reactions (chat_id, message_id, sender_id, emoji, sender_name)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![
+                                &into.0,
+                                &message.id.0,
+                                &reaction.sender_id.0,
+                                &reaction.emoji,
+                                &reaction.sender_name,
+                            ],
+                        )?;
+                    }
+                    let next_receipt = existing.receipt.advance(message.receipt);
+                    if next_receipt != existing.receipt {
+                        tx.execute(
+                            "UPDATE messages SET receipt = ?3 WHERE chat_id = ?1 AND id = ?2",
+                            params![&into.0, &message.id.0, to_json(&next_receipt)?],
+                        )?;
+                    }
+                    continue;
+                }
+                write_message(tx, &message)?;
+                moved_any = true;
+                if let Some(raw) = raw {
+                    tx.execute(
+                        "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+                        params![&into.0, &message.id.0, raw],
+                    )?;
+                }
+            }
+            let merged = match existing_target {
+                Some(mut chat) => {
+                    if old.last_message_ts > chat.last_message_ts {
+                        chat.last_message_ts = old.last_message_ts;
+                        chat.last_message_preview = old.last_message_preview.clone();
+                        chat.last_message_outgoing = old.last_message_outgoing;
+                        chat.last_receipt = old.last_receipt;
+                    }
+                    chat.pinned |= old.pinned;
+                    chat.muted_until = match (chat.muted_until, old.muted_until) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
+                    };
+                    if chat.avatar_path.is_none() {
+                        chat.avatar_path = old.avatar_path.clone();
+                    }
+                    let added_unread = old.unread_count.saturating_sub(dup_unread);
+                    chat.unread_count = chat.unread_count.saturating_add(added_unread);
+                    chat
+                }
+                None => ChatSummary {
+                    id: into.clone(),
+                    ..old
+                },
+            };
+            let upsert_sql = format!(
+                "INSERT OR REPLACE INTO chats ({CHAT_COLUMNS})
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+            );
+            tx.execute(
+                &upsert_sql,
+                params![
+                    merged.id.0,
+                    to_json(&merged.kind)?,
+                    merged.title,
+                    path_text(merged.avatar_path.as_deref())?,
+                    merged.initials,
+                    merged.last_message_preview,
+                    merged.last_message_ts,
+                    merged.last_message_outgoing,
+                    merged.last_receipt.as_ref().map(to_json).transpose()?,
+                    merged.unread_count,
+                    merged.pinned,
+                    merged.muted_until,
+                    merged.archived,
+                ],
+            )?;
+            tx.execute("DELETE FROM message_reactions WHERE chat_id = ?1", [&from.0])?;
+            tx.execute("DELETE FROM messages_fts WHERE chat_id = ?1", [&from.0])?;
+            tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&from.0])?;
+            tx.execute("DELETE FROM chats WHERE id = ?1", [&from.0])?;
+            Ok(Some((merged, moved_any)))
+        })
+    }
+
+    fn clear_messages_before(
+        &self,
+        chat: &ChatId,
+        up_to_ts: i64,
+        delete_starred: bool,
+    ) -> Result<usize> {
+        self.with_tx(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT row_id, id FROM messages
+                 WHERE chat_id = ?1 AND timestamp <= ?2 AND (?3 = 1 OR starred = 0)",
+            )?;
+            let victims: Vec<(i64, String)> = stmt
+                .query_map(params![&chat.0, up_to_ts, delete_starred], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            drop(stmt);
+            for (row_id, msg_id) in &victims {
+                tx.execute(
+                    "DELETE FROM message_reactions WHERE chat_id = ?1 AND message_id = ?2",
+                    [&chat.0, msg_id],
+                )?;
+                tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
+                tx.execute("DELETE FROM messages WHERE row_id = ?1", [row_id])?;
+            }
+            Ok(victims.len())
+        })
+    }
+
     fn set_pinned(&self, chat: &ChatId, pinned: bool) -> Result<bool> {
         self.update_chat_column("pinned", chat, pinned)
     }
@@ -288,6 +472,39 @@ impl ChatStore for SqliteChatStore {
         limit: usize,
     ) -> Result<Vec<MessageItem>> {
         older_than(&self.conn(), chat, before, limit)
+    }
+
+    fn list_messages_around(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        limit: usize,
+    ) -> Result<Vec<MessageItem>> {
+        let conn = self.conn();
+        let Some(target) = read_message(&conn, chat, id)? else {
+            return Ok(Vec::new());
+        };
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let cursor = target.cursor();
+        let mut older = older_than(&conn, chat, Some(&cursor), limit - 1)?;
+        let mut newer = query_messages(
+            &conn,
+            &format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages
+                 WHERE chat_id = ?1 AND (timestamp, id) > (?2, ?3)
+                 ORDER BY timestamp, id LIMIT ?4"
+            ),
+            params![chat.0, cursor.timestamp, cursor.id.0, sql_limit(limit - 1)],
+        )?;
+        let half = (limit - 1) / 2;
+        let take_older = older.len().min(half.max(limit - 1 - newer.len()));
+        newer.truncate(limit - 1 - take_older);
+        let mut page = older.split_off(older.len() - take_older);
+        page.push(target);
+        page.append(&mut newer);
+        Ok(page)
     }
 
     fn get_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>> {
@@ -343,6 +560,34 @@ impl ChatStore for SqliteChatStore {
         })
     }
 
+    fn set_message_timestamp(&self, chat: &ChatId, id: &MessageId, timestamp: i64) -> Result<bool> {
+        self.with_tx(|tx| {
+            let mut clamped = timestamp;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "SELECT timestamp, reply_json FROM messages
+                     WHERE chat_id = ?1 AND reply_json IS NOT NULL",
+                )?;
+                let mut rows = stmt.query([&chat.0])?;
+                while let Some(row) = rows.next()? {
+                    let reply_ts: i64 = row.get(0)?;
+                    let reply_json: String = row.get(1)?;
+                    if let Ok(quote) =
+                        serde_json::from_str::<crate::domain::QuotedMessage>(&reply_json)
+                        && quote.message_id == *id
+                    {
+                        clamped = clamped.min(reply_ts.saturating_sub(1).max(1));
+                    }
+                }
+            }
+            let updated = tx.execute(
+                "UPDATE messages SET timestamp = ?3 WHERE chat_id = ?1 AND id = ?2",
+                params![&chat.0, &id.0, clamped],
+            )?;
+            Ok(updated > 0)
+        })
+    }
+
     fn update_receipt(&self, chat: &ChatId, id: &MessageId, receipt: ReceiptState) -> Result<bool> {
         self.with_tx(|tx| {
             let stored: Option<String> = tx
@@ -361,6 +606,44 @@ impl ChatStore for SqliteChatStore {
                 params![chat.0, id.0, to_json(&next)?],
             )?;
             Ok(true)
+        })
+    }
+
+    fn set_receipt_failed(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        let pending_json = to_json(&ReceiptState::Pending)?;
+        let sent_json = to_json(&ReceiptState::Sent)?;
+        let failed_json = to_json(&ReceiptState::Failed)?;
+        let updated = self.conn().execute(
+            "UPDATE messages SET receipt = ?3
+             WHERE chat_id = ?1 AND id = ?2 AND outgoing = 1 AND receipt IN (?4, ?5)",
+            params![&chat.0, &id.0, &failed_json, &pending_json, &sent_json],
+        )?;
+        Ok(updated > 0)
+    }
+
+    fn mark_incoming_read(&self, chat: &ChatId) -> Result<usize> {
+        let read_json = to_json(&ReceiptState::Read)?;
+        let updated = self.conn().execute(
+            "UPDATE messages SET receipt = ?2
+             WHERE chat_id = ?1 AND outgoing = 0 AND receipt != ?2",
+            params![&chat.0, &read_json],
+        )?;
+        Ok(updated)
+    }
+
+    fn fail_all_pending_outgoing(&self) -> Result<usize> {
+        let pending_json = to_json(&ReceiptState::Pending)?;
+        let failed_json = to_json(&ReceiptState::Failed)?;
+        self.with_tx(|tx| {
+            let updated = tx.execute(
+                "UPDATE messages SET receipt = ?2 WHERE outgoing = 1 AND receipt = ?1",
+                params![&pending_json, &failed_json],
+            )?;
+            tx.execute(
+                "UPDATE chats SET last_receipt = ?2 WHERE last_message_outgoing = 1 AND last_receipt = ?1",
+                params![&pending_json, &failed_json],
+            )?;
+            Ok(updated)
         })
     }
 
@@ -485,6 +768,20 @@ impl ChatStore for SqliteChatStore {
         Ok(changed > 0)
     }
 
+    fn clear_media_path(&self, path: &Path) -> Result<usize> {
+        let Some(text) = path_text(Some(path))? else {
+            return Ok(0);
+        };
+        let status = to_json(&MediaStatus::NotDownloaded)?;
+        let updated = self.conn().execute(
+            "UPDATE messages
+             SET media_local_path = NULL, media_status_json = ?2
+             WHERE media_local_path = ?1",
+            params![text, status],
+        )?;
+        Ok(updated)
+    }
+
     fn load_settings(&self) -> Result<AppSettings> {
         let settings = read_json(&self.conn(), "SELECT json FROM settings WHERE id = ?1", [1])?;
         Ok(settings.unwrap_or_default())
@@ -522,6 +819,105 @@ fn check_version(conn: &Connection) -> Result<u32> {
         });
     }
     Ok(found)
+}
+
+fn migrate_v2_to_v3(tx: &Transaction<'_>) -> Result<()> {
+    let has_forwarded: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'forwarded')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_forwarded {
+        tx.execute(
+            "ALTER TABLE messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn migrate_v1_to_v2(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "DELETE FROM chats
+         WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = chats.id)
+           AND pinned = 0 AND archived = 0 AND muted_until IS NULL AND unread_count = 0;
+         UPDATE chats
+         SET last_message_ts = 0, last_message_preview = '', last_message_outgoing = 0, last_receipt = NULL
+         WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = chats.id);
+         UPDATE messages
+         SET media_status_json = '\"NotDownloaded\"'
+         WHERE media_status_json LIKE '{\"Downloading\":%';",
+    )?;
+
+    let mut min_reply_ts: std::collections::HashMap<(String, String), i64> =
+        std::collections::HashMap::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT chat_id, timestamp, reply_json FROM messages WHERE reply_json IS NOT NULL",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let chat_id: String = row.get(0)?;
+            let ts: i64 = row.get(1)?;
+            let reply_json: String = row.get(2)?;
+            if let Ok(quote) = serde_json::from_str::<crate::domain::QuotedMessage>(&reply_json) {
+                let key = (chat_id, quote.message_id.0);
+                min_reply_ts
+                    .entry(key)
+                    .and_modify(|cur| *cur = (*cur).min(ts))
+                    .or_insert(ts);
+            }
+        }
+    }
+    for ((chat_id, msg_id), reply_ts) in min_reply_ts {
+        let clamped = reply_ts.saturating_sub(1).max(1);
+        tx.execute(
+            "UPDATE messages SET timestamp = ?3 WHERE chat_id = ?1 AND id = ?2 AND timestamp > ?3",
+            params![chat_id, msg_id, clamped],
+        )?;
+    }
+
+    let chat_ids: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT id FROM chats WHERE EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = chats.id)",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next()? {
+            ids.push(row.get(0)?);
+        }
+        ids
+    };
+    let latest_sql = format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 ORDER BY timestamp DESC, id DESC LIMIT 1"
+    );
+    for chat_id in chat_ids {
+        let newest = tx
+            .query_row(&latest_sql, [&chat_id], |row| Ok(message_from_row(row)))
+            .optional()?
+            .transpose()?;
+        if let Some(msg) = newest {
+            let preview = if msg.deleted {
+                "This message was deleted".to_owned()
+            } else {
+                msg.kind.preview()
+            };
+            let receipt_json = msg
+                .outgoing
+                .then(|| to_json(&msg.receipt))
+                .transpose()?;
+            tx.execute(
+                "UPDATE chats
+                 SET last_message_ts = ?2,
+                     last_message_preview = ?3,
+                     last_message_outgoing = ?4,
+                     last_receipt = ?5
+                 WHERE id = ?1",
+                params![chat_id, msg.timestamp, preview, msg.outgoing, receipt_json],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn to_json<T: Serialize>(value: &T) -> Result<String> {
@@ -624,7 +1020,11 @@ fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
     if let Some(media) = kind.media_mut() {
         media.local_path = row.get::<_, Option<String>>(12)?.map(Into::into);
         media.thumbnail_path = row.get::<_, Option<String>>(13)?.map(Into::into);
-        media.status = from_json_opt(row.get(14)?)?.unwrap_or_default();
+        let status: MediaStatus = from_json_opt(row.get(14)?)?.unwrap_or_default();
+        media.status = match status {
+            MediaStatus::Downloading(_) => MediaStatus::NotDownloaded,
+            other => other,
+        };
     }
     Ok(MessageItem {
         chat_id: ChatId(row.get(0)?),
@@ -640,6 +1040,7 @@ fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
         edited: row.get(9)?,
         deleted: row.get(10)?,
         starred: row.get(11)?,
+        forwarded: row.get(15)?,
     })
 }
 
@@ -761,8 +1162,8 @@ fn write_message(conn: &Connection, message: &MessageItem) -> Result<()> {
         .prepare_cached(
             "INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name, outgoing,
                  kind_json, reply_json, receipt, edited, deleted, starred, media_local_path,
-                 media_thumbnail_path, media_status_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                 media_thumbnail_path, media_status_json, forwarded)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
              ON CONFLICT (chat_id, id) DO UPDATE SET
                  timestamp = excluded.timestamp,
                  sender_id = excluded.sender_id,
@@ -777,7 +1178,8 @@ fn write_message(conn: &Connection, message: &MessageItem) -> Result<()> {
                  media_local_path = COALESCE(excluded.media_local_path, media_local_path),
                  media_thumbnail_path =
                      COALESCE(excluded.media_thumbnail_path, media_thumbnail_path),
-                 media_status_json = excluded.media_status_json
+                 media_status_json = excluded.media_status_json,
+                 forwarded = MAX(forwarded, excluded.forwarded)
              RETURNING row_id",
         )?
         .query_row(
@@ -797,6 +1199,7 @@ fn write_message(conn: &Connection, message: &MessageItem) -> Result<()> {
                 path_text(media.local_path.as_deref())?,
                 path_text(media.thumbnail_path.as_deref())?,
                 status_json,
+                message.forwarded,
             ],
             |row| row.get(0),
         )?;
@@ -929,6 +1332,7 @@ mod tests {
             edited: false,
             deleted: false,
             starred: false,
+            forwarded: false,
         }
     }
 
@@ -1011,11 +1415,136 @@ mod tests {
         assert!(matches!(
             SqliteChatStore::open(&path),
             Err(StorageError::UnsupportedSchema {
-                found: 2,
-                supported: 1
-            })
+                found,
+                supported
+            }) if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
         ));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn migrate_v1_to_v2_repairs_ghosts_downloads_and_pdo_timestamps() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            let ghost = chat("ghost@s.whatsapp.net", 9_999);
+            store.upsert_chat(&ghost).unwrap();
+
+            let mut pinned_empty = chat("pinned@s.whatsapp.net", 8_888);
+            pinned_empty.pinned = true;
+            store.upsert_chat(&pinned_empty).unwrap();
+
+            let real = chat("real@s.whatsapp.net", 9_000);
+            store.upsert_chat(&real).unwrap();
+
+            let mut original = text("m1", 1_750_000_000, "pdo original");
+            original.chat_id = ChatId::new("real@s.whatsapp.net");
+            original.kind = MessageKind::Image {
+                media: MediaMeta {
+                    status: MediaStatus::Downloading(0.4),
+                    ..Default::default()
+                },
+                caption: Some("pdo original".into()),
+            };
+            store.upsert_message(&original).unwrap();
+
+            let mut reply = text("m2", 1_000, "real reply");
+            reply.chat_id = ChatId::new("real@s.whatsapp.net");
+            reply.reply_to = Some(QuotedMessage {
+                message_id: MessageId::new("m1"),
+                sender_name: "Ana".into(),
+                preview: "pdo original".into(),
+            });
+            store.upsert_message(&reply).unwrap();
+
+            store
+                .conn()
+                .pragma_update(None, "user_version", 1i64)
+                .unwrap();
+        }
+
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        assert!(
+            reopened
+                .get_chat(&ChatId::new("ghost@s.whatsapp.net"))
+                .unwrap()
+                .is_none()
+        );
+        let pinned = reopened
+            .get_chat(&ChatId::new("pinned@s.whatsapp.net"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(pinned.last_message_ts, 0);
+
+        let m1 = reopened
+            .get_message(&ChatId::new("real@s.whatsapp.net"), &MessageId::new("m1"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(m1.kind.media().unwrap().status, MediaStatus::NotDownloaded);
+        assert_eq!(m1.timestamp, 999);
+
+        let real = reopened
+            .get_chat(&ChatId::new("real@s.whatsapp.net"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(real.last_message_ts, 1_000);
+        assert_eq!(real.last_message_preview, "real reply");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn merge_chat_atomic_preserves_archived_flags_and_moves_messages() {
+        let store = store();
+        let lid = ChatId::new("123@lid");
+        let pn = ChatId::new("555@s.whatsapp.net");
+        let mut target = chat("555@s.whatsapp.net", 100);
+        target.archived = true;
+        store.upsert_chat(&target).unwrap();
+        let mut src = chat("123@lid", 200);
+        src.pinned = true;
+        src.unread_count = 1;
+        store.upsert_chat(&src).unwrap();
+        let mut m = text("m1", 200, "from lid");
+        m.chat_id = lid.clone();
+        store.upsert_message(&m).unwrap();
+
+        let (merged, moved) = store.merge_chat_atomic(&lid, &pn).unwrap().unwrap();
+        assert!(moved);
+        assert!(merged.archived);
+        assert!(merged.pinned);
+        assert_eq!(merged.unread_count, 1);
+        assert!(store.get_chat(&lid).unwrap().is_none());
+        assert!(store.get_message(&pn, &MessageId::new("m1")).unwrap().is_some());
+    }
+
+    #[test]
+    fn clear_messages_before_respects_starred_and_fail_pending_outgoing() {
+        let store = store();
+        let cid = c();
+        store.upsert_chat(&chat("c", 300)).unwrap();
+        let mut m1 = text("m1", 100, "old plain");
+        m1.outgoing = true;
+        m1.receipt = ReceiptState::Pending;
+        let mut m2 = text("m2", 150, "old starred");
+        m2.receipt = ReceiptState::Read;
+        m2.starred = true;
+        let mut m3 = text("m3", 300, "newer");
+        m3.outgoing = false;
+        store.upsert_messages(&[m1, m2, m3]).unwrap();
+
+        assert_eq!(store.fail_all_pending_outgoing().unwrap(), 1);
+        assert_eq!(
+            store.get_message(&cid, &m("m1")).unwrap().unwrap().receipt,
+            ReceiptState::Failed
+        );
+
+        let removed = store.clear_messages_before(&cid, 200, false).unwrap();
+        assert_eq!(removed, 1);
+        assert!(store.get_message(&cid, &m("m1")).unwrap().is_none());
+        assert!(store.get_message(&cid, &m("m2")).unwrap().is_some());
+        assert!(store.get_message(&cid, &m("m3")).unwrap().is_some());
     }
 
     #[test]
@@ -1439,5 +1968,48 @@ mod tests {
         assert_eq!(store.get_contact(&contact.id).unwrap(), None);
         assert_eq!(store.get_group(&group.id).unwrap(), None);
         assert_eq!(store.load_settings().unwrap(), settings);
+    }
+
+    #[test]
+    fn set_receipt_failed_overrides_sent_and_merge_unions_reactions_and_edits() {
+        let store = store();
+        let lid = ChatId::new("100@lid");
+        let pn = ChatId::new("15550001111@s.whatsapp.net");
+        let mut out = text("out-1", 10, "hello");
+        out.chat_id = pn.clone();
+        out.receipt = ReceiptState::Sent;
+        store.upsert_chat(&chat("15550001111@s.whatsapp.net", 10)).unwrap();
+        store.upsert_message(&out).unwrap();
+        assert!(store.set_receipt_failed(&pn, &m("out-1")).unwrap());
+        assert_eq!(
+            store.get_message(&pn, &m("out-1")).unwrap().unwrap().receipt,
+            ReceiptState::Failed
+        );
+
+        let mut dup_pn = text("dup-1", 20, "orig");
+        dup_pn.chat_id = pn.clone();
+        dup_pn.outgoing = false;
+        dup_pn.sender_id = UserId::new(pn.as_str());
+        dup_pn.reactions = vec![reaction("other@s.whatsapp.net", "👍")];
+        store.upsert_message(&dup_pn).unwrap();
+
+        let mut dup_lid = text("dup-1", 20, "edited body");
+        dup_lid.chat_id = lid.clone();
+        dup_lid.outgoing = false;
+        dup_lid.edited = true;
+        dup_lid.sender_id = UserId::new(lid.as_str());
+        dup_lid.reactions = vec![reaction("100@lid", "❤️")];
+        store.upsert_chat(&chat("100@lid", 20)).unwrap();
+        store.upsert_message(&dup_lid).unwrap();
+
+        let merged = store.merge_chat_atomic(&lid, &pn).unwrap();
+        assert!(merged.is_some());
+        let saved = store.get_message(&pn, &m("dup-1")).unwrap().unwrap();
+        assert!(saved.edited);
+        assert_eq!(saved.kind, MessageKind::Text("edited body".into()));
+        assert!(saved.reactions.iter().any(|r| r.sender_id.as_str() == pn.as_str() && r.emoji == "❤️"));
+        assert!(saved.reactions.iter().any(|r| r.sender_id.as_str() == "other@s.whatsapp.net" && r.emoji == "👍"));
+        let hits = store.search_messages("edited", Some(&pn), 10).unwrap();
+        assert_eq!(hits.len(), 1);
     }
 }

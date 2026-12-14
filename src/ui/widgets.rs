@@ -129,6 +129,8 @@ pub(crate) fn icon_disc(
         .center()
         .role("button")
         .label(label.into())
+        .focusable(true)
+        .press_on_return()
         .cursor(Cursor::Pointer)
         .child(icon(glyph, icon_size).color(ink))
 }

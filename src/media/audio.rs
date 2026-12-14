@@ -94,6 +94,30 @@ impl AudioPlayback {
         }
     }
 
+    pub fn set_paused(&mut self, paused: bool) {
+        let Some(track) = &self.track else {
+            return;
+        };
+        if matches!(track.player.state(), AudioOutputState::DeviceLost(_)) {
+            self.stop();
+        } else if paused {
+            if track.player.is_playing() {
+                track.player.pause();
+            }
+        } else if !track.player.is_playing() {
+            track.player.play();
+        }
+    }
+
+    pub fn is_ended(&self) -> bool {
+        self.track.as_ref().is_some_and(|track| {
+            matches!(
+                track.player.state(),
+                AudioOutputState::Ended | AudioOutputState::DeviceLost(_)
+            )
+        })
+    }
+
     pub fn stop(&mut self) {
         if let Some(track) = self.track.take() {
             track.player.stop();

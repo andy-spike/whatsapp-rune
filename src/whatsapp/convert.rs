@@ -190,6 +190,12 @@ pub fn quote(message: &wa::Message) -> Option<(String, Option<String>, String)> 
     Some((id, context.participant.clone(), preview))
 }
 
+pub fn is_forwarded(message: &wa::Message) -> bool {
+    message.context_info().is_some_and(|context| {
+        context.is_forwarded.unwrap_or(false) || context.forwarding_score.unwrap_or(0) > 0
+    })
+}
+
 pub fn muted_until(muted: Option<bool>, end_ms: Option<i64>) -> Option<i64> {
     if !muted.unwrap_or(false) {
         return None;

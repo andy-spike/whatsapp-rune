@@ -106,6 +106,7 @@ fn msg(m: Msg) -> MessageItem {
         edited: false,
         deleted: false,
         starred: false,
+        forwarded: false,
     }
 }
 

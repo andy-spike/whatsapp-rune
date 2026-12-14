@@ -281,12 +281,15 @@ fn error_panel(message: &str, t: &WhatsAppTheme) -> El {
 }
 
 pub fn normalize_phone(input: &str) -> String {
-    input.chars().filter(char::is_ascii_digit).collect()
+    input.chars().filter(char::is_ascii_digit).take(15).collect()
 }
 
 fn submit_phone(s: &mut AppUiState) {
     let phone = normalize_phone(&s.phone_input.text);
     if phone.len() < 7 {
+        s.auth = AuthPrompt::Error(
+            "Enter a valid phone number with country code (at least 7 digits).".to_owned(),
+        );
         return;
     }
     s.auth = AuthPrompt::None;
@@ -328,7 +331,9 @@ fn pairing_code_panel(s: &AppUiState, code: &str, t: &WhatsAppTheme) -> El {
         .child(
             text(format!("Linking +{}", normalize_phone(&s.phone_input.text)))
                 .font(type_::BODY)
-                .color(t.text_secondary),
+                .color(t.text_secondary)
+                .w_full()
+                .truncate(),
         )
 }
 
@@ -343,6 +348,11 @@ fn phone_entry_panel(s: &AppUiState, auth: &AuthPrompt, t: &WhatsAppTheme) -> El
         .width(None)
         .invalid(matches!(auth, AuthPrompt::Error(_)))
         .on_edit(|s: &mut AppUiState| &mut s.phone_input)
+        .on_change(|s: &mut AppUiState, _tx| {
+            if matches!(s.auth, AuthPrompt::Error(_)) {
+                s.auth = AuthPrompt::None;
+            }
+        })
         .on_submit(|s: &mut AppUiState, _tx| submit_phone(s))
         .build(k);
 
@@ -369,10 +379,10 @@ fn phone_entry_panel(s: &AppUiState, auth: &AuthPrompt, t: &WhatsAppTheme) -> El
         el().key("phone-submit").w_full().child(
             Button::new("Get code")
                 .variant(ButtonVariant::Submit)
+                .disabled(digits.len() < 7)
                 .on_press(submit_phone)
                 .build(k)
-                .w_full()
-                .opacity(if digits.len() >= 7 { 1.0 } else { 0.55 }),
+                .w_full(),
         ),
     )
 }
@@ -397,7 +407,8 @@ fn error_banner(message: &str, t: &WhatsAppTheme) -> El {
             text(message.to_owned())
                 .font(type_::BODY)
                 .color(t.text)
-                .wrap()
+                .wrap_anywhere()
+                .max_lines(3)
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0),
@@ -419,7 +430,7 @@ fn pairing_code_tiles(code: &str, t: &WhatsAppTheme) -> El {
         .key("pairing-code")
         .role("text")
         .label(format!("Pairing code {code}"))
-        .gap(6.0)
+        .gap(4.0)
         .center_y();
     for (g, group) in pairing_code_groups(code).iter().enumerate() {
         if g > 0 {

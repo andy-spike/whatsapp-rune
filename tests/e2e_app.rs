@@ -88,6 +88,7 @@ fn message(chat: &str, id: &str, ts: i64, kind: MessageKind) -> MessageItem {
         edited: false,
         deleted: false,
         starred: false,
+        forwarded: false,
     }
 }
 
@@ -525,6 +526,9 @@ fn dropped_files_are_classified_and_sent() {
     let at = rt.find(DROP_ZONE_KEY);
     rt.drop_files(files, at);
     settle(&mut rt);
+    assert!(commands(&mut rt).is_empty());
+    assert_eq!(rt.state.pending_attachments.len(), 3);
+    click(&mut rt, whatsapp_rune::ui::composer::SEND_BUTTON_KEY);
     let sent: Vec<_> = commands(&mut rt)
         .into_iter()
         .filter_map(|c| match c {

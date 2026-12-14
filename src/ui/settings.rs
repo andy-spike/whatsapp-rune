@@ -184,7 +184,10 @@ fn account(s: &AppUiState, t: &WhatsAppTheme) -> El {
     }
 
     let card = section(t, "settings-account", "Account & session").child(status);
-    if matches!(s.connection, ConnectionState::Unlinked) {
+    if matches!(
+        s.connection,
+        ConnectionState::Unlinked | ConnectionState::Linking
+    ) {
         return card.child(
             text("This computer isn't linked to a phone.")
                 .font(NOTE)

@@ -37,6 +37,13 @@ pub trait ChatStore: Send + Sync {
     fn list_chats(&self, filter: ChatFilter) -> Result<Vec<ChatSummary>>;
     fn get_chat(&self, chat: &ChatId) -> Result<Option<ChatSummary>>;
     fn delete_chat(&self, chat: &ChatId) -> Result<bool>;
+    fn merge_chat_atomic(&self, from: &ChatId, into: &ChatId) -> Result<Option<(ChatSummary, bool)>>;
+    fn clear_messages_before(
+        &self,
+        chat: &ChatId,
+        up_to_ts: i64,
+        delete_starred: bool,
+    ) -> Result<usize>;
     fn set_pinned(&self, chat: &ChatId, pinned: bool) -> Result<bool>;
     fn set_muted_until(&self, chat: &ChatId, until: Option<i64>) -> Result<bool>;
     fn set_archived(&self, chat: &ChatId, archived: bool) -> Result<bool>;
@@ -50,11 +57,21 @@ pub trait ChatStore: Send + Sync {
         before: Option<&MessageCursor>,
         limit: usize,
     ) -> Result<Vec<MessageItem>>;
+    fn list_messages_around(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        limit: usize,
+    ) -> Result<Vec<MessageItem>>;
     fn get_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>>;
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool>;
+    fn set_message_timestamp(&self, chat: &ChatId, id: &MessageId, timestamp: i64) -> Result<bool>;
     fn update_receipt(&self, chat: &ChatId, id: &MessageId, receipt: ReceiptState) -> Result<bool>;
+    fn set_receipt_failed(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
+    fn mark_incoming_read(&self, chat: &ChatId) -> Result<usize>;
+    fn fail_all_pending_outgoing(&self) -> Result<usize>;
     fn set_reaction(&self, chat: &ChatId, id: &MessageId, reaction: &Reaction) -> Result<bool>;
     fn set_starred(&self, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool>;
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool>;
@@ -79,6 +96,7 @@ pub trait ChatStore: Send + Sync {
         local_path: Option<&Path>,
         thumbnail_path: Option<&Path>,
     ) -> Result<bool>;
+    fn clear_media_path(&self, path: &Path) -> Result<usize>;
 
     fn load_settings(&self) -> Result<AppSettings>;
     fn save_settings(&self, settings: &AppSettings) -> Result<()>;

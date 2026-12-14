@@ -7,7 +7,7 @@ use rune::{
     Color, Cx, El, GrowthSpec, Icon, PointerPress, ScrollSpec, TextEdit, TextStyle, col, el, icon,
     memo, oklch, row, text,
 };
-use rune_kit::{IconButton, IconButtonVariant, Progress, TextInput, glyphs};
+use rune_kit::{IconButton, IconButtonVariant, Progress, ScrollBar, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
 use crate::domain::{ChatFilter, ChatKind, ChatSummary, ConnectionState, ReceiptState};
@@ -84,7 +84,7 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label("Jump to chat")
         .help("Jump to chat")
-        .shortcut("cmd+k")
+        .shortcut("mod+k")
         .on_press(open_quick_switcher)
         .build(k);
     let settings = IconButton::new(&GEAR)
@@ -137,9 +137,15 @@ pub(crate) fn connection_label(state: &ConnectionState, t: &WhatsAppTheme) -> (S
 
 fn connection_pill(state: &ConnectionState, t: &WhatsAppTheme) -> El {
     let (label, dot) = connection_label(state, t);
+    let disconnected = matches!(state, ConnectionState::Disconnected { .. });
+    let shown = if disconnected {
+        "Offline · Retry".to_owned()
+    } else {
+        label.clone()
+    };
     let mut pill = row()
         .key("connection-pill")
-        .role("status")
+        .role(if disconnected { "button" } else { "status" })
         .label(format!("Connection: {label}"))
         .h(22.0)
         .px(9.0)
@@ -148,11 +154,20 @@ fn connection_pill(state: &ConnectionState, t: &WhatsAppTheme) -> El {
         .radius(11.0)
         .fill(t.row_selected)
         .child(el().size(7.0, 7.0).radius(3.5).fill(dot))
-        .child(text(label).font(type_::SECTION).color(t.text_secondary));
-    if let ConnectionState::Disconnected { reason } = state
-        && !reason.is_empty()
-    {
-        pill = pill.help(reason.clone());
+        .child(text(shown).font(type_::SECTION).color(t.text_secondary));
+    if let ConnectionState::Disconnected { reason } = state {
+        pill = pill
+            .focusable(true)
+            .press_on_return()
+            .cursor(rune::Cursor::Pointer)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .on_press(|s: &mut AppUiState| s.dispatch(UiCommand::Connect));
+        if !reason.is_empty() {
+            pill = pill.help(format!("{reason} (Click to reconnect)"));
+        } else {
+            pill = pill.help("Click to reconnect");
+        }
     }
     pill
 }
@@ -166,7 +181,7 @@ fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .width(None)
         .on_edit(|s: &mut AppUiState| &mut s.search_input)
         .on_change(|s: &mut AppUiState, _tx| run_search(s))
-        .on_submit(|s: &mut AppUiState, _tx| run_search(s))
+        .on_submit(|s: &mut AppUiState, _tx| submit_search(s))
         .on_action(|s: &mut AppUiState, _tx| clear_search(s))
         .on_key(|s: &mut AppUiState, key, _tx| {
             if key.key == rune::Key::Escape && !s.search_input.text.is_empty() {
@@ -182,6 +197,24 @@ fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
 fn run_search(s: &mut AppUiState) {
     let query = s.search_input.text.clone();
     s.trigger_search(query, None);
+}
+
+fn submit_search(s: &mut AppUiState) {
+    let query = s.search_input.text.trim().to_owned();
+    if query.is_empty() {
+        return;
+    }
+    if let Some(chat_id) = crate::ui::search::filter_chats_for_switcher(&s.chats, &query)
+        .first()
+        .map(|c| c.id.clone())
+    {
+        clear_search(s);
+        s.select_chat(chat_id);
+    } else if let Some(hit) = s.search_hits.first().cloned() {
+        crate::ui::search::open_search_hit(s, hit.chat_id, hit.message_id);
+    } else {
+        run_search(s);
+    }
 }
 
 pub(crate) fn clear_search(s: &mut AppUiState) {
@@ -260,7 +293,13 @@ fn pill_selected_ink(t: &WhatsAppTheme) -> Color {
 
 pub fn visible_chat_indices(s: &AppUiState) -> Vec<usize> {
     let mut order: Vec<usize> = (0..s.chats.len())
-        .filter(|&i| s.filter.matches(&s.chats[i]))
+        .filter(|&i| {
+            let chat = &s.chats[i];
+            s.filter.matches(chat)
+                || (s.filter == ChatFilter::Unread
+                    && !chat.archived
+                    && s.active_chat.as_ref() == Some(&chat.id))
+        })
         .collect();
     order.sort_by(|&a, &b| s.chats[a].sort_key().cmp(&s.chats[b].sort_key()));
     order
@@ -317,6 +356,7 @@ fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
                     },
                 ),
         )
+        .scroll_bar(&t.kit)
 }
 
 fn chat_row_version(
@@ -339,7 +379,13 @@ fn chat_row_version(
     chat.pinned.hash(&mut h);
     chat.is_muted(now).hash(&mut h);
     chat.typing_users.hash(&mut h);
-    (s.active_chat.as_ref() == Some(&chat.id)).hash(&mut h);
+    let is_active = s.active_chat.as_ref() == Some(&chat.id);
+    is_active.hash(&mut h);
+    if is_active && s.editing_message.is_none() {
+        s.composer_draft.text.hash(&mut h);
+    } else {
+        s.drafts.get(&chat.id).hash(&mut h);
+    }
     t.dark.hash(&mut h);
     scale.to_bits().hash(&mut h);
     s.image_cache.is_some().hash(&mut h);
@@ -406,6 +452,16 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
                 .color(time_color),
         );
 
+    let draft = if selected {
+        (s.editing_message.is_none() && !s.composer_draft.text.trim().is_empty())
+            .then_some(s.composer_draft.text.as_str())
+    } else {
+        s.drafts
+            .get(&chat.id)
+            .map(String::as_str)
+            .filter(|d| !d.trim().is_empty())
+    };
+
     let mut bottom = row().w_full().min_w(0.0).gap(4.0).center_y();
     if let Some(typing) = typing_label(chat) {
         bottom = bottom.child(
@@ -417,6 +473,18 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
                 .min_w(0.0)
                 .truncate(),
         );
+    } else if let Some(draft_text) = draft {
+        bottom = bottom
+            .child(text("Draft:").font(TextStyle::new(13.5, 500.0)).color(t.accent))
+            .child(
+                text(draft_text.trim().replace('\n', " "))
+                    .font(TextStyle::new(13.5, 400.0))
+                    .color(t.text_secondary)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            );
     } else {
         if chat.last_message_outgoing
             && let Some(receipt) = chat.last_receipt
@@ -455,6 +523,8 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         .role("button")
         .label(chat.title.clone())
         .focusable(true)
+        .press_on_return()
+        .preserve_focus_on_press(true)
         .w_full()
         .h(ROW_HEIGHT)
         .px(10.0)

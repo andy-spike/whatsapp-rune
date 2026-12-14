@@ -1,14 +1,15 @@
 use std::path::{Path, PathBuf};
 
 use rune::tok::TextStyle;
-use rune::{Cx, El, FileDialogOptions, Key, Tx, col, el, row, text};
+use rune::{ClipboardContent, Cx, El, FileDialogOptions, Key, Tx, col, el, icon, row, text};
 use rune_kit::{IconButton, IconButtonVariant, Placement, Popover, TextArea, TextInput, glyphs};
 
 use crate::bridge::{OutgoingMediaKind, UiCommand};
 use crate::domain::PresenceState;
 use crate::theme::WhatsAppTheme;
+use crate::ui::chat::TIMELINE_KEY;
 use crate::ui::format::{ATTACH_ICON, EMOJI_ICON, SEND_ICON};
-use crate::ui::state::AppUiState;
+use crate::ui::state::{AppUiState, PendingAttachment};
 use crate::ui::widgets::icon_disc;
 
 pub const COMPOSER_INPUT_KEY: &str = "composer/input";
@@ -17,6 +18,10 @@ pub const MIC_BUTTON_KEY: &str = "composer/mic";
 pub const EMOJI_BUTTON_KEY: &str = "composer/emoji";
 pub const ATTACH_BUTTON_KEY: &str = "composer/attach";
 pub const BANNER_CLOSE_KEY: &str = "composer/banner-close";
+pub const ATTACHMENTS_BAR_KEY: &str = "composer/attachments";
+pub const ATTACHMENTS_CLEAR_KEY: &str = "composer/attachments-clear";
+const SEND_TO_MIC_COOLDOWN_SECS: f64 = 0.65;
+const EMOJI_REOPEN_COOLDOWN_SECS: f64 = 0.25;
 
 const SMALL: TextStyle = TextStyle::new(12.5, 400.0);
 const SMALL_STRONG: TextStyle = TextStyle::new(12.5, 600.0);
@@ -36,29 +41,67 @@ const EMOJI_SEARCH_LIMIT: usize = 160;
 
 pub fn submit_composer(s: &mut AppUiState) -> bool {
     let body = s.composer_draft.text.trim().to_owned();
-    if body.is_empty() {
+    let has_attachments = !s.pending_attachments.is_empty();
+    if body.is_empty() && !has_attachments {
         return false;
     }
-    if let Some((chat, message_id)) = s.editing_message.take() {
+    let was_edit = if let Some((chat, message_id)) = s.editing_message.clone() {
+        if body.is_empty() {
+            return false;
+        }
+        if s.messages.contains_key(&chat) && s.message(&chat, &message_id).is_none_or(|m| m.deleted)
+        {
+            s.cancel_edit_preserving_draft();
+            s.push_toast("Message is no longer available to edit", true);
+            return false;
+        }
+        s.editing_message = None;
         s.dispatch(UiCommand::EditMessage {
             chat,
             message_id,
             text: body,
         });
+        true
+    } else if has_attachments {
+        let Some(chat) = s.active_chat.clone() else {
+            return false;
+        };
+        let attachments = std::mem::take(&mut s.pending_attachments);
+        let mut caption = (!body.is_empty()).then_some(body);
+        let mut reply_to = s.reply_to.take().map(|q| q.message_id);
+        s.prepare_for_send(&chat);
+        for attachment in attachments {
+            s.dispatch(UiCommand::SendMedia {
+                chat: chat.clone(),
+                path: attachment.path,
+                kind: attachment.kind,
+                caption: caption.take(),
+                reply_to: reply_to.take(),
+            });
+        }
+        false
     } else {
         let Some(chat) = s.active_chat.clone() else {
             return false;
         };
         let reply_to = s.reply_to.take().map(|q| q.message_id);
+        s.prepare_for_send(&chat);
         s.dispatch(UiCommand::SendText {
             chat,
             text: body,
             reply_to,
         });
-    }
+        false
+    };
     s.composer_draft.clear();
+    s.stashed_draft_for_edit = None;
+    s.stashed_reply_for_edit = None;
     s.reply_to = None;
     s.emoji_picker_open = false;
+    if was_edit {
+        s.pending_scroll_bottom = false;
+    }
+    s.pending_focus_composer = true;
     if let Some(chat) = &s.active_chat {
         s.drafts.remove(chat);
     }
@@ -71,19 +114,26 @@ pub fn note_draft_changed(s: &mut AppUiState) {
         return;
     };
     let empty = s.composer_draft.text.trim().is_empty();
-    if !empty && s.typing_sent_for.as_ref() != Some(&chat) {
-        stop_typing(s);
-        s.typing_sent_for = Some(chat.clone());
-        s.dispatch(UiCommand::SetTyping {
-            chat,
-            state: PresenceState::Composing,
-        });
-    } else if empty {
+    if !empty {
+        let now = std::time::Instant::now();
+        s.typing_last_edit = Some(now);
+        if s.typing_sent_for.as_ref() != Some(&chat) {
+            stop_typing(s);
+            s.typing_sent_for = Some(chat.clone());
+            s.typing_last_sent = Some(now);
+            s.dispatch(UiCommand::SetTyping {
+                chat,
+                state: PresenceState::Composing,
+            });
+        }
+    } else {
         stop_typing(s);
     }
 }
 
 fn stop_typing(s: &mut AppUiState) {
+    s.typing_last_edit = None;
+    s.typing_last_sent = None;
     if let Some(chat) = s.typing_sent_for.take() {
         s.dispatch(UiCommand::SetTyping {
             chat,
@@ -94,46 +144,98 @@ fn stop_typing(s: &mut AppUiState) {
 
 pub fn insert_emoji(s: &mut AppUiState, emoji: &str) {
     s.composer_draft.insert(emoji);
+    s.pending_focus_composer = true;
     note_draft_changed(s);
 }
 
 pub fn cancel_banner(s: &mut AppUiState) -> bool {
-    if s.editing_message.take().is_some() {
-        s.composer_draft.clear();
+    if s.editing_message.is_some() {
+        s.cancel_edit_preserving_draft();
+        s.pending_focus_composer = true;
         return true;
     }
-    s.reply_to.take().is_some()
+    if s.clear_pending_attachments() {
+        s.pending_focus_composer = true;
+        return true;
+    }
+    if s.reply_to.take().is_some() {
+        s.pending_focus_composer = true;
+        return true;
+    }
+    false
 }
 
 pub fn infer_media_kind(path: &Path) -> OutgoingMediaKind {
     crate::media::infer_outgoing_kind(path)
 }
 
-pub fn send_attachment(s: &mut AppUiState, path: PathBuf) {
-    let Some(chat) = s.active_chat.clone() else {
-        return;
-    };
+pub fn stage_attachment(s: &mut AppUiState, path: PathBuf, temp_file: bool) -> bool {
+    if s.active_chat.is_none() {
+        if temp_file {
+            let _ = std::fs::remove_file(&path);
+        }
+        return false;
+    }
     let kind = infer_media_kind(&path);
-    let reply_to = s.reply_to.take().map(|q| q.message_id);
-    s.dispatch(UiCommand::SendMedia {
-        chat,
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("attachment")
+        .to_owned();
+    s.pending_attachments.push(PendingAttachment {
         path,
         kind,
-        caption: None,
-        reply_to,
+        file_name,
+        temp_file,
     });
+    s.pending_focus_composer = true;
+    true
 }
 
-fn open_attach_dialog(tx: &mut Tx) {
+fn handle_composer_paste(s: &mut AppUiState, content: &ClipboardContent, tx: &mut Tx) -> bool {
+    let files = content.files();
+    if !files.is_empty() {
+        let mut staged = false;
+        for (path, _) in crate::desktop::classify_dropped_files(files) {
+            staged |= stage_attachment(s, path, false);
+        }
+        if staged {
+            tx.focus(COMPOSER_INPUT_KEY, false);
+            return true;
+        }
+    }
+    if let Some(image) = content.image() {
+        match crate::desktop::save_pasted_png(image.png()) {
+            Ok(path) => {
+                if stage_attachment(s, path, true) {
+                    tx.focus(COMPOSER_INPUT_KEY, false);
+                }
+            }
+            Err(error) => s.push_toast(format!("Couldn't paste image: {error}"), true),
+        }
+        return true;
+    }
+    false
+}
+
+fn open_attach_dialog(s: &AppUiState, tx: &mut Tx) {
+    let Some(captured_chat) = s.active_chat.clone() else {
+        return;
+    };
     let mut options = FileDialogOptions::new()
         .filter("All files", &["*"])
         .filter("Images", &["jpg", "jpeg", "png", "gif", "webp", "heic"])
         .filter("Videos", &["mp4", "mov", "mkv", "webm"])
         .filter("Audio", &["mp3", "ogg", "opus", "m4a", "wav"]);
     options.title = "Attach a file".into();
-    tx.open_file(options, |s: &mut AppUiState, result, _tx| {
+    tx.open_file(options, move |s: &mut AppUiState, result, _tx| {
         if let Ok(Some(path)) = result {
-            send_attachment(s, path);
+            if s.active_chat.as_ref() != Some(&captured_chat) {
+                s.push_toast("Attachment cancelled because you switched chats", false);
+                return;
+            }
+            stage_attachment(s, path, false);
         }
     });
 }
@@ -155,10 +257,78 @@ pub fn composer_view(
     if let Some(banner) = banner(s, t) {
         bar = bar.child(banner);
     }
+    if let Some(strip) = attachments_strip(s, t) {
+        bar = bar.child(strip);
+    }
     if s.recording_voice {
         return bar.child(crate::ui::media::voice_recording_bar(s, t));
     }
     bar.child(input_row(s, t, layer))
+}
+
+fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
+    if s.pending_attachments.is_empty() {
+        return None;
+    }
+    let mut chips = row().grow(1.0).shrink().min_w(0.0).gap(6.0).flex_wrap().center_y();
+    for (index, item) in s.pending_attachments.iter().enumerate() {
+        let kind_glyph = match item.kind {
+            OutgoingMediaKind::Image | OutgoingMediaKind::Sticker => &glyphs::FILE_IMAGE,
+            OutgoingMediaKind::Video => &glyphs::TRIANGLE_RIGHT,
+            OutgoingMediaKind::Audio => &glyphs::MIC,
+            OutgoingMediaKind::Document => &glyphs::FILE_TEXT,
+        };
+        let remove = IconButton::new(&glyphs::CLOSE)
+            .variant(IconButtonVariant::GhostMuted)
+            .label(format!("Remove {}", item.file_name))
+            .on_press(move |s: &mut AppUiState| s.remove_pending_attachment(index))
+            .build(&t.kit)
+            .key(format!("composer/attachment-remove/{index}"));
+        let chip = row()
+            .key(format!("composer/attachment/{index}"))
+            .max_w(220.0)
+            .pl(8.0)
+            .pr(2.0)
+            .py(3.0)
+            .gap(6.0)
+            .center_y()
+            .radius(8.0)
+            .fill(t.tok.card)
+            .border(1.0, t.separator)
+            .child(icon(kind_glyph, 14.0).color(t.accent))
+            .child(
+                text(item.file_name.clone())
+                    .font(SMALL)
+                    .color(t.text)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(remove);
+        chips = chips.child(chip);
+    }
+    let clear = IconButton::new(&glyphs::CLOSE)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Cancel attachments")
+        .on_press(|s: &mut AppUiState| {
+            s.clear_pending_attachments();
+            s.pending_focus_composer = true;
+        })
+        .build(&t.kit)
+        .key(ATTACHMENTS_CLEAR_KEY);
+    Some(
+        row()
+            .key(ATTACHMENTS_BAR_KEY)
+            .w_full()
+            .radius(8.0)
+            .fill(t.chat_bg)
+            .px(8.0)
+            .py(6.0)
+            .gap(8.0)
+            .center_y()
+            .child(chips)
+            .child(clear),
+    )
 }
 
 fn banner(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
@@ -213,7 +383,16 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label("Emoji")
         .pressed(s.emoji_picker_open)
-        .on_press(|s: &mut AppUiState| s.emoji_picker_open = !s.emoji_picker_open)
+        .on_press_tx(|s: &mut AppUiState, tx| {
+            if s.emoji_picker_open {
+                s.emoji_picker_open = false;
+            } else if s
+                .emoji_closed_clock
+                .is_none_or(|at| (tx.clock() - at).abs() >= EMOJI_REOPEN_COOLDOWN_SECS)
+            {
+                s.emoji_picker_open = true;
+            }
+        })
         .build(k)
         .key(EMOJI_BUTTON_KEY);
     let emoji = Popover::new("composer/emoji-picker")
@@ -224,27 +403,54 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
         .padding(0.0)
         .width(352.0)
         .label("Emoji picker")
-        .on_close(|s: &mut AppUiState| s.emoji_picker_open = false)
+        .non_blocking_dismiss(true)
+        .on_close_tx(|s: &mut AppUiState, tx| {
+            s.emoji_picker_open = false;
+            s.emoji_closed_clock = Some(tx.clock());
+        })
         .child(emoji_picker(s, t))
         .build(k, layer);
 
     let attach = IconButton::new(&ATTACH_ICON)
         .variant(IconButtonVariant::GhostMuted)
         .label("Attach")
-        .on_press_tx(|_: &mut AppUiState, tx| open_attach_dialog(tx))
+        .on_press_tx(|s: &mut AppUiState, tx| open_attach_dialog(s, tx))
         .build(k)
         .key(ATTACH_BUTTON_KEY);
 
+    let placeholder = if s.pending_attachments.is_empty() {
+        "Type a message"
+    } else {
+        "Add a caption"
+    };
     let field = TextArea::new(&s.composer_draft)
-        .placeholder("Type a message")
+        .placeholder(placeholder)
         .plain()
         .auto_grow(1, 6)
         .on_edit(|s: &mut AppUiState| &mut s.composer_draft)
         .on_change(|s: &mut AppUiState, _tx| note_draft_changed(s))
-        .on_submit(|s: &mut AppUiState, _tx| {
-            submit_composer(s);
+        .on_input_paste(handle_composer_paste)
+        .on_submit(|s: &mut AppUiState, tx| {
+            if submit_composer(s) {
+                s.last_send_clock = Some(tx.clock());
+                if s.pending_scroll_bottom {
+                    tx.scroll_to_bottom(TIMELINE_KEY);
+                }
+                tx.focus(COMPOSER_INPUT_KEY, false);
+            }
         })
-        .on_key(|s: &mut AppUiState, key, _tx| key.key == Key::Escape && cancel_banner(s))
+        .on_key(|s: &mut AppUiState, key, tx| match key.key {
+            Key::Escape => cancel_banner(s),
+            Key::PageUp => {
+                tx.scroll_page(TIMELINE_KEY, -1);
+                true
+            }
+            Key::PageDown => {
+                tx.scroll_page(TIMELINE_KEY, 1);
+                true
+            }
+            _ => false,
+        })
         .build(k)
         .key(COMPOSER_INPUT_KEY);
     let field = row()
@@ -258,8 +464,8 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
         .border(1.0, t.separator)
         .child(field.grow(1.0).shrink());
 
-    let has_text = !s.composer_draft.text.trim().is_empty();
-    let action = if has_text {
+    let can_send = !s.composer_draft.text.trim().is_empty() || !s.pending_attachments.is_empty();
+    let action = if can_send {
         let label = if s.editing_message.is_some() {
             "Save edit"
         } else {
@@ -269,14 +475,26 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
             .fill(t.accent)
             .hover(t.accent.alpha(0.88))
             .press_scale(0.94)
-            .on_press(|s: &mut AppUiState| {
-                submit_composer(s);
+            .on_press_tx(|s: &mut AppUiState, tx| {
+                if submit_composer(s) {
+                    s.last_send_clock = Some(tx.clock());
+                    if s.pending_scroll_bottom {
+                        tx.scroll_to_bottom(TIMELINE_KEY);
+                    }
+                    tx.focus(COMPOSER_INPUT_KEY, false);
+                }
             })
     } else {
         IconButton::new(&glyphs::MIC)
             .variant(IconButtonVariant::GhostMuted)
             .label("Record voice message")
-            .on_press(|s: &mut AppUiState| {
+            .on_press_tx(|s: &mut AppUiState, tx| {
+                if s.last_send_clock
+                    .is_some_and(|at| (tx.clock() - at).abs() < SEND_TO_MIC_COOLDOWN_SECS)
+                {
+                    return;
+                }
+                s.stop_audio_playback();
                 s.recording_voice = true;
                 s.recording_elapsed_secs = 0.0;
                 s.voice_recording_action = crate::ui::state::VoiceRecordingAction::None;
@@ -620,5 +838,53 @@ mod tests {
             infer_media_kind(Path::new("does-not-exist/Makefile")),
             OutgoingMediaKind::Document
         );
+    }
+
+    #[test]
+    fn rapid_double_click_on_send_does_not_start_voice_recording() {
+        let mut s = state();
+        s.composer_draft = TextEdit::new("quick msg");
+        let mut rt = runtime(s);
+        rt.click(SEND_BUTTON_KEY);
+        rt.frame(0.1);
+        assert!(has_key(&rt, MIC_BUTTON_KEY));
+        rt.click(MIC_BUTTON_KEY);
+        rt.frame(0.1);
+        assert!(!rt.state.recording_voice);
+        rt.frame(1.0);
+        rt.click(MIC_BUTTON_KEY);
+        rt.frame(0.0);
+        assert!(rt.state.recording_voice);
+    }
+
+    #[test]
+    fn staged_attachment_waits_for_send_and_escape_cancels() {
+        let mut s = state();
+        assert!(stage_attachment(&mut s, PathBuf::from("photo.png"), false));
+        let mut rt = runtime(s);
+        assert!(has_key(&rt, ATTACHMENTS_BAR_KEY));
+        assert!(has_key(&rt, SEND_BUTTON_KEY));
+        assert!(rt.state.dispatched_commands.is_empty());
+        rt.update(|s, _| {
+            assert!(cancel_banner(s));
+        });
+        rt.frame(0.0);
+        assert!(rt.state.pending_attachments.is_empty());
+        assert!(!has_key(&rt, ATTACHMENTS_BAR_KEY));
+    }
+
+    #[test]
+    fn emoji_trigger_second_click_closes_picker() {
+        let mut rt = runtime(state());
+        rt.click(EMOJI_BUTTON_KEY);
+        rt.frame(0.5);
+        assert!(rt.state.emoji_picker_open);
+        rt.click(EMOJI_BUTTON_KEY);
+        rt.frame(0.0);
+        assert!(!rt.state.emoji_picker_open);
+        rt.frame(0.5);
+        rt.click(EMOJI_BUTTON_KEY);
+        rt.frame(0.0);
+        assert!(rt.state.emoji_picker_open);
     }
 }

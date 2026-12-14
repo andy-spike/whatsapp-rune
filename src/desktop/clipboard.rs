@@ -19,6 +19,13 @@ pub fn read_pasted_image_to_file(cache_dir: &Path) -> Option<PathBuf> {
     save_paste(cache_dir, image.png()).ok()
 }
 
+pub fn save_pasted_png(png: &[u8]) -> io::Result<PathBuf> {
+    let cache_dir = super::paths::AppPaths::resolve()
+        .map(|p| p.media_cache_dir)
+        .unwrap_or_else(|_| std::env::temp_dir().join(super::APP_ID));
+    save_paste(&cache_dir, png)
+}
+
 fn save_paste(cache_dir: &Path, png: &[u8]) -> io::Result<PathBuf> {
     let dir = cache_dir.join("paste");
     create_private_dir(&dir)?;

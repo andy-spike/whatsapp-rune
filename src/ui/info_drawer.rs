@@ -1,5 +1,7 @@
 use rune::{Cursor, El, ScrollSpec, TextStyle, col, el, icon, row, text};
-use rune_kit::{Badge, BadgeVariant, IconButton, IconButtonVariant, Spinner, Switch, glyphs};
+use rune_kit::{
+    Badge, BadgeVariant, IconButton, IconButtonVariant, ScrollBar, Spinner, Switch, glyphs,
+};
 
 use crate::domain::{
     ChatId, ContactInfo, GroupInfo, GroupParticipant, MUTED_FOREVER, MediaStatus, MessageItem,
@@ -55,7 +57,14 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
                         .font(LABEL)
                         .color(t.text_secondary),
                 )
-                .child(text(about).font(BODY).color(t.text).wrap().w_full()),
+                .child(
+                    text(about)
+                        .font(BODY)
+                        .color(t.text)
+                        .wrap_anywhere()
+                        .selectable(true)
+                        .w_full(),
+                ),
         );
     }
 
@@ -112,7 +121,7 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
                     .min_h(0.0)
                     .child(header)
                     .child(el().w_full().h(1.0).fill(t.separator))
-                    .child(body),
+                    .child(body.scroll_bar(&t.kit)),
             ),
     )
 }
@@ -181,7 +190,8 @@ fn profile(
                 .key("info-title")
                 .font(TITLE)
                 .color(t.text)
-                .wrap()
+                .wrap_anywhere()
+                .w_full()
                 .align(rune::Align::Center),
         );
     if is_group {
@@ -240,7 +250,14 @@ fn append_contact_meta(
             .and_then(|c| c.name.as_ref())
             .is_some_and(|n| n != &push)
     {
-        card = card.child(text(format!("~{push}")).font(META).color(t.text_secondary));
+        card = card.child(
+            text(format!("~{push}"))
+                .font(META)
+                .color(t.text_secondary)
+                .w_full()
+                .min_w(0.0)
+                .truncate(),
+        );
     }
     card
 }
@@ -610,6 +627,7 @@ mod tests {
             edited: false,
             deleted: false,
             starred: false,
+            forwarded: false,
         }
     }
 

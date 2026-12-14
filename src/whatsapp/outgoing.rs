@@ -17,6 +17,7 @@ use crate::domain::{
 };
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(90);
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const NOT_CONNECTED: &str = "Not connected to WhatsApp";
 
@@ -26,23 +27,20 @@ pub struct Delivery {
     pub message: wa::Message,
 }
 
-fn record(core: &Core, item: &MessageItem, raw: Option<&wa::Message>) -> Option<()> {
-    core.checked(core.store.upsert_message(item))?;
-    if let Some(raw) = raw {
-        core.checked(
-            core.store
-                .set_raw_message(&item.chat_id, &item.id, &raw.encode_to_vec()),
-        );
-    }
-    lock(&core.sending).insert(item.id.0.clone(), item.chat_id.clone());
-    core.emit(BackendEvent::MessageUpserted(item.clone()));
-    core.upsert_chat(&item.chat_id, |chat| {
-        if item.timestamp >= chat.last_message_ts {
-            set_last(chat, item);
-        }
-        chat.unread_count = 0;
-    });
-    Some(())
+fn record(core: &Core, item: &MessageItem, raw: Option<&wa::Message>) -> Option<ChatId> {
+    let encoded = raw.map(whatsapp_rust::waproto::protobuf::Message::encode_to_vec);
+    let (saved, _) = core.insert_message_with_chat(
+        item.clone(),
+        encoded.as_deref(),
+        true,
+        |chat, saved| {
+            if saved.timestamp >= chat.last_message_ts {
+                set_last(chat, saved);
+            }
+            chat.unread_count = 0;
+        },
+    )?;
+    Some(saved.chat_id)
 }
 
 fn pending(
@@ -73,6 +71,7 @@ fn pending(
         edited: false,
         deleted: false,
         starred: false,
+        forwarded: false,
     }
 }
 
@@ -122,9 +121,9 @@ pub fn text(
     }
     let message = text_message(&body, reply_context(core, chat, reply_to));
     let item = pending(core, chat, MessageKind::Text(body), reply_to);
-    record(core, &item, Some(&message))?;
+    let saved_chat = record(core, &item, Some(&message))?;
     Some(Delivery {
-        chat: chat.clone(),
+        chat: saved_chat,
         id: item.id,
         message,
     })
@@ -132,6 +131,7 @@ pub fn text(
 
 pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Delivery) {
     let Delivery { chat, id, message } = delivery;
+    let chat = core.resolve_merged(&chat);
     if core.checked(core.store.get_message(&chat, &id)) == Some(None) {
         lock(&core.sending).remove(id.as_str());
         return;
@@ -139,7 +139,14 @@ pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Del
     let result = send(client.as_deref(), &chat, &id, message).await;
     lock(&core.sending).remove(id.as_str());
     match result {
-        Ok(()) => core.receipts(&chat, &[id], ReceiptState::Sent),
+        Ok(()) => {
+            if core
+                .get_message(&chat, &id)
+                .is_some_and(|m| m.receipt == ReceiptState::Pending)
+            {
+                core.receipts(&chat, &[id], ReceiptState::Sent);
+            }
+        }
         Err(error) => fail(&core, &chat, &id, &error),
     }
 }
@@ -180,10 +187,12 @@ pub fn mime_for(path: &Path, kind: OutgoingMediaKind) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "mp4" | "m4v" => "video/mp4",
+        "3gp" => "video/3gpp",
         "mov" => "video/quicktime",
         "webm" => "video/webm",
         "mkv" => "video/x-matroska",
         "ogg" | "opus" => "audio/ogg; codecs=opus",
+        "amr" => "audio/amr",
         "mp3" => "audio/mpeg",
         "m4a" => "audio/mp4",
         "aac" => "audio/aac",
@@ -355,7 +364,8 @@ pub async fn attachment(
         ..MediaMeta::default()
     };
     item.kind = build_attachment_kind(kind, media, file_name, caption, voice);
-    record(&core, &item, None)?;
+    let saved_chat = record(&core, &item, None)?;
+    item.chat_id = saved_chat;
     upload(&core, client.as_deref(), &item).await
 }
 
@@ -375,32 +385,37 @@ async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) -> Opt
             MessageKind::Sticker { .. } => MediaType::Sticker,
             _ => MediaType::Document,
         };
-        let uploaded = client
-            .upload(bytes, media_type, UploadOptions::new())
-            .await
-            .map_err(|e| e.to_string())?;
+        let uploaded = tokio::time::timeout(
+            UPLOAD_TIMEOUT,
+            client.upload(bytes, media_type, UploadOptions::new()),
+        )
+        .await
+        .map_err(|_| "Upload timed out".to_owned())?
+        .map_err(|e| e.to_string())?;
+        let chat = core.resolve_merged(&item.chat_id);
         let context = reply_context(
             core,
-            &item.chat_id,
+            &chat,
             item.reply_to.as_ref().map(|q| &q.message_id),
         );
         media_message(&item.kind, uploaded, context).ok_or_else(|| "Nothing to upload".to_owned())
     };
+    let chat = core.resolve_merged(&item.chat_id);
     match built.await {
         Ok(message) => {
             core.checked(core.store.set_raw_message(
-                &item.chat_id,
+                &chat,
                 &item.id,
                 &message.encode_to_vec(),
             ));
             Some(Delivery {
-                chat: item.chat_id.clone(),
+                chat,
                 id: item.id.clone(),
                 message,
             })
         }
         Err(error) => {
-            fail(core, &item.chat_id, &item.id, &error);
+            fail(core, &chat, &item.id, &error);
             None
         }
     }
@@ -495,6 +510,7 @@ pub async fn retry(
     chat: ChatId,
     id: MessageId,
 ) -> Option<Delivery> {
+    let chat = core.resolve_merged(&chat);
     let item = core.get_message(&chat, &id)?;
     let stuck = item.receipt == ReceiptState::Pending && !lock(&core.sending).contains_key(&id.0);
     if !item.outgoing || !(item.receipt == ReceiptState::Failed || stuck) {
@@ -519,10 +535,11 @@ pub fn forward(
     message_ids: &[MessageId],
     to: &[ChatId],
 ) -> Vec<Delivery> {
+    let from = core.resolve_merged(from);
     let mut deliveries = Vec::new();
     for id in message_ids {
-        let original = core.get_message(from, id);
-        let (Some(original), Some(raw)) = (original, raw_message(core, from, id)) else {
+        let original = core.get_message(&from, id);
+        let (Some(original), Some(raw)) = (original, raw_message(core, &from, id)) else {
             core.error(Some(from.clone()), "That message cannot be forwarded");
             continue;
         };
@@ -531,10 +548,11 @@ pub fn forward(
         }
         let message = raw.get_base_message().prepare_for_forward();
         for chat in to {
-            let item = pending(core, chat, original.kind.clone(), None);
-            if record(core, &item, Some(&message)).is_some() {
+            let mut item = pending(core, chat, original.kind.clone(), None);
+            item.forwarded = true;
+            if let Some(saved_chat) = record(core, &item, Some(&message)) {
                 deliveries.push(Delivery {
-                    chat: chat.clone(),
+                    chat: saved_chat,
                     id: item.id,
                     message: message.clone(),
                 });

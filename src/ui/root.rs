@@ -1,14 +1,18 @@
 use rune::{Cx, El, Key, KeyEvent, Tx, col, el, row};
 use rune_kit::{IconButton, IconButtonVariant};
 
-use crate::bridge::UiCommand;
 use crate::domain::{AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
-use crate::ui::state::AppUiState;
-use crate::ui::{chat, info_drawer, linking, media, menus, search, settings, sidebar};
+use crate::ui::state::{AppUiState, VoiceRecordingAction};
+use crate::ui::{chat, composer, info_drawer, linking, media, menus, search, settings, sidebar};
 
 pub const SIDEBAR_WIDTH: f32 = 380.0;
+pub const MIN_INLINE_CHAT_WIDTH: f32 = 360.0;
 pub const DROP_ZONE_KEY: &str = "chat-drop-zone";
+
+pub fn is_drawer_inline(win_w: f32) -> bool {
+    win_w >= SIDEBAR_WIDTH + info_drawer::DRAWER_WIDTH + 2.0 + MIN_INLINE_CHAT_WIDTH
+}
 
 pub fn shows_linking(s: &AppUiState) -> bool {
     s.chats.is_empty()
@@ -26,9 +30,9 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         shell(s, &t, cx, &mut layer)
     };
 
-    menus::overlays_view(s, &t, cx, &mut layer);
-    search::quick_switcher_overlay(s, &t, &mut layer);
     settings::settings_overlay(s, &t, &mut layer);
+    search::quick_switcher_overlay(s, &t, &mut layer);
+    menus::overlays_view(s, &t, cx, &mut layer);
     media::lightbox_overlay(s, &t, &mut layer);
 
     col()
@@ -95,25 +99,40 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
         )
         .child(el().w(1.0).h_full().fill(t.separator))
         .child(center);
+    let (win_w, _) = cx.window_size();
+    let drawer_inline = is_drawer_inline(win_w);
     if let Some(drawer) = info_drawer::info_drawer_view(s, t) {
-        shell = shell.child(drawer);
+        if drawer_inline {
+            shell = shell.child(drawer);
+        } else {
+            layer.push(
+                el().key("info-drawer-scrim")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .fill(rune::Color::BLACK.alpha(0.28))
+                    .on_background_press(|s: &mut AppUiState| s.info_drawer_open = false),
+            );
+            layer.push(
+                el().key("info-drawer-overlay")
+                    .pin(None, Some(0.0), Some(0.0), Some(0.0))
+                    .h_full()
+                    .shadow(6.0, 24.0, rune::Color::BLACK.alpha(0.30))
+                    .child(drawer),
+            );
+        }
     }
     shell
 }
 
 pub fn send_dropped_files(s: &mut AppUiState, paths: &[std::path::PathBuf]) {
-    let Some(chat) = s.active_chat.clone() else {
+    if s.active_chat.is_none() {
         return;
-    };
-    let mut reply_to = s.reply_to.take().map(|q| q.message_id);
-    for (path, kind) in crate::desktop::classify_dropped_files(paths) {
-        s.dispatch(UiCommand::SendMedia {
-            chat: chat.clone(),
-            path,
-            kind,
-            caption: None,
-            reply_to: reply_to.take(),
-        });
+    }
+    let files = crate::desktop::classify_dropped_files(paths);
+    if files.is_empty() {
+        return;
+    }
+    for (path, _) in files {
+        composer::stage_attachment(s, path, false);
     }
 }
 
@@ -140,6 +159,10 @@ fn toggle_switcher(s: &mut AppUiState) {
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
     if s.lightbox.is_some() {
         media::close_lightbox(s);
+    } else if s.confirm_delete_chat.is_some() {
+        s.confirm_delete_chat = None;
+    } else if s.confirm_delete_for_everyone.is_some() {
+        s.confirm_delete_for_everyone = None;
     } else if s.context_menu.is_some() {
         s.context_menu = None;
     } else if s.reaction_picker_for.is_some() {
@@ -148,36 +171,96 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         s.forward_dialog = None;
     } else if s.quick_switcher_open {
         search::close_switcher(s);
+    } else if s.confirm_logout {
+        s.confirm_logout = false;
     } else if s.settings_open {
         settings::close(s);
     } else if s.emoji_picker_open {
         s.emoji_picker_open = false;
+    } else if s.recording_voice {
+        s.recording_voice = false;
+        s.voice_recording_action = VoiceRecordingAction::Cancel;
+        s.push_toast("Voice recording cancelled", false);
+    } else if s.chat_search.open {
+        chat::close_chat_search(s);
     } else if s.info_drawer_open {
         s.info_drawer_open = false;
+    } else if s.editing_message.is_some() {
+        s.cancel_edit_preserving_draft();
     } else {
-        return false;
+        return s.clear_pending_attachments();
     }
     true
 }
 
-pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+fn step_active_chat(s: &mut AppUiState, delta: isize) {
+    let order = sidebar::visible_chat_indices(s);
+    if order.is_empty() {
+        return;
+    }
+    let current = s
+        .active_chat
+        .as_ref()
+        .and_then(|active| order.iter().position(|&i| &s.chats[i].id == active));
+    let next = match current {
+        Some(pos) => (pos as isize + delta).clamp(0, order.len() as isize - 1) as usize,
+        None => 0,
+    };
+    let target = s.chats[order[next]].id.clone();
+    s.select_chat(target);
+}
+
+fn command_char(ev: &KeyEvent) -> Option<char> {
+    match &ev.key {
+        Key::Command(c) => Some(c.to_ascii_lowercase()),
+        Key::Text(s) if ev.mods.cmd || ev.mods.ctrl => {
+            let mut chars = s.chars();
+            let first = chars.next()?;
+            chars.next().is_none().then(|| first.to_ascii_lowercase())
+        }
+        _ => None,
+    }
+}
+
+pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let m = ev.mods;
     let primary = m.cmd || m.ctrl;
-    if let Key::Text(c) = &ev.key
-        && primary
+
+    if ev.key == Key::Escape && !primary {
+        if close_topmost_overlay(s) {
+            if !s.has_blocking_modal() {
+                s.pending_focus_composer = true;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    if s.has_blocking_modal() {
+        return false;
+    }
+
+    if let Some(c) = command_char(ev)
         && !m.alt
     {
-        let c = c.to_ascii_lowercase();
-        match (c.as_str(), m.shift) {
-            ("k", false) => {
+        match (c, m.shift) {
+            ('k', false) => {
                 toggle_switcher(s);
                 return true;
             }
-            (",", false) => {
+            ('f', false) if !s.quick_switcher_open => {
+                if s.active_chat.is_some() {
+                    chat::open_chat_search(s, tx);
+                } else {
+                    tx.focus(chat::SEARCH_FOCUS_KEY, false);
+                }
+                return true;
+            }
+            (',', false) => {
                 toggle_settings(s);
                 return true;
             }
-            ("i", true) => {
+            ('i', true) if !s.quick_switcher_open => {
                 if s.active_chat.is_some() {
                     let is_group = s.is_active_chat_group();
                     chat::toggle_info_drawer(s, is_group);
@@ -188,14 +271,28 @@ pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, _tx: &mut Tx) -> boo
         }
     }
 
-    if s.quick_switcher_open && !primary && !m.alt {
+    if m.alt && !primary && !s.quick_switcher_open {
         match ev.key {
             Key::Up => {
-                search::switcher_move(s, -1);
+                step_active_chat(s, -1);
                 return true;
             }
             Key::Down => {
-                search::switcher_move(s, 1);
+                step_active_chat(s, 1);
+                return true;
+            }
+            _ => {}
+        }
+    }
+
+    if s.quick_switcher_open && !primary && !m.alt {
+        match ev.key {
+            Key::Up => {
+                search::switcher_move_and_scroll(s, -1, tx);
+                return true;
+            }
+            Key::Down => {
+                search::switcher_move_and_scroll(s, 1, tx);
                 return true;
             }
             Key::Enter => {
@@ -207,9 +304,6 @@ pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, _tx: &mut Tx) -> boo
         }
     }
 
-    if ev.key == Key::Escape && !primary {
-        return close_topmost_overlay(s);
-    }
     false
 }
 
@@ -327,22 +421,118 @@ mod tests {
     }
 
     #[test]
-    fn dropped_files_send_media_to_the_active_chat() {
+    fn dropped_files_stage_and_submit_media_to_the_active_chat() {
         let mut s = linked();
         s.active_chat = Some(ChatId::new("1@s.whatsapp.net"));
         send_dropped_files(
             &mut s,
             &["a.png".into(), "b.pdf".into(), "c.mkv".into()],
         );
+        assert!(s.dispatched_commands.is_empty());
+        assert_eq!(s.pending_attachments.len(), 3);
+        s.composer_draft = rune::TextEdit::new("check these");
+        assert!(composer::submit_composer(&mut s));
+        assert!(s.pending_attachments.is_empty());
         let kinds: Vec<_> = s
             .dispatched_commands
             .iter()
             .filter_map(|c| match c {
-                UiCommand::SendMedia { kind, .. } => Some(*kind),
+                crate::bridge::UiCommand::SendMedia { kind, .. } => Some(*kind),
                 _ => None,
             })
             .collect();
         use crate::bridge::OutgoingMediaKind::*;
         assert_eq!(kinds, [Image, Document, Video]);
+        let captions: Vec<_> = s
+            .dispatched_commands
+            .iter()
+            .filter_map(|c| match c {
+                crate::bridge::UiCommand::SendMedia { caption, .. } => Some(caption.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(captions, [Some("check these".into()), None, None]);
+    }
+
+    #[test]
+    fn narrow_window_overlays_info_drawer_without_crushing_chat() {
+        let mut s = linked();
+        s.active_chat = Some(ChatId::new("1@s.whatsapp.net"));
+        s.info_drawer_open = true;
+        let mut rt = Runtime::new(s, root_view, (760.0, 520.0), Env::new(true, 1.0));
+        rt.on_key = Some(handle_global_key);
+        rt.frame(0.0);
+
+        assert!(has(&rt, "info-drawer-overlay"));
+        assert!(has(&rt, "info-drawer"));
+        let chat_pane = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("chat-pane"))
+            .expect("chat pane");
+        assert!(
+            chat_pane.rect[2] >= 360.0,
+            "chat pane crushed to {} px",
+            chat_pane.rect[2]
+        );
+    }
+
+    #[test]
+    fn command_key_shortcuts_and_modal_guards_and_escape_priority() {
+        let mut rt = runtime(linked());
+        key(&mut rt, Key::Command('k'), ctrl());
+        assert!(rt.state.quick_switcher_open);
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(!rt.state.quick_switcher_open);
+
+        rt.update(|s, _| {
+            s.active_chat = Some(ChatId::new("1@s.whatsapp.net"));
+            s.settings_open = true;
+            s.confirm_logout = true;
+        });
+        rt.frame(0.0);
+        key(&mut rt, Key::Command('f'), ctrl());
+        key(&mut rt, Key::Command('k'), ctrl());
+        assert!(!rt.state.chat_search.open);
+        assert!(!rt.state.quick_switcher_open);
+
+        rt.update(|s, tx| {
+            let esc = KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default(),
+            };
+            assert!(handle_global_key(s, &esc, tx));
+            assert!(!s.confirm_logout);
+            assert!(s.settings_open);
+            assert!(handle_global_key(s, &esc, tx));
+            assert!(!s.settings_open);
+        });
+        rt.frame(0.0);
+
+        rt.update(|s, _| {
+            s.recording_voice = true;
+        });
+        rt.frame(0.0);
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(!rt.state.recording_voice);
+        assert_eq!(
+            rt.state.voice_recording_action,
+            VoiceRecordingAction::Cancel
+        );
+
+        rt.update(|s, _| {
+            composer::stage_attachment(s, std::path::PathBuf::from("pic.png"), false);
+            s.editing_message = Some((
+                ChatId::new("1@s.whatsapp.net"),
+                crate::domain::MessageId::new("m1"),
+            ));
+            s.stashed_draft_for_edit = Some("draft".into());
+        });
+        assert!(close_topmost_overlay(&mut rt.state));
+        assert!(rt.state.editing_message.is_none());
+        assert_eq!(rt.state.composer_draft.text, "draft");
+        assert_eq!(rt.state.pending_attachments.len(), 1);
+        assert!(close_topmost_overlay(&mut rt.state));
+        assert!(rt.state.pending_attachments.is_empty());
     }
 }

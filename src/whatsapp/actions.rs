@@ -10,7 +10,7 @@ use whatsapp_rust::{
     ProfilePictureTarget, ProfilePictureType,
 };
 
-use super::core::{ChatFlags, Core, jid_of, lock, now};
+use super::core::{ChatFlags, Core, PendingAction, PendingReadBatches, jid_of, lock, now};
 use super::jid;
 use super::outgoing::{NOT_CONNECTED, raw_message};
 use crate::bridge::BackendEvent;
@@ -56,6 +56,7 @@ pub fn load_messages(
     before: Option<crate::domain::MessageCursor>,
     limit: usize,
 ) {
+    let chat = core.resolve_merged(&chat);
     let Some(mut messages) = core.checked(core.store.list_messages(
         &chat,
         before.as_ref(),
@@ -76,37 +77,15 @@ pub fn load_messages(
 }
 
 pub fn load_around(core: &Core, chat: ChatId, anchor: MessageId, limit: usize) {
-    let Some(target) = core.get_message(&chat, &anchor) else {
-        core.error(Some(chat), "That message is no longer available");
-        return;
-    };
-    let cursor = target.cursor();
-    let half = limit / 2;
-    let Some(mut messages) = core.checked(core.store.list_messages(&chat, Some(&cursor), half))
+    let chat = core.resolve_merged(&chat);
+    let Some(messages) = core.checked(core.store.list_messages_around(&chat, &anchor, limit))
     else {
         return;
     };
-    let mut newer: Vec<MessageItem> = Vec::new();
-    let mut before = None;
-    loop {
-        let Some(page) = core.checked(core.store.list_messages(&chat, before.as_ref(), 200)) else {
-            return;
-        };
-        let Some(oldest) = page.first().map(MessageItem::cursor) else {
-            break;
-        };
-        let reached = oldest <= cursor;
-        let mut page: Vec<_> = page.into_iter().filter(|m| m.cursor() > cursor).collect();
-        page.append(&mut newer);
-        page.truncate(limit.saturating_sub(half + 1));
-        newer = page;
-        if reached {
-            break;
-        }
-        before = Some(oldest);
+    if messages.is_empty() {
+        core.error(Some(chat), "That message is no longer available");
+        return;
     }
-    messages.push(target);
-    messages.append(&mut newer);
     core.emit(BackendEvent::MessagesAroundLoaded {
         chat,
         anchor,
@@ -115,7 +94,8 @@ pub fn load_around(core: &Core, chat: ChatId, anchor: MessageId, limit: usize) {
 }
 
 pub fn search(core: &Core, request_id: u64, query: &str, chat: Option<&ChatId>, limit: usize) {
-    if let Some(hits) = core.checked(core.store.search_messages(query, chat, limit)) {
+    let resolved = chat.map(|c| core.resolve_merged(c));
+    if let Some(hits) = core.checked(core.store.search_messages(query, resolved.as_ref(), limit)) {
         core.emit(BackendEvent::SearchResults { request_id, hits });
     }
 }
@@ -131,7 +111,7 @@ impl Target {
     fn of(core: &Core, message: &MessageItem) -> Result<Self, String> {
         let chat = jid_of(message.chat_id.as_str())?;
         let sender = if message.outgoing {
-            jid::parse(&core.own().id())
+            None
         } else {
             jid::parse(&core.wire_sender(message))
         };
@@ -154,6 +134,9 @@ impl Target {
     }
 }
 
+const EDIT_WINDOW_SECS: i64 = 15 * 60;
+const REVOKE_WINDOW_SECS: i64 = 48 * 60 * 60;
+
 pub async fn react(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
@@ -161,31 +144,50 @@ pub async fn react(
     id: MessageId,
     emoji: String,
 ) {
+    let chat = core.resolve_merged(&chat);
     let Some(message) = core.get_message(&chat, &id) else {
         return;
     };
-    let ok = run_remote(&core, client, &chat, "react", |client| {
-        let core = core.clone();
-        let emoji = emoji.clone();
-        async move {
-            let target = Target::of(&core, &message)?;
-            client
-                .send_reaction(&target.as_ref()?, &emoji)
-                .await
-                .map(drop)
-                .map_err(|e| e.to_string())
-        }
-    })
+    let Some(client) = client else {
+        return offline(&core, &chat, "react");
+    };
+    let own_sender = UserId::new(core.own().id());
+    let previous = message
+        .reactions
+        .iter()
+        .find(|r| r.sender_id == own_sender)
+        .cloned();
+    let sent = async {
+        let target = Target::of(&core, &message)?;
+        client
+            .send_reaction(&target.as_ref()?, &emoji)
+            .await
+            .map_err(|e| e.to_string())
+    }
     .await;
-    if ok {
-        let reaction = Reaction {
-            emoji,
-            sender_id: UserId::new(core.own().id()),
-            sender_name: Some("You".to_owned()),
-        };
-        if core.checked(core.store.set_reaction(&chat, &id, &reaction)) == Some(true) {
-            core.emit_message(&chat, &id);
-        }
+    let chat = core.resolve_merged(&chat);
+    let res = match sent {
+        Ok(res) => res,
+        Err(error) => return core.error(Some(chat), format!("Could not react: {error}")),
+    };
+    if let Some(code) = core.take_nack_or_register(
+        res.message_id.to_string(),
+        PendingAction::React {
+            chat: chat.clone(),
+            id: id.clone(),
+            previous,
+            own_sender: own_sender.clone(),
+        },
+    ) {
+        return core.error(Some(chat), format!("Could not react (server code {code})"));
+    }
+    let reaction = Reaction {
+        emoji,
+        sender_id: own_sender,
+        sender_name: Some("You".to_owned()),
+    };
+    if core.checked(core.store.set_reaction(&chat, &id, &reaction)) == Some(true) {
+        core.emit_message(&chat, &id);
     }
 }
 
@@ -196,9 +198,21 @@ pub async fn edit(
     id: MessageId,
     text: String,
 ) {
+    let chat = core.resolve_merged(&chat);
     let Some(message) = core.get_message(&chat, &id).filter(|m| m.outgoing && !m.deleted) else {
         return;
     };
+    if message.timestamp > 0 && now().saturating_sub(message.timestamp) > EDIT_WINDOW_SECS {
+        return core.error(Some(chat), "Messages can only be edited within 15 minutes");
+    }
+    let old_body = match &message.kind {
+        MessageKind::Text(body) => body.clone(),
+        MessageKind::Image { caption, .. } | MessageKind::Video { caption, .. } => {
+            caption.clone().unwrap_or_default()
+        }
+        _ => return core.error(Some(chat), "This message cannot be edited"),
+    };
+    let old_raw = core.checked(core.store.get_raw_message(&chat, &id)).flatten();
     let content = match &message.kind {
         MessageKind::Text(_) => Some(wa::Message::text(text.as_str())),
         MessageKind::Image { .. } | MessageKind::Video { .. } => {
@@ -209,19 +223,41 @@ pub async fn edit(
     let Some(content) = content else {
         return core.error(Some(chat), "This message cannot be edited");
     };
-    let ok = run_remote(&core, client, &chat, "edit the message", |client| {
-        let core = core.clone();
-        async move {
-            let target = Target::of(&core, &message)?;
-            client
-                .edit_message(EditRequest::new(target.as_ref()?, content))
-                .await
-                .map(drop)
-                .map_err(|e| e.to_string())
-        }
-    })
+    let encoded_raw = whatsapp_rust::waproto::protobuf::Message::encode_to_vec(&content);
+    let Some(client) = client else {
+        return offline(&core, &chat, "edit the message");
+    };
+    let sent = async {
+        let target = Target::of(&core, &message)?;
+        client
+            .edit_message(EditRequest::new(target.as_ref()?, content))
+            .await
+            .map_err(|e| e.to_string())
+    }
     .await;
-    if ok && core.checked(core.store.update_body(&chat, &id, &text)) == Some(true) {
+    let chat = core.resolve_merged(&chat);
+    let res = match sent {
+        Ok(res) => res,
+        Err(error) => {
+            return core.error(Some(chat), format!("Could not edit the message: {error}"));
+        }
+    };
+    if let Some(code) = core.take_nack_or_register(
+        res.message_id.to_string(),
+        PendingAction::Edit {
+            chat: chat.clone(),
+            id: id.clone(),
+            old_body,
+            old_raw,
+        },
+    ) {
+        return core.error(
+            Some(chat),
+            format!("Could not edit the message (server code {code})"),
+        );
+    }
+    if core.checked(core.store.update_body(&chat, &id, &text)) == Some(true) {
+        let _ = core.checked(core.store.set_raw_message(&chat, &id, &encoded_raw));
         core.emit_message_and_preview(&chat, &id);
     }
 }
@@ -233,6 +269,7 @@ pub fn delete_message(
     id: MessageId,
     for_everyone: bool,
 ) -> impl Future<Output = ()> + Send + 'static {
+    let chat = core.resolve_merged(&chat);
     let message = core.get_message(&chat, &id);
     let unsent = message.as_ref().is_some_and(|m| {
         m.outgoing
@@ -260,29 +297,67 @@ async fn delete_remote(
     message: MessageItem,
     for_everyone: bool,
 ) {
-    let ok = run_remote(&core, client, &chat, "delete the message", |client| {
-        let core = core.clone();
-        async move {
+    let chat = core.resolve_merged(&chat);
+    if for_everyone
+        && message.timestamp > 0
+        && now().saturating_sub(message.timestamp) > REVOKE_WINDOW_SECS
+    {
+        return core.error(
+            Some(chat),
+            "Messages can only be deleted for everyone within 2 days",
+        );
+    }
+    let Some(client) = client else {
+        return offline(&core, &chat, "delete the message");
+    };
+    if for_everyone {
+        let sent = async {
             let target = Target::of(&core, &message)?;
             let target = target.as_ref()?;
-            if for_everyone {
-                client
-                    .revoke_message(&target)
-                    .await
-                    .map(drop)
-                    .map_err(|e| e.to_string())
-            } else {
+            client
+                .revoke_message(&target)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        .await;
+        let chat = core.resolve_merged(&chat);
+        let res = match sent {
+            Ok(res) => res,
+            Err(error) => {
+                return core.error(Some(chat), format!("Could not delete the message: {error}"));
+            }
+        };
+        if let Some(code) = core.take_nack_or_register(
+            res.message_id.to_string(),
+            PendingAction::Revoke {
+                chat: chat.clone(),
+                id: id.clone(),
+                old_item: Box::new(message),
+            },
+        ) {
+            return core.error(
+                Some(chat),
+                format!("Could not delete the message for everyone (server code {code})"),
+            );
+        }
+        if core.checked(core.store.mark_deleted(&chat, &id)) == Some(true) {
+            core.emit_message_and_preview(&chat, &id);
+        }
+    } else {
+        run_remote(&core, Some(client), &chat, "delete the message", |client| {
+            let core = core.clone();
+            let message = message.clone();
+            async move {
+                let target = Target::of(&core, &message)?;
+                let target = target.as_ref()?;
                 client
                     .chat_actions()
                     .delete_message_for_me(&target, true, Some(message.timestamp))
                     .await
                     .map_err(|e| e.to_string())
             }
-        }
-    })
-    .await;
-    if ok && for_everyone && core.checked(core.store.mark_deleted(&chat, &id)) == Some(true) {
-        core.emit_message_and_preview(&chat, &id);
+        })
+        .await;
     }
 }
 
@@ -293,6 +368,7 @@ pub fn set_starred(
     id: MessageId,
     starred: bool,
 ) -> impl Future<Output = ()> + Send + 'static {
+    let chat = core.resolve_merged(&chat);
     let message = core
         .get_message(&chat, &id)
         .filter(|_| core.checked(core.store.set_starred(&chat, &id, starred)) == Some(true));
@@ -321,18 +397,29 @@ pub fn set_starred(
     }
 }
 
-type Unread = Vec<(Option<String>, Vec<String>)>;
+fn merge_pending_reads(core: &Core, chat: ChatId, batches: PendingReadBatches) {
+    let mut map = lock(&core.pending_reads);
+    let entry = map.entry(chat).or_default();
+    for (sender, ids) in batches {
+        match entry.iter_mut().find(|(s, _)| *s == sender) {
+            Some((_, existing)) => {
+                for id in ids {
+                    if !existing.contains(&id) {
+                        existing.push(id);
+                    }
+                }
+            }
+            None => entry.push((sender, ids)),
+        }
+    }
+}
 
-fn mark_read_locally(core: &Core, chat: &ChatId) -> Option<Unread> {
+fn mark_read_locally(core: &Core, chat: &ChatId) -> Option<PendingReadBatches> {
     let summary = core.get_chat(chat).filter(|c| c.unread_count > 0)?;
     let recent = core
-        .checked(core.store.list_messages(
-            chat,
-            None,
-            (summary.unread_count as usize).clamp(1, 200),
-        ))
+        .checked(core.store.list_messages(chat, None, 200))
         .unwrap_or_default();
-    let mut by_sender: Unread = Vec::new();
+    let mut by_sender: PendingReadBatches = Vec::new();
     for message in recent
         .iter()
         .filter(|m| !m.outgoing && m.receipt != ReceiptState::Read)
@@ -347,6 +434,7 @@ fn mark_read_locally(core: &Core, chat: &ChatId) -> Option<Unread> {
             None => by_sender.push((sender, vec![message.id.0.clone()])),
         }
     }
+    let _ = core.checked(core.store.mark_incoming_read(chat));
     core.update_chat(chat, |c| {
         c.unread_count = 0;
         true
@@ -359,25 +447,48 @@ pub fn mark_read(
     client: Option<Arc<Client>>,
     chat: ChatId,
 ) -> impl Future<Output = ()> + Send + 'static {
+    let chat = core.resolve_merged(&chat);
     let unread = mark_read_locally(&core, &chat);
     async move {
-        let (Some(by_sender), Some(client), Ok(address)) = (unread, client, jid_of(chat.as_str()))
-        else {
+        let Some(by_sender) = unread else {
             return;
         };
-        for (sender, ids) in &by_sender {
-            let sender = sender.as_deref().and_then(jid::parse);
-            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-            if let Err(error) = client.mark_as_read(&address, sender.as_ref(), &ids).await {
+        let chat = core.resolve_merged(&chat);
+        let (Some(client), Ok(address)) = (client, jid_of(chat.as_str())) else {
+            lock(&core.pending_unreads).remove(&chat);
+            merge_pending_reads(&core, chat, by_sender);
+            return;
+        };
+        let mut failed_batches: PendingReadBatches = Vec::new();
+        for (sender, ids) in by_sender {
+            let sender_jid = sender.as_deref().and_then(jid::parse);
+            let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+            if let Err(error) = client
+                .mark_as_read(&address, sender_jid.as_ref(), &id_refs)
+                .await
+            {
                 tracing::warn!(%error, "could not send read receipts");
+                failed_batches.push((sender, ids));
             }
         }
-        if let Err(error) = client
+        let sync_ok = match client
             .chat_actions()
             .mark_chat_as_read(&address, true, None)
             .await
         {
-            tracing::warn!(%error, "could not sync the read state");
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(%error, "could not sync the read state");
+                false
+            }
+        };
+        let chat = core.resolve_merged(&chat);
+        if failed_batches.is_empty() && sync_ok {
+            lock(&core.pending_reads).remove(&chat);
+            lock(&core.pending_unreads).remove(&chat);
+        } else {
+            lock(&core.pending_unreads).remove(&chat);
+            merge_pending_reads(&core, chat, failed_batches);
         }
     }
 }
@@ -387,12 +498,19 @@ pub fn mark_unread(
     client: Option<Arc<Client>>,
     chat: ChatId,
 ) -> impl Future<Output = ()> + Send + 'static {
+    let chat = core.resolve_merged(&chat);
     core.update_chat(&chat, |c| {
         c.unread_count = c.unread_count.max(1);
         true
     });
     async move {
-        run_remote(&core, client, &chat, "mark the chat unread", |client| {
+        let chat = core.resolve_merged(&chat);
+        let Some(client) = client else {
+            lock(&core.pending_reads).remove(&chat);
+            lock(&core.pending_unreads).insert(chat.clone());
+            return offline(&core, &chat, "mark the chat unread");
+        };
+        let ok = run_remote(&core, Some(client), &chat, "mark the chat unread", |client| {
             let chat = chat.clone();
             async move {
                 client
@@ -403,6 +521,61 @@ pub fn mark_unread(
             }
         })
         .await;
+        let chat = core.resolve_merged(&chat);
+        if ok {
+            lock(&core.pending_reads).remove(&chat);
+            lock(&core.pending_unreads).remove(&chat);
+        } else {
+            lock(&core.pending_reads).remove(&chat);
+            lock(&core.pending_unreads).insert(chat);
+        }
+    }
+}
+
+pub async fn flush_pending_reads(core: Arc<Core>, client: Arc<Client>) {
+    let reads: Vec<(ChatId, PendingReadBatches)> = lock(&core.pending_reads).drain().collect();
+    for (raw_chat, batches) in reads {
+        let chat = core.resolve_merged(&raw_chat);
+        let Ok(address) = jid_of(chat.as_str()) else {
+            continue;
+        };
+        let mut remaining: PendingReadBatches = Vec::new();
+        for (sender, ids) in batches {
+            let sender_jid = sender.as_deref().and_then(jid::parse);
+            let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+            if let Err(error) = client
+                .mark_as_read(&address, sender_jid.as_ref(), &id_refs)
+                .await
+            {
+                tracing::warn!(%error, "could not flush read receipts");
+                remaining.push((sender, ids));
+            }
+        }
+        let sync_ok = client
+            .chat_actions()
+            .mark_chat_as_read(&address, true, None)
+            .await
+            .is_ok();
+        if !remaining.is_empty() || !sync_ok {
+            let chat = core.resolve_merged(&chat);
+            merge_pending_reads(&core, chat, remaining);
+        }
+    }
+    let unreads: Vec<ChatId> = lock(&core.pending_unreads).drain().collect();
+    for raw_chat in unreads {
+        let chat = core.resolve_merged(&raw_chat);
+        let Ok(address) = jid_of(chat.as_str()) else {
+            continue;
+        };
+        if client
+            .chat_actions()
+            .mark_chat_as_read(&address, false, None)
+            .await
+            .is_err()
+        {
+            let chat = core.resolve_merged(&chat);
+            lock(&core.pending_unreads).insert(chat);
+        }
     }
 }
 
@@ -412,6 +585,7 @@ pub fn set_flags(
     chat: ChatId,
     flags: ChatFlags,
 ) -> impl Future<Output = ()> + Send + 'static {
+    let chat = core.resolve_merged(&chat);
     core.set_flags(&chat, flags);
     sync_flags(core, client, chat, flags)
 }
@@ -461,7 +635,8 @@ pub fn delete_chat(
     client: Option<Arc<Client>>,
     chat: ChatId,
 ) -> impl Future<Output = ()> + Send + 'static {
-    let deleted = core.checked(core.store.delete_chat(&chat)).is_some();
+    let chat = core.resolve_merged(&chat);
+    let deleted = core.delete_chat(&chat);
     if deleted {
         core.emit(BackendEvent::ChatRemoved(chat.clone()));
     }
@@ -588,6 +763,7 @@ fn media_status(
 }
 
 pub async fn download(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId, id: MessageId) {
+    let chat = core.resolve_merged(&chat);
     let Some(message) = core.get_message(&chat, &id) else {
         return;
     };
@@ -603,22 +779,30 @@ pub async fn download(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId
         let client = client.ok_or(NOT_CONNECTED)?;
         let raw = raw_message(&core, &chat, &id).ok_or("The file is no longer available")?;
         let source = downloadable(&raw).ok_or("The file is no longer available")?;
-        let bytes = client
-            .download(source, DownloadLimits::default())
-            .await
-            .map_err(|e| e.to_string())?;
+        let bytes = tokio::time::timeout(
+            std::time::Duration::from_secs(90),
+            client.download(source, DownloadLimits::default()),
+        )
+        .await
+        .map_err(|_| "Download timed out".to_owned())?
+        .map_err(|e| e.to_string())?;
         let partial = path.with_extension("part");
         tokio::fs::create_dir_all(&core.media_dir)
             .await
             .map_err(|e| e.to_string())?;
-        tokio::fs::write(&partial, bytes)
-            .await
-            .map_err(|e| e.to_string())?;
-        tokio::fs::rename(&partial, &path)
-            .await
-            .map_err(|e| e.to_string())
+        if let Err(error) = tokio::fs::write(&partial, bytes).await {
+            let _ = tokio::fs::remove_file(&partial).await;
+            return Err(error.to_string());
+        }
+        if let Err(error) = tokio::fs::rename(&partial, &path).await {
+            let _ = tokio::fs::remove_file(&partial).await;
+            return Err(error.to_string());
+        }
+        Ok::<(), String>(())
     };
-    match result.await {
+    let outcome = result.await;
+    let chat = core.resolve_merged(&chat);
+    match outcome {
         Ok(()) => media_status(&core, &chat, &id, MediaStatus::Ready, Some(&path)),
         Err(error) => media_status(&core, &chat, &id, MediaStatus::Failed(error), None),
     }
@@ -679,6 +863,7 @@ pub async fn group_info(core: Arc<Core>, client: Option<Arc<Client>>, chat: Chat
     core.checked(core.store.upsert_group(&group));
     core.rename_chat(&chat, &group.subject);
     core.emit(BackendEvent::GroupInfoLoaded(group));
+    core.evaluate_group_reads(&chat);
 }
 
 pub async fn contact_info(core: Arc<Core>, client: Option<Arc<Client>>, user: UserId) {
@@ -712,14 +897,15 @@ pub async fn contact_info(core: Arc<Core>, client: Option<Arc<Client>>, user: Us
 }
 
 const MAX_AVATAR_BYTES: usize = 5 * 1024 * 1024;
+static AVATAR_PART_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, full: bool) {
+pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, full: bool) -> bool {
     let raw = chat.as_str();
     if raw.is_empty() || raw.ends_with("@broadcast") || raw.ends_with("@newsletter") {
-        return;
+        return true;
     }
     let Ok(address) = jid_of(raw) else {
-        return;
+        return true;
     };
     let target = if address.is_group() {
         ProfilePictureTarget::Group(&address)
@@ -739,7 +925,7 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
         Ok(outcome) => outcome,
         Err(error) => {
             tracing::debug!(%error, chat = %chat, "profile picture lookup failed");
-            return;
+            return false;
         }
     };
     match lookup {
@@ -747,7 +933,7 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
             let path = core.avatar_path(&chat, &pic.id);
             if path.is_file() {
                 core.set_avatar(&chat, Some(path));
-                return;
+                return true;
             }
             let response = match client
                 .http_client()
@@ -757,7 +943,7 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
                 Ok(resp) => resp,
                 Err(error) => {
                     tracing::debug!(%error, chat = %chat, "profile picture download failed");
-                    return;
+                    return false;
                 }
             };
             if !(200..300).contains(&response.status_code)
@@ -770,27 +956,41 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
                     chat = %chat,
                     "ignoring unexpected profile picture response"
                 );
-                return;
+                return false;
             }
             if let Some(parent) = path.parent()
                 && let Err(error) = tokio::fs::create_dir_all(parent).await
             {
                 tracing::warn!(%error, "could not create avatar cache directory");
-                return;
+                return false;
             }
-            let partial = path.with_extension("part");
+            let seq = AVATAR_PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let partial = path.with_extension(format!("{seq}.part"));
             if let Err(error) = tokio::fs::write(&partial, &response.body).await {
+                let _ = tokio::fs::remove_file(&partial).await;
                 tracing::warn!(%error, "could not write avatar cache file");
-                return;
+                return false;
             }
             if let Err(error) = tokio::fs::rename(&partial, &path).await {
                 let _ = tokio::fs::remove_file(&partial).await;
+                if path.is_file() {
+                    core.set_avatar(&chat, Some(path));
+                    return true;
+                }
                 tracing::warn!(%error, "could not finalize avatar cache file");
-                return;
+                return false;
             }
             core.set_avatar(&chat, Some(path));
+            true
         }
-        ProfilePictureLookup::NotFound => core.set_avatar(&chat, None),
-        ProfilePictureLookup::NotAuthorized | ProfilePictureLookup::Unchanged | _ => {}
+        ProfilePictureLookup::NotFound => {
+            core.set_avatar(&chat, None);
+            true
+        }
+        ProfilePictureLookup::Unchanged => core
+            .get_chat(&chat)
+            .and_then(|c| c.avatar_path)
+            .is_some_and(|p| p.is_file()),
+        ProfilePictureLookup::NotAuthorized | _ => true,
     }
 }

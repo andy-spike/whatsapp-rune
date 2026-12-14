@@ -72,6 +72,107 @@ impl ChatStore for MemStore {
         data.messages.retain(|k, _| &k.0 != chat);
         Ok(data.chats.remove(chat).is_some())
     }
+    fn merge_chat_atomic(&self, from: &ChatId, into: &ChatId) -> Result<Option<(ChatSummary, bool)>> {
+        let mut data = self.data();
+        let Some(old) = data.chats.remove(from) else {
+            return Ok(None);
+        };
+        let keys: Vec<(ChatId, MessageId)> = data
+            .messages
+            .keys()
+            .filter(|(c, _)| c == from)
+            .cloned()
+            .collect();
+        let mut moved_any = false;
+        let mut dup_unread: u32 = 0;
+        for key in keys {
+            if let Some(mut msg) = data.messages.remove(&key) {
+                let raw = data.raw.remove(&key);
+                msg.chat_id = into.clone();
+                if msg.sender_id.as_str() == from.as_str() {
+                    msg.sender_id = UserId::new(into.as_str());
+                }
+                for reaction in &mut msg.reactions {
+                    if reaction.sender_id.as_str() == from.as_str() {
+                        reaction.sender_id = UserId::new(into.as_str());
+                    }
+                }
+                let target_key = (into.clone(), msg.id.clone());
+                let mut replace_raw = None;
+                if let Some(existing) = data.messages.get_mut(&target_key) {
+                    if !msg.outgoing && msg.receipt != ReceiptState::Read {
+                        dup_unread = dup_unread.saturating_add(1);
+                    }
+                    existing.starred |= msg.starred;
+                    existing.deleted |= msg.deleted;
+                    if msg.edited && !existing.edited && !existing.deleted {
+                        existing.kind = msg.kind;
+                        existing.edited = true;
+                        replace_raw = raw;
+                    }
+                    for reaction in msg.reactions {
+                        if !reaction.emoji.is_empty()
+                            && !existing
+                                .reactions
+                                .iter()
+                                .any(|r| r.sender_id == reaction.sender_id)
+                        {
+                            existing.reactions.push(reaction);
+                        }
+                    }
+                    existing.receipt = existing.receipt.advance(msg.receipt);
+                } else {
+                    data.messages.insert(target_key.clone(), msg);
+                    moved_any = true;
+                    replace_raw = raw;
+                }
+                if let Some(raw) = replace_raw {
+                    data.raw.insert(target_key, raw);
+                }
+            }
+        }
+        let merged = match data.chats.get(into).cloned() {
+            Some(mut chat) => {
+                if old.last_message_ts > chat.last_message_ts {
+                    chat.last_message_ts = old.last_message_ts;
+                    chat.last_message_preview = old.last_message_preview.clone();
+                    chat.last_message_outgoing = old.last_message_outgoing;
+                    chat.last_receipt = old.last_receipt;
+                }
+                chat.pinned |= old.pinned;
+                chat.muted_until = match (chat.muted_until, old.muted_until) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                if chat.avatar_path.is_none() {
+                    chat.avatar_path = old.avatar_path.clone();
+                }
+                chat.unread_count = chat
+                    .unread_count
+                    .saturating_add(old.unread_count.saturating_sub(dup_unread));
+                chat
+            }
+            None => ChatSummary {
+                id: into.clone(),
+                ..old
+            },
+        };
+        data.chats.insert(into.clone(), merged.clone());
+        Ok(Some((merged, moved_any)))
+    }
+    fn clear_messages_before(
+        &self,
+        chat: &ChatId,
+        up_to_ts: i64,
+        delete_starred: bool,
+    ) -> Result<usize> {
+        let mut data = self.data();
+        let before = data.messages.len();
+        data.messages.retain(|(c, _), m| {
+            !(c == chat && m.timestamp <= up_to_ts && (delete_starred || !m.starred))
+        });
+        Ok(before - data.messages.len())
+    }
     fn set_pinned(&self, chat: &ChatId, pinned: bool) -> Result<bool> {
         self.chat(chat, |c| c.pinned = pinned)
     }
@@ -109,6 +210,33 @@ impl ChatStore for MemStore {
         list.drain(..list.len().saturating_sub(limit));
         Ok(list)
     }
+    fn list_messages_around(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        limit: usize,
+    ) -> Result<Vec<MessageItem>> {
+        let mut list: Vec<MessageItem> = self
+            .data()
+            .messages
+            .values()
+            .filter(|m| &m.chat_id == chat)
+            .cloned()
+            .collect();
+        list.sort_by_key(MessageItem::cursor);
+        let Some(pos) = list.iter().position(|m| &m.id == id) else {
+            return Ok(Vec::new());
+        };
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let half = (limit - 1) / 2;
+        let newer_avail = list.len().saturating_sub(pos + 1);
+        let take_older = pos.min(half.max((limit - 1).saturating_sub(newer_avail)));
+        let start = pos - take_older;
+        let end = (start + limit).min(list.len());
+        Ok(list[start..end].to_vec())
+    }
     fn get_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>> {
         Ok(self
             .data()
@@ -129,8 +257,48 @@ impl ChatStore for MemStore {
             m.edited = true;
         })
     }
+    fn set_message_timestamp(&self, chat: &ChatId, id: &MessageId, timestamp: i64) -> Result<bool> {
+        self.message(chat, id, |m| m.timestamp = timestamp)
+    }
     fn update_receipt(&self, chat: &ChatId, id: &MessageId, receipt: ReceiptState) -> Result<bool> {
         self.message(chat, id, |m| m.receipt = m.receipt.advance(receipt))
+    }
+    fn set_receipt_failed(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        let mut data = self.data();
+        if let Some(msg) = data.messages.get_mut(&(chat.clone(), id.clone()))
+            && msg.outgoing
+            && matches!(msg.receipt, ReceiptState::Pending | ReceiptState::Sent)
+        {
+            msg.receipt = ReceiptState::Failed;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    fn mark_incoming_read(&self, chat: &ChatId) -> Result<usize> {
+        let mut count = 0;
+        for ((c, _), msg) in &mut self.data().messages {
+            if c == chat && !msg.outgoing && msg.receipt != ReceiptState::Read {
+                msg.receipt = ReceiptState::Read;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+    fn fail_all_pending_outgoing(&self) -> Result<usize> {
+        let mut data = self.data();
+        let mut count = 0;
+        for msg in data.messages.values_mut() {
+            if msg.outgoing && msg.receipt == ReceiptState::Pending {
+                msg.receipt = ReceiptState::Failed;
+                count += 1;
+            }
+        }
+        for chat in data.chats.values_mut() {
+            if chat.last_message_outgoing && chat.last_receipt == Some(ReceiptState::Pending) {
+                chat.last_receipt = Some(ReceiptState::Failed);
+            }
+        }
+        Ok(count)
     }
     fn set_reaction(&self, chat: &ChatId, id: &MessageId, reaction: &Reaction) -> Result<bool> {
         self.message(chat, id, |m| {
@@ -187,6 +355,19 @@ impl ChatStore for MemStore {
                 }
             }
         })
+    }
+    fn clear_media_path(&self, path: &Path) -> Result<usize> {
+        let mut count = 0;
+        for msg in self.data().messages.values_mut() {
+            if let Some(media) = msg.kind.media_mut()
+                && media.local_path.as_deref() == Some(path)
+            {
+                media.local_path = None;
+                media.status = MediaStatus::NotDownloaded;
+                count += 1;
+            }
+        }
+        Ok(count)
     }
     fn load_settings(&self) -> Result<AppSettings> {
         Ok(self.data().settings.clone())
@@ -491,9 +672,10 @@ fn group_ticks_turn_blue_only_when_everyone_read() {
     assert!(
         rig.core
             .group_reads(&chat, &ids, &UserId::new(ANA))
+            .0
             .is_empty()
     );
-    assert_eq!(rig.core.group_reads(&chat, &ids, &UserId::new(BOB)), ids);
+    assert_eq!(rig.core.group_reads(&chat, &ids, &UserId::new(BOB)).0, ids);
 }
 
 #[test]
@@ -575,10 +757,10 @@ async fn worker_hydrates_offline_then_shuts_down() {
 fn set_avatar_persists_on_chat_and_contact() {
     let rig = Rig::new();
     let chat = ChatId::new(ANA);
-    rig.core.upsert_chat(&chat, |c| {
-        c.title = "Ana".into();
-        c.initials = "A".into();
-    });
+    let mut summary = rig.core.blank_chat(&chat);
+    summary.title = "Ana".into();
+    summary.initials = "A".into();
+    rig.core.store.upsert_chat(&summary).unwrap();
     let _ = rig.events();
 
     let path = rig.core.avatar_path(&chat, "pic-1");

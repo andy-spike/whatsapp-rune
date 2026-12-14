@@ -1,5 +1,5 @@
 use whatsapp_rust::Jid;
-use whatsapp_rust::prelude::{MessageExt, wa};
+use whatsapp_rust::prelude::{MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::types::events::{Event, GroupUpdate, InboundMessage, Receipt};
 use whatsapp_rust::types::message::EditAttribute;
 use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
@@ -8,17 +8,19 @@ use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::waproto::protobuf::Message as _;
 
 use super::convert::{self, Content};
-use super::core::{ChatFlags, Core, now, set_last};
+use super::core::{ChatFlags, Core, PendingAction, now, set_last};
 use super::jid;
 use crate::bridge::BackendEvent;
 use crate::domain::{
-    AuthPrompt, ChatId, ChatKind, ConnectionState, GroupParticipant, MessageId, MessageItem,
-    MessageKind, NotificationPayload, PresenceState, QuotedMessage, Reaction, ReceiptState, UserId,
+    AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, GroupParticipant, MessageId,
+    MessageItem, MessageKind, NotificationPayload, PresenceState, QuotedMessage, Reaction,
+    ReceiptState, UserId,
 };
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Signal {
     Connected,
+    Disconnected,
     LoggedOut,
     Ended,
     Syncing {
@@ -30,6 +32,7 @@ pub enum Signal {
         removed: bool,
     },
     RefreshAvatars,
+    FetchGroupInfo(ChatId),
 }
 
 fn state(core: &Core, state: ConnectionState) {
@@ -86,7 +89,7 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
                 removed: update.removed,
             }];
         }
-        Event::Receipt(update) => receipt(core, update),
+        Event::Receipt(update) => return receipt(core, update).into_iter().collect(),
         Event::ServerAck(ack) => server_ack(core, ack),
         Event::ChatPresence(update) => chat_presence(core, update),
         Event::Presence(update) => user_presence(core, update),
@@ -111,10 +114,14 @@ fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>> {
             );
         }
         Event::PairingCodeError(failure) => {
+            let text = failure.error.to_string();
+            if text.to_ascii_lowercase().contains("already") {
+                return Some(Vec::new());
+            }
             core.link_by_code(false);
             auth(
                 core,
-                AuthPrompt::Error(format!("Pairing code failed: {}", failure.error)),
+                AuthPrompt::Error(format!("Pairing code failed: {text}")),
             );
         }
         Event::PairingQrCodesExhausted(_) => {
@@ -148,18 +155,22 @@ fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>> {
             state(core, ConnectionState::Connected);
             return Some(vec![Signal::Connected]);
         }
-        Event::Disconnected(disconnected) => state(
-            core,
-            ConnectionState::Disconnected {
-                reason: disconnected.reason.to_string(),
-            },
-        ),
+        Event::Disconnected(disconnected) => {
+            state(
+                core,
+                ConnectionState::Disconnected {
+                    reason: disconnected.reason.to_string(),
+                },
+            );
+            return Some(vec![Signal::Disconnected]);
+        }
         Event::LoggedOut(_) => return Some(vec![Signal::LoggedOut]),
         Event::StreamReplaced(_) => return Some(ended(core, "WhatsApp was opened somewhere else")),
         Event::ConnectFailure(failure) => {
             let reason = format!("Connection refused ({:?})", failure.reason);
             if failure.reason.should_reconnect() {
                 state(core, ConnectionState::Disconnected { reason });
+                return Some(vec![Signal::Disconnected]);
             } else {
                 return Some(ended(core, reason));
             }
@@ -186,16 +197,109 @@ fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
     if ack.class.as_deref().is_some_and(|class| class != "message") {
         return;
     }
+    if let Some(code) = &ack.error
+        && let Some(action) = core.record_nack(&ack.id, code)
+    {
+        rollback_action(core, action, code);
+        return;
+    }
     let chat = super::core::lock(&core.sending)
         .remove(&ack.id)
-        .or_else(|| ack.from.as_ref().map(|from| chat_id(core, from)));
+        .or_else(|| ack.from.as_ref().map(|from| chat_id(core, from)))
+        .map(|c| core.resolve_merged(&c));
     if let Some(chat) = chat {
-        let next = if ack.error.is_some() {
-            ReceiptState::Failed
-        } else {
-            ReceiptState::Sent
-        };
-        core.receipts(&chat, &[MessageId::new(ack.id.as_str())], next);
+        let msg_id = MessageId::new(ack.id.as_str());
+        if let Some(code) = &ack.error {
+            if core.checked(core.store.set_receipt_failed(&chat, &msg_id)) == Some(true) {
+                core.emit_message_and_preview(&chat, &msg_id);
+                core.error(
+                    Some(chat.clone()),
+                    format!("Message rejected by server (code {code})"),
+                );
+            }
+            return;
+        }
+        if let Some(ts) = ack.timestamp {
+            let secs = ts.as_secs();
+            if secs > 0
+                && core
+                    .checked(core.store.set_message_timestamp(&chat, &msg_id, secs))
+                    == Some(true)
+            {
+                core.emit_message_and_preview(&chat, &msg_id);
+            }
+        }
+        core.receipts(&chat, &[msg_id], ReceiptState::Sent);
+    }
+}
+
+fn rollback_action(core: &Core, action: PendingAction, code: &str) {
+    match action {
+        PendingAction::Edit {
+            chat,
+            id,
+            old_body,
+            old_raw,
+        } => {
+            let (chat, updated) = {
+                let _guard = super::core::lock(&core.writes);
+                let chat = core.resolve_merged(&chat);
+                let updated = core.get_chat(&chat).is_some()
+                    && core.checked(core.store.update_body(&chat, &id, &old_body)) == Some(true);
+                if updated && let Some(raw) = old_raw {
+                    let _ = core.checked(core.store.set_raw_message(&chat, &id, &raw));
+                }
+                (chat, updated)
+            };
+            if updated {
+                core.emit_message_and_preview(&chat, &id);
+            }
+            core.error(Some(chat), format!("Could not edit message (server code {code})"));
+        }
+        PendingAction::Revoke {
+            chat,
+            id,
+            mut old_item,
+        } => {
+            let (chat, updated) = {
+                let _guard = super::core::lock(&core.writes);
+                let chat = core.resolve_merged(&chat);
+                old_item.chat_id = chat.clone();
+                let updated = core.get_chat(&chat).is_some()
+                    && core.checked(core.store.upsert_message(&old_item)).is_some();
+                (chat, updated)
+            };
+            if updated {
+                core.emit_message_and_preview(&chat, &id);
+            }
+            core.error(
+                Some(chat),
+                format!("Could not delete message for everyone (server code {code})"),
+            );
+        }
+        PendingAction::React {
+            chat,
+            id,
+            previous,
+            own_sender,
+        } => {
+            let restore = previous.unwrap_or(Reaction {
+                emoji: String::new(),
+                sender_id: own_sender,
+                sender_name: Some("You".to_owned()),
+            });
+            let (chat, updated) = {
+                let _guard = super::core::lock(&core.writes);
+                let chat = core.resolve_merged(&chat);
+                let updated = core.get_chat(&chat).is_some()
+                    && core.checked(core.store.set_reaction(&chat, &id, &restore)) == Some(true);
+                (chat, updated)
+            };
+            if updated {
+                core.emit_message(&chat, &id);
+            }
+            core.error(Some(chat), format!("Could not react (server code {code})"));
+        }
     }
 }
 
@@ -204,18 +308,25 @@ fn chat_presence(core: &Core, update: &whatsapp_rust::types::events::ChatPresenc
     if source.is_from_me {
         return;
     }
+    if let Some(alt) = source.sender_alt.as_ref() {
+        if !source.is_group {
+            core.learn(&source.chat, alt);
+        }
+        core.learn(&source.sender, alt);
+    }
     let chat = if source.is_group {
         source.chat.to_non_ad_string()
     } else {
         core.canonical(&source.chat, source.sender_alt.as_ref())
     };
     let user = core.canonical(&source.sender, source.sender_alt.as_ref());
-    let presence = match update.state {
-        ChatActivity::Typing => PresenceState::Composing,
-        ChatActivity::RecordingAudio => PresenceState::Recording,
-        _ => PresenceState::Available,
-    };
-    core.set_presence(&ChatId::new(chat), &UserId::new(user), presence);
+    let chat = ChatId::new(chat);
+    let user = UserId::new(user);
+    match update.state {
+        ChatActivity::Typing => core.set_presence(&chat, &user, PresenceState::Composing),
+        ChatActivity::RecordingAudio => core.set_presence(&chat, &user, PresenceState::Recording),
+        _ => core.stopped_typing(&chat, &user),
+    }
 }
 
 fn user_presence(core: &Core, update: &whatsapp_rust::types::events::PresenceUpdate) {
@@ -265,12 +376,30 @@ fn handle_app_state_event(core: &Core, event: &Event) {
             remove_message(core, &chat, &MessageId::new(update.message_id.as_str()));
         }
         Event::DeleteChatUpdate(update) => {
-            let at = update.action_timestamp.unwrap_or(update.timestamp);
-            remove_chat(core, &chat_id(core, &update.jid), at.as_secs(), false);
+            let at = update
+                .action
+                .message_range
+                .as_option()
+                .and_then(|r| r.last_message_timestamp)
+                .and_then(|ts| normalize_secs(ts.max(0) as u64))
+                .unwrap_or_else(|| update.action_timestamp.unwrap_or(update.timestamp).as_secs());
+            remove_chat(core, &chat_id(core, &update.jid), at, false, true);
         }
         Event::ClearChatUpdate(update) => {
-            let at = update.action_timestamp.unwrap_or(update.timestamp);
-            remove_chat(core, &chat_id(core, &update.jid), at.as_secs(), true);
+            let at = update
+                .action
+                .message_range
+                .as_option()
+                .and_then(|r| r.last_message_timestamp)
+                .and_then(|ts| normalize_secs(ts.max(0) as u64))
+                .unwrap_or_else(|| update.action_timestamp.unwrap_or(update.timestamp).as_secs());
+            remove_chat(
+                core,
+                &chat_id(core, &update.jid),
+                at,
+                true,
+                update.delete_starred,
+            );
         }
         Event::ContactUpdate(update) => {
             let alias = |value: &Option<String>| value.as_deref().and_then(jid::parse);
@@ -307,26 +436,56 @@ pub fn remove_message(core: &Core, chat: &ChatId, id: &MessageId) {
     }
 }
 
-fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool) {
-    let Some(summary) = core.get_chat(chat) else {
+fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_starred: bool) {
+    let guard = super::core::lock(&core.writes);
+    let Some(mut summary) = core.get_chat(chat) else {
         return;
     };
-    if summary.last_message_ts > at {
+    if core
+        .checked(core.store.clear_messages_before(chat, at, delete_starred))
+        .is_none()
+    {
         return;
     }
-    if core.checked(core.store.delete_chat(chat)).is_none() {
+    let remaining_page = core
+        .checked(core.store.list_messages(chat, None, 51))
+        .unwrap_or_default();
+    if !keep_row && remaining_page.is_empty() {
+        drop(guard);
+        if core.delete_chat(chat) {
+            core.emit(BackendEvent::ChatRemoved(chat.clone()));
+        }
         return;
     }
-    if keep_row {
-        core.upsert_chat(chat, |new| {
-            *new = summary;
-            new.last_message_preview.clear();
-            new.last_receipt = None;
-            new.unread_count = 0;
-        });
+    if let Some(newest) = remaining_page.last() {
+        set_last(&mut summary, newest);
     } else {
-        core.emit(BackendEvent::ChatRemoved(chat.clone()));
+        summary.last_message_ts = 0;
+        summary.last_message_preview.clear();
+        summary.last_message_outgoing = false;
+        summary.last_receipt = None;
     }
+    let retained_unread = remaining_page
+        .iter()
+        .filter(|m| !m.outgoing && m.receipt != ReceiptState::Read)
+        .count() as u32;
+    summary.unread_count = summary.unread_count.min(retained_unread);
+    let saved = core.checked(core.store.upsert_chat(&summary)).is_some();
+    drop(guard);
+    if saved {
+        core.emit_chat(summary);
+    }
+    let mut messages = remaining_page;
+    let has_more = messages.len() > 50;
+    if has_more {
+        messages.drain(..messages.len() - 50);
+    }
+    core.emit(BackendEvent::MessagesLoaded {
+        chat: chat.clone(),
+        before: None,
+        messages,
+        has_more,
+    });
 }
 
 fn group_update(core: &Core, update: &GroupUpdate) {
@@ -382,13 +541,21 @@ fn group_update(core: &Core, update: &GroupUpdate) {
     }
 }
 
-fn receipt(core: &Core, update: &Receipt) {
+fn receipt(core: &Core, update: &Receipt) -> Option<Signal> {
     let source = &update.source;
     let alt = if source.is_from_me {
         source.recipient_alt.as_ref()
     } else {
         source.sender_alt.as_ref()
     };
+    if !source.chat.is_group()
+        && let Some(alt) = alt
+    {
+        core.learn(&source.chat, alt);
+    }
+    if let Some(alt) = source.sender_alt.as_ref() {
+        core.learn(&source.sender, alt);
+    }
     let chat = ChatId::new(if source.chat.is_group() {
         source.chat.to_non_ad_string()
     } else {
@@ -400,7 +567,7 @@ fn receipt(core: &Core, update: &Receipt) {
         .map(|id| MessageId::new(id.as_str()))
         .collect();
     match update.r#type {
-        ReceiptType::ReadSelf => read_elsewhere(core, &chat, &ids),
+        ReceiptType::ReadSelf | ReceiptType::PlayedSelf => read_elsewhere(core, &chat, &ids),
         ReceiptType::Read | ReceiptType::Played if source.is_from_me => {
             read_elsewhere(core, &chat, &ids);
         }
@@ -411,21 +578,26 @@ fn receipt(core: &Core, update: &Receipt) {
             if source.chat.is_group() {
                 let reader =
                     UserId::new(core.canonical(&source.sender, source.sender_alt.as_ref()));
-                let read = core.group_reads(&chat, &ids, &reader);
+                let (read, need_group_info) = core.group_reads(&chat, &ids, &reader);
                 core.receipts(&chat, &ids, ReceiptState::Delivered);
                 core.receipts(&chat, &read, ReceiptState::Read);
+                if need_group_info {
+                    return Some(Signal::FetchGroupInfo(chat));
+                }
             } else {
                 core.receipts(&chat, &ids, ReceiptState::Read);
             }
         }
         _ => {}
     }
+    None
 }
 
 fn read_elsewhere(core: &Core, chat: &ChatId, ids: &[MessageId]) {
     for id in ids {
         core.checked(core.store.update_receipt(chat, id, ReceiptState::Read));
     }
+    let _ = core.checked(core.store.mark_incoming_read(chat));
     core.update_chat(chat, |summary| {
         let changed = summary.unread_count != 0;
         summary.unread_count = 0;
@@ -505,6 +677,7 @@ fn item(
         edited: false,
         deleted: false,
         starred: false,
+        forwarded: message.is_some_and(convert::is_forwarded),
     };
     if let Some(bytes) = message.and_then(convert::thumbnail) {
         core.save_thumbnail(&mut item, bytes);
@@ -561,9 +734,30 @@ fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> 
     };
     let id = MessageId::new(info.id.as_str());
 
+    let recovered = info.unavailable_request_id.is_some();
+    let raw_ts = if recovered {
+        info.server_timestamp_us
+            .map(|us| us / 1_000_000)
+            .filter(|&secs| secs > 0)
+            .unwrap_or_else(|| info.timestamp.as_secs())
+    } else {
+        info.timestamp.as_secs()
+    };
+    let ts = normalize_secs(raw_ts.max(0) as u64).unwrap_or(raw_ts);
+    let recent_recovered = recovered && (now() - ts).abs() <= 86_400;
+    let effective_live = live && (!recovered || recent_recovered);
+
     match convert::classify(&inbound.message) {
         Content::Message(kind) => {
-            if core.checked(core.store.get_message(&chat, &id))?.is_some() {
+            if let Some(existing) = core.checked(core.store.get_message(&chat, &id))? {
+                if from_me
+                    && !recovered
+                    && ts > 0
+                    && existing.timestamp != ts
+                    && core.checked(core.store.set_message_timestamp(&chat, &id, ts)) == Some(true)
+                {
+                    core.emit_message_and_preview(&chat, &id);
+                }
                 return None;
             }
             let name = sender_name(core, &author.id, from_me, info.push_name.as_str());
@@ -573,32 +767,34 @@ fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> 
                 id,
                 (&author.id, &name),
                 from_me,
-                info.timestamp.as_secs(),
+                ts,
                 kind,
                 Some(&inbound.message),
             );
-            core.checked(core.store.upsert_message(&new))?;
+            let raw_bytes = inbound.message.get_base_message().encode_to_vec();
+            let (new, summary) = core.insert_message_with_chat(
+                new,
+                Some(&raw_bytes),
+                false,
+                |summary, saved| {
+                    if saved.timestamp >= summary.last_message_ts {
+                        set_last(summary, saved);
+                    }
+                    if !recovered || recent_recovered {
+                        summary.unread_count = if from_me {
+                            0
+                        } else {
+                            summary.unread_count.saturating_add(1)
+                        };
+                    }
+                },
+            )?;
+            let chat = new.chat_id.clone();
             if group && !from_me {
                 core.remember_wire_sender(&chat, &new.id, &source.sender);
             }
-            core.checked(core.store.set_raw_message(
-                &chat,
-                &new.id,
-                &inbound.message.get_base_message().encode_to_vec(),
-            ));
             core.stopped_typing(&chat, &new.sender_id);
-            core.emit(BackendEvent::MessageUpserted(new.clone()));
-            let summary = core.upsert_chat(&chat, |summary| {
-                if new.timestamp >= summary.last_message_ts {
-                    set_last(summary, &new);
-                }
-                summary.unread_count = if from_me {
-                    0
-                } else {
-                    summary.unread_count.saturating_add(1)
-                };
-            })?;
-            if from_me || !live {
+            if from_me || !effective_live {
                 return None;
             }
             let who = (summary.kind == ChatKind::Group).then_some(name.as_str());
@@ -645,6 +841,21 @@ fn edit(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, body: &
         return;
     }
     if core.checked(core.store.update_body(chat, target, body)) == Some(true) {
+        let updated_raw = match &original.kind {
+            MessageKind::Text(_) => Some(wa::Message::text(body)),
+            MessageKind::Image { .. } | MessageKind::Video { .. } => {
+                super::outgoing::raw_message(core, chat, target)
+                    .and_then(|raw| raw.media_with_caption(body))
+            }
+            _ => None,
+        };
+        if let Some(updated_raw) = updated_raw {
+            let _ = core.checked(core.store.set_raw_message(
+                chat,
+                target,
+                &updated_raw.encode_to_vec(),
+            ));
+        }
         core.emit_message_and_preview(chat, target);
     }
 }
@@ -712,7 +923,7 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) {
         core.learn(&address, alias);
     }
     let group = address.is_group();
-    let chat = ChatId::new(core.canonical(&address, pn.as_ref()));
+    let initial_chat = core.resolve_merged(&ChatId::new(core.canonical(&address, pn.as_ref())));
 
     let mut entries: Vec<&wa::WebMessageInfo> = conversation
         .messages
@@ -721,18 +932,94 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) {
         .collect();
     entries.sort_by_key(|m| m.message_timestamp.unwrap_or(0));
 
-    if !ingest_history_entries(core, &chat, group, &entries) {
-        return;
+    let unread_count = conversation.unread_count.unwrap_or(0) as usize;
+    let prepared = prepare_history_entries(core, &initial_chat, group, &entries, unread_count);
+    let (chat, summary, updated_ids) = {
+        let _guard = super::core::lock(&core.writes);
+        let chat = core.resolve_merged(&initial_chat);
+        if super::core::lock(&core.deleted_chats).contains(&chat) {
+            return;
+        }
+        let mut updated_ids = Vec::new();
+        for upd in prepared.existing_updates {
+            let mut changed = false;
+            if let Some(ts) = upd.timestamp {
+                changed |= core.checked(core.store.set_message_timestamp(&chat, &upd.id, ts))
+                    == Some(true);
+            }
+            if upd.mark_deleted {
+                changed |=
+                    core.checked(core.store.mark_deleted(&chat, &upd.id)) == Some(true);
+            }
+            if upd.mark_starred {
+                changed |=
+                    core.checked(core.store.set_starred(&chat, &upd.id, true)) == Some(true);
+            }
+            if let Some(receipt) = upd.receipt {
+                changed |= core.checked(core.store.update_receipt(&chat, &upd.id, receipt))
+                    == Some(true);
+            }
+            if changed {
+                updated_ids.push(upd.id);
+            }
+        }
+        let mut new = prepared.new;
+        for msg in &mut new {
+            msg.chat_id = chat.clone();
+        }
+        if core.checked(core.store.upsert_messages(&new)).is_none() {
+            return;
+        }
+        for (id, bytes) in prepared.raw {
+            core.checked(core.store.set_raw_message(&chat, &id, &bytes));
+        }
+        let summary = write_history_summary_locked(core, &chat, group, conversation);
+        (chat, summary, updated_ids)
+    };
+    if let Some(summary) = summary {
+        core.emit_chat(summary);
     }
-    update_history_summary(core, &chat, group, conversation);
+    for id in updated_ids {
+        core.emit_message_and_preview(&chat, &id);
+    }
+    for (author, change, admin) in prepared.changes {
+        match change {
+            Content::Edit { target, body } => {
+                edit(core, &chat, &MessageId::new(target), &author, &body);
+            }
+            Content::Revoke { target } => {
+                revoke(core, &chat, &MessageId::new(target), &author, admin);
+            }
+            Content::Reaction { target, emoji } => {
+                react(core, &chat, &MessageId::new(target), &author, emoji);
+            }
+            Content::Message(_) | Content::Ignore => {}
+        }
+    }
 }
 
-fn ingest_history_entries(
+struct ExistingHistoryUpdate {
+    id: MessageId,
+    timestamp: Option<i64>,
+    mark_deleted: bool,
+    mark_starred: bool,
+    receipt: Option<ReceiptState>,
+}
+
+struct PreparedHistory {
+    new: Vec<MessageItem>,
+    raw: Vec<(MessageId, Vec<u8>)>,
+    changes: Vec<(Author, Content, bool)>,
+    existing_updates: Vec<ExistingHistoryUpdate>,
+}
+
+fn prepare_history_entries(
     core: &Core,
     chat: &ChatId,
     group: bool,
     entries: &[&wa::WebMessageInfo],
-) -> bool {
+    unread_count: usize,
+) -> PreparedHistory {
     let own = core.own();
     let author_of = |from_me: bool, participant: Option<&str>| -> Author {
         let id = if from_me {
@@ -748,6 +1035,7 @@ fn ingest_history_entries(
     let mut new: Vec<MessageItem> = Vec::new();
     let mut raw: Vec<(MessageId, Vec<u8>)> = Vec::new();
     let mut changes: Vec<(Author, Content, bool)> = Vec::new();
+    let mut existing_updates: Vec<ExistingHistoryUpdate> = Vec::new();
     for entry in entries {
         let Some(key) = entry.key.as_option() else {
             continue;
@@ -771,8 +1059,39 @@ fn ingest_history_entries(
         };
         match content {
             Content::Message(kind) => {
-                if core.checked(core.store.get_message(chat, &id)) != Some(None) {
-                    continue;
+                let entry_ts = entry
+                    .message_timestamp
+                    .and_then(normalize_secs)
+                    .unwrap_or(0);
+                match core.checked(core.store.get_message(chat, &id)) {
+                    Some(Some(existing)) => {
+                        let timestamp =
+                            (entry_ts > 0 && existing.timestamp != entry_ts).then_some(entry_ts);
+                        let mark_deleted = revoked && !existing.deleted;
+                        let mark_starred = entry.starred == Some(true) && !existing.starred;
+                        let receipt = if existing.outgoing {
+                            let next = history_receipt(entry.status);
+                            (existing.receipt.advance(next) != existing.receipt).then_some(next)
+                        } else {
+                            None
+                        };
+                        if timestamp.is_some()
+                            || mark_deleted
+                            || mark_starred
+                            || receipt.is_some()
+                        {
+                            existing_updates.push(ExistingHistoryUpdate {
+                                id,
+                                timestamp,
+                                mark_deleted,
+                                mark_starred,
+                                receipt,
+                            });
+                        }
+                        continue;
+                    }
+                    Some(None) => {}
+                    None => continue,
                 }
                 let name = sender_name(
                     core,
@@ -786,7 +1105,7 @@ fn ingest_history_entries(
                     id.clone(),
                     (&author.id, &name),
                     from_me,
-                    entry.message_timestamp.unwrap_or(0) as i64,
+                    entry_ts,
                     kind,
                     message,
                 );
@@ -816,28 +1135,18 @@ fn ingest_history_entries(
             }
         }
     }
-
-    if core.checked(core.store.upsert_messages(&new)).is_none() {
-        return false;
-    }
-    for (id, bytes) in raw {
-        core.checked(core.store.set_raw_message(chat, &id, &bytes));
-    }
-    for (author, change, admin) in changes {
-        match change {
-            Content::Edit { target, body } => {
-                edit(core, chat, &MessageId::new(target), &author, &body);
-            }
-            Content::Revoke { target } => {
-                revoke(core, chat, &MessageId::new(target), &author, admin);
-            }
-            Content::Reaction { target, emoji } => {
-                react(core, chat, &MessageId::new(target), &author, emoji);
-            }
-            Content::Message(_) | Content::Ignore => {}
+    if unread_count > 0 {
+        for item in new.iter_mut().rev().filter(|m| !m.outgoing).take(unread_count) {
+            item.receipt = ReceiptState::Delivered;
         }
     }
-    true
+
+    PreparedHistory {
+        new,
+        raw,
+        changes,
+        existing_updates,
+    }
 }
 
 fn apply_history_reactions(
@@ -864,12 +1173,26 @@ fn apply_history_reactions(
     }
 }
 
-fn update_history_summary(
+fn normalize_secs(raw: u64) -> Option<i64> {
+    if raw == 0 {
+        return None;
+    }
+    let secs = if raw >= 100_000_000_000 {
+        raw / 1_000
+    } else {
+        raw
+    };
+    let secs = i64::try_from(secs).ok()?;
+    let ceiling = now().saturating_add(86_400);
+    Some(secs.min(ceiling))
+}
+
+fn write_history_summary_locked(
     core: &Core,
     chat: &ChatId,
     group: bool,
     conversation: &wa::Conversation,
-) {
+) -> Option<ChatSummary> {
     let newest = core
         .checked(core.store.list_messages(chat, None, 1))
         .and_then(|mut page| page.pop());
@@ -877,9 +1200,16 @@ fn update_history_summary(
     let timestamp = conversation
         .conversation_timestamp
         .or(conversation.last_msg_timestamp)
-        .unwrap_or(0) as i64;
-    if core.get_chat(chat).is_none() && newest.is_none() && timestamp == 0 {
-        return;
+        .and_then(normalize_secs)
+        .unwrap_or(0);
+    let has_state = conversation.pinned.is_some_and(|p| p > 0)
+        || conversation.archived == Some(true)
+        || conversation.mute_end_time.is_some()
+        || conversation.unread_count.is_some_and(|u| u > 0)
+        || conversation.marked_as_unread == Some(true);
+    let existing = core.checked(core.store.get_chat(chat))?;
+    if existing.is_none() && newest.is_none() && !has_state {
+        return None;
     }
     let name = conversation
         .name
@@ -887,32 +1217,37 @@ fn update_history_summary(
         .or(conversation.display_name.as_deref())
         .filter(|n| !n.is_empty());
     let has_address_book_name = !group && core.contact(&chat.0).is_some_and(|c| c.name.is_some());
-    core.upsert_chat(chat, |summary| {
-        if let Some(name) = name.filter(|_| !has_address_book_name) {
-            summary.title = name.to_owned();
-            summary.initials = jid::initials(name);
-        }
-        let latest = newest.map_or(0, |m| m.timestamp).max(timestamp);
-        if latest >= summary.last_message_ts
-            && let Some(unread) = conversation.unread_count
-        {
+    let mut summary = existing.unwrap_or_else(|| core.blank_chat(chat));
+    if let Some(name) = name.filter(|_| !has_address_book_name) {
+        summary.title = name.to_owned();
+        summary.initials = jid::initials(name);
+    }
+    if timestamp >= summary.last_message_ts
+        && let Some(unread) = conversation.unread_count
+    {
+        if timestamp > summary.last_message_ts || summary.last_message_ts == 0 {
             summary.unread_count = unread;
+        } else {
+            summary.unread_count = summary.unread_count.max(unread);
         }
-        if conversation.marked_as_unread == Some(true) {
-            summary.unread_count = summary.unread_count.max(1);
-        }
-        if let Some(newest) = newest.filter(|m| m.timestamp >= summary.last_message_ts) {
-            set_last(summary, newest);
-        }
-        summary.last_message_ts = summary.last_message_ts.max(timestamp);
-        if let Some(pinned) = conversation.pinned {
-            summary.pinned = pinned > 0;
-        }
-        if let Some(archived) = conversation.archived {
-            summary.archived = archived;
-        }
-        if conversation.mute_end_time.is_some() {
-            summary.muted_until = convert::history_muted_until(conversation.mute_end_time);
-        }
-    });
+    }
+    if conversation.marked_as_unread == Some(true) {
+        summary.unread_count = summary.unread_count.max(1);
+    }
+    if let Some(newest) = newest {
+        set_last(&mut summary, newest);
+    } else {
+        summary.last_message_ts = 0;
+    }
+    if let Some(pinned) = conversation.pinned {
+        summary.pinned = pinned > 0;
+    }
+    if let Some(archived) = conversation.archived {
+        summary.archived = archived;
+    }
+    if conversation.mute_end_time.is_some() {
+        summary.muted_until = convert::history_muted_until(conversation.mute_end_time);
+    }
+    core.checked(core.store.upsert_chat(&summary))?;
+    Some(summary)
 }

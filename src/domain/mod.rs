@@ -114,6 +114,8 @@ pub struct MessageItem {
     pub edited: bool,
     pub deleted: bool,
     pub starred: bool,
+    #[serde(default)]
+    pub forwarded: bool,
 }
 
 impl MessageItem {

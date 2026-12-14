@@ -5,7 +5,7 @@ pub mod notify;
 pub mod paths;
 pub mod tray;
 
-pub use clipboard::{classify_dropped_files, copy_text, read_pasted_image_to_file};
+pub use clipboard::{classify_dropped_files, copy_text, read_pasted_image_to_file, save_pasted_png};
 pub use notify::{DesktopNotifier, NotificationAction};
 pub use paths::AppPaths;
 pub use tray::{TrayAction, build_tray_spec, spawn_tray, update_tray};

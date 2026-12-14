@@ -1,8 +1,7 @@
 use rune::tok::type_;
-use rune::{Color, El, Span, TextEdit, TextStyle, col, el, rich, row, text};
-use rune_kit::{Dialog, TextInput, glyphs};
+use rune::{Color, El, Span, TextEdit, TextStyle, Tx, col, el, rich, row, text};
+use rune_kit::{Dialog, ScrollBar, TextInput, glyphs};
 
-use crate::bridge::UiCommand;
 use crate::domain::{ChatId, ChatSummary, MessageId, SearchHit};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::now_ts;
@@ -52,11 +51,14 @@ pub fn filter_chats_for_switcher<'a>(chats: &'a [ChatSummary], query: &str) -> V
 pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let query = s.search_input.text.trim().to_owned();
     let now = now_ts();
-    let chats: Vec<&ChatSummary> = filter_chats_for_switcher(&s.chats, &query)
-        .into_iter()
-        .filter(|c| !query.is_empty() && c.title.to_lowercase().contains(&query.to_lowercase()))
-        .take(CHAT_MATCH_LIMIT)
-        .collect();
+    let chats: Vec<&ChatSummary> = if query.is_empty() {
+        Vec::new()
+    } else {
+        filter_chats_for_switcher(&s.chats, &query)
+            .into_iter()
+            .take(CHAT_MATCH_LIMIT)
+            .collect()
+    };
 
     let mut list = col().key("search-results").w_full().py(4.0);
 
@@ -82,7 +84,8 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
                     text(format!("Nothing matches “{query}” yet."))
                         .font(type_::BODY)
                         .color(t.text_secondary)
-                        .wrap()
+                        .wrap_anywhere()
+                        .w_full()
                         .align(rune::Align::Center),
                 ),
         );
@@ -100,6 +103,7 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .min_h(0.0)
         .scroll(rune::ScrollSpec::default())
         .child(list)
+        .scroll_bar(&t.kit)
 }
 
 fn section_label(label: &str, t: &WhatsAppTheme) -> El {
@@ -117,6 +121,7 @@ fn result_shell(key: String, label: String, t: &WhatsAppTheme, selected: bool) -
         .role("button")
         .label(label)
         .focusable(true)
+        .press_on_return()
         .w_full()
         .px(10.0);
     let inner = row()
@@ -233,6 +238,7 @@ fn hit_row(hit: &SearchHit, t: &WhatsAppTheme, now: i64) -> El {
                     )
                     .child(
                         highlighted(&snippet, &ranges, TextStyle::new(13.0, 400.0), t.text_secondary, t.text)
+                            .wrap_anywhere()
                             .max_lines(2)
                             .w_full(),
                     ),
@@ -275,11 +281,7 @@ pub fn open_search_hit(s: &mut AppUiState, chat: ChatId, message_id: MessageId) 
     clear_search(s);
     s.select_chat(chat.clone());
     s.highlighted_message = Some(message_id.clone());
-    s.dispatch(UiCommand::LoadMessagesAround {
-        chat,
-        message_id,
-        limit: 50,
-    });
+    s.request_messages_around(chat, message_id, 50);
 }
 
 pub(crate) fn close_switcher(s: &mut AppUiState) {
@@ -310,6 +312,15 @@ pub fn switcher_move(s: &mut AppUiState, delta: isize) {
     s.quick_switcher_index = next.clamp(0, len as isize - 1) as usize;
 }
 
+pub fn switcher_move_and_scroll(s: &mut AppUiState, delta: isize, tx: &mut Tx) {
+    switcher_move(s, delta);
+    if let Some(chat) = filter_chats_for_switcher(&s.chats, &s.quick_switcher_input.text)
+        .get(s.quick_switcher_index)
+    {
+        tx.scroll_into_view_in("switcher-scroll", format!("switcher-{}", chat.id));
+    }
+}
+
 pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     if !s.quick_switcher_open {
         return;
@@ -331,13 +342,13 @@ pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
             let i = s.quick_switcher_index;
             switcher_choose(s, i);
         })
-        .on_key(|s: &mut AppUiState, key, _tx| match key.key {
+        .on_key(|s: &mut AppUiState, key, tx| match key.key {
             rune::Key::Down => {
-                switcher_move(s, 1);
+                switcher_move_and_scroll(s, 1, tx);
                 true
             }
             rune::Key::Up => {
-                switcher_move(s, -1);
+                switcher_move_and_scroll(s, -1, tx);
                 true
             }
             rune::Key::Escape => {
@@ -375,7 +386,8 @@ pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
                 .h(360.0)
                 .min_h(0.0)
                 .scroll(rune::ScrollSpec::default())
-                .child(rows),
+                .child(rows)
+                .scroll_bar(k),
         )
         .child(
             row()
@@ -452,6 +464,7 @@ fn switcher_row(
         .key(format!("switcher-{}", chat.id))
         .role("option")
         .label(chat.title.clone())
+        .press_on_return()
         .w_full()
         .h(52.0)
         .px(10.0)
@@ -493,6 +506,7 @@ fn switcher_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::UiCommand;
     use crate::domain::ChatKind;
     use rune::{Cx, Env, KeyEvent, Runtime};
 

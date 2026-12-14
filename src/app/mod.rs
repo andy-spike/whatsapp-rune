@@ -1,6 +1,7 @@
 pub mod demo;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
@@ -12,9 +13,12 @@ use rune::{AppHandle, Tray, Tx};
 
 use crate::bridge::{self, AppBridge, BackendEvent, UiCommand};
 use crate::desktop::{self, AppPaths, DesktopNotifier, NotificationAction, TrayAction};
-use crate::domain::{ChatId, ConnectionState, MediaStatus, MessageId, MessageKind, PresenceState};
+use crate::domain::{
+    ChatFilter, ChatId, ConnectionState, MediaStatus, MessageId, MessageKind, PresenceState,
+};
 use crate::media::{AudioPlayback, RecordingPhase, VoiceRecorder};
 use crate::storage::SqliteChatStore;
+use crate::ui::state::DEFAULT_MESSAGE_PAGE_SIZE;
 use crate::ui::{AppUiState, VoiceRecordingAction};
 use crate::whatsapp::{self, WorkerConfig};
 
@@ -148,6 +152,17 @@ pub fn start(handle: AppHandle<AppUiState>) {
         if let Some(app_bridge) = app_bridge {
             s.bridge = Some(app_bridge);
             s.dispatch(UiCommand::Connect);
+            if s.filter != ChatFilter::All {
+                s.dispatch(UiCommand::LoadChats { filter: s.filter });
+            }
+            if let Some(chat) = s.active_chat.clone() {
+                s.dispatch(UiCommand::OpenChat { chat: chat.clone() });
+                s.dispatch(UiCommand::LoadMessages {
+                    chat,
+                    before: None,
+                    limit: DEFAULT_MESSAGE_PAGE_SIZE,
+                });
+            }
         }
         if let Some(message) = startup_error {
             s.push_toast(message, true);
@@ -490,5 +505,87 @@ impl DesktopRuntime {
             _ => self.recorder.cancel(),
         }
         true
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DevStateSnapshot {
+    active_chat: Option<String>,
+    filter: ChatFilter,
+    drafts: HashMap<String, String>,
+    composer_draft: String,
+    info_drawer_open: bool,
+    settings_open: bool,
+    search_input: String,
+}
+
+pub fn save_dev_state(s: &AppUiState) -> Vec<u8> {
+    let mut drafts: HashMap<String, String> = s
+        .drafts
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
+        .collect();
+    if let Some(active) = &s.active_chat {
+        if s.composer_draft.text.is_empty() {
+            drafts.remove(active.as_str());
+        } else {
+            drafts.insert(active.as_str().to_owned(), s.composer_draft.text.clone());
+        }
+    }
+    let snapshot = DevStateSnapshot {
+        active_chat: s.active_chat.as_ref().map(|id| id.as_str().to_owned()),
+        filter: s.filter,
+        drafts,
+        composer_draft: s.composer_draft.text.clone(),
+        info_drawer_open: s.info_drawer_open,
+        settings_open: s.settings_open,
+        search_input: s.search_input.text.clone(),
+    };
+    serde_json::to_vec(&snapshot).unwrap_or_default()
+}
+
+pub fn restore_dev_state(s: &mut AppUiState, bytes: Vec<u8>) {
+    let Ok(snapshot) = serde_json::from_slice::<DevStateSnapshot>(&bytes) else {
+        return;
+    };
+    s.filter = snapshot.filter;
+    s.active_chat = snapshot.active_chat.map(ChatId::new);
+    s.drafts = snapshot
+        .drafts
+        .into_iter()
+        .map(|(k, v)| (ChatId::new(k), v))
+        .collect();
+    s.composer_draft = rune::TextEdit::new(snapshot.composer_draft);
+    s.info_drawer_open = snapshot.info_drawer_open;
+    s.settings_open = snapshot.settings_open;
+    s.search_input = rune::TextEdit::new(snapshot.search_input);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dev_state_round_trips_active_chat_and_drafts() {
+        let mut original = AppUiState::default();
+        let chat = ChatId::new("15551234567@s.whatsapp.net");
+        original.active_chat = Some(chat.clone());
+        original.filter = ChatFilter::Groups;
+        original.composer_draft = rune::TextEdit::new("hello there");
+        original.info_drawer_open = true;
+        original.settings_open = true;
+        original.search_input = rune::TextEdit::new("ada");
+
+        let bytes = save_dev_state(&original);
+        let mut restored = AppUiState::default();
+        restore_dev_state(&mut restored, bytes);
+
+        assert_eq!(restored.active_chat, Some(chat.clone()));
+        assert_eq!(restored.filter, ChatFilter::Groups);
+        assert_eq!(restored.composer_draft.text, "hello there");
+        assert_eq!(restored.drafts.get(&chat).map(String::as_str), Some("hello there"));
+        assert!(restored.info_drawer_open);
+        assert!(restored.settings_open);
+        assert_eq!(restored.search_input.text, "ada");
     }
 }

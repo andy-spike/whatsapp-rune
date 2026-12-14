@@ -90,7 +90,7 @@ Scenes: `chat-dark`, `chat-light`, `chat-info`, `linking-qr`, `linking-phone`, `
 | `ui` | `AppUiState` and the Rune views |
 | `app` | Runtime wiring, lifecycle hooks, demo scenes |
 
-The UI thread never touches the network or database. See `docs/CONTRACTS.md` for API notes.
+The UI thread never touches the network or database.
 
 ## Known limitations
 

@@ -32,6 +32,7 @@ fn main() {
     let app = App::new(spec)
         .app_id(APP_ID)
         .keep_running()
+        .dev_state(app::save_dev_state, app::restore_dev_state)
         .on_key_capture(handle_global_key)
         .on_focus(app::on_focus)
         .on_visibility(app::on_visibility)

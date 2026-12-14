@@ -126,6 +126,33 @@ pub enum PendingAction {
 
 pub type PendingReadBatches = Vec<(Option<String>, Vec<String>)>;
 
+#[derive(Default)]
+struct EphemeralState {
+    nacked_ids: HashMap<String, String>,
+    pending_actions: HashMap<String, PendingAction>,
+    readers: HashMap<MessageKey, HashSet<UserId>>,
+    wire_senders: HashMap<MessageKey, String>,
+}
+
+impl EphemeralState {
+    fn remove_chat(&mut self, chat: &ChatId) {
+        self.readers.retain(|(c, _), _| c != chat);
+        self.wire_senders.retain(|(c, _), _| c != chat);
+        self.pending_actions.retain(|_, action| match action {
+            PendingAction::Edit { chat: c, .. }
+            | PendingAction::Revoke { chat: c, .. }
+            | PendingAction::React { chat: c, .. } => c != chat,
+        });
+    }
+
+    fn clear(&mut self) {
+        self.nacked_ids.clear();
+        self.pending_actions.clear();
+        self.readers.clear();
+        self.wire_senders.clear();
+    }
+}
+
 pub struct Core {
     pub store: Arc<dyn ChatStore>,
     pub sink: EventSink,
@@ -141,10 +168,7 @@ pub struct Core {
     pub sending: Mutex<HashMap<String, ChatId>>,
     pub pending_reads: Mutex<HashMap<ChatId, PendingReadBatches>>,
     pub pending_unreads: Mutex<HashSet<ChatId>>,
-    nacked_ids: Mutex<HashMap<String, String>>,
-    pending_actions: Mutex<HashMap<String, PendingAction>>,
-    readers: Mutex<HashMap<MessageKey, HashSet<UserId>>>,
-    wire_senders: Mutex<HashMap<MessageKey, String>>,
+    ephemeral: Mutex<EphemeralState>,
     linking: Mutex<Linking>,
 }
 
@@ -179,10 +203,7 @@ impl Core {
             sending: Mutex::default(),
             pending_reads: Mutex::default(),
             pending_unreads: Mutex::default(),
-            nacked_ids: Mutex::default(),
-            pending_actions: Mutex::default(),
-            readers: Mutex::default(),
-            wire_senders: Mutex::default(),
+            ephemeral: Mutex::default(),
             linking: Mutex::default(),
         }
     }
@@ -258,14 +279,14 @@ impl Core {
     }
 
     pub fn record_nack(&self, stanza_id: &str, code: &str) -> Option<PendingAction> {
-        if let Some(action) = lock(&self.pending_actions).remove(stanza_id) {
+        let mut eph = lock(&self.ephemeral);
+        if let Some(action) = eph.pending_actions.remove(stanza_id) {
             return Some(action);
         }
-        let mut nacks = lock(&self.nacked_ids);
-        if nacks.len() >= 256 {
-            nacks.clear();
+        if eph.nacked_ids.len() >= 256 {
+            eph.nacked_ids.clear();
         }
-        nacks.insert(stanza_id.to_owned(), code.to_owned());
+        eph.nacked_ids.insert(stanza_id.to_owned(), code.to_owned());
         None
     }
 
@@ -274,14 +295,14 @@ impl Core {
         stanza_id: String,
         action: PendingAction,
     ) -> Option<String> {
-        if let Some(code) = lock(&self.nacked_ids).remove(&stanza_id) {
+        let mut eph = lock(&self.ephemeral);
+        if let Some(code) = eph.nacked_ids.remove(&stanza_id) {
             return Some(code);
         }
-        let mut pending = lock(&self.pending_actions);
-        if pending.len() >= 256 {
-            pending.clear();
+        if eph.pending_actions.len() >= 256 {
+            eph.pending_actions.clear();
         }
-        pending.insert(stanza_id, action);
+        eph.pending_actions.insert(stanza_id, action);
         None
     }
 
@@ -291,13 +312,8 @@ impl Core {
         lock(&self.deleted_chats).insert(chat.clone());
         lock(&self.deferred).remove(chat);
         lock(&self.typing).remove(chat);
-        lock(&self.readers).retain(|(c, _), _| c != chat);
         lock(&self.sending).retain(|_, c| c != chat);
-        lock(&self.pending_actions).retain(|_, action| match action {
-            PendingAction::Edit { chat: c, .. }
-            | PendingAction::Revoke { chat: c, .. }
-            | PendingAction::React { chat: c, .. } => c != chat,
-        });
+        lock(&self.ephemeral).remove_chat(chat);
         lock(&self.pending_reads).remove(chat);
         lock(&self.pending_unreads).remove(chat);
         removed
@@ -657,24 +673,25 @@ impl Core {
         ids: &[MessageId],
         reader: &UserId,
     ) -> (Vec<MessageId>, bool) {
-        let mut readers = lock(&self.readers);
-        if readers.len() > 2048 {
-            readers.retain(|(c, _), _| c == chat);
+        let group = self.get_group(chat);
+        let mut eph = lock(&self.ephemeral);
+        if eph.readers.len() > 2048 {
+            eph.readers.retain(|(c, _), _| c == chat);
         }
         for id in ids {
-            readers
+            eph.readers
                 .entry((chat.clone(), id.clone()))
                 .or_default()
                 .insert(reader.clone());
         }
-        let Some(group) = self.get_group(chat) else {
+        let Some(group) = group else {
             return (Vec::new(), true);
         };
         let needed = group.participants.len().saturating_sub(1).max(1);
         let ready = ids
             .iter()
             .filter(|id| {
-                readers
+                eph.readers
                     .get(&(chat.clone(), (*id).clone()))
                     .is_some_and(|seen| seen.len() >= needed)
             })
@@ -689,8 +706,8 @@ impl Core {
         };
         let needed = group.participants.len().saturating_sub(1).max(1);
         let ready: Vec<MessageId> = {
-            let readers = lock(&self.readers);
-            readers
+            let eph = lock(&self.ephemeral);
+            eph.readers
                 .iter()
                 .filter(|((c, _), seen)| c == chat && seen.len() >= needed)
                 .map(|((_, id), _)| id.clone())
@@ -770,11 +787,14 @@ impl Core {
     }
 
     pub fn remember_wire_sender(&self, chat: &ChatId, id: &MessageId, sender: &Jid) {
-        lock(&self.wire_senders).insert((chat.clone(), id.clone()), sender.to_non_ad_string());
+        lock(&self.ephemeral)
+            .wire_senders
+            .insert((chat.clone(), id.clone()), sender.to_non_ad_string());
     }
 
     pub fn wire_sender(&self, message: &MessageItem) -> String {
-        lock(&self.wire_senders)
+        lock(&self.ephemeral)
+            .wire_senders
             .get(&(message.chat_id.clone(), message.id.clone()))
             .cloned()
             .unwrap_or_else(|| message.sender_id.0.clone())
@@ -835,10 +855,7 @@ impl Core {
         lock(&self.deleted_chats).clear();
         lock(&self.pending_reads).clear();
         lock(&self.pending_unreads).clear();
-        lock(&self.nacked_ids).clear();
-        lock(&self.pending_actions).clear();
-        lock(&self.readers).clear();
-        lock(&self.wire_senders).clear();
+        lock(&self.ephemeral).clear();
         self.reset_linking();
     }
 }

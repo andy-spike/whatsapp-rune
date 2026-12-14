@@ -695,6 +695,108 @@ fn sender_name(core: &Core, user: &str, from_me: bool, push_name: &str) -> Strin
         .unwrap_or_else(|| core.name_of(user))
 }
 
+fn resolve_inbound_timestamp(inbound: &InboundMessage) -> (i64, bool, bool) {
+    let info = &inbound.info;
+    let recovered = info.unavailable_request_id.is_some();
+    let raw_ts = if recovered {
+        info.server_timestamp_us
+            .map(|us| us / 1_000_000)
+            .filter(|&secs| secs > 0)
+            .unwrap_or_else(|| info.timestamp.as_secs())
+    } else {
+        info.timestamp.as_secs()
+    };
+    let ts = normalize_secs(raw_ts.max(0) as u64).unwrap_or(raw_ts);
+    let recent_recovered = recovered && (now() - ts).abs() <= 86_400;
+    (ts, recovered, recent_recovered)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ingest_new_message(
+    core: &Core,
+    inbound: &InboundMessage,
+    chat: &ChatId,
+    id: MessageId,
+    author: &Author,
+    kind: MessageKind,
+    ts: i64,
+    recovered: bool,
+    recent_recovered: bool,
+    effective_live: bool,
+) -> Option<Signal> {
+    let info = &inbound.info;
+    let source = &info.source;
+    let group = source.chat.is_group();
+    let from_me = author.from_me;
+
+    if let Some(existing) = core.checked(core.store.get_message(chat, &id))? {
+        if from_me
+            && !recovered
+            && ts > 0
+            && existing.timestamp != ts
+            && core.checked(core.store.set_message_timestamp(chat, &id, ts)) == Some(true)
+        {
+            core.emit_message_and_preview(chat, &id);
+        }
+        return None;
+    }
+
+    let name = sender_name(core, &author.id, from_me, info.push_name.as_str());
+    let new = item(
+        core,
+        chat,
+        id,
+        (&author.id, &name),
+        from_me,
+        ts,
+        kind,
+        Some(&inbound.message),
+    );
+    let raw_bytes = inbound.message.get_base_message().encode_to_vec();
+    let (new, summary) = core.insert_message_with_chat(
+        new,
+        Some(&raw_bytes),
+        false,
+        |summary, saved| {
+            if saved.timestamp >= summary.last_message_ts {
+                set_last(summary, saved);
+            }
+            if !recovered || recent_recovered {
+                summary.unread_count = if from_me {
+                    0
+                } else {
+                    summary.unread_count.saturating_add(1)
+                };
+            }
+        },
+    )?;
+    let chat = new.chat_id.clone();
+    if group && !from_me {
+        core.remember_wire_sender(&chat, &new.id, &source.sender);
+    }
+    core.stopped_typing(&chat, &new.sender_id);
+    if from_me || !effective_live {
+        return None;
+    }
+
+    let who = (summary.kind == ChatKind::Group).then_some(name.as_str());
+    let settings = core.settings();
+    if let Some(body) = convert::notification_body(&settings, &summary, who, &new.kind, now()) {
+        core.emit(BackendEvent::Notify(NotificationPayload {
+            chat_id: chat.clone(),
+            message_id: new.id.clone(),
+            title: summary.title,
+            body,
+            avatar_path: summary.avatar_path,
+        }));
+    }
+    let auto = matches!(
+        new.kind,
+        MessageKind::Image { .. } | MessageKind::Sticker { .. }
+    );
+    (auto && settings.auto_download_images).then_some(Signal::AutoDownload(chat, new.id))
+}
+
 fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> {
     let info = &inbound.info;
     let source = &info.source;
@@ -733,89 +835,22 @@ fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> 
         from_me,
     };
     let id = MessageId::new(info.id.as_str());
-
-    let recovered = info.unavailable_request_id.is_some();
-    let raw_ts = if recovered {
-        info.server_timestamp_us
-            .map(|us| us / 1_000_000)
-            .filter(|&secs| secs > 0)
-            .unwrap_or_else(|| info.timestamp.as_secs())
-    } else {
-        info.timestamp.as_secs()
-    };
-    let ts = normalize_secs(raw_ts.max(0) as u64).unwrap_or(raw_ts);
-    let recent_recovered = recovered && (now() - ts).abs() <= 86_400;
+    let (ts, recovered, recent_recovered) = resolve_inbound_timestamp(inbound);
     let effective_live = live && (!recovered || recent_recovered);
 
     match convert::classify(&inbound.message) {
-        Content::Message(kind) => {
-            if let Some(existing) = core.checked(core.store.get_message(&chat, &id))? {
-                if from_me
-                    && !recovered
-                    && ts > 0
-                    && existing.timestamp != ts
-                    && core.checked(core.store.set_message_timestamp(&chat, &id, ts)) == Some(true)
-                {
-                    core.emit_message_and_preview(&chat, &id);
-                }
-                return None;
-            }
-            let name = sender_name(core, &author.id, from_me, info.push_name.as_str());
-            let new = item(
-                core,
-                &chat,
-                id,
-                (&author.id, &name),
-                from_me,
-                ts,
-                kind,
-                Some(&inbound.message),
-            );
-            let raw_bytes = inbound.message.get_base_message().encode_to_vec();
-            let (new, summary) = core.insert_message_with_chat(
-                new,
-                Some(&raw_bytes),
-                false,
-                |summary, saved| {
-                    if saved.timestamp >= summary.last_message_ts {
-                        set_last(summary, saved);
-                    }
-                    if !recovered || recent_recovered {
-                        summary.unread_count = if from_me {
-                            0
-                        } else {
-                            summary.unread_count.saturating_add(1)
-                        };
-                    }
-                },
-            )?;
-            let chat = new.chat_id.clone();
-            if group && !from_me {
-                core.remember_wire_sender(&chat, &new.id, &source.sender);
-            }
-            core.stopped_typing(&chat, &new.sender_id);
-            if from_me || !effective_live {
-                return None;
-            }
-            let who = (summary.kind == ChatKind::Group).then_some(name.as_str());
-            let settings = core.settings();
-            if let Some(body) =
-                convert::notification_body(&settings, &summary, who, &new.kind, now())
-            {
-                core.emit(BackendEvent::Notify(NotificationPayload {
-                    chat_id: chat.clone(),
-                    message_id: new.id.clone(),
-                    title: summary.title,
-                    body,
-                    avatar_path: summary.avatar_path,
-                }));
-            }
-            let auto = matches!(
-                new.kind,
-                MessageKind::Image { .. } | MessageKind::Sticker { .. }
-            );
-            (auto && settings.auto_download_images).then_some(Signal::AutoDownload(chat, new.id))
-        }
+        Content::Message(kind) => ingest_new_message(
+            core,
+            inbound,
+            &chat,
+            id,
+            &author,
+            kind,
+            ts,
+            recovered,
+            recent_recovered,
+            effective_live,
+        ),
         Content::Edit { target, body } => {
             edit(core, &chat, &MessageId::new(target), &author, &body);
             None

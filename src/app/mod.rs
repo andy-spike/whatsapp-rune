@@ -222,9 +222,8 @@ pub fn on_focus(s: &mut AppUiState, focused: bool, _tx: &mut Tx) {
 
 pub fn on_visibility(s: &mut AppUiState, visible: bool, tx: &mut Tx) {
     s.window_visible = visible;
-    if !visible && s.recording_voice {
-        s.recording_voice = false;
-        s.voice_recording_action = VoiceRecordingAction::Cancel;
+    if !visible {
+        s.cancel_voice_recording(false);
     }
     tx.request_poll();
 }
@@ -239,10 +238,7 @@ pub fn on_close(s: &mut AppUiState, tx: &mut Tx) {
     if keep {
         s.window_visible = false;
         s.window_focused = false;
-        if s.recording_voice {
-            s.recording_voice = false;
-            s.voice_recording_action = VoiceRecordingAction::Cancel;
-        }
+        s.cancel_voice_recording(false);
         tx.request_poll();
     } else {
         shutdown(s);

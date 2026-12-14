@@ -570,35 +570,20 @@ fn timeline(
                                     && !matches!(p.kind, MessageKind::System(_))
                                     && msg.timestamp - p.timestamp < 15 * 60
                             });
-                        let row_version = message_row_version(
-                            s,
-                            msg,
-                            &theme,
+                        let ctx = RowContext {
+                            theme: &theme,
                             is_group,
-                            new_day,
-                            continued,
-                            own.as_ref().as_ref(),
+                            own: own.as_ref().as_ref(),
                             scale,
                             pane_px,
                             bubble_max_w,
                             media_max_w,
                             now,
-                        );
+                        };
+                        let row_version =
+                            message_row_version(s, msg, &ctx, new_day, continued);
                         memo(message_key(&msg.id), row_version, || {
-                            message_row(
-                                s,
-                                &theme,
-                                msg,
-                                is_group,
-                                new_day,
-                                continued,
-                                own.as_ref().as_ref(),
-                                scale,
-                                pane_px,
-                                bubble_max_w,
-                                media_max_w,
-                                now,
-                            )
+                            message_row(s, msg, &ctx, new_day, continued)
                         })
                     },
                 ),
@@ -687,20 +672,23 @@ fn timeline(
     host
 }
 
-#[allow(clippy::too_many_arguments)]
-fn message_row_version(
-    s: &AppUiState,
-    msg: &MessageItem,
-    t: &WhatsAppTheme,
+struct RowContext<'a> {
+    theme: &'a WhatsAppTheme,
     is_group: bool,
-    new_day: bool,
-    continued: bool,
-    own: Option<&UserId>,
+    own: Option<&'a UserId>,
     scale: f32,
     pane_px: f32,
     bubble_max_w: f32,
     media_max_w: f32,
     now: i64,
+}
+
+fn message_row_version(
+    s: &AppUiState,
+    msg: &MessageItem,
+    ctx: &RowContext<'_>,
+    new_day: bool,
+    continued: bool,
 ) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     msg.id.hash(&mut h);
@@ -723,10 +711,10 @@ fn message_row_version(
         r.sender_id.hash(&mut h);
     }
     hash_message_kind(&msg.kind, &mut h);
-    is_group.hash(&mut h);
+    ctx.is_group.hash(&mut h);
     new_day.hash(&mut h);
     continued.hash(&mut h);
-    own.hash(&mut h);
+    ctx.own.hash(&mut h);
     (s.highlighted_message.as_ref() == Some(&msg.id)).hash(&mut h);
     let playing_this = s
         .playing_audio
@@ -738,14 +726,14 @@ fn message_row_version(
         (s.audio_position_secs as u32).hash(&mut h);
         ((s.audio_progress * 40.0) as u32).hash(&mut h);
     }
-    t.dark.hash(&mut h);
-    scale.to_bits().hash(&mut h);
-    (pane_px.round() as i32).hash(&mut h);
-    (bubble_max_w.round() as i32).hash(&mut h);
-    (media_max_w.round() as i32).hash(&mut h);
+    ctx.theme.dark.hash(&mut h);
+    ctx.scale.to_bits().hash(&mut h);
+    (ctx.pane_px.round() as i32).hash(&mut h);
+    (ctx.bubble_max_w.round() as i32).hash(&mut h);
+    (ctx.media_max_w.round() as i32).hash(&mut h);
     s.image_cache.is_some().hash(&mut h);
     if new_day {
-        (now / 3600).hash(&mut h);
+        (ctx.now / 3600).hash(&mut h);
     }
     h.finish()
 }
@@ -892,31 +880,24 @@ pub fn own_user_id(msgs: &[MessageItem]) -> Option<UserId> {
         .map(|m| m.sender_id.clone())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn message_row(
     s: &AppUiState,
-    t: &WhatsAppTheme,
     msg: &MessageItem,
-    is_group: bool,
+    ctx: &RowContext<'_>,
     new_day: bool,
     continued: bool,
-    own: Option<&UserId>,
-    scale: f32,
-    pane_px: f32,
-    bubble_max_w: f32,
-    media_max_w: f32,
-    now: i64,
 ) -> El {
+    let t = ctx.theme;
     let key = message_key(&msg.id);
     let inner = if let MessageKind::System(body) = &msg.kind
         && !msg.deleted
     {
-        row().w_full().center().py(6.0).px(pane_px).child(
+        row().w_full().center().py(6.0).px(ctx.pane_px).child(
             el().px(12.0)
                 .py(5.0)
                 .radius(8.0)
                 .fill(t.header)
-                .max_w(bubble_max_w)
+                .max_w(ctx.bubble_max_w)
                 .min_w(0.0)
                 .child(
                     text(body.clone())
@@ -926,7 +907,7 @@ fn message_row(
                 ),
         )
     } else {
-        let mut stack = col().max_w(bubble_max_w).min_w(0.0).shrink();
+        let mut stack = col().max_w(ctx.bubble_max_w).min_w(0.0).shrink();
         stack = if msg.outgoing {
             stack.items_end()
         } else {
@@ -934,15 +915,12 @@ fn message_row(
         };
         stack = stack.child(bubble(
             s,
-            t,
             msg,
-            is_group && !msg.outgoing && !continued,
+            ctx,
+            ctx.is_group && !msg.outgoing && !continued,
             continued,
-            scale,
-            bubble_max_w,
-            media_max_w,
         ));
-        if let Some(reactions) = reactions_row(t, msg, own, bubble_max_w) {
+        if let Some(reactions) = reactions_row(t, msg, ctx.own, ctx.bubble_max_w) {
             stack = stack.child(reactions);
         }
 
@@ -950,7 +928,7 @@ fn message_row(
 
         let mut line = row()
             .w_full()
-            .px(pane_px)
+            .px(ctx.pane_px)
             .pt(if continued { 2.0 } else { 8.0 })
             .gap(6.0)
             .center_y()
@@ -974,7 +952,7 @@ fn message_row(
         col()
             .key(key)
             .w_full()
-            .child(date_divider(t, msg.timestamp, now))
+            .child(date_divider(t, msg.timestamp, ctx.now))
             .child(inner)
     } else {
         inner.key(key)
@@ -1060,17 +1038,14 @@ fn hover_actions(t: &WhatsAppTheme, msg: &MessageItem) -> El {
         )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn bubble(
     s: &AppUiState,
-    t: &WhatsAppTheme,
     msg: &MessageItem,
+    ctx: &RowContext<'_>,
     show_sender: bool,
     continued: bool,
-    scale: f32,
-    bubble_max_w: f32,
-    media_max_w: f32,
 ) -> El {
+    let t = ctx.theme;
     let sticker = matches!(msg.kind, MessageKind::Sticker { .. }) && !msg.deleted;
     let fill = if sticker {
         t.chat_bg.alpha(0.0)
@@ -1088,7 +1063,7 @@ fn bubble(
     let message_id = msg.id.clone();
     let mut b = col()
         .key(format!("bubble/{}", msg.id))
-        .max_w(bubble_max_w)
+        .max_w(ctx.bubble_max_w)
         .min_w(0.0)
         .shrink()
         .corners(corners)
@@ -1187,8 +1162,8 @@ fn bubble(
                 msg,
                 s,
                 t,
-                scale,
-                media_max_w,
+                ctx.scale,
+                ctx.media_max_w,
             ))
             .child(footer.self_end()),
     }

@@ -401,6 +401,36 @@ impl AppUiState {
         self.audio_progress = 0.0;
     }
 
+    pub fn cancel_voice_recording(&mut self, notify: bool) -> bool {
+        if !self.recording_voice {
+            return false;
+        }
+        self.recording_voice = false;
+        self.voice_recording_action = VoiceRecordingAction::Cancel;
+        if notify {
+            self.push_toast("Voice recording cancelled", false);
+        }
+        true
+    }
+
+    fn reset_active_chat_ephemeral(&mut self) {
+        self.stashed_draft_for_edit = None;
+        self.stashed_reply_for_edit = None;
+        self.clear_pending_attachments();
+        self.reply_to = None;
+        self.editing_message = None;
+        self.emoji_picker_open = false;
+        self.reaction_picker_for = None;
+        self.context_menu = None;
+        self.highlighted_message = None;
+        self.pending_reveal = None;
+        self.pending_around = None;
+        self.chat_search = ChatSearchState::default();
+        self.timeline_at_bottom = true;
+        self.timeline_far_from_bottom = false;
+        self.unseen_below = 0;
+    }
+
     pub fn mark_active_chat_read(&mut self) -> bool {
         let Some(chat_id) = self.active_chat.clone() else {
             return false;
@@ -436,11 +466,7 @@ impl AppUiState {
             self.pending_focus_composer = true;
             return;
         }
-        if self.recording_voice {
-            self.recording_voice = false;
-            self.voice_recording_action = VoiceRecordingAction::Cancel;
-            self.push_toast("Voice recording cancelled", false);
-        }
+        self.cancel_voice_recording(true);
         if let Some(prev) = self.active_chat.take() {
             if self.editing_message.is_some() {
                 if let Some(stashed) = self.stashed_draft_for_edit.take() {
@@ -468,21 +494,7 @@ impl AppUiState {
 
         let restored = self.drafts.get(&chat_id).cloned().unwrap_or_default();
         self.composer_draft = TextEdit::new(restored);
-        self.stashed_draft_for_edit = None;
-        self.stashed_reply_for_edit = None;
-        self.clear_pending_attachments();
-        self.reply_to = None;
-        self.editing_message = None;
-        self.emoji_picker_open = false;
-        self.reaction_picker_for = None;
-        self.context_menu = None;
-        self.highlighted_message = None;
-        self.pending_reveal = None;
-        self.pending_around = None;
-        self.chat_search = ChatSearchState::default();
-        self.timeline_at_bottom = true;
-        self.timeline_far_from_bottom = false;
-        self.unseen_below = 0;
+        self.reset_active_chat_ephemeral();
         self.pending_scroll_bottom = true;
         self.pending_focus_composer = true;
         self.stop_audio_playback();
@@ -780,396 +792,23 @@ impl AppUiState {
                 true
             }
             BackendEvent::ChatMerged { from, into } => {
-                self.chats.retain(|c| c.id != from);
-                let into_id = into.id.clone();
-                upsert_chat_vec(&mut self.chats, into);
-                self.sort_chats();
-                if let Some(old_msgs) = self.messages.remove(&from) {
-                    let entry = self.messages.entry(into_id.clone()).or_default();
-                    for mut msg in old_msgs {
-                        msg.chat_id = into_id.clone();
-                        upsert_message_vec(entry, msg);
-                    }
-                    entry.sort_by_key(MessageItem::cursor);
-                }
-                if self.history_loaded.remove(&from) {
-                    self.history_loaded.insert(into_id.clone());
-                }
-                if self.viewing_around.remove(&from) {
-                    self.viewing_around.insert(into_id.clone());
-                }
-                if let Some(hm) = self.has_more.remove(&from) {
-                    self.has_more.entry(into_id.clone()).or_insert(hm);
-                }
-                self.loading_older.remove(&from);
-                if self.manually_marked_unread.remove(&from) {
-                    self.manually_marked_unread.insert(into_id.clone());
-                }
-                let active_was_from = self.active_chat.as_ref() == Some(&from);
-                let active_was_into = self.active_chat.as_ref() == Some(&into_id);
-                if active_was_from {
-                    self.active_chat = Some(into_id.clone());
-                    let extra = [self.drafts.remove(&from), self.drafts.remove(&into_id)]
-                        .into_iter()
-                        .flatten()
-                        .fold(String::new(), merge_draft_strings);
-                    if !extra.is_empty() {
-                        if self.editing_message.is_some() {
-                            let cur = self.stashed_draft_for_edit.take().unwrap_or_default();
-                            self.stashed_draft_for_edit = Some(merge_draft_strings(cur, extra));
-                        } else {
-                            let combined = merge_draft_strings(
-                                std::mem::take(&mut self.composer_draft.text),
-                                extra,
-                            );
-                            self.composer_draft = TextEdit::new(combined);
-                        }
-                    }
-                } else if active_was_into {
-                    if let Some(from_draft) = self.drafts.remove(&from)
-                        && !from_draft.is_empty()
-                    {
-                        if self.editing_message.is_some() {
-                            let cur = self.stashed_draft_for_edit.take().unwrap_or_default();
-                            self.stashed_draft_for_edit =
-                                Some(merge_draft_strings(cur, from_draft));
-                        } else {
-                            let combined = merge_draft_strings(
-                                std::mem::take(&mut self.composer_draft.text),
-                                from_draft,
-                            );
-                            self.composer_draft = TextEdit::new(combined);
-                        }
-                    }
-                } else if let Some(from_draft) = self.drafts.remove(&from)
-                    && !from_draft.is_empty()
-                {
-                    let existing = self.drafts.remove(&into_id).unwrap_or_default();
-                    let combined = merge_draft_strings(existing, from_draft);
-                    if !combined.is_empty() {
-                        self.drafts.insert(into_id.clone(), combined);
-                    }
-                }
-                if let Some(presence) = self.presences.remove(&from) {
-                    self.presences.entry(into_id.clone()).or_insert(presence);
-                }
-                if let Some((c, _)) = self.editing_message.as_mut()
-                    && c == &from
-                {
-                    *c = into_id.clone();
-                }
-                if let Some((c, _)) = self.playing_audio.as_mut()
-                    && c == &from
-                {
-                    *c = into_id.clone();
-                }
-                if let Some((c, _)) = self.pending_around.as_mut()
-                    && c == &from
-                {
-                    *c = into_id.clone();
-                }
-                if let Some((c, _)) = self.pending_reveal.as_mut()
-                    && c == &from
-                {
-                    *c = into_id.clone();
-                }
-                if let Some((c, _)) = self.reaction_picker_for.as_mut()
-                    && c == &from
-                {
-                    *c = into_id.clone();
-                }
-                if let Some(menu) = self.context_menu.as_mut() {
-                    match &mut menu.target {
-                        ContextMenuTarget::Chat(c)
-                        | ContextMenuTarget::Message { chat_id: c, .. }
-                            if c == &from =>
-                        {
-                            *c = into_id.clone();
-                        }
-                        _ => {}
-                    }
-                }
-                if let Some(fwd) = self.forward_dialog.as_mut() {
-                    if fwd.from_chat == from {
-                        fwd.from_chat = into_id.clone();
-                    }
-                    if fwd.selected.remove(&from) {
-                        fwd.selected.insert(into_id.clone());
-                    }
-                }
-                if let Some(lb) = self.lightbox.as_mut()
-                    && lb.chat_id == from
-                {
-                    lb.chat_id = into_id.clone();
-                }
-                if self.typing_sent_for.as_ref() == Some(&from) {
-                    self.typing_sent_for = Some(into_id.clone());
-                }
-                if self.confirm_delete_chat.as_ref() == Some(&from) {
-                    self.confirm_delete_chat = Some(into_id.clone());
-                }
-                if let Some((c, _)) = self.confirm_delete_for_everyone.as_mut()
-                    && c == &from
-                {
-                    *c = into_id;
-                }
+                self.on_chat_merged(from, into);
                 true
             }
-            BackendEvent::ChatUpserted(mut chat) => {
-                let is_active = self.active_chat.as_ref() == Some(&chat.id);
-                if chat.unread_count == 0 {
-                    self.manually_marked_unread.remove(&chat.id);
-                }
-                if is_active
-                    && self.window_focused
-                    && self.window_visible
-                    && self.timeline_at_bottom
-                    && chat.unread_count > 0
-                    && !self.manually_marked_unread.contains(&chat.id)
-                    && !self.viewing_around.contains(&chat.id)
-                {
-                    chat.unread_count = 0;
-                    self.dispatch(UiCommand::MarkRead {
-                        chat: chat.id.clone(),
-                    });
-                }
-                let new_matches = self.filter.matches(&chat);
-                let new_unread = !chat.archived && chat.unread_count > 0;
-                if let Some(existing) = self.chats.iter().find(|c| c.id == chat.id) {
-                    let prev_matches = self.filter.matches(existing);
-                    let prev_unread = !existing.archived && existing.unread_count > 0;
-                    let mut compared = chat.clone();
-                    if compared.typing_users.is_empty() {
-                        compared.typing_users = existing.typing_users.clone();
-                    }
-                    if existing == &compared {
-                        return false;
-                    }
-                    upsert_chat_vec(&mut self.chats, chat);
-                    self.sort_chats();
-                    return is_active
-                        || prev_matches
-                        || new_matches
-                        || prev_unread != new_unread;
-                }
-                self.chats.push(chat);
-                self.sort_chats();
-                is_active || new_matches || new_unread
-            }
-            BackendEvent::ChatRemoved(chat_id) => {
-                let before = self.chats.len();
-                self.chats.retain(|c| c.id != chat_id);
-                self.messages.remove(&chat_id);
-                self.history_loaded.remove(&chat_id);
-                self.viewing_around.remove(&chat_id);
-                self.has_more.remove(&chat_id);
-                self.loading_older.remove(&chat_id);
-                self.drafts.remove(&chat_id);
-                if self.playing_audio.as_ref().is_some_and(|(c, _)| c == &chat_id) {
-                    self.stop_audio_playback();
-                }
-                if self.pending_around.as_ref().is_some_and(|(c, _)| c == &chat_id) {
-                    self.pending_around = None;
-                }
-                if self.active_chat.as_ref() == Some(&chat_id) {
-                    if self.recording_voice {
-                        self.recording_voice = false;
-                        self.voice_recording_action = VoiceRecordingAction::Cancel;
-                    }
-                    self.active_chat = None;
-                    self.info_drawer_open = false;
-                    self.chat_search = ChatSearchState::default();
-                    self.reply_to = None;
-                    self.editing_message = None;
-                    self.stashed_draft_for_edit = None;
-                    self.stashed_reply_for_edit = None;
-                    self.clear_pending_attachments();
-                    self.composer_draft = TextEdit::default();
-                    self.highlighted_message = None;
-                    self.pending_reveal = None;
-                    self.unseen_below = 0;
-                }
-                self.chats.len() != before
-            }
+            BackendEvent::ChatUpserted(chat) => self.on_chat_upserted(chat),
+            BackendEvent::ChatRemoved(chat_id) => self.on_chat_removed(chat_id),
             BackendEvent::MessagesLoaded {
                 chat,
                 before,
                 messages,
                 has_more,
-            } => {
-                let visible = self.active_chat.as_ref() == Some(&chat);
-                self.note_own_from_messages(&messages);
-                self.loading_older.remove(&chat);
-                self.has_more.insert(chat.clone(), has_more);
-                if before.is_none() {
-                    self.history_loaded.insert(chat.clone());
-                    let was_around = self.viewing_around.remove(&chat);
-                    if messages.is_empty() {
-                        self.invalidate_message_targets(&chat, None);
-                    } else {
-                        let edit_target = self
-                            .editing_message
-                            .as_ref()
-                            .filter(|(c, _)| c == &chat)
-                            .map(|(_, id)| id.clone());
-                        if let Some(id) = edit_target
-                            && !messages.iter().any(|m| m.id == id)
-                            && (!has_more || !was_around)
-                        {
-                            self.invalidate_message_targets(&chat, Some(&id));
-                        }
-                        let reply_target = (self.active_chat.as_ref() == Some(&chat))
-                            .then(|| self.reply_to.as_ref().map(|q| q.message_id.clone()))
-                            .flatten();
-                        if let Some(id) = reply_target
-                            && !messages.iter().any(|m| m.id == id)
-                            && (!has_more || !was_around)
-                        {
-                            self.invalidate_message_targets(&chat, Some(&id));
-                        }
-                    }
-                }
-                let entry = self.messages.entry(chat).or_default();
-                if before.is_some() {
-                    for msg in messages {
-                        upsert_message_vec(entry, msg);
-                    }
-                } else {
-                    *entry = messages;
-                }
-                entry.sort_by_key(MessageItem::cursor);
-                if visible
-                    && before.is_none()
-                    && self.window_focused
-                    && self.window_visible
-                    && (self.timeline_at_bottom || self.pending_scroll_bottom)
-                {
-                    self.timeline_at_bottom = true;
-                    self.mark_active_chat_read();
-                }
-                visible
-            }
+            } => self.on_messages_loaded(chat, before.is_some(), messages, has_more),
             BackendEvent::MessagesAroundLoaded {
                 chat,
                 anchor,
                 messages,
-            } => {
-                self.loading_older.remove(&chat);
-                let expected = self
-                    .pending_around
-                    .as_ref()
-                    .is_some_and(|(c, m)| c == &chat && m == &anchor);
-                if !expected {
-                    return false;
-                }
-                self.pending_around = None;
-                let visible = self.active_chat.as_ref() == Some(&chat);
-                if !visible {
-                    return false;
-                }
-                self.note_own_from_messages(&messages);
-                let chat_last_ts = self
-                    .chats
-                    .iter()
-                    .find(|c| c.id == chat)
-                    .map_or(0, |c| c.last_message_ts);
-                let prev_tail_ts = self
-                    .messages
-                    .get(&chat)
-                    .and_then(|l| l.last())
-                    .map_or(0, |m| m.timestamp);
-                let mut overlapped = false;
-                let merged = if let Some(existing) = self.messages.get(&chat)
-                    && !existing.is_empty()
-                    && !messages.is_empty()
-                    && existing.first().map(MessageItem::cursor)
-                        <= messages.last().map(MessageItem::cursor)
-                    && messages.first().map(MessageItem::cursor)
-                        <= existing.last().map(MessageItem::cursor)
-                {
-                    overlapped = true;
-                    let mut union = existing.clone();
-                    for msg in messages {
-                        upsert_message_vec(&mut union, msg);
-                    }
-                    union.sort_by_key(MessageItem::cursor);
-                    union
-                } else {
-                    if !messages.is_empty() {
-                        self.has_more.insert(chat.clone(), true);
-                    }
-                    messages
-                };
-                let tail_ts = merged.last().map_or(0, |m| m.timestamp);
-                if (chat_last_ts > 0 && tail_ts < chat_last_ts)
-                    || (!overlapped && prev_tail_ts > 0 && tail_ts < prev_tail_ts)
-                {
-                    self.viewing_around.insert(chat.clone());
-                    self.history_loaded.remove(&chat);
-                } else {
-                    self.viewing_around.remove(&chat);
-                }
-                self.messages.insert(chat.clone(), merged);
-                self.highlighted_message = Some(anchor.clone());
-                self.pending_scroll_bottom = false;
-                self.pending_reveal = Some((chat, anchor));
-                true
-            }
-            BackendEvent::MessageUpserted(msg) => {
-                let visible = self.active_chat.as_ref() == Some(&msg.chat_id);
-                let incoming = !msg.outgoing;
-                let chat_id = msg.chat_id.clone();
-                if msg.outgoing
-                    && self.own_user_id.is_none()
-                    && !msg.sender_id.as_str().is_empty()
-                {
-                    self.own_user_id = Some(msg.sender_id.clone());
-                }
-                if msg.deleted {
-                    if self
-                        .playing_audio
-                        .as_ref()
-                        .is_some_and(|(c, m)| c == &chat_id && m == &msg.id)
-                    {
-                        self.stop_audio_playback();
-                    }
-                    self.invalidate_message_targets(&chat_id, Some(&msg.id));
-                }
-                let in_around = self.viewing_around.contains(&chat_id);
-                let history_loaded = self.history_loaded.contains(&chat_id);
-                let entry = self.messages.entry(chat_id.clone()).or_default();
-                let was_new = !entry.iter().any(|m| m.id == msg.id);
-                if in_around && was_new {
-                    if visible && incoming {
-                        self.unseen_below = self.unseen_below.saturating_add(1);
-                    }
-                    return visible;
-                }
-                if was_new
-                    && history_loaded
-                    && entry
-                        .first()
-                        .is_some_and(|oldest| msg.cursor() < oldest.cursor())
-                {
-                    return false;
-                }
-                upsert_message_vec(entry, msg);
-                entry.sort_by_key(MessageItem::cursor);
-                if visible && incoming && was_new {
-                    self.manually_marked_unread.remove(&chat_id);
-                    if self.window_focused
-                        && self.window_visible
-                        && self.timeline_at_bottom
-                        && !in_around
-                    {
-                        self.mark_active_chat_read();
-                    }
-                    if !self.timeline_at_bottom {
-                        self.unseen_below = self.unseen_below.saturating_add(1);
-                    }
-                }
-                visible
-            }
+            } => self.on_messages_around_loaded(chat, anchor, messages),
+            BackendEvent::MessageUpserted(msg) => self.on_message_upserted(msg),
             BackendEvent::MessageRemoved { chat, message_id } => {
                 let visible = self.active_chat.as_ref() == Some(&chat);
                 if self
@@ -1223,62 +862,14 @@ impl AppUiState {
                 updated && self.active_chat.as_ref() == Some(&chat)
             }
             BackendEvent::SearchResults { request_id, hits } => {
-                if self.chat_search.open && request_id == self.chat_search.request_id {
-                    self.chat_search.searching = false;
-                    self.chat_search.hits = hits;
-                    self.chat_search.index = 0;
-                    if let Some(first) = self.chat_search.hits.first().cloned() {
-                        self.highlighted_message = Some(first.message_id.clone());
-                        let loaded = self
-                            .messages
-                            .get(&first.chat_id)
-                            .is_some_and(|l| l.iter().any(|m| m.id == first.message_id));
-                        if loaded {
-                            self.pending_reveal = Some((first.chat_id, first.message_id));
-                        } else {
-                            self.request_messages_around(
-                                first.chat_id,
-                                first.message_id,
-                                DEFAULT_MESSAGE_PAGE_SIZE,
-                            );
-                        }
-                    } else {
-                        self.highlighted_message = None;
-                    }
-                    true
-                } else if self.search_active && request_id == self.global_search_request_id {
-                    self.search_hits = hits;
-                    true
-                } else {
-                    false
-                }
+                self.on_search_results(request_id, hits)
             }
             BackendEvent::PresenceChanged {
                 chat,
                 user: _,
                 name,
                 state,
-            } => {
-                let prev = self.presences.insert(chat.clone(), state);
-                let mut typing_changed = false;
-                if let Some(summary) = self.chats.iter_mut().find(|c| c.id == chat) {
-                    let label = name.unwrap_or_else(|| summary.title.clone());
-                    match state {
-                        PresenceState::Composing | PresenceState::Recording => {
-                            if !summary.typing_users.contains(&label) {
-                                summary.typing_users.push(label);
-                                typing_changed = true;
-                            }
-                        }
-                        _ => {
-                            let before = summary.typing_users.len();
-                            summary.typing_users.retain(|u| u != &label);
-                            typing_changed = summary.typing_users.len() != before;
-                        }
-                    }
-                }
-                typing_changed || (self.active_chat.as_ref() == Some(&chat) && prev != Some(state))
-            }
+            } => self.on_presence_changed(chat, name, state),
             BackendEvent::ContactInfoLoaded(info) => {
                 let visible = self.info_drawer_open
                     || self
@@ -1308,6 +899,408 @@ impl AppUiState {
                 true
             }
         }
+    }
+
+    fn append_to_active_draft(&mut self, extra: String) {
+        if extra.is_empty() {
+            return;
+        }
+        if self.editing_message.is_some() {
+            let cur = self.stashed_draft_for_edit.take().unwrap_or_default();
+            self.stashed_draft_for_edit = Some(merge_draft_strings(cur, extra));
+        } else {
+            let combined =
+                merge_draft_strings(std::mem::take(&mut self.composer_draft.text), extra);
+            self.composer_draft = TextEdit::new(combined);
+        }
+    }
+
+    fn on_chat_merged(&mut self, from: ChatId, into: ChatSummary) {
+        self.chats.retain(|c| c.id != from);
+        let into_id = into.id.clone();
+        upsert_chat_vec(&mut self.chats, into);
+        self.sort_chats();
+
+        if let Some(old_msgs) = self.messages.remove(&from) {
+            let entry = self.messages.entry(into_id.clone()).or_default();
+            for mut msg in old_msgs {
+                msg.chat_id = into_id.clone();
+                upsert_message_vec(entry, msg);
+            }
+            entry.sort_by_key(MessageItem::cursor);
+        }
+
+        for set in [
+            &mut self.history_loaded,
+            &mut self.viewing_around,
+            &mut self.manually_marked_unread,
+        ] {
+            if set.remove(&from) {
+                set.insert(into_id.clone());
+            }
+        }
+        if let Some(hm) = self.has_more.remove(&from) {
+            self.has_more.entry(into_id.clone()).or_insert(hm);
+        }
+        self.loading_older.remove(&from);
+
+        if self.active_chat.as_ref() == Some(&from) {
+            self.active_chat = Some(into_id.clone());
+            let extra = [self.drafts.remove(&from), self.drafts.remove(&into_id)]
+                .into_iter()
+                .flatten()
+                .fold(String::new(), merge_draft_strings);
+            self.append_to_active_draft(extra);
+        } else if self.active_chat.as_ref() == Some(&into_id) {
+            if let Some(from_draft) = self.drafts.remove(&from) {
+                self.append_to_active_draft(from_draft);
+            }
+        } else if let Some(from_draft) = self.drafts.remove(&from)
+            && !from_draft.is_empty()
+        {
+            let existing = self.drafts.remove(&into_id).unwrap_or_default();
+            let combined = merge_draft_strings(existing, from_draft);
+            if !combined.is_empty() {
+                self.drafts.insert(into_id.clone(), combined);
+            }
+        }
+
+        if let Some(presence) = self.presences.remove(&from) {
+            self.presences.entry(into_id.clone()).or_insert(presence);
+        }
+        for pair in [
+            &mut self.editing_message,
+            &mut self.playing_audio,
+            &mut self.pending_around,
+            &mut self.pending_reveal,
+            &mut self.reaction_picker_for,
+            &mut self.confirm_delete_for_everyone,
+        ] {
+            if let Some((c, _)) = pair.as_mut()
+                && c == &from
+            {
+                *c = into_id.clone();
+            }
+        }
+        if let Some(menu) = self.context_menu.as_mut() {
+            match &mut menu.target {
+                ContextMenuTarget::Chat(c) | ContextMenuTarget::Message { chat_id: c, .. }
+                    if c == &from =>
+                {
+                    *c = into_id.clone();
+                }
+                _ => {}
+            }
+        }
+        if let Some(fwd) = self.forward_dialog.as_mut() {
+            if fwd.from_chat == from {
+                fwd.from_chat = into_id.clone();
+            }
+            if fwd.selected.remove(&from) {
+                fwd.selected.insert(into_id.clone());
+            }
+        }
+        if let Some(lb) = self.lightbox.as_mut()
+            && lb.chat_id == from
+        {
+            lb.chat_id = into_id.clone();
+        }
+        for slot in [&mut self.typing_sent_for, &mut self.confirm_delete_chat] {
+            if slot.as_ref() == Some(&from) {
+                *slot = Some(into_id.clone());
+            }
+        }
+    }
+
+    fn on_chat_upserted(&mut self, mut chat: ChatSummary) -> bool {
+        let is_active = self.active_chat.as_ref() == Some(&chat.id);
+        if chat.unread_count == 0 {
+            self.manually_marked_unread.remove(&chat.id);
+        }
+        if is_active
+            && self.window_focused
+            && self.window_visible
+            && self.timeline_at_bottom
+            && chat.unread_count > 0
+            && !self.manually_marked_unread.contains(&chat.id)
+            && !self.viewing_around.contains(&chat.id)
+        {
+            chat.unread_count = 0;
+            self.dispatch(UiCommand::MarkRead {
+                chat: chat.id.clone(),
+            });
+        }
+        let new_matches = self.filter.matches(&chat);
+        let new_unread = !chat.archived && chat.unread_count > 0;
+        if let Some(existing) = self.chats.iter().find(|c| c.id == chat.id) {
+            let prev_matches = self.filter.matches(existing);
+            let prev_unread = !existing.archived && existing.unread_count > 0;
+            let mut compared = chat.clone();
+            if compared.typing_users.is_empty() {
+                compared.typing_users = existing.typing_users.clone();
+            }
+            if existing == &compared {
+                return false;
+            }
+            upsert_chat_vec(&mut self.chats, chat);
+            self.sort_chats();
+            return is_active || prev_matches || new_matches || prev_unread != new_unread;
+        }
+        self.chats.push(chat);
+        self.sort_chats();
+        is_active || new_matches || new_unread
+    }
+
+    fn on_chat_removed(&mut self, chat_id: ChatId) -> bool {
+        let before = self.chats.len();
+        self.chats.retain(|c| c.id != chat_id);
+        self.messages.remove(&chat_id);
+        self.history_loaded.remove(&chat_id);
+        self.viewing_around.remove(&chat_id);
+        self.has_more.remove(&chat_id);
+        self.loading_older.remove(&chat_id);
+        self.drafts.remove(&chat_id);
+        if self.playing_audio.as_ref().is_some_and(|(c, _)| c == &chat_id) {
+            self.stop_audio_playback();
+        }
+        if self.pending_around.as_ref().is_some_and(|(c, _)| c == &chat_id) {
+            self.pending_around = None;
+        }
+        if self.active_chat.as_ref() == Some(&chat_id) {
+            self.cancel_voice_recording(false);
+            self.active_chat = None;
+            self.info_drawer_open = false;
+            self.reset_active_chat_ephemeral();
+            self.composer_draft = TextEdit::default();
+        }
+        self.chats.len() != before
+    }
+
+    fn on_messages_loaded(
+        &mut self,
+        chat: ChatId,
+        is_older_page: bool,
+        messages: Vec<MessageItem>,
+        has_more: bool,
+    ) -> bool {
+        let visible = self.active_chat.as_ref() == Some(&chat);
+        self.note_own_from_messages(&messages);
+        self.loading_older.remove(&chat);
+        self.has_more.insert(chat.clone(), has_more);
+        if !is_older_page {
+            self.history_loaded.insert(chat.clone());
+            let was_around = self.viewing_around.remove(&chat);
+            if messages.is_empty() {
+                self.invalidate_message_targets(&chat, None);
+            } else if !has_more || !was_around {
+                let targets = [
+                    self.editing_message
+                        .as_ref()
+                        .filter(|(c, _)| c == &chat)
+                        .map(|(_, id)| id.clone()),
+                    visible
+                        .then(|| self.reply_to.as_ref().map(|q| q.message_id.clone()))
+                        .flatten(),
+                ];
+                for id in targets.into_iter().flatten() {
+                    if !messages.iter().any(|m| m.id == id) {
+                        self.invalidate_message_targets(&chat, Some(&id));
+                    }
+                }
+            }
+        }
+        let entry = self.messages.entry(chat).or_default();
+        if is_older_page {
+            for msg in messages {
+                upsert_message_vec(entry, msg);
+            }
+        } else {
+            *entry = messages;
+        }
+        entry.sort_by_key(MessageItem::cursor);
+        if visible
+            && !is_older_page
+            && self.window_focused
+            && self.window_visible
+            && (self.timeline_at_bottom || self.pending_scroll_bottom)
+        {
+            self.timeline_at_bottom = true;
+            self.mark_active_chat_read();
+        }
+        visible
+    }
+
+    fn on_messages_around_loaded(
+        &mut self,
+        chat: ChatId,
+        anchor: MessageId,
+        messages: Vec<MessageItem>,
+    ) -> bool {
+        self.loading_older.remove(&chat);
+        let expected = self
+            .pending_around
+            .as_ref()
+            .is_some_and(|(c, m)| c == &chat && m == &anchor);
+        if !expected {
+            return false;
+        }
+        self.pending_around = None;
+        if self.active_chat.as_ref() != Some(&chat) {
+            return false;
+        }
+        self.note_own_from_messages(&messages);
+        let chat_last_ts = self
+            .chats
+            .iter()
+            .find(|c| c.id == chat)
+            .map_or(0, |c| c.last_message_ts);
+        let prev_tail_ts = self
+            .messages
+            .get(&chat)
+            .and_then(|l| l.last())
+            .map_or(0, |m| m.timestamp);
+        let mut overlapped = false;
+        let merged = if let Some(existing) = self.messages.get(&chat)
+            && !existing.is_empty()
+            && !messages.is_empty()
+            && existing.first().map(MessageItem::cursor) <= messages.last().map(MessageItem::cursor)
+            && messages.first().map(MessageItem::cursor) <= existing.last().map(MessageItem::cursor)
+        {
+            overlapped = true;
+            let mut union = existing.clone();
+            for msg in messages {
+                upsert_message_vec(&mut union, msg);
+            }
+            union.sort_by_key(MessageItem::cursor);
+            union
+        } else {
+            if !messages.is_empty() {
+                self.has_more.insert(chat.clone(), true);
+            }
+            messages
+        };
+        let tail_ts = merged.last().map_or(0, |m| m.timestamp);
+        if (chat_last_ts > 0 && tail_ts < chat_last_ts)
+            || (!overlapped && prev_tail_ts > 0 && tail_ts < prev_tail_ts)
+        {
+            self.viewing_around.insert(chat.clone());
+            self.history_loaded.remove(&chat);
+        } else {
+            self.viewing_around.remove(&chat);
+        }
+        self.messages.insert(chat.clone(), merged);
+        self.highlighted_message = Some(anchor.clone());
+        self.pending_scroll_bottom = false;
+        self.pending_reveal = Some((chat, anchor));
+        true
+    }
+
+    fn on_message_upserted(&mut self, msg: MessageItem) -> bool {
+        let visible = self.active_chat.as_ref() == Some(&msg.chat_id);
+        let incoming = !msg.outgoing;
+        let chat_id = msg.chat_id.clone();
+        if msg.outgoing && self.own_user_id.is_none() && !msg.sender_id.as_str().is_empty() {
+            self.own_user_id = Some(msg.sender_id.clone());
+        }
+        if msg.deleted {
+            if self
+                .playing_audio
+                .as_ref()
+                .is_some_and(|(c, m)| c == &chat_id && m == &msg.id)
+            {
+                self.stop_audio_playback();
+            }
+            self.invalidate_message_targets(&chat_id, Some(&msg.id));
+        }
+        let in_around = self.viewing_around.contains(&chat_id);
+        let history_loaded = self.history_loaded.contains(&chat_id);
+        let entry = self.messages.entry(chat_id.clone()).or_default();
+        let was_new = !entry.iter().any(|m| m.id == msg.id);
+        if in_around && was_new {
+            if visible && incoming {
+                self.unseen_below = self.unseen_below.saturating_add(1);
+            }
+            return visible;
+        }
+        if was_new
+            && history_loaded
+            && entry
+                .first()
+                .is_some_and(|oldest| msg.cursor() < oldest.cursor())
+        {
+            return false;
+        }
+        upsert_message_vec(entry, msg);
+        entry.sort_by_key(MessageItem::cursor);
+        if visible && incoming && was_new {
+            self.manually_marked_unread.remove(&chat_id);
+            if self.window_focused && self.window_visible && self.timeline_at_bottom && !in_around {
+                self.mark_active_chat_read();
+            }
+            if !self.timeline_at_bottom {
+                self.unseen_below = self.unseen_below.saturating_add(1);
+            }
+        }
+        visible
+    }
+
+    fn on_search_results(&mut self, request_id: u64, hits: Vec<SearchHit>) -> bool {
+        if self.chat_search.open && request_id == self.chat_search.request_id {
+            self.chat_search.searching = false;
+            self.chat_search.hits = hits;
+            self.chat_search.index = 0;
+            if let Some(first) = self.chat_search.hits.first().cloned() {
+                self.highlighted_message = Some(first.message_id.clone());
+                let loaded = self
+                    .messages
+                    .get(&first.chat_id)
+                    .is_some_and(|l| l.iter().any(|m| m.id == first.message_id));
+                if loaded {
+                    self.pending_reveal = Some((first.chat_id, first.message_id));
+                } else {
+                    self.request_messages_around(
+                        first.chat_id,
+                        first.message_id,
+                        DEFAULT_MESSAGE_PAGE_SIZE,
+                    );
+                }
+            } else {
+                self.highlighted_message = None;
+            }
+            true
+        } else if self.search_active && request_id == self.global_search_request_id {
+            self.search_hits = hits;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn on_presence_changed(
+        &mut self,
+        chat: ChatId,
+        name: Option<String>,
+        state: PresenceState,
+    ) -> bool {
+        let prev = self.presences.insert(chat.clone(), state);
+        let mut typing_changed = false;
+        if let Some(summary) = self.chats.iter_mut().find(|c| c.id == chat) {
+            let label = name.unwrap_or_else(|| summary.title.clone());
+            match state {
+                PresenceState::Composing | PresenceState::Recording => {
+                    if !summary.typing_users.contains(&label) {
+                        summary.typing_users.push(label);
+                        typing_changed = true;
+                    }
+                }
+                _ => {
+                    let before = summary.typing_users.len();
+                    summary.typing_users.retain(|u| u != &label);
+                    typing_changed = summary.typing_users.len() != before;
+                }
+            }
+        }
+        typing_changed || (self.active_chat.as_ref() == Some(&chat) && prev != Some(state))
     }
 }
 

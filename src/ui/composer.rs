@@ -377,7 +377,42 @@ fn banner(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
     )
 }
 
+fn submit_and_focus(s: &mut AppUiState, tx: &mut Tx) {
+    if submit_composer(s) {
+        s.last_send_clock = Some(tx.clock());
+        if s.pending_scroll_bottom {
+            tx.scroll_to_bottom(TIMELINE_KEY);
+        }
+        tx.focus(COMPOSER_INPUT_KEY, false);
+    }
+}
+
 fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
+    let attach = IconButton::new(&ATTACH_ICON)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Attach")
+        .on_press_tx(|s: &mut AppUiState, tx| open_attach_dialog(s, tx))
+        .build(&t.kit)
+        .key(ATTACH_BUTTON_KEY);
+
+    row()
+        .key("composer/row")
+        .w_full()
+        .items_end()
+        .gap(4.0)
+        .child(
+            row()
+                .h(40.0)
+                .center_y()
+                .gap(2.0)
+                .child(emoji_control(s, t, layer))
+                .child(attach),
+        )
+        .child(composer_input(s, t))
+        .child(row().h(40.0).center_y().child(send_or_mic_action(s, t)))
+}
+
+fn emoji_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
     let k = &t.kit;
     let emoji_trigger = IconButton::new(&EMOJI_ICON)
         .variant(IconButtonVariant::GhostMuted)
@@ -395,7 +430,7 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
         })
         .build(k)
         .key(EMOJI_BUTTON_KEY);
-    let emoji = Popover::new("composer/emoji-picker")
+    Popover::new("composer/emoji-picker")
         .trigger(emoji_trigger)
         .open(s.emoji_picker_open)
         .placement(Placement::TopStart)
@@ -409,15 +444,10 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
             s.emoji_closed_clock = Some(tx.clock());
         })
         .child(emoji_picker(s, t))
-        .build(k, layer);
+        .build(k, layer)
+}
 
-    let attach = IconButton::new(&ATTACH_ICON)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Attach")
-        .on_press_tx(|s: &mut AppUiState, tx| open_attach_dialog(s, tx))
-        .build(k)
-        .key(ATTACH_BUTTON_KEY);
-
+fn composer_input(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let placeholder = if s.pending_attachments.is_empty() {
         "Type a message"
     } else {
@@ -430,15 +460,7 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
         .on_edit(|s: &mut AppUiState| &mut s.composer_draft)
         .on_change(|s: &mut AppUiState, _tx| note_draft_changed(s))
         .on_input_paste(handle_composer_paste)
-        .on_submit(|s: &mut AppUiState, tx| {
-            if submit_composer(s) {
-                s.last_send_clock = Some(tx.clock());
-                if s.pending_scroll_bottom {
-                    tx.scroll_to_bottom(TIMELINE_KEY);
-                }
-                tx.focus(COMPOSER_INPUT_KEY, false);
-            }
-        })
+        .on_submit(submit_and_focus)
         .on_key(|s: &mut AppUiState, key, tx| match key.key {
             Key::Escape => cancel_banner(s),
             Key::PageUp => {
@@ -451,9 +473,9 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
             }
             _ => false,
         })
-        .build(k)
+        .build(&t.kit)
         .key(COMPOSER_INPUT_KEY);
-    let field = row()
+    row()
         .grow(1.0)
         .shrink()
         .min_h(40.0)
@@ -462,10 +484,12 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
         .radius(20.0)
         .fill(t.tok.card)
         .border(1.0, t.separator)
-        .child(field.grow(1.0).shrink());
+        .child(field.grow(1.0).shrink())
+}
 
+fn send_or_mic_action(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let can_send = !s.composer_draft.text.trim().is_empty() || !s.pending_attachments.is_empty();
-    let action = if can_send {
+    if can_send {
         let label = if s.editing_message.is_some() {
             "Save edit"
         } else {
@@ -475,15 +499,7 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
             .fill(t.accent)
             .hover(t.accent.alpha(0.88))
             .press_scale(0.94)
-            .on_press_tx(|s: &mut AppUiState, tx| {
-                if submit_composer(s) {
-                    s.last_send_clock = Some(tx.clock());
-                    if s.pending_scroll_bottom {
-                        tx.scroll_to_bottom(TIMELINE_KEY);
-                    }
-                    tx.focus(COMPOSER_INPUT_KEY, false);
-                }
-            })
+            .on_press_tx(submit_and_focus)
     } else {
         IconButton::new(&glyphs::MIC)
             .variant(IconButtonVariant::GhostMuted)
@@ -499,18 +515,9 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
                 s.recording_elapsed_secs = 0.0;
                 s.voice_recording_action = crate::ui::state::VoiceRecordingAction::None;
             })
-            .build(k)
+            .build(&t.kit)
             .key(MIC_BUTTON_KEY)
-    };
-
-    row()
-        .key("composer/row")
-        .w_full()
-        .items_end()
-        .gap(4.0)
-        .child(row().h(40.0).center_y().gap(2.0).child(emoji).child(attach))
-        .child(field)
-        .child(row().h(40.0).center_y().child(action))
+    }
 }
 
 fn emoji_picker(s: &AppUiState, t: &WhatsAppTheme) -> El {

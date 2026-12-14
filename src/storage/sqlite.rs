@@ -279,68 +279,7 @@ impl ChatStore for SqliteChatStore {
                     if !message.outgoing && message.receipt != ReceiptState::Read {
                         dup_unread = dup_unread.saturating_add(1);
                     }
-                    if message.starred && !existing.starred {
-                        tx.execute(
-                            "UPDATE messages SET starred = 1 WHERE chat_id = ?1 AND id = ?2",
-                            [&into.0, &message.id.0],
-                        )?;
-                    }
-                    if message.forwarded && !existing.forwarded {
-                        tx.execute(
-                            "UPDATE messages SET forwarded = 1 WHERE chat_id = ?1 AND id = ?2",
-                            [&into.0, &message.id.0],
-                        )?;
-                    }
-                    let row_id: Option<i64> = tx
-                        .query_row(
-                            "SELECT row_id FROM messages WHERE chat_id = ?1 AND id = ?2",
-                            [&into.0, &message.id.0],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    if message.deleted && !existing.deleted {
-                        tx.execute(
-                            "UPDATE messages SET deleted = 1 WHERE chat_id = ?1 AND id = ?2",
-                            [&into.0, &message.id.0],
-                        )?;
-                        if let Some(row_id) = row_id {
-                            tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
-                        }
-                    } else if message.edited && !existing.edited && !existing.deleted {
-                        tx.execute(
-                            "UPDATE messages SET kind_json = ?3, edited = 1 WHERE chat_id = ?1 AND id = ?2",
-                            params![&into.0, &message.id.0, to_json(&message.kind)?],
-                        )?;
-                        if let Some(raw) = raw {
-                            tx.execute(
-                                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
-                                params![&into.0, &message.id.0, raw],
-                            )?;
-                        }
-                        if let Some(row_id) = row_id {
-                            reindex(tx, row_id, into, &message.id, &message.kind, false)?;
-                        }
-                    }
-                    for reaction in message.reactions.iter().filter(|r| !r.emoji.is_empty()) {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO message_reactions (chat_id, message_id, sender_id, emoji, sender_name)
-                             VALUES (?1, ?2, ?3, ?4, ?5)",
-                            params![
-                                &into.0,
-                                &message.id.0,
-                                &reaction.sender_id.0,
-                                &reaction.emoji,
-                                &reaction.sender_name,
-                            ],
-                        )?;
-                    }
-                    let next_receipt = existing.receipt.advance(message.receipt);
-                    if next_receipt != existing.receipt {
-                        tx.execute(
-                            "UPDATE messages SET receipt = ?3 WHERE chat_id = ?1 AND id = ?2",
-                            params![&into.0, &message.id.0, to_json(&next_receipt)?],
-                        )?;
-                    }
+                    reconcile_duplicate_message(tx, into, &message, &existing, raw.as_deref())?;
                     continue;
                 }
                 write_message(tx, &message)?;
@@ -352,31 +291,7 @@ impl ChatStore for SqliteChatStore {
                     )?;
                 }
             }
-            let merged = match existing_target {
-                Some(mut chat) => {
-                    if old.last_message_ts > chat.last_message_ts {
-                        chat.last_message_ts = old.last_message_ts;
-                        chat.last_message_preview = old.last_message_preview.clone();
-                        chat.last_message_outgoing = old.last_message_outgoing;
-                        chat.last_receipt = old.last_receipt;
-                    }
-                    chat.pinned |= old.pinned;
-                    chat.muted_until = match (chat.muted_until, old.muted_until) {
-                        (Some(a), Some(b)) => Some(a.max(b)),
-                        (a, b) => a.or(b),
-                    };
-                    if chat.avatar_path.is_none() {
-                        chat.avatar_path = old.avatar_path.clone();
-                    }
-                    let added_unread = old.unread_count.saturating_sub(dup_unread);
-                    chat.unread_count = chat.unread_count.saturating_add(added_unread);
-                    chat
-                }
-                None => ChatSummary {
-                    id: into.clone(),
-                    ..old
-                },
-            };
+            let merged = merge_chat_summaries(old, existing_target, into, dup_unread);
             let upsert_sql = format!(
                 "INSERT OR REPLACE INTO chats ({CHAT_COLUMNS})
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
@@ -807,6 +722,111 @@ impl ChatStore for SqliteChatStore {
             )?;
             Ok(())
         })
+    }
+}
+
+fn reconcile_duplicate_message(
+    tx: &Transaction<'_>,
+    into: &ChatId,
+    message: &MessageItem,
+    existing: &MessageItem,
+    raw: Option<&[u8]>,
+) -> Result<()> {
+    if message.starred && !existing.starred {
+        tx.execute(
+            "UPDATE messages SET starred = 1 WHERE chat_id = ?1 AND id = ?2",
+            [&into.0, &message.id.0],
+        )?;
+    }
+    if message.forwarded && !existing.forwarded {
+        tx.execute(
+            "UPDATE messages SET forwarded = 1 WHERE chat_id = ?1 AND id = ?2",
+            [&into.0, &message.id.0],
+        )?;
+    }
+    let row_id: Option<i64> = tx
+        .query_row(
+            "SELECT row_id FROM messages WHERE chat_id = ?1 AND id = ?2",
+            [&into.0, &message.id.0],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if message.deleted && !existing.deleted {
+        tx.execute(
+            "UPDATE messages SET deleted = 1 WHERE chat_id = ?1 AND id = ?2",
+            [&into.0, &message.id.0],
+        )?;
+        if let Some(row_id) = row_id {
+            tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
+        }
+    } else if message.edited && !existing.edited && !existing.deleted {
+        tx.execute(
+            "UPDATE messages SET kind_json = ?3, edited = 1 WHERE chat_id = ?1 AND id = ?2",
+            params![&into.0, &message.id.0, to_json(&message.kind)?],
+        )?;
+        if let Some(raw) = raw {
+            tx.execute(
+                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+                params![&into.0, &message.id.0, raw],
+            )?;
+        }
+        if let Some(row_id) = row_id {
+            reindex(tx, row_id, into, &message.id, &message.kind, false)?;
+        }
+    }
+    for reaction in message.reactions.iter().filter(|r| !r.emoji.is_empty()) {
+        tx.execute(
+            "INSERT OR IGNORE INTO message_reactions (chat_id, message_id, sender_id, emoji, sender_name)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                &into.0,
+                &message.id.0,
+                &reaction.sender_id.0,
+                &reaction.emoji,
+                &reaction.sender_name,
+            ],
+        )?;
+    }
+    let next_receipt = existing.receipt.advance(message.receipt);
+    if next_receipt != existing.receipt {
+        tx.execute(
+            "UPDATE messages SET receipt = ?3 WHERE chat_id = ?1 AND id = ?2",
+            params![&into.0, &message.id.0, to_json(&next_receipt)?],
+        )?;
+    }
+    Ok(())
+}
+
+fn merge_chat_summaries(
+    old: ChatSummary,
+    existing_target: Option<ChatSummary>,
+    into: &ChatId,
+    dup_unread: u32,
+) -> ChatSummary {
+    match existing_target {
+        Some(mut chat) => {
+            if old.last_message_ts > chat.last_message_ts {
+                chat.last_message_ts = old.last_message_ts;
+                chat.last_message_preview = old.last_message_preview.clone();
+                chat.last_message_outgoing = old.last_message_outgoing;
+                chat.last_receipt = old.last_receipt;
+            }
+            chat.pinned |= old.pinned;
+            chat.muted_until = match (chat.muted_until, old.muted_until) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            if chat.avatar_path.is_none() {
+                chat.avatar_path = old.avatar_path.clone();
+            }
+            let added_unread = old.unread_count.saturating_sub(dup_unread);
+            chat.unread_count = chat.unread_count.saturating_add(added_unread);
+            chat
+        }
+        None => ChatSummary {
+            id: into.clone(),
+            ..old
+        },
     }
 }
 

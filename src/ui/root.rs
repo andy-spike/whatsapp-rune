@@ -3,7 +3,7 @@ use rune_kit::{IconButton, IconButtonVariant};
 
 use crate::domain::{AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
-use crate::ui::state::{AppUiState, VoiceRecordingAction};
+use crate::ui::state::AppUiState;
 use crate::ui::{chat, composer, info_drawer, linking, media, menus, search, settings, sidebar};
 
 pub const SIDEBAR_WIDTH: f32 = 380.0;
@@ -177,18 +177,14 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         settings::close(s);
     } else if s.emoji_picker_open {
         s.emoji_picker_open = false;
-    } else if s.recording_voice {
-        s.recording_voice = false;
-        s.voice_recording_action = VoiceRecordingAction::Cancel;
-        s.push_toast("Voice recording cancelled", false);
+    } else if s.cancel_voice_recording(true) {
+        return true;
     } else if s.chat_search.open {
         chat::close_chat_search(s);
     } else if s.info_drawer_open {
         s.info_drawer_open = false;
-    } else if s.editing_message.is_some() {
-        s.cancel_edit_preserving_draft();
     } else {
-        return s.clear_pending_attachments();
+        return composer::cancel_banner(s);
     }
     true
 }
@@ -311,6 +307,7 @@ pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool
 mod tests {
     use super::*;
     use crate::domain::{ChatId, ChatKind, ChatSummary};
+    use crate::ui::state::VoiceRecordingAction;
     use rune::{Env, Mods, Runtime};
 
     fn chat(id: &str, title: &str) -> ChatSummary {

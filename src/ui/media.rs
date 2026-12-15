@@ -8,14 +8,14 @@ use crate::domain::{MediaMeta, MediaStatus, MessageItem, MessageKind};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{
     DOCUMENT_ICON, DOWNLOAD_ICON, IMAGE_ICON, MESSAGE_TEXT, PAUSE_ICON, PLAY_ICON, RETRY_ICON,
-    SEND_ICON, format_duration, format_file_size, render_formatted_text,
+    SEND_ICON, SPEAKER_ICON, format_duration, format_file_size, render_formatted_text,
 };
 use crate::ui::state::{AppUiState, LightboxState, VoiceRecordingAction};
 use crate::ui::typo;
 use crate::ui::widgets::{fnv1a, formatted_body, icon_disc, open_external};
 
 pub const IMAGE_MAX: (f32, f32) = (340.0, 320.0);
-pub const STICKER_MAX: f32 = 160.0;
+pub const STICKER_MAX: f32 = 190.0;
 const CARD_W: f32 = 300.0;
 const WAVE_BARS: usize = 40;
 const FRAME_RADIUS: f32 = 8.0;
@@ -91,7 +91,9 @@ pub fn rich_media_body_scaled(
             caption,
             card_w,
         ),
-        MessageKind::Sticker { media } => sticker_frame(msg, s, t, media, scale, STICKER_MAX.min(media_w)),
+        MessageKind::Sticker { media, sound } => {
+            sticker_frame(msg, s, t, media, sound.is_some(), scale, STICKER_MAX.min(media_w))
+        }
         MessageKind::Text(body) | MessageKind::System(body) => formatted_body(t, body),
         MessageKind::Unavailable => row()
             .key(format!("unavailable/{}", msg.id))
@@ -120,6 +122,26 @@ fn download(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
     let message_id = msg.id.clone();
     move |s: &mut AppUiState| {
         s.request_media_download(chat.clone(), message_id.clone());
+    }
+}
+
+fn is_playing(s: &AppUiState, msg: &MessageItem) -> bool {
+    s.playing_audio
+        .as_ref()
+        .is_some_and(|(c, m)| c == &msg.chat_id && m == &msg.id)
+}
+
+fn toggle_playback(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
+    let this = (msg.chat_id.clone(), msg.id.clone());
+    move |s: &mut AppUiState| {
+        if s.playing_audio.as_ref() == Some(&this) {
+            s.audio_paused = !s.audio_paused;
+        } else {
+            s.playing_audio = Some(this.clone());
+            s.audio_paused = false;
+            s.audio_position_secs = 0.0;
+            s.audio_progress = 0.0;
+        }
     }
 }
 
@@ -165,13 +187,11 @@ pub fn fit_box(natural: Option<(f32, f32)>, max: (f32, f32), min: (f32, f32)) ->
     ((w * k).clamp(min.0, max.0), (h * k).clamp(min.1, max.1))
 }
 
-fn scrim_pill() -> El {
-    row()
-        .h(34.0)
-        .px(12.0)
-        .gap(6.0)
-        .center_y()
-        .radius(17.0)
+fn media_disc(key: String) -> El {
+    el().key(key)
+        .size(44.0, 44.0)
+        .radius(22.0)
+        .center()
         .fill(Color::BLACK.alpha(0.5))
 }
 
@@ -180,40 +200,41 @@ fn status_overlay(
     msg: &MessageItem,
     t: &WhatsAppTheme,
     media: &MediaMeta,
+    on_dark: bool,
 ) -> Option<El> {
-    match &media.status {
-        MediaStatus::Ready if ready_path(s, media).is_some() => None,
-        MediaStatus::Downloading(_) => Some(
-            el().key(format!("media-loading/{}", msg.id))
-                .size(40.0, 40.0)
-                .radius(20.0)
-                .center()
-                .fill(Color::BLACK.alpha(0.55))
-                .child(Spinner::new().size(18.0).color(Color::WHITE).build(&t.kit)),
-        ),
-        MediaStatus::Failed(_) => Some(
-            scrim_pill()
-                .key(format!("media-retry/{}", msg.id))
-                .role("button")
-                .label("Retry download")
-                .cursor(rune::Cursor::Pointer)
-                .child(icon(&RETRY_ICON, 16.0).color(Color::WHITE))
-                .child(text("Retry").font(PILL).color(Color::WHITE))
-                .on_press(download(msg)),
-        ),
-        _ => {
-            let mut pill = scrim_pill()
-                .key(format!("media-download/{}", msg.id))
-                .role("button")
-                .label("Download")
-                .cursor(rune::Cursor::Pointer)
-                .child(icon(&DOWNLOAD_ICON, 16.0).color(Color::WHITE));
-            if let Some(size) = media.size_bytes {
-                pill = pill.child(text(format_file_size(size)).font(PILL).color(Color::WHITE));
-            }
-            Some(pill.on_press(download(msg)))
-        }
+    let disc = match &media.status {
+        MediaStatus::Ready if ready_path(s, media).is_some() => return None,
+        MediaStatus::Downloading(_) => media_disc(format!("media-loading/{}", msg.id))
+            .label("Downloading")
+            .child(Spinner::new().size(18.0).color(Color::WHITE).build(&t.kit)),
+        MediaStatus::Failed(_) => media_disc(format!("media-retry/{}", msg.id))
+            .role("button")
+            .label("Retry download")
+            .cursor(rune::Cursor::Pointer)
+            .child(icon(&RETRY_ICON, 18.0).color(Color::WHITE))
+            .on_press(download(msg)),
+        _ => media_disc(format!("media-download/{}", msg.id))
+            .role("button")
+            .label("Download")
+            .cursor(rune::Cursor::Pointer)
+            .child(icon(&DOWNLOAD_ICON, 18.0).color(Color::WHITE))
+            .on_press(download(msg)),
+    };
+    let caption = match &media.status {
+        MediaStatus::Failed(_) => Some("Couldn't download".to_string()),
+        MediaStatus::NotDownloaded => media.size_bytes.map(format_file_size),
+        _ => None,
+    };
+    let label_color = if on_dark {
+        Color::WHITE.alpha(0.9)
+    } else {
+        t.text_secondary
+    };
+    let mut stack = col().gap(6.0).center_y().child(disc);
+    if let Some(caption) = caption {
+        stack = stack.child(text(caption).font(META).color(label_color));
     }
+    Some(stack)
 }
 
 fn frame(t: &WhatsAppTheme, key: String, (w, h): (f32, f32)) -> El {
@@ -270,13 +291,15 @@ fn image_frame(
     };
     let size = fit_box(natural, (max_w, IMAGE_MAX.1), (140.0f32.min(max_w), 96.0));
     let mut tile = frame(t, format!("media/{}", msg.id), size);
+    let overlay = status_overlay(s, msg, t, media, image.is_some());
     match &image {
         Some(img) => tile = tile.child(photo_layer(img, fit)),
-        None => {
+        None if overlay.is_none() => {
             tile = tile.child(icon(&IMAGE_ICON, 40.0).color(t.text_secondary.alpha(0.55)));
         }
+        None => {}
     }
-    if let Some(overlay) = status_overlay(s, msg, t, media) {
+    if let Some(overlay) = overlay {
         if image.is_some() {
             tile = tile.child(
                 el().absolute(0.0, 0.0)
@@ -311,6 +334,7 @@ fn sticker_frame(
     s: &AppUiState,
     t: &WhatsAppTheme,
     media: &MediaMeta,
+    has_sound: bool,
     scale: f32,
     max_side: f32,
 ) -> El {
@@ -319,14 +343,9 @@ fn sticker_frame(
     let image = ready_file
         .or_else(|| media.thumbnail_path.clone())
         .and_then(|p| load_image_scaled(s, &p, max_side, scale));
-    let size = fit_box(
-        natural_size(media, image.as_ref()),
-        (max_side, max_side),
-        (64.0, 64.0),
-    );
     let mut tile = el()
         .key(format!("media/{}", msg.id))
-        .size(size.0, size.1)
+        .size(max_side, max_side)
         .center();
     match &image {
         Some(img) => {
@@ -347,10 +366,28 @@ fn sticker_frame(
                 .border(1.0, t.bubble_border);
         }
     }
-    if let Some(overlay) = status_overlay(s, msg, t, media) {
+    if let Some(overlay) = status_overlay(s, msg, t, media, image.is_some()) {
         tile = tile.child(overlay);
     }
-    if !ready
+    if ready && has_sound {
+        let playing = is_playing(s, msg) && !s.audio_paused;
+        tile = tile
+            .child(
+                el().pin(None, None, Some(6.0), Some(6.0))
+                    .size(30.0, 30.0)
+                    .radius(15.0)
+                    .center()
+                    .fill(Color::BLACK.alpha(0.55))
+                    .child(
+                        icon(if playing { &PAUSE_ICON } else { &SPEAKER_ICON }, 16.0)
+                            .color(Color::WHITE),
+                    ),
+            )
+            .role("button")
+            .label(if playing { "Pause sound" } else { "Play sound" })
+            .cursor(rune::Cursor::Pointer)
+            .on_press(toggle_playback(msg));
+    } else if !ready
         && matches!(
             media.status,
             MediaStatus::NotDownloaded | MediaStatus::Failed(_)
@@ -403,7 +440,7 @@ fn video_frame(
         );
     }
     let ready = ready_path(s, media).cloned();
-    tile = match status_overlay(s, msg, t, media) {
+    tile = match status_overlay(s, msg, t, media, true) {
         Some(overlay) => tile.child(overlay),
         None => tile.child(
             el().size(52.0, 52.0)
@@ -481,41 +518,31 @@ fn audio_play_button(
     media: &MediaMeta,
     ready: bool,
     playing: bool,
+    ptt: bool,
 ) -> El {
     let key = format!("audio-play/{}", msg.id);
+    let ink = if ptt { t.accent } else { t.warning };
+    let fill = ink.alpha(if playing { 0.28 } else { 0.16 });
     match &media.status {
         MediaStatus::Downloading(_) => el()
             .key(key)
-            .size(38.0, 38.0)
-            .radius(19.0)
+            .size(44.0, 44.0)
+            .radius(22.0)
             .center()
-            .role("button")
+            .fill(fill)
             .label("Downloading")
-            .child(Spinner::new().size(18.0).build(&t.kit)),
+            .child(Spinner::new().size(18.0).color(ink).build(&t.kit)),
         _ if ready => {
-            let chat = msg.chat_id.clone();
-            let id = msg.id.clone();
             let glyph = if playing { &PAUSE_ICON } else { &PLAY_ICON };
-            let ink = if playing { t.accent } else { t.text_secondary };
-            icon_disc(key, 38.0, if playing { "Pause" } else { "Play" }, glyph, 22.0, ink)
-                .fill(t.accent.alpha(if playing { 0.22 } else { 0.0 }))
-                .on_press(move |s: &mut AppUiState| {
-                    let this = (chat.clone(), id.clone());
-                    if s.playing_audio.as_ref() == Some(&this) {
-                        s.audio_paused = !s.audio_paused;
-                    } else {
-                        s.playing_audio = Some(this);
-                        s.audio_paused = false;
-                        s.audio_position_secs = 0.0;
-                        s.audio_progress = 0.0;
-                    }
-                })
+            icon_disc(key, 44.0, if playing { "Pause" } else { "Play" }, glyph, 22.0, ink)
+                .fill(fill)
+                .on_press(toggle_playback(msg))
         }
-        MediaStatus::Failed(_) => icon_disc(key, 38.0, "Retry download", &RETRY_ICON, 17.0, t.danger)
-            .border(1.5, t.danger.alpha(0.7))
+        MediaStatus::Failed(_) => icon_disc(key, 44.0, "Retry download", &RETRY_ICON, 18.0, t.danger)
+            .fill(t.danger.alpha(0.14))
             .on_press(download(msg)),
-        _ => icon_disc(key, 38.0, "Download", &DOWNLOAD_ICON, 17.0, t.text_secondary)
-            .border(1.5, t.text_secondary.alpha(0.6))
+        _ => icon_disc(key, 44.0, "Download", &DOWNLOAD_ICON, 18.0, ink)
+            .fill(fill)
             .on_press(download(msg)),
     }
 }
@@ -537,7 +564,7 @@ fn audio_card(
         .is_some_and(|(c, m)| c == &msg.chat_id && m == &msg.id);
     let playing = is_active && !s.audio_paused;
     let ready = ready_path(s, media).is_some();
-    let button = audio_play_button(msg, t, media, ready, playing);
+    let button = audio_play_button(msg, t, media, ready, playing, ptt);
 
     let tint = if is_active {
         t.accent
@@ -589,19 +616,11 @@ fn audio_card(
     };
     let meta = text(meta_label).font(META).color(t.bubble_meta);
 
-    let leading = if ptt {
-        el().size(44.0, 44.0)
-            .radius(22.0)
-            .center()
-            .fill(t.accent.alpha(if playing { 0.28 } else { 0.16 }))
-            .child(icon(&glyphs::MIC, 20.0).color(t.accent))
-    } else {
-        el().size(44.0, 44.0)
-            .radius(8.0)
-            .center()
-            .fill(t.warning.alpha(0.18))
-            .child(icon(&PLAY_ICON, 18.0).color(t.warning))
-    };
+    let mut meta_row = row().gap(4.0).center_y();
+    if ptt {
+        meta_row = meta_row.child(icon(&glyphs::MIC, 12.0).color(t.accent));
+    }
+    let meta_row = meta_row.child(meta);
 
     row()
         .key(format!("audio/{}", msg.id))
@@ -609,9 +628,8 @@ fn audio_card(
         .gap(10.0)
         .center_y()
         .py(3.0)
-        .child(leading)
         .child(button)
-        .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(wave).child(meta))
+        .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(wave).child(meta_row))
 }
 
 pub fn extension_badge(file_name: &str, mime: &str) -> String {
@@ -653,8 +671,11 @@ fn document_card(
         MediaStatus::Downloading(_) => el()
             .key(format!("media-loading/{}", msg.id))
             .size(34.0, 34.0)
+            .radius(17.0)
             .center()
-            .child(Spinner::new().size(16.0).build(&t.kit)),
+            .border(1.5, t.text_secondary.alpha(0.55))
+            .label("Downloading")
+            .child(Spinner::new().size(14.0).color(t.text_secondary).build(&t.kit)),
         _ if ready.is_some() => row()
             .key(format!("document-open/{}", msg.id))
             .h(28.0)

@@ -1,7 +1,7 @@
 use crate::domain::{
     AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
     GroupParticipant, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind,
-    PresenceState, QuotedMessage, Reaction, ReceiptState, ThemePreference, UserId,
+    PresenceState, QuotedMessage, Reaction, ReceiptState, StickerSound, ThemePreference, UserId,
 };
 use crate::ui::AppUiState;
 use crate::ui::format::now_ts;
@@ -259,6 +259,26 @@ pub fn workspace(s: &mut AppUiState) {
     });
     m6.receipt = ReceiptState::Delivered;
     m6.edited = true;
+    let m_sticker = msg(Msg {
+        id: "m6s",
+        from: ADA,
+        name: "Ada",
+        ago: 5 * 60,
+        kind: MessageKind::Sticker {
+            media: MediaMeta {
+                mime_type: "image/webp".into(),
+                size_bytes: Some(6_600),
+                width: Some(512),
+                height: Some(512),
+                status: MediaStatus::NotDownloaded,
+                ..MediaMeta::default()
+            },
+            sound: Some(StickerSound {
+                mime_type: "audio/ogg; codecs=opus".into(),
+                duration_secs: Some(3),
+            }),
+        },
+    });
     let mut m7 = msg(Msg {
         id: "m7",
         from: BOB,
@@ -268,7 +288,7 @@ pub fn workspace(s: &mut AppUiState) {
     });
     m7.reactions = vec![react("👍", ADA, "Ada")];
     s.messages
-        .insert(ChatId::new(TEAM), vec![m1, m2, m3, m4, m5, m6, m7]);
+        .insert(ChatId::new(TEAM), vec![m1, m2, m3, m4, m5, m6, m_sticker, m7]);
     s.has_more.insert(ChatId::new(TEAM), false);
 
     s.group_info.insert(

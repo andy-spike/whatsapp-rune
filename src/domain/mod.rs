@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -158,9 +158,38 @@ pub enum MessageKind {
     },
     Sticker {
         media: MediaMeta,
+        #[serde(default)]
+        sound: Option<StickerSound>,
     },
     System(String),
     Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StickerSound {
+    pub mime_type: String,
+    pub duration_secs: Option<u32>,
+}
+
+impl StickerSound {
+    pub fn path_beside(&self, sticker: &Path) -> PathBuf {
+        let subtype = self
+            .mime_type
+            .split(';')
+            .next()
+            .and_then(|m| m.split('/').nth(1))
+            .unwrap_or("")
+            .trim();
+        let extension = match subtype {
+            "mp4" | "m4a" | "x-m4a" => "m4a",
+            "mpeg" | "mp3" => "mp3",
+            "aac" => "aac",
+            "wav" | "x-wav" => "wav",
+            "webm" => "webm",
+            _ => "ogg",
+        };
+        sticker.with_extension(format!("sound.{extension}"))
+    }
 }
 
 pub const UNAVAILABLE_TEXT: &str = "Waiting for this message. This may take a while.";
@@ -172,7 +201,7 @@ impl MessageKind {
             | Self::Video { media, .. }
             | Self::Audio { media, .. }
             | Self::Document { media, .. }
-            | Self::Sticker { media } => Some(media),
+            | Self::Sticker { media, .. } => Some(media),
             Self::Text(_) | Self::System(_) | Self::Unavailable => None,
         }
     }
@@ -183,9 +212,26 @@ impl MessageKind {
             | Self::Video { media, .. }
             | Self::Audio { media, .. }
             | Self::Document { media, .. }
-            | Self::Sticker { media } => Some(media),
+            | Self::Sticker { media, .. } => Some(media),
             Self::Text(_) | Self::System(_) | Self::Unavailable => None,
         }
+    }
+
+    pub fn sound_path(&self) -> Option<PathBuf> {
+        match self {
+            Self::Sticker {
+                media,
+                sound: Some(sound),
+            } => media.local_path.as_deref().map(|path| sound.path_beside(path)),
+            _ => None,
+        }
+    }
+
+    pub fn files_present(&self) -> bool {
+        let Some(path) = self.media().and_then(|m| m.local_path.as_ref()) else {
+            return false;
+        };
+        path.is_file() && self.sound_path().is_none_or(|sound| sound.is_file())
     }
 
     pub fn searchable_text(&self) -> Option<String> {
@@ -213,6 +259,7 @@ impl MessageKind {
             Self::Audio { ptt: true, .. } => "Voice message".into(),
             Self::Audio { .. } => "Audio".into(),
             Self::Document { file_name, .. } => file_name.clone(),
+            Self::Sticker { sound: Some(_), .. } => "Sound sticker".into(),
             Self::Sticker { .. } => "Sticker".into(),
             Self::Unavailable => UNAVAILABLE_TEXT.into(),
         };
@@ -415,7 +462,42 @@ impl Default for AppSettings {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use super::ReceiptState::{Delivered, Failed, Pending, Read, Sent};
+    use super::{MediaMeta, MessageKind, StickerSound};
+
+    #[test]
+    fn stickers_stored_before_sound_support_still_load() {
+        let json = r#"{"Sticker":{"media":{"mime_type":"image/webp","size_bytes":null,"width":null,"height":null,"local_path":null,"thumbnail_path":null,"status":"NotDownloaded","remote_ref":null}}}"#;
+        let kind: MessageKind = serde_json::from_str(json).unwrap();
+        assert!(matches!(kind, MessageKind::Sticker { sound: None, .. }));
+    }
+
+    #[test]
+    fn sticker_sound_lives_beside_the_sticker_with_a_decodable_extension() {
+        let sticker = Path::new("/m/abc.webp");
+        let sound = |mime: &str| StickerSound {
+            mime_type: mime.into(),
+            duration_secs: None,
+        };
+        assert_eq!(
+            sound("audio/ogg; codecs=opus").path_beside(sticker),
+            PathBuf::from("/m/abc.sound.ogg")
+        );
+        assert_eq!(sound("audio/mp4").path_beside(sticker), PathBuf::from("/m/abc.sound.m4a"));
+        assert_eq!(sound("").path_beside(sticker), PathBuf::from("/m/abc.sound.ogg"));
+
+        let kind = MessageKind::Sticker {
+            media: MediaMeta {
+                local_path: Some(sticker.into()),
+                ..MediaMeta::default()
+            },
+            sound: Some(sound("audio/ogg")),
+        };
+        assert_eq!(kind.sound_path(), Some(PathBuf::from("/m/abc.sound.ogg")));
+        assert!(!kind.files_present());
+    }
 
     #[test]
     fn receipts_never_go_backwards() {

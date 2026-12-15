@@ -308,7 +308,7 @@ fn build_attachment_kind(
             file_name,
             caption,
         },
-        OutgoingMediaKind::Sticker => MessageKind::Sticker { media },
+        OutgoingMediaKind::Sticker => MessageKind::Sticker { media, sound: None },
     }
 }
 
@@ -512,7 +512,7 @@ fn media_message(
             document.caption = caption.clone();
             message.document_message = MessageField::some(document);
         }
-        MessageKind::Sticker { media } => {
+        MessageKind::Sticker { media, .. } => {
             let mut sticker = wa::message::StickerMessage::default();
             upload_fields!(sticker);
             sticker.mimetype = Some(media.mime_type.clone());

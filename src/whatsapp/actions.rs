@@ -767,6 +767,14 @@ fn downloadable(message: &wa::Message) -> Option<&dyn Downloadable> {
     }
 }
 
+fn sticker_sound(message: &wa::Message) -> Option<&dyn Downloadable> {
+    let sticker = message.get_base_message().sticker_message.as_option()?;
+    match sticker.audio.as_ref()? {
+        wa::message::sticker_message::Audio::AudioMessage(audio) => Some(audio.as_ref()),
+        _ => None,
+    }
+}
+
 fn extension_for(kind: &MessageKind) -> String {
     if let MessageKind::Document { file_name, .. } = kind
         && let Some((_, extension)) = file_name.rsplit_once('.')
@@ -825,6 +833,29 @@ struct ProgressWriter {
 }
 
 impl ProgressWriter {
+    fn new(
+        core: &Arc<Core>,
+        chat: &ChatId,
+        id: &MessageId,
+        media: &MediaMeta,
+        path: &std::path::Path,
+    ) -> Result<Self, String> {
+        let inner = std::fs::File::create(path.with_extension("part")).map_err(|e| e.to_string())?;
+        let mut downloading = media.clone();
+        downloading.status = MediaStatus::Downloading(0.0);
+        Ok(Self {
+            inner,
+            core: core.clone(),
+            chat: chat.clone(),
+            id: id.clone(),
+            total: media.size_bytes.unwrap_or(0),
+            media: downloading,
+            written: 0,
+            last_emitted_at: Instant::now(),
+            last_emitted_pct: 0.0,
+        })
+    }
+
     fn into_inner(self) -> std::fs::File {
         self.inner
     }
@@ -881,7 +912,7 @@ pub fn mark_downloading(core: &Core, chat: &ChatId, id: &MessageId, auto: bool) 
     let Some(media) = message.kind.media() else {
         return;
     };
-    if media.local_path.as_ref().is_some_and(|p| p.is_file()) {
+    if message.kind.files_present() {
         return;
     }
     if auto && media.size_bytes.is_some_and(|size| size > AUTO_DOWNLOAD_MAX_BYTES) {
@@ -907,7 +938,7 @@ pub async fn download(
     let Some(media) = message.kind.media() else {
         return;
     };
-    if media.local_path.as_ref().is_some_and(|p| p.is_file()) {
+    if message.kind.files_present() {
         return media_status(&core, &chat, &id, MediaStatus::Ready, None);
     }
     let cap = if auto {
@@ -919,58 +950,39 @@ pub async fn download(
         return;
     }
     media_status(&core, &chat, &id, MediaStatus::Downloading(0.0), None);
-    let path = core.media_path(&chat, &id, &extension_for(&message.kind));
+    let path = media
+        .local_path
+        .clone()
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| core.media_path(&chat, &id, &extension_for(&message.kind)));
+    let sound_path = match &message.kind {
+        MessageKind::Sticker {
+            sound: Some(sound), ..
+        } => Some(sound.path_beside(&path)),
+        _ => None,
+    };
+    let timeout = if auto {
+        Duration::from_secs(90)
+    } else {
+        Duration::from_secs(600)
+    };
     let result = async {
         let client = client.ok_or(NOT_CONNECTED)?;
         let raw = raw_message(&core, &chat, &id).ok_or("The file is no longer available")?;
-        let source = downloadable(&raw).ok_or("The file is no longer available")?;
-        let partial = path.with_extension("part");
         tokio::fs::create_dir_all(&core.media_dir)
             .await
             .map_err(|e| e.to_string())?;
-        let file = std::fs::File::create(&partial).map_err(|e| e.to_string())?;
-        let mut downloading = media.clone();
-        downloading.status = MediaStatus::Downloading(0.0);
-        let writer = ProgressWriter {
-            inner: file,
-            core: core.clone(),
-            chat: chat.clone(),
-            id: id.clone(),
-            media: downloading,
-            total: media.size_bytes.unwrap_or(0),
-            written: 0,
-            last_emitted_at: Instant::now(),
-            last_emitted_pct: 0.0,
-        };
-        let timeout = if auto {
-            Duration::from_secs(90)
-        } else {
-            Duration::from_secs(600)
-        };
-        let download = tokio::time::timeout(
-            timeout,
-            client.download_to_writer(source, writer, DownloadLimits::new(cap + 64 * 1024, cap)),
-        )
-        .await;
-        let file = match download {
-            Ok(Ok(writer)) => writer.into_inner(),
-            Ok(Err(error)) => {
-                let _ = tokio::fs::remove_file(&partial).await;
-                return Err(error.to_string());
-            }
-            Err(_) => {
-                let _ = tokio::fs::remove_file(&partial).await;
-                return Err("Download timed out".to_owned());
-            }
-        };
-        if let Err(error) = file.sync_all() {
-            let _ = tokio::fs::remove_file(&partial).await;
-            return Err(error.to_string());
+        if !path.is_file() {
+            let source = downloadable(&raw).ok_or("The file is no longer available")?;
+            let writer = ProgressWriter::new(&core, &chat, &id, media, &path)?;
+            fetch_to(&client, source, writer, &path, cap, timeout).await?;
         }
-        drop(file);
-        if let Err(error) = tokio::fs::rename(&partial, &path).await {
-            let _ = tokio::fs::remove_file(&partial).await;
-            return Err(error.to_string());
+        if let Some(sound_path) = sound_path.as_ref().filter(|p| !p.is_file()) {
+            let source = sticker_sound(&raw).ok_or("The sound is no longer available")?;
+            let mut silent = media.clone();
+            silent.size_bytes = None;
+            let writer = ProgressWriter::new(&core, &chat, &id, &silent, sound_path)?;
+            fetch_to(&client, source, writer, sound_path, cap, timeout).await?;
         }
         Ok::<(), String>(())
     };
@@ -980,6 +992,43 @@ pub async fn download(
         Ok(()) => media_status(&core, &chat, &id, MediaStatus::Ready, Some(&path)),
         Err(error) => media_status(&core, &chat, &id, MediaStatus::Failed(error), None),
     }
+}
+
+async fn fetch_to(
+    client: &Client,
+    source: &dyn Downloadable,
+    writer: ProgressWriter,
+    path: &std::path::Path,
+    cap: u64,
+    timeout: Duration,
+) -> Result<(), String> {
+    let partial = path.with_extension("part");
+    let download = tokio::time::timeout(
+        timeout,
+        client.download_to_writer(source, writer, DownloadLimits::new(cap + 64 * 1024, cap)),
+    )
+    .await;
+    let file = match download {
+        Ok(Ok(writer)) => writer.into_inner(),
+        Ok(Err(error)) => {
+            let _ = tokio::fs::remove_file(&partial).await;
+            return Err(error.to_string());
+        }
+        Err(_) => {
+            let _ = tokio::fs::remove_file(&partial).await;
+            return Err("Download timed out".to_owned());
+        }
+    };
+    if let Err(error) = file.sync_all() {
+        let _ = tokio::fs::remove_file(&partial).await;
+        return Err(error.to_string());
+    }
+    drop(file);
+    if let Err(error) = tokio::fs::rename(&partial, path).await {
+        let _ = tokio::fs::remove_file(&partial).await;
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 pub async fn group_info(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId) {

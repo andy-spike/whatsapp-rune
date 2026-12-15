@@ -820,9 +820,10 @@ fn hash_message_kind(kind: &MessageKind, h: &mut impl Hasher) {
             file_name.hash(h);
             caption.hash(h);
         }
-        MessageKind::Sticker { media } => {
+        MessageKind::Sticker { media, sound } => {
             5u8.hash(h);
             hash_media_meta(media, h);
+            sound.hash(h);
         }
         MessageKind::System(body) => {
             6u8.hash(h);

@@ -421,6 +421,11 @@ pub static IMAGE_ICON: Icon = Icon {
     view: 24.0,
     body: r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="9.5" r="1.7" fill="currentColor"/><path d="m4 17 5-4.5 3.5 3 3-2.5 4.5 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>"#,
 };
+pub static SPEAKER_ICON: Icon = Icon {
+    name: "wa-speaker",
+    view: 24.0,
+    body: r#"<path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
+};
 pub static RETRY_ICON: Icon = Icon {
     name: "wa-retry",
     view: 24.0,

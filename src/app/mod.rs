@@ -542,8 +542,11 @@ impl DesktopRuntime {
             } else {
                 let dur = s
                     .message(&chat, &id)
-                    .and_then(|m| match m.kind {
-                        MessageKind::Audio { duration_secs, .. } => duration_secs,
+                    .and_then(|m| match &m.kind {
+                        MessageKind::Audio { duration_secs, .. } => *duration_secs,
+                        MessageKind::Sticker {
+                            sound: Some(sound), ..
+                        } => sound.duration_secs,
                         _ => None,
                     })
                     .unwrap_or(0) as f32;
@@ -562,15 +565,22 @@ impl DesktopRuntime {
             }
             return ui_changed;
         }
-        let media = s.message(&chat, &id).and_then(|m| match &m.kind {
-            MessageKind::Audio { media, .. } => Some(media.clone()),
+        let source = s.message(&chat, &id).and_then(|m| match &m.kind {
+            MessageKind::Audio { media, .. } => Some((media.status.clone(), media.local_path.clone())),
+            MessageKind::Sticker {
+                media,
+                sound: Some(_),
+            } => Some((
+                media.status.clone(),
+                m.kind.sound_path().filter(|p| p.is_file()),
+            )),
             _ => None,
         });
-        let Some(media) = media else {
+        let Some((status, path)) = source else {
             self.clear_playing(s);
             return true;
         };
-        match (&media.status, media.local_path) {
+        match (&status, path) {
             (MediaStatus::Ready, Some(path)) => {
                 if let Err(error) = self.playback.play(chat, id, &path) {
                     tracing::warn!(%error, "audio playback failed");

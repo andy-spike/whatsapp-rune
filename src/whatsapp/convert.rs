@@ -1,6 +1,6 @@
 use whatsapp_rust::prelude::{MessageExt, wa};
 
-use crate::domain::{AppSettings, ChatSummary, MUTED_FOREVER, MediaMeta, MessageKind};
+use crate::domain::{AppSettings, ChatSummary, MUTED_FOREVER, MediaMeta, MessageKind, StickerSound};
 
 #[derive(Debug, PartialEq)]
 pub enum Content {
@@ -140,9 +140,20 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
                 m.height,
                 &m.direct_path,
             ),
+            sound: sticker_sound(m),
         });
     }
     placeholder(base).map(MessageKind::System)
+}
+
+fn sticker_sound(sticker: &wa::message::StickerMessage) -> Option<StickerSound> {
+    let Some(wa::message::sticker_message::Audio::AudioMessage(audio)) = sticker.audio.as_ref() else {
+        return None;
+    };
+    Some(StickerSound {
+        mime_type: non_empty(&audio.mimetype).unwrap_or_else(|| "audio/ogg; codecs=opus".to_owned()),
+        duration_secs: audio.seconds,
+    })
 }
 
 fn placeholder(base: &wa::Message) -> Option<String> {
@@ -309,6 +320,41 @@ mod tests {
         assert_eq!((media.width, media.height), (Some(640), Some(480)));
         assert_eq!(media.remote_ref.as_deref(), Some("/v/path"));
         assert_eq!(thumbnail(&message), Some(&[1u8, 2, 3][..]));
+    }
+
+    #[test]
+    fn converts_sound_stickers_inside_the_audio_sticker_wrapper() {
+        let mut audio = wa::message::AudioMessage::default();
+        audio.mimetype = Some("audio/mp4".into());
+        audio.seconds = Some(4);
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.mimetype = Some("image/webp".into());
+        sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(audio)));
+        let mut inner = wa::Message::default();
+        inner.sticker_message = MessageField::some(sticker);
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some(inner);
+        let mut outer = wa::Message::default();
+        outer.audio_sticker_message = MessageField::some(wrapper);
+
+        let Content::Message(MessageKind::Sticker { media, sound }) = classify(&outer) else {
+            panic!("expected sticker");
+        };
+        assert_eq!(media.mime_type, "image/webp");
+        assert_eq!(
+            sound,
+            Some(StickerSound {
+                mime_type: "audio/mp4".into(),
+                duration_secs: Some(4),
+            })
+        );
+
+        let mut silent = wa::Message::default();
+        silent.sticker_message = MessageField::some(wa::message::StickerMessage::default());
+        assert!(matches!(
+            classify(&silent),
+            Content::Message(MessageKind::Sticker { sound: None, .. })
+        ));
     }
 
     #[test]

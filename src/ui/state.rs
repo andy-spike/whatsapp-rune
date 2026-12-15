@@ -306,6 +306,7 @@ impl AppUiState {
         let Some(msg) = self.message_mut(&chat, &message_id) else {
             return false;
         };
+        let complete = msg.kind.files_present();
         let Some(media) = msg.kind.media_mut() else {
             return false;
         };
@@ -313,10 +314,7 @@ impl AppUiState {
             return false;
         }
         if media.status == MediaStatus::Ready
-            && media
-                .local_path
-                .as_ref()
-                .is_some_and(|path| allow_missing_file || path.is_file())
+            && (complete || allow_missing_file && media.local_path.is_some())
         {
             return false;
         }

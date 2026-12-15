@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use rune::tok::TextStyle;
 use rune::{Color, El, Icon, Image, Key, LoopSpec, SurfaceFit, col, el, icon, row, text};
-use rune_kit::{PreviewFrame, Progress, Spinner, glyphs};
+use rune_kit::{PreviewFrame, Spinner, glyphs};
 
 use crate::domain::{MediaMeta, MediaStatus, MessageItem, MessageKind};
 use crate::theme::WhatsAppTheme;
@@ -140,40 +140,6 @@ pub(crate) fn load_image_scaled(s: &AppUiState, path: &Path, size_pt: f32, scale
     Some(image)
 }
 
-pub(crate) fn image_decode_state(
-    s: &AppUiState,
-    msg: &MessageItem,
-    media_max_w: f32,
-    scale: f32,
-) -> u8 {
-    let Some(cache) = s.image_cache.as_ref() else {
-        return 0;
-    };
-    let (media, size_pt) = match &msg.kind {
-        MessageKind::Image { media, .. } => (
-            media,
-            IMAGE_MAX.0.min(media_max_w.max(140.0)).max(IMAGE_MAX.1),
-        ),
-        MessageKind::Sticker { media } => (media, STICKER_MAX.min(media_max_w.max(140.0))),
-        _ => return 0,
-    };
-    if media.status != MediaStatus::Ready {
-        return 0;
-    }
-    let Some(path) = ready_path(s, media) else {
-        return 0;
-    };
-    let image = cache.file_scaled(path, size_pt, scale);
-    s.pin_image(&image);
-    if image.size().is_some() {
-        2
-    } else if image.error().is_some() {
-        3
-    } else {
-        1
-    }
-}
-
 fn load_image_full(s: &AppUiState, path: &Path) -> Option<Image> {
     let cache = s.image_cache.as_ref()?;
     let image = cache.file(path, 1024.0, 2.0);
@@ -209,15 +175,6 @@ fn scrim_pill() -> El {
         .fill(Color::BLACK.alpha(0.5))
 }
 
-fn decode_spinner(t: &WhatsAppTheme, msg: &MessageItem) -> El {
-    el().key(format!("media-decoding/{}", msg.id))
-        .size(36.0, 36.0)
-        .radius(18.0)
-        .center()
-        .fill(Color::BLACK.alpha(0.55))
-        .child(Spinner::new().size(16.0).color(Color::WHITE).build(&t.kit))
-}
-
 fn status_overlay(
     s: &AppUiState,
     msg: &MessageItem,
@@ -226,22 +183,14 @@ fn status_overlay(
 ) -> Option<El> {
     match &media.status {
         MediaStatus::Ready if ready_path(s, media).is_some() => None,
-        MediaStatus::Downloading(p) => {
-            let label = if *p > 0.005 {
-                format!("{:.0}%", p.clamp(0.0, 1.0) * 100.0)
-            } else {
-                "Downloading".to_owned()
-            };
-            Some(
-                scrim_pill()
-                    .key(format!("media-loading/{}", msg.id))
-                    .fill(Color::BLACK.alpha(0.60))
-                    .px(14.0)
-                    .gap(8.0)
-                    .child(Spinner::new().size(16.0).color(Color::WHITE).build(&t.kit))
-                    .child(text(label).font(PILL).color(Color::WHITE)),
-            )
-        }
+        MediaStatus::Downloading(_) => Some(
+            el().key(format!("media-loading/{}", msg.id))
+                .size(40.0, 40.0)
+                .radius(20.0)
+                .center()
+                .fill(Color::BLACK.alpha(0.55))
+                .child(Spinner::new().size(18.0).color(Color::WHITE).build(&t.kit)),
+        ),
         MediaStatus::Failed(_) => Some(
             scrim_pill()
                 .key(format!("media-retry/{}", msg.id))
@@ -265,21 +214,6 @@ fn status_overlay(
             Some(pill.on_press(download(msg)))
         }
     }
-}
-
-fn progress_strip(t: &WhatsAppTheme, media: &MediaMeta) -> Option<El> {
-    let MediaStatus::Downloading(p) = media.status else {
-        return None;
-    };
-    let value = if p > 0.005 {
-        Some(p.clamp(0.0, 1.0))
-    } else {
-        None
-    };
-    Some(
-        el().pin(Some(10.0), None, Some(10.0), Some(8.0))
-            .child(Progress::new(value).build(&t.kit)),
-    )
 }
 
 fn frame(t: &WhatsAppTheme, key: String, (w, h): (f32, f32)) -> El {
@@ -353,16 +287,6 @@ fn image_frame(
         }
         tile = tile.child(overlay);
     }
-    if ready.is_some()
-        && image
-            .as_ref()
-            .is_some_and(|img| img.size().is_none() && img.error().is_none())
-    {
-        tile = tile.child(decode_spinner(t, msg));
-    }
-    if let Some(strip) = progress_strip(t, media) {
-        tile = tile.child(strip);
-    }
     if let Some(path) = ready {
         tile = tile
             .role("button")
@@ -423,18 +347,8 @@ fn sticker_frame(
                 .border(1.0, t.bubble_border);
         }
     }
-    if ready
-        && image
-            .as_ref()
-            .is_some_and(|img| img.size().is_none() && img.error().is_none())
-    {
-        tile = tile.child(decode_spinner(t, msg));
-    }
     if let Some(overlay) = status_overlay(s, msg, t, media) {
         tile = tile.child(overlay);
-    }
-    if let Some(strip) = progress_strip(t, media) {
-        tile = tile.child(strip);
     }
     if !ready
         && matches!(
@@ -513,9 +427,6 @@ fn video_frame(
                 .child(icon(&PLAY_ICON, 9.0).color(Color::WHITE))
                 .child(text(format_duration(secs)).font(META).color(Color::WHITE)),
         );
-    }
-    if let Some(strip) = progress_strip(t, media) {
-        tile = tile.child(strip);
     }
     match ready {
         Some(path) => tile
@@ -672,18 +583,9 @@ fn audio_card(
             .map(format_duration)
             .unwrap_or_else(|| "--:--".into())
     };
-    let meta_label = match &media.status {
-        MediaStatus::Downloading(p) => {
-            if *p > 0.005 {
-                format!("Downloading {:.0}%", p.clamp(0.0, 1.0) * 100.0)
-            } else {
-                "Downloading…".to_owned()
-            }
-        }
-        _ => match media.size_bytes {
-            Some(size) if !ready => format!("{length} · {}", format_file_size(size)),
-            _ => length,
-        },
+    let meta_label = match media.size_bytes {
+        Some(size) if !ready => format!("{length} · {}", format_file_size(size)),
+        _ => length,
     };
     let meta = text(meta_label).font(META).color(t.bubble_meta);
 
@@ -748,22 +650,11 @@ fn document_card(
         icon_disc(key, 34.0, label, glyph, 16.0, color).border(1.5, color.alpha(0.55))
     };
     let trailing = match &media.status {
-        MediaStatus::Downloading(p) => {
-            let mut busy = col().w(44.0).center().gap(3.0).child(
-                Spinner::new()
-                    .size(16.0)
-                    .build(&t.kit)
-                    .key(format!("media-loading/{}", msg.id)),
-            );
-            if *p > 0.005 {
-                busy = busy.child(
-                    text(format!("{:.0}%", p.clamp(0.0, 1.0) * 100.0))
-                        .font(META)
-                        .color(t.text_secondary),
-                );
-            }
-            busy
-        }
+        MediaStatus::Downloading(_) => el()
+            .key(format!("media-loading/{}", msg.id))
+            .size(34.0, 34.0)
+            .center()
+            .child(Spinner::new().size(16.0).build(&t.kit)),
         _ if ready.is_some() => row()
             .key(format!("document-open/{}", msg.id))
             .h(28.0)
@@ -787,24 +678,6 @@ fn document_card(
         )
         .on_press(download(msg)),
     };
-    let meta_label = match &media.status {
-        MediaStatus::Downloading(p) => {
-            if *p > 0.005 {
-                format!("Downloading {:.0}%", p.clamp(0.0, 1.0) * 100.0)
-            } else {
-                "Downloading…".to_owned()
-            }
-        }
-        _ => meta.join(" · "),
-    };
-    let progress_value = match &media.status {
-        MediaStatus::Downloading(p) => Some(if *p > 0.005 {
-            Some(p.clamp(0.0, 1.0))
-        } else {
-            None
-        }),
-        _ => None,
-    };
     let badge = col()
         .size(38.0, 46.0)
         .radius(6.0)
@@ -814,7 +687,7 @@ fn document_card(
         .border(1.0, t.accent.alpha(0.22))
         .child(icon(&DOCUMENT_ICON, 18.0).color(t.accent))
         .child(text(ext).font(BADGE).color(t.accent));
-    let mut info = col()
+    let info = col()
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -825,14 +698,7 @@ fn document_card(
                 .color(t.text)
                 .truncate_middle(),
         )
-        .child(text(meta_label).font(META).color(t.bubble_meta));
-    if let Some(value) = progress_value {
-        info = info.child(
-            Progress::new(value)
-                .build(&t.kit)
-                .key(format!("media-progress/{}", msg.id)),
-        );
-    }
+        .child(text(meta.join(" · ")).font(META).color(t.bubble_meta));
     let mut card = row()
         .key(format!("document/{}", msg.id))
         .w(card_w)

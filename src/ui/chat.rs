@@ -750,7 +750,6 @@ fn message_row_version(
     (ctx.bubble_max_w.round() as i32).hash(&mut h);
     (ctx.media_max_w.round() as i32).hash(&mut h);
     s.image_cache.is_some().hash(&mut h);
-    crate::ui::media::image_decode_state(s, msg, ctx.media_max_w, ctx.scale).hash(&mut h);
     if new_day {
         (ctx.now / 3600).hash(&mut h);
     }

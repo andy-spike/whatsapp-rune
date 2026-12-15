@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use whatsapp_rust::Jid;
 use whatsapp_rust::prelude::{MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::types::events::{
@@ -18,7 +20,7 @@ use crate::domain::{
     MessageItem, MessageKind, NotificationPayload, PresenceState, QuotedMessage, Reaction,
     ReceiptState, UserId,
 };
-use crate::storage::{PendingMutation, PendingMutationKind};
+use crate::storage::{HistoryExistingUpdate, PendingMutation, PendingMutationKind};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Signal {
@@ -1294,35 +1296,12 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) -> Option<
     entries.sort_by_key(|m| m.message_timestamp.unwrap_or(0));
 
     let unread_count = conversation.unread_count.unwrap_or(0) as usize;
-    let prepared = prepare_history_entries(core, &initial_chat, group, &entries, unread_count);
+    let prepared = prepare_history_entries(core, &initial_chat, group, &entries, unread_count)?;
     let (chat, summary, updated_ids, added, new_ids) = {
         let _guard = super::core::lock(&core.writes);
         let chat = core.resolve_merged(&initial_chat);
         if super::core::lock(&core.deleted_chats).contains(&chat) {
             return None;
-        }
-        let mut updated_ids = Vec::new();
-        for upd in prepared.existing_updates {
-            let mut changed = false;
-            if let Some(ts) = upd.timestamp {
-                changed |= core.checked(core.store.set_message_timestamp(&chat, &upd.id, ts))
-                    == Some(true);
-            }
-            if upd.mark_deleted {
-                changed |=
-                    core.checked(core.store.mark_deleted(&chat, &upd.id)) == Some(true);
-            }
-            if upd.mark_starred {
-                changed |=
-                    core.checked(core.store.set_starred(&chat, &upd.id, true)) == Some(true);
-            }
-            if let Some(receipt) = upd.receipt {
-                changed |= core.checked(core.store.update_receipt(&chat, &upd.id, receipt))
-                    == Some(true);
-            }
-            if changed {
-                updated_ids.push(upd.id);
-            }
         }
         let mut new = prepared.new;
         let added = new.len();
@@ -1330,10 +1309,13 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) -> Option<
         for msg in &mut new {
             msg.chat_id = chat.clone();
         }
-        core.checked(core.store.upsert_messages_with_raw(&new, &prepared.raw))?;
-        for (msg_id, wire) in &prepared.wire_senders {
-            let _ = core.checked(core.store.set_wire_sender(&chat, msg_id, wire));
-        }
+        let updated_ids = core.checked(core.store.commit_history_conversation(
+            &chat,
+            &prepared.existing_updates,
+            &new,
+            &prepared.raw,
+            &prepared.wire_senders,
+        ))?;
         let summary = write_history_summary_locked(core, &chat, group, conversation);
         (chat, summary, updated_ids, added, new_ids)
     };
@@ -1363,20 +1345,12 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) -> Option<
     Some((chat, added))
 }
 
-struct ExistingHistoryUpdate {
-    id: MessageId,
-    timestamp: Option<i64>,
-    mark_deleted: bool,
-    mark_starred: bool,
-    receipt: Option<ReceiptState>,
-}
-
 struct PreparedHistory {
     new: Vec<MessageItem>,
     raw: Vec<(MessageId, Vec<u8>)>,
     wire_senders: Vec<(MessageId, String)>,
     changes: Vec<(Author, Content, bool, i64)>,
-    existing_updates: Vec<ExistingHistoryUpdate>,
+    existing_updates: Vec<HistoryExistingUpdate>,
 }
 
 fn prepare_history_entries(
@@ -1385,7 +1359,7 @@ fn prepare_history_entries(
     group: bool,
     entries: &[&wa::WebMessageInfo],
     unread_count: usize,
-) -> PreparedHistory {
+) -> Option<PreparedHistory> {
     let own = core.own();
     let author_of = |from_me: bool, participant: Option<&str>| -> Author {
         let id = if from_me {
@@ -1397,12 +1371,32 @@ fn prepare_history_entries(
         };
         Author { id, from_me }
     };
+    let candidate_ids: Vec<MessageId> = {
+        let mut seen: HashSet<MessageId> = HashSet::new();
+        let mut ids: Vec<MessageId> = Vec::new();
+        for entry in entries {
+            let Some(id) = entry
+                .key
+                .as_option()
+                .and_then(|key| key.id.as_deref())
+                .filter(|id| !id.is_empty())
+            else {
+                continue;
+            };
+            let id = MessageId::new(id);
+            if seen.insert(id.clone()) {
+                ids.push(id);
+            }
+        }
+        ids
+    };
+    let existing_map = core.checked(core.store.get_messages_by_ids(chat, &candidate_ids))?;
 
     let mut new: Vec<MessageItem> = Vec::new();
     let mut raw: Vec<(MessageId, Vec<u8>)> = Vec::new();
     let mut wire_senders: Vec<(MessageId, String)> = Vec::new();
     let mut changes: Vec<(Author, Content, bool, i64)> = Vec::new();
-    let mut existing_updates: Vec<ExistingHistoryUpdate> = Vec::new();
+    let mut existing_updates: Vec<HistoryExistingUpdate> = Vec::new();
     for entry in entries {
         let Some(key) = entry.key.as_option() else {
             continue;
@@ -1442,15 +1436,8 @@ fn prepare_history_entries(
                     .and_then(normalize_secs)
                     .unwrap_or(0);
                 let mut carried_receipt = None;
-                match core.checked(core.store.get_message(chat, &id)) {
-                    Some(Some(existing))
-                        if existing.kind == MessageKind::Unavailable || !entry.reactions.is_empty() =>
-                    {
-                        if existing.kind != MessageKind::Unavailable {
-                            carried_receipt = Some(existing.receipt);
-                        }
-                    }
-                    Some(Some(existing)) => {
+                if let Some(existing) = existing_map.get(&id) {
+                    if existing.kind != MessageKind::Unavailable && entry.reactions.is_empty() {
                         let timestamp =
                             (entry_ts > 0 && existing.timestamp != entry_ts).then_some(entry_ts);
                         let mark_deleted = revoked && !existing.deleted;
@@ -1466,7 +1453,7 @@ fn prepare_history_entries(
                             || mark_starred
                             || receipt.is_some()
                         {
-                            existing_updates.push(ExistingHistoryUpdate {
+                            existing_updates.push(HistoryExistingUpdate {
                                 id,
                                 timestamp,
                                 mark_deleted,
@@ -1476,8 +1463,9 @@ fn prepare_history_entries(
                         }
                         continue;
                     }
-                    Some(None) => {}
-                    None => continue,
+                    if existing.kind != MessageKind::Unavailable {
+                        carried_receipt = Some(existing.receipt);
+                    }
                 }
                 let name = sender_name(
                     core,
@@ -1518,8 +1506,7 @@ fn prepare_history_entries(
             }
             Content::Ignore => {}
             Content::Edit { target, body }
-                if target == id.as_str()
-                    && core.checked(core.store.get_message(chat, &id)) == Some(None) =>
+                if target == id.as_str() && !existing_map.contains_key(&id) =>
             {
                 let entry_ts = entry
                     .message_timestamp
@@ -1580,13 +1567,13 @@ fn prepare_history_entries(
         }
     }
 
-    PreparedHistory {
+    Some(PreparedHistory {
         new,
         raw,
         wire_senders,
         changes,
         existing_updates,
-    }
+    })
 }
 
 fn apply_history_reactions(

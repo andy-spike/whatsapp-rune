@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use whatsapp_rust::prelude::{MessageBuilderExt, wa};
 use whatsapp_rust::types::events::Event;
@@ -8,7 +9,7 @@ use whatsapp_rust::types::message::{MessageInfo, MessageSource};
 use whatsapp_rust::waproto::protobuf::MessageField;
 
 use super::core::{ChatFlags, Core};
-use super::{WorkerConfig, actions, ingest, jid, outgoing, run_worker};
+use super::{WorkerConfig, actions, ingest, jid, outgoing, run_worker, spawn_worker};
 use crate::bridge::{self, AppBridge, BackendEvent, UiCommand};
 use crate::domain::*;
 use crate::storage::{
@@ -920,6 +921,153 @@ fn history_sync_ingests_conversations_and_keeps_early_flags() {
     );
 }
 
+#[test]
+fn history_conversation_batches_existing_updates_new_messages_and_wire_senders() {
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, worker) = bridge::channel(None);
+    let dir = std::env::temp_dir().join("whatsapp-rune-test-media");
+    let core = Core::new(store.clone(), worker.sink(), dir);
+    let own_str = "15559999999@s.whatsapp.net";
+    let own = jid::parse(own_str).unwrap();
+    core.set_own(Some(&own), None);
+    let chat = ChatId::new(GROUP);
+
+    store
+        .upsert_message(&MessageItem {
+            id: MessageId::new("H1"),
+            chat_id: chat.clone(),
+            sender_id: UserId::new(own_str),
+            sender_name: "You".into(),
+            outgoing: true,
+            timestamp: 100,
+            kind: MessageKind::Text("existing".into()),
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Sent,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+        })
+        .unwrap();
+    store
+        .upsert_message(&MessageItem {
+            id: MessageId::new("H2"),
+            chat_id: chat.clone(),
+            sender_id: UserId::new(ANA),
+            sender_name: "Ana".into(),
+            outgoing: false,
+            timestamp: 150,
+            kind: MessageKind::Unavailable,
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Read,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+        })
+        .unwrap();
+
+    let lid = "777111@lid";
+    let pn = "15550003333@s.whatsapp.net";
+    let info = |id: &str,
+                ts: u64,
+                from_me: bool,
+                participant: Option<&str>,
+                message: wa::Message| {
+        let mut key = wa::MessageKey::default();
+        key.id = Some(id.into());
+        key.from_me = Some(from_me);
+        key.participant = participant.map(str::to_owned);
+        let mut info = wa::WebMessageInfo::default();
+        info.key = MessageField::some(key);
+        info.message = MessageField::some(message);
+        info.message_timestamp = Some(ts);
+        info
+    };
+    let wrap = |info: wa::WebMessageInfo| {
+        let mut entry = wa::HistorySyncMsg::default();
+        entry.message = MessageField::some(info);
+        entry
+    };
+
+    let mut h1 = info("H1", 100, true, None, wa::Message::text("existing"));
+    h1.starred = Some(true);
+    h1.status = Some(wa::web_message_info::Status::DELIVERY_ACK);
+    let mut conversation = wa::Conversation::default();
+    conversation.id = GROUP.into();
+    conversation.name = Some("Team Sync".into());
+    conversation.unread_count = Some(2);
+    conversation.conversation_timestamp = Some(300);
+    conversation.messages = vec![
+        wrap(h1),
+        wrap(info(
+            "H2",
+            200,
+            false,
+            Some(ANA),
+            wa::Message::text("replaced placeholder"),
+        )),
+        wrap(info(
+            "H3",
+            300,
+            false,
+            Some(lid),
+            wa::Message::text("fresh group message"),
+        )),
+    ];
+    let mut mapping = wa::PhoneNumberToLIDMapping::default();
+    mapping.pn_jid = Some(pn.into());
+    mapping.lid_jid = Some(lid.into());
+    let mut sync = wa::HistorySync::default();
+    sync.conversations = vec![conversation];
+    sync.phone_number_to_lid_mappings = vec![mapping];
+
+    assert_eq!(ingest::history(&core, &sync), vec![(chat.clone(), 2)]);
+
+    let h1 = store
+        .get_message(&chat, &MessageId::new("H1"))
+        .unwrap()
+        .unwrap();
+    assert!(h1.starred);
+    assert_eq!(h1.receipt, ReceiptState::Delivered);
+    assert_eq!(h1.kind, MessageKind::Text("existing".into()));
+
+    let h2 = store
+        .get_message(&chat, &MessageId::new("H2"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(h2.kind, MessageKind::Text("replaced placeholder".into()));
+    assert_eq!(h2.timestamp, 200);
+
+    let h3 = store
+        .get_message(&chat, &MessageId::new("H3"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(h3.kind, MessageKind::Text("fresh group message".into()));
+    assert_eq!(h3.sender_id, UserId::new(pn));
+    assert_eq!(h3.timestamp, 300);
+    assert!(
+        store
+            .get_raw_message(&chat, &MessageId::new("H3"))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store
+            .get_wire_sender(&chat, &MessageId::new("H3"))
+            .unwrap(),
+        Some(lid.to_owned())
+    );
+
+    let summary = store.get_chat(&chat).unwrap().unwrap();
+    assert_eq!(summary.title, "Team Sync");
+    assert_eq!(summary.last_message_ts, 300);
+    assert_eq!(summary.last_message_preview, "fresh group message");
+    assert_eq!(summary.unread_count, 2);
+}
+
 fn zlib_stored(raw: &[u8]) -> Vec<u8> {
     let mut out = vec![0x78, 0x01];
     let chunks: Vec<&[u8]> = if raw.is_empty() {
@@ -1222,6 +1370,121 @@ async fn worker_hydrates_offline_then_shuts_down() {
         ]
     );
     assert_eq!(store.load_settings().unwrap(), settings);
+}
+
+#[test]
+fn worker_serves_message_loads_and_search_asynchronously() {
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let chat = ChatId::new(ANA);
+    store
+        .upsert_chat(&ChatSummary {
+            id: chat.clone(),
+            kind: ChatKind::Direct,
+            title: "Ana".into(),
+            avatar_path: None,
+            initials: "A".into(),
+            last_message_preview: "hello searchable world".into(),
+            last_message_ts: 100,
+            last_message_outgoing: false,
+            last_receipt: None,
+            unread_count: 0,
+            pinned: false,
+            muted_until: None,
+            archived: false,
+            typing_users: Vec::new(),
+        })
+        .unwrap();
+    store
+        .upsert_message(&MessageItem {
+            id: MessageId::new("M1"),
+            chat_id: chat.clone(),
+            sender_id: UserId::new(ANA),
+            sender_name: "Ana".into(),
+            outgoing: false,
+            timestamp: 100,
+            kind: MessageKind::Text("hello searchable world".into()),
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Read,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+        })
+        .unwrap();
+    let (app, worker) = bridge::channel(None);
+    let config = WorkerConfig {
+        session_db_path: PathBuf::from("/nonexistent/never-opened.db"),
+        media_cache_dir: std::env::temp_dir().join("whatsapp-rune-test-media"),
+    };
+    let handle = spawn_worker(config, store, worker);
+    assert!(app.send(UiCommand::LoadMessages {
+        chat: chat.clone(),
+        before: None,
+        limit: 50,
+    }));
+    assert!(app.send(UiCommand::LoadMessagesAround {
+        chat: chat.clone(),
+        message_id: MessageId::new("M1"),
+        limit: 10,
+    }));
+    assert!(app.send(UiCommand::Search {
+        request_id: 1,
+        query: "searchable".into(),
+        chat: None,
+        limit: 20,
+    }));
+    assert!(app.send(UiCommand::Search {
+        request_id: 2,
+        query: "world".into(),
+        chat: None,
+        limit: 20,
+    }));
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut events = Vec::new();
+    let mut loaded = false;
+    let mut around = false;
+    let mut latest_search = false;
+    loop {
+        app.drain_events(&mut events);
+        for event in events.drain(..) {
+            match event {
+                BackendEvent::MessagesLoaded { messages, .. }
+                    if messages.len() == 1 && messages[0].id.as_str() == "M1" =>
+                {
+                    loaded = true;
+                }
+                BackendEvent::MessagesAroundLoaded { messages, .. } if messages.len() == 1 => {
+                    around = true;
+                }
+                BackendEvent::SearchResults {
+                    request_id: 2,
+                    hits,
+                    ..
+                } if hits.len() == 1 && hits[0].message_id.as_str() == "M1" => {
+                    latest_search = true;
+                }
+                _ => {}
+            }
+        }
+        if loaded && around && latest_search {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for async reads"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(app.send(UiCommand::Shutdown));
+    let stop_deadline = Instant::now() + Duration::from_secs(5);
+    while !handle.is_finished() {
+        assert!(Instant::now() < stop_deadline, "worker did not stop");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    handle.join().unwrap();
 }
 
 #[test]

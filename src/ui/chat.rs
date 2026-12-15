@@ -527,16 +527,19 @@ fn timeline(
     } else {
         let mut version_hasher = std::collections::hash_map::DefaultHasher::new();
         chat_id.hash(&mut version_hasher);
-        for msg in msgs {
-            msg.id.hash(&mut version_hasher);
-        }
+        s.messages_version
+            .get(chat_id)
+            .copied()
+            .unwrap_or(0)
+            .hash(&mut version_hasher);
+        msgs.len().hash(&mut version_hasher);
         let version = version_hasher.finish();
 
         let count = msgs.len();
         let key_chat = chat_id.clone();
         let build_chat = chat_id.clone();
         let older_chat = chat_id.clone();
-        let theme = Rc::new(t.clone());
+        let theme: &'static WhatsAppTheme = WhatsAppTheme::cached(t.dark);
 
         scroll = scroll.child(
             col()
@@ -585,7 +588,7 @@ fn timeline(
                                     && msg.timestamp - p.timestamp < 15 * 60
                             });
                         let ctx = RowContext {
-                            theme: &theme,
+                            theme,
                             is_group,
                             own: own.as_ref().as_ref(),
                             scale,

@@ -287,7 +287,7 @@ mod tests {
     fn view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         let t = WhatsAppTheme::resolve(s.settings.theme, cx.system_dark());
         let mut layer = Vec::new();
-        settings_overlay(s, &t, &mut layer);
+        settings_overlay(s, t, &mut layer);
         col().w_full().h_full().children(layer)
     }
 

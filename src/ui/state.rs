@@ -112,6 +112,7 @@ pub struct AppUiState {
     pub phone_input: TextEdit,
 
     pub chats: Vec<ChatSummary>,
+    pub chats_version: u64,
     pub manually_marked_unread: HashSet<ChatId>,
     pub filter: ChatFilter,
     pub active_chat: Option<ChatId>,
@@ -126,6 +127,7 @@ pub struct AppUiState {
     pub quick_switcher_index: usize,
 
     pub messages: HashMap<ChatId, Vec<MessageItem>>,
+    pub messages_version: HashMap<ChatId, u64>,
     pub history_loaded: HashSet<ChatId>,
     pub history_prefetched: HashSet<ChatId>,
     pub viewing_around: HashSet<ChatId>,
@@ -204,6 +206,7 @@ impl Default for AppUiState {
             pairing_phone_mode: false,
             phone_input: TextEdit::default(),
             chats: Vec::new(),
+            chats_version: 0,
             manually_marked_unread: HashSet::new(),
             filter: ChatFilter::All,
             active_chat: None,
@@ -217,6 +220,7 @@ impl Default for AppUiState {
             quick_switcher_input: TextEdit::default(),
             quick_switcher_index: 0,
             messages: HashMap::new(),
+            messages_version: HashMap::new(),
             history_loaded: HashSet::new(),
             history_prefetched: HashSet::new(),
             viewing_around: HashSet::new(),
@@ -594,11 +598,28 @@ impl AppUiState {
     }
 
     pub fn chat_mut(&mut self, chat_id: &ChatId) -> Option<&mut ChatSummary> {
-        self.chats.iter_mut().find(|c| &c.id == chat_id)
+        let index = self.chats.iter().position(|c| &c.id == chat_id)?;
+        self.bump_chats_version();
+        self.chats.get_mut(index)
     }
 
     pub fn sort_chats(&mut self) {
-        self.chats.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        if !self
+            .chats
+            .is_sorted_by(|a, b| a.sort_key() <= b.sort_key())
+        {
+            self.chats.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+            self.bump_chats_version();
+        }
+    }
+
+    fn bump_chats_version(&mut self) {
+        self.chats_version = self.chats_version.wrapping_add(1);
+    }
+
+    fn bump_messages_version(&mut self, chat: &ChatId) {
+        let version = self.messages_version.entry(chat.clone()).or_insert(0);
+        *version = version.wrapping_add(1);
     }
 
     pub fn message(&self, chat_id: &ChatId, id: &MessageId) -> Option<&MessageItem> {
@@ -884,6 +905,7 @@ impl AppUiState {
                     }
                 }
                 self.sort_chats();
+                self.bump_chats_version();
                 self.prefetch_top_chats();
                 true
             }
@@ -927,6 +949,9 @@ impl AppUiState {
                     let before = list.len();
                     list.retain(|m| m.id != message_id);
                     removed = list.len() != before;
+                }
+                if removed {
+                    self.bump_messages_version(&chat);
                 }
                 visible && removed
             }
@@ -1023,6 +1048,7 @@ impl AppUiState {
         let into_id = into.id.clone();
         upsert_chat_vec(&mut self.chats, into);
         self.sort_chats();
+        self.bump_chats_version();
 
         if let Some(old_msgs) = self.messages.remove(&from) {
             let entry = self.messages.entry(into_id.clone()).or_default();
@@ -1032,6 +1058,11 @@ impl AppUiState {
             }
             entry.sort_by_key(MessageItem::cursor);
         }
+        let from_messages_version = self.messages_version.remove(&from).unwrap_or(0);
+        let into_messages_version = self.messages_version.entry(into_id.clone()).or_insert(0);
+        *into_messages_version = into_messages_version
+            .wrapping_add(1)
+            .wrapping_add(from_messages_version);
 
         for set in [
             &mut self.history_loaded,
@@ -1149,17 +1180,24 @@ impl AppUiState {
             }
             upsert_chat_vec(&mut self.chats, chat);
             self.sort_chats();
+            self.bump_chats_version();
             return is_active || prev_matches || new_matches || prev_unread != new_unread;
         }
         self.chats.push(chat);
         self.sort_chats();
+        self.bump_chats_version();
         is_active || new_matches || new_unread
     }
 
     fn on_chat_removed(&mut self, chat_id: ChatId) -> bool {
         let before = self.chats.len();
         self.chats.retain(|c| c.id != chat_id);
+        let removed = self.chats.len() != before;
+        if removed {
+            self.bump_chats_version();
+        }
         self.messages.remove(&chat_id);
+        self.messages_version.remove(&chat_id);
         self.history_loaded.remove(&chat_id);
         self.history_prefetched.remove(&chat_id);
         self.viewing_around.remove(&chat_id);
@@ -1181,7 +1219,7 @@ impl AppUiState {
             self.reset_active_chat_ephemeral();
             self.composer_draft = TextEdit::default();
         }
-        self.chats.len() != before
+        removed
     }
 
     fn on_messages_loaded(
@@ -1217,7 +1255,7 @@ impl AppUiState {
                 }
             }
         }
-        let entry = self.messages.entry(chat).or_default();
+        let entry = self.messages.entry(chat.clone()).or_default();
         if is_older_page {
             for msg in messages {
                 upsert_message_vec(entry, msg);
@@ -1226,6 +1264,7 @@ impl AppUiState {
             *entry = messages;
         }
         entry.sort_by_key(MessageItem::cursor);
+        self.bump_messages_version(&chat);
         if visible
             && !is_older_page
             && self.window_focused
@@ -1297,6 +1336,7 @@ impl AppUiState {
             self.viewing_around.remove(&chat);
         }
         self.messages.insert(chat.clone(), merged);
+        self.bump_messages_version(&chat);
         self.highlighted_message = Some(anchor.clone());
         self.pending_scroll_bottom = false;
         self.pending_reveal = Some((chat, anchor));
@@ -1340,6 +1380,7 @@ impl AppUiState {
         }
         upsert_message_vec(entry, msg);
         entry.sort_by_key(MessageItem::cursor);
+        self.bump_messages_version(&chat_id);
         if visible && incoming && was_new {
             self.manually_marked_unread.remove(&chat_id);
             if self.window_focused && self.window_visible && self.timeline_at_bottom && !in_around {

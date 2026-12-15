@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -216,6 +216,7 @@ struct Worker {
     avatar_in_flight: Arc<Mutex<HashSet<(ChatId, bool)>>>,
     group_info_in_flight: Arc<Mutex<HashSet<ChatId>>>,
     pairing_in_flight: Arc<AtomicBool>,
+    latest_search_request: Arc<AtomicU64>,
     avatar_permits: Arc<Semaphore>,
     download_permits: Arc<Semaphore>,
     online: bool,
@@ -247,6 +248,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         avatar_in_flight: Arc::new(Mutex::new(HashSet::new())),
         group_info_in_flight: Arc::new(Mutex::new(HashSet::new())),
         pairing_in_flight: Arc::new(AtomicBool::new(false)),
+        latest_search_request: Arc::new(AtomicU64::new(0)),
         avatar_permits: Arc::new(Semaphore::new(AVATAR_CONCURRENCY)),
         download_permits: Arc::new(Semaphore::new(DOWNLOAD_CONCURRENCY)),
         online: false,
@@ -480,6 +482,12 @@ impl Worker {
                 self.tasks.spawn(job);
             }
         }
+    }
+
+    fn spawn_blocking_read(&mut self, read: impl FnOnce() + Send + 'static) {
+        self.tasks.spawn(async move {
+            let _ = tokio::task::spawn_blocking(read).await;
+        });
     }
 
     fn send(&mut self, delivery: Option<outgoing::Delivery>) {
@@ -1045,7 +1053,7 @@ impl Worker {
             UiCommand::Shutdown => {}
 
             UiCommand::LoadChats { filter } => {
-                core.load_chats(filter);
+                self.spawn_blocking_read(move || core.load_chats(filter));
                 self.queue_missing_avatars(filter);
             }
             UiCommand::OpenChat { chat } => {
@@ -1075,12 +1083,16 @@ impl Worker {
                 chat,
                 before,
                 limit,
-            } => actions::load_messages(&core, chat, before, limit),
+            } => self.spawn_blocking_read(move || {
+                actions::load_messages(&core, chat, before, limit);
+            }),
             UiCommand::LoadMessagesAround {
                 chat,
                 message_id,
                 limit,
-            } => actions::load_around(&core, chat, message_id, limit),
+            } => self.spawn_blocking_read(move || {
+                actions::load_around(&core, chat, message_id, limit);
+            }),
             UiCommand::FetchRemoteHistory {
                 chat,
                 oldest_id,
@@ -1099,7 +1111,16 @@ impl Worker {
                 query,
                 chat,
                 limit,
-            } => actions::search(&core, request_id, &query, chat.as_ref(), limit),
+            } => {
+                self.latest_search_request.store(request_id, Ordering::SeqCst);
+                let latest = self.latest_search_request.clone();
+                self.spawn_blocking_read(move || {
+                    if latest.load(Ordering::SeqCst) != request_id {
+                        return;
+                    }
+                    actions::search(&core, request_id, &query, chat.as_ref(), limit);
+                });
+            }
 
             UiCommand::SendText {
                 chat,

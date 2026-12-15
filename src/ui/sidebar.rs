@@ -322,7 +322,9 @@ pub fn visible_chat_indices(s: &AppUiState) -> Vec<usize> {
                     && s.active_chat.as_ref() == Some(&chat.id))
         })
         .collect();
-    order.sort_by(|&a, &b| s.chats[a].sort_key().cmp(&s.chats[b].sort_key()));
+    if !order.is_sorted_by(|&a, &b| s.chats[a].sort_key() <= s.chats[b].sort_key()) {
+        order.sort_by(|&a, &b| s.chats[a].sort_key().cmp(&s.chats[b].sort_key()));
+    }
     order
 }
 
@@ -333,14 +335,16 @@ fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
     }
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for &i in &order {
-        s.chats[i].id.hash(&mut hasher);
+    s.chats_version.hash(&mut hasher);
+    (s.filter as u8).hash(&mut hasher);
+    if s.filter == ChatFilter::Unread {
+        s.active_chat.hash(&mut hasher);
     }
     let version = hasher.finish();
 
     let count = order.len();
     let order = Rc::new(order);
-    let theme = Rc::new(t.clone());
+    let theme: &'static WhatsAppTheme = WhatsAppTheme::cached(t.dark);
     let key_order = Rc::clone(&order);
     let now = now_ts();
 
@@ -370,8 +374,8 @@ fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
                     move |s: &AppUiState, i| match order.get(i).and_then(|&idx| s.chats.get(idx)) {
                         Some(chat) => {
                             let row_key = chat_row_key(chat);
-                            let row_version = chat_row_version(s, chat, &theme, scale, now);
-                            memo(row_key, row_version, || chat_row(s, chat, &theme, scale, now))
+                            let row_version = chat_row_version(s, chat, theme, scale, now);
+                            memo(row_key, row_version, || chat_row(s, chat, theme, scale, now))
                         }
                         None => el().h(ROW_HEIGHT),
                     },

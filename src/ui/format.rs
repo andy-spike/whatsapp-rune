@@ -234,17 +234,12 @@ pub fn render_formatted_text(
 }
 
 fn local_date(ts: i64, tz: &TimeZone) -> Option<Date> {
-    Some(
-        Timestamp::from_second(ts)
-            .ok()?
-            .to_zoned_datetime(tz.clone())
-            .date(),
-    )
+    Some(tz.to_datetime(Timestamp::from_second(ts).ok()?).date())
 }
 
 fn strftime(ts: i64, tz: &TimeZone, fmt: &str) -> String {
     Timestamp::from_second(ts)
-        .map(|t| t.to_zoned_datetime(tz.clone()).strftime(fmt).to_string())
+        .map(|t| tz.to_datetime(t).strftime(fmt).to_string())
         .unwrap_or_default()
 }
 
@@ -312,7 +307,7 @@ pub fn format_last_seen(ts: i64, now_ts: i64) -> String {
 
 pub fn same_local_day(a: i64, b: i64) -> bool {
     let tz = system_tz();
-    local_date(a, tz).is_some() && local_date(a, tz) == local_date(b, tz)
+    matches!((local_date(a, tz), local_date(b, tz)), (Some(da), Some(db)) if da == db)
 }
 
 pub fn now_ts() -> i64 {

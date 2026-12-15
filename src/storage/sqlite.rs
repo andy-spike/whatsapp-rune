@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -7,15 +8,16 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::{
-    ChatStore, PendingMutation, PendingMutationKind, Result, StagedHistoryChunk, StagedHistoryKey,
-    StagedHistoryMeta, StagedHistoryNotification, StorageError, fts5_query,
+    ChatStore, HistoryExistingUpdate, PendingMutation, PendingMutationKind, Result,
+    StagedHistoryChunk, StagedHistoryKey, StagedHistoryMeta, StagedHistoryNotification,
+    StorageError, fts5_query,
 };
 use crate::domain::{
     AppSettings, ChatFilter, ChatId, ChatSummary, ContactInfo, GroupInfo, MediaStatus,
     MessageCursor, MessageId, MessageItem, MessageKind, Reaction, ReceiptState, SearchHit, UserId,
 };
 
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -58,6 +60,12 @@ CREATE TABLE messages (
     UNIQUE (chat_id, id)
 );
 CREATE INDEX messages_page ON messages (chat_id, timestamp, id);
+CREATE INDEX messages_irreplaceable_media
+    ON messages (media_local_path)
+    WHERE media_local_path IS NOT NULL AND raw_proto IS NULL;
+CREATE INDEX messages_replies
+    ON messages (chat_id)
+    WHERE reply_json IS NOT NULL;
 
 CREATE TABLE message_reactions (
     chat_id     TEXT NOT NULL,
@@ -156,7 +164,10 @@ impl SqliteChatStore {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = FULL;
-             PRAGMA foreign_keys = ON;",
+             PRAGMA foreign_keys = ON;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -16384;
+             PRAGMA mmap_size = 67108864;",
         )?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = check_version(&tx)?;
@@ -179,6 +190,9 @@ impl SqliteChatStore {
             if version < 6 {
                 migrate_v5_to_v6(&tx)?;
             }
+            if version < 7 {
+                migrate_v6_to_v7(&tx)?;
+            }
             if version < SCHEMA_VERSION {
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
@@ -190,7 +204,7 @@ impl SqliteChatStore {
             [],
         )?;
         tx.commit()?;
-        conn.set_prepared_statement_cache_capacity(32);
+        conn.set_prepared_statement_cache_capacity(64);
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -520,6 +534,98 @@ impl ChatStore for SqliteChatStore {
         read_message(&self.conn(), chat, id)
     }
 
+    fn get_messages_by_ids(
+        &self,
+        chat: &ChatId,
+        ids: &[MessageId],
+    ) -> Result<HashMap<MessageId, MessageItem>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let conn = self.conn();
+        let mut out = HashMap::new();
+        for chunk in ids.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages
+                 WHERE chat_id = ? AND id IN ({placeholders})"
+            );
+            let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+            params_vec.push(&chat.0);
+            for id in chunk {
+                params_vec.push(&id.0);
+            }
+            let mut messages = query_rows(
+                &conn,
+                &sql,
+                rusqlite::params_from_iter(params_vec),
+                message_from_row,
+            )?;
+            attach_reactions(&conn, &mut messages)?;
+            for message in messages {
+                out.insert(message.id.clone(), message);
+            }
+        }
+        Ok(out)
+    }
+
+    fn commit_history_conversation(
+        &self,
+        chat: &ChatId,
+        existing_updates: &[HistoryExistingUpdate],
+        messages: &[MessageItem],
+        raw: &[(MessageId, Vec<u8>)],
+        wire_senders: &[(MessageId, String)],
+    ) -> Result<Vec<MessageId>> {
+        self.with_tx(|tx| {
+            let mut changed = Vec::new();
+            {
+                let mut star_stmt = tx.prepare_cached(
+                    "UPDATE messages SET starred = 1 WHERE chat_id = ?1 AND id = ?2",
+                )?;
+                for update in existing_updates {
+                    let mut did_change = false;
+                    if let Some(timestamp) = update.timestamp {
+                        did_change |=
+                            update_message_timestamp_in_tx(tx, chat, &update.id, timestamp)?;
+                    }
+                    if update.mark_deleted {
+                        did_change |= mark_deleted_in_tx(tx, chat, &update.id)?;
+                    }
+                    if update.mark_starred {
+                        did_change |= star_stmt.execute(params![&chat.0, &update.id.0])? > 0;
+                    }
+                    if let Some(receipt) = update.receipt {
+                        did_change |= update_receipt_in_tx(tx, chat, &update.id, receipt)?;
+                    }
+                    if did_change {
+                        changed.push(update.id.clone());
+                    }
+                }
+            }
+            for message in messages {
+                write_message(tx, message)?;
+            }
+            if !raw.is_empty() {
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+                )?;
+                for (id, bytes) in raw {
+                    stmt.execute(params![chat.0, id.0, bytes])?;
+                }
+            }
+            if !wire_senders.is_empty() {
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE messages SET wire_sender = ?3 WHERE chat_id = ?1 AND id = ?2",
+                )?;
+                for (id, sender) in wire_senders {
+                    stmt.execute(params![chat.0, id.0, sender])?;
+                }
+            }
+            Ok(changed)
+        })
+    }
+
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         let changed = self.conn().execute(
             "DELETE FROM messages WHERE chat_id = ?1 AND id = ?2",
@@ -529,19 +635,7 @@ impl ChatStore for SqliteChatStore {
     }
 
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        self.with_tx(|tx| {
-            let row_id: Option<i64> = tx
-                .query_row(
-                    "UPDATE messages SET deleted = 1 WHERE chat_id = ?1 AND id = ?2 RETURNING row_id",
-                    [&chat.0, &id.0],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if let Some(row_id) = row_id {
-                tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
-            }
-            Ok(row_id.is_some())
-        })
+        self.with_tx(|tx| mark_deleted_in_tx(tx, chat, id))
     }
 
     fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool> {
@@ -570,52 +664,11 @@ impl ChatStore for SqliteChatStore {
     }
 
     fn set_message_timestamp(&self, chat: &ChatId, id: &MessageId, timestamp: i64) -> Result<bool> {
-        self.with_tx(|tx| {
-            let mut clamped = timestamp;
-            {
-                let mut stmt = tx.prepare_cached(
-                    "SELECT timestamp, reply_json FROM messages
-                     WHERE chat_id = ?1 AND reply_json IS NOT NULL",
-                )?;
-                let mut rows = stmt.query([&chat.0])?;
-                while let Some(row) = rows.next()? {
-                    let reply_ts: i64 = row.get(0)?;
-                    let reply_json: String = row.get(1)?;
-                    if let Ok(quote) =
-                        serde_json::from_str::<crate::domain::QuotedMessage>(&reply_json)
-                        && quote.message_id == *id
-                    {
-                        clamped = clamped.min(reply_ts.saturating_sub(1).max(1));
-                    }
-                }
-            }
-            let updated = tx.execute(
-                "UPDATE messages SET timestamp = ?3 WHERE chat_id = ?1 AND id = ?2",
-                params![&chat.0, &id.0, clamped],
-            )?;
-            Ok(updated > 0)
-        })
+        self.with_tx(|tx| update_message_timestamp_in_tx(tx, chat, id, timestamp))
     }
 
     fn update_receipt(&self, chat: &ChatId, id: &MessageId, receipt: ReceiptState) -> Result<bool> {
-        self.with_tx(|tx| {
-            let stored: Option<String> = tx
-                .query_row(
-                    "SELECT receipt FROM messages WHERE chat_id = ?1 AND id = ?2",
-                    [&chat.0, &id.0],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let Some(stored) = stored else {
-                return Ok(false);
-            };
-            let next = serde_json::from_str::<ReceiptState>(&stored)?.advance(receipt);
-            tx.execute(
-                "UPDATE messages SET receipt = ?3 WHERE chat_id = ?1 AND id = ?2",
-                params![chat.0, id.0, to_json(&next)?],
-            )?;
-            Ok(true)
-        })
+        self.with_tx(|tx| update_receipt_in_tx(tx, chat, id, receipt))
     }
 
     fn set_receipt_failed(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
@@ -1320,6 +1373,18 @@ fn migrate_v2_to_v3(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+fn migrate_v6_to_v7(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_irreplaceable_media
+             ON messages (media_local_path)
+             WHERE media_local_path IS NOT NULL AND raw_proto IS NULL;
+         CREATE INDEX IF NOT EXISTS messages_replies
+             ON messages (chat_id)
+             WHERE reply_json IS NOT NULL;",
+    )?;
+    Ok(())
+}
+
 fn migrate_v5_to_v6(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS history_sync_staging (
@@ -1596,12 +1661,21 @@ fn query_messages(
     params: impl rusqlite::Params,
 ) -> Result<Vec<MessageItem>> {
     let mut messages = query_rows(conn, sql, params, message_from_row)?;
-    let mut reactions = conn.prepare_cached(
-        "SELECT emoji, sender_id, sender_name FROM message_reactions
-         WHERE chat_id = ?1 AND message_id = ?2 ORDER BY rowid",
-    )?;
-    for message in &mut messages {
-        message.reactions = reactions
+    attach_reactions(conn, &mut messages)?;
+    Ok(messages)
+}
+
+fn attach_reactions(conn: &Connection, messages: &mut [MessageItem]) -> Result<()> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+    if messages.len() == 1 {
+        let message = &mut messages[0];
+        let mut stmt = conn.prepare_cached(
+            "SELECT emoji, sender_id, sender_name FROM message_reactions
+             WHERE chat_id = ?1 AND message_id = ?2 ORDER BY rowid",
+        )?;
+        message.reactions = stmt
             .query_map([&message.chat_id.0, &message.id.0], |row| {
                 Ok(Reaction {
                     emoji: row.get(0)?,
@@ -1610,8 +1684,125 @@ fn query_messages(
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
+        return Ok(());
     }
-    Ok(messages)
+    let mut by_chat: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, message) in messages.iter().enumerate() {
+        by_chat
+            .entry(message.chat_id.0.clone())
+            .or_default()
+            .push(index);
+    }
+    for (chat_id, indices) in by_chat {
+        for chunk in indices.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT message_id, emoji, sender_id, sender_name FROM message_reactions
+                 WHERE chat_id = ? AND message_id IN ({placeholders}) ORDER BY rowid"
+            );
+            let mut lookup: HashMap<&str, usize> = HashMap::with_capacity(chunk.len());
+            for &index in chunk {
+                lookup.insert(messages[index].id.0.as_str(), index);
+            }
+            let mut collected: Vec<(usize, Reaction)> = Vec::new();
+            {
+                let mut params_vec: Vec<&dyn rusqlite::ToSql> =
+                    Vec::with_capacity(chunk.len() + 1);
+                params_vec.push(&chat_id);
+                for &index in chunk {
+                    params_vec.push(&messages[index].id.0);
+                }
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params_vec))?;
+                while let Some(row) = rows.next()? {
+                    let message_id: String = row.get(0)?;
+                    if let Some(&index) = lookup.get(message_id.as_str()) {
+                        collected.push((
+                            index,
+                            Reaction {
+                                emoji: row.get(1)?,
+                                sender_id: UserId(row.get(2)?),
+                                sender_name: row.get(3)?,
+                            },
+                        ));
+                    }
+                }
+            }
+            drop(lookup);
+            for (index, reaction) in collected {
+                messages[index].reactions.push(reaction);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn update_message_timestamp_in_tx(
+    tx: &Transaction<'_>,
+    chat: &ChatId,
+    id: &MessageId,
+    timestamp: i64,
+) -> Result<bool> {
+    let mut clamped = timestamp;
+    {
+        let mut stmt = tx.prepare_cached(
+            "SELECT timestamp, reply_json FROM messages
+             WHERE chat_id = ?1 AND reply_json IS NOT NULL AND instr(reply_json, ?2) > 0",
+        )?;
+        let mut rows = stmt.query([&chat.0, &id.0])?;
+        while let Some(row) = rows.next()? {
+            let reply_ts: i64 = row.get(0)?;
+            let reply_json: String = row.get(1)?;
+            if let Ok(quote) = serde_json::from_str::<crate::domain::QuotedMessage>(&reply_json)
+                && quote.message_id == *id
+            {
+                clamped = clamped.min(reply_ts.saturating_sub(1).max(1));
+            }
+        }
+    }
+    let updated = tx.execute(
+        "UPDATE messages SET timestamp = ?3 WHERE chat_id = ?1 AND id = ?2",
+        params![&chat.0, &id.0, clamped],
+    )?;
+    Ok(updated > 0)
+}
+
+fn mark_deleted_in_tx(tx: &Transaction<'_>, chat: &ChatId, id: &MessageId) -> Result<bool> {
+    let row_id: Option<i64> = tx
+        .query_row(
+            "UPDATE messages SET deleted = 1 WHERE chat_id = ?1 AND id = ?2 RETURNING row_id",
+            [&chat.0, &id.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(row_id) = row_id {
+        tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
+    }
+    Ok(row_id.is_some())
+}
+
+fn update_receipt_in_tx(
+    tx: &Transaction<'_>,
+    chat: &ChatId,
+    id: &MessageId,
+    receipt: ReceiptState,
+) -> Result<bool> {
+    let stored: Option<String> = tx
+        .query_row(
+            "SELECT receipt FROM messages WHERE chat_id = ?1 AND id = ?2",
+            [&chat.0, &id.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(stored) = stored else {
+        return Ok(false);
+    };
+    let next = serde_json::from_str::<ReceiptState>(&stored)?.advance(receipt);
+    tx.execute(
+        "UPDATE messages SET receipt = ?3 WHERE chat_id = ?1 AND id = ?2",
+        params![chat.0, id.0, to_json(&next)?],
+    )?;
+    Ok(true)
 }
 
 fn read_message(conn: &Connection, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>> {
@@ -3136,5 +3327,210 @@ mod tests {
 
         store.clear_account_data().unwrap();
         assert_eq!(count(&store, "history_sync_staging"), 0);
+    }
+
+    #[test]
+    fn migrate_v6_to_v7_adds_partial_indexes() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v7-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            store.upsert_chat(&chat("c", 1)).unwrap();
+            let mut item = image("m1", "pic");
+            item.kind.media_mut().unwrap().local_path = Some("/tmp/pic.jpg".into());
+            store.upsert_message(&item).unwrap();
+            store
+                .conn()
+                .execute_batch(
+                    "DROP INDEX messages_irreplaceable_media;
+                     DROP INDEX messages_replies;
+                     PRAGMA user_version = 6;",
+                )
+                .unwrap();
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        {
+            let conn = reopened.conn();
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, 7);
+            for index in ["messages_irreplaceable_media", "messages_replies"] {
+                let exists: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                         WHERE type = 'index' AND name = ?1)",
+                        [index],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(exists, "{index}");
+            }
+            let plan: Vec<String> = conn
+                .prepare(
+                    "EXPLAIN QUERY PLAN SELECT media_local_path FROM messages
+                     WHERE media_local_path IS NOT NULL AND raw_proto IS NULL",
+                )
+                .unwrap()
+                .query_map([], |row| row.get(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert!(
+                plan.iter()
+                    .any(|step| step.contains("messages_irreplaceable_media")),
+                "{plan:?}"
+            );
+            assert!(!plan.iter().any(|step| step.contains("SCAN messages")), "{plan:?}");
+        }
+        assert_eq!(
+            reopened.irreplaceable_media_paths().unwrap(),
+            vec![PathBuf::from("/tmp/pic.jpg")]
+        );
+        drop(reopened);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn batched_reactions_preserve_order_across_large_page() {
+        let store = store();
+        let mut expected = Vec::new();
+        let mut batch = Vec::new();
+        for i in 0..60 {
+            let id = format!("m{i:02}");
+            let mut item = text(&id, i as i64 + 1, &id);
+            item.reactions = if i % 7 == 0 {
+                vec![
+                    reaction("a", "👍"),
+                    reaction("b", "🎉"),
+                    reaction("c", "🔥"),
+                ]
+            } else if i % 3 == 0 {
+                vec![reaction("b", "🎉"), reaction("a", "👍")]
+            } else {
+                Vec::new()
+            };
+            expected.push((id, item.reactions.clone()));
+            batch.push(item);
+        }
+        store.upsert_messages(&batch).unwrap();
+        let page = store.list_messages(&c(), None, 60).unwrap();
+        assert_eq!(page.len(), 60);
+        for message in page {
+            let (_, reactions) = expected
+                .iter()
+                .find(|(id, _)| id == message.id.as_str())
+                .unwrap();
+            assert_eq!(&message.reactions, reactions, "{}", message.id.0);
+        }
+    }
+
+    #[test]
+    fn get_messages_by_ids_and_commit_history_conversation_are_atomic_and_complete() {
+        let store = store();
+        let cid = c();
+        store.upsert_chat(&chat("c", 1000)).unwrap();
+
+        let mut origin = text("origin", 100, "original");
+        origin.receipt = ReceiptState::Pending;
+        store.upsert_message(&origin).unwrap();
+        let mut reply = text("reply", 50, "quoted");
+        reply.reply_to = Some(QuotedMessage {
+            message_id: m("origin"),
+            sender_name: "Ana".into(),
+            preview: "original".into(),
+        });
+        store.upsert_message(&reply).unwrap();
+        store
+            .upsert_message(&text("doomed", 60, "vanishword"))
+            .unwrap();
+        store.upsert_message(&text("plain", 70, "plain")).unwrap();
+        let mut reacted = text("reacted", 80, "with reactions");
+        reacted.reactions = vec![reaction("a", "👍"), reaction("b", "🎉")];
+        store.upsert_message(&reacted).unwrap();
+
+        let found = store
+            .get_messages_by_ids(&cid, &[m("origin"), m("reacted"), m("missing")])
+            .unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(found.contains_key(&m("origin")));
+        assert!(!found.contains_key(&m("missing")));
+        assert_eq!(
+            found.get(&m("reacted")).unwrap().reactions,
+            vec![reaction("a", "👍"), reaction("b", "🎉")]
+        );
+        assert!(store.get_messages_by_ids(&cid, &[]).unwrap().is_empty());
+
+        let updates = vec![
+            HistoryExistingUpdate {
+                id: m("origin"),
+                timestamp: Some(1_000),
+                mark_deleted: false,
+                mark_starred: true,
+                receipt: Some(ReceiptState::Delivered),
+            },
+            HistoryExistingUpdate {
+                id: m("doomed"),
+                timestamp: None,
+                mark_deleted: true,
+                mark_starred: false,
+                receipt: None,
+            },
+            HistoryExistingUpdate {
+                id: m("plain"),
+                timestamp: None,
+                mark_deleted: false,
+                mark_starred: true,
+                receipt: None,
+            },
+            HistoryExistingUpdate {
+                id: m("missing"),
+                timestamp: Some(1),
+                mark_deleted: true,
+                mark_starred: true,
+                receipt: Some(ReceiptState::Read),
+            },
+        ];
+        let mut incoming = text("incoming", 90, "fresh");
+        incoming.chat_id = cid.clone();
+        let mut wire_msg = text("wired", 95, "wired");
+        wire_msg.chat_id = cid.clone();
+        let raw_bytes = vec![9u8, 8, 7];
+        let changed = store
+            .commit_history_conversation(
+                &cid,
+                &updates,
+                &[incoming, wire_msg],
+                &[(m("incoming"), raw_bytes.clone())],
+                &[(m("wired"), "999@lid".to_owned())],
+            )
+            .unwrap();
+        assert_eq!(changed.len(), 3);
+        assert!(changed.contains(&m("origin")));
+        assert!(changed.contains(&m("doomed")));
+        assert!(changed.contains(&m("plain")));
+        assert!(!changed.contains(&m("missing")));
+
+        let origin = store.get_message(&cid, &m("origin")).unwrap().unwrap();
+        assert_eq!(origin.timestamp, 49);
+        assert!(origin.starred);
+        assert_eq!(origin.receipt, ReceiptState::Delivered);
+        assert!(hits(&store, "vanishword").is_empty());
+        assert!(store.get_message(&cid, &m("doomed")).unwrap().unwrap().deleted);
+        assert!(store.get_message(&cid, &m("plain")).unwrap().unwrap().starred);
+        assert_eq!(
+            store.get_raw_message(&cid, &m("incoming")).unwrap(),
+            Some(raw_bytes)
+        );
+        assert_eq!(
+            store.get_wire_sender(&cid, &m("wired")).unwrap(),
+            Some("999@lid".to_owned())
+        );
+        let incoming = store.get_message(&cid, &m("incoming")).unwrap().unwrap();
+        assert_eq!(incoming.kind, MessageKind::Text("fresh".into()));
+        let wired = store.get_message(&cid, &m("wired")).unwrap().unwrap();
+        assert_eq!(wired.timestamp, 95);
+        assert!(store.get_message(&cid, &m("missing")).unwrap().is_none());
     }
 }

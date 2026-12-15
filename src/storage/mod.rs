@@ -1,6 +1,7 @@
 pub mod sqlite;
 pub use sqlite::SqliteChatStore;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -41,6 +42,15 @@ pub struct PendingMutation {
     pub from_me: bool,
     pub timestamp: i64,
     pub kind: PendingMutationKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryExistingUpdate {
+    pub id: MessageId,
+    pub timestamp: Option<i64>,
+    pub mark_deleted: bool,
+    pub mark_starred: bool,
+    pub receipt: Option<ReceiptState>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,6 +160,52 @@ pub trait ChatStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<MessageItem>>;
     fn get_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>>;
+    fn get_messages_by_ids(
+        &self,
+        chat: &ChatId,
+        ids: &[MessageId],
+    ) -> Result<HashMap<MessageId, MessageItem>> {
+        let mut out = HashMap::new();
+        for id in ids {
+            if let Some(message) = self.get_message(chat, id)? {
+                out.insert(id.clone(), message);
+            }
+        }
+        Ok(out)
+    }
+    fn commit_history_conversation(
+        &self,
+        chat: &ChatId,
+        existing_updates: &[HistoryExistingUpdate],
+        messages: &[MessageItem],
+        raw: &[(MessageId, Vec<u8>)],
+        wire_senders: &[(MessageId, String)],
+    ) -> Result<Vec<MessageId>> {
+        let mut changed = Vec::new();
+        for update in existing_updates {
+            let mut did_change = false;
+            if let Some(timestamp) = update.timestamp {
+                did_change |= self.set_message_timestamp(chat, &update.id, timestamp)?;
+            }
+            if update.mark_deleted {
+                did_change |= self.mark_deleted(chat, &update.id)?;
+            }
+            if update.mark_starred {
+                did_change |= self.set_starred(chat, &update.id, true)?;
+            }
+            if let Some(receipt) = update.receipt {
+                did_change |= self.update_receipt(chat, &update.id, receipt)?;
+            }
+            if did_change {
+                changed.push(update.id.clone());
+            }
+        }
+        self.upsert_messages_with_raw(messages, raw)?;
+        for (id, sender) in wire_senders {
+            self.set_wire_sender(chat, id, sender)?;
+        }
+        Ok(changed)
+    }
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool>;

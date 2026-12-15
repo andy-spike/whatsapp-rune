@@ -66,6 +66,11 @@ opt-level = 3
 [profile.rune-hot.package.fdeflate]
 opt-level = 3
 
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
 [lints.rust]
 unsafe_code = "deny"
 unused_must_use = "deny"

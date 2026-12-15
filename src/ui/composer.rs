@@ -490,7 +490,7 @@ fn emoji_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
         })
         .build(k)
         .key(EMOJI_BUTTON_KEY);
-    Popover::new("composer/emoji-picker")
+    let popover = Popover::new("composer/emoji-picker")
         .trigger(emoji_trigger)
         .open(s.emoji_picker_open)
         .placement(Placement::TopStart)
@@ -502,9 +502,13 @@ fn emoji_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
         .on_close_tx(|s: &mut AppUiState, tx| {
             s.emoji_picker_open = false;
             s.emoji_closed_clock = Some(tx.clock());
-        })
-        .child(emoji_picker(s, t))
-        .build(k, layer)
+        });
+    let popover = if s.emoji_picker_open {
+        popover.child(emoji_picker(s, t))
+    } else {
+        popover
+    };
+    popover.build(k, layer)
 }
 
 fn composer_input(s: &AppUiState, t: &WhatsAppTheme) -> El {
@@ -636,7 +640,11 @@ fn emoji_picker(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .min_h(0.0)
                 .pb(8.0)
                 .scroll(rune::ScrollSpec::default())
-                .child(emoji_grid(&query, category, t)),
+                .child(rune::memo(
+                    "composer/emoji-grid-content",
+                    (query.as_str(), category, t.dark),
+                    || emoji_grid(&query, category, t),
+                )),
         )
 }
 

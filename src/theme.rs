@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use rune::{Anim, Color, Spring, oklch, oklcha, tok};
 use rune_kit::{Kit, PaletteFocus, PaletteSeed};
 
@@ -85,8 +87,18 @@ impl WhatsAppTheme {
         }
     }
 
-    pub fn resolve(preference: ThemePreference, system_dark: bool) -> Self {
-        Self::new(match preference {
+    pub fn cached(dark: bool) -> &'static Self {
+        static DARK: OnceLock<WhatsAppTheme> = OnceLock::new();
+        static LIGHT: OnceLock<WhatsAppTheme> = OnceLock::new();
+        if dark {
+            DARK.get_or_init(|| Self::new(true))
+        } else {
+            LIGHT.get_or_init(|| Self::new(false))
+        }
+    }
+
+    pub fn resolve(preference: ThemePreference, system_dark: bool) -> &'static Self {
+        Self::cached(match preference {
             ThemePreference::System => system_dark,
             ThemePreference::Light => false,
             ThemePreference::Dark => true,

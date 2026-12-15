@@ -30,15 +30,15 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     let mut layer = Vec::new();
 
     let body = if shows_linking(s) {
-        linking_screen(s, &t, cx)
+        linking_screen(s, t, cx)
     } else {
-        shell(s, &t, cx, &mut layer)
+        shell(s, t, cx, &mut layer)
     };
 
-    settings::settings_overlay(s, &t, &mut layer);
-    search::quick_switcher_overlay(s, &t, &mut layer);
-    menus::overlays_view(s, &t, cx, &mut layer);
-    media::lightbox_overlay(s, &t, &mut layer);
+    settings::settings_overlay(s, t, &mut layer);
+    search::quick_switcher_overlay(s, t, &mut layer);
+    menus::overlays_view(s, t, cx, &mut layer);
+    media::lightbox_overlay(s, t, &mut layer);
 
     col()
         .key("root")

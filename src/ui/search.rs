@@ -1,7 +1,9 @@
+use std::hash::{Hash, Hasher};
+
 use rune::{Color, El, Span, TextEdit, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_kit::{Dialog, ScrollBar, TextInput, glyphs};
 
-use crate::domain::{ChatId, ChatSummary, MessageId, SearchHit};
+use crate::domain::{ChatId, ChatKind, ChatSummary, MessageId, SearchHit};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::now_ts;
 use crate::ui::sidebar::{clear_search, short_timestamp, unread_badge};
@@ -14,38 +16,101 @@ const CHAT_MATCH_LIMIT: usize = 8;
 const AVATAR_SCALE: f32 = 2.0;
 
 pub fn filter_chats_for_switcher<'a>(chats: &'a [ChatSummary], query: &str) -> Vec<&'a ChatSummary> {
-    let q = query.trim().to_lowercase();
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        let mut out: Vec<&ChatSummary> = chats.iter().filter(|c| !c.archived).collect();
+        let split = out.len();
+        out.extend(chats.iter().filter(|c| c.archived));
+        if !out[..split].is_sorted_by(|a, b| a.sort_key() <= b.sort_key())
+            || !out[split..].is_sorted_by(|a, b| a.sort_key() <= b.sort_key())
+        {
+            out[..split].sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+            out[split..].sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        }
+        return out;
+    }
+
+    let q = trimmed.to_lowercase();
+    let ascii_q = q.is_ascii();
     let digits: String = q.chars().filter(char::is_ascii_digit).collect();
-    let phone_query = !digits.is_empty() && q.chars().all(|c| c.is_ascii_digit() || "+-() ".contains(c));
+    let phone_query =
+        !digits.is_empty() && q.chars().all(|c| c.is_ascii_digit() || "+-() ".contains(c));
 
     let mut ranked: Vec<(u8, &ChatSummary)> = chats
         .iter()
         .filter_map(|chat| {
-            if q.is_empty() {
-                return Some((u8::from(chat.archived), chat));
-            }
-            let title = chat.title.to_lowercase();
-            let rank = if title.starts_with(&q) {
-                0
-            } else if title
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|word| !word.is_empty() && word.starts_with(&q))
-            {
-                1
-            } else if title.contains(&q) {
-                2
-            } else if chat.last_message_preview.to_lowercase().contains(&q)
-                || (phone_query && chat.id.as_str().contains(&digits))
-            {
-                3
+            let rank = if ascii_q {
+                rank_ascii(chat, &q, phone_query, &digits)?
             } else {
-                return None;
+                rank_unicode(chat, &q, phone_query, &digits)?
             };
             Some((rank * 2 + u8::from(chat.archived), chat))
         })
         .collect();
-    ranked.sort_by(|(ra, a), (rb, b)| ra.cmp(rb).then_with(|| a.sort_key().cmp(&b.sort_key())));
+    if !ranked.is_sorted_by(|x, y| x.0 < y.0 || (x.0 == y.0 && x.1.sort_key() <= y.1.sort_key())) {
+        ranked.sort_by(|(ra, a), (rb, b)| ra.cmp(rb).then_with(|| a.sort_key().cmp(&b.sort_key())));
+    }
     ranked.into_iter().map(|(_, chat)| chat).collect()
+}
+
+fn starts_with_ignore_ascii_case(haystack: &str, needle_lower: &str) -> bool {
+    haystack.len() >= needle_lower.len()
+        && haystack.as_bytes()[..needle_lower.len()]
+            .eq_ignore_ascii_case(needle_lower.as_bytes())
+}
+
+fn contains_ignore_ascii_case(haystack: &str, needle_lower: &str) -> bool {
+    let hay = haystack.as_bytes();
+    let needle = needle_lower.as_bytes();
+    if needle.len() > hay.len() {
+        return false;
+    }
+    hay.windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+fn rank_ascii(chat: &ChatSummary, q: &str, phone_query: bool, digits: &str) -> Option<u8> {
+    if starts_with_ignore_ascii_case(&chat.title, q) {
+        return Some(0);
+    }
+    if chat
+        .title
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| !word.is_empty() && starts_with_ignore_ascii_case(word, q))
+    {
+        return Some(1);
+    }
+    if contains_ignore_ascii_case(&chat.title, q) {
+        return Some(2);
+    }
+    if contains_ignore_ascii_case(&chat.last_message_preview, q)
+        || (phone_query && chat.id.as_str().contains(digits))
+    {
+        return Some(3);
+    }
+    None
+}
+
+fn rank_unicode(chat: &ChatSummary, q: &str, phone_query: bool, digits: &str) -> Option<u8> {
+    let title = chat.title.to_lowercase();
+    if title.starts_with(q) {
+        return Some(0);
+    }
+    if title
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| !word.is_empty() && word.starts_with(q))
+    {
+        return Some(1);
+    }
+    if title.contains(q) {
+        return Some(2);
+    }
+    if chat.last_message_preview.to_lowercase().contains(q)
+        || (phone_query && chat.id.as_str().contains(digits))
+    {
+        return Some(3);
+    }
+    None
 }
 
 fn chat_matches<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ChatSummary> {
@@ -474,7 +539,13 @@ pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
         );
     }
     for (i, chat) in matches.iter().take(SWITCHER_LIMIT).enumerate() {
-        rows = rows.child(switcher_row(s, chat, i == index, query, t, now));
+        let selected = i == index;
+        let row_version = switcher_row_version(chat, selected, query, t, now, s.image_cache.is_some());
+        rows = rows.child(rune::memo(
+            format!("switcher-{}", chat.id),
+            row_version,
+            || switcher_row(s, chat, selected, query, t, now),
+        ));
     }
 
     let body = col()
@@ -537,6 +608,33 @@ fn hint(keys: &str, what: &str, t: &WhatsAppTheme) -> El {
                 .child(text(keys.to_owned()).font(typo::META_STRONG).color(t.text)),
         )
         .child(text(what.to_owned()).font(typo::CAPTION).color(t.text_secondary))
+}
+
+fn switcher_row_version(
+    chat: &ChatSummary,
+    selected: bool,
+    query: &str,
+    t: &WhatsAppTheme,
+    now: i64,
+    image_cache_present: bool,
+) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    chat.id.hash(&mut h);
+    chat.title.hash(&mut h);
+    chat.initials.hash(&mut h);
+    matches!(chat.kind, ChatKind::Group).hash(&mut h);
+    chat.avatar_path.hash(&mut h);
+    chat.last_message_preview.hash(&mut h);
+    chat.last_message_ts.hash(&mut h);
+    chat.unread_count.hash(&mut h);
+    chat.archived.hash(&mut h);
+    chat.is_muted(now).hash(&mut h);
+    selected.hash(&mut h);
+    query.hash(&mut h);
+    t.dark.hash(&mut h);
+    image_cache_present.hash(&mut h);
+    (now / 60).hash(&mut h);
+    h.finish()
 }
 
 fn switcher_row(

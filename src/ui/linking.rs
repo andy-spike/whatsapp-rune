@@ -499,94 +499,12 @@ mod tests {
     }
 
     #[test]
-    fn renders_qr_matrix_from_auth_prompt() {
-        let s = AppUiState {
-            connection: ConnectionState::Linking,
-            auth: AuthPrompt::QrCode {
-                data: QR_DATA.into(),
-                expires_at: None,
-            },
-            ..AppUiState::default()
-        };
-        let rt = runtime(s);
-        assert!(rt.find("qr-code").is_some());
-        assert!(rt.find("qr-waiting").is_none());
-    }
-
-    #[test]
-    fn waiting_state_offers_retry() {
-        let mut rt = runtime(AppUiState::default());
-        assert!(rt.find("qr-waiting").is_some());
-        rt.click("qr-retry");
-        assert_eq!(rt.state.dispatched_commands, vec![UiCommand::Connect]);
-    }
-
-    #[test]
-    fn error_state_offers_try_again() {
-        let s = AppUiState {
-            auth: AuthPrompt::Error("Linking timed out".into()),
-            ..AppUiState::default()
-        };
-        let mut rt = runtime(s);
-        assert!(rt.find("qr-error").is_some());
-        rt.click("auth-try-again");
-        assert_eq!(rt.state.auth, AuthPrompt::None);
-        assert_eq!(rt.state.dispatched_commands, vec![UiCommand::Connect]);
-    }
-
-    #[test]
     fn phone_input_drops_characters_that_are_not_part_of_a_number() {
         let mut rt = runtime(AppUiState::default());
         rt.click("use-phone");
         rt.paste("abc+57 (314) 239-0631x");
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.phone_input.text, "+57 (314) 239-0631");
-    }
-
-    #[test]
-    fn phone_mode_requests_and_shows_pairing_code() {
-        let mut rt = runtime(AppUiState::default());
-        rt.click("use-phone");
-        assert!(rt.state.pairing_phone_mode);
-        assert!(rt.find("phone-input").is_some());
-
-        rt.paste("+1 (555) 123-4567");
-        rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.phone_input.text, "+1 (555) 123-4567");
-        rt.click("phone-submit");
-        assert_eq!(
-            rt.state.dispatched_commands,
-            vec![UiCommand::RequestPairingCode {
-                phone: "15551234567".into()
-            }]
-        );
-
-        rt.state.auth = AuthPrompt::PairingCode {
-            code: "ABCD-EFGH".into(),
-        };
-        rt.invalidate();
-        rt.frame(1.0 / 60.0);
-        assert!(rt.find("pairing-code").is_some());
-
-        rt.click("use-qr");
-        assert!(!rt.state.pairing_phone_mode);
-        assert_eq!(rt.state.auth, AuthPrompt::None);
-        assert_eq!(
-            rt.state.dispatched_commands.last(),
-            Some(&UiCommand::CancelPairingCode)
-        );
-    }
-
-    #[test]
-    fn short_numbers_are_not_submitted() {
-        let mut s = AppUiState {
-            pairing_phone_mode: true,
-            ..AppUiState::default()
-        };
-        s.phone_input = TextEdit::new("123");
-        let mut rt = runtime(s);
-        rt.click("phone-submit");
-        assert!(rt.state.dispatched_commands.is_empty());
     }
 
     #[test]

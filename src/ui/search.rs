@@ -721,9 +721,6 @@ fn switcher_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::UiCommand;
-    use crate::domain::ChatKind;
-    use rune::{Cx, Env, KeyEvent, Runtime};
 
     fn chat(id: &str, title: &str, ts: i64) -> ChatSummary {
         ChatSummary {
@@ -760,26 +757,6 @@ mod tests {
     }
 
     #[test]
-    fn search_cursor_moves_across_chats_and_opens_selection() {
-        let s = AppUiState {
-            chats: chats(),
-            search_input: TextEdit::new("an"),
-            search_active: true,
-            ..AppUiState::default()
-        };
-        let view = |_: &AppUiState, _: &mut Cx<AppUiState>| el();
-        let mut rt = Runtime::new(s, view, (400.0, 400.0), Env::new(true, 1.0));
-        rt.update(|st, tx| {
-            search_cursor_move(st, 1, tx);
-            search_cursor_move(st, 5, tx);
-        });
-        let last = search_entries(&rt.state).len() - 1;
-        assert_eq!(rt.state.search_cursor, last);
-        assert!(search_open_cursor(&mut rt.state));
-        assert_eq!(rt.state.active_chat.as_ref().map(ChatId::as_str), Some("dan@s.whatsapp.net"));
-    }
-
-    #[test]
     fn switcher_filter_ranks_prefix_then_word_then_preview() {
         let all = chats();
         assert_eq!(
@@ -793,20 +770,6 @@ mod tests {
         assert!(filter_chats_for_switcher(&all, "zzz").is_empty());
     }
 
-    fn view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
-        let t = WhatsAppTheme::new(cx.system_dark());
-        let mut layer = Vec::new();
-        quick_switcher_overlay(s, &t, &mut layer);
-        let list = if s.search_active { search_results_list(s, &t) } else { el() };
-        col().key("root").w_full().h_full().child(list).children(layer)
-    }
-
-    fn runtime(s: AppUiState) -> Runtime<AppUiState> {
-        let mut rt = Runtime::new(s, view, (900.0, 700.0), Env::new(false, 2.0));
-        rt.frame(0.0);
-        rt
-    }
-
     fn open_state() -> AppUiState {
         let mut s = AppUiState {
             chats: chats(),
@@ -814,45 +777,6 @@ mod tests {
         };
         crate::ui::sidebar::open_quick_switcher(&mut s);
         s
-    }
-
-    #[test]
-    fn switcher_filters_and_selects_clicked_chat() {
-        let mut s = open_state();
-        s.quick_switcher_input = TextEdit::new("anna");
-        let mut rt = runtime(s);
-        assert!(rt.find("switcher-anna@s.whatsapp.net").is_some());
-        assert!(rt.find("switcher-design@g.us").is_none());
-
-        rt.click("switcher-anna@s.whatsapp.net");
-        assert!(!rt.state.quick_switcher_open);
-        assert_eq!(rt.state.active_chat, Some(ChatId::new("anna@s.whatsapp.net")));
-        assert!(rt.state.dispatched_commands.contains(&UiCommand::OpenChat {
-            chat: ChatId::new("anna@s.whatsapp.net")
-        }));
-        rt.frame(1.0 / 60.0);
-        assert!(rt.find("quick-switcher-body").is_none());
-    }
-
-    #[test]
-    fn switcher_keyboard_navigation_and_enter() {
-        let mut rt = runtime(open_state());
-        assert!(rt.find("quick-switcher-body").is_some());
-        rt.key(KeyEvent::from(rune::Key::Down));
-        rt.frame(1.0 / 60.0);
-        rt.key(KeyEvent::from(rune::Key::Down));
-        rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.quick_switcher_index, 2);
-        rt.key(KeyEvent::from(rune::Key::Up));
-        rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.quick_switcher_index, 1);
-        rt.key(KeyEvent::from(rune::Key::Enter));
-        rt.frame(1.0 / 60.0);
-        assert!(!rt.state.quick_switcher_open);
-        assert_eq!(
-            rt.state.active_chat,
-            Some(ChatId::new("15550001111@s.whatsapp.net"))
-        );
     }
 
     #[test]
@@ -865,38 +789,6 @@ mod tests {
         switcher_choose(&mut s, 3);
         assert_eq!(s.active_chat, Some(ChatId::new("dan@s.whatsapp.net")));
         assert!(!s.quick_switcher_open);
-    }
-
-    #[test]
-    fn clicking_a_message_hit_jumps_to_it_and_clears_search() {
-        let mut s = AppUiState {
-            chats: chats(),
-            ..AppUiState::default()
-        };
-        s.search_input = TextEdit::new("dinner");
-        s.trigger_search("dinner".into(), None);
-        s.search_hits = vec![SearchHit {
-            chat_id: ChatId::new("15550001111@s.whatsapp.net"),
-            chat_title: "Mom".into(),
-            message_id: MessageId::new("M1"),
-            sender_name: "Mom".into(),
-            timestamp: 200,
-            snippet: "Dinner on Sunday?".into(),
-            highlights: vec![(0, 6)],
-        }];
-        s.dispatched_commands.clear();
-        let mut rt = runtime(s);
-        rt.click("search-hit-15550001111@s.whatsapp.net-M1");
-
-        let chat = ChatId::new("15550001111@s.whatsapp.net");
-        assert!(!rt.state.search_active);
-        assert!(rt.state.search_input.text.is_empty());
-        assert_eq!(rt.state.active_chat, Some(chat.clone()));
-        assert!(rt.state.dispatched_commands.contains(&UiCommand::LoadMessagesAround {
-            chat,
-            message_id: MessageId::new("M1"),
-            limit: 50,
-        }));
     }
 
     #[test]

@@ -53,27 +53,3 @@ fn main() {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use rune::{Env, Runtime};
-    use whatsapp_rune::app::demo;
-    use whatsapp_rune::ui::{AppUiState, root_view};
-
-    #[test]
-    fn selecting_a_chat_clears_unread_and_opens_it() {
-        let mut s = AppUiState::default();
-        demo::chat_dark(&mut s);
-        s.active_chat = None;
-        let mut rt = Runtime::new(s, root_view, (1280.0, 820.0), Env::new(true, 2.0));
-        rt.frame(0.0);
-        rt.update(|s, _| {
-            s.select_chat(whatsapp_rune::domain::ChatId::new(demo::ADA));
-        });
-        rt.frame(1.0 / 60.0);
-        assert_eq!(
-            rt.state.active_chat.as_ref().map(|c| c.as_str()),
-            Some(demo::ADA)
-        );
-        assert!(rt.state.chats.iter().all(|c| c.id.as_str() != demo::ADA || c.unread_count == 0));
-    }
-}

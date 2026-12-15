@@ -7,7 +7,7 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
-    GroupInfo, MessageId, MessageItem, PresenceState, QuotedMessage, SearchHit, UserId,
+    GroupInfo, MediaStatus, MessageId, MessageItem, PresenceState, QuotedMessage, SearchHit, UserId,
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
@@ -299,6 +299,30 @@ impl AppUiState {
         } else {
             self.dispatched_commands.push(command);
         }
+    }
+
+    pub fn request_media_download(&mut self, chat: ChatId, message_id: MessageId) -> bool {
+        let allow_missing_file = self.bridge.is_none();
+        let Some(msg) = self.message_mut(&chat, &message_id) else {
+            return false;
+        };
+        let Some(media) = msg.kind.media_mut() else {
+            return false;
+        };
+        if matches!(media.status, MediaStatus::Downloading(_)) {
+            return false;
+        }
+        if media.status == MediaStatus::Ready
+            && media
+                .local_path
+                .as_ref()
+                .is_some_and(|path| allow_missing_file || path.is_file())
+        {
+            return false;
+        }
+        media.status = MediaStatus::Downloading(0.0);
+        self.dispatch(UiCommand::DownloadMedia { chat, message_id });
+        true
     }
 
     pub fn prepare_for_send(&mut self, chat: &ChatId) {

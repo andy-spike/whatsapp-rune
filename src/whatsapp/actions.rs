@@ -1,7 +1,9 @@
 use std::future::Future;
+use std::io::{Seek, SeekFrom, Write};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use whatsapp_rust::download::{DownloadLimits, Downloadable};
+use whatsapp_rust::download::{DownloadLimits, DownloadWriter, Downloadable};
 use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::wacore_binary::JidExt;
@@ -15,8 +17,9 @@ use super::jid;
 use super::outgoing::{NOT_CONNECTED, raw_message};
 use crate::bridge::BackendEvent;
 use crate::domain::{
-    ChatId, ChatKind, ContactInfo, GroupInfo, GroupParticipant, MUTED_FOREVER, MediaStatus,
-    MessageId, MessageItem, MessageKind, PresenceState, Reaction, ReceiptState, UserId,
+    ChatId, ChatKind, ContactInfo, GroupInfo, GroupParticipant, MUTED_FOREVER, MediaMeta,
+    MediaStatus, MessageId, MessageItem, MessageKind, PresenceState, Reaction, ReceiptState,
+    UserId,
 };
 
 async fn run_remote<F, Fut>(
@@ -809,6 +812,87 @@ fn media_status(
 const AUTO_DOWNLOAD_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const DOWNLOAD_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+struct ProgressWriter {
+    inner: std::fs::File,
+    core: Arc<Core>,
+    chat: ChatId,
+    id: MessageId,
+    media: MediaMeta,
+    total: u64,
+    written: u64,
+    last_emitted_at: Instant,
+    last_emitted_pct: f32,
+}
+
+impl ProgressWriter {
+    fn into_inner(self) -> std::fs::File {
+        self.inner
+    }
+}
+
+impl Write for ProgressWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.written = self.written.saturating_add(n as u64);
+        if self.total > 0 {
+            let pct = (self.written as f32 / self.total as f32).clamp(0.0, 0.99);
+            if pct - self.last_emitted_pct >= 0.02
+                && self.last_emitted_at.elapsed() >= Duration::from_millis(60)
+            {
+                self.last_emitted_pct = pct;
+                self.last_emitted_at = Instant::now();
+                self.media.status = MediaStatus::Downloading(pct);
+                self.core.emit(BackendEvent::MediaUpdated {
+                    chat: self.chat.clone(),
+                    message_id: self.id.clone(),
+                    media: self.media.clone(),
+                });
+            }
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl Seek for ProgressWriter {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        let position = self.inner.seek(pos)?;
+        self.written = position;
+        Ok(position)
+    }
+}
+
+impl DownloadWriter for ProgressWriter {
+    fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+        self.inner.set_len(len)?;
+        self.written = self.written.min(len);
+        Ok(())
+    }
+}
+
+pub fn mark_downloading(core: &Core, chat: &ChatId, id: &MessageId, auto: bool) {
+    let chat = core.resolve_merged(chat);
+    let Some(message) = core.get_message(&chat, id) else {
+        return;
+    };
+    let Some(media) = message.kind.media() else {
+        return;
+    };
+    if media.local_path.as_ref().is_some_and(|p| p.is_file()) {
+        return;
+    }
+    if auto && media.size_bytes.is_some_and(|size| size > AUTO_DOWNLOAD_MAX_BYTES) {
+        return;
+    }
+    if media.status == MediaStatus::Downloading(0.0) {
+        return;
+    }
+    media_status(core, &chat, id, MediaStatus::Downloading(0.0), None);
+}
+
 pub async fn download(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
@@ -845,18 +929,31 @@ pub async fn download(
             .await
             .map_err(|e| e.to_string())?;
         let file = std::fs::File::create(&partial).map_err(|e| e.to_string())?;
-        let timeout = if auto {
-            std::time::Duration::from_secs(90)
-        } else {
-            std::time::Duration::from_secs(600)
+        let mut downloading = media.clone();
+        downloading.status = MediaStatus::Downloading(0.0);
+        let writer = ProgressWriter {
+            inner: file,
+            core: core.clone(),
+            chat: chat.clone(),
+            id: id.clone(),
+            media: downloading,
+            total: media.size_bytes.unwrap_or(0),
+            written: 0,
+            last_emitted_at: Instant::now(),
+            last_emitted_pct: 0.0,
         };
-        let written = tokio::time::timeout(
+        let timeout = if auto {
+            Duration::from_secs(90)
+        } else {
+            Duration::from_secs(600)
+        };
+        let download = tokio::time::timeout(
             timeout,
-            client.download_to_writer(source, file, DownloadLimits::new(cap + 64 * 1024, cap)),
+            client.download_to_writer(source, writer, DownloadLimits::new(cap + 64 * 1024, cap)),
         )
         .await;
-        let file = match written {
-            Ok(Ok(file)) => file,
+        let file = match download {
+            Ok(Ok(writer)) => writer.into_inner(),
             Ok(Err(error)) => {
                 let _ = tokio::fs::remove_file(&partial).await;
                 return Err(error.to_string());
@@ -1069,5 +1166,82 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
             .and_then(|c| c.avatar_path)
             .is_some_and(|p| p.is_file()),
         ProfilePictureLookup::NotAuthorized | _ => true,
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::bridge;
+    use crate::storage::SqliteChatStore;
+
+    #[test]
+    fn progress_writer_persists_bytes_and_emits_throttled_monotonic_progress() {
+        let (app, worker) = bridge::channel(None);
+        let core = Arc::new(Core::new(
+            Arc::new(SqliteChatStore::open_in_memory().unwrap()),
+            worker.sink(),
+            std::env::temp_dir(),
+        ));
+        let path = std::env::temp_dir().join(format!("wr-progress-{}.bin", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let chat = ChatId::new("c");
+        let id = MessageId::new("m");
+        let mut writer = ProgressWriter {
+            inner: std::fs::File::create(&path).unwrap(),
+            core,
+            chat: chat.clone(),
+            id: id.clone(),
+            media: MediaMeta {
+                mime_type: "image/jpeg".into(),
+                size_bytes: Some(10_000),
+                status: MediaStatus::Downloading(0.0),
+                ..MediaMeta::default()
+            },
+            total: 10_000,
+            written: 0,
+            last_emitted_at: Instant::now() - Duration::from_millis(100),
+            last_emitted_pct: 0.0,
+        };
+        let chunks = [vec![1u8; 300], vec![2u8; 100], vec![3u8; 200], vec![4u8; 100]];
+        writer.write_all(&chunks[0]).unwrap();
+        writer.write_all(&chunks[1]).unwrap();
+        std::thread::sleep(Duration::from_millis(70));
+        writer.write_all(&chunks[2]).unwrap();
+        writer.write_all(&chunks[3]).unwrap();
+        writer.flush().unwrap();
+        let contents = std::fs::read(&path).unwrap();
+        let expected: Vec<u8> = chunks.concat();
+        assert_eq!(contents, expected);
+        writer.truncate(0).unwrap();
+        let position = writer.seek(SeekFrom::Start(0)).unwrap();
+        assert_eq!(position, 0);
+        drop(writer);
+        std::fs::remove_file(&path).unwrap();
+
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        let progress: Vec<f32> = events
+            .iter()
+            .filter_map(|event| match event {
+                BackendEvent::MediaUpdated {
+                    chat: event_chat,
+                    message_id,
+                    media,
+                } if event_chat == &chat && message_id == &id => match &media.status {
+                    MediaStatus::Downloading(pct) => Some(*pct),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(progress.len(), 2);
+        assert!((progress[0] - 0.03).abs() < 1e-6);
+        assert!((progress[1] - 0.06).abs() < 1e-6);
+        assert!(progress.windows(2).all(|pair| pair[1] > pair[0]));
     }
 }

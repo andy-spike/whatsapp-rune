@@ -4,7 +4,6 @@ use rune::tok::TextStyle;
 use rune::{Color, El, Icon, Image, Key, LoopSpec, SurfaceFit, col, el, icon, row, text};
 use rune_kit::{PreviewFrame, Progress, Spinner, glyphs};
 
-use crate::bridge::UiCommand;
 use crate::domain::{MediaMeta, MediaStatus, MessageItem, MessageKind};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{
@@ -120,10 +119,7 @@ fn download(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
     let chat = msg.chat_id.clone();
     let message_id = msg.id.clone();
     move |s: &mut AppUiState| {
-        s.dispatch(UiCommand::DownloadMedia {
-            chat: chat.clone(),
-            message_id: message_id.clone(),
-        })
+        s.request_media_download(chat.clone(), message_id.clone());
     }
 }
 
@@ -142,6 +138,40 @@ pub(crate) fn load_image_scaled(s: &AppUiState, path: &Path, size_pt: f32, scale
     let image = cache.file_scaled(path, size_pt, scale);
     s.pin_image(&image);
     Some(image)
+}
+
+pub(crate) fn image_decode_state(
+    s: &AppUiState,
+    msg: &MessageItem,
+    media_max_w: f32,
+    scale: f32,
+) -> u8 {
+    let Some(cache) = s.image_cache.as_ref() else {
+        return 0;
+    };
+    let (media, size_pt) = match &msg.kind {
+        MessageKind::Image { media, .. } => (
+            media,
+            IMAGE_MAX.0.min(media_max_w.max(140.0)).max(IMAGE_MAX.1),
+        ),
+        MessageKind::Sticker { media } => (media, STICKER_MAX.min(media_max_w.max(140.0))),
+        _ => return 0,
+    };
+    if media.status != MediaStatus::Ready {
+        return 0;
+    }
+    let Some(path) = ready_path(s, media) else {
+        return 0;
+    };
+    let image = cache.file_scaled(path, size_pt, scale);
+    s.pin_image(&image);
+    if image.size().is_some() {
+        2
+    } else if image.error().is_some() {
+        3
+    } else {
+        1
+    }
 }
 
 fn load_image_full(s: &AppUiState, path: &Path) -> Option<Image> {
@@ -179,6 +209,15 @@ fn scrim_pill() -> El {
         .fill(Color::BLACK.alpha(0.5))
 }
 
+fn decode_spinner(t: &WhatsAppTheme, msg: &MessageItem) -> El {
+    el().key(format!("media-decoding/{}", msg.id))
+        .size(36.0, 36.0)
+        .radius(18.0)
+        .center()
+        .fill(Color::BLACK.alpha(0.55))
+        .child(Spinner::new().size(16.0).color(Color::WHITE).build(&t.kit))
+}
+
 fn status_overlay(
     s: &AppUiState,
     msg: &MessageItem,
@@ -187,23 +226,22 @@ fn status_overlay(
 ) -> Option<El> {
     match &media.status {
         MediaStatus::Ready if ready_path(s, media).is_some() => None,
-        MediaStatus::Downloading(p) => Some(
-            col()
-                .center()
-                .gap(6.0)
-                .child(
-                    el().size(44.0, 44.0)
-                        .radius(22.0)
-                        .center()
-                        .fill(Color::BLACK.alpha(0.5))
-                        .child(Spinner::new().size(20.0).color(Color::WHITE).build(&t.kit)),
-                )
-                .child(
-                    text(format!("{:.0}%", p.clamp(0.0, 1.0) * 100.0))
-                        .font(META)
-                        .color(Color::WHITE),
-                ),
-        ),
+        MediaStatus::Downloading(p) => {
+            let label = if *p > 0.005 {
+                format!("{:.0}%", p.clamp(0.0, 1.0) * 100.0)
+            } else {
+                "Downloading".to_owned()
+            };
+            Some(
+                scrim_pill()
+                    .key(format!("media-loading/{}", msg.id))
+                    .fill(Color::BLACK.alpha(0.60))
+                    .px(14.0)
+                    .gap(8.0)
+                    .child(Spinner::new().size(16.0).color(Color::WHITE).build(&t.kit))
+                    .child(text(label).font(PILL).color(Color::WHITE)),
+            )
+        }
         MediaStatus::Failed(_) => Some(
             scrim_pill()
                 .key(format!("media-retry/{}", msg.id))
@@ -233,9 +271,14 @@ fn progress_strip(t: &WhatsAppTheme, media: &MediaMeta) -> Option<El> {
     let MediaStatus::Downloading(p) = media.status else {
         return None;
     };
+    let value = if p > 0.005 {
+        Some(p.clamp(0.0, 1.0))
+    } else {
+        None
+    };
     Some(
         el().pin(Some(10.0), None, Some(10.0), Some(8.0))
-            .child(Progress::new(Some(p.clamp(0.0, 1.0))).build(&t.kit)),
+            .child(Progress::new(value).build(&t.kit)),
     )
 }
 
@@ -310,6 +353,13 @@ fn image_frame(
         }
         tile = tile.child(overlay);
     }
+    if ready.is_some()
+        && image
+            .as_ref()
+            .is_some_and(|img| img.size().is_none() && img.error().is_none())
+    {
+        tile = tile.child(decode_spinner(t, msg));
+    }
     if let Some(strip) = progress_strip(t, media) {
         tile = tile.child(strip);
     }
@@ -319,6 +369,15 @@ fn image_frame(
             .label("View photo")
             .cursor(rune::Cursor::Pointer)
             .on_press(open_lightbox(msg, path, caption.clone()));
+    } else if matches!(
+        media.status,
+        MediaStatus::NotDownloaded | MediaStatus::Failed(_)
+    ) {
+        tile = tile
+            .role("button")
+            .label("Download photo")
+            .cursor(rune::Cursor::Pointer)
+            .on_press(download(msg));
     }
     tile
 }
@@ -331,9 +390,11 @@ fn sticker_frame(
     scale: f32,
     max_side: f32,
 ) -> El {
-    let image = ready_path(s, media)
-        .or(media.thumbnail_path.as_ref())
-        .and_then(|p| load_image_scaled(s, p, max_side, scale));
+    let ready_file = ready_path(s, media).cloned();
+    let ready = ready_file.is_some();
+    let image = ready_file
+        .or_else(|| media.thumbnail_path.clone())
+        .and_then(|p| load_image_scaled(s, &p, max_side, scale));
     let size = fit_box(
         natural_size(media, image.as_ref()),
         (max_side, max_side),
@@ -343,7 +404,6 @@ fn sticker_frame(
         .key(format!("media/{}", msg.id))
         .size(size.0, size.1)
         .center();
-    let ready = ready_path(s, media).is_some();
     match &image {
         Some(img) => {
             tile = tile.child(
@@ -363,8 +423,30 @@ fn sticker_frame(
                 .border(1.0, t.bubble_border);
         }
     }
+    if ready
+        && image
+            .as_ref()
+            .is_some_and(|img| img.size().is_none() && img.error().is_none())
+    {
+        tile = tile.child(decode_spinner(t, msg));
+    }
     if let Some(overlay) = status_overlay(s, msg, t, media) {
         tile = tile.child(overlay);
+    }
+    if let Some(strip) = progress_strip(t, media) {
+        tile = tile.child(strip);
+    }
+    if !ready
+        && matches!(
+            media.status,
+            MediaStatus::NotDownloaded | MediaStatus::Failed(_)
+        )
+    {
+        tile = tile
+            .role("button")
+            .label("Download sticker")
+            .cursor(rune::Cursor::Pointer)
+            .on_press(download(msg));
     }
     tile
 }
@@ -441,7 +523,10 @@ fn video_frame(
             .label("Play video")
             .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut AppUiState| open_external(s, &path)),
-        None if matches!(media.status, MediaStatus::NotDownloaded) => tile
+        None if matches!(
+            media.status,
+            MediaStatus::NotDownloaded | MediaStatus::Failed(_)
+        ) => tile
             .role("button")
             .label("Download video")
             .cursor(rune::Cursor::Pointer)
@@ -495,8 +580,6 @@ fn audio_play_button(
             .center()
             .role("button")
             .label("Downloading")
-            .cursor(rune::Cursor::Pointer)
-            .on_press(download(msg))
             .child(Spinner::new().size(18.0).build(&t.kit)),
         _ if ready => {
             let chat = msg.chat_id.clone();
@@ -589,9 +672,18 @@ fn audio_card(
             .map(format_duration)
             .unwrap_or_else(|| "--:--".into())
     };
-    let meta_label = match media.size_bytes {
-        Some(size) if !ready => format!("{length} · {}", format_file_size(size)),
-        _ => length,
+    let meta_label = match &media.status {
+        MediaStatus::Downloading(p) => {
+            if *p > 0.005 {
+                format!("Downloading {:.0}%", p.clamp(0.0, 1.0) * 100.0)
+            } else {
+                "Downloading…".to_owned()
+            }
+        }
+        _ => match media.size_bytes {
+            Some(size) if !ready => format!("{length} · {}", format_file_size(size)),
+            _ => length,
+        },
     };
     let meta = text(meta_label).font(META).color(t.bubble_meta);
 
@@ -656,16 +748,22 @@ fn document_card(
         icon_disc(key, 34.0, label, glyph, 16.0, color).border(1.5, color.alpha(0.55))
     };
     let trailing = match &media.status {
-        MediaStatus::Downloading(p) => col()
-            .w(44.0)
-            .center()
-            .gap(3.0)
-            .child(Spinner::new().size(16.0).build(&t.kit))
-            .child(
-                text(format!("{:.0}%", p.clamp(0.0, 1.0) * 100.0))
-                    .font(META)
-                    .color(t.text_secondary),
-            ),
+        MediaStatus::Downloading(p) => {
+            let mut busy = col().w(44.0).center().gap(3.0).child(
+                Spinner::new()
+                    .size(16.0)
+                    .build(&t.kit)
+                    .key(format!("media-loading/{}", msg.id)),
+            );
+            if *p > 0.005 {
+                busy = busy.child(
+                    text(format!("{:.0}%", p.clamp(0.0, 1.0) * 100.0))
+                        .font(META)
+                        .color(t.text_secondary),
+                );
+            }
+            busy
+        }
         _ if ready.is_some() => row()
             .key(format!("document-open/{}", msg.id))
             .h(28.0)
@@ -689,6 +787,24 @@ fn document_card(
         )
         .on_press(download(msg)),
     };
+    let meta_label = match &media.status {
+        MediaStatus::Downloading(p) => {
+            if *p > 0.005 {
+                format!("Downloading {:.0}%", p.clamp(0.0, 1.0) * 100.0)
+            } else {
+                "Downloading…".to_owned()
+            }
+        }
+        _ => meta.join(" · "),
+    };
+    let progress_value = match &media.status {
+        MediaStatus::Downloading(p) => Some(if *p > 0.005 {
+            Some(p.clamp(0.0, 1.0))
+        } else {
+            None
+        }),
+        _ => None,
+    };
     let badge = col()
         .size(38.0, 46.0)
         .radius(6.0)
@@ -698,6 +814,25 @@ fn document_card(
         .border(1.0, t.accent.alpha(0.22))
         .child(icon(&DOCUMENT_ICON, 18.0).color(t.accent))
         .child(text(ext).font(BADGE).color(t.accent));
+    let mut info = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(3.0)
+        .child(
+            text(file_name.to_owned())
+                .font(FILE_NAME)
+                .color(t.text)
+                .truncate_middle(),
+        )
+        .child(text(meta_label).font(META).color(t.bubble_meta));
+    if let Some(value) = progress_value {
+        info = info.child(
+            Progress::new(value)
+                .build(&t.kit)
+                .key(format!("media-progress/{}", msg.id)),
+        );
+    }
     let mut card = row()
         .key(format!("document/{}", msg.id))
         .w(card_w)
@@ -708,20 +843,7 @@ fn document_card(
         .fill(t.text.alpha(if t.dark { 0.07 } else { 0.05 }))
         .border(1.0, t.bubble_border)
         .child(badge)
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    text(file_name.to_owned())
-                        .font(FILE_NAME)
-                        .color(t.text)
-                        .truncate_middle(),
-                )
-                .child(text(meta.join(" · ")).font(META).color(t.bubble_meta)),
-        )
+        .child(info)
         .child(trailing);
     if let Some(path) = ready {
         card = card
@@ -935,73 +1057,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
 
 #[cfg(test)]
 mod tests {
-    use rune::{Env, KeyEvent, Runtime};
-
     use super::*;
-    use crate::domain::{ChatId, MessageId, ReceiptState, UserId};
-
-    const CHAT: &str = "1555@s.whatsapp.net";
-
-    fn msg(id: &str, kind: MessageKind) -> MessageItem {
-        MessageItem {
-            id: MessageId::new(id),
-            chat_id: ChatId::new(CHAT),
-            sender_id: UserId::new(CHAT),
-            sender_name: "Ana".into(),
-            outgoing: false,
-            timestamp: 1_700_000_000,
-            kind,
-            reply_to: None,
-            reactions: Vec::new(),
-            receipt: ReceiptState::Read,
-            edited: false,
-            deleted: false,
-            starred: false,
-            forwarded: false,
-        }
-    }
-
-    fn meta(status: MediaStatus, path: Option<&str>) -> MediaMeta {
-        MediaMeta {
-            mime_type: "image/jpeg".into(),
-            size_bytes: Some(240_000),
-            width: Some(1600),
-            height: Some(1200),
-            local_path: path.map(PathBuf::from),
-            thumbnail_path: None,
-            status,
-            remote_ref: None,
-        }
-    }
-
-    fn view(s: &AppUiState, _cx: &mut rune::Cx<AppUiState>) -> El {
-        let t = WhatsAppTheme::new(true);
-        let mut layer = Vec::new();
-        let mut body = col().w_full().gap(12.0).padding(16.0);
-        if let Some(list) = s.messages.get(&ChatId::new(CHAT)) {
-            for m in list {
-                body = body.child(rich_media_body(m, s, &t));
-            }
-        }
-        lightbox_overlay(s, &t, &mut layer);
-        let mut root = col().w_full().h_full().child(body.grow(1.0));
-        if s.recording_voice {
-            root = root.child(voice_recording_bar(s, &t));
-        }
-        root.children(layer)
-    }
-
-    fn runtime(messages: Vec<MessageItem>) -> Runtime<AppUiState> {
-        let mut s = AppUiState::default();
-        s.messages.insert(ChatId::new(CHAT), messages);
-        let mut rt = Runtime::new(s, view, (1000.0, 1800.0), Env::new(true, 1.0));
-        rt.frame(0.0);
-        rt
-    }
-
-    fn has(rt: &Runtime<AppUiState>, key: &str) -> bool {
-        rt.find(key).is_some()
-    }
 
     #[test]
     fn fit_box_respects_bounds_and_aspect() {
@@ -1044,230 +1100,5 @@ mod tests {
             "FILE"
         );
         assert_eq!(extension_badge("slides.pptx", ""), "PPTX");
-    }
-
-    #[test]
-    fn renders_every_media_kind() {
-        let rt = runtime(vec![
-            msg(
-                "img-ready",
-                MessageKind::Image {
-                    media: meta(MediaStatus::Ready, Some("/nonexistent/photo.jpg")),
-                    caption: Some("*Sunset*".into()),
-                },
-            ),
-            msg(
-                "img-dl",
-                MessageKind::Image {
-                    media: meta(MediaStatus::NotDownloaded, None),
-                    caption: None,
-                },
-            ),
-            msg(
-                "img-progress",
-                MessageKind::Image {
-                    media: meta(MediaStatus::Downloading(0.4), None),
-                    caption: None,
-                },
-            ),
-            msg(
-                "img-failed",
-                MessageKind::Image {
-                    media: meta(MediaStatus::Failed("boom".into()), None),
-                    caption: None,
-                },
-            ),
-            msg(
-                "voice",
-                MessageKind::Audio {
-                    media: meta(MediaStatus::Ready, Some("/nonexistent/voice.ogg")),
-                    duration_secs: Some(83),
-                    ptt: true,
-                    waveform: vec![10, 40, 90, 60, 30],
-                },
-            ),
-            msg(
-                "doc",
-                MessageKind::Document {
-                    media: meta(MediaStatus::NotDownloaded, None),
-                    file_name: "Quarterly report.pdf".into(),
-                    caption: Some("Numbers".into()),
-                },
-            ),
-            msg(
-                "vid",
-                MessageKind::Video {
-                    media: meta(MediaStatus::Ready, Some("/nonexistent/clip.mp4")),
-                    caption: None,
-                    duration_secs: Some(65),
-                },
-            ),
-            msg(
-                "stk",
-                MessageKind::Sticker {
-                    media: meta(MediaStatus::NotDownloaded, None),
-                },
-            ),
-        ]);
-        for key in [
-            "media/img-ready",
-            "media/img-dl",
-            "media-download/img-dl",
-            "media/img-progress",
-            "media-retry/img-failed",
-            "audio/voice",
-            "audio-play/voice",
-            "audio-wave/voice",
-            "document/doc",
-            "media-download/doc",
-            "media/vid",
-            "media/stk",
-            "media-download/stk",
-        ] {
-            assert!(has(&rt, key), "missing {key}");
-        }
-        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
-        for want in [
-            "Sunset",
-            "1:23",
-            "1:05",
-            "Quarterly report.pdf",
-            "40%",
-            "Retry",
-        ] {
-            assert!(
-                texts.iter().any(|t| t.contains(want)),
-                "missing text {want}"
-            );
-        }
-    }
-
-    #[test]
-    fn clicks_open_lightbox_download_and_toggle_audio() {
-        let mut rt = runtime(vec![
-            msg(
-                "img-ready",
-                MessageKind::Image {
-                    media: meta(MediaStatus::Ready, Some("/nonexistent/photo.jpg")),
-                    caption: Some("hi".into()),
-                },
-            ),
-            msg(
-                "img-dl",
-                MessageKind::Image {
-                    media: meta(MediaStatus::NotDownloaded, None),
-                    caption: None,
-                },
-            ),
-            msg(
-                "voice",
-                MessageKind::Audio {
-                    media: meta(MediaStatus::Ready, Some("/nonexistent/voice.ogg")),
-                    duration_secs: Some(5),
-                    ptt: true,
-                    waveform: Vec::new(),
-                },
-            ),
-        ]);
-
-        rt.click("media-download/img-dl");
-        assert!(matches!(
-            rt.state.dispatched_commands.as_slice(),
-            [UiCommand::DownloadMedia { message_id, .. }] if message_id.as_str() == "img-dl"
-        ));
-
-        rt.click("audio-play/voice");
-        assert_eq!(
-            rt.state.playing_audio,
-            Some((ChatId::new(CHAT), MessageId::new("voice")))
-        );
-        assert!(!rt.state.audio_paused);
-        rt.frame(0.1);
-        rt.click("audio-play/voice");
-        assert_eq!(
-            rt.state.playing_audio,
-            Some((ChatId::new(CHAT), MessageId::new("voice")))
-        );
-        assert!(rt.state.audio_paused);
-        rt.frame(0.1);
-        rt.click("audio-play/voice");
-        assert!(!rt.state.audio_paused);
-
-        rt.click("media/img-ready");
-        let lb = rt.state.lightbox.clone().expect("lightbox opens");
-        assert_eq!(lb.message_id.as_str(), "img-ready");
-        assert_eq!(lb.path, PathBuf::from("/nonexistent/photo.jpg"));
-        assert_eq!(lb.caption.as_deref(), Some("hi"));
-    }
-
-    #[test]
-    fn lightbox_opens_and_closes() {
-        let mut rt = runtime(Vec::new());
-        assert!(!has(&rt, LIGHTBOX_KEY));
-        let open = |rt: &mut Runtime<AppUiState>| {
-            rt.update(|s, _| {
-                s.lightbox = Some(LightboxState {
-                    chat_id: ChatId::new(CHAT),
-                    message_id: MessageId::new("img"),
-                    path: PathBuf::from("/nonexistent/photo.jpg"),
-                    caption: Some("Beach day".into()),
-                })
-            });
-            rt.frame(0.2);
-        };
-
-        open(&mut rt);
-        assert!(has(&rt, LIGHTBOX_KEY));
-        assert!(has(&rt, LIGHTBOX_OPEN_KEY));
-        assert!(has(&rt, "lightbox-caption"));
-        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
-        assert!(texts.iter().any(|t| t == "photo.jpg"));
-        assert!(texts.iter().any(|t| t == "100%"));
-
-        rt.click(LIGHTBOX_CLOSE_KEY);
-        assert!(rt.state.lightbox.is_none());
-
-        open(&mut rt);
-        rt.key(KeyEvent::from(Key::Escape));
-        rt.frame(0.3);
-        assert!(rt.state.lightbox.is_none());
-    }
-
-    #[test]
-    fn decodes_through_the_image_cache_without_panicking() {
-        let mut rt = runtime(vec![msg(
-            "img",
-            MessageKind::Image {
-                media: meta(MediaStatus::Ready, Some("/nonexistent/photo.jpg")),
-                caption: None,
-            },
-        )]);
-        rt.update(|s, _| s.image_cache = Some(rune::ImageCache::new(std::sync::Arc::new(|| {}))));
-        rt.frame(0.1);
-        assert!(has(&rt, "media/img"));
-        rt.click("media/img");
-        rt.frame(0.2);
-        assert!(has(&rt, "lightbox-image"));
-    }
-
-    #[test]
-    fn voice_bar_renders_and_cancel_resets() {
-        let mut rt = runtime(Vec::new());
-        rt.update(|s, _| {
-            s.recording_voice = true;
-            s.recording_elapsed_secs = 7.4;
-            s.recording_level.set(0.6);
-        });
-        rt.frame(0.1);
-        assert!(has(&rt, VOICE_BAR_KEY));
-        assert!(has(&rt, "voice-level"));
-        assert!(has(&rt, VOICE_SEND_KEY));
-        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
-        assert!(texts.iter().any(|t| t == "0:07"));
-
-        rt.click(VOICE_CANCEL_KEY);
-        assert!(!rt.state.recording_voice);
-        assert_eq!(rt.state.voice_recording_action, VoiceRecordingAction::Cancel);
-        assert_eq!(rt.state.recording_level.get(), 0.0);
     }
 }

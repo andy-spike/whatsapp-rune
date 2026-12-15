@@ -695,68 +695,6 @@ mod tests {
     }
 
     #[test]
-    fn clearing_search_keeps_the_field_focused() {
-        let mut s = AppUiState {
-            search_input: TextEdit::new("ada"),
-            search_active: true,
-            ..AppUiState::default()
-        };
-        s.search_input.focused = true;
-        clear_search(&mut s);
-        assert!(s.search_input.text.is_empty());
-        assert!(s.search_input.focused);
-        assert!(!s.search_active);
-    }
-
-    #[test]
-    fn filter_pill_dispatches_load_chats() {
-        let mut rt = runtime(state_with_chats());
-        rt.click("filter-unread");
-        assert_eq!(rt.state.filter, ChatFilter::Unread);
-        assert_eq!(
-            rt.state.dispatched_commands,
-            vec![UiCommand::LoadChats {
-                filter: ChatFilter::Unread
-            }]
-        );
-        assert!(rt.find("chat-alice@s.whatsapp.net").is_some());
-        assert!(rt.find("chat-team@g.us").is_none());
-
-        rt.click("filter-archived");
-        assert_eq!(rt.state.filter, ChatFilter::Archived);
-        assert!(rt.find("chat-old@s.whatsapp.net").is_some());
-        assert!(rt.find("chat-alice@s.whatsapp.net").is_none());
-    }
-
-    #[test]
-    fn clicking_a_row_selects_the_chat_and_loads_history() {
-        let mut rt = runtime(state_with_chats());
-        rt.click("chat-alice@s.whatsapp.net");
-        let alice = ChatId::new("alice@s.whatsapp.net");
-        assert_eq!(rt.state.active_chat, Some(alice.clone()));
-        assert_eq!(rt.state.chats[0].unread_count, 0);
-        let cmds = &rt.state.dispatched_commands;
-        assert!(cmds.contains(&UiCommand::MarkRead { chat: alice.clone() }));
-        assert!(cmds.contains(&UiCommand::OpenChat { chat: alice.clone() }));
-        assert!(cmds.contains(&UiCommand::LoadMessages {
-            chat: alice,
-            before: None,
-            limit: crate::ui::state::DEFAULT_MESSAGE_PAGE_SIZE,
-        }));
-    }
-
-    #[test]
-    fn right_click_opens_the_chat_context_menu() {
-        let mut rt = runtime(state_with_chats());
-        let (x, y) = rt.find("chat-team@g.us").expect("team row");
-        rt.secondary_down(x, y);
-        rt.secondary_up(x, y);
-        rt.frame(1.0 / 60.0);
-        let menu = rt.state.context_menu.as_ref().expect("context menu open");
-        assert_eq!(menu.target, ContextMenuTarget::Chat(ChatId::new("team@g.us")));
-    }
-
-    #[test]
     fn virtualizes_a_thousand_chats() {
         let mut s = state_with_chats();
         s.chats = (0..1_000)
@@ -765,24 +703,6 @@ mod tests {
         let rt = runtime(s);
         assert!(rt.find("chat-c0@s.whatsapp.net").is_some());
         assert!(rt.find("chat-c999@s.whatsapp.net").is_none(), "far rows stay unbuilt");
-    }
-
-    #[test]
-    fn settings_and_switcher_buttons_toggle_state() {
-        let mut rt = runtime(state_with_chats());
-        rt.click("open-settings");
-        assert!(rt.state.settings_open);
-        rt.click("open-switcher");
-        assert!(rt.state.quick_switcher_open);
-    }
-
-    #[test]
-    fn empty_filter_shows_empty_state() {
-        let mut s = state_with_chats();
-        s.chats.retain(|c| !c.archived);
-        s.filter = ChatFilter::Archived;
-        let rt = runtime(s);
-        assert!(rt.find("chat-list-empty").is_some());
     }
 
     #[test]

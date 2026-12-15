@@ -525,6 +525,7 @@ impl Worker {
         if !lock(&self.downloads).insert(key.clone()) {
             return;
         }
+        actions::mark_downloading(&self.core, &chat, &message_id, auto);
         let downloads = self.downloads.clone();
         let permits = self.download_permits.clone();
         let job = actions::download(self.core.clone(), self.client(), chat, message_id, auto);

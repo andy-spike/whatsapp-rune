@@ -1631,11 +1631,7 @@ fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
     if let Some(media) = kind.media_mut() {
         media.local_path = row.get::<_, Option<String>>(12)?.map(Into::into);
         media.thumbnail_path = row.get::<_, Option<String>>(13)?.map(Into::into);
-        let status: MediaStatus = from_json_opt(row.get(14)?)?.unwrap_or_default();
-        media.status = match status {
-            MediaStatus::Downloading(_) => MediaStatus::NotDownloaded,
-            other => other,
-        };
+        media.status = from_json_opt(row.get(14)?)?.unwrap_or_default();
     }
     Ok(MessageItem {
         chat_id: ChatId(row.get(0)?),
@@ -2302,6 +2298,38 @@ mod tests {
             .unwrap();
         assert_eq!(real.last_message_ts, 1_000);
         assert_eq!(real.last_message_preview, "real reply");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn downloading_media_status_round_trips_while_live_and_resets_on_reopen() {
+        let dir = std::env::temp_dir().join(format!("wr-downloading-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            store.upsert_message(&image("1", "cat")).unwrap();
+            assert!(
+                store
+                    .update_media(
+                        &c(),
+                        &m("1"),
+                        &MediaStatus::Downloading(0.35),
+                        None,
+                        None
+                    )
+                    .unwrap()
+            );
+            let saved = store.get_message(&c(), &m("1")).unwrap().unwrap();
+            assert_eq!(
+                saved.kind.media().unwrap().status,
+                MediaStatus::Downloading(0.35)
+            );
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        let saved = reopened.get_message(&c(), &m("1")).unwrap().unwrap();
+        assert_eq!(saved.kind.media().unwrap().status, MediaStatus::NotDownloaded);
+        drop(reopened);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

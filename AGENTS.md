@@ -10,6 +10,9 @@
   - `target/debug/whatsapp-rune --snap <path.png> --scene <name> --settle`
   - `target/debug/whatsapp-rune --tree <path.json> --scene <name> --settle`
 - **No comments in code:** Do not write comments of any kind (`//`, `/* ... */`, `///`, or `//!`) anywhere in the codebase. Code is the documentation; keep names, types, and structure self-explanatory instead.
+- **Testing philosophy:** Focus tests on invariants, risk, and workflow boundaries—not every function or widget.
+  - **Always test:** data integrity & SQLite migrations (`src/storage/`), WhatsApp protocol/sync/LID/durability rules (`src/whatsapp/`), OS/security/privacy invariants (`src/media/`, `src/desktop/`), pure parsing/formatting/ranking logic (`src/ui/format.rs`, pure helpers), and end-to-end state/workflow flows (`tests/e2e_app.rs`, `src/ui/state.rs`, `app::demo::tests::every_scene_renders`).
+  - **Do not test:** trivial UI button/switch/pill wiring ("clicking X dispatches Y"), element keys, copy/label text, or one-off dependency/scaffolding smoke tests. Verify visual and interactive UI behavior with Rune's `--snap` / `--tree` / `--script` tooling instead.
 - **Verification before finishing changes:** Keep `rune check --pins-only`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` green.
 - **Core invariants:**
   - Never log `UiCommand`, `BackendEvent`, or `AuthPrompt` with `{:?}` (contains message text and pairing secrets).

@@ -723,10 +723,10 @@ fn emoji_grid(query: &str, category: usize, t: &WhatsAppTheme) -> El {
 
 #[cfg(test)]
 mod tests {
-    use rune::{Env, KeyEvent, Mods, Runtime, TextEdit};
+    use rune::{Env, Runtime, TextEdit};
 
     use super::*;
-    use crate::domain::{ChatId, MessageId, QuotedMessage};
+    use crate::domain::ChatId;
 
     fn view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         let t = WhatsAppTheme::new(true);
@@ -757,159 +757,6 @@ mod tests {
         rt.elements()
             .iter()
             .any(|e| e.key.as_deref() == Some(key) && !e.exiting)
-    }
-
-    #[test]
-    fn send_button_dispatches_send_text_and_clears() {
-        let mut s = state();
-        s.composer_draft = TextEdit::new("  hello *world*  ");
-        s.reply_to = Some(QuotedMessage {
-            message_id: MessageId::new("Q1"),
-            sender_name: "Ana".into(),
-            preview: "hi".into(),
-        });
-        let mut rt = runtime(s);
-        assert!(!has_key(&rt, MIC_BUTTON_KEY));
-        rt.click(SEND_BUTTON_KEY);
-        rt.frame(0.0);
-        let s = &rt.state;
-        assert_eq!(
-            s.dispatched_commands.last(),
-            Some(&UiCommand::SendText {
-                chat: ChatId::new("1@s.whatsapp.net"),
-                text: "hello *world*".into(),
-                reply_to: Some(MessageId::new("Q1")),
-            })
-        );
-        assert!(s.composer_draft.text.is_empty());
-        assert!(s.reply_to.is_none());
-        assert!(has_key(&rt, MIC_BUTTON_KEY));
-    }
-
-    #[test]
-    fn typing_and_enter_submits() {
-        let mut rt = runtime(state());
-        rt.update(|_, tx| tx.focus(COMPOSER_INPUT_KEY, false));
-        rt.frame(0.0);
-        for c in "hey".chars() {
-            rt.key(KeyEvent {
-                key: Key::Text(c.to_string()),
-                mods: Mods::default(),
-            });
-            rt.frame(0.0);
-        }
-        assert_eq!(rt.state.composer_draft.text, "hey");
-        assert!(rt.state.dispatched_commands.iter().any(|c| matches!(
-            c,
-            UiCommand::SetTyping {
-                state: PresenceState::Composing,
-                ..
-            }
-        )));
-        rt.key(KeyEvent {
-            key: Key::Enter,
-            mods: Mods::default(),
-        });
-        rt.frame(0.0);
-        assert!(
-            rt.state
-                .dispatched_commands
-                .iter()
-                .any(|c| matches!(c, UiCommand::SendText { text, .. } if text == "hey"))
-        );
-        assert!(rt.state.composer_draft.text.is_empty());
-        assert!(matches!(
-            rt.state.dispatched_commands.last(),
-            Some(UiCommand::SetTyping {
-                state: PresenceState::Available,
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn empty_draft_does_not_send() {
-        let mut s = state();
-        s.composer_draft = TextEdit::new("   ");
-        assert!(!submit_composer(&mut s));
-        assert!(s.dispatched_commands.is_empty());
-    }
-
-    #[test]
-    fn edit_submits_edit_message() {
-        let mut s = state();
-        let chat = ChatId::new("1@s.whatsapp.net");
-        s.editing_message = Some((chat.clone(), MessageId::new("M9")));
-        s.composer_draft = TextEdit::new("fixed");
-        assert!(submit_composer(&mut s));
-        assert_eq!(
-            s.dispatched_commands,
-            vec![UiCommand::EditMessage {
-                chat,
-                message_id: MessageId::new("M9"),
-                text: "fixed".into()
-            }]
-        );
-        assert!(s.editing_message.is_none());
-    }
-
-    #[test]
-    fn reply_banner_dismisses() {
-        let mut s = state();
-        s.reply_to = Some(QuotedMessage {
-            message_id: MessageId::new("Q1"),
-            sender_name: "Ana".into(),
-            preview: "see you".into(),
-        });
-        let mut rt = runtime(s);
-        assert!(has_key(&rt, "composer/banner"));
-        rt.click(BANNER_CLOSE_KEY);
-        rt.frame(0.0);
-        assert!(rt.state.reply_to.is_none());
-        rt.frame(1.0);
-        assert!(!has_key(&rt, "composer/banner"));
-    }
-
-    #[test]
-    fn edit_banner_cancel_clears_draft() {
-        let mut s = state();
-        s.editing_message = Some((ChatId::new("1@s.whatsapp.net"), MessageId::new("M1")));
-        s.composer_draft = TextEdit::new("old text");
-        let mut rt = runtime(s);
-        rt.click(BANNER_CLOSE_KEY);
-        rt.frame(0.0);
-        assert!(rt.state.editing_message.is_none());
-        assert!(rt.state.composer_draft.text.is_empty());
-    }
-
-    #[test]
-    fn emoji_picker_inserts_into_draft() {
-        let mut s = state();
-        s.composer_draft = TextEdit::new("Hi ");
-        s.composer_draft.set_caret(3);
-        let mut rt = runtime(s);
-        rt.click(EMOJI_BUTTON_KEY);
-        for _ in 0..3 {
-            rt.frame(0.5);
-        }
-        assert!(rt.state.emoji_picker_open);
-        rt.click("emoji/😀");
-        rt.frame(0.0);
-        assert_eq!(rt.state.composer_draft.text, "Hi 😀");
-
-        rt.update(|s, _| s.emoji_search = TextEdit::new("pizza"));
-        rt.frame(0.0);
-        assert!(has_key(&rt, "emoji/🍕"));
-        assert!(!has_key(&rt, "emoji/😀"));
-    }
-
-    #[test]
-    fn mic_toggles_recording() {
-        let mut rt = runtime(state());
-        rt.click(MIC_BUTTON_KEY);
-        rt.frame(0.0);
-        assert!(rt.state.recording_voice);
-        assert!(has_key(&rt, crate::ui::media::VOICE_BAR_KEY));
     }
 
     #[test]

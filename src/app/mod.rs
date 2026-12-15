@@ -591,12 +591,10 @@ impl DesktopRuntime {
                 let target = (chat.clone(), id.clone());
                 if self.download_requested.as_ref() != Some(&target) {
                     self.download_requested = Some(target);
-                    s.dispatch(UiCommand::DownloadMedia {
-                        chat,
-                        message_id: id,
-                    });
+                    s.request_media_download(chat, id)
+                } else {
+                    false
                 }
-                false
             }
         }
     }

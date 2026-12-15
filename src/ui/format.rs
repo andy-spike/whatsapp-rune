@@ -371,10 +371,30 @@ pub static EMOJI_ICON: Icon = Icon {
     view: 24.0,
     body: r#"<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8.2 14.2a4.6 4.6 0 0 0 7.6 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="9" cy="9.8" r="1.2" fill="currentColor"/><circle cx="15" cy="9.8" r="1.2" fill="currentColor"/>"#,
 };
-pub static REPLY_ICON: Icon = Icon {
-    name: "wa-reply",
+pub static FORWARD_ICON: Icon = Icon {
+    name: "wa-forward",
     view: 24.0,
-    body: r#"<path d="M9.5 14.5 4.5 9.5l5-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 9.5h9.5a5.5 5.5 0 0 1 5.5 5.5v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
+    body: r#"<path d="M14.5 14.5l5-5-5-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.5 9.5H10a5.5 5.5 0 0 0-5.5 5.5v4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
+};
+pub static EDIT_ICON: Icon = Icon {
+    name: "wa-edit",
+    view: 24.0,
+    body: r#"<path d="M15.2 5.3l3.5 3.5M4.5 19.5l1-4.2L16.3 4.5a1.4 1.4 0 0 1 2 0l1.2 1.2a1.4 1.4 0 0 1 0 2L8.7 18.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static ARCHIVE_ICON: Icon = Icon {
+    name: "wa-archive",
+    view: 24.0,
+    body: r#"<path d="M3.5 5.5h17v3.5h-17zM5 9v9a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 18V9M10 13h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static BELL_ICON: Icon = Icon {
+    name: "wa-bell",
+    view: 24.0,
+    body: r#"<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub static UNREAD_ICON: Icon = Icon {
+    name: "wa-unread",
+    view: 24.0,
+    body: r#"<path d="M13 4.6A8 8 0 1 0 19.4 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="18.5" cy="5.5" r="2.5" fill="currentColor"/>"#,
 };
 pub static INFO_ICON: Icon = Icon {
     name: "wa-info",

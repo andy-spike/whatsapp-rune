@@ -3,6 +3,7 @@
 - **Live watch-and-reload loop:** Whenever actively developing or iterating on this application, keep `rune dev --no-interactive` running as a background daemon (`IsDaemon: true`) so the user can see live UI/behavior updates on their desktop as changes are made.
   - Set `RUNE_DEV_JOBS=10` for faster rebuilds.
   - In headless agent shells where `WAYLAND_DISPLAY` and `DISPLAY` are unset, pass the active Wayland socket from `${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/wayland-*` (for example `WAYLAND_DISPLAY=wayland-1 DISPLAY=:0 RUNE_DEV_JOBS=10 rune dev --no-interactive`) so the window opens on the desktop.
+  - Prefix `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=65536`. Without it every hot patch fails with `cannot allocate memory in static TLS block` and the window silently keeps running stale code; check the log for `did not load` after edits.
   - With `dioxus-cli 0.7.10` (`dx`) installed, edits to function bodies inside `[dev] patch` globs in `rune.toml` hot-patch live without restarting or disconnecting WhatsApp; structural edits restart automatically while preserving active chat, filter, and draft state via `App::dev_state`.
 - **Fast headless UI verification:** Verify UI changes quickly without a display server using Rune's built-in tooling flags on `target/debug/whatsapp-rune`:
   - `target/debug/whatsapp-rune --list-scenes`

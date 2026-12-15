@@ -1,4 +1,4 @@
-use rune::{Cx, El, Key, KeyEvent, Tx, col, el, row};
+use rune::{Anim, Cx, El, Key, KeyEvent, Tx, col, el, row};
 use rune_kit::{IconButton, IconButtonVariant};
 
 use crate::domain::{AuthPrompt, ConnectionState};
@@ -6,12 +6,17 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::state::AppUiState;
 use crate::ui::{chat, composer, info_drawer, linking, media, menus, search, settings, sidebar};
 
-pub const SIDEBAR_WIDTH: f32 = 380.0;
+pub const SIDEBAR_MIN_WIDTH: f32 = 300.0;
+pub const SIDEBAR_MAX_WIDTH: f32 = 380.0;
 pub const MIN_INLINE_CHAT_WIDTH: f32 = 360.0;
 pub const DROP_ZONE_KEY: &str = "chat-drop-zone";
 
+pub fn sidebar_width(win_w: f32) -> f32 {
+    (win_w * 0.3).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+}
+
 pub fn is_drawer_inline(win_w: f32) -> bool {
-    win_w >= SIDEBAR_WIDTH + info_drawer::DRAWER_WIDTH + 2.0 + MIN_INLINE_CHAT_WIDTH
+    win_w >= sidebar_width(win_w) + info_drawer::DRAWER_WIDTH + 2.0 + MIN_INLINE_CHAT_WIDTH
 }
 
 pub fn shows_linking(s: &AppUiState) -> bool {
@@ -41,6 +46,8 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         .h_full()
         .min_h(0.0)
         .fill(t.chat_bg)
+        .instant_changes()
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
         .child(body)
         .children(layer)
 }
@@ -84,6 +91,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
         center = center.on_drop_files(|s: &mut AppUiState, paths, _tx| send_dropped_files(s, paths));
     }
 
+    let (win_w, _) = cx.window_size();
     let mut shell = row()
         .key("shell")
         .w_full()
@@ -92,14 +100,13 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
         .min_h(0.0)
         .child(
             el().key("sidebar-pane")
-                .w(SIDEBAR_WIDTH)
+                .w(sidebar_width(win_w))
                 .h_full()
                 .min_h(0.0)
                 .child(sidebar::sidebar_view(s, t, cx)),
         )
         .child(el().w(1.0).h_full().fill(t.separator))
         .child(center);
-    let (win_w, _) = cx.window_size();
     let drawer_inline = is_drawer_inline(win_w);
     if let Some(drawer) = info_drawer::info_drawer_view(s, t) {
         if drawer_inline {
@@ -219,6 +226,14 @@ fn command_char(ev: &KeyEvent) -> Option<char> {
 }
 
 pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let handled = route_global_key(s, ev, tx);
+    if handled {
+        tx.instant();
+    }
+    handled
+}
+
+fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let m = ev.mods;
     let primary = m.cmd || m.ctrl;
 
@@ -256,6 +271,15 @@ pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool
                 toggle_settings(s);
                 return true;
             }
+            (digit @ '1'..='9', false) if !s.quick_switcher_open => {
+                let n = digit as usize - '1' as usize;
+                let order = sidebar::visible_chat_indices(s);
+                if let Some(&i) = order.get(n) {
+                    let target = s.chats[i].id.clone();
+                    s.select_chat(target);
+                }
+                return true;
+            }
             ('i', true) if !s.quick_switcher_open => {
                 if s.active_chat.is_some() {
                     let is_group = s.is_active_chat_group();
@@ -264,6 +288,20 @@ pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool
                 return true;
             }
             _ => {}
+        }
+    }
+
+    if primary && !m.alt && !s.quick_switcher_open {
+        let delta = match ev.key {
+            Key::Tab if m.shift => -1,
+            Key::Tab => 1,
+            Key::PageUp => -1,
+            Key::PageDown => 1,
+            _ => 0,
+        };
+        if delta != 0 {
+            step_active_chat(s, delta);
+            return true;
         }
     }
 
@@ -394,6 +432,23 @@ mod tests {
         assert!(close_topmost_overlay(&mut rt.state));
         assert!(!rt.state.info_drawer_open);
         assert!(!close_topmost_overlay(&mut rt.state));
+    }
+
+    #[test]
+    fn ctrl_tab_and_ctrl_digit_switch_chats() {
+        let mut rt = runtime(linked());
+        let ada = ChatId::new("1@s.whatsapp.net");
+        let bob = ChatId::new("2@s.whatsapp.net");
+        key(&mut rt, Key::Text("2".into()), ctrl());
+        assert_eq!(rt.state.active_chat, Some(bob.clone()));
+        key(&mut rt, Key::Tab, Mods { shift: true, ..ctrl() });
+        assert_eq!(rt.state.active_chat, Some(ada.clone()));
+        key(&mut rt, Key::Tab, ctrl());
+        assert_eq!(rt.state.active_chat, Some(bob));
+        key(&mut rt, Key::PageUp, ctrl());
+        assert_eq!(rt.state.active_chat, Some(ada));
+        key(&mut rt, Key::Text("9".into()), ctrl());
+        assert_eq!(rt.state.active_chat, Some(ChatId::new("1@s.whatsapp.net")));
     }
 
     #[test]

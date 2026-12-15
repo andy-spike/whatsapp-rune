@@ -60,10 +60,14 @@ rune dev
 | Keys | Action |
 |---|---|
 | `Ctrl+K` | Quick chat switcher (`↑`/`↓`, `Enter`) |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous chat (also `Ctrl+PgDn` / `Ctrl+PgUp`, `Alt+↓` / `Alt+↑`) |
+| `Ctrl+1` … `Ctrl+9` | Open the nth chat in the list |
+| `Ctrl+F` | Search in the open chat |
 | `Ctrl+,` | Settings |
 | `Ctrl+Shift+I` | Contact or group info |
 | `Enter` | Send message |
 | `Shift+Enter` | New line |
+| `↑` / `↓` in sidebar search | Move through results, `Enter` opens |
 | `Escape` | Close the topmost overlay, or cancel a reply or edit |
 
 ## Test and preview

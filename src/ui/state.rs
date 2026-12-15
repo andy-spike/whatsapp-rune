@@ -11,8 +11,11 @@ use crate::domain::{
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
+const PREFETCH_CHATS: usize = 8;
 pub const TOAST_LIFETIME_SECS: f64 = 4.0;
 const TOAST_WAKE_KEY: WakeKey = WakeKey::new(0x70A5_7E01);
+pub const HIGHLIGHT_HOLD_SECS: f64 = 1.6;
+const HIGHLIGHT_WAKE_KEY: WakeKey = WakeKey::new(0x4161_1E01);
 const PINNED_IMAGE_CAPACITY: usize = 256;
 
 #[derive(Default)]
@@ -117,17 +120,23 @@ pub struct AppUiState {
     pub search_request_id: u64,
     pub global_search_request_id: u64,
     pub search_hits: Vec<SearchHit>,
+    pub search_cursor: usize,
     pub quick_switcher_open: bool,
     pub quick_switcher_input: TextEdit,
     pub quick_switcher_index: usize,
 
     pub messages: HashMap<ChatId, Vec<MessageItem>>,
     pub history_loaded: HashSet<ChatId>,
+    pub history_prefetched: HashSet<ChatId>,
     pub viewing_around: HashSet<ChatId>,
     pub pending_around: Option<(ChatId, MessageId)>,
     pub has_more: HashMap<ChatId, bool>,
     pub loading_older: HashSet<ChatId>,
+    pub fetching_remote_history: HashSet<ChatId>,
+    pub remote_history_exhausted: HashSet<ChatId>,
     pub highlighted_message: Option<MessageId>,
+    pub highlight_since: Option<(MessageId, f64)>,
+    pub highlight_fading: Option<MessageId>,
     pub pending_reveal: Option<(ChatId, MessageId)>,
     pub pending_scroll_bottom: bool,
     pub pending_focus_composer: bool,
@@ -203,16 +212,22 @@ impl Default for AppUiState {
             search_request_id: 0,
             global_search_request_id: 0,
             search_hits: Vec::new(),
+            search_cursor: 0,
             quick_switcher_open: false,
             quick_switcher_input: TextEdit::default(),
             quick_switcher_index: 0,
             messages: HashMap::new(),
             history_loaded: HashSet::new(),
+            history_prefetched: HashSet::new(),
             viewing_around: HashSet::new(),
             pending_around: None,
             has_more: HashMap::new(),
             loading_older: HashSet::new(),
+            fetching_remote_history: HashSet::new(),
+            remote_history_exhausted: HashSet::new(),
             highlighted_message: None,
+            highlight_since: None,
+            highlight_fading: None,
             pending_reveal: None,
             pending_scroll_bottom: false,
             pending_focus_composer: false,
@@ -299,6 +314,26 @@ impl AppUiState {
             });
         }
         self.pending_scroll_bottom = true;
+    }
+
+    fn prefetch_top_chats(&mut self) {
+        let wanted: Vec<ChatId> = self
+            .chats
+            .iter()
+            .filter(|c| !c.archived)
+            .take(PREFETCH_CHATS)
+            .filter(|c| !self.history_loaded.contains(&c.id))
+            .filter(|c| !self.history_prefetched.contains(&c.id))
+            .map(|c| c.id.clone())
+            .collect();
+        for chat in wanted {
+            self.history_prefetched.insert(chat.clone());
+            self.dispatch(UiCommand::LoadMessages {
+                chat,
+                before: None,
+                limit: DEFAULT_MESSAGE_PAGE_SIZE,
+            });
+        }
     }
 
     pub fn invalidate_message_targets(&mut self, chat: &ChatId, id: Option<&MessageId>) {
@@ -664,6 +699,31 @@ impl AppUiState {
         removed
     }
 
+    pub fn expire_highlight(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let Some(id) = self.highlighted_message.clone().filter(|_| !self.chat_search.open) else {
+            self.highlight_since = None;
+            tx.cancel_wake(HIGHLIGHT_WAKE_KEY);
+            return false;
+        };
+        let started = match &self.highlight_since {
+            Some((held, at)) if *held == id => *at,
+            _ => {
+                self.highlight_since = Some((id.clone(), now));
+                now
+            }
+        };
+        let until = started + HIGHLIGHT_HOLD_SECS;
+        if now < until {
+            tx.wake_at_key(HIGHLIGHT_WAKE_KEY, until);
+            return false;
+        }
+        self.highlighted_message = None;
+        self.highlight_since = None;
+        self.highlight_fading = Some(id);
+        tx.cancel_wake(HIGHLIGHT_WAKE_KEY);
+        true
+    }
+
     pub fn dismiss_toast(&mut self, id: u64) {
         self.toasts.retain(|t| t.id != id);
     }
@@ -730,6 +790,31 @@ impl AppUiState {
         });
     }
 
+    pub fn request_remote_history(&mut self, chat_id: &ChatId) {
+        if self.connection != ConnectionState::Connected
+            || self.fetching_remote_history.contains(chat_id)
+            || self.remote_history_exhausted.contains(chat_id)
+        {
+            return;
+        }
+        let Some(oldest) = self
+            .messages
+            .get(chat_id)
+            .and_then(|list| list.first())
+            .map(|m| (m.id.clone(), m.outgoing, m.timestamp))
+        else {
+            return;
+        };
+        self.fetching_remote_history.insert(chat_id.clone());
+        self.dispatch(UiCommand::FetchRemoteHistory {
+            chat: chat_id.clone(),
+            oldest_id: oldest.0,
+            oldest_from_me: oldest.1,
+            oldest_timestamp: oldest.2,
+            count: DEFAULT_MESSAGE_PAGE_SIZE as u32,
+        });
+    }
+
     fn reset_account(&mut self) {
         let old = std::mem::take(self);
         *self = Self {
@@ -749,12 +834,22 @@ impl AppUiState {
     pub fn apply_event(&mut self, event: BackendEvent) -> bool {
         match event {
             BackendEvent::ConnectionChanged(state) => {
+                let cleared_remote = matches!(
+                    state,
+                    ConnectionState::Disconnected { .. } | ConnectionState::Unlinked
+                ) && !self.fetching_remote_history.is_empty();
+                if matches!(
+                    state,
+                    ConnectionState::Disconnected { .. } | ConnectionState::Unlinked
+                ) {
+                    self.fetching_remote_history.clear();
+                }
                 let auth_cleared = matches!(state, ConnectionState::Connected)
                     && !matches!(self.auth, AuthPrompt::None);
                 if auth_cleared {
                     self.auth = AuthPrompt::None;
                 }
-                if self.connection == state && !auth_cleared {
+                if self.connection == state && !auth_cleared && !cleared_remote {
                     return false;
                 }
                 self.connection = state;
@@ -789,6 +884,7 @@ impl AppUiState {
                     }
                 }
                 self.sort_chats();
+                self.prefetch_top_chats();
                 true
             }
             BackendEvent::ChatMerged { from, into } => {
@@ -808,6 +904,13 @@ impl AppUiState {
                 anchor,
                 messages,
             } => self.on_messages_around_loaded(chat, anchor, messages),
+            BackendEvent::RemoteHistoryFetched { chat, added } => {
+                self.fetching_remote_history.remove(&chat);
+                if added == 0 {
+                    self.remote_history_exhausted.insert(chat.clone());
+                }
+                self.active_chat.as_ref() == Some(&chat)
+            }
             BackendEvent::MessageUpserted(msg) => self.on_message_upserted(msg),
             BackendEvent::MessageRemoved { chat, message_id } => {
                 let visible = self.active_chat.as_ref() == Some(&chat);
@@ -934,6 +1037,8 @@ impl AppUiState {
             &mut self.history_loaded,
             &mut self.viewing_around,
             &mut self.manually_marked_unread,
+            &mut self.fetching_remote_history,
+            &mut self.remote_history_exhausted,
         ] {
             if set.remove(&from) {
                 set.insert(into_id.clone());
@@ -1056,9 +1161,12 @@ impl AppUiState {
         self.chats.retain(|c| c.id != chat_id);
         self.messages.remove(&chat_id);
         self.history_loaded.remove(&chat_id);
+        self.history_prefetched.remove(&chat_id);
         self.viewing_around.remove(&chat_id);
         self.has_more.remove(&chat_id);
         self.loading_older.remove(&chat_id);
+        self.fetching_remote_history.remove(&chat_id);
+        self.remote_history_exhausted.remove(&chat_id);
         self.drafts.remove(&chat_id);
         if self.playing_audio.as_ref().is_some_and(|(c, _)| c == &chat_id) {
             self.stop_audio_playback();
@@ -1541,6 +1649,57 @@ mod tests {
     }
 
     #[test]
+    fn jump_highlight_holds_then_fades_but_stays_during_chat_search() {
+        let view = |_: &AppUiState, _: &mut rune::Cx<AppUiState>| rune::el();
+        let mut rt = rune::Runtime::new(
+            AppUiState::default(),
+            view,
+            (100.0, 100.0),
+            rune::Env::new(true, 1.0),
+        );
+        let id = MessageId::new("m1");
+        rt.update(|s, tx| {
+            s.highlighted_message = Some(id.clone());
+            assert!(!s.expire_highlight(10.0, tx));
+            assert!(!s.expire_highlight(10.0 + HIGHLIGHT_HOLD_SECS - 0.1, tx));
+            assert!(s.expire_highlight(10.0 + HIGHLIGHT_HOLD_SECS, tx));
+            assert!(s.highlighted_message.is_none());
+            assert_eq!(s.highlight_fading, Some(id.clone()));
+
+            s.highlighted_message = Some(id.clone());
+            s.chat_search.open = true;
+            assert!(!s.expire_highlight(100.0, tx));
+            assert!(!s.expire_highlight(200.0, tx));
+            assert_eq!(s.highlighted_message, Some(id.clone()));
+        });
+    }
+
+    #[test]
+    fn chats_loaded_prefetches_top_chats_once() {
+        let mut s = AppUiState::default();
+        let chats: Vec<ChatSummary> = (0..12)
+            .map(|i| chat(&format!("c{i}@s.whatsapp.net"), 0, false))
+            .collect();
+        s.history_loaded.insert(chats[0].id.clone());
+        s.apply_event(BackendEvent::ChatsLoaded {
+            filter: ChatFilter::All,
+            chats: chats.clone(),
+        });
+        let loads = |s: &AppUiState| {
+            s.dispatched_commands
+                .iter()
+                .filter(|c| matches!(c, UiCommand::LoadMessages { before: None, .. }))
+                .count()
+        };
+        assert_eq!(loads(&s), PREFETCH_CHATS - 1);
+        s.apply_event(BackendEvent::ChatsLoaded {
+            filter: ChatFilter::All,
+            chats,
+        });
+        assert_eq!(loads(&s), PREFETCH_CHATS - 1);
+    }
+
+    #[test]
     fn cancel_edit_preserving_draft_restores_text_and_toast_soft_breaks() {
         let mut s = AppUiState {
             editing_message: Some((ChatId::new("a@s.whatsapp.net"), MessageId::new("m1"))),
@@ -1733,5 +1892,76 @@ mod tests {
             assert!(s.expire_toasts(14.1, tx));
             assert!(s.toasts.is_empty());
         });
+    }
+
+    #[test]
+    fn remote_history_request_uses_oldest_message_and_deduplicates() {
+        let mut s = AppUiState::default();
+        let a = ChatId::new("a@s.whatsapp.net");
+        let mut oldest = incoming_msg("a@s.whatsapp.net", "m1", 900);
+        oldest.outgoing = true;
+        s.messages.insert(
+            a.clone(),
+            vec![oldest, incoming_msg("a@s.whatsapp.net", "m2", 2_000)],
+        );
+        s.request_remote_history(&a);
+        assert!(s.dispatched_commands.is_empty());
+
+        s.connection = ConnectionState::Connected;
+        s.request_remote_history(&a);
+        assert!(s.fetching_remote_history.contains(&a));
+        assert_eq!(
+            s.dispatched_commands,
+            [UiCommand::FetchRemoteHistory {
+                chat: a.clone(),
+                oldest_id: MessageId::new("m1"),
+                oldest_from_me: true,
+                oldest_timestamp: 900,
+                count: DEFAULT_MESSAGE_PAGE_SIZE as u32,
+            }]
+        );
+        s.request_remote_history(&a);
+        assert_eq!(s.dispatched_commands.len(), 1);
+
+        s.active_chat = Some(a.clone());
+        assert!(s.apply_event(BackendEvent::RemoteHistoryFetched {
+            chat: a.clone(),
+            added: 0,
+        }));
+        assert!(!s.fetching_remote_history.contains(&a));
+        assert!(s.remote_history_exhausted.contains(&a));
+        s.request_remote_history(&a);
+        assert_eq!(s.dispatched_commands.len(), 1);
+    }
+
+    #[test]
+    fn disconnect_clears_fetching_remote_history_and_merge_migrates_flags() {
+        let lid = ChatId::new("123@lid");
+        let pn = ChatId::new("555@s.whatsapp.net");
+        let mut s = AppUiState {
+            connection: ConnectionState::Connected,
+            ..Default::default()
+        };
+        s.messages.insert(
+            lid.clone(),
+            vec![incoming_msg("123@lid", "m1", 900)],
+        );
+        s.remote_history_exhausted.insert(pn.clone());
+        s.request_remote_history(&lid);
+        assert!(s.fetching_remote_history.contains(&lid));
+
+        s.apply_event(BackendEvent::ChatMerged {
+            from: lid,
+            into: chat("555@s.whatsapp.net", 0, false),
+        });
+        assert!(s.fetching_remote_history.contains(&pn));
+        assert!(s.remote_history_exhausted.contains(&pn));
+
+        assert!(s.apply_event(BackendEvent::ConnectionChanged(
+            ConnectionState::Disconnected {
+                reason: "offline".into(),
+            },
+        )));
+        assert!(s.fetching_remote_history.is_empty());
     }
 }

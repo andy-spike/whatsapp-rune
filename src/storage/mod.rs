@@ -1,7 +1,9 @@
 pub mod sqlite;
 pub use sqlite::SqliteChatStore;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
 
 use crate::domain::{
     AppSettings, ChatFilter, ChatId, ChatSummary, ContactInfo, GroupInfo, MediaStatus,
@@ -23,6 +25,62 @@ pub enum StorageError {
 }
 
 pub type Result<T> = std::result::Result<T, StorageError>;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PendingMutationKind {
+    Edit { body: String },
+    Revoke { admin: bool },
+    React { emoji: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingMutation {
+    pub chat_id: ChatId,
+    pub target_id: MessageId,
+    pub author_id: UserId,
+    pub from_me: bool,
+    pub timestamp: i64,
+    pub kind: PendingMutationKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagedHistoryKey {
+    pub chat: String,
+    pub sender: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StagedHistoryMeta {
+    pub sync_type: Option<i32>,
+    pub chunk_order: Option<u32>,
+    pub progress: Option<u32>,
+    pub session_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagedHistoryNotification {
+    pub key: StagedHistoryKey,
+    pub notification: Vec<u8>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagedHistoryChunk {
+    pub key: StagedHistoryKey,
+    pub meta: StagedHistoryMeta,
+    pub compressed: Vec<u8>,
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
 
 pub fn fts5_query(input: &str) -> Option<String> {
     let terms: Vec<String> = input
@@ -51,6 +109,34 @@ pub trait ChatStore: Send + Sync {
 
     fn upsert_message(&self, message: &MessageItem) -> Result<()>;
     fn upsert_messages(&self, messages: &[MessageItem]) -> Result<()>;
+    fn upsert_messages_with_raw(
+        &self,
+        messages: &[MessageItem],
+        raw: &[(MessageId, Vec<u8>)],
+    ) -> Result<()> {
+        self.upsert_messages(messages)?;
+        if let Some(chat) = messages.first().map(|m| m.chat_id.clone()) {
+            for (id, bytes) in raw {
+                self.set_raw_message(&chat, id, bytes)?;
+            }
+        }
+        Ok(())
+    }
+    fn save_message_with_chat(
+        &self,
+        message: &MessageItem,
+        raw: Option<&[u8]>,
+        chat: &ChatSummary,
+    ) -> Result<()> {
+        self.upsert_message(message)?;
+        if let Some(raw) = raw {
+            self.set_raw_message(&message.chat_id, &message.id, raw)?;
+        }
+        self.upsert_chat(chat)
+    }
+    fn replace_message(&self, message: &MessageItem) -> Result<()> {
+        self.upsert_message(message)
+    }
     fn list_messages(
         &self,
         chat: &ChatId,
@@ -72,10 +158,41 @@ pub trait ChatStore: Send + Sync {
     fn set_receipt_failed(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn mark_incoming_read(&self, chat: &ChatId) -> Result<usize>;
     fn fail_all_pending_outgoing(&self) -> Result<usize>;
+    fn save_pending_mutation(&self, mutation: &PendingMutation) -> Result<()> {
+        let _ = mutation;
+        Ok(())
+    }
+    fn take_pending_mutations(
+        &self,
+        chat: &ChatId,
+        target: &MessageId,
+    ) -> Result<Vec<PendingMutation>> {
+        let _ = (chat, target);
+        Ok(Vec::new())
+    }
+    fn prune_pending_mutations_before(&self, cutoff_ts: i64) -> Result<usize> {
+        let _ = cutoff_ts;
+        Ok(0)
+    }
     fn set_reaction(&self, chat: &ChatId, id: &MessageId, reaction: &Reaction) -> Result<bool>;
     fn set_starred(&self, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool>;
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool>;
     fn get_raw_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>>;
+    fn upsert_lid_pn(&self, lid: &str, pn: &str) -> Result<()> {
+        let _ = (lid, pn);
+        Ok(())
+    }
+    fn load_lid_pn_map(&self) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
+    }
+    fn set_wire_sender(&self, chat: &ChatId, id: &MessageId, sender: &str) -> Result<bool> {
+        let _ = (chat, id, sender);
+        Ok(false)
+    }
+    fn get_wire_sender(&self, chat: &ChatId, id: &MessageId) -> Result<Option<String>> {
+        let _ = (chat, id);
+        Ok(None)
+    }
     fn search_messages(
         &self,
         query: &str,
@@ -97,9 +214,51 @@ pub trait ChatStore: Send + Sync {
         thumbnail_path: Option<&Path>,
     ) -> Result<bool>;
     fn clear_media_path(&self, path: &Path) -> Result<usize>;
+    fn irreplaceable_media_paths(&self) -> Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
 
     fn load_settings(&self) -> Result<AppSettings>;
     fn save_settings(&self, settings: &AppSettings) -> Result<()>;
+
+    fn stage_history_notification(
+        &self,
+        key: &StagedHistoryKey,
+        meta: &StagedHistoryMeta,
+        notification: &[u8],
+        created_at: i64,
+    ) -> Result<()> {
+        let _ = (key, meta, notification, created_at);
+        Ok(())
+    }
+    fn stage_history_chunk(
+        &self,
+        key: &StagedHistoryKey,
+        meta: &StagedHistoryMeta,
+        compressed: &[u8],
+        created_at: i64,
+    ) -> Result<()> {
+        let _ = (key, meta, compressed, created_at);
+        Ok(())
+    }
+    fn mark_staged_history_ingested_by_hash(&self, compressed_hash: &str) -> Result<usize> {
+        let _ = compressed_hash;
+        Ok(0)
+    }
+    fn mark_staged_history_ingested_by_key(&self, key: &StagedHistoryKey) -> Result<bool> {
+        let _ = key;
+        Ok(false)
+    }
+    fn list_pending_staged_history_chunks(&self) -> Result<Vec<StagedHistoryChunk>> {
+        Ok(Vec::new())
+    }
+    fn list_pending_staged_history_notifications(
+        &self,
+        created_before: i64,
+    ) -> Result<Vec<StagedHistoryNotification>> {
+        let _ = created_before;
+        Ok(Vec::new())
+    }
 
     fn clear_account_data(&self) -> Result<()>;
 }

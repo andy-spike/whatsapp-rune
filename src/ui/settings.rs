@@ -6,6 +6,7 @@ use crate::domain::{AppSettings, ConnectionState, ThemePreference};
 use crate::theme::WhatsAppTheme;
 use crate::ui::sidebar::connection_label;
 use crate::ui::state::AppUiState;
+use crate::ui::typo;
 use crate::ui::widgets::setting_row;
 
 const THEMES: [(ThemePreference, &str); 3] = [
@@ -14,9 +15,9 @@ const THEMES: [(ThemePreference, &str); 3] = [
     (ThemePreference::Dark, "Dark"),
 ];
 
-const HEADING: TextStyle = TextStyle::new(12.0, 600.0);
-const BODY: TextStyle = TextStyle::new(13.0, 400.0);
-const NOTE: TextStyle = TextStyle::new(12.0, 400.0);
+const HEADING: TextStyle = typo::SECTION;
+const BODY: TextStyle = typo::UI;
+const NOTE: TextStyle = typo::CAPTION;
 
 pub fn update_settings(s: &mut AppUiState, f: impl FnOnce(&mut AppSettings)) {
     f(&mut s.settings);
@@ -51,7 +52,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
     Dialog::new("settings", "Settings")
         .open(true)
         .width(460.0)
-        .height(600.0)
+        .fit()
         .body_padded(true)
         .body_scrollable(true)
         .child(content)
@@ -60,9 +61,9 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
 }
 
 fn section(t: &WhatsAppTheme, key: &str, title: &str) -> El {
-    col().key(key).w_full().gap(10.0).child(
-        text(title.to_uppercase())
-            .font(HEADING.tracking(0.4))
+    col().key(key).w_full().gap(12.0).child(
+        text(title.to_owned())
+            .font(HEADING)
             .color(t.text_secondary),
     )
 }
@@ -70,22 +71,28 @@ fn section(t: &WhatsAppTheme, key: &str, title: &str) -> El {
 fn appearance(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let labels: Vec<&str> = THEMES.iter().map(|(_, l)| *l).collect();
     let selected = THEMES.iter().position(|(p, _)| *p == s.settings.theme);
-    section(t, "settings-appearance", "Appearance")
-        .child(text("Theme").font(BODY).color(t.text))
-        .child(
-            el().key("theme-picker").child(
-                SegmentedControl::new(&labels, selected)
-                    .label("Theme")
-                    .on_pick(|s: &mut AppUiState, i: usize, _tx| {
-                        if let Some((pref, _)) = THEMES.get(i)
-                            && s.settings.theme != *pref
-                        {
-                            update_settings(s, |st| st.theme = *pref);
-                        }
-                    })
-                    .build(&t.kit),
+    section(t, "settings-appearance", "Appearance").child(
+        row()
+            .key("settings-theme")
+            .w_full()
+            .gap(16.0)
+            .center_y()
+            .child(text("Theme").font(BODY).color(t.text).grow(1.0))
+            .child(
+                el().key("theme-picker").child(
+                    SegmentedControl::new(&labels, selected)
+                        .label("Theme")
+                        .on_pick(|s: &mut AppUiState, i: usize, _tx| {
+                            if let Some((pref, _)) = THEMES.get(i)
+                                && s.settings.theme != *pref
+                            {
+                                update_settings(s, |st| st.theme = *pref);
+                            }
+                        })
+                        .build(&t.kit),
+                ),
             ),
-        )
+    )
 }
 
 fn notifications(s: &AppUiState, t: &WhatsAppTheme) -> El {
@@ -146,12 +153,14 @@ fn desktop(s: &AppUiState, t: &WhatsAppTheme) -> El {
             row()
                 .key("settings-download-dir")
                 .w_full()
-                .gap(8.0)
-                .child(text("Saved files go to").font(NOTE).color(t.text_secondary))
+                .gap(16.0)
+                .center_y()
+                .child(text("Save files to").font(BODY).color(t.text))
+                .child(el().grow(1.0))
                 .child(
                     text(folder)
                         .font(NOTE)
-                        .color(t.text)
+                        .color(t.text_secondary)
                         .truncate()
                         .shrink()
                         .min_w(0.0),

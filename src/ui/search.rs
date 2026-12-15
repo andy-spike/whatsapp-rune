@@ -1,12 +1,12 @@
-use rune::tok::type_;
-use rune::{Color, El, Span, TextEdit, TextStyle, Tx, col, el, rich, row, text};
+use rune::{Color, El, Span, TextEdit, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_kit::{Dialog, ScrollBar, TextInput, glyphs};
 
 use crate::domain::{ChatId, ChatSummary, MessageId, SearchHit};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::now_ts;
-use crate::ui::sidebar::{clear_search, short_timestamp};
+use crate::ui::sidebar::{clear_search, short_timestamp, unread_badge};
 use crate::ui::state::AppUiState;
+use crate::ui::typo;
 use crate::ui::widgets::{chat_avatar, row_surface};
 
 const SWITCHER_LIMIT: usize = 50;
@@ -48,24 +48,77 @@ pub fn filter_chats_for_switcher<'a>(chats: &'a [ChatSummary], query: &str) -> V
     ranked.into_iter().map(|(_, chat)| chat).collect()
 }
 
+fn chat_matches<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ChatSummary> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    filter_chats_for_switcher(&s.chats, query)
+        .into_iter()
+        .take(CHAT_MATCH_LIMIT)
+        .collect()
+}
+
+enum SearchEntry {
+    Chat(ChatId),
+    Hit(ChatId, MessageId),
+}
+
+impl SearchEntry {
+    fn key(&self) -> String {
+        match self {
+            SearchEntry::Chat(chat) => format!("search-chat-{chat}"),
+            SearchEntry::Hit(chat, message) => format!("search-hit-{chat}-{message}"),
+        }
+    }
+}
+
+fn search_entries(s: &AppUiState) -> Vec<SearchEntry> {
+    let query = s.search_input.text.trim().to_owned();
+    chat_matches(s, &query)
+        .into_iter()
+        .map(|c| SearchEntry::Chat(c.id.clone()))
+        .chain(
+            s.search_hits
+                .iter()
+                .map(|h| SearchEntry::Hit(h.chat_id.clone(), h.message_id.clone())),
+        )
+        .collect()
+}
+
+pub fn search_cursor_move(s: &mut AppUiState, delta: isize, tx: &mut Tx) {
+    let entries = search_entries(s);
+    if entries.is_empty() {
+        return;
+    }
+    let last = entries.len() as isize - 1;
+    s.search_cursor = (s.search_cursor.min(last as usize) as isize + delta).clamp(0, last) as usize;
+    tx.scroll_into_view_in("search-scroll", entries[s.search_cursor].key());
+}
+
+pub fn search_open_cursor(s: &mut AppUiState) -> bool {
+    let entries = search_entries(s);
+    let Some(entry) = entries.into_iter().nth(s.search_cursor).or_else(|| search_entries(s).into_iter().next()) else {
+        return false;
+    };
+    match entry {
+        SearchEntry::Chat(chat) => open_chat_from_search(s, chat),
+        SearchEntry::Hit(chat, message) => open_search_hit(s, chat, message),
+    }
+    true
+}
+
 pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let query = s.search_input.text.trim().to_owned();
     let now = now_ts();
-    let chats: Vec<&ChatSummary> = if query.is_empty() {
-        Vec::new()
-    } else {
-        filter_chats_for_switcher(&s.chats, &query)
-            .into_iter()
-            .take(CHAT_MATCH_LIMIT)
-            .collect()
-    };
+    let chats = chat_matches(s, &query);
+    let cursor = s.search_cursor.min((chats.len() + s.search_hits.len()).saturating_sub(1));
 
     let mut list = col().key("search-results").w_full().py(4.0);
 
     if !chats.is_empty() {
         list = list.child(section_label("Chats", t));
-        for chat in chats {
-            list = list.child(chat_match_row(s, chat, &query, t, now));
+        for (i, chat) in chats.iter().enumerate() {
+            list = list.child(chat_match_row(s, chat, &query, t, now, i == cursor));
         }
     }
 
@@ -79,10 +132,10 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .py(20.0)
                 .gap(4.0)
                 .center()
-                .child(text("No messages found").font(type_::TITLE).color(t.text_secondary))
+                .child(text("No messages found").font(typo::HEADING).color(t.text_secondary))
                 .child(
                     text(format!("Nothing matches “{query}” yet."))
-                        .font(type_::BODY)
+                        .font(typo::UI)
                         .color(t.text_secondary)
                         .wrap_anywhere()
                         .w_full()
@@ -90,8 +143,9 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 ),
         );
     } else {
-        for hit in &s.search_hits {
-            list = list.child(hit_row(hit, t, now));
+        let offset = chats.len();
+        for (i, hit) in s.search_hits.iter().enumerate() {
+            list = list.child(hit_row(hit, t, now, offset + i == cursor));
         }
     }
 
@@ -107,10 +161,10 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
 }
 
 fn section_label(label: &str, t: &WhatsAppTheme) -> El {
-    el().w_full().px(22.0).pt(12.0).pb(6.0).child(
-        text(label.to_uppercase())
-            .font(TextStyle::new(11.0, 650.0).tracking(0.6))
-            .color(t.accent),
+    el().w_full().px(18.0).pt(12.0).pb(6.0).child(
+        text(label.to_owned())
+            .font(typo::SECTION)
+            .color(t.text_secondary),
     )
 }
 
@@ -122,6 +176,7 @@ fn result_shell(key: String, label: String, t: &WhatsAppTheme, selected: bool) -
         .label(label)
         .focusable(true)
         .press_on_return()
+        .press_on_down()
         .w_full()
         .px(10.0);
     let inner = row()
@@ -137,16 +192,26 @@ fn result_shell(key: String, label: String, t: &WhatsAppTheme, selected: bool) -
     (outer, inner)
 }
 
-fn chat_match_row(s: &AppUiState, chat: &ChatSummary, query: &str, t: &WhatsAppTheme, now: i64) -> El {
+fn chat_match_row(
+    s: &AppUiState,
+    chat: &ChatSummary,
+    query: &str,
+    t: &WhatsAppTheme,
+    now: i64,
+    selected: bool,
+) -> El {
     let (outer, inner) = result_shell(
-        format!("search-chat-{}", chat.id),
+        SearchEntry::Chat(chat.id.clone()).key(),
         chat.title.clone(),
         t,
-        s.active_chat.as_ref() == Some(&chat.id),
+        selected,
     );
     let id = chat.id.clone();
     outer
-        .on_press(move |s: &mut AppUiState| open_chat_from_search(s, id.clone()))
+        .on_press_tx(move |s: &mut AppUiState, tx| {
+            tx.instant();
+            open_chat_from_search(s, id.clone());
+        })
         .child(
             inner
                 .child(chat_avatar(s, chat, t, 40.0, AVATAR_SCALE))
@@ -162,7 +227,7 @@ fn chat_match_row(s: &AppUiState, chat: &ChatSummary, query: &str, t: &WhatsAppT
                                 .gap(8.0)
                                 .center_y()
                                 .child(
-                                    highlighted(&chat.title, &find_ranges(&chat.title, query), TextStyle::new(14.5, 550.0), t.text, t.accent)
+                                    highlighted(&chat.title, &find_ranges(&chat.title, query), typo::ROW_TITLE, t.text, t.accent)
                                         .grow(1.0)
                                         .shrink()
                                         .min_w(0.0)
@@ -170,13 +235,13 @@ fn chat_match_row(s: &AppUiState, chat: &ChatSummary, query: &str, t: &WhatsAppT
                                 )
                                 .child(
                                     text(short_timestamp(chat.last_message_ts, now))
-                                        .font(TextStyle::new(11.5, 450.0))
+                                        .font(typo::META)
                                         .color(t.text_secondary),
                                 ),
                         )
                         .child(
                             text(chat.last_message_preview.clone())
-                                .font(TextStyle::new(13.0, 400.0))
+                                .font(typo::UI)
                                 .color(t.text_secondary)
                                 .truncate(),
                         ),
@@ -184,12 +249,12 @@ fn chat_match_row(s: &AppUiState, chat: &ChatSummary, query: &str, t: &WhatsAppT
         )
 }
 
-fn hit_row(hit: &SearchHit, t: &WhatsAppTheme, now: i64) -> El {
+fn hit_row(hit: &SearchHit, t: &WhatsAppTheme, now: i64, selected: bool) -> El {
     let (outer, inner) = result_shell(
-        format!("search-hit-{}-{}", hit.chat_id, hit.message_id),
+        SearchEntry::Hit(hit.chat_id.clone(), hit.message_id.clone()).key(),
         format!("{}: {}", hit.chat_title, hit.snippet),
         t,
-        false,
+        selected,
     );
     let chat = hit.chat_id.clone();
     let message = hit.message_id.clone();
@@ -208,7 +273,10 @@ fn hit_row(hit: &SearchHit, t: &WhatsAppTheme, now: i64) -> El {
         .collect();
 
     outer
-        .on_press(move |s: &mut AppUiState| open_search_hit(s, chat.clone(), message.clone()))
+        .on_press_tx(move |s: &mut AppUiState, tx| {
+            tx.instant();
+            open_search_hit(s, chat.clone(), message.clone());
+        })
         .child(
             inner.child(
                 col()
@@ -223,7 +291,7 @@ fn hit_row(hit: &SearchHit, t: &WhatsAppTheme, now: i64) -> El {
                             .center_y()
                             .child(
                                 text(hit.chat_title.clone())
-                                    .font(TextStyle::new(14.0, 550.0))
+                                    .font(typo::ROW_TITLE)
                                     .color(t.text)
                                     .grow(1.0)
                                     .shrink()
@@ -232,12 +300,12 @@ fn hit_row(hit: &SearchHit, t: &WhatsAppTheme, now: i64) -> El {
                             )
                             .child(
                                 text(short_timestamp(hit.timestamp, now))
-                                    .font(TextStyle::new(11.5, 450.0))
+                                    .font(typo::META)
                                     .color(t.text_secondary),
                             ),
                     )
                     .child(
-                        highlighted(&snippet, &ranges, TextStyle::new(13.0, 400.0), t.text_secondary, t.text)
+                        highlighted(&snippet, &ranges, typo::UI, t.text_secondary, t.text)
                             .wrap_anywhere()
                             .max_lines(2)
                             .w_full(),
@@ -274,11 +342,13 @@ fn find_ranges(hay: &str, needle: &str) -> Vec<(usize, usize)> {
 
 fn open_chat_from_search(s: &mut AppUiState, chat: ChatId) {
     clear_search(s);
+    s.search_input.focused = false;
     s.select_chat(chat);
 }
 
 pub fn open_search_hit(s: &mut AppUiState, chat: ChatId, message_id: MessageId) {
     clear_search(s);
+    s.search_input.focused = false;
     s.select_chat(chat.clone());
     s.highlighted_message = Some(message_id.clone());
     s.request_messages_around(chat, message_id, 50);
@@ -329,16 +399,19 @@ pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
     let matches = filter_chats_for_switcher(&s.chats, &s.quick_switcher_input.text);
     let total = matches.len();
     let index = s.quick_switcher_index.min(total.saturating_sub(1));
+    let query = s.quick_switcher_input.text.trim();
+    let now = now_ts();
 
     let input = TextInput::new(&s.quick_switcher_input)
-        .placeholder("Jump to a chat…")
+        .placeholder("Search chats by name or number")
         .label("Jump to chat")
-        .leading_icon(&glyphs::SEARCH)
-        .large()
+        .plain()
+        .text_style(typo::FIELD_LARGE)
         .width(None)
         .on_edit(|s: &mut AppUiState| &mut s.quick_switcher_input)
         .on_change(|s: &mut AppUiState, _tx| s.quick_switcher_index = 0)
-        .on_submit(|s: &mut AppUiState, _tx| {
+        .on_submit(|s: &mut AppUiState, tx| {
+            tx.instant();
             let i = s.quick_switcher_index;
             switcher_choose(s, i);
         })
@@ -359,76 +432,111 @@ pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
         })
         .build(k);
 
-    let mut rows = col().key("switcher-rows").w_full().gap(2.0);
+    let search_row = row()
+        .key("switcher-search")
+        .w_full()
+        .h(56.0)
+        .px(18.0)
+        .gap(12.0)
+        .center_y()
+        .child(icon(&glyphs::SEARCH, 18.0).color(t.text_secondary))
+        .child(el().grow(1.0).shrink().min_w(0.0).child(input));
+
+    let mut rows = col().key("switcher-rows").w_full().gap(2.0).px(8.0).pb(8.0);
     if matches.is_empty() {
         rows = rows.child(
-            el().key("switcher-empty").w_full().py(28.0).center().child(
-                text("No matching chats")
-                    .font(type_::BODY)
-                    .color(t.text_secondary),
-            ),
+            col()
+                .key("switcher-empty")
+                .w_full()
+                .py(48.0)
+                .gap(6.0)
+                .center()
+                .child(text("No chats found").font(typo::UI_STRONG).color(t.text))
+                .child(
+                    text(format!("Nothing matches “{query}”."))
+                        .font(typo::CAPTION)
+                        .color(t.text_secondary)
+                        .wrap_anywhere()
+                        .max_w(360.0),
+                ),
+        );
+    } else {
+        rows = rows.child(
+            el().w_full()
+                .px(10.0)
+                .pt(10.0)
+                .pb(6.0)
+                .child(
+                    text(if query.is_empty() { "Recent chats" } else { "Chats" })
+                        .font(typo::SECTION)
+                        .color(t.text_secondary),
+                ),
         );
     }
-    let query = s.quick_switcher_input.text.trim();
     for (i, chat) in matches.iter().take(SWITCHER_LIMIT).enumerate() {
-        rows = rows.child(switcher_row(s, chat, i == index, query, t));
+        rows = rows.child(switcher_row(s, chat, i == index, query, t, now));
     }
 
     let body = col()
         .key("quick-switcher-body")
         .w_full()
-        .gap(10.0)
-        .child(input)
+        .child(search_row)
+        .child(rune::rule(1.0, t.separator))
         .child(
             col()
                 .key("switcher-scroll")
                 .w_full()
-                .h(360.0)
+                .h(392.0)
                 .min_h(0.0)
                 .scroll(rune::ScrollSpec::default())
                 .child(rows)
                 .scroll_bar(k),
-        )
+        );
+
+    let footer = row()
+        .key("switcher-footer")
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(hint("↑↓", "Navigate", t))
+        .child(hint("↵", "Open", t))
+        .child(hint("Esc", "Close", t))
+        .child(el().grow(1.0))
         .child(
-            row()
-                .w_full()
-                .gap(14.0)
-                .pt(2.0)
-                .child(hint("↑ ↓", "navigate", t))
-                .child(hint("↵", "open", t))
-                .child(hint("esc", "close", t))
-                .child(el().grow(1.0))
-                .child(
-                    text(format!("{total} chat{}", if total == 1 { "" } else { "s" }))
-                        .font(type_::LABEL)
-                        .color(t.text_secondary),
-                ),
+            text(format!("{total} chat{}", if total == 1 { "" } else { "s" }))
+                .font(typo::CAPTION)
+                .color(t.text_secondary),
         );
 
     Dialog::new("quick-switcher", "Jump to chat")
         .open(true)
         .header(false)
-        .width(520.0)
+        .width(560.0)
         .fit()
+        .body_padded(false)
         .click_outside(true)
         .child(body)
+        .footer(footer)
+        .footer_fill(t.chat_bg)
         .on_close(close_switcher)
         .build(k, layer);
 }
 
 fn hint(keys: &str, what: &str, t: &WhatsAppTheme) -> El {
     row()
-        .gap(5.0)
+        .gap(6.0)
         .center_y()
         .child(
-            el().h(18.0)
-                .px(5.0)
-                .radius(4.0)
+            el().h(20.0)
+                .min_w(20.0)
+                .px(6.0)
+                .radius(5.0)
                 .center()
                 .fill(t.row_selected)
-                .child(text(keys.to_owned()).font(TextStyle::new(11.0, 600.0)).color(t.text_secondary)),
+                .border(1.0, t.separator)
+                .child(text(keys.to_owned()).font(typo::META_STRONG).color(t.text)),
         )
-        .child(text(what.to_owned()).font(type_::LABEL).color(t.text_secondary))
+        .child(text(what.to_owned()).font(typo::CAPTION).color(t.text_secondary))
 }
 
 fn switcher_row(
@@ -437,36 +545,44 @@ fn switcher_row(
     selected: bool,
     query: &str,
     t: &WhatsAppTheme,
+    now: i64,
 ) -> El {
     let id = chat.id.clone();
-    let mut meta = row().gap(6.0).center_y();
-    if chat.archived {
-        meta = meta.child(text("Archived").font(type_::LABEL).color(t.text_secondary));
-    }
-    if chat.unread_count > 0 {
+    let mut meta = col().gap(5.0).items_end().center_y();
+    let stamp = short_timestamp(chat.last_message_ts, now);
+    if !stamp.is_empty() {
         meta = meta.child(
-            row()
-                .h(18.0)
-                .min_w(18.0)
-                .px(5.0)
-                .radius(9.0)
-                .center()
-                .fill(t.accent)
-                .child(
-                    text(chat.unread_count.min(999).to_string())
-                        .font(TextStyle::new(11.0, 700.0))
-                        .color(t.on_accent),
-                ),
+            text(stamp)
+                .font(typo::META)
+                .color(if chat.unread_count > 0 && !chat.is_muted(now) {
+                    t.accent
+                } else {
+                    t.text_secondary
+                }),
         );
     }
+    let mut badges = row().gap(6.0).center_y().h(20.0);
+    if chat.archived {
+        badges = badges.child(text("Archived").font(typo::META).color(t.text_secondary));
+    }
+    if chat.unread_count > 0 {
+        badges = badges.child(unread_badge(chat.unread_count, chat.is_muted(now), t));
+    }
+    meta = meta.child(badges);
     let (fill, hover) = row_surface(t, selected);
+    let preview = if chat.last_message_preview.is_empty() {
+        " ".to_owned()
+    } else {
+        chat.last_message_preview.clone()
+    };
     row()
         .key(format!("switcher-{}", chat.id))
         .role("option")
         .label(chat.title.clone())
         .press_on_return()
+        .press_on_down()
         .w_full()
-        .h(52.0)
+        .h(60.0)
         .px(10.0)
         .gap(12.0)
         .center_y()
@@ -474,7 +590,8 @@ fn switcher_row(
         .fill(fill)
         .hover(hover)
         .press(t.tok.press)
-        .on_press(move |s: &mut AppUiState| {
+        .on_press_tx(move |s: &mut AppUiState, tx| {
+            tx.instant();
             let pos = filter_chats_for_switcher(&s.chats, &s.quick_switcher_input.text)
                 .iter()
                 .position(|c| c.id == id);
@@ -482,20 +599,20 @@ fn switcher_row(
                 switcher_choose(s, pos);
             }
         })
-        .child(chat_avatar(s, chat, t, 34.0, AVATAR_SCALE))
+        .child(chat_avatar(s, chat, t, 40.0, AVATAR_SCALE))
         .child(
             col()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .gap(1.0)
+                .gap(2.0)
                 .child(
-                    highlighted(&chat.title, &find_ranges(&chat.title, query), TextStyle::new(14.0, 550.0), t.text, t.accent)
+                    highlighted(&chat.title, &find_ranges(&chat.title, query), typo::ROW_TITLE, t.text, t.accent)
                         .truncate(),
                 )
                 .child(
-                    text(chat.last_message_preview.clone())
-                        .font(TextStyle::new(12.5, 400.0))
+                    text(preview)
+                        .font(typo::UI)
                         .color(t.text_secondary)
                         .truncate(),
                 ),
@@ -542,6 +659,26 @@ mod tests {
 
     fn titles(list: &[&ChatSummary]) -> Vec<String> {
         list.iter().map(|c| c.title.clone()).collect()
+    }
+
+    #[test]
+    fn search_cursor_moves_across_chats_and_opens_selection() {
+        let s = AppUiState {
+            chats: chats(),
+            search_input: TextEdit::new("an"),
+            search_active: true,
+            ..AppUiState::default()
+        };
+        let view = |_: &AppUiState, _: &mut Cx<AppUiState>| el();
+        let mut rt = Runtime::new(s, view, (400.0, 400.0), Env::new(true, 1.0));
+        rt.update(|st, tx| {
+            search_cursor_move(st, 1, tx);
+            search_cursor_move(st, 5, tx);
+        });
+        let last = search_entries(&rt.state).len() - 1;
+        assert_eq!(rt.state.search_cursor, last);
+        assert!(search_open_cursor(&mut rt.state));
+        assert_eq!(rt.state.active_chat.as_ref().map(ChatId::as_str), Some("dan@s.whatsapp.net"));
     }
 
     #[test]
@@ -668,6 +805,6 @@ mod tests {
     fn highlight_ranges_skip_invalid_bounds() {
         assert_eq!(find_ranges("Anna and ANNA", "anna"), vec![(0, 4), (9, 13)]);
         assert!(find_ranges("x", " ").is_empty());
-        let _ = highlighted("héllo", &[(1, 2), (0, 99)], type_::BODY, Color::default(), Color::default());
+        let _ = highlighted("héllo", &[(1, 2), (0, 99)], typo::UI, Color::default(), Color::default());
     }
 }

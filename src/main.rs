@@ -48,7 +48,7 @@ fn main() {
     .run();
 
     if !headless {
-        app::join_worker(Duration::from_secs(8));
+        app::join_worker(Duration::from_secs(16));
         rune::release_instance();
     }
 }

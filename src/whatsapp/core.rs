@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher, RandomState};
+use std::hash::RandomState;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
 use whatsapp_rust::Jid;
 
 use super::jid::{self, LidMap};
@@ -35,6 +36,24 @@ pub fn new_message_id() -> MessageId {
         count & 0xFF,
         rand & 0xF_FFFF
     ))
+}
+
+fn cache_hash(domain: &str, first: &str, second: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(domain.as_bytes());
+    hasher.update([0u8]);
+    hasher.update((first.len() as u64).to_le_bytes());
+    hasher.update(first.as_bytes());
+    hasher.update((second.len() as u64).to_le_bytes());
+    hasher.update(second.as_bytes());
+    let digest = hasher.finalize();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &byte in digest.as_ref() as &[u8] {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
 }
 
 pub fn jid_of(chat: &str) -> Result<Jid, String> {
@@ -157,6 +176,7 @@ pub struct Core {
     pub store: Arc<dyn ChatStore>,
     pub sink: EventSink,
     pub media_dir: PathBuf,
+    storage_failures: std::sync::atomic::AtomicU64,
     settings: Mutex<AppSettings>,
     lids: Mutex<LidMap>,
     own: Mutex<Own>,
@@ -188,12 +208,24 @@ impl Core {
             tracing::warn!(%error, "could not load settings");
             AppSettings::default()
         });
+        let lids = match store.load_lid_pn_map() {
+            Ok(entries) => {
+                let mut map = LidMap::default();
+                map.seed(entries);
+                map
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not load LID mappings");
+                LidMap::default()
+            }
+        };
         Self {
             store,
             sink,
             media_dir: media_cache_dir.join("wa"),
+            storage_failures: std::sync::atomic::AtomicU64::new(0),
             settings: Mutex::new(settings),
-            lids: Mutex::default(),
+            lids: Mutex::new(lids),
             own: Mutex::default(),
             writes: Mutex::default(),
             merged_to: Mutex::default(),
@@ -219,9 +251,15 @@ impl Core {
         });
     }
 
+    pub fn storage_failures(&self) -> u64 {
+        self.storage_failures.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn checked<T>(&self, result: Result<T, StorageError>) -> Option<T> {
         result
             .map_err(|error| {
+                self.storage_failures
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 tracing::warn!(%error, "storage operation failed");
                 self.error(None, "Could not access the local database");
             })
@@ -244,9 +282,6 @@ impl Core {
     }
 
     pub fn set_own(&self, pn: Option<&Jid>, lid: Option<&Jid>) {
-        if let (Some(pn), Some(lid)) = (pn, lid) {
-            lock(&self.lids).learn(pn, lid);
-        }
         let own_id = {
             let mut own = lock(&self.own);
             if let Some(pn) = pn {
@@ -257,6 +292,9 @@ impl Core {
             }
             own.id()
         };
+        if let (Some(pn), Some(lid)) = (pn, lid) {
+            self.learn(pn, lid);
+        }
         if !own_id.is_empty() {
             self.emit(BackendEvent::OwnUserLoaded(UserId::new(own_id)));
         }
@@ -330,18 +368,14 @@ impl Core {
         let chat = self.resolve_merged(&item.chat_id);
         lock(&self.deleted_chats).remove(&chat);
         item.chat_id = chat.clone();
-        self.checked(self.store.upsert_message(&item))?;
-        if let Some(raw) = raw {
-            self.checked(self.store.set_raw_message(&chat, &item.id, raw));
-        }
-        if track_sending {
-            lock(&self.sending).insert(item.id.0.clone(), chat.clone());
-        }
         let mut summary = self
             .checked(self.store.get_chat(&chat))?
             .unwrap_or_else(|| self.blank_chat(&chat));
         change(&mut summary, &item);
-        self.checked(self.store.upsert_chat(&summary))?;
+        self.checked(self.store.save_message_with_chat(&item, raw, &summary))?;
+        if track_sending {
+            lock(&self.sending).insert(item.id.0.clone(), chat.clone());
+        }
         drop(_guard);
         self.emit(BackendEvent::MessageUpserted(item.clone()));
         self.emit_chat(summary.clone());
@@ -367,30 +401,67 @@ impl Core {
                 .and_then(|lid| lids.pn_for(&lid).map(|pn| (lid.clone(), pn.to_owned())))
         };
         if let Some((lid, pn)) = learned {
+            let _ = self.checked(self.store.upsert_lid_pn(&lid, &pn));
             self.merge_chats(&ChatId::new(lid), &ChatId::new(pn));
         }
     }
 
     fn merge_chats(&self, from: &ChatId, into: &ChatId) {
+        if from == into {
+            return;
+        }
         let _guard = lock(&self.writes);
+        lock(&self.merged_to).insert(from.clone(), into.clone());
+        {
+            let mut deferred = lock(&self.deferred);
+            if let Some(old_flags) = deferred.remove(from) {
+                let entry = deferred.entry(into.clone()).or_default();
+                if entry.pinned.is_none() {
+                    entry.pinned = old_flags.pinned;
+                }
+                if entry.muted_until.is_none() {
+                    entry.muted_until = old_flags.muted_until;
+                }
+                if entry.archived.is_none() {
+                    entry.archived = old_flags.archived;
+                }
+            }
+        }
         let outcome = self
             .checked(self.store.merge_chat_atomic(from, into))
             .flatten();
         if outcome.is_some() {
-            lock(&self.merged_to).insert(from.clone(), into.clone());
             for chat in lock(&self.sending).values_mut() {
                 if chat == from {
                     *chat = into.clone();
                 }
             }
-            if let Some(batches) = lock(&self.pending_reads).remove(from) {
-                lock(&self.pending_reads)
-                    .entry(into.clone())
-                    .or_default()
-                    .extend(batches);
+            {
+                let mut pending_reads = lock(&self.pending_reads);
+                if let Some(batches) = pending_reads.remove(from) {
+                    pending_reads.entry(into.clone()).or_default().extend(batches);
+                }
             }
-            if lock(&self.pending_unreads).remove(from) {
-                lock(&self.pending_unreads).insert(into.clone());
+            {
+                let mut pending_unreads = lock(&self.pending_unreads);
+                if pending_unreads.remove(from) {
+                    pending_unreads.insert(into.clone());
+                }
+            }
+            {
+                let mut eph = lock(&self.ephemeral);
+                let moved: Vec<(MessageId, String)> = eph
+                    .wire_senders
+                    .iter()
+                    .filter(|((chat, _), _)| chat == from)
+                    .map(|((_, id), sender)| (id.clone(), sender.clone()))
+                    .collect();
+                for (id, sender) in moved {
+                    eph.wire_senders.remove(&(from.clone(), id.clone()));
+                    eph.wire_senders
+                        .entry((into.clone(), id))
+                        .or_insert(sender);
+                }
             }
         }
         drop(_guard);
@@ -464,6 +535,24 @@ impl Core {
         }
         if self.checked(self.store.upsert_contact(&contact)).is_some() {
             self.rename_chat(&ChatId::new(user), &contact.display_name());
+        }
+    }
+
+    pub fn forget_contact_name(&self, user: &str) {
+        let Some(mut contact) = self.contact(user) else {
+            return;
+        };
+        if contact.name.take().is_none() {
+            return;
+        }
+        if self.checked(self.store.upsert_contact(&contact)).is_some() {
+            self.rename_chat(&ChatId::new(user), &contact.display_name());
+        }
+    }
+
+    pub fn move_number(&self, old: &ChatId, new: &ChatId) {
+        if old != new {
+            self.merge_chats(old, new);
         }
     }
 
@@ -602,10 +691,10 @@ impl Core {
     }
 
     pub fn refresh_preview(&self, chat: &ChatId) {
-        let Some(newest) = self.checked(self.store.list_messages(chat, None, 1)) else {
-            return;
-        };
         self.update_chat(chat, |summary| {
+            let Some(newest) = self.checked(self.store.list_messages(chat, None, 1)) else {
+                return false;
+            };
             match newest.last() {
                 Some(message) => set_last(summary, message),
                 None => {
@@ -656,13 +745,18 @@ impl Core {
             message_ids: changed,
             receipt,
         });
+        if newest < self.get_chat(chat).map_or(0, |c| c.last_message_ts) {
+            return;
+        }
         self.update_chat(chat, |summary| {
-            if !summary.last_message_outgoing || newest < summary.last_message_ts {
+            let latest = self
+                .checked(self.store.list_messages(chat, None, 1))
+                .and_then(|mut page| page.pop());
+            let Some(latest) = latest.filter(|m| m.outgoing) else {
                 return false;
-            }
-            let next = summary.last_receipt.unwrap_or_default().advance(receipt);
-            let changed = summary.last_receipt != Some(next);
-            summary.last_receipt = Some(next);
+            };
+            let changed = summary.last_receipt != Some(latest.receipt);
+            summary.last_receipt = Some(latest.receipt);
             changed
         });
     }
@@ -719,8 +813,7 @@ impl Core {
     }
 
     pub fn media_path(&self, chat: &ChatId, id: &MessageId, extension: &str) -> PathBuf {
-        let mut hasher = DefaultHasher::new();
-        (chat, id).hash(&mut hasher);
+        let stem = cache_hash("media", chat.as_str(), id.as_str());
         let extension: String = extension
             .chars()
             .filter(char::is_ascii_alphanumeric)
@@ -732,16 +825,14 @@ impl Core {
         } else {
             extension
         };
-        self.media_dir
-            .join(format!("{:016x}.{extension}", hasher.finish()))
+        self.media_dir.join(format!("{stem}.{extension}"))
     }
 
     pub fn avatar_path(&self, chat: &ChatId, pic_id: &str) -> PathBuf {
-        let mut hasher = DefaultHasher::new();
-        (chat.as_str(), pic_id).hash(&mut hasher);
+        let stem = cache_hash("avatar", chat.as_str(), pic_id);
         self.media_dir
             .join("avatars")
-            .join(format!("{:016x}.jpg", hasher.finish()))
+            .join(format!("{stem}.jpg"))
     }
 
     pub fn set_avatar(&self, chat: &ChatId, path: Option<PathBuf>) {
@@ -787,17 +878,41 @@ impl Core {
     }
 
     pub fn remember_wire_sender(&self, chat: &ChatId, id: &MessageId, sender: &Jid) {
-        lock(&self.ephemeral)
-            .wire_senders
-            .insert((chat.clone(), id.clone()), sender.to_non_ad_string());
+        let wire = sender.to_non_ad_string();
+        {
+            let mut eph = lock(&self.ephemeral);
+            if eph.wire_senders.len() >= 4096 {
+                eph.wire_senders.retain(|(c, _), _| c == chat);
+            }
+            eph.wire_senders
+                .insert((chat.clone(), id.clone()), wire.clone());
+        }
+        let _ = self.checked(self.store.set_wire_sender(chat, id, &wire));
     }
 
     pub fn wire_sender(&self, message: &MessageItem) -> String {
-        lock(&self.ephemeral)
-            .wire_senders
-            .get(&(message.chat_id.clone(), message.id.clone()))
-            .cloned()
-            .unwrap_or_else(|| message.sender_id.0.clone())
+        let key = (message.chat_id.clone(), message.id.clone());
+        let cached = {
+            let eph = lock(&self.ephemeral);
+            eph.wire_senders.get(&key).cloned()
+        };
+        if let Some(sender) = cached {
+            return sender;
+        }
+        if let Some(sender) = self
+            .checked(self.store.get_wire_sender(&message.chat_id, &message.id))
+            .flatten()
+        {
+            {
+                let mut eph = lock(&self.ephemeral);
+                if eph.wire_senders.len() >= 4096 {
+                    eph.wire_senders.retain(|(c, _), _| c == &message.chat_id);
+                }
+                eph.wire_senders.insert(key, sender.clone());
+            }
+            return sender;
+        }
+        message.sender_id.0.clone()
     }
 
     pub fn show_qr(&self, data: String, expires_at: i64) {
@@ -869,4 +984,83 @@ pub fn set_last(chat: &mut ChatSummary, message: &MessageItem) {
     chat.last_message_ts = message.timestamp;
     chat.last_message_outgoing = message.outgoing;
     chat.last_receipt = message.outgoing.then_some(message.receipt);
+}
+
+#[cfg(test)]
+mod path_tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use super::{Core, cache_hash};
+    use crate::bridge;
+    use crate::domain::{ChatId, MessageId};
+    use crate::storage::SqliteChatStore;
+
+    fn test_core() -> Core {
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let (_app, worker) = bridge::channel(None);
+        Core::new(store, worker.sink(), PathBuf::from("/tmp/media-cache"))
+    }
+
+    fn is_lowercase_hex(value: &str) -> bool {
+        value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }
+
+    #[test]
+    fn cache_hash_is_deterministic_sha256_hex() {
+        let hash = cache_hash("media", "chat", "message");
+        assert_eq!(hash.len(), 64);
+        assert!(is_lowercase_hex(&hash));
+        assert_eq!(hash, cache_hash("media", "chat", "message"));
+    }
+
+    #[test]
+    fn cache_hash_length_prefixes_and_separates_domains() {
+        assert_ne!(
+            cache_hash("media", "a", "bc"),
+            cache_hash("media", "ab", "c")
+        );
+        assert_ne!(
+            cache_hash("media", "x", "y"),
+            cache_hash("avatar", "x", "y")
+        );
+    }
+
+    #[test]
+    fn media_and_avatar_paths_use_sha256_filenames() {
+        let core = test_core();
+        let chat = ChatId::new("123@s.whatsapp.net");
+        let id = MessageId::new("ABC123");
+        let base = PathBuf::from("/tmp/media-cache").join("wa");
+
+        let media = core.media_path(&chat, &id, "JPG");
+        let media_stem = cache_hash("media", chat.as_str(), id.as_str());
+        assert_eq!(media, base.join(format!("{media_stem}.jpg")));
+        assert_eq!(media.file_name().unwrap().len(), 68);
+        assert!(is_lowercase_hex(&media_stem));
+
+        assert_eq!(
+            core.media_path(&chat, &id, ""),
+            base.join(format!("{media_stem}.bin"))
+        );
+        assert_eq!(
+            core.media_path(&chat, &id, "!!!"),
+            base.join(format!("{media_stem}.bin"))
+        );
+        assert_eq!(
+            core.media_path(&chat, &id, "VIDEO-MP4"),
+            base.join(format!("{media_stem}.videomp4"))
+        );
+
+        let avatar = core.avatar_path(&chat, "pic-1");
+        let avatar_stem = cache_hash("avatar", chat.as_str(), "pic-1");
+        assert_eq!(
+            avatar,
+            base.join("avatars").join(format!("{avatar_stem}.jpg"))
+        );
+        assert_eq!(avatar.file_name().unwrap().len(), 68);
+        assert!(is_lowercase_hex(&avatar_stem));
+    }
 }

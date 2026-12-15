@@ -13,10 +13,12 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
 
 whatsapp-rust = "0.8"
+async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 qrcode = "0.15"
 jiff = "1"
+sha2 = "0.11"
 emojis = "0.9"
 linkify = "0.12"
 open = "5"

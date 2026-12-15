@@ -8,9 +8,10 @@ use crate::domain::{ChatKind, ChatSummary};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::render_formatted_text;
 use crate::ui::state::AppUiState;
+use crate::ui::typo;
 
-const ROW_BODY: TextStyle = TextStyle::new(13.0, 400.0);
-const ROW_NOTE: TextStyle = TextStyle::new(12.0, 400.0);
+const ROW_BODY: TextStyle = typo::UI;
+const ROW_NOTE: TextStyle = typo::CAPTION;
 
 pub(crate) fn fnv1a(seed: &str) -> u64 {
     seed.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {

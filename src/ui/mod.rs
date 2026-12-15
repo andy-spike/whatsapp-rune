@@ -10,6 +10,7 @@ pub mod search;
 pub mod settings;
 pub mod sidebar;
 pub mod state;
+pub mod typo;
 pub mod widgets;
 
 pub use root::root_view;

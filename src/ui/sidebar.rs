@@ -2,9 +2,8 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use rune::tok::type_;
 use rune::{
-    Color, Cx, El, GrowthSpec, Icon, PointerPress, ScrollSpec, TextEdit, TextStyle, col, el, icon,
+    Color, Cx, El, GrowthSpec, Icon, PointerPress, ScrollSpec, TextEdit, col, el, icon,
     memo, oklch, row, text,
 };
 use rune_kit::{IconButton, IconButtonVariant, Progress, ScrollBar, TextInput, glyphs};
@@ -14,6 +13,7 @@ use crate::domain::{ChatFilter, ChatKind, ChatSummary, ConnectionState, ReceiptS
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{TICK_DOUBLE, TICK_SINGLE, format_chat_timestamp, now_ts};
 use crate::ui::state::{AppUiState, ContextMenuState, ContextMenuTarget};
+use crate::ui::typo;
 use crate::ui::widgets::{chat_avatar, row_surface};
 
 pub const ROW_HEIGHT: f32 = 72.0;
@@ -37,7 +37,7 @@ pub(crate) static GEAR: Icon = Icon {
 pub(crate) static JUMP: Icon = Icon {
     name: "wa-jump",
     view: 16.0,
-    body: r#"<path d="M2.5 3.5H13.5V12.5H2.5V3.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M5 7L6.75 8.5L5 10M8.25 10H11" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    body: r#"<path d="M8 2.5C11.04 2.5 13.5 4.69 13.5 7.4C13.5 10.1 11.04 12.3 8 12.3C7.3 12.3 6.64 12.19 6.03 11.98L3 13.5L3.6 10.83C2.92 9.85 2.5 8.67 2.5 7.4C2.5 4.69 4.96 2.5 8 2.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M5.5 7.4H10.25M8.5 5.65L10.25 7.4L8.5 9.15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 const FILTERS: [(ChatFilter, &str, &str); 4] = [
@@ -85,14 +85,20 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .label("Jump to chat")
         .help("Jump to chat")
         .shortcut("mod+k")
-        .on_press(open_quick_switcher)
+        .on_press_tx(|s: &mut AppUiState, tx| {
+            tx.instant();
+            open_quick_switcher(s);
+        })
         .build(k);
     let settings = IconButton::new(&GEAR)
         .variant(IconButtonVariant::GhostMuted)
         .label("Settings")
         .help("Settings")
         .pressed(s.settings_open)
-        .on_press(|s: &mut AppUiState| s.settings_open = !s.settings_open)
+        .on_press_tx(|s: &mut AppUiState, tx| {
+            tx.instant();
+            s.settings_open = !s.settings_open;
+        })
         .build(k);
 
     row()
@@ -105,7 +111,7 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .center_y()
         .child(
             text("WhatsApp")
-                .font(TextStyle::new(19.0, 700.0).tracking(-0.2))
+                .font(typo::TITLE)
                 .color(t.text),
         )
         .child(connection_pill(&s.connection, t))
@@ -154,7 +160,7 @@ fn connection_pill(state: &ConnectionState, t: &WhatsAppTheme) -> El {
         .radius(11.0)
         .fill(t.row_selected)
         .child(el().size(7.0, 7.0).radius(3.5).fill(dot))
-        .child(text(shown).font(type_::SECTION).color(t.text_secondary));
+        .child(text(shown).font(typo::META_STRONG).color(t.text_secondary));
     if let ConnectionState::Disconnected { reason } = state {
         pill = pill
             .focusable(true)
@@ -181,20 +187,39 @@ fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .width(None)
         .on_edit(|s: &mut AppUiState| &mut s.search_input)
         .on_change(|s: &mut AppUiState, _tx| run_search(s))
-        .on_submit(|s: &mut AppUiState, _tx| submit_search(s))
+        .on_submit(|s: &mut AppUiState, tx| {
+            tx.instant();
+            submit_search(s);
+        })
         .on_action(|s: &mut AppUiState, _tx| clear_search(s))
-        .on_key(|s: &mut AppUiState, key, _tx| {
-            if key.key == rune::Key::Escape && !s.search_input.text.is_empty() {
+        .on_key(|s: &mut AppUiState, key, tx| match key.key {
+            rune::Key::Escape if !s.search_input.text.is_empty() => {
                 clear_search(s);
-                return true;
+                true
             }
-            false
+            rune::Key::Escape => {
+                s.search_input.focused = false;
+                s.pending_focus_composer = s.active_chat.is_some();
+                true
+            }
+            rune::Key::Down if s.search_active => {
+                tx.instant();
+                crate::ui::search::search_cursor_move(s, 1, tx);
+                true
+            }
+            rune::Key::Up if s.search_active => {
+                tx.instant();
+                crate::ui::search::search_cursor_move(s, -1, tx);
+                true
+            }
+            _ => false,
         })
         .build(&t.kit);
     el().key("sidebar-search").w_full().px(12.0).pb(8.0).child(input)
 }
 
 fn run_search(s: &mut AppUiState) {
+    s.search_cursor = 0;
     let query = s.search_input.text.clone();
     s.trigger_search(query, None);
 }
@@ -204,21 +229,16 @@ fn submit_search(s: &mut AppUiState) {
     if query.is_empty() {
         return;
     }
-    if let Some(chat_id) = crate::ui::search::filter_chats_for_switcher(&s.chats, &query)
-        .first()
-        .map(|c| c.id.clone())
-    {
-        clear_search(s);
-        s.select_chat(chat_id);
-    } else if let Some(hit) = s.search_hits.first().cloned() {
-        crate::ui::search::open_search_hit(s, hit.chat_id, hit.message_id);
-    } else {
+    if !crate::ui::search::search_open_cursor(s) {
         run_search(s);
     }
 }
 
 pub(crate) fn clear_search(s: &mut AppUiState) {
+    s.search_cursor = 0;
+    let focused = s.search_input.focused;
     s.search_input = TextEdit::default();
+    s.search_input.focused = focused;
     s.trigger_search(String::new(), None);
 }
 
@@ -268,8 +288,9 @@ fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .fill(fill)
                 .hover(if selected { fill } else { t.tok.hover })
                 .press(t.tok.press)
+                .press_on_down()
                 .on_press(move |s: &mut AppUiState| set_filter(s, filter))
-                .child(text(label).font(type_::LABEL).color(ink)),
+                .child(text(label).font(typo::LABEL).color(ink)),
         );
     }
     strip
@@ -416,10 +437,10 @@ fn empty_state(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .px(32.0)
         .gap(6.0)
         .center()
-        .child(text(title).font(TextStyle::new(15.0, 600.0)).color(t.text))
+        .child(text(title).font(typo::HEADING).color(t.text))
         .child(
             text(detail)
-                .font(type_::BODY)
+                .font(typo::UI)
                 .color(t.text_secondary)
                 .wrap()
                 .align(rune::Align::Center),
@@ -439,7 +460,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         .center_y()
         .child(
             text(chat.title.clone())
-                .font(TextStyle::new(15.0, if unread { 650.0 } else { 550.0 }))
+                .font(if unread { typo::ROW_TITLE_UNREAD } else { typo::ROW_TITLE })
                 .color(t.text)
                 .grow(1.0)
                 .shrink()
@@ -448,7 +469,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         )
         .child(
             text(short_timestamp(chat.last_message_ts, now))
-                .font(TextStyle::new(11.5, if unread { 600.0 } else { 450.0 }))
+                .font(if unread { typo::META_STRONG } else { typo::META })
                 .color(time_color),
         );
 
@@ -466,7 +487,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
     if let Some(typing) = typing_label(chat) {
         bottom = bottom.child(
             text(typing)
-                .font(TextStyle::new(13.5, 500.0))
+                .font(typo::UI_STRONG)
                 .color(t.accent)
                 .grow(1.0)
                 .shrink()
@@ -475,10 +496,10 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         );
     } else if let Some(draft_text) = draft {
         bottom = bottom
-            .child(text("Draft:").font(TextStyle::new(13.5, 500.0)).color(t.accent))
+            .child(text("Draft:").font(typo::UI_STRONG).color(t.accent))
             .child(
                 text(draft_text.trim().replace('\n', " "))
-                    .font(TextStyle::new(13.5, 400.0))
+                    .font(typo::UI)
                     .color(t.text_secondary)
                     .grow(1.0)
                     .shrink()
@@ -493,7 +514,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         }
         bottom = bottom.child(
             text(chat.last_message_preview.clone())
-                .font(TextStyle::new(13.5, 400.0))
+                .font(typo::UI)
                 .color(t.text_secondary)
                 .grow(1.0)
                 .shrink()
@@ -524,6 +545,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         .label(chat.title.clone())
         .focusable(true)
         .press_on_return()
+        .press_on_down()
         .preserve_focus_on_press(true)
         .w_full()
         .h(ROW_HEIGHT)
@@ -551,7 +573,10 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
                         .child(bottom),
                 ),
         )
-        .on_press(move |s: &mut AppUiState| s.select_chat(id.clone()))
+        .on_press_tx(move |s: &mut AppUiState, tx| {
+            tx.instant();
+            s.select_chat(id.clone());
+        })
         .on_secondary_press(move |s: &mut AppUiState, at: PointerPress, _tx| {
             s.context_menu = Some(ContextMenuState {
                 target: ContextMenuTarget::Chat(menu_id.clone()),
@@ -586,7 +611,7 @@ pub(crate) fn receipt_mark(receipt: ReceiptState, t: &WhatsAppTheme, size: f32) 
     }
 }
 
-fn unread_badge(count: u32, muted: bool, t: &WhatsAppTheme) -> El {
+pub(crate) fn unread_badge(count: u32, muted: bool, t: &WhatsAppTheme) -> El {
     let label = if count > 999 { "999+".to_owned() } else { count.to_string() };
     let (fill, ink) = if muted {
         (t.text_secondary, t.sidebar)
@@ -603,7 +628,7 @@ fn unread_badge(count: u32, muted: bool, t: &WhatsAppTheme) -> El {
         .radius(10.0)
         .center()
         .fill(fill)
-        .child(text(label).font(TextStyle::new(11.5, 700.0)).color(ink))
+        .child(text(label).font(typo::BADGE).color(ink))
 }
 
 pub fn short_timestamp(ts: i64, now: i64) -> String {
@@ -663,6 +688,20 @@ mod tests {
         old.archived = true;
         s.chats = vec![alice, team, old];
         s
+    }
+
+    #[test]
+    fn clearing_search_keeps_the_field_focused() {
+        let mut s = AppUiState {
+            search_input: TextEdit::new("ada"),
+            search_active: true,
+            ..AppUiState::default()
+        };
+        s.search_input.focused = true;
+        clear_search(&mut s);
+        assert!(s.search_input.text.is_empty());
+        assert!(s.search_input.focused);
+        assert!(!s.search_active);
     }
 
     #[test]

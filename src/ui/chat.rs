@@ -13,8 +13,8 @@ use rune_kit::{
 
 use crate::bridge::UiCommand;
 use crate::domain::{
-    ChatId, ChatSummary, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind,
-    PresenceState, QuotedMessage, ReceiptState, UserId,
+    ChatId, ChatSummary, ConnectionState, MediaMeta, MediaStatus, MessageId, MessageItem,
+    MessageKind, PresenceState, QuotedMessage, ReceiptState, UserId,
 };
 use crate::theme::WhatsAppTheme;
 use crate::ui::composer::composer_view;
@@ -22,11 +22,12 @@ use crate::ui::format::{
     EMOJI_ICON, INFO_ICON, MESSAGE_TEXT, RETRY_ICON, TICK_DOUBLE, TICK_SINGLE, format_date_divider,
     format_last_seen, format_time, now_ts, same_local_day,
 };
-use crate::ui::info_drawer::DRAWER_WIDTH;
-use crate::ui::root::{SIDEBAR_WIDTH, is_drawer_inline};
+use crate::ui::info_drawer::{DRAWER_WIDTH, drawer_commit_motion};
+use crate::ui::root::{is_drawer_inline, sidebar_width};
 use crate::ui::state::{
     AppUiState, ChatSearchState, ContextMenuState, ContextMenuTarget, DEFAULT_MESSAGE_PAGE_SIZE,
 };
+use crate::ui::typo;
 use crate::ui::widgets::{fnv1a, formatted_body, initials_of, photo_avatar};
 
 pub use crate::ui::widgets::identity_color;
@@ -38,7 +39,7 @@ pub const CHAT_SEARCH_INPUT_KEY: &str = "chat/search-input";
 const BUBBLE_MAX_W: f32 = 560.0;
 const PANE_PX: f32 = 56.0;
 
-static REPLY_ICON: Icon = Icon {
+pub(crate) static REPLY_ICON: Icon = Icon {
     name: "wa-reply",
     view: 16.0,
     body: r#"<path d="M6.5 4.5L2.5 8L6.5 11.5M3 8H9.5C11.7 8 13.5 9.5 13.5 12" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
@@ -50,11 +51,11 @@ static MORE_ICON: Icon = Icon {
     body: r#"<circle cx="3.5" cy="8" r="1.2" fill="currentColor"/><circle cx="8" cy="8" r="1.2" fill="currentColor"/><circle cx="12.5" cy="8" r="1.2" fill="currentColor"/>"#,
 };
 
-const TITLE: TextStyle = TextStyle::new(15.0, 600.0);
-const SUBTITLE: TextStyle = TextStyle::new(12.5, 400.0);
-const META: TextStyle = TextStyle::new(11.0, 400.0);
-const SENDER: TextStyle = TextStyle::new(12.5, 600.0);
-const PILL: TextStyle = TextStyle::new(12.0, 500.0);
+const TITLE: TextStyle = typo::HEADING;
+const SUBTITLE: TextStyle = typo::CAPTION;
+const META: TextStyle = typo::META;
+const SENDER: TextStyle = typo::CAPTION_STRONG;
+const PILL: TextStyle = typo::LABEL;
 
 pub fn message_key(id: &MessageId) -> String {
     format!("msg/{id}")
@@ -76,7 +77,7 @@ pub fn chat_pane_view(
     } else {
         0.0
     };
-    let chat_w = (win_w - SIDEBAR_WIDTH - 1.0 - drawer_take).max(240.0);
+    let chat_w = (win_w - sidebar_width(win_w) - 1.0 - drawer_take).max(240.0);
     let pane_px = if chat_w < 520.0 {
         16.0
     } else if chat_w < 680.0 {
@@ -126,7 +127,7 @@ fn empty_state(t: &WhatsAppTheme) -> El {
             .radius(5.0)
             .fill(t.tok.card)
             .border(1.0, t.separator)
-            .child(text(label).font(TextStyle::new(11.5, 600.0)).color(t.text))
+            .child(text(label).font(typo::META_STRONG).color(t.text))
     };
     let primary_key = if cfg!(target_os = "macos") {
         "⌘"
@@ -166,10 +167,10 @@ fn empty_state(t: &WhatsAppTheme) -> El {
         .padding(32.0)
         .child(col().grow(1.0))
         .child(badge)
-        .child(text("WhatsApp for Desktop").font(TextStyle::new(28.0, 300.0)).color(t.text))
+        .child(text("WhatsApp for Desktop").font(typo::DISPLAY).color(t.text))
         .child(
             text("Send and receive messages from your computer. Your phone stays the source of truth.")
-                .font(TextStyle::new(13.5, 400.0))
+                .font(typo::UI)
                 .color(t.text_secondary)
                 .max_w(420.0)
                 .wrap(),
@@ -209,7 +210,10 @@ fn header(
                 .truncate(),
         );
     }
-    let toggle_info = move |s: &mut AppUiState| toggle_info_drawer(s, is_group);
+    let toggle_info = move |s: &mut AppUiState, tx: &mut Tx| {
+        drawer_commit_motion(tx, !s.info_drawer_open);
+        toggle_info_drawer(s, is_group);
+    };
     let avatar_path = summary.and_then(|c| c.avatar_path.as_deref());
     let identity = row()
         .key("chat/identity")
@@ -218,7 +222,7 @@ fn header(
         .center_y()
         .gap(12.0)
         .cursor(rune::Cursor::Pointer)
-        .on_press(toggle_info)
+        .on_press_tx(toggle_info)
         .child(photo_avatar(
             s,
             t,
@@ -251,7 +255,7 @@ fn header(
             "Contact info"
         })
         .pressed(s.info_drawer_open)
-        .on_press(toggle_info)
+        .on_press_tx(toggle_info)
         .build(k)
         .key("chat/info-toggle");
 
@@ -478,6 +482,16 @@ fn timeline(
             .child(Spinner::new().build(&t.kit))
     } else if has_more != Some(false) && !msgs.is_empty() {
         load_older(s, t, chat_id)
+    } else if !msgs.is_empty()
+        && s.connection == ConnectionState::Connected
+        && !s.remote_history_exhausted.contains(chat_id)
+    {
+        col()
+            .w_full()
+            .center()
+            .gap(4.0)
+            .child(encryption_notice(t))
+            .child(remote_history_button(s, t, chat_id))
     } else {
         encryption_notice(t)
     };
@@ -660,7 +674,7 @@ fn timeline(
                     .fill(t.accent)
                     .child(
                         text(unseen.min(99).to_string())
-                            .font(TextStyle::new(11.0, 700.0))
+                            .font(typo::BADGE)
                             .color(t.on_accent),
                     ),
             );
@@ -716,6 +730,7 @@ fn message_row_version(
     continued.hash(&mut h);
     ctx.own.hash(&mut h);
     (s.highlighted_message.as_ref() == Some(&msg.id)).hash(&mut h);
+    (s.highlight_fading.as_ref() == Some(&msg.id)).hash(&mut h);
     let playing_this = s
         .playing_audio
         .as_ref()
@@ -810,6 +825,7 @@ fn hash_message_kind(kind: &MessageKind, h: &mut impl Hasher) {
             6u8.hash(h);
             body.hash(h);
         }
+        MessageKind::Unavailable => 7u8.hash(h),
     }
 }
 
@@ -825,6 +841,24 @@ fn load_older(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
             .on_press(move |s: &mut AppUiState| s.request_older_messages(&chat))
             .build(&t.kit)
             .key("chat/load-older"),
+    )
+}
+
+fn remote_history_button(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
+    if s.fetching_remote_history.contains(chat_id) {
+        return row()
+            .w_full()
+            .h(40.0)
+            .center()
+            .child(Spinner::new().size(16.0).build(&t.kit));
+    }
+    let chat = chat_id.clone();
+    row().w_full().center().child(
+        Button::new("Load older from phone")
+            .variant(ButtonVariant::Ghost)
+            .on_press(move |s: &mut AppUiState| s.request_remote_history(&chat))
+            .build(&t.kit)
+            .key("chat/fetch-remote-history"),
     )
 }
 
@@ -1090,6 +1124,8 @@ fn bubble(
     }
     if s.highlighted_message.as_ref() == Some(&msg.id) {
         b = b.outline(2.0, 2.0, t.accent);
+    } else if s.highlight_fading.as_ref() == Some(&msg.id) {
+        b = b.outline(2.0, 2.0, t.accent.alpha(0.0));
     }
     if show_sender {
         b = b.child(
@@ -1203,7 +1239,7 @@ fn quote_card(
                 )
                 .child(
                     text(quote.preview.clone())
-                        .font(TextStyle::new(12.5, 400.0))
+                        .font(typo::CAPTION)
                         .color(t.text_secondary)
                         .wrap_anywhere()
                         .max_lines(2),
@@ -1278,7 +1314,7 @@ fn receipt(t: &WhatsAppTheme, msg: &MessageItem) -> El {
                 .child(icon(&RETRY_ICON, 12.0).color(t.danger))
                 .child(
                     text("Retry")
-                        .font(TextStyle::new(11.0, 600.0))
+                        .font(typo::META_STRONG)
                         .color(t.danger),
                 )
                 .on_press(move |s: &mut AppUiState| {
@@ -1595,6 +1631,54 @@ mod tests {
                 message_id: MessageId::new("m1")
             }
         );
+    }
+
+    #[test]
+    fn remote_history_button_shows_when_local_history_ends() {
+        use crate::bridge::BackendEvent;
+
+        let now = now_ts();
+        let chat = ChatId::new(CHAT);
+        let mut s = chat_state(vec![msg(
+            "m1",
+            false,
+            now,
+            MessageKind::Text("hi".into()),
+        )]);
+        s.has_more.insert(chat.clone(), false);
+        let rt = runtime(s);
+        assert!(!has_key(&rt, "chat/fetch-remote-history"));
+
+        let mut s = chat_state(vec![msg(
+            "m1",
+            false,
+            now,
+            MessageKind::Text("hi".into()),
+        )]);
+        s.has_more.insert(chat.clone(), false);
+        s.connection = ConnectionState::Connected;
+        let mut rt = runtime(s);
+        assert!(has_key(&rt, "chat/fetch-remote-history"));
+        rt.click("chat/fetch-remote-history");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.dispatched_commands.last(),
+            Some(&UiCommand::FetchRemoteHistory {
+                chat: chat.clone(),
+                oldest_id: MessageId::new("m1"),
+                oldest_from_me: false,
+                oldest_timestamp: now,
+                count: DEFAULT_MESSAGE_PAGE_SIZE as u32,
+            })
+        );
+        assert!(!has_key(&rt, "chat/fetch-remote-history"));
+
+        rt.state.apply_event(BackendEvent::RemoteHistoryFetched {
+            chat,
+            added: 0,
+        });
+        rt.frame(0.0);
+        assert!(!has_key(&rt, "chat/fetch-remote-history"));
     }
 
     #[test]

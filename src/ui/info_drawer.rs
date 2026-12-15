@@ -11,18 +11,23 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::format::{format_date_divider, format_file_size, now_ts};
 use crate::ui::menus::{set_archived, set_muted, set_pinned};
 use crate::ui::state::{AppUiState, LightboxState};
+use crate::ui::typo;
 use crate::ui::widgets::{initials_of, open_external, photo_avatar, setting_row};
 
 pub const DRAWER_WIDTH: f32 = 320.0;
+
+pub fn drawer_commit_motion(tx: &mut rune::Tx, _opening: bool) {
+    tx.instant();
+}
 const SECTION_PX: f32 = 20.0;
 const MEDIA_TILES: usize = 6;
 const DOC_ROWS: usize = 3;
 
-const TITLE: TextStyle = TextStyle::new(19.0, 600.0);
-const HEADING: TextStyle = TextStyle::new(15.0, 600.0);
-const BODY: TextStyle = TextStyle::new(13.5, 400.0);
-const LABEL: TextStyle = TextStyle::new(12.5, 500.0);
-const META: TextStyle = TextStyle::new(12.0, 400.0);
+const TITLE: TextStyle = typo::TITLE;
+const HEADING: TextStyle = typo::HEADING;
+const BODY: TextStyle = typo::BODY;
+const LABEL: TextStyle = typo::SECTION;
+const META: TextStyle = typo::CAPTION;
 
 pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
     if !s.info_drawer_open {
@@ -95,7 +100,10 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
                     .variant(IconButtonVariant::GhostMuted)
                     .label("Close info")
                     .help("Close")
-                    .on_press(close)
+                    .on_press_tx(|s: &mut AppUiState, tx| {
+                        drawer_commit_motion(tx, false);
+                        close(s);
+                    })
                     .build(&t.kit),
             ),
         )
@@ -568,8 +576,8 @@ fn participants(s: &AppUiState, t: &WhatsAppTheme, group: Option<&GroupInfo>) ->
                     .min_w(0.0),
             );
         let badge = match role {
-            Role::Owner => Some(("Owner", BadgeVariant::Success)),
-            Role::Admin => Some(("Admin", BadgeVariant::Accent)),
+            Role::Owner => Some(("Owner", BadgeVariant::Subtle)),
+            Role::Admin => Some(("Admin", BadgeVariant::Subtle)),
             Role::Member => None,
         };
         if let Some((label, variant)) = badge {

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -6,13 +6,16 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::{ChatStore, Result, StorageError, fts5_query};
+use super::{
+    ChatStore, PendingMutation, PendingMutationKind, Result, StagedHistoryChunk, StagedHistoryKey,
+    StagedHistoryMeta, StagedHistoryNotification, StorageError, fts5_query,
+};
 use crate::domain::{
     AppSettings, ChatFilter, ChatId, ChatSummary, ContactInfo, GroupInfo, MediaStatus,
     MessageCursor, MessageId, MessageItem, MessageKind, Reaction, ReceiptState, SearchHit, UserId,
 };
 
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 6;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -51,6 +54,7 @@ CREATE TABLE messages (
     media_thumbnail_path TEXT,
     media_status_json    TEXT,
     raw_proto            BLOB,
+    wire_sender          TEXT,
     UNIQUE (chat_id, id)
 );
 CREATE INDEX messages_page ON messages (chat_id, timestamp, id);
@@ -78,6 +82,42 @@ END;
 CREATE TABLE contacts (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);
 CREATE TABLE groups (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);
 CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
+CREATE TABLE lid_pn_map (
+    lid TEXT PRIMARY KEY NOT NULL,
+    pn  TEXT NOT NULL
+);
+
+CREATE TABLE pending_mutations (
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id    TEXT NOT NULL,
+    target_id  TEXT NOT NULL,
+    author_id  TEXT NOT NULL,
+    from_me    INTEGER NOT NULL,
+    timestamp  INTEGER NOT NULL,
+    kind_json  TEXT NOT NULL
+);
+CREATE INDEX pending_mutations_target ON pending_mutations (chat_id, target_id, seq);
+
+CREATE TABLE history_sync_staging (
+    chat              TEXT NOT NULL,
+    sender            TEXT NOT NULL,
+    id                TEXT NOT NULL,
+    sync_type         INTEGER,
+    chunk_order       INTEGER,
+    progress          INTEGER,
+    session_id        TEXT,
+    notification      BLOB,
+    notification_hash TEXT,
+    compressed        BLOB,
+    compressed_hash   TEXT,
+    ingested          INTEGER NOT NULL DEFAULT 0,
+    created_at        INTEGER NOT NULL,
+    PRIMARY KEY (chat, sender, id)
+);
+CREATE INDEX history_sync_staging_pending
+    ON history_sync_staging (ingested, created_at);
+CREATE INDEX history_sync_staging_hash
+    ON history_sync_staging (compressed_hash);
 ";
 
 const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \
@@ -101,7 +141,9 @@ impl SqliteChatStore {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        Self::init(Connection::open(path)?)
+        let store = Self::init(Connection::open(path)?)?;
+        crate::desktop::restrict_database_files(path);
+        Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -113,7 +155,7 @@ impl SqliteChatStore {
         check_version(&conn)?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
+             PRAGMA synchronous = FULL;
              PRAGMA foreign_keys = ON;",
         )?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -127,6 +169,15 @@ impl SqliteChatStore {
             }
             if version < 2 {
                 migrate_v1_to_v2(&tx)?;
+            }
+            if version < 4 {
+                migrate_v3_to_v4(&tx)?;
+            }
+            if version < 5 {
+                migrate_v4_to_v5(&tx)?;
+            }
+            if version < 6 {
+                migrate_v5_to_v6(&tx)?;
             }
             if version < SCHEMA_VERSION {
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -189,26 +240,46 @@ impl SqliteChatStore {
 
 impl ChatStore for SqliteChatStore {
     fn upsert_chat(&self, chat: &ChatSummary) -> Result<()> {
-        let sql = format!(
-            "INSERT OR REPLACE INTO chats ({CHAT_COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
-        );
-        self.conn().prepare_cached(&sql)?.execute(params![
-            chat.id.0,
-            to_json(&chat.kind)?,
-            chat.title,
-            path_text(chat.avatar_path.as_deref())?,
-            chat.initials,
-            chat.last_message_preview,
-            chat.last_message_ts,
-            chat.last_message_outgoing,
-            chat.last_receipt.as_ref().map(to_json).transpose()?,
-            chat.unread_count,
-            chat.pinned,
-            chat.muted_until,
-            chat.archived,
-        ])?;
-        Ok(())
+        write_chat(&self.conn(), chat)
+    }
+
+    fn upsert_messages_with_raw(
+        &self,
+        messages: &[MessageItem],
+        raw: &[(MessageId, Vec<u8>)],
+    ) -> Result<()> {
+        self.with_tx(|tx| {
+            for message in messages {
+                write_message(tx, message)?;
+            }
+            if let Some(chat) = messages.first().map(|m| &m.chat_id) {
+                let mut stmt = tx.prepare_cached(
+                    "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+                )?;
+                for (id, bytes) in raw {
+                    stmt.execute(params![chat.0, id.0, bytes])?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn save_message_with_chat(
+        &self,
+        message: &MessageItem,
+        raw: Option<&[u8]>,
+        chat: &ChatSummary,
+    ) -> Result<()> {
+        self.with_tx(|tx| {
+            write_message(tx, message)?;
+            if let Some(raw) = raw {
+                tx.prepare_cached(
+                    "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+                )?
+                .execute(params![message.chat_id.0, message.id.0, raw])?;
+            }
+            write_chat(tx, chat)
+        })
     }
 
     fn list_chats(&self, filter: ChatFilter) -> Result<Vec<ChatSummary>> {
@@ -232,12 +303,16 @@ impl ChatStore for SqliteChatStore {
 
     fn delete_chat(&self, chat: &ChatId) -> Result<bool> {
         self.with_tx(|tx| {
+            tx.execute("DELETE FROM pending_mutations WHERE chat_id = ?1", [&chat.0])?;
             tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&chat.0])?;
             Ok(tx.execute("DELETE FROM chats WHERE id = ?1", [&chat.0])? > 0)
         })
     }
 
     fn merge_chat_atomic(&self, from: &ChatId, into: &ChatId) -> Result<Option<(ChatSummary, bool)>> {
+        if from == into {
+            return Ok(None);
+        }
         self.with_tx(|tx| {
             let chat_sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE id = ?1");
             let Some(old) = tx
@@ -258,14 +333,14 @@ impl ChatStore for SqliteChatStore {
             let mut moved_any = false;
             let mut dup_unread: u32 = 0;
             for mut message in source_msgs {
-                let raw: Option<Vec<u8>> = tx
+                let extra: Option<(Option<Vec<u8>>, Option<String>)> = tx
                     .query_row(
-                        "SELECT raw_proto FROM messages WHERE chat_id = ?1 AND id = ?2",
+                        "SELECT raw_proto, wire_sender FROM messages WHERE chat_id = ?1 AND id = ?2",
                         [&from.0, &message.id.0],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
-                    .optional()?
-                    .flatten();
+                    .optional()?;
+                let (raw, wire) = extra.unwrap_or((None, None));
                 message.chat_id = into.clone();
                 if message.sender_id.as_str() == from.as_str() {
                     message.sender_id = UserId::new(into.as_str());
@@ -280,6 +355,7 @@ impl ChatStore for SqliteChatStore {
                         dup_unread = dup_unread.saturating_add(1);
                     }
                     reconcile_duplicate_message(tx, into, &message, &existing, raw.as_deref())?;
+                    backfill_media_from(tx, from, into, &message.id)?;
                     continue;
                 }
                 write_message(tx, &message)?;
@@ -290,7 +366,21 @@ impl ChatStore for SqliteChatStore {
                         params![&into.0, &message.id.0, raw],
                     )?;
                 }
+                if let Some(wire) = wire {
+                    tx.execute(
+                        "UPDATE messages SET wire_sender = ?3 WHERE chat_id = ?1 AND id = ?2",
+                        params![&into.0, &message.id.0, wire],
+                    )?;
+                }
             }
+            tx.execute(
+                "UPDATE pending_mutations SET chat_id = ?2 WHERE chat_id = ?1",
+                params![&from.0, &into.0],
+            )?;
+            tx.execute(
+                "UPDATE pending_mutations SET author_id = ?2 WHERE author_id = ?1",
+                params![&from.0, &into.0],
+            )?;
             let merged = merge_chat_summaries(old, existing_target, into, dup_unread);
             let upsert_sql = format!(
                 "INSERT OR REPLACE INTO chats ({CHAT_COLUMNS})
@@ -369,6 +459,10 @@ impl ChatStore for SqliteChatStore {
 
     fn upsert_message(&self, message: &MessageItem) -> Result<()> {
         self.upsert_messages(std::slice::from_ref(message))
+    }
+
+    fn replace_message(&self, message: &MessageItem) -> Result<()> {
+        self.with_tx(|tx| write_message_as(tx, message, WriteMode::Replace))
     }
 
     fn upsert_messages(&self, messages: &[MessageItem]) -> Result<()> {
@@ -562,6 +656,91 @@ impl ChatStore for SqliteChatStore {
         })
     }
 
+    fn save_pending_mutation(&self, mutation: &PendingMutation) -> Result<()> {
+        let kind_json = to_json(&mutation.kind)?;
+        self.with_tx(|tx| {
+            let exists = tx
+                .prepare_cached(
+                    "SELECT 1 FROM pending_mutations
+                     WHERE chat_id = ?1 AND target_id = ?2 AND author_id = ?3
+                       AND from_me = ?4 AND kind_json = ?5",
+                )?
+                .exists(params![
+                    mutation.chat_id.0,
+                    mutation.target_id.0,
+                    mutation.author_id.0,
+                    mutation.from_me,
+                    &kind_json,
+                ])?;
+            if !exists {
+                tx.execute(
+                    "INSERT INTO pending_mutations
+                         (chat_id, target_id, author_id, from_me, timestamp, kind_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        mutation.chat_id.0,
+                        mutation.target_id.0,
+                        mutation.author_id.0,
+                        mutation.from_me,
+                        mutation.timestamp,
+                        &kind_json,
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    fn take_pending_mutations(
+        &self,
+        chat: &ChatId,
+        target: &MessageId,
+    ) -> Result<Vec<PendingMutation>> {
+        self.with_tx(|tx| {
+            let mutations = {
+                let mut stmt = tx.prepare(
+                    "SELECT author_id, from_me, timestamp, kind_json FROM pending_mutations
+                     WHERE chat_id = ?1 AND target_id = ?2
+                     ORDER BY timestamp ASC, seq ASC",
+                )?;
+                let rows = stmt.query_map([&chat.0, &target.0], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, bool>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?;
+                let mut mutations = Vec::new();
+                for row in rows {
+                    let (author_id, from_me, timestamp, kind_json) = row?;
+                    mutations.push(PendingMutation {
+                        chat_id: chat.clone(),
+                        target_id: target.clone(),
+                        author_id: UserId::new(author_id),
+                        from_me,
+                        timestamp,
+                        kind: serde_json::from_str::<PendingMutationKind>(&kind_json)?,
+                    });
+                }
+                mutations
+            };
+            tx.execute(
+                "DELETE FROM pending_mutations WHERE chat_id = ?1 AND target_id = ?2",
+                [&chat.0, &target.0],
+            )?;
+            Ok(mutations)
+        })
+    }
+
+    fn prune_pending_mutations_before(&self, cutoff_ts: i64) -> Result<usize> {
+        let deleted = self.conn().execute(
+            "DELETE FROM pending_mutations WHERE timestamp > 0 AND timestamp < ?1",
+            [cutoff_ts],
+        )?;
+        Ok(deleted)
+    }
+
     fn set_reaction(&self, chat: &ChatId, id: &MessageId, reaction: &Reaction) -> Result<bool> {
         self.with_tx(|tx| {
             let exists = tx
@@ -601,6 +780,38 @@ impl ChatStore for SqliteChatStore {
             )
             .optional()?;
         Ok(raw.flatten())
+    }
+
+    fn upsert_lid_pn(&self, lid: &str, pn: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO lid_pn_map (lid, pn) VALUES (?1, ?2)
+             ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
+            params![lid, pn],
+        )?;
+        Ok(())
+    }
+
+    fn load_lid_pn_map(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached("SELECT lid, pn FROM lid_pn_map")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn set_wire_sender(&self, chat: &ChatId, id: &MessageId, sender: &str) -> Result<bool> {
+        self.update_message_column("wire_sender", chat, id, sender)
+    }
+
+    fn get_wire_sender(&self, chat: &ChatId, id: &MessageId) -> Result<Option<String>> {
+        let sender: Option<Option<String>> = self
+            .conn()
+            .query_row(
+                "SELECT wire_sender FROM messages WHERE chat_id = ?1 AND id = ?2",
+                [&chat.0, &id.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(sender.flatten())
     }
 
     fn search_messages(
@@ -697,6 +908,20 @@ impl ChatStore for SqliteChatStore {
         Ok(updated)
     }
 
+    fn irreplaceable_media_paths(&self) -> Result<Vec<PathBuf>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT media_local_path FROM messages
+             WHERE media_local_path IS NOT NULL AND raw_proto IS NULL",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(PathBuf::from(row?));
+        }
+        Ok(out)
+    }
+
     fn load_settings(&self) -> Result<AppSettings> {
         let settings = read_json(&self.conn(), "SELECT json FROM settings WHERE id = ?1", [1])?;
         Ok(settings.unwrap_or_default())
@@ -710,6 +935,215 @@ impl ChatStore for SqliteChatStore {
         Ok(())
     }
 
+    fn stage_history_notification(
+        &self,
+        key: &StagedHistoryKey,
+        meta: &StagedHistoryMeta,
+        notification: &[u8],
+        created_at: i64,
+    ) -> Result<()> {
+        let hash = super::sha256_hex(notification);
+        self.with_tx(|tx| {
+            let existing: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT notification_hash FROM history_sync_staging
+                     WHERE chat = ?1 AND sender = ?2 AND id = ?3",
+                    [&key.chat, &key.sender, &key.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match existing {
+                Some(Some(stored)) => {
+                    if stored == hash {
+                        Ok(())
+                    } else {
+                        Err(StorageError::Corrupt(
+                            "conflicting history sync notification for key".into(),
+                        ))
+                    }
+                }
+                Some(None) => {
+                    tx.execute(
+                        "UPDATE history_sync_staging
+                         SET notification = ?4, notification_hash = ?5
+                         WHERE chat = ?1 AND sender = ?2 AND id = ?3",
+                        params![&key.chat, &key.sender, &key.id, notification, hash],
+                    )?;
+                    Ok(())
+                }
+                None => {
+                    tx.execute(
+                        "INSERT INTO history_sync_staging
+                             (chat, sender, id, sync_type, chunk_order, progress, session_id,
+                              notification, notification_hash, ingested, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)",
+                        params![
+                            &key.chat,
+                            &key.sender,
+                            &key.id,
+                            meta.sync_type,
+                            meta.chunk_order,
+                            meta.progress,
+                            meta.session_id,
+                            notification,
+                            hash,
+                            created_at,
+                        ],
+                    )?;
+                    Ok(())
+                }
+            }
+        })
+    }
+
+    fn stage_history_chunk(
+        &self,
+        key: &StagedHistoryKey,
+        meta: &StagedHistoryMeta,
+        compressed: &[u8],
+        created_at: i64,
+    ) -> Result<()> {
+        let hash = super::sha256_hex(compressed);
+        self.with_tx(|tx| {
+            let existing: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT compressed_hash FROM history_sync_staging
+                     WHERE chat = ?1 AND sender = ?2 AND id = ?3",
+                    [&key.chat, &key.sender, &key.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match existing {
+                Some(Some(stored)) => {
+                    if stored == hash {
+                        Ok(())
+                    } else {
+                        Err(StorageError::Corrupt(
+                            "conflicting history sync chunk for key".into(),
+                        ))
+                    }
+                }
+                Some(None) => {
+                    tx.execute(
+                        "UPDATE history_sync_staging
+                         SET compressed = ?4, compressed_hash = ?5,
+                             sync_type = COALESCE(?6, sync_type),
+                             chunk_order = COALESCE(?7, chunk_order),
+                             progress = COALESCE(?8, progress),
+                             session_id = COALESCE(?9, session_id)
+                         WHERE chat = ?1 AND sender = ?2 AND id = ?3",
+                        params![
+                            &key.chat,
+                            &key.sender,
+                            &key.id,
+                            compressed,
+                            hash,
+                            meta.sync_type,
+                            meta.chunk_order,
+                            meta.progress,
+                            meta.session_id,
+                        ],
+                    )?;
+                    Ok(())
+                }
+                None => {
+                    tx.execute(
+                        "INSERT INTO history_sync_staging
+                             (chat, sender, id, sync_type, chunk_order, progress, session_id,
+                              compressed, compressed_hash, ingested, created_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)",
+                        params![
+                            &key.chat,
+                            &key.sender,
+                            &key.id,
+                            meta.sync_type,
+                            meta.chunk_order,
+                            meta.progress,
+                            meta.session_id,
+                            compressed,
+                            hash,
+                            created_at,
+                        ],
+                    )?;
+                    Ok(())
+                }
+            }
+        })
+    }
+
+    fn mark_staged_history_ingested_by_hash(&self, compressed_hash: &str) -> Result<usize> {
+        let updated = self.conn().execute(
+            "UPDATE history_sync_staging
+             SET ingested = 1, notification = NULL, compressed = NULL
+             WHERE compressed_hash = ?1 AND ingested = 0",
+            [compressed_hash],
+        )?;
+        Ok(updated)
+    }
+
+    fn mark_staged_history_ingested_by_key(&self, key: &StagedHistoryKey) -> Result<bool> {
+        let updated = self.conn().execute(
+            "UPDATE history_sync_staging
+             SET ingested = 1, notification = NULL, compressed = NULL
+             WHERE chat = ?1 AND sender = ?2 AND id = ?3 AND ingested = 0",
+            [&key.chat, &key.sender, &key.id],
+        )?;
+        Ok(updated > 0)
+    }
+
+    fn list_pending_staged_history_chunks(&self) -> Result<Vec<StagedHistoryChunk>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT chat, sender, id, sync_type, chunk_order, progress, session_id, compressed
+             FROM history_sync_staging
+             WHERE ingested = 0 AND compressed IS NOT NULL
+             ORDER BY created_at ASC, chunk_order ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(StagedHistoryChunk {
+                key: StagedHistoryKey {
+                    chat: row.get(0)?,
+                    sender: row.get(1)?,
+                    id: row.get(2)?,
+                },
+                meta: StagedHistoryMeta {
+                    sync_type: row.get(3)?,
+                    chunk_order: row.get(4)?,
+                    progress: row.get(5)?,
+                    session_id: row.get(6)?,
+                },
+                compressed: row.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn list_pending_staged_history_notifications(
+        &self,
+        created_before: i64,
+    ) -> Result<Vec<StagedHistoryNotification>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT chat, sender, id, notification, created_at
+             FROM history_sync_staging
+             WHERE ingested = 0 AND compressed IS NULL AND notification IS NOT NULL
+               AND created_at < ?1
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([created_before], |row| {
+            Ok(StagedHistoryNotification {
+                key: StagedHistoryKey {
+                    chat: row.get(0)?,
+                    sender: row.get(1)?,
+                    id: row.get(2)?,
+                },
+                notification: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     fn clear_account_data(&self) -> Result<()> {
         self.with_tx(|tx| {
             tx.execute_batch(
@@ -718,7 +1152,10 @@ impl ChatStore for SqliteChatStore {
                  DELETE FROM messages_fts;
                  DELETE FROM chats;
                  DELETE FROM contacts;
-                 DELETE FROM groups;",
+                 DELETE FROM groups;
+                 DELETE FROM lid_pn_map;
+                 DELETE FROM pending_mutations;
+                 DELETE FROM history_sync_staging;",
             )?;
             Ok(())
         })
@@ -797,6 +1234,33 @@ fn reconcile_duplicate_message(
     Ok(())
 }
 
+fn backfill_media_from(
+    tx: &Transaction<'_>,
+    from: &ChatId,
+    into: &ChatId,
+    id: &MessageId,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE messages SET
+             raw_proto = COALESCE(raw_proto,
+                 (SELECT raw_proto FROM messages WHERE chat_id = ?1 AND id = ?3)),
+             wire_sender = COALESCE(wire_sender,
+                 (SELECT wire_sender FROM messages WHERE chat_id = ?1 AND id = ?3)),
+             media_status_json = CASE
+                 WHEN media_local_path IS NULL
+                      AND (SELECT media_local_path FROM messages WHERE chat_id = ?1 AND id = ?3) IS NOT NULL
+                 THEN (SELECT media_status_json FROM messages WHERE chat_id = ?1 AND id = ?3)
+                 ELSE media_status_json END,
+             media_local_path = COALESCE(media_local_path,
+                 (SELECT media_local_path FROM messages WHERE chat_id = ?1 AND id = ?3)),
+             media_thumbnail_path = COALESCE(media_thumbnail_path,
+                 (SELECT media_thumbnail_path FROM messages WHERE chat_id = ?1 AND id = ?3))
+         WHERE chat_id = ?2 AND id = ?3",
+        params![&from.0, &into.0, &id.0],
+    )?;
+    Ok(())
+}
+
 fn merge_chat_summaries(
     old: ChatSummary,
     existing_target: Option<ChatSummary>,
@@ -853,6 +1317,65 @@ fn migrate_v2_to_v3(tx: &Transaction<'_>) -> Result<()> {
             [],
         )?;
     }
+    Ok(())
+}
+
+fn migrate_v5_to_v6(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS history_sync_staging (
+             chat              TEXT NOT NULL,
+             sender            TEXT NOT NULL,
+             id                TEXT NOT NULL,
+             sync_type         INTEGER,
+             chunk_order       INTEGER,
+             progress          INTEGER,
+             session_id        TEXT,
+             notification      BLOB,
+             notification_hash TEXT,
+             compressed        BLOB,
+             compressed_hash   TEXT,
+             ingested          INTEGER NOT NULL DEFAULT 0,
+             created_at        INTEGER NOT NULL,
+             PRIMARY KEY (chat, sender, id)
+         );
+         CREATE INDEX IF NOT EXISTS history_sync_staging_pending
+             ON history_sync_staging (ingested, created_at);
+         CREATE INDEX IF NOT EXISTS history_sync_staging_hash
+             ON history_sync_staging (compressed_hash);",
+    )?;
+    Ok(())
+}
+
+fn migrate_v4_to_v5(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pending_mutations (
+             seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+             chat_id    TEXT NOT NULL,
+             target_id  TEXT NOT NULL,
+             author_id  TEXT NOT NULL,
+             from_me    INTEGER NOT NULL,
+             timestamp  INTEGER NOT NULL,
+             kind_json  TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS pending_mutations_target
+             ON pending_mutations (chat_id, target_id, seq);",
+    )?;
+    Ok(())
+}
+
+fn migrate_v3_to_v4(tx: &Transaction<'_>) -> Result<()> {
+    let has_wire_sender: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'wire_sender')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_wire_sender {
+        tx.execute("ALTER TABLE messages ADD COLUMN wire_sender TEXT", [])?;
+    }
+    tx.execute(
+        "CREATE TABLE IF NOT EXISTS lid_pn_map (lid TEXT PRIMARY KEY NOT NULL, pn TEXT NOT NULL)",
+        [],
+    )?;
     Ok(())
 }
 
@@ -983,7 +1506,10 @@ fn apply_body_edit(kind: &mut MessageKind, body: &str) -> bool {
             *caption = (!body.is_empty()).then(|| body.to_owned());
             true
         }
-        MessageKind::Audio { .. } | MessageKind::Sticker { .. } | MessageKind::System(_) => false,
+        MessageKind::Audio { .. }
+        | MessageKind::Sticker { .. }
+        | MessageKind::System(_)
+        | MessageKind::Unavailable => false,
     }
 }
 
@@ -1173,35 +1699,96 @@ fn merge_with_existing(
     Ok((receipt, status_json))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteMode {
+    Merge,
+    Replace,
+}
+
+const MERGE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name,
+         outgoing, kind_json, reply_json, receipt, edited, deleted, starred, media_local_path,
+         media_thumbnail_path, media_status_json, forwarded)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+     ON CONFLICT (chat_id, id) DO UPDATE SET
+         timestamp = excluded.timestamp,
+         sender_id = excluded.sender_id,
+         sender_name = excluded.sender_name,
+         outgoing = excluded.outgoing,
+         kind_json = CASE
+             WHEN messages.deleted = 1 THEN messages.kind_json
+             WHEN excluded.kind_json = '\"Unavailable\"' THEN messages.kind_json
+             WHEN messages.edited = 1 AND excluded.edited = 0 THEN messages.kind_json
+             ELSE excluded.kind_json END,
+         reply_json = COALESCE(excluded.reply_json, messages.reply_json),
+         receipt = excluded.receipt,
+         edited = MAX(messages.edited, excluded.edited),
+         deleted = MAX(messages.deleted, excluded.deleted),
+         starred = MAX(messages.starred, excluded.starred),
+         media_local_path = COALESCE(excluded.media_local_path, media_local_path),
+         media_thumbnail_path = COALESCE(excluded.media_thumbnail_path, media_thumbnail_path),
+         media_status_json = excluded.media_status_json,
+         forwarded = MAX(forwarded, excluded.forwarded)
+     RETURNING row_id, kind_json, deleted";
+
+const REPLACE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name,
+         outgoing, kind_json, reply_json, receipt, edited, deleted, starred, media_local_path,
+         media_thumbnail_path, media_status_json, forwarded)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+     ON CONFLICT (chat_id, id) DO UPDATE SET
+         timestamp = excluded.timestamp,
+         sender_id = excluded.sender_id,
+         sender_name = excluded.sender_name,
+         outgoing = excluded.outgoing,
+         kind_json = excluded.kind_json,
+         reply_json = excluded.reply_json,
+         receipt = excluded.receipt,
+         edited = excluded.edited,
+         deleted = excluded.deleted,
+         starred = excluded.starred,
+         media_local_path = COALESCE(excluded.media_local_path, media_local_path),
+         media_thumbnail_path = COALESCE(excluded.media_thumbnail_path, media_thumbnail_path),
+         media_status_json = excluded.media_status_json,
+         forwarded = MAX(forwarded, excluded.forwarded)
+     RETURNING row_id, kind_json, deleted";
+
+fn write_chat(conn: &Connection, chat: &ChatSummary) -> Result<()> {
+    let sql = format!(
+        "INSERT OR REPLACE INTO chats ({CHAT_COLUMNS})
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+    );
+    conn.prepare_cached(&sql)?.execute(params![
+        chat.id.0,
+        to_json(&chat.kind)?,
+        chat.title,
+        path_text(chat.avatar_path.as_deref())?,
+        chat.initials,
+        chat.last_message_preview,
+        chat.last_message_ts,
+        chat.last_message_outgoing,
+        chat.last_receipt.as_ref().map(to_json).transpose()?,
+        chat.unread_count,
+        chat.pinned,
+        chat.muted_until,
+        chat.archived,
+    ])?;
+    Ok(())
+}
+
 fn write_message(conn: &Connection, message: &MessageItem) -> Result<()> {
+    write_message_as(conn, message, WriteMode::Merge)
+}
+
+fn write_message_as(conn: &Connection, message: &MessageItem, mode: WriteMode) -> Result<()> {
     let mut kind = message.kind.clone();
     let media = take_media_columns(&mut kind);
     let (receipt, status_json) = merge_with_existing(conn, message, &media)?;
+    let sql = match mode {
+        WriteMode::Merge => MERGE_UPSERT,
+        WriteMode::Replace => REPLACE_UPSERT,
+    };
 
-    let row_id: i64 = conn
-        .prepare_cached(
-            "INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name, outgoing,
-                 kind_json, reply_json, receipt, edited, deleted, starred, media_local_path,
-                 media_thumbnail_path, media_status_json, forwarded)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-             ON CONFLICT (chat_id, id) DO UPDATE SET
-                 timestamp = excluded.timestamp,
-                 sender_id = excluded.sender_id,
-                 sender_name = excluded.sender_name,
-                 outgoing = excluded.outgoing,
-                 kind_json = excluded.kind_json,
-                 reply_json = excluded.reply_json,
-                 receipt = excluded.receipt,
-                 edited = excluded.edited,
-                 deleted = excluded.deleted,
-                 starred = excluded.starred,
-                 media_local_path = COALESCE(excluded.media_local_path, media_local_path),
-                 media_thumbnail_path =
-                     COALESCE(excluded.media_thumbnail_path, media_thumbnail_path),
-                 media_status_json = excluded.media_status_json,
-                 forwarded = MAX(forwarded, excluded.forwarded)
-             RETURNING row_id",
-        )?
+    let (row_id, stored_kind, stored_deleted): (i64, String, bool) = conn
+        .prepare_cached(sql)?
         .query_row(
             params![
                 message.chat_id.0,
@@ -1221,22 +1808,35 @@ fn write_message(conn: &Connection, message: &MessageItem) -> Result<()> {
                 status_json,
                 message.forwarded,
             ],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
 
-    conn.prepare_cached("DELETE FROM message_reactions WHERE chat_id = ?1 AND message_id = ?2")?
+    if mode == WriteMode::Replace {
+        conn.prepare_cached(
+            "DELETE FROM message_reactions WHERE chat_id = ?1 AND message_id = ?2",
+        )?
         .execute([&message.chat_id.0, &message.id.0])?;
-    for reaction in message.reactions.iter().filter(|r| !r.emoji.is_empty()) {
-        write_reaction(conn, &message.chat_id, &message.id, reaction)?;
+    }
+    for reaction in &message.reactions {
+        if reaction.emoji.is_empty() {
+            conn.prepare_cached(
+                "DELETE FROM message_reactions
+                 WHERE chat_id = ?1 AND message_id = ?2 AND sender_id = ?3",
+            )?
+            .execute([&message.chat_id.0, &message.id.0, &reaction.sender_id.0])?;
+        } else {
+            write_reaction(conn, &message.chat_id, &message.id, reaction)?;
+        }
     }
 
+    let indexed_kind: MessageKind = serde_json::from_str(&stored_kind)?;
     reindex(
         conn,
         row_id,
         &message.chat_id,
         &message.id,
-        &message.kind,
-        message.deleted,
+        &indexed_kind,
+        stored_deleted,
     )
 }
 
@@ -1515,6 +2115,112 @@ mod tests {
     }
 
     #[test]
+    fn migrate_v3_to_v4_adds_lid_map_and_wire_sender() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            store.upsert_chat(&chat("c", 1)).unwrap();
+            store.upsert_message(&text("m1", 1, "kept")).unwrap();
+        }
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE messages DROP COLUMN wire_sender;
+                 DROP TABLE lid_pn_map;
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        let version: u32 = reopened
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let kept = reopened.get_message(&c(), &m("m1")).unwrap().unwrap();
+        assert_eq!(kept.kind, MessageKind::Text("kept".into()));
+
+        assert!(reopened.load_lid_pn_map().unwrap().is_empty());
+        reopened
+            .upsert_lid_pn("123@lid", "1555@s.whatsapp.net")
+            .unwrap();
+        reopened
+            .upsert_lid_pn("123@lid", "1666@s.whatsapp.net")
+            .unwrap();
+        assert_eq!(
+            reopened.load_lid_pn_map().unwrap(),
+            vec![("123@lid".to_owned(), "1666@s.whatsapp.net".to_owned())]
+        );
+        assert_eq!(reopened.get_wire_sender(&c(), &m("m1")).unwrap(), None);
+        assert!(reopened.set_wire_sender(&c(), &m("m1"), "123@lid").unwrap());
+        assert_eq!(
+            reopened.get_wire_sender(&c(), &m("m1")).unwrap(),
+            Some("123@lid".to_owned())
+        );
+        assert!(!reopened.set_wire_sender(&c(), &m("none"), "123@lid").unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lid_map_and_wire_sender_persist_survive_upsert_and_merge() {
+        let store = store();
+        let pn = ChatId::new("1555@s.whatsapp.net");
+        let lid = ChatId::new("123@lid");
+        store.upsert_chat(&chat("1555@s.whatsapp.net", 10)).unwrap();
+        store.upsert_chat(&chat("123@lid", 20)).unwrap();
+
+        let mut target_msg = text("dup", 20, "target");
+        target_msg.chat_id = pn.clone();
+        target_msg.sender_id = UserId::new(pn.as_str());
+        target_msg.outgoing = false;
+        store.upsert_message(&target_msg).unwrap();
+        assert_eq!(store.get_wire_sender(&pn, &m("dup")).unwrap(), None);
+
+        let mut source_msg = text("dup", 20, "source");
+        source_msg.chat_id = lid.clone();
+        source_msg.sender_id = UserId::new(lid.as_str());
+        source_msg.outgoing = false;
+        store.upsert_message(&source_msg).unwrap();
+        assert!(store.set_wire_sender(&lid, &m("dup"), "123@lid").unwrap());
+
+        let mut kept = text("m1", 5, "hello");
+        kept.chat_id = pn.clone();
+        store.upsert_message(&kept).unwrap();
+        assert!(store.set_wire_sender(&pn, &m("m1"), "999@lid").unwrap());
+        kept.starred = true;
+        store.upsert_message(&kept).unwrap();
+        assert_eq!(
+            store.get_wire_sender(&pn, &m("m1")).unwrap(),
+            Some("999@lid".to_owned())
+        );
+
+        store.merge_chat_atomic(&lid, &pn).unwrap().unwrap();
+        assert_eq!(
+            store.get_wire_sender(&pn, &m("dup")).unwrap(),
+            Some("123@lid".to_owned())
+        );
+
+        store.upsert_lid_pn("123@lid", "1555@s.whatsapp.net").unwrap();
+        store.upsert_lid_pn("456@lid", "1666@s.whatsapp.net").unwrap();
+        let mut map = store.load_lid_pn_map().unwrap();
+        map.sort();
+        assert_eq!(
+            map,
+            vec![
+                ("123@lid".to_owned(), "1555@s.whatsapp.net".to_owned()),
+                ("456@lid".to_owned(), "1666@s.whatsapp.net".to_owned()),
+            ]
+        );
+
+        store.clear_account_data().unwrap();
+        assert!(store.load_lid_pn_map().unwrap().is_empty());
+        assert_eq!(store.get_wire_sender(&pn, &m("m1")).unwrap(), None);
+        assert_eq!(store.get_wire_sender(&pn, &m("dup")).unwrap(), None);
+    }
+
+    #[test]
     fn merge_chat_atomic_preserves_archived_flags_and_moves_messages() {
         let store = store();
         let lid = ChatId::new("123@lid");
@@ -1777,6 +2483,53 @@ mod tests {
     }
 
     #[test]
+    fn upserts_never_undo_deletes_edits_stars_or_downgrade_content() {
+        let store = store();
+        let mut original = text("1", 1, "hello");
+        original.starred = true;
+        store.upsert_message(&original).unwrap();
+        assert!(store.update_body(&c(), &m("1"), "edited").unwrap());
+        let mut stale = text("1", 1, "hello");
+        stale.starred = false;
+        store.upsert_message(&stale).unwrap();
+        let after = store.get_message(&c(), &m("1")).unwrap().unwrap();
+        assert_eq!(after.kind, MessageKind::Text("edited".into()));
+        assert!(after.edited && after.starred);
+
+        let mut placeholder = text("1", 1, "");
+        placeholder.kind = MessageKind::Unavailable;
+        store.upsert_message(&placeholder).unwrap();
+        let kept = store.get_message(&c(), &m("1")).unwrap().unwrap();
+        assert_eq!(kept.kind, MessageKind::Text("edited".into()));
+
+        assert!(store.mark_deleted(&c(), &m("1")).unwrap());
+        store.upsert_message(&text("1", 1, "hello")).unwrap();
+        assert!(store.get_message(&c(), &m("1")).unwrap().unwrap().deleted);
+    }
+
+    #[test]
+    fn placeholders_are_replaced_by_the_real_message() {
+        let store = store();
+        let mut placeholder = text("p", 1, "");
+        placeholder.kind = MessageKind::Unavailable;
+        store.upsert_message(&placeholder).unwrap();
+        store.upsert_message(&text("p", 1, "arrived")).unwrap();
+        let real = store.get_message(&c(), &m("p")).unwrap().unwrap();
+        assert_eq!(real.kind, MessageKind::Text("arrived".into()));
+        assert_eq!(store.search_messages("arrived", None, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn merging_a_chat_into_itself_keeps_it() {
+        let store = store();
+        store.upsert_chat(&chat(&c().0, 1)).unwrap();
+        store.upsert_message(&text("1", 1, "keep")).unwrap();
+        assert!(store.merge_chat_atomic(&c(), &c()).unwrap().is_none());
+        assert!(store.get_message(&c(), &m("1")).unwrap().is_some());
+        assert!(store.get_chat(&c()).unwrap().is_some());
+    }
+
+    #[test]
     fn reactions_add_replace_remove() {
         let store = store();
         let item = text("1", 1, "hi");
@@ -1796,10 +2549,15 @@ mod tests {
                 .unwrap()
         );
 
-        let mut replaced = item;
-        replaced.reactions = vec![reaction("z", "🔥"), reaction("y", "")];
-        store.upsert_message(&replaced).unwrap();
+        let mut merged = item.clone();
+        merged.reactions = vec![reaction("z", "🔥"), reaction("b", "")];
+        store.upsert_message(&merged).unwrap();
         assert_eq!(current(), [reaction("z", "🔥")]);
+        set(reaction("b", "🎉"));
+        let mut replaced = item;
+        replaced.reactions = vec![reaction("y", "👀")];
+        store.replace_message(&replaced).unwrap();
+        assert_eq!(current(), [reaction("y", "👀")]);
         assert!(store.delete_message(&c(), &m("1")).unwrap());
         assert_eq!(count(&store, "message_reactions"), 0);
     }
@@ -2031,5 +2789,352 @@ mod tests {
         assert!(saved.reactions.iter().any(|r| r.sender_id.as_str() == "other@s.whatsapp.net" && r.emoji == "👍"));
         let hits = store.search_messages("edited", Some(&pn), 10).unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn migrate_v4_to_v5_creates_pending_mutations_table() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v5-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            store.upsert_chat(&chat("c", 1)).unwrap();
+        }
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE pending_mutations;
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        let version: u32 = reopened
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let table_exists: bool = reopened
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'pending_mutations')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(table_exists);
+        let index_exists: bool = reopened
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'index' AND name = 'pending_mutations_target')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(index_exists);
+        let mutation = PendingMutation {
+            chat_id: c(),
+            target_id: m("m1"),
+            author_id: UserId::new("u"),
+            from_me: false,
+            timestamp: 10,
+            kind: PendingMutationKind::Edit {
+                body: "edited".into(),
+            },
+        };
+        reopened.save_pending_mutation(&mutation).unwrap();
+        assert_eq!(
+            reopened.take_pending_mutations(&c(), &m("m1")).unwrap(),
+            vec![mutation]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pending_mutations_round_trip_dedupe_merge_delete_and_prune() {
+        let store = store();
+        let cid = c();
+        let target = m("m1");
+        let author = UserId::new("u");
+        let edit = PendingMutation {
+            chat_id: cid.clone(),
+            target_id: target.clone(),
+            author_id: author.clone(),
+            from_me: false,
+            timestamp: 200,
+            kind: PendingMutationKind::Edit {
+                body: "edited".into(),
+            },
+        };
+        let react = PendingMutation {
+            chat_id: cid.clone(),
+            target_id: target.clone(),
+            author_id: author.clone(),
+            from_me: false,
+            timestamp: 100,
+            kind: PendingMutationKind::React {
+                emoji: "👍".into(),
+            },
+        };
+        store.save_pending_mutation(&edit).unwrap();
+        let mut duplicate = edit.clone();
+        duplicate.timestamp = 300;
+        store.save_pending_mutation(&duplicate).unwrap();
+        store.save_pending_mutation(&react).unwrap();
+        assert_eq!(
+            store.take_pending_mutations(&cid, &target).unwrap(),
+            vec![react, edit]
+        );
+        assert!(
+            store
+                .take_pending_mutations(&cid, &target)
+                .unwrap()
+                .is_empty()
+        );
+
+        let from = ChatId::new("111@lid");
+        let into = ChatId::new("111@s.whatsapp.net");
+        store.upsert_chat(&chat(&into.0, 1)).unwrap();
+        let mut source_chat = chat(&from.0, 1);
+        source_chat.id = from.clone();
+        store.upsert_chat(&source_chat).unwrap();
+        let moving = PendingMutation {
+            chat_id: from.clone(),
+            target_id: m("mv"),
+            author_id: UserId::new(from.as_str()),
+            from_me: false,
+            timestamp: 10,
+            kind: PendingMutationKind::Revoke { admin: false },
+        };
+        store.save_pending_mutation(&moving).unwrap();
+        store.merge_chat_atomic(&from, &into).unwrap().unwrap();
+        let mut merged = moving;
+        merged.chat_id = into.clone();
+        merged.author_id = UserId::new(into.as_str());
+        assert_eq!(
+            store.take_pending_mutations(&into, &m("mv")).unwrap(),
+            vec![merged]
+        );
+        assert!(
+            store
+                .take_pending_mutations(&from, &m("mv"))
+                .unwrap()
+                .is_empty()
+        );
+
+        let doomed = ChatId::new("doomed");
+        store.upsert_chat(&chat("doomed", 1)).unwrap();
+        store
+            .save_pending_mutation(&PendingMutation {
+                chat_id: doomed.clone(),
+                target_id: m("gone"),
+                author_id: UserId::new("x"),
+                from_me: false,
+                timestamp: 10,
+                kind: PendingMutationKind::React {
+                    emoji: "❤️".into(),
+                },
+            })
+            .unwrap();
+        assert!(store.delete_chat(&doomed).unwrap());
+        assert!(
+            store
+                .take_pending_mutations(&doomed, &m("gone"))
+                .unwrap()
+                .is_empty()
+        );
+
+        for (target_id, timestamp) in [("old0", 0), ("old", 50), ("new", 150)] {
+            store
+                .save_pending_mutation(&PendingMutation {
+                    chat_id: cid.clone(),
+                    target_id: m(target_id),
+                    author_id: UserId::new("u"),
+                    from_me: true,
+                    timestamp,
+                    kind: PendingMutationKind::Edit {
+                        body: target_id.to_owned(),
+                    },
+                })
+                .unwrap();
+        }
+        assert_eq!(store.prune_pending_mutations_before(100).unwrap(), 1);
+        assert!(
+            store
+                .take_pending_mutations(&cid, &m("old"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !store
+                .take_pending_mutations(&cid, &m("old0"))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !store
+                .take_pending_mutations(&cid, &m("new"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn migrate_v5_to_v6_creates_history_sync_staging_table() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v6-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            store.upsert_chat(&chat("c", 1)).unwrap();
+            store
+                .conn()
+                .execute_batch("DROP TABLE history_sync_staging; PRAGMA user_version = 5;")
+                .unwrap();
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        let version: u32 = reopened
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        for (kind, name) in [
+            ("table", "history_sync_staging"),
+            ("index", "history_sync_staging_pending"),
+            ("index", "history_sync_staging_hash"),
+        ] {
+            let exists: bool = reopened
+                .conn()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                     WHERE type = ?1 AND name = ?2)",
+                    [kind, name],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(exists, "{kind} {name}");
+        }
+        assert!(reopened.list_pending_staged_history_chunks().unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn history_sync_staging_is_idempotent_rejects_conflicts_and_reclaims_blobs() {
+        let store = store();
+        let key = StagedHistoryKey {
+            chat: "me@s.whatsapp.net".into(),
+            sender: "me@s.whatsapp.net".into(),
+            id: "sync-1".into(),
+        };
+        let meta = StagedHistoryMeta {
+            sync_type: Some(0),
+            chunk_order: Some(1),
+            progress: Some(40),
+            session_id: Some("session-1".into()),
+        };
+        let notification = b"notification-bytes".to_vec();
+        store
+            .stage_history_notification(&key, &meta, &notification, 100)
+            .unwrap();
+        store
+            .stage_history_notification(&key, &meta, &notification, 101)
+            .unwrap();
+        assert!(matches!(
+            store.stage_history_notification(&key, &meta, b"other", 102),
+            Err(StorageError::Corrupt(_))
+        ));
+        assert_eq!(
+            store
+                .list_pending_staged_history_notifications(200)
+                .unwrap(),
+            vec![StagedHistoryNotification {
+                key: key.clone(),
+                notification: notification.clone(),
+                created_at: 100,
+            }]
+        );
+
+        let compressed = b"compressed-chunk-bytes".to_vec();
+        let chunk_meta = StagedHistoryMeta {
+            sync_type: Some(0),
+            chunk_order: Some(2),
+            progress: Some(55),
+            session_id: Some("session-2".into()),
+        };
+        store
+            .stage_history_chunk(&key, &chunk_meta, &compressed, 110)
+            .unwrap();
+        store
+            .stage_history_chunk(&key, &chunk_meta, &compressed, 111)
+            .unwrap();
+        assert!(matches!(
+            store.stage_history_chunk(&key, &chunk_meta, b"different", 112),
+            Err(StorageError::Corrupt(_))
+        ));
+        assert_eq!(
+            store.list_pending_staged_history_chunks().unwrap(),
+            vec![StagedHistoryChunk {
+                key: key.clone(),
+                meta: chunk_meta.clone(),
+                compressed: compressed.clone(),
+            }]
+        );
+        assert!(
+            store
+                .list_pending_staged_history_notifications(200)
+                .unwrap()
+                .is_empty()
+        );
+
+        let hash = crate::storage::sha256_hex(&compressed);
+        assert_eq!(
+            store.mark_staged_history_ingested_by_hash(&hash).unwrap(),
+            1
+        );
+        assert!(store.list_pending_staged_history_chunks().unwrap().is_empty());
+        assert!(
+            store
+                .list_pending_staged_history_notifications(200)
+                .unwrap()
+                .is_empty()
+        );
+        let blobs: (Option<Vec<u8>>, Option<Vec<u8>>) = store
+            .conn()
+            .query_row(
+                "SELECT notification, compressed FROM history_sync_staging
+                 WHERE chat = ?1 AND sender = ?2 AND id = ?3",
+                [&key.chat, &key.sender, &key.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(blobs, (None, None));
+        assert!(matches!(
+            store.stage_history_notification(&key, &meta, b"other", 120),
+            Err(StorageError::Corrupt(_))
+        ));
+        assert!(matches!(
+            store.stage_history_chunk(&key, &chunk_meta, b"different", 120),
+            Err(StorageError::Corrupt(_))
+        ));
+        assert_eq!(
+            store.mark_staged_history_ingested_by_hash(&hash).unwrap(),
+            0
+        );
+
+        let second = StagedHistoryKey {
+            id: "sync-2".into(),
+            ..key.clone()
+        };
+        store
+            .stage_history_chunk(&second, &chunk_meta, b"chunk-two", 130)
+            .unwrap();
+        assert!(store.mark_staged_history_ingested_by_key(&second).unwrap());
+        assert!(!store.mark_staged_history_ingested_by_key(&second).unwrap());
+        assert!(store.list_pending_staged_history_chunks().unwrap().is_empty());
+
+        store.clear_account_data().unwrap();
+        assert_eq!(count(&store, "history_sync_staging"), 0);
     }
 }

@@ -1,6 +1,6 @@
-use rune::{Cursor, Cx, El, TextEdit, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Cursor, Cx, El, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, Dialog, MenuItem, TextInput, Toast, ToastRegion, context_menu,
+    Button, ButtonVariant, Dialog, MenuItem, ScrollBar, TextInput, Toast, ToastRegion, context_menu,
     glyphs, popover,
 };
 
@@ -9,9 +9,15 @@ use crate::domain::{
     ChatId, ChatSummary, MUTED_FOREVER, MessageId, MessageItem, MessageKind, QuotedMessage,
 };
 use crate::theme::WhatsAppTheme;
+use crate::ui::chat::REPLY_ICON;
 use crate::ui::chat::own_user_id;
-use crate::ui::format::now_ts;
+use crate::ui::format::{
+    ARCHIVE_ICON, BELL_ICON, EDIT_ICON, EMOJI_ICON, FORWARD_ICON, TICK_DOUBLE, UNREAD_ICON, now_ts,
+};
+use crate::ui::media::TRASH_ICON;
+use crate::ui::sidebar::{MUTED, PIN};
 use crate::ui::state::{AppUiState, ContextMenuTarget, ForwardDialogState};
+use crate::ui::typo;
 use crate::ui::widgets::{chat_avatar, icon_disc, row_surface};
 
 pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
@@ -126,19 +132,23 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
     if let Some(c) = s.chats.iter().find(|c| &c.id == chat) {
         let id = chat.clone();
         let pinned = c.pinned;
-        items.push(Some(menu_action(
-            if pinned { "Unpin chat" } else { "Pin chat" },
-            "ctx-pin",
-            move |s| set_pinned(s, &id, !pinned),
-        )));
+        items.push(Some(
+            menu_action(
+                if pinned { "Unpin chat" } else { "Pin chat" },
+                "ctx-pin",
+                move |s| set_pinned(s, &id, !pinned),
+            )
+            .icon(&PIN),
+        ));
 
         if c.is_muted(now_ts()) {
             let id = chat.clone();
-            items.push(Some(menu_action(
-                "Unmute notifications",
-                "ctx-unmute",
-                move |s| set_muted(s, &id, None),
-            )));
+            items.push(Some(
+                menu_action("Unmute notifications", "ctx-unmute", move |s| {
+                    set_muted(s, &id, None)
+                })
+                .icon(&BELL_ICON),
+            ));
         } else {
             for (label, key, secs) in [
                 ("Mute for 8 hours", "ctx-mute-8h", Some(EIGHT_HOURS)),
@@ -149,7 +159,8 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
                 items.push(Some(menu_action(label, key, move |s| {
                     let until = secs.map_or(MUTED_FOREVER, |secs| now_ts().saturating_add(secs));
                     set_muted(s, &id, Some(until));
-                })));
+                })
+                .icon(&MUTED)));
             }
         }
 
@@ -159,7 +170,8 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
             if archived { "Unarchive chat" } else { "Archive chat" },
             "ctx-archive",
             move |s| set_archived(s, &id, !archived),
-        )));
+        )
+        .icon(&ARCHIVE_ICON)));
 
         let id = chat.clone();
         if c.unread_count > 0 {
@@ -169,12 +181,14 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
                     c.unread_count = 0;
                 }
                 s.dispatch(UiCommand::MarkRead { chat: id.clone() });
-            })));
+            })
+            .icon(&TICK_DOUBLE)));
         } else {
             items.push(Some(menu_action("Mark as unread", "ctx-unread", move |s| {
                 s.manually_marked_unread.insert(id.clone());
                 s.dispatch(UiCommand::MarkUnread { chat: id.clone() });
-            })));
+            })
+            .icon(&UNREAD_ICON)));
         }
         items.push(None);
     }
@@ -184,6 +198,7 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
         menu_action("Delete chat", "ctx-delete-chat", move |s| {
             s.confirm_delete_chat = Some(id.clone());
         })
+        .icon(&TRASH_ICON)
         .danger(true),
     ));
     items
@@ -202,17 +217,23 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
             sender_name: if m.outgoing { "You".into() } else { m.sender_name.clone() },
             preview: m.kind.preview(),
         };
-        items.push(Some(menu_action("Reply", "ctx-reply", move |s| {
-            s.cancel_edit_preserving_draft();
-            s.reply_to = Some(quote.clone());
-            s.composer_draft.focused = true;
-            s.pending_focus_composer = true;
-        })));
+        items.push(Some(
+            menu_action("Reply", "ctx-reply", move |s| {
+                s.cancel_edit_preserving_draft();
+                s.reply_to = Some(quote.clone());
+                s.composer_draft.focused = true;
+                s.pending_focus_composer = true;
+            })
+            .icon(&REPLY_ICON),
+        ));
 
         let (c, i) = (chat.clone(), id.clone());
-        items.push(Some(menu_action("React", "ctx-react", move |s| {
-            s.reaction_picker_for = Some((c.clone(), i.clone()));
-        })));
+        items.push(Some(
+            menu_action("React", "ctx-react", move |s| {
+                s.reaction_picker_for = Some((c.clone(), i.clone()));
+            })
+            .icon(&EMOJI_ICON),
+        ));
     }
 
     if let Some(body) = body.clone() {
@@ -230,9 +251,12 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
 
     if let Some(m) = msg.filter(|m| !m.deleted) {
         let (c, i) = (chat.clone(), id.clone());
-        items.push(Some(menu_action("Forward", "ctx-forward", move |s| {
-            open_forward_dialog(s, c.clone(), vec![i.clone()]);
-        })));
+        items.push(Some(
+            menu_action("Forward", "ctx-forward", move |s| {
+                open_forward_dialog(s, c.clone(), vec![i.clone()]);
+            })
+            .icon(&FORWARD_ICON),
+        ));
 
         let starred = m.starred;
         let (c, i) = (chat.clone(), id.clone());
@@ -247,7 +271,7 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
                     starred: !starred,
                 });
             })
-            .icon(if starred { &glyphs::STAR } else { &glyphs::STAR_FILLED }),
+            .icon(if starred { &glyphs::STAR_FILLED } else { &glyphs::STAR }),
         ));
     }
 
@@ -259,18 +283,21 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
     });
     if outgoing && !deleted && can_edit_kind && let Some(body) = body {
         let (c, i) = (chat.clone(), id.clone());
-        items.push(Some(menu_action("Edit", "ctx-edit", move |s| {
-            if s.editing_message.is_none() {
-                s.stashed_draft_for_edit = Some(s.composer_draft.text.clone());
-                s.stashed_reply_for_edit = s.reply_to.take();
-            } else {
-                s.reply_to = None;
-            }
-            s.editing_message = Some((c.clone(), i.clone()));
-            s.composer_draft = TextEdit::new(body.clone());
-            s.composer_draft.focused = true;
-            s.pending_focus_composer = true;
-        })));
+        items.push(Some(
+            menu_action("Edit", "ctx-edit", move |s| {
+                if s.editing_message.is_none() {
+                    s.stashed_draft_for_edit = Some(s.composer_draft.text.clone());
+                    s.stashed_reply_for_edit = s.reply_to.take();
+                } else {
+                    s.reply_to = None;
+                }
+                s.editing_message = Some((c.clone(), i.clone()));
+                s.composer_draft = TextEdit::new(body.clone());
+                s.composer_draft.focused = true;
+                s.pending_focus_composer = true;
+            })
+            .icon(&EDIT_ICON),
+        ));
     }
 
     if !items.is_empty() {
@@ -285,6 +312,7 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
                 for_everyone: false,
             });
         })
+        .icon(&TRASH_ICON)
         .danger(true),
     ));
     if outgoing && !deleted {
@@ -293,6 +321,7 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
             menu_action("Delete for everyone", "ctx-delete-all", move |s| {
                 s.confirm_delete_for_everyone = Some((c.clone(), i.clone()));
             })
+            .icon(&TRASH_ICON)
             .danger(true),
         ));
     }
@@ -341,7 +370,7 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             .cursor(Cursor::Pointer)
             .hover(t.tok.hover)
             .press(t.tok.press)
-            .child(text(*emoji).font(TextStyle::new(22.0, 400.0)))
+            .child(text(*emoji).font(typo::EMOJI_LARGE))
             .on_press(move |s: &mut AppUiState| {
                 s.dispatch(UiCommand::React {
                     chat: c.clone(),
@@ -448,8 +477,8 @@ fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
     let search = TextInput::new(&fd.query)
         .placeholder("Search chats")
         .label("Search chats to forward to")
-        .leading_icon(&glyphs::SEARCH)
-        .clear_button()
+        .plain()
+        .text_style(typo::BODY)
         .width(None)
         .on_edit(|s: &mut AppUiState| match s.forward_dialog {
             Some(ref mut fd) => &mut fd.query,
@@ -457,14 +486,31 @@ fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         })
         .on_submit(|s: &mut AppUiState, _tx| submit_forward(s))
         .build(k);
+    let search_row = row()
+        .key("forward-search")
+        .w_full()
+        .h(48.0)
+        .px(18.0)
+        .gap(10.0)
+        .center_y()
+        .child(icon(&glyphs::SEARCH, 16.0).color(t.text_secondary))
+        .child(el().grow(1.0).shrink().min_w(0.0).child(search));
 
     let candidates = forward_candidates(s, &fd.query.text);
-    let mut list = col().key("forward-list").w_full().gap(2.0);
+    let mut list = col().key("forward-list").w_full().gap(2.0).px(8.0).pb(8.0);
     if candidates.is_empty() {
         list = list.child(
-            el().key("forward-empty").w_full().py(24.0).center().child(
+            el().key("forward-empty").w_full().py(40.0).center().child(
                 text("No chats found")
-                    .font(TextStyle::new(13.0, 400.0))
+                    .font(typo::UI)
+                    .color(t.text_secondary),
+            ),
+        );
+    } else {
+        list = list.child(
+            el().w_full().px(10.0).pt(10.0).pb(6.0).child(
+                text(if fd.query.text.trim().is_empty() { "Recent chats" } else { "Chats" })
+                    .font(typo::SECTION)
                     .color(t.text_secondary),
             ),
         );
@@ -481,11 +527,11 @@ fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         .center_y()
         .child(
             text(match n {
-                0 => "Select chats".to_owned(),
+                0 => "Choose one or more chats".to_owned(),
                 1 => "1 chat selected".to_owned(),
                 n => format!("{n} chats selected"),
             })
-            .font(TextStyle::new(12.5, 400.0))
+            .font(typo::CAPTION)
             .color(t.text_secondary),
         )
         .child(el().grow(1.0))
@@ -499,167 +545,213 @@ fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         )
         .child(
             el().key("forward-submit").child(
-                Button::new(format!("Forward ({n})"))
-                    .variant(ButtonVariant::Submit)
-                    .disabled(n == 0)
-                    .on_press(submit_forward)
-                    .build(k),
+                Button::new(if n == 0 {
+                    "Forward".to_owned()
+                } else {
+                    format!("Forward ({n})")
+                })
+                .variant(ButtonVariant::Submit)
+                .disabled(n == 0)
+                .on_press(submit_forward)
+                .build(k),
             ),
         );
 
-    Dialog::new("forward-dialog", "Forward message")
+    let body = col()
+        .w_full()
+        .child(rune::rule(1.0, t.separator))
+        .child(search_row)
+        .child(rune::rule(1.0, t.separator))
+        .child(
+            col()
+                .key("forward-scroll")
+                .w_full()
+                .h(380.0)
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec::default())
+                .child(list)
+                .scroll_bar(k),
+        );
+
+    Dialog::new("forward-dialog", "Forward to")
         .open(true)
-        .width(420.0)
-        .height(520.0)
-        .body_padded(true)
-        .body_scrollable(true)
-        .child(col().w_full().gap(10.0).child(search).child(list))
+        .width(440.0)
+        .fit()
+        .body_padded(false)
+        .child(body)
         .footer(footer)
+        .footer_fill(t.chat_bg)
         .on_close(close_forward)
         .build(k, layer);
 }
 
+fn selection_mark(checked: bool, t: &WhatsAppTheme) -> El {
+    let mark = el().size(20.0, 20.0).radius(10.0).center();
+    if checked {
+        mark.fill(t.accent)
+            .child(icon(&glyphs::CHECK_SMALL, 14.0).color(t.on_accent))
+    } else {
+        mark.border(1.5, t.text_secondary.alpha(0.7))
+    }
+}
+
 fn forward_row(s: &AppUiState, chat: &ChatSummary, checked: bool, t: &WhatsAppTheme) -> El {
     let id = chat.id.clone();
-    let toggle = |id: ChatId| {
-        move |s: &mut AppUiState| {
+    let (fill, hover) = row_surface(t, checked);
+    let subtitle = if chat.last_message_preview.is_empty() {
+        " ".to_owned()
+    } else {
+        chat.last_message_preview.clone()
+    };
+    row()
+        .key(format!("fwd-{}", chat.id))
+        .role("checkbox")
+        .label(chat.title.clone())
+        .checked(checked)
+        .focusable(true)
+        .press_on_return()
+        .w_full()
+        .h(56.0)
+        .px(10.0)
+        .gap(12.0)
+        .center_y()
+        .radius(10.0)
+        .fill(fill)
+        .hover(hover)
+        .press(t.tok.press)
+        .press_on_down()
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut AppUiState| {
             if let Some(fd) = s.forward_dialog.as_mut()
                 && !fd.selected.remove(&id)
             {
                 fd.selected.insert(id.clone());
             }
-        }
-    };
-    let (fill, hover) = row_surface(t, checked);
-    row()
-        .key(format!("fwd-{}", chat.id))
-        .w_full()
-        .px(8.0)
-        .py(6.0)
-        .gap(12.0)
-        .center_y()
-        .radius(8.0)
-        .fill(fill)
-        .hover(hover)
-        .cursor(Cursor::Pointer)
-        .on_press(toggle(id.clone()))
-        .child(chat_avatar(s, chat, t, 32.0, 2.0))
+        })
+        .child(chat_avatar(s, chat, t, 40.0, 2.0))
         .child(
-            Checkbox::new(checked)
-                .label(chat.title.clone())
-                .hide_label()
-                .on_toggle(toggle(id))
-                .build(&t.kit),
-        )
-        .child(
-            text(chat.title.clone())
-                .font(TextStyle::new(14.0, 500.0))
-                .color(t.text)
+            col()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .truncate(),
+                .gap(2.0)
+                .child(
+                    text(chat.title.clone())
+                        .font(typo::ROW_TITLE)
+                        .color(t.text)
+                        .truncate(),
+                )
+                .child(
+                    text(subtitle)
+                        .font(typo::UI)
+                        .color(t.text_secondary)
+                        .truncate(),
+                ),
         )
+        .child(selection_mark(checked, t))
+}
+
+struct Confirm<'a> {
+    key: &'a str,
+    title: &'a str,
+    body: String,
+    action: &'a str,
+}
+
+fn confirm_dialog(
+    t: &WhatsAppTheme,
+    layer: &mut Vec<El>,
+    c: Confirm,
+    cancel: impl Fn(&mut AppUiState) + Clone + 'static,
+    confirm: impl Fn(&mut AppUiState) + 'static,
+) {
+    let k = &t.kit;
+    let footer = row()
+        .w_full()
+        .gap(8.0)
+        .child(el().grow(1.0))
+        .child(
+            el().key(format!("cancel-{}", c.key)).child(
+                Button::new("Cancel")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(cancel.clone())
+                    .build(k),
+            ),
+        )
+        .child(
+            el().key(format!("confirm-{}", c.key)).child(
+                Button::new(c.action)
+                    .variant(ButtonVariant::Danger)
+                    .on_press(confirm)
+                    .build(k),
+            ),
+        );
+    Dialog::new(format!("confirm-{}-dialog", c.key), c.title)
+        .open(true)
+        .width(400.0)
+        .fit()
+        .body_padded(true)
+        .child(
+            text(c.body)
+                .font(typo::UI)
+                .color(t.text_secondary)
+                .wrap_anywhere()
+                .max_lines(5)
+                .w_full(),
+        )
+        .footer(footer)
+        .on_close(cancel)
+        .build(k, layer);
 }
 
 fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let k = &t.kit;
     if let Some(chat_id) = s.confirm_delete_chat.clone() {
         let title = s
             .chats
             .iter()
             .find(|c| c.id == chat_id)
             .map_or_else(|| "this chat".to_owned(), |c| format!("“{}”", c.title));
-        let confirm_id = chat_id.clone();
-        let footer = row()
-            .w_full()
-            .gap(8.0)
-            .child(el().grow(1.0))
-            .child(
-                el().key("cancel-delete-chat").child(
-                    Button::new("Cancel")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(|s: &mut AppUiState| s.confirm_delete_chat = None)
-                        .build(k),
-                ),
-            )
-            .child(
-                el().key("confirm-delete-chat").child(
-                    Button::new("Delete chat")
-                        .variant(ButtonVariant::Danger)
-                        .on_press(move |s: &mut AppUiState| {
-                            s.confirm_delete_chat = None;
-                            s.dispatch(UiCommand::DeleteChat {
-                                chat: confirm_id.clone(),
-                            });
-                        })
-                        .build(k),
-                ),
-            );
-        Dialog::new("confirm-delete-chat-dialog", "Delete chat?")
-            .open(true)
-            .width(400.0)
-            .fit()
-            .body_padded(true)
-            .child(
-                text(format!(
+        confirm_dialog(
+            t,
+            layer,
+            Confirm {
+                key: "delete-chat",
+                title: "Delete chat?",
+                body: format!(
                     "Delete {title} and its message history for you across your linked devices?"
-                ))
-                .font(TextStyle::new(13.5, 400.0))
-                .color(t.text_secondary)
-                .wrap_anywhere()
-                .max_lines(5)
-                .w_full(),
-            )
-            .footer(footer)
-            .on_close(|s: &mut AppUiState| s.confirm_delete_chat = None)
-            .build(k, layer);
+                ),
+                action: "Delete chat",
+            },
+            |s: &mut AppUiState| s.confirm_delete_chat = None,
+            move |s: &mut AppUiState| {
+                s.confirm_delete_chat = None;
+                s.dispatch(UiCommand::DeleteChat {
+                    chat: chat_id.clone(),
+                });
+            },
+        );
     }
 
     if let Some((chat_id, msg_id)) = s.confirm_delete_for_everyone.clone() {
-        let footer = row()
-            .w_full()
-            .gap(8.0)
-            .child(el().grow(1.0))
-            .child(
-                el().key("cancel-delete-msg").child(
-                    Button::new("Cancel")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(|s: &mut AppUiState| s.confirm_delete_for_everyone = None)
-                        .build(k),
-                ),
-            )
-            .child(
-                el().key("confirm-delete-msg").child(
-                    Button::new("Delete for everyone")
-                        .variant(ButtonVariant::Danger)
-                        .on_press(move |s: &mut AppUiState| {
-                            s.confirm_delete_for_everyone = None;
-                            s.dispatch(UiCommand::DeleteMessage {
-                                chat: chat_id.clone(),
-                                message_id: msg_id.clone(),
-                                for_everyone: true,
-                            });
-                        })
-                        .build(k),
-                ),
-            );
-        Dialog::new("confirm-delete-msg-dialog", "Delete for everyone?")
-            .open(true)
-            .width(400.0)
-            .fit()
-            .body_padded(true)
-            .child(
-                text("This message will be removed for everyone in this chat.")
-                    .font(TextStyle::new(13.5, 400.0))
-                    .color(t.text_secondary)
-                    .wrap_anywhere()
-                    .max_lines(4)
-                    .w_full(),
-            )
-            .footer(footer)
-            .on_close(|s: &mut AppUiState| s.confirm_delete_for_everyone = None)
-            .build(k, layer);
+        confirm_dialog(
+            t,
+            layer,
+            Confirm {
+                key: "delete-msg",
+                title: "Delete for everyone?",
+                body: "This message will be removed for everyone in this chat.".to_owned(),
+                action: "Delete for everyone",
+            },
+            |s: &mut AppUiState| s.confirm_delete_for_everyone = None,
+            move |s: &mut AppUiState| {
+                s.confirm_delete_for_everyone = None;
+                s.dispatch(UiCommand::DeleteMessage {
+                    chat: chat_id.clone(),
+                    message_id: msg_id.clone(),
+                    for_everyone: true,
+                });
+            },
+        );
     }
 }
 
@@ -1023,9 +1115,9 @@ mod tests {
 
         click(&mut rt, "fwd-team@g.us");
         assert_eq!(rt.state.forward_dialog.as_ref().unwrap().selected.len(), 1);
-        click(&mut rt, "fwd-alice@s.whatsapp.net/control");
+        click(&mut rt, "fwd-alice@s.whatsapp.net");
         assert_eq!(rt.state.forward_dialog.as_ref().unwrap().selected.len(), 2);
-        click(&mut rt, "fwd-alice@s.whatsapp.net/control");
+        click(&mut rt, "fwd-alice@s.whatsapp.net");
         assert_eq!(rt.state.forward_dialog.as_ref().unwrap().selected.len(), 1);
         click(&mut rt, "forward-submit");
         assert!(rt.state.forward_dialog.is_none());

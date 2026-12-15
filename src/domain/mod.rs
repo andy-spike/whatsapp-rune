@@ -160,7 +160,10 @@ pub enum MessageKind {
         media: MediaMeta,
     },
     System(String),
+    Unavailable,
 }
+
+pub const UNAVAILABLE_TEXT: &str = "Waiting for this message. This may take a while.";
 
 impl MessageKind {
     pub fn media(&self) -> Option<&MediaMeta> {
@@ -170,7 +173,7 @@ impl MessageKind {
             | Self::Audio { media, .. }
             | Self::Document { media, .. }
             | Self::Sticker { media } => Some(media),
-            Self::Text(_) | Self::System(_) => None,
+            Self::Text(_) | Self::System(_) | Self::Unavailable => None,
         }
     }
 
@@ -181,7 +184,7 @@ impl MessageKind {
             | Self::Audio { media, .. }
             | Self::Document { media, .. }
             | Self::Sticker { media } => Some(media),
-            Self::Text(_) | Self::System(_) => None,
+            Self::Text(_) | Self::System(_) | Self::Unavailable => None,
         }
     }
 
@@ -195,7 +198,7 @@ impl MessageKind {
                 Some(caption) => format!("{file_name}\n{caption}"),
                 None => file_name.clone(),
             }),
-            Self::Audio { .. } | Self::Sticker { .. } | Self::System(_) => None,
+            Self::Audio { .. } | Self::Sticker { .. } | Self::System(_) | Self::Unavailable => None,
         }
     }
 
@@ -211,6 +214,7 @@ impl MessageKind {
             Self::Audio { .. } => "Audio".into(),
             Self::Document { file_name, .. } => file_name.clone(),
             Self::Sticker { .. } => "Sticker".into(),
+            Self::Unavailable => UNAVAILABLE_TEXT.into(),
         };
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }

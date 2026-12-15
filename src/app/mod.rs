@@ -25,7 +25,7 @@ use crate::whatsapp::{self, WorkerConfig};
 
 pub const MEDIA_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 const RECORDING_TICK: Duration = Duration::from_millis(33);
-const PLAYBACK_TICK: Duration = Duration::from_millis(120);
+const PLAYBACK_TICK: Duration = Duration::from_millis(50);
 const TYPING_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const TYPING_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -82,10 +82,26 @@ fn init_worker_and_cache(wake: &rune::Waker) -> (Option<AppBridge>, PathBuf, Opt
                 .name("media-cache-prune".into())
                 .spawn(move || {
                     use crate::storage::ChatStore;
-                    match crate::media::prune_cache_paths(&prune_dir, MEDIA_CACHE_MAX_BYTES) {
+                    let keep: std::collections::HashSet<PathBuf> = match prune_store
+                        .irreplaceable_media_paths()
+                    {
+                        Ok(paths) => paths.into_iter().collect(),
+                        Err(error) => {
+                            tracing::warn!(%error, "skipping media cache prune: could not read which files are still needed");
+                            return;
+                        }
+                    };
+                    let protected = |path: &std::path::Path| keep.contains(path);
+                    match crate::media::prune_cache_paths(
+                        &prune_dir,
+                        MEDIA_CACHE_MAX_BYTES,
+                        &protected,
+                    ) {
                         Ok(removed) => {
                             for path in removed {
-                                let _ = prune_store.clear_media_path(&path);
+                                if let Err(error) = prune_store.clear_media_path(&path) {
+                                    tracing::warn!(%error, "could not forget a pruned media file");
+                                }
                             }
                         }
                         Err(error) => tracing::warn!(%error, "media cache prune failed"),
@@ -194,8 +210,35 @@ pub fn join_worker(timeout: Duration) {
 
 pub fn poll(s: &mut AppUiState, t: f64, tx: &mut Tx) -> bool {
     let mut changed = s.expire_toasts(t, tx);
+    changed |= s.expire_highlight(t, tx);
     changed |= with_runtime(|rt| rt.poll(s, tx)).unwrap_or(false);
+    apply_view_requests(s, tx);
     changed
+}
+
+fn apply_view_requests(s: &mut AppUiState, tx: &mut Tx) {
+    if s.pending_scroll_bottom {
+        s.pending_scroll_bottom = false;
+        tx.scroll_to_bottom_instant(TIMELINE_KEY);
+    }
+    if let Some((chat, msg_id)) = s.pending_reveal.take()
+        && s.active_chat.as_ref() == Some(&chat)
+    {
+        tx.scroll_center_in(TIMELINE_KEY, message_key(&msg_id));
+    }
+    if s.pending_focus_composer {
+        s.pending_focus_composer = false;
+        if s.active_chat.is_some()
+            && !s.quick_switcher_open
+            && !s.settings_open
+            && s.forward_dialog.is_none()
+            && s.confirm_delete_chat.is_none()
+            && s.confirm_delete_for_everyone.is_none()
+            && !s.chat_search.open
+        {
+            tx.focus(COMPOSER_INPUT_KEY, false);
+        }
+    }
 }
 
 pub fn on_focus(s: &mut AppUiState, focused: bool, _tx: &mut Tx) {
@@ -260,6 +303,9 @@ fn shutdown(s: &mut AppUiState) {
         first
     })
     .unwrap_or(true);
+    if first {
+        s.clear_pending_attachments();
+    }
     if first && s.bridge.is_some() {
         s.dispatch(UiCommand::Shutdown);
     }
@@ -274,33 +320,14 @@ impl DesktopRuntime {
         changed |= self.sync_recording(s, tx);
         self.sync_typing(s, tx);
 
-        if s.pending_scroll_bottom {
-            s.pending_scroll_bottom = false;
-            tx.scroll_to_bottom_instant(TIMELINE_KEY);
-        }
-        if let Some((chat, msg_id)) = s.pending_reveal.take()
-            && s.active_chat.as_ref() == Some(&chat)
-        {
-            tx.scroll_center_in(TIMELINE_KEY, message_key(&msg_id));
-        }
-        if s.pending_focus_composer {
-            s.pending_focus_composer = false;
-            if s.active_chat.is_some()
-                && !s.quick_switcher_open
-                && !s.settings_open
-                && s.forward_dialog.is_none()
-                && s.confirm_delete_chat.is_none()
-                && s.confirm_delete_for_everyone.is_none()
-                && !s.chat_search.open
-            {
-                tx.focus(COMPOSER_INPUT_KEY, false);
-            }
-        }
 
         if self.last_active_chat != s.active_chat {
             self.last_active_chat = s.active_chat.clone();
             if let (Some(chat), Some(n)) = (&s.active_chat, &self.notifier) {
                 n.clear_chat(chat);
+            }
+            if let Some(chat) = s.active_chat.as_ref().and_then(|id| s.chats.iter().find(|c| &c.id == id)) {
+                tx.scroll_into_view_in("chat-scroll", crate::ui::sidebar::chat_row_key(chat));
             }
         }
         self.sync_tray(s);

@@ -138,6 +138,7 @@ pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Del
     }
     let result = send(client.as_deref(), &chat, &id, message).await;
     lock(&core.sending).remove(id.as_str());
+    let chat = core.resolve_merged(&chat);
     match result {
         Ok(()) => {
             if core
@@ -348,12 +349,12 @@ pub async fn attachment(
         .is_ok()
         && tokio::fs::copy(&path, &cached).await.is_ok();
     let dimensions = match kind {
-        OutgoingMediaKind::Image => tokio::fs::read(&path)
-            .await
-            .ok()
-            .and_then(|bytes| image_size(&bytes)),
+        OutgoingMediaKind::Image => read_head(&path).await.and_then(|bytes| image_size(&bytes)),
         _ => None,
     };
+    if copied && is_app_temp_file(&core, &path) {
+        let _ = tokio::fs::remove_file(&path).await;
+    }
     let media = MediaMeta {
         mime_type: mime.to_owned(),
         size_bytes: Some(size),
@@ -367,6 +368,24 @@ pub async fn attachment(
     let saved_chat = record(&core, &item, None)?;
     item.chat_id = saved_chat;
     upload(&core, client.as_deref(), &item).await
+}
+
+async fn read_head(path: &std::path::Path) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let file = tokio::fs::File::open(path).await.ok()?;
+    let mut head = Vec::with_capacity(256 * 1024);
+    file.take(256 * 1024).read_to_end(&mut head).await.ok()?;
+    Some(head)
+}
+
+fn is_app_temp_file(core: &Core, path: &std::path::Path) -> bool {
+    let Some(cache_root) = core.media_dir.parent() else {
+        return false;
+    };
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let in_paste = path.parent() == Some(cache_root.join("paste").as_path());
+    let recorded = path.parent() == Some(cache_root) && name.starts_with("tmp-");
+    in_paste || recorded
 }
 
 async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) -> Option<Delivery> {
@@ -499,7 +518,7 @@ fn media_message(
             sticker.mimetype = Some(media.mime_type.clone());
             message.sticker_message = MessageField::some(sticker);
         }
-        MessageKind::Text(_) | MessageKind::System(_) => return None,
+        MessageKind::Text(_) | MessageKind::System(_) | MessageKind::Unavailable => return None,
     }
     Some(message)
 }
@@ -516,13 +535,14 @@ pub async fn retry(
     if !item.outgoing || !(item.receipt == ReceiptState::Failed || stuck) {
         return None;
     }
-    lock(&core.sending).insert(id.0.clone(), chat.clone());
     core.checked(core.store.update_receipt(&chat, &id, ReceiptState::Pending))?;
+    lock(&core.sending).insert(id.0.clone(), chat.clone());
     core.emit(BackendEvent::ReceiptChanged {
         chat: chat.clone(),
         message_ids: vec![id.clone()],
         receipt: ReceiptState::Pending,
     });
+    core.refresh_preview(&chat);
     match raw_message(&core, &chat, &id) {
         Some(message) => Some(Delivery { chat, id, message }),
         None => upload(&core, client.as_deref(), &item).await,

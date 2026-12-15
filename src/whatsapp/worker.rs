@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -8,29 +8,175 @@ use std::time::Duration;
 
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
+use whatsapp_rust::InboundDurabilityHook;
 use whatsapp_rust::pair_code::PairCodeOptions;
+use whatsapp_rust::prelude::wa::device_props::PlatformType;
 use whatsapp_rust::prelude::{Bot, Client, SqliteStore};
-use whatsapp_rust::types::events::{Event, EventHandler};
+use whatsapp_rust::types::events::{Event, EventHandler, InboundMessage};
+use whatsapp_rust::wacore::store::device::{DevicePropsOverride, default_history_sync_config};
 use whatsapp_rust::wacore_binary::JidExt;
+use whatsapp_rust::{HistorySyncDurabilityHook, HistorySyncKey, HistorySyncMetadata};
 
 use super::WorkerConfig;
 use super::core::{ChatFlags, Core, lock};
 use super::ingest::{self, Signal};
 use super::{actions, outgoing};
 use crate::bridge::{BackendEvent, OutgoingMediaKind, UiCommand, WorkerBridge};
-use crate::domain::{AuthPrompt, ChatFilter, ChatId, ConnectionState, MessageId};
-use crate::storage::ChatStore;
+use crate::domain::{AuthPrompt, ChatFilter, ChatId, ConnectionState, MessageCursor, MessageId};
+use crate::storage::{ChatStore, StagedHistoryKey, StagedHistoryMeta};
 
 const SYNC_IDLE: Duration = Duration::from_secs(20);
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+const REMOTE_HISTORY_TIMEOUT: Duration = Duration::from_secs(25);
+const OUTBOX_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const AVATAR_CONCURRENCY: usize = 4;
+const DOWNLOAD_CONCURRENCY: usize = 3;
 const AVATAR_BATCH_LIMIT: usize = 80;
 
 struct Forward(mpsc::UnboundedSender<Arc<Event>>);
 
+struct Durable {
+    core: Arc<Core>,
+}
+
+struct HistoryDurable {
+    core: Arc<Core>,
+}
+
+fn staged_key(key: &HistorySyncKey) -> StagedHistoryKey {
+    StagedHistoryKey {
+        chat: key.chat.clone(),
+        sender: key.sender.clone(),
+        id: key.id.clone(),
+    }
+}
+
+fn staged_meta(meta: &HistorySyncMetadata<'_>) -> StagedHistoryMeta {
+    StagedHistoryMeta {
+        sync_type: meta.sync_type,
+        chunk_order: meta.chunk_order,
+        progress: meta.progress,
+        session_id: meta.peer_data_request_session_id.map(str::to_owned),
+    }
+}
+
+#[async_trait::async_trait]
+impl HistorySyncDurabilityHook for HistoryDurable {
+    async fn on_notification(
+        &self,
+        key: &HistorySyncKey,
+        metadata: &HistorySyncMetadata<'_>,
+        notification: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let core = self.core.clone();
+        let key = staged_key(key);
+        let meta = staged_meta(metadata);
+        let owned = notification.to_vec();
+        let created_at = super::core::now();
+        tokio::task::spawn_blocking(move || {
+            core.store
+                .stage_history_notification(&key, &meta, &owned, created_at)
+        })
+        .await??;
+        Ok(())
+    }
+
+    async fn on_compressed_chunk(
+        &self,
+        key: &HistorySyncKey,
+        metadata: &HistorySyncMetadata<'_>,
+        compressed: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let core = self.core.clone();
+        let key = staged_key(key);
+        let meta = staged_meta(metadata);
+        let owned = compressed.to_vec();
+        let created_at = super::core::now();
+        tokio::task::spawn_blocking(move || {
+            core.store
+                .stage_history_chunk(&key, &meta, &owned, created_at)
+        })
+        .await??;
+        Ok(())
+    }
+}
+
+pub(crate) fn recover_staged_chunks(core: &Core) {
+    let Some(chunks) = core.checked(core.store.list_pending_staged_history_chunks()) else {
+        return;
+    };
+    for chunk in chunks {
+        match ingest::history_stream(
+            core,
+            &chunk.compressed,
+            whatsapp_rust::wacore::history_sync::MAX_DECOMPRESSED,
+        ) {
+            Ok(_) => {
+                let _ = core.checked(core.store.mark_staged_history_ingested_by_key(&chunk.key));
+            }
+            Err(error) => {
+                tracing::error!(
+                    sync_type = ?chunk.meta.sync_type,
+                    chunk_order = ?chunk.meta.chunk_order,
+                    %error,
+                    "discarded corrupt staged history chunk"
+                );
+                let _ = core.checked(core.store.mark_staged_history_ingested_by_key(&chunk.key));
+            }
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl InboundDurabilityHook for Durable {
+    async fn on_messages(
+        &self,
+        client: Arc<Client>,
+        batch: &[InboundMessage],
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        learn_batch_identities(&self.core, &client, batch).await;
+        let core = self.core.clone();
+        let owned = batch.to_vec();
+        let failures_before = core.storage_failures();
+        let failed = tokio::task::spawn_blocking(move || {
+            ingest::persist_batch(&core, &owned);
+            core.storage_failures() != failures_before
+        })
+        .await?;
+        if failed {
+            return Err("could not save incoming messages; WhatsApp will resend them".into());
+        }
+        Ok(())
+    }
+}
+
+async fn learn_batch_identities(core: &Core, client: &Client, batch: &[InboundMessage]) {
+    if core.own().pn.is_none() {
+        core.set_own(client.pn().as_ref(), client.lid().as_ref());
+    }
+    for inbound in batch {
+        for address in [&inbound.info.source.chat, &inbound.info.source.sender] {
+            learn_lid(core, client, address).await;
+        }
+    }
+}
+
+async fn learn_lid(core: &Core, client: &Client, address: &whatsapp_rust::Jid) {
+    if !address.is_lid() || address.is_group() || core.knows_lid(&address.to_non_ad_string()) {
+        return;
+    }
+    if let Ok(Some(entry)) = client.get_lid_pn_entry(address).await
+        && let Some(pn) = super::jid::parse(&format!("{}@s.whatsapp.net", entry.phone_number))
+    {
+        core.learn(address, &pn);
+    }
+}
+
 impl EventHandler for Forward {
     fn handle_event(&self, event: Arc<Event>) {
-        let _ = self.0.send(event);
+        if self.0.send(event).is_err() {
+            tracing::warn!("dropped a WhatsApp event because the event pump has stopped");
+        }
     }
 }
 
@@ -39,15 +185,23 @@ type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
 struct Session {
     client: Arc<Client>,
     handle: whatsapp_rust::bot::BotHandle,
-    stop: oneshot::Sender<()>,
+    stop: oneshot::Sender<bool>,
     pump: JoinHandle<()>,
     outbox: mpsc::UnboundedSender<Job>,
     outbox_task: JoinHandle<()>,
+    started_at: i64,
+    replayed_staged_notifications: bool,
     ended: bool,
     disconnected: bool,
 }
 
 type Downloads = Arc<Mutex<HashSet<(ChatId, MessageId)>>>;
+
+struct RemoteHistoryRequest {
+    session_id: Option<String>,
+    before: MessageCursor,
+    limit: usize,
+}
 
 struct Worker {
     core: Arc<Core>,
@@ -57,11 +211,13 @@ struct Worker {
     generation: u64,
     tasks: JoinSet<()>,
     downloads: Downloads,
+    remote_history_in_flight: Arc<Mutex<HashMap<ChatId, RemoteHistoryRequest>>>,
     avatar_checked: Arc<Mutex<HashSet<ChatId>>>,
     avatar_in_flight: Arc<Mutex<HashSet<(ChatId, bool)>>>,
     group_info_in_flight: Arc<Mutex<HashSet<ChatId>>>,
     pairing_in_flight: Arc<AtomicBool>,
     avatar_permits: Arc<Semaphore>,
+    download_permits: Arc<Semaphore>,
     online: bool,
     open_chat: Option<ChatId>,
 }
@@ -69,7 +225,12 @@ struct Worker {
 pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bridge: WorkerBridge) {
     let core = Arc::new(Core::new(store, bridge.sink(), config.media_cache_dir));
     let _ = core.checked(core.store.fail_all_pending_outgoing());
+    let _ = core.checked(
+        core.store
+            .prune_pending_mutations_before(super::core::now().saturating_sub(30 * 86_400)),
+    );
     core.emit(BackendEvent::SettingsLoaded(core.settings()));
+    recover_staged_chunks(&core);
     core.load_chats(ChatFilter::All);
 
     let (signals, mut signal_rx) = mpsc::unbounded_channel();
@@ -81,11 +242,13 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         generation: 0,
         tasks: JoinSet::new(),
         downloads: Downloads::default(),
+        remote_history_in_flight: Arc::new(Mutex::new(HashMap::new())),
         avatar_checked: Arc::new(Mutex::new(HashSet::new())),
         avatar_in_flight: Arc::new(Mutex::new(HashSet::new())),
         group_info_in_flight: Arc::new(Mutex::new(HashSet::new())),
         pairing_in_flight: Arc::new(AtomicBool::new(false)),
         avatar_permits: Arc::new(Semaphore::new(AVATAR_CONCURRENCY)),
+        download_permits: Arc::new(Semaphore::new(DOWNLOAD_CONCURRENCY)),
         online: false,
         open_chat: None,
     };
@@ -110,7 +273,7 @@ async fn pump(
     core: Arc<Core>,
     client: Arc<Client>,
     mut events: mpsc::UnboundedReceiver<Arc<Event>>,
-    mut stop: oneshot::Receiver<()>,
+    mut stop: oneshot::Receiver<bool>,
     generation: u64,
     signals: mpsc::UnboundedSender<(u64, Signal)>,
 ) {
@@ -118,7 +281,15 @@ async fn pump(
     loop {
         let event = tokio::select! {
             biased;
-            _ = &mut stop => break,
+            drain = &mut stop => {
+                if drain.unwrap_or(false) {
+                    while let Ok(event) = events.try_recv() {
+                        learn_identities(&core, &client, &event).await;
+                        let _ = process_event(&core, event).await;
+                    }
+                }
+                break;
+            }
             event = events.recv() => event,
             () = tokio::time::sleep(SYNC_IDLE), if syncing => {
                 syncing = false;
@@ -130,17 +301,7 @@ async fn pump(
         };
         let Some(event) = event else { break };
         learn_identities(&core, &client, &event).await;
-        let results = if matches!(&*event, Event::HistorySync(_)) {
-            let core = core.clone();
-            tokio::task::spawn_blocking(move || ingest::handle(&core, &event))
-                .await
-                .unwrap_or_else(|error| {
-                    tracing::error!(%error, "history sync ingestion failed");
-                    Vec::new()
-                })
-        } else {
-            ingest::handle(&core, &event)
-        };
+        let results = process_event(&core, event).await;
         for signal in results {
             if let Signal::Syncing { done } = signal {
                 syncing = !done;
@@ -155,19 +316,26 @@ async fn pump(
     }
 }
 
+async fn process_event(core: &Arc<Core>, event: Arc<Event>) -> Vec<Signal> {
+    if matches!(&*event, Event::HistorySync(_)) {
+        let core = core.clone();
+        tokio::task::spawn_blocking(move || ingest::handle(&core, &event))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "history sync ingestion failed");
+                Vec::new()
+            })
+    } else {
+        ingest::handle(core, &event)
+    }
+}
+
 async fn learn_identities(core: &Core, client: &Client, event: &Event) {
     if core.own().pn.is_none() {
         core.set_own(client.pn().as_ref(), client.lid().as_ref());
     }
     for address in event_addresses(event) {
-        if !address.is_lid() || address.is_group() || core.knows_lid(&address.to_non_ad_string()) {
-            continue;
-        }
-        if let Ok(Some(entry)) = client.get_lid_pn_entry(address).await
-            && let Some(pn) = super::jid::parse(&format!("{}@s.whatsapp.net", entry.phone_number))
-        {
-            core.learn(address, &pn);
-        }
+        learn_lid(core, client, address).await;
     }
 }
 
@@ -189,6 +357,10 @@ fn event_addresses(event: &Event) -> Vec<&whatsapp_rust::Jid> {
             addresses.push(&update.source.sender);
         }
         Event::Presence(update) => addresses.push(&update.from),
+        Event::UndecryptableMessage(update) => {
+            addresses.push(&update.info.source.chat);
+            addresses.push(&update.info.source.sender);
+        }
         Event::PinUpdate(u) => addresses.push(&u.jid),
         Event::MuteUpdate(u) => addresses.push(&u.jid),
         Event::ArchiveUpdate(u) => addresses.push(&u.jid),
@@ -197,9 +369,29 @@ fn event_addresses(event: &Event) -> Vec<&whatsapp_rust::Jid> {
         Event::ClearChatUpdate(u) => addresses.push(&u.jid),
         Event::StarUpdate(u) => addresses.push(&u.chat_jid),
         Event::DeleteMessageForMeUpdate(u) => addresses.push(&u.chat_jid),
+        Event::PictureUpdate(u) => addresses.push(&u.jid),
+        Event::ContactUpdate(u) => addresses.push(&u.jid),
+        Event::ContactRemoved(u) => addresses.push(&u.jid),
+        Event::ServerAck(u) => {
+            if let Some(from) = &u.from {
+                addresses.push(from);
+            }
+        }
         _ => {}
     }
     addresses
+}
+
+fn device_props() -> DevicePropsOverride {
+    DevicePropsOverride::new()
+        .with_platform_type(PlatformType::UWP)
+        .with_require_full_sync(true)
+        .with_history_sync_config(
+            default_history_sync_config()
+                .with_full_sync_days_limit(365)
+                .with_on_demand_ready(true)
+                .with_complete_on_demand_ready(true),
+        )
 }
 
 fn remove_session_files(path: &Path) {
@@ -220,6 +412,7 @@ async fn start_session(
     generation: u64,
     signals: mpsc::UnboundedSender<(u64, Signal)>,
 ) -> Result<Session, String> {
+    let started_at = super::core::now();
     if let Some(parent) = session_db.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -230,7 +423,10 @@ async fn start_session(
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let bot = Bot::builder()
         .with_backend(store)
+        .with_device_props(device_props())
         .with_event_handler(Forward(event_tx))
+        .with_inbound_durability_hook(Durable { core: core.clone() })
+        .with_history_sync_durability_hook(HistoryDurable { core: core.clone() })
         .build()
         .await
         .map_err(|e| e.to_string())?;
@@ -260,6 +456,8 @@ async fn start_session(
         pump,
         outbox,
         outbox_task,
+        started_at,
+        replayed_staged_notifications: false,
         ended: false,
         disconnected: false,
     })
@@ -305,21 +503,25 @@ impl Worker {
             let job = outgoing::deliver(core, client, delivery);
             match outbox {
                 Some(outbox) => {
-                    let _ = outbox.send(Box::pin(job));
+                    if let Err(rejected) = outbox.send(Box::pin(job)) {
+                        rejected.0.await;
+                    }
                 }
                 None => job.await,
             }
         });
     }
 
-    fn download(&mut self, chat: ChatId, message_id: MessageId) {
+    fn download(&mut self, chat: ChatId, message_id: MessageId, auto: bool) {
         let key = (chat.clone(), message_id.clone());
         if !lock(&self.downloads).insert(key.clone()) {
             return;
         }
         let downloads = self.downloads.clone();
-        let job = actions::download(self.core.clone(), self.client(), chat, message_id);
+        let permits = self.download_permits.clone();
+        let job = actions::download(self.core.clone(), self.client(), chat, message_id, auto);
         self.tasks.spawn(async move {
+            let _permit = permits.acquire_owned().await;
             job.await;
             lock(&downloads).remove(&key);
         });
@@ -453,11 +655,95 @@ impl Worker {
         }
     }
 
+    fn fail_inflight_remote_history(&self) {
+        let interrupted: Vec<ChatId> = lock(&self.remote_history_in_flight)
+            .drain()
+            .map(|(chat, _)| chat)
+            .collect();
+        for chat in interrupted {
+            self.core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+        }
+    }
+
+    fn fetch_remote_history(
+        &mut self,
+        chat: ChatId,
+        oldest_id: MessageId,
+        oldest_from_me: bool,
+        oldest_timestamp: i64,
+        count: u32,
+    ) {
+        let core = self.core.clone();
+        let chat = core.resolve_merged(&chat);
+        let limit = if count == 0 {
+            50
+        } else {
+            (count as usize).clamp(1, 100)
+        };
+        {
+            let mut in_flight = lock(&self.remote_history_in_flight);
+            if in_flight.contains_key(&chat) {
+                return;
+            }
+            in_flight.insert(
+                chat.clone(),
+                RemoteHistoryRequest {
+                    session_id: None,
+                    before: MessageCursor {
+                        timestamp: oldest_timestamp,
+                        id: oldest_id.clone(),
+                    },
+                    limit,
+                },
+            );
+        }
+        let client = self.client();
+        let in_flight = self.remote_history_in_flight.clone();
+        self.tasks.spawn(async move {
+            let Some(request_id) = actions::fetch_remote_history(
+                core.clone(),
+                client,
+                chat.clone(),
+                oldest_id,
+                oldest_from_me,
+                oldest_timestamp,
+                count,
+            )
+            .await
+            else {
+                lock(&in_flight).remove(&chat);
+                return;
+            };
+            {
+                let mut map = lock(&in_flight);
+                let Some(request) = map.get_mut(&chat) else {
+                    return;
+                };
+                request.session_id = Some(request_id.clone());
+            }
+            tokio::time::sleep(REMOTE_HISTORY_TIMEOUT).await;
+            let timed_out = {
+                let mut map = lock(&in_flight);
+                let matches = map.get(&chat).is_some_and(|request| {
+                    request.session_id.as_deref() == Some(request_id.as_str())
+                });
+                if matches {
+                    map.remove(&chat);
+                }
+                matches
+            };
+            if timed_out {
+                core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+            }
+        });
+    }
+
     async fn end_session(&mut self, drain: bool) {
         self.pairing_in_flight.store(false, Ordering::SeqCst);
         let Some(session) = self.session.take() else {
             self.tasks.shutdown().await;
             self.fail_inflight_sends();
+            self.fail_inflight_remote_history();
             return;
         };
         let Session {
@@ -470,6 +756,7 @@ impl Worker {
             ..
         } = session;
         self.tasks.shutdown().await;
+        self.fail_inflight_remote_history();
         let stuck_downloads: Vec<(ChatId, MessageId)> =
             lock(&self.downloads).drain().collect();
         for (chat, id) in stuck_downloads {
@@ -496,26 +783,27 @@ impl Worker {
         lock(&self.group_info_in_flight).clear();
         drop(outbox);
         if !drain
-            || tokio::time::timeout(Duration::from_secs(5), &mut outbox_task)
+            || tokio::time::timeout(OUTBOX_DRAIN_TIMEOUT, &mut outbox_task)
                 .await
                 .is_err()
         {
             outbox_task.abort();
         }
         self.fail_inflight_sends();
-        let _ = stop.send(());
-        if tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut pump)
-            .await
-            .is_err()
-        {
-            pump.abort();
-        }
-        drop(client);
         if tokio::time::timeout(SHUTDOWN_TIMEOUT, handle.shutdown())
             .await
             .is_err()
         {
             tracing::warn!("WhatsApp client did not shut down in time");
+        }
+        drop(client);
+        let _ = stop.send(drain);
+        if tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut pump)
+            .await
+            .is_err()
+        {
+            tracing::warn!("event pump did not finish saving queued events in time");
+            pump.abort();
         }
     }
 
@@ -565,10 +853,55 @@ impl Worker {
                 self.tasks
                     .spawn(actions::flush_pending_reads(self.core.clone(), client.clone()));
                 if let Some(chat) = self.open_chat.clone() {
-                    self.tasks.spawn(actions::subscribe_presence(client, chat.clone()));
+                    self.tasks.spawn(actions::subscribe_presence(client.clone(), chat.clone()));
                     self.queue_avatar(chat, true, false);
                 }
                 self.queue_missing_avatars(ChatFilter::All);
+                if let Some(session) = &mut self.session
+                    && !session.replayed_staged_notifications
+                {
+                    session.replayed_staged_notifications = true;
+                    let started_at = session.started_at;
+                    let core = self.core.clone();
+                    let client = client.clone();
+                    self.tasks.spawn(async move {
+                        let staged = tokio::task::spawn_blocking(move || {
+                            core.store
+                                .list_pending_staged_history_notifications(started_at)
+                        })
+                        .await;
+                        let staged = match staged {
+                            Ok(Ok(staged)) => staged,
+                            Ok(Err(error)) => {
+                                tracing::warn!(
+                                    %error,
+                                    "could not load staged history sync notifications"
+                                );
+                                return;
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    %error,
+                                    "could not load staged history sync notifications"
+                                );
+                                return;
+                            }
+                        };
+                        for item in staged {
+                            let key =
+                                HistorySyncKey::new(item.key.chat, item.key.sender, item.key.id);
+                            if let Err(error) = client
+                                .replay_history_sync_notification(&key, &item.notification)
+                                .await
+                            {
+                                tracing::warn!(
+                                    %error,
+                                    "could not replay staged history sync notification"
+                                );
+                            }
+                        }
+                    });
+                }
             }
             Signal::Disconnected => {
                 if let Some(session) = &mut self.session {
@@ -582,7 +915,7 @@ impl Worker {
                 }
                 self.end_session(false).await;
             }
-            Signal::AutoDownload(chat, id) => self.download(chat, id),
+            Signal::AutoDownload(chat, id) => self.download(chat, id, true),
             Signal::RefreshAvatar { chat, removed } => {
                 if removed {
                     lock(&self.avatar_checked).remove(&chat);
@@ -593,6 +926,55 @@ impl Worker {
             }
             Signal::RefreshAvatars => self.queue_missing_avatars(ChatFilter::All),
             Signal::FetchGroupInfo(chat) => self.queue_group_info(chat),
+            Signal::OnDemandHistorySynced { session_id, chats } => {
+                let chats: Vec<(ChatId, usize)> = chats
+                    .into_iter()
+                    .map(|(chat, added)| (self.core.resolve_merged(&chat), added))
+                    .collect();
+                let matched = {
+                    let mut map = lock(&self.remote_history_in_flight);
+                    let keys: Vec<ChatId> = map
+                        .iter()
+                        .filter(|(chat, request)| {
+                            request.session_id.as_deref() == Some(session_id.as_str())
+                                || chats.iter().any(|(c, _)| c == *chat)
+                        })
+                        .map(|(chat, _)| chat.clone())
+                        .collect();
+                    let mut matched = Vec::new();
+                    for chat in keys {
+                        if let Some(request) = map.remove(&chat) {
+                            matched.push((chat, request));
+                        }
+                    }
+                    matched
+                };
+                let mut handled = HashSet::new();
+                for (chat_id, added) in chats {
+                    handled.insert(chat_id.clone());
+                    if added > 0
+                        && let Some((_, request)) =
+                            matched.iter().find(|(chat, _)| chat == &chat_id)
+                    {
+                        actions::load_messages(
+                            &self.core,
+                            chat_id.clone(),
+                            Some(request.before.clone()),
+                            request.limit.max(added),
+                        );
+                    }
+                    self.core.emit(BackendEvent::RemoteHistoryFetched {
+                        chat: chat_id,
+                        added,
+                    });
+                }
+                for (chat, _) in matched {
+                    if !handled.contains(&chat) {
+                        self.core
+                            .emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+                    }
+                }
+            }
             Signal::Syncing { .. } => {}
         }
     }
@@ -699,6 +1081,19 @@ impl Worker {
                 message_id,
                 limit,
             } => actions::load_around(&core, chat, message_id, limit),
+            UiCommand::FetchRemoteHistory {
+                chat,
+                oldest_id,
+                oldest_from_me,
+                oldest_timestamp,
+                count,
+            } => self.fetch_remote_history(
+                chat,
+                oldest_id,
+                oldest_from_me,
+                oldest_timestamp,
+                count,
+            ),
             UiCommand::Search {
                 request_id,
                 query,
@@ -827,7 +1222,7 @@ impl Worker {
                 }
             }
 
-            UiCommand::DownloadMedia { chat, message_id } => self.download(chat, message_id),
+            UiCommand::DownloadMedia { chat, message_id } => self.download(chat, message_id, false),
             UiCommand::FetchGroupInfo { chat } => {
                 self.queue_avatar(chat.clone(), true, false);
                 self.tasks.spawn(actions::group_info(core, client, chat));
@@ -842,5 +1237,21 @@ impl Worker {
             }
             UiCommand::UpdateSettings(settings) => core.set_settings(settings),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_props_advertise_full_sync_and_on_demand_history() {
+        let props = device_props();
+        assert_eq!(props.platform_type, Some(PlatformType::UWP));
+        assert_eq!(props.require_full_sync, Some(true));
+        let config = props.history_sync_config.expect("history sync config");
+        assert_eq!(config.full_sync_days_limit, Some(365));
+        assert_eq!(config.on_demand_ready, Some(true));
+        assert_eq!(config.complete_on_demand_ready, Some(true));
     }
 }

@@ -123,10 +123,26 @@ pub fn touch(path: &Path) -> Result<()> {
 }
 
 pub fn prune_cache(cache_dir: &Path, max_bytes: u64) -> Result<usize> {
-    Ok(prune_cache_paths(cache_dir, max_bytes)?.len())
+    Ok(prune_cache_paths(cache_dir, max_bytes, &|_| false)?.len())
 }
 
-pub fn prune_cache_paths(cache_dir: &Path, max_bytes: u64) -> Result<Vec<PathBuf>> {
+const PRUNE_GRACE: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn never_prune(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    name.ends_with(".thumb.jpg")
+        || name.ends_with(".part")
+        || path.components().any(|c| c.as_os_str() == "avatars")
+}
+
+pub fn prune_cache_paths(
+    cache_dir: &Path,
+    max_bytes: u64,
+    protected: &dyn Fn(&Path) -> bool,
+) -> Result<Vec<PathBuf>> {
+    let recent = SystemTime::now()
+        .checked_sub(PRUNE_GRACE)
+        .unwrap_or(UNIX_EPOCH);
     let mut files = Vec::new();
     let mut dirs = vec![cache_dir.to_path_buf()];
     while let Some(dir) = dirs.pop() {
@@ -151,9 +167,12 @@ pub fn prune_cache_paths(cache_dir: &Path, max_bytes: u64) -> Result<Vec<PathBuf
     let mut total: u64 = files.iter().map(|f| f.2).sum();
     files.sort();
     let mut removed = Vec::new();
-    for (_, path, len) in files {
+    for (modified, path, len) in files {
         if total <= max_bytes {
             break;
+        }
+        if modified > recent || never_prune(&path) || protected(&path) {
+            continue;
         }
         match fs::remove_file(&path) {
             Ok(()) => removed.push(path),
@@ -168,20 +187,45 @@ pub fn prune_cache_paths(cache_dir: &Path, max_bytes: u64) -> Result<Vec<PathBuf
 pub fn open_externally(path: &Path) -> Result<()> {
     let path = fs::canonicalize(path)?;
     if is_runnable(&path) {
+        if let Some(folder) = path.parent() {
+            open::that_detached(folder)?;
+        }
         return Err(MediaError::UnsafeToOpen);
     }
     open::that_detached(path)?;
     Ok(())
 }
 
+const SAFE_TO_OPEN: &[&str] = &[
+    "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "tif", "tiff", "mp4",
+    "m4v", "mov", "webm", "mkv", "avi", "3gp", "mp3", "m4a", "aac", "ogg", "oga", "opus", "wav",
+    "flac", "amr", "pdf", "txt", "md", "csv", "tsv", "rtf", "odt", "ods", "odp", "doc", "docx",
+    "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "epub", "vcf", "ics", "json", "xml",
+    "zip", "tar", "gz", "7z", "rar",
+];
+
 fn is_runnable(path: &Path) -> bool {
-    const RUNNABLE: &[&str] = &[
-        "appimage", "app", "bat", "cmd", "com", "command", "cpl", "desktop", "exe", "hta", "jar",
-        "js", "jse", "lnk", "msi", "pif", "ps1", "reg", "run", "scr", "sh", "vbe", "vbs", "wsf",
-    ];
-    path.extension()
+    let allowed = path
+        .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| RUNNABLE.contains(&e.to_ascii_lowercase().as_str()))
+        .is_some_and(|e| SAFE_TO_OPEN.contains(&e.to_ascii_lowercase().as_str()));
+    !allowed || has_exec_bits(path) || starts_like_program(path)
+}
+
+fn has_exec_bits(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+fn starts_like_program(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 4];
+    let Ok(mut file) = fs::File::open(path) else {
+        return true;
+    };
+    let read = file.read(&mut head).unwrap_or(0);
+    let head = &head[..read];
+    head.starts_with(b"\x7fELF") || head.starts_with(b"#!") || head.starts_with(b"MZ")
 }
 
 #[cfg(test)]
@@ -283,14 +327,24 @@ mod tests {
                 .unwrap();
             path
         };
-        let oldest = write("sub/oldest", 300);
-        let used = write("used", 200);
-        let newer = write("newer", 100);
+        let oldest = write("sub/oldest", 3000);
+        let used = write("used", 2000);
+        let newer = write("newer", 1000);
         assert_eq!(prune_cache(dir.path(), 30).unwrap(), 0);
         touch(&used).unwrap();
         assert_eq!(prune_cache(dir.path(), 15).unwrap(), 2);
         assert!(!oldest.exists() && !newer.exists() && used.exists());
         assert_eq!(prune_cache(&dir.path().join("absent"), 0).unwrap(), 0);
+
+        let fresh = write("fresh", 10);
+        let thumb = write("old.thumb.jpg", 5000);
+        let keep = write("unsent", 5000);
+        fs::create_dir_all(dir.path().join("avatars")).unwrap();
+        let avatar = write("avatars/a.jpg", 5000);
+        let protected = |p: &Path| p == keep.as_path();
+        let removed = prune_cache_paths(dir.path(), 0, &protected).unwrap();
+        assert!(fresh.exists() && thumb.exists() && keep.exists() && avatar.exists());
+        assert!(removed.iter().all(|p| p != &keep));
     }
 
     #[test]
@@ -299,9 +353,12 @@ mod tests {
         let missing = open_externally(&dir.path().join("nope.pdf"));
         assert!(matches!(missing, Err(MediaError::Io(_))));
         let script = save_temp_attachment(dir.path(), b"#!/bin/sh\n", "sh").unwrap();
-        assert!(matches!(
-            open_externally(&script),
-            Err(MediaError::UnsafeToOpen)
-        ));
+        assert!(is_runnable(&script));
+        let disguised = save_temp_attachment(dir.path(), b"\x7fELF....", "pdf").unwrap();
+        assert!(is_runnable(&disguised));
+        let unknown = save_temp_attachment(dir.path(), b"plain", "bin").unwrap();
+        assert!(is_runnable(&unknown));
+        let pdf = save_temp_attachment(dir.path(), b"%PDF-1.7", "pdf").unwrap();
+        assert!(!is_runnable(&pdf));
     }
 }

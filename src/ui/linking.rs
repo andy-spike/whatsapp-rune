@@ -1,4 +1,3 @@
-use rune::tok::type_;
 use rune::{Color, Cx, El, TextEdit, TextStyle, col, el, icon, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, Spinner, TextInput, glyphs};
 
@@ -6,6 +5,7 @@ use crate::bridge::UiCommand;
 use crate::domain::{AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::state::AppUiState;
+use crate::ui::typo;
 
 const QUIET_ZONE: usize = 4;
 const QR_TARGET: f32 = 264.0;
@@ -71,7 +71,7 @@ pub fn linking_view(s: &AppUiState, t: &WhatsAppTheme, _cx: &mut Cx<AppUiState>)
                 .child(icon(&glyphs::LOCK, 12.0).color(t.text_secondary))
                 .child(
                     text("Your personal messages are end-to-end encrypted")
-                        .font(type_::LABEL)
+                        .font(typo::LABEL)
                         .color(t.text_secondary),
                 ),
         )
@@ -125,7 +125,7 @@ fn instructions(s: &AppUiState, t: &WhatsAppTheme) -> El {
                         .border(1.0, t.separator)
                         .child(
                             text((i + 1).to_string())
-                                .font(TextStyle::new(12.0, 600.0))
+                                .font(typo::CAPTION_STRONG)
                                 .color(t.text_secondary),
                         ),
                 )
@@ -148,13 +148,13 @@ fn instructions(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .gap(8.0)
         .child(
             text("Link WhatsApp on your phone")
-                .font(TextStyle::new(24.0, 600.0).tracking(-0.3).lh(30.0))
+                .font(typo::DISPLAY)
                 .color(t.text)
                 .wrap(),
         )
         .child(
             text("Settings → Linked Devices → Link a Device")
-                .font(type_::BODY)
+                .font(typo::UI)
                 .color(t.text_secondary)
                 .wrap(),
         )
@@ -200,13 +200,7 @@ fn qr_card(width: usize, runs: &[QrRun]) -> El {
     let module = (QR_TARGET / modules as f32).floor().max(2.0);
     let side = module * modules as f32;
     let ink = oklch(0.17, 0.0, 0.0);
-    let mut canvas = el()
-        .key("qr-code")
-        .role("image")
-        .label("QR code for linking this device")
-        .size(side, side)
-        .radius(12.0)
-        .fill(oklch(1.0, 0.0, 0.0));
+    let mut canvas = el().size(side, side);
     for &(y, x, len) in runs {
         canvas = canvas.child(
             el().pin(
@@ -219,7 +213,14 @@ fn qr_card(width: usize, runs: &[QrRun]) -> El {
             .fill(ink),
         );
     }
-    canvas
+    el().key("qr-code")
+        .role("image")
+        .label("QR code for linking this device")
+        .size(QR_TARGET, QR_TARGET)
+        .radius(12.0)
+        .center()
+        .fill(oklch(1.0, 0.0, 0.0))
+        .child(canvas)
 }
 
 fn square_panel(key: &str, t: &WhatsAppTheme) -> El {
@@ -240,7 +241,7 @@ fn waiting_panel(connection: &ConnectionState, t: &WhatsAppTheme) -> El {
     };
     square_panel("qr-waiting", t)
         .child(Spinner::new().size(28.0).color(t.accent).build(&t.kit))
-        .child(text(label).font(type_::BODY).color(t.text_secondary))
+        .child(text(label).font(typo::UI).color(t.text_secondary))
         .child(
             el().key("qr-retry").pt(4.0).child(
                 Button::new("Retry")
@@ -256,12 +257,12 @@ fn error_panel(message: &str, t: &WhatsAppTheme) -> El {
         .child(icon(&glyphs::WARNING, 26.0).color(t.danger))
         .child(
             text("Couldn't link this device")
-                .font(type_::TITLE)
+                .font(typo::HEADING)
                 .color(t.text),
         )
         .child(
             text(message.to_owned())
-                .font(type_::BODY)
+                .font(typo::UI)
                 .color(t.text_secondary)
                 .wrap()
                 .align(rune::Align::Center)
@@ -324,13 +325,13 @@ fn pairing_code_panel(s: &AppUiState, code: &str, t: &WhatsAppTheme) -> El {
         .gap(14.0)
         .child(
             text("Enter this code on your phone")
-                .font(TextStyle::new(16.0, 600.0))
+                .font(typo::HEADING)
                 .color(t.text),
         )
         .child(pairing_code_tiles(code, t))
         .child(
             text(format!("Linking +{}", normalize_phone(&s.phone_input.text)))
-                .font(type_::BODY)
+                .font(typo::UI)
                 .color(t.text_secondary)
                 .w_full()
                 .truncate(),
@@ -349,6 +350,16 @@ fn phone_entry_panel(s: &AppUiState, auth: &AuthPrompt, t: &WhatsAppTheme) -> El
         .invalid(matches!(auth, AuthPrompt::Error(_)))
         .on_edit(|s: &mut AppUiState| &mut s.phone_input)
         .on_change(|s: &mut AppUiState, _tx| {
+            let kept: String = s
+                .phone_input
+                .text
+                .chars()
+                .filter(|c| c.is_ascii_digit() || " +-().".contains(*c))
+                .collect();
+            if kept != s.phone_input.text {
+                s.phone_input = TextEdit::new(kept);
+                s.phone_input.focused = true;
+            }
             if matches!(s.auth, AuthPrompt::Error(_)) {
                 s.auth = AuthPrompt::None;
             }
@@ -362,12 +373,12 @@ fn phone_entry_panel(s: &AppUiState, auth: &AuthPrompt, t: &WhatsAppTheme) -> El
         .gap(14.0)
         .child(
             text("Enter your phone number")
-                .font(TextStyle::new(16.0, 600.0))
+                .font(typo::HEADING)
                 .color(t.text),
         )
         .child(
             text("We'll show a code to type into WhatsApp on your phone.")
-                .font(type_::BODY)
+                .font(typo::UI)
                 .color(t.text_secondary)
                 .wrap(),
         )
@@ -405,7 +416,7 @@ fn error_banner(message: &str, t: &WhatsAppTheme) -> El {
         .child(icon(&glyphs::WARNING, 15.0).color(t.danger))
         .child(
             text(message.to_owned())
-                .font(type_::BODY)
+                .font(typo::UI)
                 .color(t.text)
                 .wrap_anywhere()
                 .max_lines(3)
@@ -521,6 +532,15 @@ mod tests {
         rt.click("auth-try-again");
         assert_eq!(rt.state.auth, AuthPrompt::None);
         assert_eq!(rt.state.dispatched_commands, vec![UiCommand::Connect]);
+    }
+
+    #[test]
+    fn phone_input_drops_characters_that_are_not_part_of_a_number() {
+        let mut rt = runtime(AppUiState::default());
+        rt.click("use-phone");
+        rt.paste("abc+57 (314) 239-0631x");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.phone_input.text, "+57 (314) 239-0631");
     }
 
     #[test]

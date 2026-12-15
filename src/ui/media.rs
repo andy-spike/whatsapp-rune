@@ -12,6 +12,7 @@ use crate::ui::format::{
     SEND_ICON, format_duration, format_file_size, render_formatted_text,
 };
 use crate::ui::state::{AppUiState, LightboxState, VoiceRecordingAction};
+use crate::ui::typo;
 use crate::ui::widgets::{fnv1a, formatted_body, icon_disc, open_external};
 
 pub const IMAGE_MAX: (f32, f32) = (340.0, 320.0);
@@ -20,9 +21,9 @@ const CARD_W: f32 = 300.0;
 const WAVE_BARS: usize = 40;
 const FRAME_RADIUS: f32 = 8.0;
 
-const META: TextStyle = TextStyle::new(11.0, 400.0);
-const PILL: TextStyle = TextStyle::new(12.0, 500.0);
-const FILE_NAME: TextStyle = TextStyle::new(13.5, 500.0);
+const META: TextStyle = typo::META;
+const PILL: TextStyle = typo::LABEL;
+const FILE_NAME: TextStyle = typo::UI_STRONG;
 const BADGE: TextStyle = TextStyle::new(8.5, 700.0);
 const TIMER: TextStyle = TextStyle::new(15.0, 500.0);
 
@@ -93,6 +94,17 @@ pub fn rich_media_body_scaled(
         ),
         MessageKind::Sticker { media } => sticker_frame(msg, s, t, media, scale, STICKER_MAX.min(media_w)),
         MessageKind::Text(body) | MessageKind::System(body) => formatted_body(t, body),
+        MessageKind::Unavailable => row()
+            .key(format!("unavailable/{}", msg.id))
+            .gap(6.0)
+            .center_y()
+            .child(icon(&rune_kit::glyphs::CLOCK, 14.0).color(t.text_secondary))
+            .child(
+                text(crate::domain::UNAVAILABLE_TEXT)
+                    .font(typo::BODY.italic())
+                    .color(t.text_secondary)
+                    .wrap(),
+            ),
     }
 }
 
@@ -125,7 +137,7 @@ fn ready_path<'a>(s: &AppUiState, media: &'a MediaMeta) -> Option<&'a PathBuf> {
     }
 }
 
-fn load_image_scaled(s: &AppUiState, path: &Path, size_pt: f32, scale: f32) -> Option<Image> {
+pub(crate) fn load_image_scaled(s: &AppUiState, path: &Path, size_pt: f32, scale: f32) -> Option<Image> {
     let cache = s.image_cache.as_ref()?;
     let image = cache.file_scaled(path, size_pt, scale);
     s.pin_image(&image);
@@ -563,11 +575,7 @@ fn audio_card(
         } else {
             tint
         };
-        let mut bar = el().w(2.5).h(3.0 + 23.0 * amp).radius(1.25).fill(bar_fill);
-        if playing {
-            bar = bar.looping(LoopSpec::opacity(1.1, i as f64 * 0.03, 0.55, 1.0));
-        }
-        wave = wave.child(bar);
+        wave = wave.child(el().w(2.5).h(3.0 + 23.0 * amp).radius(1.25).fill(bar_fill));
     }
 
     let length = if is_active {
@@ -581,17 +589,11 @@ fn audio_card(
             .map(format_duration)
             .unwrap_or_else(|| "--:--".into())
     };
-    let mut meta = row()
-        .gap(6.0)
-        .center_y()
-        .child(text(length).font(META).color(t.bubble_meta));
-    if !ready && let Some(size) = media.size_bytes {
-        meta = meta.child(
-            text(format!("· {}", format_file_size(size)))
-                .font(META)
-                .color(t.bubble_meta),
-        );
-    }
+    let meta_label = match media.size_bytes {
+        Some(size) if !ready => format!("{length} · {}", format_file_size(size)),
+        _ => length,
+    };
+    let meta = text(meta_label).font(META).color(t.bubble_meta);
 
     let leading = if ptt {
         el().size(44.0, 44.0)
@@ -760,7 +762,7 @@ fn lightbox_top_bar(path: &Path) -> El {
         .child(icon(&IMAGE_ICON, 18.0).color(Color::WHITE.alpha(0.7)))
         .child(
             text(file_name)
-                .font(TextStyle::new(14.0, 500.0))
+                .font(typo::BODY_STRONG)
                 .color(Color::WHITE.alpha(0.92))
                 .truncate_middle()
                 .grow(1.0)

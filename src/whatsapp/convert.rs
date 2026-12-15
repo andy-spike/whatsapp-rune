@@ -153,12 +153,35 @@ fn placeholder(base: &wa::Message) -> Option<String> {
     } else if base.poll_creation_message.is_set()
         || base.poll_creation_message_v2.is_set()
         || base.poll_creation_message_v3.is_set()
+        || base.poll_creation_message_v4.is_set()
+        || base.poll_creation_message_v5.is_set()
+        || base.poll_creation_message_v6.is_set()
     {
         Some("Poll".to_owned())
     } else if base.group_invite_message.is_set() {
         Some("Group invite".to_owned())
-    } else if base.event_message.is_set() {
+    } else if base.event_message.is_set() || base.event_invite_message.is_set() {
         Some("Event".to_owned())
+    } else if base.scheduled_call_creation_message.is_set() {
+        Some("Scheduled call".to_owned())
+    } else if base.buttons_message.is_set()
+        || base.interactive_message.is_set()
+        || base.list_message.is_set()
+        || base.template_message.is_set()
+    {
+        Some("Interactive message (open on your phone)".to_owned())
+    } else if base.buttons_response_message.is_set()
+        || base.interactive_response_message.is_set()
+        || base.list_response_message.is_set()
+        || base.template_button_reply_message.is_set()
+    {
+        Some("Selected an option".to_owned())
+    } else if base.product_message.is_set() {
+        Some("Product".to_owned())
+    } else if base.order_message.is_set() {
+        Some("Order".to_owned())
+    } else if base.request_phone_number_message.is_set() {
+        Some("Asked for your phone number".to_owned())
     } else {
         None
     }

@@ -25,6 +25,14 @@ impl LidMap {
         Some(lid)
     }
 
+    pub fn seed(&mut self, entries: impl IntoIterator<Item = (String, String)>) {
+        for (lid, pn) in entries {
+            if !lid.is_empty() && !pn.is_empty() {
+                self.pn_by_lid.insert(lid, pn);
+            }
+        }
+    }
+
     pub fn pn_for(&self, lid: &str) -> Option<&str> {
         self.pn_by_lid.get(lid).map(String::as_str)
     }

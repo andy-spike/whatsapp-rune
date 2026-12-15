@@ -20,9 +20,7 @@ pub fn read_pasted_image_to_file(cache_dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn save_pasted_png(png: &[u8]) -> io::Result<PathBuf> {
-    let cache_dir = super::paths::AppPaths::resolve()
-        .map(|p| p.media_cache_dir)
-        .unwrap_or_else(|_| std::env::temp_dir().join(super::APP_ID));
+    let cache_dir = super::paths::AppPaths::resolve()?.media_cache_dir;
     save_paste(&cache_dir, png)
 }
 

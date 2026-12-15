@@ -93,6 +93,50 @@ pub fn load_around(core: &Core, chat: ChatId, anchor: MessageId, limit: usize) {
     });
 }
 
+pub async fn fetch_remote_history(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    oldest_id: MessageId,
+    oldest_from_me: bool,
+    oldest_timestamp: i64,
+    count: u32,
+) -> Option<String> {
+    let chat = core.resolve_merged(&chat);
+    let Some(client) = client else {
+        offline(&core, &chat, "load older messages");
+        core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+        return None;
+    };
+    let chat_jid = match jid_of(chat.as_str()) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(Some(chat.clone()), format!("Could not load older messages: {error}"));
+            core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+            return None;
+        }
+    };
+    let count = if count == 0 { 50 } else { count.clamp(1, 100) };
+    let oldest_timestamp_ms = oldest_timestamp.saturating_mul(1000);
+    match client
+        .fetch_message_history(
+            &chat_jid,
+            oldest_id.as_str(),
+            oldest_from_me,
+            oldest_timestamp_ms,
+            count as i32,
+        )
+        .await
+    {
+        Ok(request_id) => Some(request_id),
+        Err(error) => {
+            core.error(Some(chat.clone()), format!("Could not load older messages: {error}"));
+            core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+            None
+        }
+    }
+}
+
 pub fn search(core: &Core, request_id: u64, query: &str, chat: Option<&ChatId>, limit: usize) {
     let resolved = chat.map(|c| core.resolve_merged(c));
     if let Some(hits) = core.checked(core.store.search_messages(query, resolved.as_ref(), limit)) {
@@ -762,7 +806,16 @@ fn media_status(
     }
 }
 
-pub async fn download(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId, id: MessageId) {
+const AUTO_DOWNLOAD_MAX_BYTES: u64 = 32 * 1024 * 1024;
+const DOWNLOAD_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+pub async fn download(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    id: MessageId,
+    auto: bool,
+) {
     let chat = core.resolve_merged(&chat);
     let Some(message) = core.get_message(&chat, &id) else {
         return;
@@ -773,27 +826,51 @@ pub async fn download(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId
     if media.local_path.as_ref().is_some_and(|p| p.is_file()) {
         return media_status(&core, &chat, &id, MediaStatus::Ready, None);
     }
+    let cap = if auto {
+        AUTO_DOWNLOAD_MAX_BYTES
+    } else {
+        DOWNLOAD_MAX_BYTES
+    };
+    if auto && media.size_bytes.is_some_and(|size| size > cap) {
+        return;
+    }
     media_status(&core, &chat, &id, MediaStatus::Downloading(0.0), None);
     let path = core.media_path(&chat, &id, &extension_for(&message.kind));
     let result = async {
         let client = client.ok_or(NOT_CONNECTED)?;
         let raw = raw_message(&core, &chat, &id).ok_or("The file is no longer available")?;
         let source = downloadable(&raw).ok_or("The file is no longer available")?;
-        let bytes = tokio::time::timeout(
-            std::time::Duration::from_secs(90),
-            client.download(source, DownloadLimits::default()),
-        )
-        .await
-        .map_err(|_| "Download timed out".to_owned())?
-        .map_err(|e| e.to_string())?;
         let partial = path.with_extension("part");
         tokio::fs::create_dir_all(&core.media_dir)
             .await
             .map_err(|e| e.to_string())?;
-        if let Err(error) = tokio::fs::write(&partial, bytes).await {
+        let file = std::fs::File::create(&partial).map_err(|e| e.to_string())?;
+        let timeout = if auto {
+            std::time::Duration::from_secs(90)
+        } else {
+            std::time::Duration::from_secs(600)
+        };
+        let written = tokio::time::timeout(
+            timeout,
+            client.download_to_writer(source, file, DownloadLimits::new(cap + 64 * 1024, cap)),
+        )
+        .await;
+        let file = match written {
+            Ok(Ok(file)) => file,
+            Ok(Err(error)) => {
+                let _ = tokio::fs::remove_file(&partial).await;
+                return Err(error.to_string());
+            }
+            Err(_) => {
+                let _ = tokio::fs::remove_file(&partial).await;
+                return Err("Download timed out".to_owned());
+            }
+        };
+        if let Err(error) = file.sync_all() {
             let _ = tokio::fs::remove_file(&partial).await;
             return Err(error.to_string());
         }
+        drop(file);
         if let Err(error) = tokio::fs::rename(&partial, &path).await {
             let _ = tokio::fs::remove_file(&partial).await;
             return Err(error.to_string());

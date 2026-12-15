@@ -10,6 +10,7 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::chat::TIMELINE_KEY;
 use crate::ui::format::{ATTACH_ICON, EMOJI_ICON, SEND_ICON};
 use crate::ui::state::{AppUiState, PendingAttachment};
+use crate::ui::typo;
 use crate::ui::widgets::icon_disc;
 
 pub const COMPOSER_INPUT_KEY: &str = "composer/input";
@@ -23,8 +24,8 @@ pub const ATTACHMENTS_CLEAR_KEY: &str = "composer/attachments-clear";
 const SEND_TO_MIC_COOLDOWN_SECS: f64 = 0.65;
 const EMOJI_REOPEN_COOLDOWN_SECS: f64 = 0.25;
 
-const SMALL: TextStyle = TextStyle::new(12.5, 400.0);
-const SMALL_STRONG: TextStyle = TextStyle::new(12.5, 600.0);
+const SMALL: TextStyle = typo::CAPTION;
+const SMALL_STRONG: TextStyle = typo::CAPTION_STRONG;
 
 pub const EMOJI_CATEGORIES: [(&str, &str, emojis::Group); 8] = [
     ("Smileys", "😀", emojis::Group::SmileysAndEmotion),
@@ -243,9 +244,10 @@ fn open_attach_dialog(s: &AppUiState, tx: &mut Tx) {
 pub fn composer_view(
     s: &AppUiState,
     t: &WhatsAppTheme,
-    _cx: &mut Cx<AppUiState>,
+    cx: &mut Cx<AppUiState>,
     layer: &mut Vec<El>,
 ) -> El {
+    let scale = cx.env().scale;
     let mut bar = col()
         .key("composer")
         .w_full()
@@ -257,7 +259,7 @@ pub fn composer_view(
     if let Some(banner) = banner(s, t) {
         bar = bar.child(banner);
     }
-    if let Some(strip) = attachments_strip(s, t) {
+    if let Some(strip) = attachments_strip(s, t, scale) {
         bar = bar.child(strip);
     }
     if s.recording_voice {
@@ -266,68 +268,126 @@ pub fn composer_view(
     bar.child(input_row(s, t, layer))
 }
 
-fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
+const ATTACHMENT_TILE: f32 = 64.0;
+
+fn attachment_preview(s: &AppUiState, item: &PendingAttachment, t: &WhatsAppTheme, scale: f32) -> El {
+    let tile = el()
+        .size(ATTACHMENT_TILE, ATTACHMENT_TILE)
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(t.tok.card)
+        .border(1.0, t.separator)
+        .center();
+    let image = matches!(item.kind, OutgoingMediaKind::Image | OutgoingMediaKind::Sticker)
+        .then(|| crate::ui::media::load_image_scaled(s, &item.path, ATTACHMENT_TILE, scale))
+        .flatten()
+        .filter(|img| img.size().is_some());
+    if let Some(img) = image {
+        return tile.child(
+            el().absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .pixels_fit(img.pixels(), rune::SurfaceFit::Fill),
+        );
+    }
+    let glyph = match item.kind {
+        OutgoingMediaKind::Image | OutgoingMediaKind::Sticker => &glyphs::FILE_IMAGE,
+        OutgoingMediaKind::Video => &glyphs::TRIANGLE_RIGHT,
+        OutgoingMediaKind::Audio => &glyphs::MIC,
+        OutgoingMediaKind::Document => &glyphs::FILE_TEXT,
+    };
+    let ext = std::path::Path::new(&item.file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.chars().take(4).collect::<String>().to_ascii_uppercase())
+        .unwrap_or_default();
+    tile.child(
+        col()
+            .gap(4.0)
+            .items_center()
+            .child(icon(glyph, 20.0).color(t.accent))
+            .child(text(ext).font(typo::BADGE).color(t.text_secondary)),
+    )
+}
+
+fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> Option<El> {
     if s.pending_attachments.is_empty() {
         return None;
     }
-    let mut chips = row().grow(1.0).shrink().min_w(0.0).gap(6.0).flex_wrap().center_y();
+    let mut tiles = row().grow(1.0).shrink().min_w(0.0).gap(10.0).flex_wrap();
     for (index, item) in s.pending_attachments.iter().enumerate() {
-        let kind_glyph = match item.kind {
-            OutgoingMediaKind::Image | OutgoingMediaKind::Sticker => &glyphs::FILE_IMAGE,
-            OutgoingMediaKind::Video => &glyphs::TRIANGLE_RIGHT,
-            OutgoingMediaKind::Audio => &glyphs::MIC,
-            OutgoingMediaKind::Document => &glyphs::FILE_TEXT,
-        };
-        let remove = IconButton::new(&glyphs::CLOSE)
-            .variant(IconButtonVariant::GhostMuted)
-            .label(format!("Remove {}", item.file_name))
-            .on_press(move |s: &mut AppUiState| s.remove_pending_attachment(index))
-            .build(&t.kit)
-            .key(format!("composer/attachment-remove/{index}"));
-        let chip = row()
-            .key(format!("composer/attachment/{index}"))
-            .max_w(220.0)
-            .pl(8.0)
-            .pr(2.0)
-            .py(3.0)
-            .gap(6.0)
-            .center_y()
-            .radius(8.0)
+        let remove = el()
+            .key(format!("composer/attachment-remove/{index}"))
+            .pin(None, Some(-6.0), Some(-6.0), None)
+            .size(22.0, 22.0)
+            .radius(11.0)
+            .center()
             .fill(t.tok.card)
             .border(1.0, t.separator)
-            .child(icon(kind_glyph, 14.0).color(t.accent))
+            .role("button")
+            .label(format!("Remove {}", item.file_name))
+            .cursor(rune::Cursor::Pointer)
+            .hover(t.tok.hover)
+            .on_press(move |s: &mut AppUiState| s.remove_pending_attachment(index))
+            .child(icon(&glyphs::CLOSE, 12.0).color(t.text_secondary));
+        let tile = col()
+            .key(format!("composer/attachment/{index}"))
+            .w(ATTACHMENT_TILE + 8.0)
+            .gap(4.0)
+            .items_center()
+            .child(
+                el().size(ATTACHMENT_TILE, ATTACHMENT_TILE)
+                    .child(attachment_preview(s, item, t, scale))
+                    .child(remove),
+            )
             .child(
                 text(item.file_name.clone())
-                    .font(SMALL)
-                    .color(t.text)
-                    .shrink()
-                    .min_w(0.0)
-                    .truncate(),
-            )
-            .child(remove);
-        chips = chips.child(chip);
+                    .font(typo::META)
+                    .color(t.text_secondary)
+                    .w_full()
+                    .truncate()
+                    .align(rune::Align::Center),
+            );
+        tiles = tiles.child(tile);
     }
+    let count = s.pending_attachments.len();
     let clear = IconButton::new(&glyphs::CLOSE)
         .variant(IconButtonVariant::GhostMuted)
         .label("Cancel attachments")
+        .help("Remove all")
         .on_press(|s: &mut AppUiState| {
             s.clear_pending_attachments();
             s.pending_focus_composer = true;
         })
         .build(&t.kit)
         .key(ATTACHMENTS_CLEAR_KEY);
+    let header = row()
+        .w_full()
+        .center_y()
+        .child(
+            text(if count == 1 {
+                "1 attachment".to_owned()
+            } else {
+                format!("{count} attachments")
+            })
+            .font(typo::CAPTION_STRONG)
+            .color(t.text_secondary)
+            .grow(1.0),
+        )
+        .child(clear);
     Some(
-        row()
+        col()
             .key(ATTACHMENTS_BAR_KEY)
             .w_full()
-            .radius(8.0)
+            .radius(12.0)
             .fill(t.chat_bg)
-            .px(8.0)
-            .py(6.0)
-            .gap(8.0)
-            .center_y()
-            .child(chips)
-            .child(clear),
+            .pl(12.0)
+            .pr(6.0)
+            .pt(4.0)
+            .pb(10.0)
+            .gap(6.0)
+            .child(header)
+            .child(tiles),
     )
 }
 
@@ -526,6 +586,21 @@ fn emoji_picker(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .leading_icon(&glyphs::SEARCH)
         .clear_button()
         .on_edit(|s: &mut AppUiState| &mut s.emoji_search)
+        .on_submit(|s: &mut AppUiState, _tx| {
+            let query = s.emoji_search.text.trim().to_lowercase();
+            if let Some(first) = emoji_list(&query, s.emoji_category).first() {
+                insert_emoji(s, first.as_str());
+            }
+        })
+        .on_key(|s: &mut AppUiState, key, _tx| {
+            if key.key != rune::Key::Escape {
+                return false;
+            }
+            s.emoji_picker_open = false;
+            s.emoji_search.clear();
+            s.pending_focus_composer = true;
+            true
+        })
         .build(&t.kit)
         .key("composer/emoji-search");
 
@@ -539,6 +614,7 @@ fn emoji_picker(s: &AppUiState, t: &WhatsAppTheme) -> El {
 
     col()
         .key("composer/emoji-body")
+        .instant_changes()
         .w_full()
         .h(380.0)
         .gap(6.0)
@@ -595,15 +671,20 @@ fn emoji_tabs(show_selection: bool, category: usize, t: &WhatsAppTheme) -> El {
     tabs
 }
 
-fn emoji_grid(query: &str, category: usize, t: &WhatsAppTheme) -> El {
-    let list: Vec<&'static emojis::Emoji> = if query.is_empty() {
+fn emoji_list(query: &str, category: usize) -> Vec<&'static emojis::Emoji> {
+    let category = category.min(EMOJI_CATEGORIES.len() - 1);
+    if query.is_empty() {
         EMOJI_CATEGORIES[category].2.emojis().collect()
     } else {
         emojis::iter()
             .filter(|e| e.name().contains(query) || e.shortcodes().any(|c| c.contains(query)))
             .take(EMOJI_SEARCH_LIMIT)
             .collect()
-    };
+    }
+}
+
+fn emoji_grid(query: &str, category: usize, t: &WhatsAppTheme) -> El {
+    let list = emoji_list(query, category);
     if list.is_empty() {
         return row().w_full().px(6.0).child(
             text("No emoji found")
@@ -625,7 +706,7 @@ fn emoji_grid(query: &str, category: usize, t: &WhatsAppTheme) -> El {
                 .hover(t.separator)
                 .label(e.name())
                 .role("button")
-                .child(text(glyph).font(TextStyle::new(22.0, 400.0)))
+                .child(text(glyph).font(typo::EMOJI_LARGE))
                 .on_press(move |s: &mut AppUiState| insert_emoji(s, glyph)),
         );
     }

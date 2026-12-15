@@ -46,6 +46,13 @@ pub enum UiCommand {
         message_id: MessageId,
         limit: usize,
     },
+    FetchRemoteHistory {
+        chat: ChatId,
+        oldest_id: MessageId,
+        oldest_from_me: bool,
+        oldest_timestamp: i64,
+        count: u32,
+    },
     Search {
         request_id: u64,
         query: String,
@@ -174,6 +181,10 @@ pub enum BackendEvent {
         chat: ChatId,
         anchor: MessageId,
         messages: Vec<MessageItem>,
+    },
+    RemoteHistoryFetched {
+        chat: ChatId,
+        added: usize,
     },
     MessageUpserted(MessageItem),
     MessageRemoved {

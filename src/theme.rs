@@ -1,4 +1,4 @@
-use rune::{Color, oklch, oklcha, tok};
+use rune::{Anim, Color, Spring, oklch, oklcha, tok};
 use rune_kit::{Kit, PaletteFocus, PaletteSeed};
 
 use crate::domain::ThemePreference;
@@ -40,9 +40,18 @@ impl WhatsAppTheme {
         let separator = pick(oklcha(1.0, 0.0, 0.0, 0.07), oklcha(0.2, 0.02, 235.0, 0.10));
         let text_secondary = pick(oklch(0.72, 0.016, 225.0), oklch(0.50, 0.016, 230.0));
 
-        let mut kit = Kit::from_palette_focus(PaletteSeed { bg, fg, accent }, PaletteFocus::Accent);
+        let kit_fg = pick(fg, oklch(0.235, 0.003, 235.0));
+        let seed = PaletteSeed { bg, fg: kit_fg, accent };
+        let mut kit = Kit::from_palette_focus(seed, PaletteFocus::Accent);
         kit.c.submit_fg = on_accent;
         kit.c.submit_icon = on_accent;
+        kit.c.knob_on = pick(kit.c.knob_on, on_accent);
+        kit.c.scrim = pick(oklcha(0.08, 0.01, 235.0, 0.55), oklcha(0.2, 0.01, 235.0, 0.28));
+        kit.motion.control = Spring::NONE;
+        kit.motion.overlay = Spring::NONE;
+        kit.motion.disclosure = Spring::NONE;
+        kit.motion.hover = Some((Anim::INSTANT, Anim::INSTANT));
+        kit.motion.press = Some((Anim::INSTANT, Anim::INSTANT));
 
         let mut tok = tok::theme(dark);
         tok.bg = bg;

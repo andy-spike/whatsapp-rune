@@ -27,7 +27,7 @@ pub enum MediaError {
     NotRecording,
     #[error("recording is too short")]
     TooShort,
-    #[error("refusing to open a file that could run as a program")]
+    #[error("this file type could run as a program, so its folder was opened instead")]
     UnsafeToOpen,
 }
 

@@ -2,12 +2,14 @@ use std::path::Path;
 
 use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, Icon, SurfaceFit, col, el, icon, oklch, row, text};
-use rune_kit::Switch;
+use std::rc::Rc;
+
+use rune_kit::headless;
 
 use crate::bridge::UiCommand;
-use crate::domain::{ChatId, ChatKind, ChatSummary, full_avatar_path};
+use crate::domain::{ChatId, ChatKind, ChatSummary, ContactInfo, MessageItem, UserId, full_avatar_path};
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::{PERSON_ICON, render_formatted_text};
+use crate::ui::format::{MentionLabel, PERSON_ICON, phone_display, render_formatted_text};
 use crate::ui::state::{AppUiState, LightboxState};
 use crate::ui::typo;
 
@@ -165,8 +167,48 @@ pub(crate) fn icon_disc(
         .child(icon(glyph, icon_size).color(ink))
 }
 
-pub(crate) fn formatted_body(t: &WhatsAppTheme, body: &str) -> El {
-    render_formatted_text(body, t.text, t.link, t.text.alpha(0.09))
+pub(crate) fn formatted_body(t: &WhatsAppTheme, body: &str, mentions: &[MentionLabel]) -> El {
+    render_formatted_text(body, t.text, t.link, t.text.alpha(0.09), mentions, t.link)
+        .selection_color(t.selection)
+}
+
+pub(crate) fn mention_labels(s: &AppUiState, msg: &MessageItem) -> Vec<MentionLabel> {
+    msg.mentions
+        .iter()
+        .map(|m| MentionLabel {
+            token: m.token.clone(),
+            label: m.user.as_ref().map_or_else(
+                || m.token.clone(),
+                |user| mention_name(s, &msg.chat_id, user, &m.token),
+            ),
+            target: m
+                .user
+                .as_ref()
+                .filter(|user| s.chats.iter().any(|c| c.id.as_str() == user.as_str()))
+                .map(|user| user.0.clone()),
+        })
+        .collect()
+}
+
+fn mention_name(s: &AppUiState, chat: &ChatId, user: &UserId, token: &str) -> String {
+    let name = s
+        .group_info
+        .get(chat)
+        .and_then(|g| g.participants.iter().find(|p| &p.id == user))
+        .and_then(|p| p.name.clone())
+        .filter(|n| !n.is_empty())
+        .or_else(|| s.contacts.get(user).map(ContactInfo::display_name))
+        .or_else(|| {
+            s.chats
+                .iter()
+                .find(|c| c.id.as_str() == user.as_str())
+                .map(|c| c.title.clone())
+        })
+        .unwrap_or_else(|| match user.as_str().split_once('@') {
+            Some((digits, "s.whatsapp.net")) => format!("+{digits}"),
+            _ => token.to_owned(),
+        });
+    phone_display(&name)
 }
 
 pub(crate) fn row_surface(t: &WhatsAppTheme, selected: bool) -> (Color, Color) {
@@ -177,12 +219,78 @@ pub(crate) fn row_surface(t: &WhatsAppTheme, selected: bool) -> (Color, Color) {
     }
 }
 
+const TOGGLE_W: f32 = 36.0;
+const TOGGLE_H: f32 = 20.0;
+const TOGGLE_KNOB: f32 = 14.0;
+
+type ToggleAction = Rc<dyn Fn(&mut AppUiState)>;
+
+pub(crate) struct Toggle {
+    on: bool,
+    disabled: bool,
+    action: Option<ToggleAction>,
+}
+
+impl Toggle {
+    pub(crate) fn new(on: bool) -> Self {
+        Self {
+            on,
+            disabled: false,
+            action: None,
+        }
+    }
+
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub(crate) fn on_toggle(mut self, f: impl Fn(&mut AppUiState) + 'static) -> Self {
+        self.action = Some(Rc::new(f));
+        self
+    }
+
+    fn build(self, t: &WhatsAppTheme, label: &str) -> El {
+        let inset = (TOGGLE_H - TOGGLE_KNOB) / 2.0;
+        let (track, knob, x) = if self.on {
+            (t.accent, t.on_accent, TOGGLE_W - inset - TOGGLE_KNOB)
+        } else {
+            (t.toggle_off, t.toggle_knob, inset)
+        };
+        let visual = el()
+            .size(TOGGLE_W, TOGGLE_H)
+            .radius(TOGGLE_H / 2.0)
+            .fill(track)
+            .opacity(if self.disabled { 0.4 } else { 1.0 })
+            .cursor(if self.disabled {
+                Cursor::Default
+            } else {
+                Cursor::Pointer
+            })
+            .focus_ring(2.0, 2.0, t.accent)
+            .child(
+                el().key("knob")
+                    .size(TOGGLE_KNOB, TOGGLE_KNOB)
+                    .radius(TOGGLE_KNOB / 2.0)
+                    .absolute(x, inset)
+                    .fill(knob),
+            );
+        let mut switch = headless::Switch::new(self.on, visual)
+            .label(label)
+            .disabled(self.disabled);
+        if let Some(action) = self.action {
+            switch = switch.on_toggle(move |s: &mut AppUiState| action(s));
+        }
+        switch.build()
+    }
+}
+
 pub(crate) fn setting_row(
     t: &WhatsAppTheme,
     key: &str,
     label: &str,
     description: Option<&str>,
-    switch: Switch,
+    toggle: Toggle,
 ) -> El {
     let mut copy = col()
         .grow(1.0)
@@ -212,7 +320,7 @@ pub(crate) fn setting_row(
         .gap(16.0)
         .center_y()
         .child(copy)
-        .child(switch.label(label).hide_label().build(&t.kit))
+        .child(toggle.build(t, label))
 }
 
 pub(crate) fn open_external(s: &mut AppUiState, path: &Path) {

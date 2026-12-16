@@ -1,7 +1,7 @@
 use rune::{Anim, Cx, El, Key, KeyEvent, Tx, col, el, row};
 use rune_kit::{IconButton, IconButtonVariant};
 
-use crate::domain::{AuthPrompt, ConnectionState};
+use crate::domain::{AppSettings, AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::state::AppUiState;
 use crate::ui::{chat, composer, info_drawer, linking, media, menus, search, settings, sidebar};
@@ -11,6 +11,9 @@ pub const SIDEBAR_MAX_WIDTH: f32 = 560.0;
 const SIDEBAR_DEFAULT_MIN: f32 = 300.0;
 const SIDEBAR_DEFAULT_MAX: f32 = 380.0;
 pub const MIN_INLINE_CHAT_WIDTH: f32 = 360.0;
+pub const DRAWER_MIN_WIDTH: f32 = 280.0;
+pub const DRAWER_MAX_WIDTH: f32 = 560.0;
+const DRAWER_OVERLAY_MARGIN: f32 = 48.0;
 pub const DROP_ZONE_KEY: &str = "chat-drop-zone";
 
 pub fn sidebar_width(preferred: Option<u32>, win_w: f32) -> f32 {
@@ -24,8 +27,62 @@ pub fn sidebar_width(preferred: Option<u32>, win_w: f32) -> f32 {
 }
 
 pub fn is_drawer_inline(preferred: Option<u32>, win_w: f32) -> bool {
-    win_w
-        >= sidebar_width(preferred, win_w) + info_drawer::DRAWER_WIDTH + 2.0 + MIN_INLINE_CHAT_WIDTH
+    win_w >= sidebar_width(preferred, win_w) + DRAWER_MIN_WIDTH + 2.0 + MIN_INLINE_CHAT_WIDTH
+}
+
+pub fn drawer_width(settings: &AppSettings, win_w: f32) -> f32 {
+    let room = if is_drawer_inline(settings.sidebar_width, win_w) {
+        win_w - sidebar_width(settings.sidebar_width, win_w) - 2.0 - MIN_INLINE_CHAT_WIDTH
+    } else {
+        win_w - DRAWER_OVERLAY_MARGIN
+    };
+    let max = room.min(DRAWER_MAX_WIDTH).max(DRAWER_MIN_WIDTH.min(win_w));
+    settings
+        .drawer_width
+        .map_or(info_drawer::DRAWER_WIDTH, |w| w as f32)
+        .max(DRAWER_MIN_WIDTH)
+        .min(max)
+}
+
+fn drawer_resize_handle(t: &WhatsAppTheme, current: f32, settings: &AppSettings, win_w: f32) -> El {
+    let bounds = settings.clone();
+    el().key("drawer-resize")
+        .pin(None, Some(0.0), Some(current - 5.0), Some(0.0))
+        .w(9.0)
+        .role("separator")
+        .label("Resize contact info")
+        .help("Drag to resize, double-click to reset")
+        .cursor(rune::Cursor::ResizeEw)
+        .center()
+        .hover_group()
+        .child(
+            el().w(2.0)
+                .h_full()
+                .fill(t.accent.alpha(0.6))
+                .group_opacity(0.0, 1.0),
+        )
+        .on_drag(
+            move |s: &mut AppUiState, d: &mut rune::Drag, _tx: &mut Tx| match d.phase {
+                rune::Phase::Down => {
+                    d.data = current;
+                    if d.clicks == 2 {
+                        settings::update_settings(s, |settings| settings.drawer_width = None);
+                    }
+                }
+                rune::Phase::Move => {
+                    let wanted = AppSettings {
+                        drawer_width: Some((d.data - d.dx).round().max(0.0) as u32),
+                        ..bounds.clone()
+                    };
+                    s.settings.drawer_width = Some(drawer_width(&wanted, win_w).round() as u32);
+                }
+                rune::Phase::Up => {
+                    if d.dx != 0.0 {
+                        settings::update_settings(s, |_| {});
+                    }
+                }
+            },
+        )
 }
 
 fn sidebar_resize_handle(t: &WhatsAppTheme, current: f32, win_w: f32) -> El {
@@ -161,9 +218,11 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
         .child(center)
         .child(sidebar_resize_handle(t, side_w, win_w));
     let drawer_inline = is_drawer_inline(preferred, win_w);
-    if let Some(drawer) = info_drawer::info_drawer_view(s, t) {
+    let drawer_w = drawer_width(&s.settings, win_w);
+    if let Some(drawer) = info_drawer::info_drawer_view(s, t, drawer_w) {
+        let handle = drawer_resize_handle(t, drawer_w, &s.settings, win_w);
         if drawer_inline {
-            shell = shell.child(drawer);
+            shell = shell.child(drawer).child(handle);
         } else {
             layer.push(
                 el().key("info-drawer-scrim")
@@ -178,6 +237,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
                     .shadow(6.0, 24.0, rune::Color::BLACK.alpha(0.30))
                     .child(drawer),
             );
+            layer.push(handle);
         }
     }
     shell
@@ -413,6 +473,25 @@ mod tests {
             800.0 - 1.0 - MIN_INLINE_CHAT_WIDTH
         );
         assert_eq!(sidebar_width(Some(500), 400.0), SIDEBAR_MIN_WIDTH);
+    }
+
+    #[test]
+    fn drawer_width_respects_preference_and_keeps_room_for_chat() {
+        let with = |drawer_width| AppSettings {
+            sidebar_width: Some(300),
+            drawer_width,
+            ..AppSettings::default()
+        };
+        assert_eq!(drawer_width(&with(None), 1600.0), info_drawer::DRAWER_WIDTH);
+        assert_eq!(drawer_width(&with(Some(450)), 1600.0), 450.0);
+        assert_eq!(drawer_width(&with(Some(100)), 1600.0), DRAWER_MIN_WIDTH);
+        assert_eq!(drawer_width(&with(Some(9000)), 3000.0), DRAWER_MAX_WIDTH);
+        assert_eq!(
+            drawer_width(&with(Some(500)), 1100.0),
+            1100.0 - 300.0 - 2.0 - MIN_INLINE_CHAT_WIDTH
+        );
+        assert_eq!(drawer_width(&with(Some(500)), 700.0), 500.0);
+        assert_eq!(drawer_width(&with(Some(500)), 200.0), 200.0);
     }
 
     fn chat(id: &str, title: &str) -> ChatSummary {

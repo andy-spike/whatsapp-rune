@@ -5,7 +5,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
-    GroupInfo, MediaMeta, MessageCursor, MessageId, MessageItem, NotificationPayload,
+    GroupInfo, MediaMeta, Mention, MessageCursor, MessageId, MessageItem, NotificationPayload,
     PresenceState, ReceiptState, SearchHit, UserId,
 };
 
@@ -64,6 +64,7 @@ pub enum UiCommand {
         chat: ChatId,
         text: String,
         reply_to: Option<MessageId>,
+        mentions: Vec<Mention>,
     },
     SendMedia {
         chat: ChatId,

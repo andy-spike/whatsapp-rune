@@ -22,13 +22,15 @@ use crate::ui::format::{
     EMOJI_ICON, INFO_ICON, MESSAGE_TEXT, RETRY_ICON, TICK_DOUBLE, TICK_SINGLE, format_date_divider,
     format_last_seen, format_time, now_ts, phone_display, same_local_day,
 };
-use crate::ui::info_drawer::{DRAWER_WIDTH, drawer_commit_motion};
-use crate::ui::root::{is_drawer_inline, sidebar_width};
+use crate::ui::info_drawer::drawer_commit_motion;
+use crate::ui::root::{drawer_width, is_drawer_inline, sidebar_width};
 use crate::ui::state::{
     AppUiState, ChatSearchState, ContextMenuState, ContextMenuTarget, DEFAULT_MESSAGE_PAGE_SIZE,
 };
 use crate::ui::typo;
-use crate::ui::widgets::{fnv1a, formatted_body, initials_of, photo_avatar, previewable_avatar};
+use crate::ui::widgets::{
+    fnv1a, formatted_body, initials_of, mention_labels, photo_avatar, previewable_avatar,
+};
 
 pub use crate::ui::widgets::identity_color;
 
@@ -73,7 +75,7 @@ pub fn chat_pane_view(
     let scale = cx.env().scale;
     let (win_w, _) = cx.window_size();
     let drawer_take = if s.info_drawer_open && is_drawer_inline(s.settings.sidebar_width, win_w) {
-        DRAWER_WIDTH + 1.0
+        drawer_width(&s.settings, win_w) + 1.0
     } else {
         0.0
     };
@@ -735,6 +737,10 @@ fn message_row_version(
         r.sender_id.hash(&mut h);
     }
     hash_message_kind(&msg.kind, &mut h);
+    for m in mention_labels(s, msg) {
+        m.label.hash(&mut h);
+        m.target.hash(&mut h);
+    }
     ctx.is_group.hash(&mut h);
     new_day.hash(&mut h);
     continued.hash(&mut h);
@@ -1243,11 +1249,11 @@ fn bubble(
                 .min_w(0.0)
                 .gap(10.0)
                 .items_end()
-                .child(formatted_body(t, body).shrink().min_w(0.0))
+                .child(formatted_body(t, body, &mention_labels(s, msg)).shrink().min_w(0.0))
                 .child(footer.mb(-1.0)),
         ),
         MessageKind::Text(body) => b
-            .child(formatted_body(t, body).min_w(0.0))
+            .child(formatted_body(t, body, &mention_labels(s, msg)).min_w(0.0))
             .child(footer.self_end()),
         _ => b
             .child(crate::ui::media::rich_media_body_scaled(

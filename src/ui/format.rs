@@ -185,12 +185,102 @@ pub fn open_link(url: &str) {
 
 pub const MESSAGE_TEXT: TextStyle = TextStyle::new(14.0, 400.0);
 
+pub const MENTION_LINK_PREFIX: &str = "mention:";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MentionLabel {
+    pub token: String,
+    pub label: String,
+    pub target: Option<String>,
+}
+
+fn ends_token(rest: &str) -> bool {
+    rest.chars().next().is_none_or(|c| !c.is_alphanumeric())
+}
+
+fn replace_mention_tokens<'a>(
+    input: &str,
+    pairs: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    'scan: while let Some(ch) = input[i..].chars().next() {
+        if ch == '@' {
+            for (from, to) in pairs.clone().filter(|(from, _)| !from.is_empty()) {
+                let end = i + 1 + from.len();
+                if input[i + 1..].starts_with(from) && ends_token(&input[end..]) {
+                    out.push('@');
+                    out.push_str(to);
+                    i = end;
+                    continue 'scan;
+                }
+            }
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn contains_mention(text: &str, label: &str) -> bool {
+    let needle = format!("@{label}");
+    text.match_indices(&needle)
+        .any(|(start, _)| ends_token(&text[start + needle.len()..]))
+}
+
+pub fn label_mentions(input: &str, mentions: &[MentionLabel]) -> String {
+    replace_mention_tokens(
+        input,
+        mentions.iter().map(|m| (m.token.as_str(), m.label.as_str())),
+    )
+}
+
+pub fn mention_query(text: &str, caret: usize) -> Option<(usize, &str)> {
+    let before = text.get(..caret)?;
+    let at = before.rfind('@')?;
+    let query = &before[at + 1..];
+    if query.chars().any(char::is_whitespace) || query.chars().count() > 40 {
+        return None;
+    }
+    if before[..at].chars().next_back().is_some_and(|c| !c.is_whitespace()) {
+        return None;
+    }
+    Some((at, query))
+}
+
+pub fn encode_mentions<T: Clone>(text: &str, picked: &[(String, String, T)]) -> (String, Vec<T>) {
+    let mut ordered: Vec<&(String, String, T)> = picked.iter().collect();
+    ordered.sort_by_key(|(label, _, _)| std::cmp::Reverse(label.len()));
+    let mut encoded = text.to_owned();
+    let mut used = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (label, token, value) in ordered {
+        if label.is_empty() || !contains_mention(&encoded, label) {
+            continue;
+        }
+        encoded = replace_mention_tokens(&encoded, std::iter::once((label.as_str(), token.as_str())));
+        if seen.insert(token.clone()) {
+            used.push(value.clone());
+        }
+    }
+    (encoded, used)
+}
+
 pub fn render_formatted_text(
     input: &str,
     text_color: Color,
     link_color: Color,
     code_bg: Color,
+    mentions: &[MentionLabel],
+    mention_color: Color,
 ) -> El {
+    let labelled;
+    let input = if mentions.is_empty() {
+        input
+    } else {
+        labelled = label_mentions(input, mentions);
+        labelled.as_str()
+    };
     let mut content = String::with_capacity(input.len());
     let mut styles = Vec::new();
     let mut strikes = Vec::new();
@@ -215,6 +305,19 @@ pub fn render_formatted_text(
             }
         }
     }
+    for mention in mentions {
+        let needle = format!("@{}", mention.label);
+        for (start, _) in content.match_indices(&needle) {
+            let end = start + needle.len();
+            if !ends_token(&content[end..]) {
+                continue;
+            }
+            styles.push(Span::new(start, end).color(mention_color));
+            if let Some(target) = &mention.target {
+                links.push(Link::new(start..end, format!("{MENTION_LINK_PREFIX}{target}")));
+            }
+        }
+    }
     let has_links = !links.is_empty();
     let mut e = rich(content, styles)
         .font(MESSAGE_TEXT)
@@ -228,7 +331,10 @@ pub fn render_formatted_text(
         e = e.link(link);
     }
     if has_links {
-        e = e.on_link(|_: &mut AppUiState, url: &str, _tx| open_link(url));
+        e = e.on_link(|s: &mut AppUiState, url: &str, _tx| match url.strip_prefix(MENTION_LINK_PREFIX) {
+            Some(user) => s.select_chat(crate::domain::ChatId::new(user)),
+            None => open_link(url),
+        });
     }
     e
 }
@@ -679,3 +785,51 @@ mod phone_tests {
         assert_eq!(phone_display("+99999999999999"), "+99999999999999");
     }
 }
+
+#[cfg(test)]
+mod mention_tests {
+    use super::{MentionLabel, encode_mentions, label_mentions, mention_query};
+
+    fn label(token: &str, label: &str) -> MentionLabel {
+        MentionLabel {
+            token: token.into(),
+            label: label.into(),
+            target: None,
+        }
+    }
+
+    #[test]
+    fn mention_tokens_become_names_only_on_whole_tokens() {
+        let labels = [label("573001234567", "Ana"), label("all", "all")];
+        assert_eq!(
+            label_mentions("hi @573001234567, @all and @5730012345678", &labels),
+            "hi @Ana, @all and @5730012345678"
+        );
+        assert_eq!(label_mentions("no mentions", &labels), "no mentions");
+    }
+
+    #[test]
+    fn mention_query_needs_an_at_starting_a_word_before_the_caret() {
+        assert_eq!(mention_query("hey @an", 7), Some((4, "an")));
+        assert_eq!(mention_query("@", 1), Some((0, "")));
+        assert_eq!(mention_query("hey @an there", 13), None);
+        assert_eq!(mention_query("mail@x", 6), None);
+        assert_eq!(mention_query("hey @an", 99), None);
+    }
+
+    #[test]
+    fn encoding_replaces_picked_names_and_keeps_only_those_still_present() {
+        let picked = vec![
+            ("Ana".to_owned(), "111".to_owned(), 'a'),
+            ("Ana Lopez".to_owned(), "222".to_owned(), 'b'),
+            ("Bob".to_owned(), "333".to_owned(), 'c'),
+        ];
+        let (text, used) = encode_mentions("@Ana Lopez and @Ana, hi", &picked);
+        assert_eq!(text, "@222 and @111, hi");
+        assert_eq!(used, vec!['b', 'a']);
+        let (text, used) = encode_mentions("plain text", &picked);
+        assert_eq!(text, "plain text");
+        assert!(used.is_empty());
+    }
+}
+

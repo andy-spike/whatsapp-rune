@@ -1,6 +1,6 @@
 use rune::{Cursor, El, ScrollSpec, TextStyle, col, el, icon, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, IconButton, IconButtonVariant, ScrollBar, Spinner, Switch, glyphs,
+    Badge, BadgeVariant, IconButton, IconButtonVariant, ScrollBar, Spinner, glyphs,
 };
 
 use crate::domain::{
@@ -13,7 +13,7 @@ use crate::ui::menus::{set_archived, set_muted, set_pinned};
 use crate::ui::state::{AppUiState, LightboxState};
 use crate::ui::typo;
 use crate::ui::widgets::{
-    initials_of, open_external, photo_avatar, previewable_avatar, setting_row,
+    Toggle, initials_of, open_external, photo_avatar, previewable_avatar, setting_row,
 };
 
 pub const DRAWER_WIDTH: f32 = 320.0;
@@ -31,7 +31,7 @@ const BODY: TextStyle = typo::BODY;
 const LABEL: TextStyle = typo::SECTION;
 const META: TextStyle = typo::CAPTION;
 
-pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
+pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option<El> {
     if !s.info_drawer_open {
         return None;
     }
@@ -70,12 +70,13 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
                         .color(t.text)
                         .wrap_anywhere()
                         .selectable(true)
+                        .selection_color(t.selection)
                         .w_full(),
                 ),
         );
     }
 
-    if let Some(media) = shared_media(t, s.active_messages()) {
+    if let Some(media) = shared_media(t, s.active_messages(), width) {
         body = body.child(media);
     }
     body = body.child(quick_actions(s, t, chat_id));
@@ -116,7 +117,7 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
             .key("info-drawer")
             .role("complementary")
             .label(title)
-            .w(DRAWER_WIDTH)
+            .w(width)
             .h_full()
             .min_h(0.0)
             .fill(t.chat_bg)
@@ -250,7 +251,8 @@ fn append_contact_meta(
                 .key("info-phone")
                 .font(BODY)
                 .color(t.text_secondary)
-                .selectable(true),
+                .selectable(true)
+                .selection_color(t.selection),
         );
     }
     if let Some(push) = contact.and_then(|c| c.push_name.clone())
@@ -284,7 +286,7 @@ fn quick_actions(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
             "info-mute",
             "Mute notifications",
             None,
-            Switch::new(muted).on_toggle(move |s: &mut AppUiState| {
+            Toggle::new(muted).on_toggle(move |s: &mut AppUiState| {
                 set_muted(s, &a, if muted { None } else { Some(MUTED_FOREVER) })
             }),
         ))
@@ -293,14 +295,14 @@ fn quick_actions(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
             "info-pin",
             "Pin chat",
             None,
-            Switch::new(pinned).on_toggle(move |s: &mut AppUiState| set_pinned(s, &b, !pinned)),
+            Toggle::new(pinned).on_toggle(move |s: &mut AppUiState| set_pinned(s, &b, !pinned)),
         ))
         .child(setting_row(
             t,
             "info-archive",
             "Archive chat",
             None,
-            Switch::new(archived)
+            Toggle::new(archived)
                 .on_toggle(move |s: &mut AppUiState| set_archived(s, &c, !archived)),
         ))
 }
@@ -313,7 +315,7 @@ fn ready_path(msg: &MessageItem) -> Option<std::path::PathBuf> {
     }
 }
 
-fn shared_media(t: &WhatsAppTheme, messages: &[MessageItem]) -> Option<El> {
+fn shared_media(t: &WhatsAppTheme, messages: &[MessageItem], width: f32) -> Option<El> {
     let visual: Vec<&MessageItem> = messages
         .iter()
         .rev()
@@ -355,7 +357,7 @@ fn shared_media(t: &WhatsAppTheme, messages: &[MessageItem]) -> Option<El> {
 
     if !visual.is_empty() {
         let gap = 6.0;
-        let tile = ((DRAWER_WIDTH - 1.0 - 2.0 * SECTION_PX - 2.0 * gap) / 3.0).floor();
+        let tile = ((width - 1.0 - 2.0 * SECTION_PX - 2.0 * gap) / 3.0).floor();
         let mut grid = col().w_full().gap(gap);
         for chunk in visual
             .iter()

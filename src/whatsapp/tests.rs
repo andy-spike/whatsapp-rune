@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use whatsapp_rust::prelude::{MessageBuilderExt, wa};
+use whatsapp_rust::prelude::{MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::types::events::Event;
 use whatsapp_rust::types::message::{MessageInfo, MessageSource};
 use whatsapp_rust::waproto::protobuf::MessageField;
@@ -950,6 +950,7 @@ fn history_conversation_batches_existing_updates_new_messages_and_wire_senders()
             deleted: false,
             starred: false,
             forwarded: false,
+            mentions: Vec::new(),
         })
         .unwrap();
     store
@@ -968,6 +969,7 @@ fn history_conversation_batches_existing_updates_new_messages_and_wire_senders()
             deleted: false,
             starred: false,
             forwarded: false,
+            mentions: Vec::new(),
         })
         .unwrap();
 
@@ -1293,6 +1295,7 @@ fn group_ticks_turn_blue_only_when_everyone_read() {
         name: None,
         is_admin: false,
         is_super_admin: false,
+        wire: None,
     };
     rig.store
         .upsert_group(&GroupInfo {
@@ -1342,7 +1345,7 @@ fn paging_around_a_message() {
 async fn sending_while_offline_fails_visibly_and_can_be_deleted() {
     let rig = Rig::new();
     let chat = ChatId::new(ANA);
-    let delivery = outgoing::text(&rig.core, &chat, "hello".into(), None).unwrap();
+    let delivery = outgoing::text(&rig.core, &chat, "hello".into(), None, Vec::new()).unwrap();
     let id = delivery.id.clone();
     assert_eq!(
         rig.stored(ANA, id.as_str()).unwrap().receipt,
@@ -1434,6 +1437,7 @@ fn worker_serves_message_loads_and_search_asynchronously() {
             deleted: false,
             starred: false,
             forwarded: false,
+            mentions: Vec::new(),
         })
         .unwrap();
     let (app, worker) = bridge::channel(None);
@@ -1859,4 +1863,63 @@ fn cached_participant_avatars_reach_the_ui_without_refetching() {
         BackendEvent::ContactInfoLoaded(c) if c.id.as_str() == ANA && c.avatar_path == Some(path.clone())
     )));
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn incoming_mentions_resolve_lids_and_everyone() {
+    let rig = Rig::new();
+    rig.core
+        .learn(&jid::parse("888000@lid").unwrap(), &jid::parse(BOB).unwrap());
+    let mut context = wa::ContextInfo::default();
+    context.mentioned_jid = vec!["888000@lid".into(), ANA.into()];
+    context.non_jid_mentions = Some(1);
+    let message = wa::Message::text_with_context("@888000 and @15550001111, @all hi", context);
+    let from = Incoming {
+        id: "G1",
+        chat: GROUP,
+        sender: ANA,
+        sender_alt: None,
+        from_me: false,
+    };
+    rig.receive(from, message);
+
+    let stored = rig.stored(GROUP, "G1").unwrap();
+    assert_eq!(
+        stored.mentions,
+        vec![
+            Mention {
+                token: "888000".into(),
+                user: Some(UserId::new(BOB)),
+                wire: Some("888000@lid".into()),
+            },
+            Mention {
+                token: "15550001111".into(),
+                user: Some(UserId::new(ANA)),
+                wire: Some(ANA.into()),
+            },
+            Mention::everyone("all"),
+        ]
+    );
+}
+
+#[test]
+fn outgoing_mentions_reach_the_wire_and_the_local_copy() {
+    let rig = Rig::new();
+    let chat = ChatId::new(GROUP);
+    let bob = Mention {
+        token: "888000".into(),
+        user: Some(UserId::new(BOB)),
+        wire: Some("888000@lid".into()),
+    };
+    let delivery =
+        outgoing::text(&rig.core, &chat, "@888000 hi".into(), None, vec![bob.clone()]).unwrap();
+    let context = delivery.message.context_info().unwrap();
+    assert_eq!(context.mentioned_jid, vec!["888000@lid".to_owned()]);
+    assert_eq!(
+        rig.stored(GROUP, delivery.id.as_str()).unwrap().mentions,
+        vec![bob]
+    );
+
+    let plain = outgoing::text(&rig.core, &chat, "hi".into(), None, Vec::new()).unwrap();
+    assert!(plain.message.context_info().is_none());
 }

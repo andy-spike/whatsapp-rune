@@ -5,13 +5,15 @@ use rune::{ClipboardContent, Cx, El, FileDialogOptions, Key, Tx, col, el, icon, 
 use rune_kit::{IconButton, IconButtonVariant, Placement, Popover, TextArea, TextInput, glyphs};
 
 use crate::bridge::{OutgoingMediaKind, UiCommand};
-use crate::domain::PresenceState;
+use crate::domain::{GroupParticipant, Mention, PresenceState, UserId};
 use crate::theme::WhatsAppTheme;
 use crate::ui::chat::TIMELINE_KEY;
-use crate::ui::format::{ATTACH_ICON, EMOJI_ICON, SEND_ICON, phone_display};
+use crate::ui::format::{
+    ATTACH_ICON, EMOJI_ICON, SEND_ICON, encode_mentions, mention_query, phone_display,
+};
 use crate::ui::state::{AppUiState, PendingAttachment};
 use crate::ui::typo;
-use crate::ui::widgets::icon_disc;
+use crate::ui::widgets::{icon_disc, initials_of, photo_avatar};
 
 pub const COMPOSER_INPUT_KEY: &str = "composer/input";
 pub const SEND_BUTTON_KEY: &str = "composer/send";
@@ -39,6 +41,198 @@ pub const EMOJI_CATEGORIES: [(&str, &str, emojis::Group); 8] = [
 ];
 
 const EMOJI_SEARCH_LIMIT: usize = 160;
+pub const MENTION_PICKER_KEY: &str = "composer/mentions";
+const MENTION_LIMIT: usize = 8;
+const MENTION_ROW_H: f32 = 44.0;
+const MENTION_VISIBLE_ROWS: f32 = 5.5;
+
+#[derive(Clone)]
+pub struct MentionCandidate {
+    pub label: String,
+    pub token: String,
+    pub mention: Mention,
+}
+
+fn active_mention(s: &AppUiState) -> Option<(usize, String)> {
+    if !s.is_active_chat_group() || s.editing_message.is_some() {
+        return None;
+    }
+    let draft = &s.composer_draft;
+    if draft.anchor != draft.focus {
+        return None;
+    }
+    let (at, query) = mention_query(&draft.text, draft.focus)?;
+    (s.mention_dismissed != Some(at)).then(|| (at, query.to_owned()))
+}
+
+fn participant_label(s: &AppUiState, p: &GroupParticipant) -> String {
+    let name = p
+        .name
+        .clone()
+        .filter(|n| !n.is_empty())
+        .or_else(|| s.contacts.get(&p.id).map(crate::domain::ContactInfo::display_name))
+        .unwrap_or_else(|| match p.id.as_str().split_once('@') {
+            Some((digits, "s.whatsapp.net")) => format!("+{digits}"),
+            _ => p.id.to_string(),
+        });
+    phone_display(&name)
+}
+
+pub fn mention_candidates(s: &AppUiState) -> Vec<MentionCandidate> {
+    let Some((_, query)) = active_mention(s) else {
+        return Vec::new();
+    };
+    let Some(group) = s.active_chat.as_ref().and_then(|c| s.group_info.get(c)) else {
+        return Vec::new();
+    };
+    let needle = query.to_lowercase();
+    let digits: String = query.chars().filter(char::is_ascii_digit).collect();
+    let mut found: Vec<(bool, MentionCandidate)> = group
+        .participants
+        .iter()
+        .filter(|p| p.name.as_deref() != Some("You"))
+        .filter_map(|p| {
+            let label = participant_label(s, p);
+            let lower = label.to_lowercase();
+            let wire = p.wire.clone().unwrap_or_else(|| p.id.0.clone());
+            let token = wire.split('@').next().unwrap_or_default().to_owned();
+            let by_name = lower.contains(&needle);
+            let by_number = !digits.is_empty() && p.id.as_str().contains(&digits);
+            if !(needle.is_empty() || by_name || by_number) || token.is_empty() {
+                return None;
+            }
+            let starts = lower.starts_with(&needle)
+                || lower.split_whitespace().any(|w| w.starts_with(&needle));
+            Some((
+                starts,
+                MentionCandidate {
+                    mention: Mention {
+                        token: token.clone(),
+                        user: Some(UserId::new(p.id.as_str())),
+                        wire: Some(wire),
+                    },
+                    label,
+                    token,
+                },
+            ))
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.label.starts_with('+').cmp(&b.1.label.starts_with('+')))
+            .then_with(|| a.1.label.to_lowercase().cmp(&b.1.label.to_lowercase()))
+    });
+    found.into_iter().take(MENTION_LIMIT).map(|(_, c)| c).collect()
+}
+
+pub fn pick_mention(s: &mut AppUiState, index: usize) -> bool {
+    let Some((at, _)) = active_mention(s) else {
+        return false;
+    };
+    let Some(candidate) = mention_candidates(s).into_iter().nth(index) else {
+        return false;
+    };
+    let caret = s.composer_draft.focus;
+    s.composer_draft.set_selection(at, caret);
+    s.composer_draft.insert(&format!("@{} ", candidate.label));
+    s.composer_mentions
+        .retain(|(label, _, _)| label != &candidate.label);
+    s.composer_mentions
+        .push((candidate.label, candidate.token, candidate.mention));
+    s.mention_index = 0;
+    note_draft_changed(s);
+    true
+}
+
+fn mention_key(s: &mut AppUiState, key: &rune::KeyEvent) -> bool {
+    let count = mention_candidates(s).len();
+    if count == 0 {
+        return false;
+    }
+    match key.key {
+        Key::Down => {
+            s.mention_index = (s.mention_index + 1) % count;
+            true
+        }
+        Key::Up => {
+            s.mention_index = (s.mention_index + count - 1) % count;
+            true
+        }
+        Key::Enter | Key::Tab => pick_mention(s, s.mention_index.min(count - 1)),
+        Key::Escape => {
+            s.mention_dismissed = active_mention(s).map(|(at, _)| at);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn mention_picker(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
+    let candidates = mention_candidates(s);
+    if candidates.is_empty() {
+        return None;
+    }
+    let selected = s.mention_index.min(candidates.len() - 1);
+    let mut list = col().w_full();
+    for (i, candidate) in candidates.iter().enumerate() {
+        let user = candidate.mention.user.clone().unwrap_or_else(|| UserId::new(""));
+        let avatar = s.contacts.get(&user).and_then(|c| c.avatar_path.as_deref());
+        let on = i == selected;
+        list = list.child(
+            row()
+                .key(format!("{MENTION_PICKER_KEY}/{i}"))
+                .w_full()
+                .h(MENTION_ROW_H)
+                .px(12.0)
+                .gap(12.0)
+                .center_y()
+                .radius(8.0)
+                .fill(if on { t.row_selected } else { rune::Color::default() })
+                .hover(t.tok.hover)
+                .role("option")
+                .a11y_selected(on)
+                .label(candidate.label.clone())
+                .cursor(rune::Cursor::Pointer)
+                .preserve_focus_on_press(true)
+                .on_press(move |s: &mut AppUiState| {
+                    pick_mention(s, i);
+                })
+                .child(photo_avatar(
+                    s,
+                    t,
+                    user.as_str(),
+                    &initials_of(&candidate.label),
+                    avatar,
+                    30.0,
+                    2.0,
+                ))
+                .child(
+                    text(candidate.label.clone())
+                        .font(typo::BODY)
+                        .color(t.text)
+                        .truncate()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                ),
+        );
+    }
+    let max_h = MENTION_ROW_H * MENTION_VISIBLE_ROWS;
+    Some(
+        col()
+            .key(MENTION_PICKER_KEY)
+            .role("listbox")
+            .label("Mention someone")
+            .w_full()
+            .max_h(max_h)
+            .padding(4.0)
+            .radius(10.0)
+            .fill(t.tok.card)
+            .border(1.0, t.separator)
+            .scroll(rune::ScrollSpec::default())
+            .child(list),
+    )
+}
 
 pub fn submit_composer(s: &mut AppUiState) -> bool {
     let body = s.composer_draft.text.trim().to_owned();
@@ -86,15 +280,20 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
             return false;
         };
         let reply_to = s.reply_to.take().map(|q| q.message_id);
+        let (text, mentions) = encode_mentions(&body, &s.composer_mentions);
         s.prepare_for_send(&chat);
         s.dispatch(UiCommand::SendText {
             chat,
-            text: body,
+            text,
             reply_to,
+            mentions,
         });
         false
     };
     s.composer_draft.clear();
+    s.composer_mentions.clear();
+    s.mention_index = 0;
+    s.mention_dismissed = None;
     s.stashed_draft_for_edit = None;
     s.stashed_reply_for_edit = None;
     s.reply_to = None;
@@ -256,6 +455,9 @@ pub fn composer_view(
         .px(12.0)
         .py(8.0)
         .gap(6.0);
+    if let Some(picker) = mention_picker(s, t) {
+        bar = bar.child(picker);
+    }
     if let Some(banner) = banner(s, t) {
         bar = bar.child(banner);
     }
@@ -522,7 +724,17 @@ fn composer_input(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .plain()
         .auto_grow(1, 6)
         .on_edit(|s: &mut AppUiState| &mut s.composer_draft)
-        .on_change(|s: &mut AppUiState, _tx| note_draft_changed(s))
+        .on_change(|s: &mut AppUiState, _tx| {
+            s.mention_index = 0;
+            if s.mention_dismissed.is_some()
+                && mention_query(&s.composer_draft.text, s.composer_draft.focus).map(|(at, _)| at)
+                    != s.mention_dismissed
+            {
+                s.mention_dismissed = None;
+            }
+            note_draft_changed(s);
+        })
+        .on_key_preview(|s: &mut AppUiState, key, _tx| mention_key(s, key))
         .on_input_paste(handle_composer_paste)
         .on_submit(submit_and_focus)
         .on_key(|s: &mut AppUiState, key, tx| match key.key {

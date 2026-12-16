@@ -1104,15 +1104,19 @@ impl Worker {
                 if let Some(summary) = core.get_chat(&chat) {
                     core.emit_chat(summary);
                 }
+                let cached_group = chat
+                    .as_str()
+                    .ends_with("@g.us")
+                    .then(|| core.get_group(&chat))
+                    .flatten();
+                let has_group = cached_group.is_some();
+                if let Some(group) = cached_group {
+                    core.emit(BackendEvent::GroupInfoLoaded(group));
+                }
                 if let Some(client) = client {
                     self.tasks
                         .spawn(actions::subscribe_presence(client.clone(), chat.clone()));
-                    if chat.as_str().ends_with("@g.us")
-                        && core
-                            .checked(core.store.get_group(&chat))
-                            .flatten()
-                            .is_none()
-                    {
+                    if chat.as_str().ends_with("@g.us") && !has_group {
                         let core_for_group = core.clone();
                         let chat_for_group = chat.clone();
                         self.tasks.spawn(actions::group_info(
@@ -1168,8 +1172,9 @@ impl Worker {
                 chat,
                 text,
                 reply_to,
+                mentions,
             } => {
-                let delivery = outgoing::text(&core, &chat, text, reply_to.as_ref());
+                let delivery = outgoing::text(&core, &chat, text, reply_to.as_ref(), mentions);
                 self.send(delivery);
             }
             UiCommand::SendMedia {

@@ -1,6 +1,6 @@
 use crate::domain::{
     AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
-    GroupParticipant, MediaMeta, MediaPreview, MediaStatus, MessageId, MessageItem, MessageKind,
+    GroupParticipant, MediaMeta, MediaPreview, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
     PresenceState, QuotedMessage, Reaction, ReceiptState, StickerSound, ThemePreference, UserId,
 };
 use crate::ui::AppUiState;
@@ -117,6 +117,7 @@ fn msg(m: Msg) -> MessageItem {
         deleted: false,
         starred: false,
         forwarded: false,
+        mentions: Vec::new(),
     }
 }
 
@@ -138,6 +139,7 @@ fn participant(id: &str, name: &str, admin: bool) -> GroupParticipant {
         name: Some(name.into()),
         is_admin: admin,
         is_super_admin: false,
+        wire: None,
     }
 }
 
@@ -343,9 +345,17 @@ pub fn workspace(s: &mut AppUiState) {
         from: BOB,
         name: "Bob",
         ago: 2 * 60,
-        kind: text("Shipping it tonight 🚀"),
+        kind: text("@15551230003 shipping it tonight 🚀 @all"),
     });
     m7.reactions = vec![react("👍", ADA, "Ada")];
+    m7.mentions = vec![
+        Mention {
+            token: "15551230003".into(),
+            user: Some(UserId::new(MIA)),
+            wire: Some(MIA.into()),
+        },
+        Mention::everyone("all"),
+    ];
     s.messages.insert(
         ChatId::new(TEAM),
         vec![m1, m2, m3, m4, m5, m6, m_sticker, m7],

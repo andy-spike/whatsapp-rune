@@ -7,7 +7,7 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
-    GroupInfo, MediaStatus, MessageId, MessageItem, MessageKind, PresenceState, QuotedMessage, SearchHit,
+    GroupInfo, MediaStatus, Mention, MessageId, MessageItem, MessageKind, PresenceState, QuotedMessage, SearchHit,
     UserId,
 };
 
@@ -197,6 +197,9 @@ pub struct AppUiState {
     pub reply_to: Option<QuotedMessage>,
     pub editing_message: Option<(ChatId, MessageId)>,
     pub emoji_picker_open: bool,
+    pub composer_mentions: Vec<(String, String, Mention)>,
+    pub mention_index: usize,
+    pub mention_dismissed: Option<usize>,
     pub emoji_closed_clock: Option<f64>,
     pub emoji_search: TextEdit,
     pub emoji_category: usize,
@@ -292,6 +295,9 @@ impl Default for AppUiState {
             reply_to: None,
             editing_message: None,
             emoji_picker_open: false,
+            composer_mentions: Vec::new(),
+            mention_index: 0,
+            mention_dismissed: None,
             emoji_closed_clock: None,
             emoji_search: TextEdit::default(),
             emoji_category: 0,
@@ -568,6 +574,9 @@ impl AppUiState {
         self.reply_to = None;
         self.editing_message = None;
         self.emoji_picker_open = false;
+        self.composer_mentions.clear();
+        self.mention_index = 0;
+        self.mention_dismissed = None;
         self.reaction_picker_for = None;
         self.context_menu = None;
         self.highlighted_message = None;
@@ -1675,6 +1684,7 @@ mod tests {
             deleted: false,
             starred: false,
             forwarded: false,
+            mentions: Vec::new(),
         }
     }
 

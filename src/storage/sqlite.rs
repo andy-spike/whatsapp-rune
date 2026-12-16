@@ -18,7 +18,7 @@ use crate::domain::{
     SearchHit, UserId,
 };
 
-const SCHEMA_VERSION: u32 = 9;
+const SCHEMA_VERSION: u32 = 10;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -60,6 +60,7 @@ CREATE TABLE messages (
     media_status_json    TEXT,
     raw_proto            BLOB,
     wire_sender          TEXT,
+    mentions_json        TEXT,
     UNIQUE (chat_id, id)
 );
 CREATE INDEX messages_page ON messages (chat_id, timestamp, id);
@@ -137,7 +138,7 @@ const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message
 
 const MESSAGE_COLUMNS: &str = "chat_id, id, timestamp, sender_id, sender_name, outgoing, \
      kind_json, reply_json, receipt, edited, deleted, starred, media_local_path, \
-     media_thumbnail_path, media_status_json, forwarded";
+     media_thumbnail_path, media_status_json, forwarded, mentions_json";
 
 const MARK_START: char = '\u{1}';
 const MARK_END: char = '\u{2}';
@@ -201,6 +202,9 @@ impl SqliteChatStore {
             }
             if version < 9 {
                 migrate_v8_to_v9(&tx)?;
+            }
+            if version < 10 {
+                migrate_v9_to_v10(&tx)?;
             }
             if version < SCHEMA_VERSION {
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -1393,6 +1397,18 @@ fn migrate_v2_to_v3(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+fn migrate_v9_to_v10(tx: &Transaction<'_>) -> Result<()> {
+    let has_column: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'mentions_json')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_column {
+        tx.execute_batch("ALTER TABLE messages ADD COLUMN mentions_json TEXT;")?;
+    }
+    Ok(())
+}
+
 fn migrate_v8_to_v9(tx: &Transaction<'_>) -> Result<()> {
     let has_column: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name = 'last_media')",
@@ -1733,6 +1749,7 @@ fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
         deleted: row.get(10)?,
         starred: row.get(11)?,
         forwarded: row.get(15)?,
+        mentions: from_json_opt(row.get(16)?)?.unwrap_or_default(),
     })
 }
 
@@ -1978,8 +1995,8 @@ enum WriteMode {
 
 const MERGE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name,
          outgoing, kind_json, reply_json, receipt, edited, deleted, starred, media_local_path,
-         media_thumbnail_path, media_status_json, forwarded)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+         media_thumbnail_path, media_status_json, forwarded, mentions_json)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
      ON CONFLICT (chat_id, id) DO UPDATE SET
          timestamp = excluded.timestamp,
          sender_id = excluded.sender_id,
@@ -1998,13 +2015,14 @@ const MERGE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender
          media_local_path = COALESCE(excluded.media_local_path, media_local_path),
          media_thumbnail_path = COALESCE(excluded.media_thumbnail_path, media_thumbnail_path),
          media_status_json = excluded.media_status_json,
-         forwarded = MAX(forwarded, excluded.forwarded)
+         forwarded = MAX(forwarded, excluded.forwarded),
+         mentions_json = COALESCE(excluded.mentions_json, messages.mentions_json)
      RETURNING row_id, kind_json, deleted";
 
 const REPLACE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name,
          outgoing, kind_json, reply_json, receipt, edited, deleted, starred, media_local_path,
-         media_thumbnail_path, media_status_json, forwarded)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+         media_thumbnail_path, media_status_json, forwarded, mentions_json)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
      ON CONFLICT (chat_id, id) DO UPDATE SET
          timestamp = excluded.timestamp,
          sender_id = excluded.sender_id,
@@ -2019,7 +2037,8 @@ const REPLACE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, send
          media_local_path = COALESCE(excluded.media_local_path, media_local_path),
          media_thumbnail_path = COALESCE(excluded.media_thumbnail_path, media_thumbnail_path),
          media_status_json = excluded.media_status_json,
-         forwarded = MAX(forwarded, excluded.forwarded)
+         forwarded = MAX(forwarded, excluded.forwarded),
+         mentions_json = excluded.mentions_json
      RETURNING row_id, kind_json, deleted";
 
 fn write_chat(conn: &Connection, chat: &ChatSummary) -> Result<()> {
@@ -2079,6 +2098,9 @@ fn write_message_as(conn: &Connection, message: &MessageItem, mode: WriteMode) -
                 path_text(media.thumbnail_path.as_deref())?,
                 status_json,
                 message.forwarded,
+                (!message.mentions.is_empty())
+                    .then(|| to_json(&message.mentions))
+                    .transpose()?,
             ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
@@ -2183,7 +2205,7 @@ mod tests {
 
     use super::*;
     use crate::domain::{
-        ChatKind, GroupParticipant, MUTED_FOREVER, MediaMeta, QuotedMessage, ThemePreference,
+        ChatKind, GroupParticipant, MUTED_FOREVER, MediaMeta, Mention, QuotedMessage, ThemePreference,
     };
 
     fn store() -> SqliteChatStore {
@@ -2227,6 +2249,7 @@ mod tests {
             deleted: false,
             starred: false,
             forwarded: false,
+            mentions: Vec::new(),
         }
     }
 
@@ -3022,6 +3045,7 @@ mod tests {
                 name: None,
                 is_admin: true,
                 is_super_admin: false,
+                wire: None,
             }],
             admins_only: true,
         };
@@ -3660,6 +3684,49 @@ mod tests {
             reopened.upsert_chat(&summary).unwrap();
             assert_eq!(media("t"), Some(kind));
         }
+        drop(reopened);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn migrate_v9_to_v10_keeps_messages_and_stores_mentions() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v10-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            store.upsert_chat(&chat("c", 9)).unwrap();
+            let mut old = text("old", 9, "hi @15550001111");
+            old.chat_id = ChatId::new("c");
+            store.upsert_message(&old).unwrap();
+            store
+                .conn()
+                .execute_batch(
+                    "ALTER TABLE messages DROP COLUMN mentions_json;
+                     PRAGMA user_version = 9;",
+                )
+                .unwrap();
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        let chat_id = ChatId::new("c");
+        let old = reopened.get_message(&chat_id, &MessageId::new("old")).unwrap().unwrap();
+        assert_eq!(old.mentions, Vec::new());
+
+        let ana = Mention {
+            token: "15550001111".into(),
+            user: Some(UserId::new("15550001111@s.whatsapp.net")),
+            wire: Some("15550001111@s.whatsapp.net".into()),
+        };
+        let mut tagged = old.clone();
+        tagged.mentions = vec![ana.clone(), Mention::everyone("all")];
+        reopened.upsert_message(&tagged).unwrap();
+        let read = |store: &SqliteChatStore| {
+            store.get_message(&chat_id, &MessageId::new("old")).unwrap().unwrap().mentions
+        };
+        assert_eq!(read(&reopened), tagged.mentions);
+
+        reopened.upsert_message(&old).unwrap();
+        assert_eq!(read(&reopened), tagged.mentions);
         drop(reopened);
         std::fs::remove_dir_all(&dir).unwrap();
     }

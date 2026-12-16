@@ -1101,6 +1101,7 @@ pub async fn group_info(core: Arc<Core>, client: Option<Arc<Client>>, chat: Chat
                     id: UserId::new(id),
                     is_admin: p.is_admin(),
                     is_super_admin: p.is_super_admin(),
+                    wire: Some(p.jid.to_non_ad_string()),
                 }
             })
             .collect();

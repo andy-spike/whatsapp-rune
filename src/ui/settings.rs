@@ -1,5 +1,5 @@
 use rune::{El, TextStyle, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, SegmentedControl, Switch};
+use rune_kit::{Button, ButtonVariant, Dialog, SegmentedControl};
 
 use crate::bridge::UiCommand;
 use crate::domain::{AppSettings, ConnectionState, ThemePreference};
@@ -7,7 +7,7 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::sidebar::connection_label;
 use crate::ui::state::AppUiState;
 use crate::ui::typo;
-use crate::ui::widgets::setting_row;
+use crate::ui::widgets::{Toggle, setting_row};
 
 const THEMES: [(ThemePreference, &str); 3] = [
     (ThemePreference::System, "System"),
@@ -104,7 +104,7 @@ fn notifications(s: &AppUiState, t: &WhatsAppTheme) -> El {
             "set-notifications",
             "Desktop notifications",
             Some("Show a notification when a new message arrives"),
-            Switch::new(on).on_toggle(|s: &mut AppUiState| {
+            Toggle::new(on).on_toggle(|s: &mut AppUiState| {
                 update_settings(s, |st| st.notifications_enabled = !st.notifications_enabled)
             }),
         ))
@@ -113,7 +113,7 @@ fn notifications(s: &AppUiState, t: &WhatsAppTheme) -> El {
             "set-preview",
             "Show message preview",
             Some("Include the message text in notifications"),
-            Switch::new(on && s.settings.notification_preview)
+            Toggle::new(on && s.settings.notification_preview)
                 .disabled(!on)
                 .on_toggle(|s: &mut AppUiState| {
                     if s.settings.notifications_enabled {
@@ -131,7 +131,7 @@ fn desktop(s: &AppUiState, t: &WhatsAppTheme) -> El {
         "set-tray",
         "Keep running in the background",
         Some("Stay connected after you close the window"),
-        Switch::new(s.settings.keep_running_in_tray).on_toggle(|s: &mut AppUiState| {
+        Toggle::new(s.settings.keep_running_in_tray).on_toggle(|s: &mut AppUiState| {
             update_settings(s, |st| st.keep_running_in_tray = !st.keep_running_in_tray)
         }),
     ))
@@ -143,7 +143,7 @@ fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
         "set-autodl",
         "Auto-download photos and voice messages",
         Some("Download them as they arrive or scroll into view"),
-        Switch::new(s.settings.auto_download_images).on_toggle(|s: &mut AppUiState| {
+        Toggle::new(s.settings.auto_download_images).on_toggle(|s: &mut AppUiState| {
             update_settings(s, |st| st.auto_download_images = !st.auto_download_images)
         }),
     ))

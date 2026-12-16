@@ -220,6 +220,15 @@ pub fn quote(message: &wa::Message) -> Option<(String, Option<String>, String)> 
     Some((id, context.participant.clone(), preview))
 }
 
+pub fn mentioned(message: &wa::Message) -> (Vec<String>, bool) {
+    message.context_info().map_or((Vec::new(), false), |context| {
+        (
+            context.mentioned_jid.clone(),
+            context.non_jid_mentions.unwrap_or(0) > 0,
+        )
+    })
+}
+
 pub fn is_forwarded(message: &wa::Message) -> bool {
     message.context_info().is_some_and(|context| {
         context.is_forwarded.unwrap_or(false) || context.forwarding_score.unwrap_or(0) > 0

@@ -12,7 +12,7 @@ use whatsapp_rust::{SendOptions, SendRequest};
 use super::core::{Core, jid_of, lock, new_message_id, now, set_last};
 use crate::bridge::{BackendEvent, OutgoingMediaKind};
 use crate::domain::{
-    ChatId, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind, QuotedMessage,
+    ChatId, MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind, QuotedMessage,
     ReceiptState, UserId,
 };
 
@@ -72,6 +72,7 @@ fn pending(
         deleted: false,
         starred: false,
         forwarded: false,
+        mentions: Vec::new(),
     }
 }
 
@@ -115,12 +116,19 @@ pub fn text(
     chat: &ChatId,
     body: String,
     reply_to: Option<&MessageId>,
+    mentions: Vec<Mention>,
 ) -> Option<Delivery> {
     if body.trim().is_empty() {
         return None;
     }
-    let message = text_message(&body, reply_context(core, chat, reply_to));
-    let item = pending(core, chat, MessageKind::Text(body), reply_to);
+    let mut context = reply_context(core, chat, reply_to);
+    let wires: Vec<String> = mentions.iter().filter_map(|m| m.wire.clone()).collect();
+    if !wires.is_empty() {
+        context.get_or_insert_with(wa::ContextInfo::default).mentioned_jid = wires;
+    }
+    let message = text_message(&body, context);
+    let mut item = pending(core, chat, MessageKind::Text(body), reply_to);
+    item.mentions = mentions;
     let saved_chat = record(core, &item, Some(&message))?;
     Some(Delivery {
         chat: saved_chat,

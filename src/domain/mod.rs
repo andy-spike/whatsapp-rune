@@ -114,6 +114,25 @@ pub struct MessageItem {
     pub starred: bool,
     #[serde(default)]
     pub forwarded: bool,
+    #[serde(default)]
+    pub mentions: Vec<Mention>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mention {
+    pub token: String,
+    pub user: Option<UserId>,
+    pub wire: Option<String>,
+}
+
+impl Mention {
+    pub fn everyone(token: &str) -> Self {
+        Self {
+            token: token.to_owned(),
+            user: None,
+            wire: None,
+        }
+    }
 }
 
 impl MessageItem {
@@ -473,6 +492,8 @@ pub struct GroupParticipant {
     pub name: Option<String>,
     pub is_admin: bool,
     pub is_super_admin: bool,
+    #[serde(default)]
+    pub wire: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,6 +545,7 @@ pub struct AppSettings {
     pub download_dir: Option<PathBuf>,
     pub auto_download_images: bool,
     pub sidebar_width: Option<u32>,
+    pub drawer_width: Option<u32>,
 }
 
 impl Default for AppSettings {
@@ -536,6 +558,7 @@ impl Default for AppSettings {
             download_dir: None,
             auto_download_images: true,
             sidebar_width: None,
+            drawer_width: None,
         }
     }
 }

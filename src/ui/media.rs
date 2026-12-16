@@ -7,12 +7,12 @@ use rune_kit::{Button, ButtonVariant, Dialog, Spinner, Stage, glyphs};
 use crate::domain::{MediaMeta, MediaStatus, MessageItem, MessageKind};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{
-    DOCUMENT_ICON, DOWNLOAD_ICON, IMAGE_ICON, MESSAGE_TEXT, PAUSE_ICON, PLAY_ICON, RETRY_ICON,
+    DOCUMENT_ICON, DOWNLOAD_ICON, IMAGE_ICON, MESSAGE_TEXT, MentionLabel, PAUSE_ICON, PLAY_ICON, RETRY_ICON,
     SEND_ICON, SPEAKER_ICON, format_duration, format_file_size,
 };
 use crate::ui::state::{AppUiState, LightboxPreview, LightboxState, VoiceRecordingAction};
 use crate::ui::typo;
-use crate::ui::widgets::{fnv1a, formatted_body, icon_disc, open_external};
+use crate::ui::widgets::{fnv1a, formatted_body, icon_disc, mention_labels, open_external};
 
 pub const IMAGE_MAX: (f32, f32) = (340.0, 320.0);
 pub const STICKER_MAX: f32 = 190.0;
@@ -62,6 +62,7 @@ pub fn rich_media_body_scaled(
             t,
             image_frame(msg, s, t, media, caption, scale, img_max),
             caption,
+            &mention_labels(s, msg),
             img_max,
         ),
         MessageKind::Video {
@@ -72,6 +73,7 @@ pub fn rich_media_body_scaled(
             t,
             video_frame(msg, s, t, media, *duration_secs, scale, img_max),
             caption,
+            &mention_labels(s, msg),
             img_max,
         ),
         MessageKind::Audio {
@@ -88,6 +90,7 @@ pub fn rich_media_body_scaled(
             t,
             document_card(s, msg, t, media, file_name, card_w),
             caption,
+            &mention_labels(s, msg),
             card_w,
         ),
         MessageKind::Sticker { media, sound } => sticker_frame(
@@ -99,7 +102,9 @@ pub fn rich_media_body_scaled(
             scale,
             STICKER_MAX.min(media_w),
         ),
-        MessageKind::Text(body) | MessageKind::System(body) => formatted_body(t, body),
+        MessageKind::Text(body) | MessageKind::System(body) => {
+            formatted_body(t, body, &mention_labels(s, msg))
+        }
         MessageKind::Unavailable => row()
             .key(format!("unavailable/{}", msg.id))
             .gap(6.0)
@@ -114,10 +119,16 @@ pub fn rich_media_body_scaled(
     }
 }
 
-fn with_caption(t: &WhatsAppTheme, body: El, caption: &Option<String>, max_w: f32) -> El {
+fn with_caption(
+    t: &WhatsAppTheme,
+    body: El,
+    caption: &Option<String>,
+    mentions: &[MentionLabel],
+    max_w: f32,
+) -> El {
     let mut c = col().gap(6.0).child(body);
     if let Some(caption) = caption.as_deref().filter(|c| !c.trim().is_empty()) {
-        c = c.child(formatted_body(t, caption).max_w(max_w).px(2.0));
+        c = c.child(formatted_body(t, caption, mentions).max_w(max_w).px(2.0));
     }
     c
 }
@@ -912,7 +923,7 @@ fn lightbox_caption_section(t: &WhatsAppTheme, caption: &str, width: f32) -> El 
                 .px(LIGHTBOX_CAPTION_PAD)
                 .py(12.0)
                 .scroll(ScrollSpec::default())
-                .child(formatted_body(t, caption).w_full().min_w(0.0)),
+                .child(formatted_body(t, caption, &[]).w_full().min_w(0.0)),
         )
 }
 

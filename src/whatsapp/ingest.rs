@@ -17,7 +17,7 @@ use super::jid;
 use crate::bridge::BackendEvent;
 use crate::domain::{
     AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, GroupParticipant, MessageId,
-    MessageItem, MessageKind, NotificationPayload, PresenceState, QuotedMessage, Reaction,
+    Mention, MessageItem, MessageKind, NotificationPayload, PresenceState, QuotedMessage, Reaction,
     ReceiptState, UserId,
 };
 use crate::storage::{HistoryExistingUpdate, PendingMutation, PendingMutationKind};
@@ -645,6 +645,7 @@ fn group_update(core: &Core, update: &GroupUpdate) -> Option<Signal> {
                         id,
                         is_admin: false,
                         is_super_admin: false,
+                        wire: None,
                     });
                 }
             }
@@ -770,6 +771,31 @@ fn quoted(core: &Core, chat: &ChatId, message: &wa::Message) -> Option<QuotedMes
     })
 }
 
+const EVERYONE_TOKENS: [&str; 2] = ["all", "everyone"];
+
+fn mentions(core: &Core, message: &wa::Message, body: &str) -> Vec<Mention> {
+    let (jids, everyone) = convert::mentioned(message);
+    let mut out: Vec<Mention> = jids
+        .iter()
+        .filter_map(|raw| jid::parse(raw))
+        .filter(|address| !address.user.is_empty())
+        .map(|address| Mention {
+            token: address.user.to_string(),
+            user: Some(UserId::new(core.canonical(&address, None))),
+            wire: Some(address.to_non_ad_string()),
+        })
+        .collect();
+    if everyone {
+        out.extend(
+            EVERYONE_TOKENS
+                .iter()
+                .filter(|token| body.contains(&format!("@{token}")))
+                .map(|token| Mention::everyone(token)),
+        );
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn item(
     core: &Core,
@@ -781,6 +807,9 @@ fn item(
     kind: MessageKind,
     message: Option<&wa::Message>,
 ) -> MessageItem {
+    let mentions = message
+        .map(|m| mentions(core, m, &kind.preview()))
+        .unwrap_or_default();
     let mut item = MessageItem {
         id,
         chat_id: chat.clone(),
@@ -800,6 +829,7 @@ fn item(
         deleted: false,
         starred: false,
         forwarded: message.is_some_and(convert::is_forwarded),
+        mentions,
     };
     if let Some(bytes) = message.and_then(convert::thumbnail) {
         core.save_thumbnail(&mut item, bytes);

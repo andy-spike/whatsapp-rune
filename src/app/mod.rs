@@ -442,6 +442,7 @@ impl DesktopRuntime {
                         chat: chat.clone(),
                         text,
                         reply_to: None,
+                        mentions: Vec::new(),
                     });
                     s.dispatch(UiCommand::MarkRead { chat });
                 }

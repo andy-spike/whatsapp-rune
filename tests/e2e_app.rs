@@ -10,8 +10,9 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 use whatsapp_rune::bridge::{self, BackendEvent, OutgoingMediaKind, UiCommand};
 use whatsapp_rune::desktop::classify_dropped_files;
 use whatsapp_rune::domain::{
-    AppSettings, AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, MediaMeta,
-    MediaStatus, MessageId, MessageItem, MessageKind, ReceiptState, ThemePreference, UserId,
+    AppSettings, AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, GroupInfo,
+    GroupParticipant, MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
+    ReceiptState, ThemePreference, UserId,
 };
 use whatsapp_rune::media::{MediaError, open_externally};
 use whatsapp_rune::storage::{ChatStore, SqliteChatStore};
@@ -91,6 +92,7 @@ fn message(chat: &str, id: &str, ts: i64, kind: MessageKind) -> MessageItem {
         deleted: false,
         starred: false,
         forwarded: false,
+        mentions: Vec::new(),
     }
 }
 
@@ -422,6 +424,7 @@ fn open_chat_send_reply_insert_emoji_and_switch() {
         chat: ChatId::new(ADA),
         text: "On my way".into(),
         reply_to: None,
+        mentions: Vec::new(),
     }));
     assert!(rt.state.composer_draft.text.is_empty());
 
@@ -445,6 +448,7 @@ fn open_chat_send_reply_insert_emoji_and_switch() {
         chat: ChatId::new(ADA),
         text: first.into(),
         reply_to: Some(MessageId::new("a1")),
+        mentions: Vec::new(),
     }));
     assert!(!has(&rt, "composer/banner"));
 
@@ -455,6 +459,74 @@ fn open_chat_send_reply_insert_emoji_and_switch() {
     press(&mut rt, Key::Enter, Mods::default());
     assert!(!rt.state.quick_switcher_open);
     assert_eq!(rt.state.active_chat, Some(ChatId::new(TEAM)));
+}
+
+#[test]
+fn mention_picker_inserts_names_and_sends_wire_tokens() {
+    const BOB: &str = "15551230002@s.whatsapp.net";
+    let mut s = linked(Vec::new());
+    s.messages.insert(ChatId::new(TEAM), Vec::new());
+    s.has_more.insert(ChatId::new(TEAM), false);
+    let member = |id: &str, name: &str, wire: Option<&str>| GroupParticipant {
+        id: UserId::new(id),
+        name: Some(name.into()),
+        is_admin: false,
+        is_super_admin: false,
+        wire: wire.map(Into::into),
+    };
+    s.group_info.insert(
+        ChatId::new(TEAM),
+        GroupInfo {
+            id: ChatId::new(TEAM),
+            subject: "Team".into(),
+            description: None,
+            owner: None,
+            created_at: None,
+            participants: vec![
+                member(ADA, "Ada Lovelace", None),
+                member(BOB, "Bob Martínez", Some("99887766@lid")),
+                member("15550000000@s.whatsapp.net", "You", None),
+            ],
+            admins_only: false,
+        },
+    );
+    let mut rt = runtime(s);
+    click(&mut rt, &format!("chat-{TEAM}"));
+    click(&mut rt, COMPOSER_INPUT_KEY);
+    commands(&mut rt);
+
+    for c in ["@", "b"] {
+        press(&mut rt, Key::Text(c.into()), Mods::default());
+    }
+    assert!(has(&rt, "composer/mentions/0"));
+    assert!(!has(&rt, "composer/mentions/1"));
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(rt.state.composer_draft.text, "@Bob Martínez ");
+    assert!(!has(&rt, "composer/mentions"));
+
+    for c in ["h", "i"] {
+        press(&mut rt, Key::Text(c.into()), Mods::default());
+    }
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(commands(&mut rt).contains(&UiCommand::SendText {
+        chat: ChatId::new(TEAM),
+        text: "@99887766 hi".into(),
+        reply_to: None,
+        mentions: vec![Mention {
+            token: "99887766".into(),
+            user: Some(UserId::new(BOB)),
+            wire: Some("99887766@lid".into()),
+        }],
+    }));
+    assert!(rt.state.composer_mentions.is_empty());
+
+    for c in ["@", "a"] {
+        press(&mut rt, Key::Text(c.into()), Mods::default());
+    }
+    assert!(has(&rt, "composer/mentions/0"));
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!has(&rt, "composer/mentions"));
+    assert_eq!(rt.state.composer_draft.text, "@a");
 }
 
 #[test]

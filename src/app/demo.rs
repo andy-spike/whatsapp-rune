@@ -366,6 +366,8 @@ pub fn workspace(s: &mut AppUiState) {
                 participant(BOB, "Bob Martínez", false),
                 participant(MIA, "Mia Chen", false),
                 participant("15551230004@s.whatsapp.net", "Sam Okafor", false),
+                participant("573001234567@s.whatsapp.net", "+573001234567", false),
+                participant("447911123456@s.whatsapp.net", "+447911123456", false),
             ],
             admins_only: false,
         },

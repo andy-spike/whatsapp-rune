@@ -28,6 +28,7 @@ serde_json = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+phonenumber = "0.3"
 
 # Cargo does not inherit [patch.crates-io] from git dependencies.
 # Keep every Rune dependency and patch on the exact same URL and rev.

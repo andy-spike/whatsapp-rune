@@ -8,8 +8,8 @@ use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::{
-    EditRequest, Jid, MessageRef, ProfilePictureLookup, ProfilePictureRequest,
-    ProfilePictureTarget, ProfilePictureType,
+    EditRequest, GroupHierarchy, Jid, MessageRef, ProfilePictureLookup, ProfilePictureRequest,
+    ProfilePictureTarget, ProfilePictureType, SubgroupKind,
 };
 
 use super::core::{ChatFlags, Core, PendingAction, PendingReadBatches, jid_of, lock, now};
@@ -1066,52 +1066,146 @@ pub async fn group_info(core: Arc<Core>, client: Option<Arc<Client>>, chat: Chat
     let Ok(address) = jid_of(chat.as_str()) else {
         return;
     };
-    let meta = match client.groups().fetch_metadata(&address).await {
-        Ok(meta) => meta,
-        Err(error) => {
-            return core.error(Some(chat), format!("Could not load group info: {error}"));
+    let meta =
+        match tokio::time::timeout(GROUP_INFO_TIMEOUT, client.groups().fetch_metadata(&address))
+            .await
+        {
+            Ok(Ok(meta)) => meta,
+            Ok(Err(error)) => {
+                return core.error(Some(chat), format!("Could not load group info: {error}"));
+            }
+            Err(_) => {
+                tracing::warn!(chat = %chat, "loading group info timed out");
+                return core.error(Some(chat), "Loading group info timed out".to_owned());
+            }
+        };
+    let build = || {
+        let own = core.own();
+        let participants = meta
+            .participants
+            .iter()
+            .map(|p| {
+                if let Some(pn) = &p.phone_number {
+                    core.learn(&p.jid, pn);
+                }
+                if let Some(lid) = &p.lid {
+                    core.learn(&p.jid, lid);
+                }
+                let id = core.canonical(&p.jid, p.phone_number.as_ref());
+                GroupParticipant {
+                    name: Some(if own.is(&id) {
+                        "You".to_owned()
+                    } else {
+                        core.name_of(&id)
+                    }),
+                    id: UserId::new(id),
+                    is_admin: p.is_admin(),
+                    is_super_admin: p.is_super_admin(),
+                }
+            })
+            .collect();
+        GroupInfo {
+            id: chat.clone(),
+            subject: meta.subject.clone().unwrap_or_default(),
+            description: meta.description.clone(),
+            owner: meta
+                .creator
+                .as_ref()
+                .map(|c| UserId::new(core.canonical(c, meta.creator_pn.as_ref()))),
+            created_at: meta.creation_time.map(|t| t as i64),
+            participants,
+            admins_only: meta.is_announcement,
         }
     };
-    let own = core.own();
-    let participants = meta
-        .participants
-        .iter()
-        .map(|p| {
-            if let Some(pn) = &p.phone_number {
-                core.learn(&p.jid, pn);
-            }
-            if let Some(lid) = &p.lid {
-                core.learn(&p.jid, lid);
-            }
-            let id = core.canonical(&p.jid, p.phone_number.as_ref());
-            GroupParticipant {
-                name: Some(if own.is(&id) {
-                    "You".to_owned()
-                } else {
-                    core.name_of(&id)
-                }),
-                id: UserId::new(id),
-                is_admin: p.is_admin(),
-                is_super_admin: p.is_super_admin(),
-            }
-        })
-        .collect();
-    let group = GroupInfo {
-        id: chat.clone(),
-        subject: meta.subject.clone().unwrap_or_default(),
-        description: meta.description.clone(),
-        owner: meta
-            .creator
-            .as_ref()
-            .map(|c| UserId::new(core.canonical(c, meta.creator_pn.as_ref()))),
-        created_at: meta.creation_time.map(|t| t as i64),
-        participants,
-        admins_only: meta.is_announcement,
-    };
+    let group = build();
     core.checked(core.store.upsert_group(&group));
     core.rename_chat(&chat, &group.subject);
     core.emit(BackendEvent::GroupInfoLoaded(group));
     core.evaluate_group_reads(&chat);
+}
+
+pub async fn resolve_group_lids(core: Arc<Core>, client: Arc<Client>, chat: ChatId) -> bool {
+    let Some(mut group) = core.get_group(&chat) else {
+        return false;
+    };
+    let unresolved: Vec<_> = group
+        .participants
+        .iter()
+        .map(|p| &p.id)
+        .chain(group.owner.iter())
+        .filter_map(|id| jid::parse(id.as_str()))
+        .filter(|jid| jid.is_lid() && !core.knows_lid(&jid.to_non_ad_string()))
+        .collect();
+    let mut learned = false;
+    for jid in &unresolved {
+        super::worker::learn_lid(&core, &client, jid).await;
+        learned |= core.knows_lid(&jid.to_non_ad_string());
+    }
+    if !learned {
+        return false;
+    }
+    let own = core.own();
+    for p in &mut group.participants {
+        let id = core.canonical_str(p.id.as_str());
+        if id != p.id.as_str() {
+            p.name = Some(if own.is(&id) {
+                "You".to_owned()
+            } else {
+                core.name_of(&id)
+            });
+            p.id = UserId::new(id);
+        }
+    }
+    if let Some(owner) = &mut group.owner {
+        *owner = UserId::new(core.canonical_str(owner.as_str()));
+    }
+    core.checked(core.store.upsert_group(&group));
+    core.emit(BackendEvent::GroupInfoLoaded(group));
+    true
+}
+
+pub async fn sync_groups(core: Arc<Core>, client: Arc<Client>) {
+    let groups = match client.groups().list_participating().await {
+        Ok(groups) => groups,
+        Err(error) => {
+            tracing::warn!(%error, "could not list joined groups");
+            return;
+        }
+    };
+    let mut chats = Vec::new();
+    let mut announcements = Vec::new();
+    for group in groups {
+        let GroupHierarchy::Subgroup { parent, kind } = group.hierarchy else {
+            continue;
+        };
+        let chat = ChatId::new(group.id.to_non_ad_string());
+        match kind {
+            SubgroupKind::Announcement => {
+                lock(&core.community_parents).insert(chat.clone(), parent);
+                announcements.push(chat.clone());
+            }
+            SubgroupKind::General => {}
+            _ => continue,
+        }
+        chats.push((chat, group.subject));
+    }
+    let added = core.add_joined_groups(chats);
+    if added > 0 {
+        tracing::info!(added, "added community chats without messages");
+    }
+    for chat in announcements {
+        if core.current_avatar(&chat).is_none() {
+            fetch_avatar(core.clone(), client.clone(), chat, false).await;
+        }
+    }
+}
+
+pub async fn joined_group(core: Arc<Core>, client: Arc<Client>, chat: ChatId, joined_at: i64) {
+    if !core.lacks_chat(&chat) {
+        return;
+    }
+    group_info(core.clone(), Some(client), chat.clone()).await;
+    core.add_joined_group(&chat, None, joined_at);
 }
 
 pub async fn contact_info(core: Arc<Core>, client: Option<Arc<Client>>, user: UserId) {
@@ -1144,6 +1238,31 @@ pub async fn contact_info(core: Arc<Core>, client: Option<Arc<Client>>, user: Us
     }
 }
 
+async fn lookup_picture(
+    client: &Client,
+    chat: &ChatId,
+    target: ProfilePictureTarget<'_>,
+    full: bool,
+) -> Option<ProfilePictureLookup> {
+    let kind = if full {
+        ProfilePictureType::Full
+    } else {
+        ProfilePictureType::Preview
+    };
+    match client
+        .pictures()
+        .lookup(ProfilePictureRequest::new(target, kind))
+        .await
+    {
+        Ok(outcome) => Some(outcome),
+        Err(error) => {
+            tracing::debug!(%error, chat = %chat, "profile picture lookup failed");
+            None
+        }
+    }
+}
+
+const GROUP_INFO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const MAX_AVATAR_BYTES: usize = 5 * 1024 * 1024;
 static AVATAR_PART_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -1160,22 +1279,17 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
     } else {
         ProfilePictureTarget::Contact(&address)
     };
-    let kind = if full {
-        ProfilePictureType::Full
-    } else {
-        ProfilePictureType::Preview
+    let Some(mut lookup) = lookup_picture(&client, &chat, target, full).await else {
+        return false;
     };
-    let lookup = match client
-        .pictures()
-        .lookup(ProfilePictureRequest::new(target, kind))
-        .await
-    {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            tracing::debug!(%error, chat = %chat, "profile picture lookup failed");
+    let parent = lock(&core.community_parents).get(&chat).cloned();
+    if let Some(parent) = parent.filter(|_| !matches!(lookup, ProfilePictureLookup::Found(_))) {
+        let target = ProfilePictureTarget::Community(&parent);
+        let Some(found) = lookup_picture(&client, &chat, target, full).await else {
             return false;
-        }
-    };
+        };
+        lookup = found;
+    }
     match lookup {
         ProfilePictureLookup::Found(pic) => {
             let preview = core.avatar_path(&chat, &pic.id);

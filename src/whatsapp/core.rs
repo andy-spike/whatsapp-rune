@@ -16,6 +16,8 @@ use crate::domain::{
 };
 use crate::storage::{ChatStore, StorageError};
 
+const RECENT_JOIN_LIMIT: usize = 3;
+
 pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -183,6 +185,7 @@ pub struct Core {
     pub writes: Mutex<()>,
     merged_to: Mutex<HashMap<ChatId, ChatId>>,
     pub deleted_chats: Mutex<HashSet<ChatId>>,
+    pub community_parents: Mutex<HashMap<ChatId, Jid>>,
     typing: Mutex<HashMap<ChatId, HashMap<UserId, String>>>,
     deferred: Mutex<HashMap<ChatId, ChatFlags>>,
     pub sending: Mutex<HashMap<String, ChatId>>,
@@ -230,6 +233,7 @@ impl Core {
             writes: Mutex::default(),
             merged_to: Mutex::default(),
             deleted_chats: Mutex::default(),
+            community_parents: Mutex::default(),
             typing: Mutex::default(),
             deferred: Mutex::default(),
             sending: Mutex::default(),
@@ -608,6 +612,45 @@ impl Core {
         chat
     }
 
+    pub fn add_joined_groups(&self, groups: Vec<(ChatId, Option<String>)>) -> usize {
+        let missing: Vec<(ChatId, Option<String>)> = groups
+            .into_iter()
+            .filter(|(id, _)| self.lacks_chat(id))
+            .collect();
+        let joined_at = if missing.len() <= RECENT_JOIN_LIMIT {
+            now()
+        } else {
+            0
+        };
+        missing
+            .into_iter()
+            .filter(|(id, subject)| self.add_joined_group(id, subject.clone(), joined_at))
+            .count()
+    }
+
+    pub fn add_joined_group(&self, id: &ChatId, subject: Option<String>, joined_at: i64) -> bool {
+        let _guard = lock(&self.writes);
+        if !self.lacks_chat(id) {
+            return false;
+        }
+        let mut chat = self.blank_chat(id);
+        if let Some(subject) = subject.filter(|s| !s.is_empty()) {
+            chat.initials = jid::initials(&subject);
+            chat.title = subject;
+        }
+        chat.last_message_ts = joined_at;
+        if self.checked(self.store.upsert_chat(&chat)).is_none() {
+            return false;
+        }
+        self.emit_chat(chat);
+        true
+    }
+
+    pub fn lacks_chat(&self, id: &ChatId) -> bool {
+        !lock(&self.deleted_chats).contains(id)
+            && matches!(self.checked(self.store.get_chat(id)), Some(None))
+    }
+
     pub fn update_chat(&self, id: &ChatId, change: impl FnOnce(&mut ChatSummary) -> bool) {
         let _guard = lock(&self.writes);
         let Some(Some(mut chat)) = self.checked(self.store.get_chat(id)) else {
@@ -840,6 +883,24 @@ impl Core {
             .and_then(|c| c.avatar_path)
             .or_else(|| self.contact(chat.as_str()).and_then(|c| c.avatar_path))
             .filter(|p| p.is_file())
+    }
+
+    pub fn emit_cached_avatars(&self, chats: Vec<ChatId>) -> Vec<ChatId> {
+        chats
+            .into_iter()
+            .filter(|chat| {
+                let cached = self
+                    .contact(chat.as_str())
+                    .filter(|c| c.avatar_path.as_ref().is_some_and(|p| p.is_file()));
+                match cached {
+                    Some(contact) => {
+                        self.emit(BackendEvent::ContactInfoLoaded(contact));
+                        false
+                    }
+                    None => true,
+                }
+            })
+            .collect()
     }
 
     pub fn full_avatar_ready(&self, chat: &ChatId, full: PathBuf) {

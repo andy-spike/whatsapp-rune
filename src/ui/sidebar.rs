@@ -16,7 +16,7 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::format::{
     ARCHIVE_ICON, BACK_ICON, DOCUMENT_ICON, IMAGE_ICON, MUSIC_ICON, STICKER_ICON, VIDEO_ICON,
 };
-use crate::ui::format::{TICK_DOUBLE, TICK_SINGLE, format_chat_timestamp, now_ts};
+use crate::ui::format::{TICK_DOUBLE, TICK_SINGLE, format_chat_timestamp, now_ts, phone_display};
 use crate::ui::state::{AppUiState, ContextMenuState, ContextMenuTarget};
 use crate::ui::typo;
 use crate::ui::widgets::{chat_avatar, row_surface};
@@ -637,7 +637,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         .gap(8.0)
         .center_y()
         .child(
-            text(chat.title.clone())
+            text(phone_display(&chat.title))
                 .font(if unread {
                     typo::ROW_TITLE_UNREAD
                 } else {
@@ -703,11 +703,14 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
             && let Some(sender) = chat.last_sender.as_deref()
         {
             bottom = bottom.child(
-                text(format!("{}:", crate::domain::first_name(sender)))
-                    .font(typo::UI_STRONG)
-                    .color(t.text_secondary)
-                    .max_w(140.0)
-                    .truncate(),
+                text(format!(
+                    "{}:",
+                    phone_display(crate::domain::first_name(sender))
+                ))
+                .font(typo::UI_STRONG)
+                .color(t.text_secondary)
+                .max_w(140.0)
+                .truncate(),
             );
         }
         if let Some(media) = chat.last_media {

@@ -381,6 +381,11 @@ pub static ARCHIVE_ICON: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M3.5 5.5h17v3.5h-17zM5 9v9a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 18V9M10 13h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+pub static PERSON_ICON: Icon = Icon {
+    name: "wa-person",
+    view: 24.0,
+    body: r#"<path d="M12 12.4a4.2 4.2 0 1 0 0-8.4 4.2 4.2 0 0 0 0 8.4zM4 20.2c0-3.3 3.6-5.6 8-5.6s8 2.3 8 5.6V21H4z" fill="currentColor"/>"#,
+};
 pub static BACK_ICON: Icon = Icon {
     name: "wa-back",
     view: 24.0,
@@ -451,6 +456,38 @@ pub static RETRY_ICON: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.5H15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+
+pub fn phone_display(text: &str) -> String {
+    thread_local! {
+        static CACHE: std::cell::RefCell<std::collections::HashMap<String, String>> =
+            std::cell::RefCell::default();
+    }
+    let Some(digits) = text.strip_prefix('+') else {
+        return text.to_owned();
+    };
+    if !(7..=15).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return text.to_owned();
+    }
+    CACHE.with_borrow_mut(|cache| {
+        cache
+            .entry(text.to_owned())
+            .or_insert_with(|| {
+                phonenumber::parse(None, text)
+                    .ok()
+                    .filter(phonenumber::is_valid)
+                    .map_or_else(
+                        || text.to_owned(),
+                        |number| {
+                            number
+                                .format()
+                                .mode(phonenumber::Mode::International)
+                                .to_string()
+                        },
+                    )
+            })
+            .clone()
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -625,5 +662,20 @@ mod tests {
         assert_eq!(format_file_size(532), "532 B");
         assert_eq!(format_file_size(12_400), "12 kB");
         assert_eq!(format_file_size(3_400_000), "3.4 MB");
+    }
+}
+
+#[cfg(test)]
+mod phone_tests {
+    use super::phone_display;
+
+    #[test]
+    fn phone_numbers_use_international_grouping_and_other_names_pass_through() {
+        assert_eq!(phone_display("+573001234567"), "+57 300 1234567");
+        assert_eq!(phone_display("+14155552671"), "+1 415-555-2671");
+        assert_eq!(phone_display("+447911123456"), "+44 7911 123456");
+        assert_eq!(phone_display("Ana"), "Ana");
+        assert_eq!(phone_display("+12"), "+12");
+        assert_eq!(phone_display("+99999999999999"), "+99999999999999");
     }
 }

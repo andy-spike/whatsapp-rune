@@ -7,7 +7,7 @@ use rune_kit::Switch;
 use crate::bridge::UiCommand;
 use crate::domain::{ChatId, ChatKind, ChatSummary, full_avatar_path};
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::render_formatted_text;
+use crate::ui::format::{PERSON_ICON, render_formatted_text};
 use crate::ui::state::{AppUiState, LightboxState};
 use crate::ui::typo;
 
@@ -56,10 +56,12 @@ pub(crate) fn photo_avatar(
     } else {
         (oklch(0.88, 0.06, hue), oklch(0.36, 0.09, hue))
     };
-    let label = if initials.trim().is_empty() {
-        "?".to_owned()
+    let face = if initials.chars().any(char::is_alphabetic) {
+        text(initials.chars().take(2).collect::<String>().to_uppercase())
+            .font(TextStyle::new((size * 0.36).round(), 600.0))
+            .color(ink)
     } else {
-        initials.chars().take(2).collect::<String>().to_uppercase()
+        icon(&PERSON_ICON, (size * 0.56).round()).color(ink)
     };
     let mut avatar = el()
         .size(size, size)
@@ -68,11 +70,7 @@ pub(crate) fn photo_avatar(
         .center()
         .fill(fill)
         .a11y_hidden()
-        .child(
-            text(label)
-                .font(TextStyle::new((size * 0.36).round(), 600.0))
-                .color(ink),
-        );
+        .child(face);
     if let (Some(cache), Some(path)) = (s.image_cache.as_ref(), avatar_path) {
         let image = cache.file_scaled(path, size, scale);
         s.pin_image(&image);

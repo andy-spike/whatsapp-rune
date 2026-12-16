@@ -41,7 +41,12 @@ pub enum Signal {
         removed: bool,
     },
     RefreshAvatars,
+    FetchAvatars(Vec<ChatId>),
     FetchGroupInfo(ChatId),
+    JoinedGroup {
+        chat: ChatId,
+        at: i64,
+    },
 }
 
 fn state(core: &Core, state: ConnectionState) {
@@ -131,6 +136,7 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
             }];
         }
         Event::Receipt(update) => return receipt(core, update).into_iter().collect(),
+        Event::GroupUpdate(update) => return group_update(core, update).into_iter().collect(),
         Event::ServerAck(ack) => server_ack(core, ack),
         Event::ChatPresence(update) => chat_presence(core, update),
         Event::Presence(update) => user_presence(core, update),
@@ -479,7 +485,6 @@ fn handle_app_state_event(core: &Core, event: &Event) {
                 .or(update.action.first_name.as_deref());
             core.update_contact(&user, name, None);
         }
-        Event::GroupUpdate(update) => group_update(core, update),
         Event::ContactRemoved(update) => {
             core.forget_contact_name(&chat_id(core, &update.jid).0);
         }
@@ -592,15 +597,27 @@ fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_starr
     });
 }
 
-fn group_update(core: &Core, update: &GroupUpdate) {
+fn group_update(core: &Core, update: &GroupUpdate) -> Option<Signal> {
     use GroupNotificationAction as Action;
     let chat = ChatId::new(update.group_jid.to_non_ad_string());
+    if core.lacks_chat(&chat) {
+        let own = core.own();
+        let left = match &*update.action {
+            Action::Delete { .. } => true,
+            Action::Remove { participants, .. } => participants
+                .iter()
+                .any(|p| own.is(&core.canonical(&p.jid, p.phone_number.as_ref()))),
+            _ => false,
+        };
+        return (!left).then(|| Signal::JoinedGroup {
+            chat,
+            at: update.timestamp.as_secs(),
+        });
+    }
     if let Action::Subject { subject, .. } = &*update.action {
         core.rename_chat(&chat, subject);
     }
-    let Some(mut group) = core.get_group(&chat) else {
-        return;
-    };
+    let mut group = core.get_group(&chat)?;
     let ids =
         |list: &[whatsapp_rust::wacore::stanza::groups::GroupParticipantInfo]| -> Vec<UserId> {
             list.iter()
@@ -638,11 +655,12 @@ fn group_update(core: &Core, update: &GroupUpdate) {
         }
         Action::Promote { participants, .. } => set_admin(&mut group, ids(participants), true),
         Action::Demote { participants, .. } => set_admin(&mut group, ids(participants), false),
-        _ => return,
+        _ => return None,
     }
     if core.checked(core.store.upsert_group(&group)).is_some() {
         core.emit(BackendEvent::GroupInfoLoaded(group));
     }
+    None
 }
 
 fn receipt(core: &Core, update: &Receipt) -> Option<Signal> {
@@ -909,7 +927,9 @@ fn announce_new(
     }
     let auto = matches!(
         new.kind,
-        MessageKind::Image { .. } | MessageKind::Sticker { .. } | MessageKind::Audio { ptt: true, .. }
+        MessageKind::Image { .. }
+            | MessageKind::Sticker { .. }
+            | MessageKind::Audio { ptt: true, .. }
     );
     (auto && settings.auto_download_images)
         .then(|| Signal::AutoDownload(new.chat_id.clone(), new.id.clone()))

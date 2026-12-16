@@ -1747,3 +1747,116 @@ fn lid_mappings_and_wire_senders_survive_core_restart() {
     assert_eq!(core.canonical(&lid_jid, None), pn_str);
     assert_eq!(core.wire_sender(&stored_msg), lid_str);
 }
+
+#[test]
+fn joined_groups_without_messages_appear_once_and_a_backlog_stays_below_real_chats() {
+    let rig = Rig::new();
+    rig.receive(dm("M1"), wa::Message::text("hi"));
+    let community = ChatId::new("1203631111@g.us");
+    let existing = ChatId::new(GROUP);
+    rig.core
+        .add_joined_groups(vec![(existing.clone(), Some("Group".into()))]);
+    let added = rig.core.add_joined_groups(vec![
+        (community.clone(), Some("Book Club Community".into())),
+        (existing.clone(), Some("Renamed".into())),
+    ]);
+    assert_eq!(added, 1);
+    let joined = rig.store.get_chat(&community).unwrap().unwrap();
+    assert_eq!(joined.title, "Book Club Community");
+    assert!(joined.last_message_ts > 0);
+    assert_eq!(
+        rig.store.get_chat(&existing).unwrap().unwrap().title,
+        "Group"
+    );
+    assert_eq!(
+        rig.core
+            .add_joined_groups(vec![(community.clone(), Some("Again".into()))]),
+        0
+    );
+
+    let backlog: Vec<(ChatId, Option<String>)> = (0..10)
+        .map(|n| (ChatId::new(format!("12036300{n}@g.us")), None))
+        .collect();
+    assert_eq!(rig.core.add_joined_groups(backlog.clone()), 10);
+    for (id, _) in backlog {
+        assert_eq!(rig.store.get_chat(&id).unwrap().unwrap().last_message_ts, 0);
+    }
+}
+
+#[test]
+fn updates_from_unknown_groups_add_the_chat_unless_we_left() {
+    use whatsapp_rust::types::events::GroupUpdate;
+    use whatsapp_rust::wacore::stanza::groups::{GroupNotificationAction, GroupParticipantInfo};
+    let rig = Rig::new();
+    let update = |group: &str, action: GroupNotificationAction| {
+        Event::GroupUpdate(
+            GroupUpdate::builder()
+                .group_jid(jid::parse(group).unwrap())
+                .timestamp(whatsapp_rust::Timestamp::from_secs(1_700_000_000).unwrap())
+                .is_lid_addressing_mode(false)
+                .action(Box::new(action))
+                .build(),
+        )
+    };
+    let me = || {
+        GroupParticipantInfo::builder()
+            .jid(jid::parse("15559999999@s.whatsapp.net").unwrap())
+            .build()
+    };
+    let joined = ChatId::new("1203632222@g.us");
+    let added = || {
+        update(
+            joined.as_str(),
+            GroupNotificationAction::add()
+                .participants(vec![me()])
+                .build(),
+        )
+    };
+    assert_eq!(
+        ingest::handle(&rig.core, &added()),
+        vec![ingest::Signal::JoinedGroup {
+            chat: joined.clone(),
+            at: 1_700_000_000
+        }]
+    );
+    let removed = update(
+        "1203633333@g.us",
+        GroupNotificationAction::remove()
+            .participants(vec![me()])
+            .build(),
+    );
+    assert!(ingest::handle(&rig.core, &removed).is_empty());
+    assert!(rig.core.add_joined_group(&joined, None, 1_700_000_000));
+    assert!(ingest::handle(&rig.core, &added()).is_empty());
+    assert_eq!(
+        rig.store
+            .get_chat(&joined)
+            .unwrap()
+            .unwrap()
+            .last_message_ts,
+        1_700_000_000
+    );
+}
+
+#[test]
+fn cached_participant_avatars_reach_the_ui_without_refetching() {
+    let rig = Rig::new();
+    let cached = ChatId::new(ANA);
+    let missing = ChatId::new("15550009999@s.whatsapp.net");
+    let path = rig.core.avatar_path(&cached, "pic-1");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"jpeg").unwrap();
+    rig.core.set_avatar(&cached, Some(path.clone()));
+    let _ = rig.events();
+
+    let to_fetch = rig
+        .core
+        .emit_cached_avatars(vec![cached.clone(), missing.clone()]);
+
+    assert_eq!(to_fetch, [missing]);
+    assert!(rig.events().iter().any(|e| matches!(
+        e,
+        BackendEvent::ContactInfoLoaded(c) if c.id.as_str() == ANA && c.avatar_path == Some(path.clone())
+    )));
+    let _ = std::fs::remove_file(&path);
+}

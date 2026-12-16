@@ -8,7 +8,7 @@ use crate::domain::{
     MessageKind, UserId,
 };
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::{format_date_divider, format_file_size, now_ts};
+use crate::ui::format::{format_date_divider, format_file_size, now_ts, phone_display};
 use crate::ui::menus::{set_archived, set_muted, set_pinned};
 use crate::ui::state::{AppUiState, LightboxState};
 use crate::ui::typo;
@@ -152,11 +152,11 @@ fn section(t: &WhatsAppTheme, key: &str) -> El {
 
 pub fn phone_label(chat_id: &ChatId, contact: Option<&ContactInfo>) -> Option<String> {
     if let Some(phone) = contact.and_then(|c| c.phone.clone()) {
-        return Some(format!("+{phone}"));
+        return Some(phone_display(&format!("+{phone}")));
     }
     let (user, server) = chat_id.as_str().split_once('@')?;
     (server == "s.whatsapp.net" && !user.is_empty() && user.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| format!("+{user}"))
+        .then(|| phone_display(&format!("+{user}")))
 }
 
 fn profile(
@@ -173,7 +173,7 @@ fn profile(
         .filter(|t| !t.is_empty())
         .or_else(|| group.map(|g| g.subject.clone()))
         .or_else(|| contact.map(ContactInfo::display_name))
-        .unwrap_or_else(|| chat_id.to_string());
+        .map_or_else(|| chat_id.to_string(), |title| phone_display(&title));
     let initials = summary
         .map(|c| c.initials.clone())
         .filter(|i| !i.is_empty())
@@ -483,7 +483,8 @@ pub fn participant_role(group: &GroupInfo, p: &GroupParticipant) -> Role {
 }
 
 fn participant_name(s: &AppUiState, p: &GroupParticipant) -> String {
-    p.name
+    let name = p
+        .name
         .clone()
         .filter(|n| !n.is_empty())
         .or_else(|| s.contacts.get(&p.id).map(ContactInfo::display_name))
@@ -494,7 +495,8 @@ fn participant_name(s: &AppUiState, p: &GroupParticipant) -> String {
             } else {
                 p.id.to_string()
             }
-        })
+        });
+    phone_display(&name)
 }
 
 pub fn sorted_participants<'a>(
@@ -508,6 +510,7 @@ pub fn sorted_participants<'a>(
         .collect();
     list.sort_by(|a, b| {
         a.1.cmp(&b.1)
+            .then_with(|| a.2.starts_with('+').cmp(&b.2.starts_with('+')))
             .then_with(|| a.2.to_lowercase().cmp(&b.2.to_lowercase()))
     });
     list

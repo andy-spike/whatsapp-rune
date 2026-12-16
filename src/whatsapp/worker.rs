@@ -164,7 +164,7 @@ async fn learn_batch_identities(core: &Core, client: &Client, batch: &[InboundMe
     }
 }
 
-async fn learn_lid(core: &Core, client: &Client, address: &whatsapp_rust::Jid) {
+pub(super) async fn learn_lid(core: &Core, client: &Client, address: &whatsapp_rust::Jid) {
     if !address.is_lid() || address.is_group() || core.knows_lid(&address.to_non_ad_string()) {
         return;
     }
@@ -887,6 +887,8 @@ impl Worker {
                     self.queue_avatar(chat, true, false);
                 }
                 self.queue_missing_avatars(ChatFilter::All);
+                self.tasks
+                    .spawn(actions::sync_groups(self.core.clone(), client.clone()));
                 if let Some(session) = &mut self.session
                     && !session.replayed_staged_notifications
                 {
@@ -958,7 +960,22 @@ impl Worker {
                 }
             }
             Signal::RefreshAvatars => self.queue_missing_avatars(ChatFilter::All),
+            Signal::FetchAvatars(chats) => {
+                for chat in self.core.emit_cached_avatars(chats) {
+                    self.queue_avatar(chat, false, false);
+                }
+            }
             Signal::FetchGroupInfo(chat) => self.queue_group_info(chat),
+            Signal::JoinedGroup { chat, at } => {
+                if let Some(client) = self.client() {
+                    self.tasks.spawn(actions::joined_group(
+                        self.core.clone(),
+                        client.clone(),
+                        chat,
+                        at,
+                    ));
+                }
+            }
             Signal::OnDemandHistorySynced { session_id, chats } => {
                 let chats: Vec<(ChatId, usize)> = chats
                     .into_iter()
@@ -1281,7 +1298,34 @@ impl Worker {
             UiCommand::DownloadMedia { chat, message_id } => self.download(chat, message_id, false),
             UiCommand::FetchGroupInfo { chat } => {
                 self.queue_avatar(chat.clone(), true, false);
-                self.tasks.spawn(actions::group_info(core, client, chat));
+                let signals = self.signals.clone();
+                let generation = self.generation;
+                self.tasks.spawn(async move {
+                    let members = |core: &Core| {
+                        core.get_group(&chat).map(|group| {
+                            group
+                                .participants
+                                .into_iter()
+                                .map(|p| ChatId::new(p.id.0))
+                                .collect::<Vec<_>>()
+                        })
+                    };
+                    if let Some(members) = members(&core) {
+                        let _ = signals.send((generation, Signal::FetchAvatars(members)));
+                    }
+                    actions::group_info(core.clone(), client.clone(), chat.clone()).await;
+                    if let Some(members) = members(&core) {
+                        let _ = signals.send((generation, Signal::FetchAvatars(members)));
+                    }
+                    let Some(client) = client else {
+                        return;
+                    };
+                    if actions::resolve_group_lids(core.clone(), client, chat.clone()).await
+                        && let Some(members) = members(&core)
+                    {
+                        let _ = signals.send((generation, Signal::FetchAvatars(members)));
+                    }
+                });
             }
             UiCommand::FetchFullAvatar { chat } => self.queue_avatar(chat, true, true),
             UiCommand::FetchContactInfo { user } => {

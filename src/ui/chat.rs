@@ -20,7 +20,7 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::composer::composer_view;
 use crate::ui::format::{
     EMOJI_ICON, INFO_ICON, MESSAGE_TEXT, RETRY_ICON, TICK_DOUBLE, TICK_SINGLE, format_date_divider,
-    format_last_seen, format_time, now_ts, same_local_day,
+    format_last_seen, format_time, now_ts, phone_display, same_local_day,
 };
 use crate::ui::info_drawer::{DRAWER_WIDTH, drawer_commit_motion};
 use crate::ui::root::{is_drawer_inline, sidebar_width};
@@ -191,7 +191,7 @@ fn header(
     let k = &t.kit;
     let title = summary.map_or_else(
         || chat_id.as_str().split('@').next().unwrap_or("").to_owned(),
-        |c| c.title.clone(),
+        |c| phone_display(&c.title),
     );
     let initials = summary.map_or_else(|| initials_of(&title), |c| c.initials.clone());
     let is_group = s.is_active_chat_group();
@@ -1185,7 +1185,7 @@ fn bubble(
     }
     if show_sender {
         b = b.child(
-            text(msg.sender_name.clone())
+            text(phone_display(&msg.sender_name))
                 .key(format!("sender/{}", msg.id))
                 .font(SENDER)
                 .color(identity_color(t, msg.sender_id.as_str()))
@@ -1288,7 +1288,7 @@ fn quote_card(
                 .py(5.0)
                 .gap(1.0)
                 .child(
-                    text(quote.sender_name.clone())
+                    text(phone_display(&quote.sender_name))
                         .font(SENDER)
                         .color(bar_color)
                         .truncate(),

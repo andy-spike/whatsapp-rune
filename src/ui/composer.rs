@@ -8,7 +8,7 @@ use crate::bridge::{OutgoingMediaKind, UiCommand};
 use crate::domain::PresenceState;
 use crate::theme::WhatsAppTheme;
 use crate::ui::chat::TIMELINE_KEY;
-use crate::ui::format::{ATTACH_ICON, EMOJI_ICON, SEND_ICON};
+use crate::ui::format::{ATTACH_ICON, EMOJI_ICON, SEND_ICON, phone_display};
 use crate::ui::state::{AppUiState, PendingAttachment};
 use crate::ui::typo;
 use crate::ui::widgets::icon_disc;
@@ -397,7 +397,7 @@ fn banner(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
     } else {
         let quote = s.reply_to.as_ref()?;
         (
-            format!("Replying to {}", quote.sender_name),
+            format!("Replying to {}", phone_display(&quote.sender_name)),
             Some(quote.preview.clone()),
         )
     };

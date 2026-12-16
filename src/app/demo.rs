@@ -1,6 +1,6 @@
 use crate::domain::{
     AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
-    GroupParticipant, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind,
+    GroupParticipant, MediaMeta, MediaPreview, MediaStatus, MessageId, MessageItem, MessageKind,
     PresenceState, QuotedMessage, Reaction, ReceiptState, StickerSound, ThemePreference, UserId,
 };
 use crate::ui::AppUiState;
@@ -21,6 +21,7 @@ pub const SCENES: &[Scene] = &[
     ("default", |_| {}),
     ("linking-qr", linking_qr),
     ("linking-phone", linking_phone),
+    ("home", home),
     ("chat-dark", chat_dark),
     ("chat-light", chat_light),
     ("chat-info", chat_info),
@@ -44,6 +45,12 @@ pub fn linking_phone(s: &mut AppUiState) {
     };
 }
 
+pub fn home(s: &mut AppUiState) {
+    workspace(s);
+    s.settings.theme = ThemePreference::Light;
+    s.active_chat = None;
+}
+
 pub fn chat_dark(s: &mut AppUiState) {
     workspace(s);
     s.settings.theme = ThemePreference::Dark;
@@ -62,6 +69,7 @@ pub fn chat_info(s: &mut AppUiState) {
 pub fn settings(s: &mut AppUiState) {
     chat_dark(s);
     s.settings_open = true;
+    s.settings.auto_download_images = true;
 }
 
 fn chat(id: &str, kind: ChatKind, title: &str, preview: &str, ago: i64) -> ChatSummary {
@@ -72,6 +80,8 @@ fn chat(id: &str, kind: ChatKind, title: &str, preview: &str, ago: i64) -> ChatS
         avatar_path: None,
         initials: crate::ui::widgets::initials_of(title),
         last_message_preview: preview.into(),
+        last_sender: None,
+        last_media: None,
         last_message_ts: now_ts() - ago,
         last_message_outgoing: false,
         last_receipt: None,
@@ -134,35 +144,59 @@ fn participant(id: &str, name: &str, admin: bool) -> GroupParticipant {
 pub fn workspace(s: &mut AppUiState) {
     s.connection = ConnectionState::Connected;
     s.auth = AuthPrompt::None;
+    s.settings.auto_download_images = false;
 
-    let mut team = chat(TEAM, ChatKind::Group, "Design Team", "Bob: Shipping it tonight 🚀", 120);
+    let mut team = chat(
+        TEAM,
+        ChatKind::Group,
+        "Design Team",
+        "Bob: Shipping it tonight 🚀",
+        120,
+    );
     team.pinned = true;
     team.typing_users = vec!["Ada".into()];
     let mut ada = chat(ADA, ChatKind::Direct, "Ada Lovelace", "See you at 6!", 900);
     ada.unread_count = 3;
     ada.pinned = true;
-    let mut bob = chat(BOB, ChatKind::Direct, "Bob Martínez", "Voice message", 3_600);
+    let mut bob = chat(
+        BOB,
+        ChatKind::Direct,
+        "Bob Martínez",
+        "Voice message",
+        3_600,
+    );
+    bob.last_media = Some(MediaPreview::Voice);
     bob.last_message_outgoing = true;
     bob.last_receipt = Some(ReceiptState::Read);
     let mut family = chat(
         "120363099@g.us",
         ChatKind::Group,
         "Family ❤️",
-        "Mom: Photo",
+        "Photo",
         5 * 3_600,
     );
+    family.last_sender = Some("Mom".into());
+    family.last_media = Some(MediaPreview::Photo);
     family.unread_count = 12;
     family.muted_until = Some(crate::domain::MUTED_FOREVER);
-    let mut mia = chat(MIA, ChatKind::Direct, "Mia Chen", "quarterly-report.pdf", 26 * 3_600);
+    let mut mia = chat(
+        MIA,
+        ChatKind::Direct,
+        "Mia Chen",
+        "quarterly-report.pdf",
+        26 * 3_600,
+    );
+    mia.last_media = Some(MediaPreview::Document);
     mia.last_message_outgoing = true;
     mia.last_receipt = Some(ReceiptState::Delivered);
-    let climbing = chat(
+    let mut climbing = chat(
         "120363111@g.us",
         ChatKind::Group,
         "Climbing crew 🧗",
-        "Sam: Saturday at the gym?",
+        "Saturday at the gym?",
         3 * 86_400,
     );
+    climbing.last_sender = Some("Sam Okafor".into());
     let landlord = chat(
         "15551230009@s.whatsapp.net",
         ChatKind::Direct,
@@ -170,7 +204,26 @@ pub fn workspace(s: &mut AppUiState) {
         "The plumber comes Tuesday",
         9 * 86_400,
     );
-    s.chats = vec![team, ada, bob, family, mia, climbing, landlord];
+    let mut book_club = chat(
+        "120363000000000077@g.us",
+        ChatKind::Group,
+        "Book club",
+        "Next pick: Piranesi",
+        12 * 86_400,
+    );
+    book_club.archived = true;
+    book_club.unread_count = 2;
+    let mut gym = chat(
+        "15550007777@s.whatsapp.net",
+        ChatKind::Direct,
+        "Gym front desk",
+        "Your membership renews Friday",
+        20 * 86_400,
+    );
+    gym.archived = true;
+    s.chats = vec![
+        team, ada, bob, family, mia, climbing, landlord, book_club, gym,
+    ];
     s.sort_chats();
 
     let photo = MediaMeta {
@@ -190,7 +243,7 @@ pub fn workspace(s: &mut AppUiState) {
     let voice = MediaMeta {
         mime_type: "audio/ogg; codecs=opus".into(),
         size_bytes: Some(38_000),
-        status: MediaStatus::Downloading(0.6),
+        status: MediaStatus::NotDownloaded,
         ..MediaMeta::default()
     };
 
@@ -201,7 +254,11 @@ pub fn workspace(s: &mut AppUiState) {
         ago: 26 * 3_600,
         kind: text("Morning team! The *new onboarding flow* is ready for review 🎉"),
     });
-    m1.reactions = vec![react("🎉", BOB, "Bob"), react("🎉", MIA, "Mia"), react("❤️", ME, "You")];
+    m1.reactions = vec![
+        react("🎉", BOB, "Bob"),
+        react("🎉", MIA, "Mia"),
+        react("❤️", ME, "You"),
+    ];
     let m2 = msg(Msg {
         id: "m2",
         from: MIA,
@@ -217,7 +274,9 @@ pub fn workspace(s: &mut AppUiState) {
         from: ME,
         name: "You",
         ago: 40 * 60,
-        kind: text("Looks great. Two notes:\n• the _Continue_ button needs more contrast\n• use `--radius-lg` on the cards"),
+        kind: text(
+            "Looks great. Two notes:\n• the _Continue_ button needs more contrast\n• use `--radius-lg` on the cards",
+        ),
     });
     m3.reply_to = Some(QuotedMessage {
         message_id: MessageId::new("m2"),
@@ -234,8 +293,8 @@ pub fn workspace(s: &mut AppUiState) {
             duration_secs: Some(42),
             ptt: true,
             waveform: vec![
-                12, 30, 55, 80, 64, 40, 22, 35, 70, 92, 75, 50, 28, 18, 40, 66, 88, 60, 33, 20,
-                45, 72, 58, 30, 15, 25, 52, 78, 61, 38, 20, 10,
+                12, 30, 55, 80, 64, 40, 22, 35, 70, 92, 75, 50, 28, 18, 40, 66, 88, 60, 33, 20, 45,
+                72, 58, 30, 15, 25, 52, 78, 61, 38, 20, 10,
             ],
         },
     });
@@ -287,8 +346,10 @@ pub fn workspace(s: &mut AppUiState) {
         kind: text("Shipping it tonight 🚀"),
     });
     m7.reactions = vec![react("👍", ADA, "Ada")];
-    s.messages
-        .insert(ChatId::new(TEAM), vec![m1, m2, m3, m4, m5, m6, m_sticker, m7]);
+    s.messages.insert(
+        ChatId::new(TEAM),
+        vec![m1, m2, m3, m4, m5, m6, m_sticker, m7],
+    );
     s.has_more.insert(ChatId::new(TEAM), false);
 
     s.group_info.insert(

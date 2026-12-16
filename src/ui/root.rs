@@ -6,23 +6,71 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::state::AppUiState;
 use crate::ui::{chat, composer, info_drawer, linking, media, menus, search, settings, sidebar};
 
-pub const SIDEBAR_MIN_WIDTH: f32 = 300.0;
-pub const SIDEBAR_MAX_WIDTH: f32 = 380.0;
+pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
+pub const SIDEBAR_MAX_WIDTH: f32 = 560.0;
+const SIDEBAR_DEFAULT_MIN: f32 = 300.0;
+const SIDEBAR_DEFAULT_MAX: f32 = 380.0;
 pub const MIN_INLINE_CHAT_WIDTH: f32 = 360.0;
 pub const DROP_ZONE_KEY: &str = "chat-drop-zone";
 
-pub fn sidebar_width(win_w: f32) -> f32 {
-    (win_w * 0.3).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+pub fn sidebar_width(preferred: Option<u32>, win_w: f32) -> f32 {
+    let max = (win_w - 1.0 - MIN_INLINE_CHAT_WIDTH).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+    match preferred {
+        Some(w) => (w as f32).clamp(SIDEBAR_MIN_WIDTH, max),
+        None => (win_w * 0.3)
+            .clamp(SIDEBAR_DEFAULT_MIN, SIDEBAR_DEFAULT_MAX)
+            .min(max),
+    }
 }
 
-pub fn is_drawer_inline(win_w: f32) -> bool {
-    win_w >= sidebar_width(win_w) + info_drawer::DRAWER_WIDTH + 2.0 + MIN_INLINE_CHAT_WIDTH
+pub fn is_drawer_inline(preferred: Option<u32>, win_w: f32) -> bool {
+    win_w
+        >= sidebar_width(preferred, win_w) + info_drawer::DRAWER_WIDTH + 2.0 + MIN_INLINE_CHAT_WIDTH
+}
+
+fn sidebar_resize_handle(t: &WhatsAppTheme, current: f32, win_w: f32) -> El {
+    el().key("sidebar-resize")
+        .pin(Some(current - 4.0), Some(0.0), None, Some(0.0))
+        .w(9.0)
+        .role("separator")
+        .label("Resize sidebar")
+        .help("Drag to resize, double-click to reset")
+        .cursor(rune::Cursor::ResizeEw)
+        .center()
+        .hover_group()
+        .child(
+            el().w(2.0)
+                .h_full()
+                .fill(t.accent.alpha(0.6))
+                .group_opacity(0.0, 1.0),
+        )
+        .on_drag(
+            move |s: &mut AppUiState, d: &mut rune::Drag, _tx: &mut Tx| match d.phase {
+                rune::Phase::Down => {
+                    d.data = current;
+                    if d.clicks == 2 {
+                        settings::update_settings(s, |settings| settings.sidebar_width = None);
+                    }
+                }
+                rune::Phase::Move => {
+                    let width = sidebar_width(Some((d.data + d.dx).round().max(0.0) as u32), win_w);
+                    s.settings.sidebar_width = Some(width.round() as u32);
+                }
+                rune::Phase::Up => {
+                    if d.dx != 0.0 {
+                        settings::update_settings(s, |_| {});
+                    }
+                }
+            },
+        )
 }
 
 pub fn shows_linking(s: &AppUiState) -> bool {
     s.chats.is_empty()
-        && (matches!(s.connection, ConnectionState::Unlinked | ConnectionState::Linking)
-            || !matches!(s.auth, AuthPrompt::None))
+        && (matches!(
+            s.connection,
+            ConnectionState::Unlinked | ConnectionState::Linking
+        ) || !matches!(s.auth, AuthPrompt::None))
 }
 
 pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
@@ -38,7 +86,8 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     settings::settings_overlay(s, t, &mut layer);
     search::quick_switcher_overlay(s, t, &mut layer);
     menus::overlays_view(s, t, cx, &mut layer);
-    media::lightbox_overlay(s, t, &mut layer);
+    let (win_w, win_h) = cx.window_size();
+    media::lightbox_overlay(s, t, [win_w, win_h], &mut layer);
 
     col()
         .key("root")
@@ -88,10 +137,13 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
         .min_h(0.0)
         .child(chat::chat_pane_view(s, t, cx, layer));
     if s.active_chat.is_some() {
-        center = center.on_drop_files(|s: &mut AppUiState, paths, _tx| send_dropped_files(s, paths));
+        center =
+            center.on_drop_files(|s: &mut AppUiState, paths, _tx| send_dropped_files(s, paths));
     }
 
     let (win_w, _) = cx.window_size();
+    let preferred = s.settings.sidebar_width;
+    let side_w = sidebar_width(preferred, win_w);
     let mut shell = row()
         .key("shell")
         .w_full()
@@ -100,14 +152,15 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
         .min_h(0.0)
         .child(
             el().key("sidebar-pane")
-                .w(sidebar_width(win_w))
+                .w(side_w)
                 .h_full()
                 .min_h(0.0)
                 .child(sidebar::sidebar_view(s, t, cx)),
         )
         .child(el().w(1.0).h_full().fill(t.separator))
-        .child(center);
-    let drawer_inline = is_drawer_inline(win_w);
+        .child(center)
+        .child(sidebar_resize_handle(t, side_w, win_w));
+    let drawer_inline = is_drawer_inline(preferred, win_w);
     if let Some(drawer) = info_drawer::info_drawer_view(s, t) {
         if drawer_inline {
             shell = shell.child(drawer);
@@ -348,6 +401,20 @@ mod tests {
     use crate::ui::state::VoiceRecordingAction;
     use rune::{Env, Mods, Runtime};
 
+    #[test]
+    fn sidebar_width_respects_preference_and_keeps_room_for_chat() {
+        assert_eq!(sidebar_width(None, 1000.0), 300.0);
+        assert_eq!(sidebar_width(None, 2000.0), 380.0);
+        assert_eq!(sidebar_width(Some(450), 1400.0), 450.0);
+        assert_eq!(sidebar_width(Some(100), 1400.0), SIDEBAR_MIN_WIDTH);
+        assert_eq!(sidebar_width(Some(9000), 3000.0), SIDEBAR_MAX_WIDTH);
+        assert_eq!(
+            sidebar_width(Some(500), 800.0),
+            800.0 - 1.0 - MIN_INLINE_CHAT_WIDTH
+        );
+        assert_eq!(sidebar_width(Some(500), 400.0), SIDEBAR_MIN_WIDTH);
+    }
+
     fn chat(id: &str, title: &str) -> ChatSummary {
         ChatSummary {
             id: ChatId::new(id),
@@ -356,6 +423,8 @@ mod tests {
             avatar_path: None,
             initials: title[..1].into(),
             last_message_preview: "hi".into(),
+            last_sender: None,
+            last_media: None,
             last_message_ts: 1_700_000_000,
             last_message_outgoing: false,
             last_receipt: None,
@@ -372,7 +441,10 @@ mod tests {
             connection: ConnectionState::Connected,
             ..AppUiState::default()
         };
-        s.chats = vec![chat("1@s.whatsapp.net", "Ada"), chat("2@s.whatsapp.net", "Bob")];
+        s.chats = vec![
+            chat("1@s.whatsapp.net", "Ada"),
+            chat("2@s.whatsapp.net", "Bob"),
+        ];
         s
     }
 
@@ -404,10 +476,7 @@ mod tests {
     fn dropped_files_stage_and_submit_media_to_the_active_chat() {
         let mut s = linked();
         s.active_chat = Some(ChatId::new("1@s.whatsapp.net"));
-        send_dropped_files(
-            &mut s,
-            &["a.png".into(), "b.pdf".into(), "c.mkv".into()],
-        );
+        send_dropped_files(&mut s, &["a.png".into(), "b.pdf".into(), "c.mkv".into()]);
         assert!(s.dispatched_commands.is_empty());
         assert_eq!(s.pending_attachments.len(), 3);
         s.composer_draft = rune::TextEdit::new("check these");

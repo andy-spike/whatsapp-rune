@@ -15,7 +15,10 @@ const SWITCHER_LIMIT: usize = 50;
 const CHAT_MATCH_LIMIT: usize = 8;
 const AVATAR_SCALE: f32 = 2.0;
 
-pub fn filter_chats_for_switcher<'a>(chats: &'a [ChatSummary], query: &str) -> Vec<&'a ChatSummary> {
+pub fn filter_chats_for_switcher<'a>(
+    chats: &'a [ChatSummary],
+    query: &str,
+) -> Vec<&'a ChatSummary> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         let mut out: Vec<&ChatSummary> = chats.iter().filter(|c| !c.archived).collect();
@@ -55,8 +58,7 @@ pub fn filter_chats_for_switcher<'a>(chats: &'a [ChatSummary], query: &str) -> V
 
 fn starts_with_ignore_ascii_case(haystack: &str, needle_lower: &str) -> bool {
     haystack.len() >= needle_lower.len()
-        && haystack.as_bytes()[..needle_lower.len()]
-            .eq_ignore_ascii_case(needle_lower.as_bytes())
+        && haystack.as_bytes()[..needle_lower.len()].eq_ignore_ascii_case(needle_lower.as_bytes())
 }
 
 fn contains_ignore_ascii_case(haystack: &str, needle_lower: &str) -> bool {
@@ -162,7 +164,11 @@ pub fn search_cursor_move(s: &mut AppUiState, delta: isize, tx: &mut Tx) {
 
 pub fn search_open_cursor(s: &mut AppUiState) -> bool {
     let entries = search_entries(s);
-    let Some(entry) = entries.into_iter().nth(s.search_cursor).or_else(|| search_entries(s).into_iter().next()) else {
+    let Some(entry) = entries
+        .into_iter()
+        .nth(s.search_cursor)
+        .or_else(|| search_entries(s).into_iter().next())
+    else {
         return false;
     };
     match entry {
@@ -176,7 +182,9 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let query = s.search_input.text.trim().to_owned();
     let now = now_ts();
     let chats = chat_matches(s, &query);
-    let cursor = s.search_cursor.min((chats.len() + s.search_hits.len()).saturating_sub(1));
+    let cursor = s
+        .search_cursor
+        .min((chats.len() + s.search_hits.len()).saturating_sub(1));
 
     let mut list = col().key("search-results").w_full().py(4.0);
 
@@ -197,7 +205,11 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .py(20.0)
                 .gap(4.0)
                 .center()
-                .child(text("No messages found").font(typo::HEADING).color(t.text_secondary))
+                .child(
+                    text("No messages found")
+                        .font(typo::HEADING)
+                        .color(t.text_secondary),
+                )
                 .child(
                     text(format!("Nothing matches “{query}” yet."))
                         .font(typo::UI)
@@ -292,11 +304,17 @@ fn chat_match_row(
                                 .gap(8.0)
                                 .center_y()
                                 .child(
-                                    highlighted(&chat.title, &find_ranges(&chat.title, query), typo::ROW_TITLE, t.text, t.accent)
-                                        .grow(1.0)
-                                        .shrink()
-                                        .min_w(0.0)
-                                        .truncate(),
+                                    highlighted(
+                                        &chat.title,
+                                        &find_ranges(&chat.title, query),
+                                        typo::ROW_TITLE,
+                                        t.text,
+                                        t.accent,
+                                    )
+                                    .grow(1.0)
+                                    .shrink()
+                                    .min_w(0.0)
+                                    .truncate(),
                                 )
                                 .child(
                                     text(short_timestamp(chat.last_message_ts, now))
@@ -379,11 +397,21 @@ fn hit_row(hit: &SearchHit, t: &WhatsAppTheme, now: i64, selected: bool) -> El {
         )
 }
 
-fn highlighted(content: &str, ranges: &[(usize, usize)], font: TextStyle, base: Color, strong: Color) -> El {
+fn highlighted(
+    content: &str,
+    ranges: &[(usize, usize)],
+    font: TextStyle,
+    base: Color,
+    strong: Color,
+) -> El {
     let mut spans = Vec::new();
     let mut last_end = 0;
     for &(a, b) in ranges {
-        if a < last_end || b > content.len() || !content.is_char_boundary(a) || !content.is_char_boundary(b) {
+        if a < last_end
+            || b > content.len()
+            || !content.is_char_boundary(a)
+            || !content.is_char_boundary(b)
+        {
             continue;
         }
         spans.push(Span::new(a, b).weight(650.0).color(strong));
@@ -527,20 +555,21 @@ pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
         );
     } else {
         rows = rows.child(
-            el().w_full()
-                .px(10.0)
-                .pt(10.0)
-                .pb(6.0)
-                .child(
-                    text(if query.is_empty() { "Recent chats" } else { "Chats" })
-                        .font(typo::SECTION)
-                        .color(t.text_secondary),
-                ),
+            el().w_full().px(10.0).pt(10.0).pb(6.0).child(
+                text(if query.is_empty() {
+                    "Recent chats"
+                } else {
+                    "Chats"
+                })
+                .font(typo::SECTION)
+                .color(t.text_secondary),
+            ),
         );
     }
     for (i, chat) in matches.iter().take(SWITCHER_LIMIT).enumerate() {
         let selected = i == index;
-        let row_version = switcher_row_version(chat, selected, query, t, now, s.image_cache.is_some());
+        let row_version =
+            switcher_row_version(chat, selected, query, t, now, s.image_cache.is_some());
         rows = rows.child(rune::memo(
             format!("switcher-{}", chat.id),
             row_version,
@@ -607,7 +636,11 @@ fn hint(keys: &str, what: &str, t: &WhatsAppTheme) -> El {
                 .border(1.0, t.separator)
                 .child(text(keys.to_owned()).font(typo::META_STRONG).color(t.text)),
         )
-        .child(text(what.to_owned()).font(typo::CAPTION).color(t.text_secondary))
+        .child(
+            text(what.to_owned())
+                .font(typo::CAPTION)
+                .color(t.text_secondary),
+        )
 }
 
 fn switcher_row_version(
@@ -649,15 +682,13 @@ fn switcher_row(
     let mut meta = col().gap(5.0).items_end().center_y();
     let stamp = short_timestamp(chat.last_message_ts, now);
     if !stamp.is_empty() {
-        meta = meta.child(
-            text(stamp)
-                .font(typo::META)
-                .color(if chat.unread_count > 0 && !chat.is_muted(now) {
-                    t.accent
-                } else {
-                    t.text_secondary
-                }),
-        );
+        meta = meta.child(text(stamp).font(typo::META).color(
+            if chat.unread_count > 0 && !chat.is_muted(now) {
+                t.accent
+            } else {
+                t.text_secondary
+            },
+        ));
     }
     let mut badges = row().gap(6.0).center_y().h(20.0);
     if chat.archived {
@@ -705,8 +736,14 @@ fn switcher_row(
                 .min_w(0.0)
                 .gap(2.0)
                 .child(
-                    highlighted(&chat.title, &find_ranges(&chat.title, query), typo::ROW_TITLE, t.text, t.accent)
-                        .truncate(),
+                    highlighted(
+                        &chat.title,
+                        &find_ranges(&chat.title, query),
+                        typo::ROW_TITLE,
+                        t.text,
+                        t.accent,
+                    )
+                    .truncate(),
                 )
                 .child(
                     text(preview)
@@ -730,6 +767,8 @@ mod tests {
             avatar_path: None,
             initials: title.chars().take(1).collect(),
             last_message_preview: String::new(),
+            last_sender: None,
+            last_media: None,
             last_message_ts: ts,
             last_message_outgoing: false,
             last_receipt: None,
@@ -763,10 +802,19 @@ mod tests {
             titles(&filter_chats_for_switcher(&all, "")),
             ["Design team", "Mom", "Anna", "Dan"]
         );
-        assert_eq!(titles(&filter_chats_for_switcher(&all, "an")), ["Anna", "Dan"]);
-        assert_eq!(titles(&filter_chats_for_switcher(&all, "team")), ["Design team"]);
+        assert_eq!(
+            titles(&filter_chats_for_switcher(&all, "an")),
+            ["Anna", "Dan"]
+        );
+        assert_eq!(
+            titles(&filter_chats_for_switcher(&all, "team")),
+            ["Design team"]
+        );
         assert_eq!(titles(&filter_chats_for_switcher(&all, "SUNDAY")), ["Mom"]);
-        assert_eq!(titles(&filter_chats_for_switcher(&all, "+1 555 0001")), ["Mom"]);
+        assert_eq!(
+            titles(&filter_chats_for_switcher(&all, "+1 555 0001")),
+            ["Mom"]
+        );
         assert!(filter_chats_for_switcher(&all, "zzz").is_empty());
     }
 
@@ -795,6 +843,12 @@ mod tests {
     fn highlight_ranges_skip_invalid_bounds() {
         assert_eq!(find_ranges("Anna and ANNA", "anna"), vec![(0, 4), (9, 13)]);
         assert!(find_ranges("x", " ").is_empty());
-        let _ = highlighted("héllo", &[(1, 2), (0, 99)], typo::UI, Color::default(), Color::default());
+        let _ = highlighted(
+            "héllo",
+            &[(1, 2), (0, 99)],
+            typo::UI,
+            Color::default(),
+            Color::default(),
+        );
     }
 }

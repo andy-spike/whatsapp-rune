@@ -3,14 +3,19 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{
-    Color, Cx, El, GrowthSpec, Icon, PointerPress, ScrollSpec, TextEdit, col, el, icon,
-    memo, oklch, row, text,
+    Color, Cx, El, GrowthSpec, Icon, PointerPress, ScrollSpec, TextEdit, col, el, icon, memo,
+    oklch, row, text,
 };
 use rune_kit::{IconButton, IconButtonVariant, Progress, ScrollBar, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
-use crate::domain::{ChatFilter, ChatKind, ChatSummary, ConnectionState, ReceiptState};
+use crate::domain::{
+    ChatFilter, ChatKind, ChatSummary, ConnectionState, MediaPreview, ReceiptState,
+};
 use crate::theme::WhatsAppTheme;
+use crate::ui::format::{
+    ARCHIVE_ICON, BACK_ICON, DOCUMENT_ICON, IMAGE_ICON, MUSIC_ICON, STICKER_ICON, VIDEO_ICON,
+};
 use crate::ui::format::{TICK_DOUBLE, TICK_SINGLE, format_chat_timestamp, now_ts};
 use crate::ui::state::{AppUiState, ContextMenuState, ContextMenuTarget};
 use crate::ui::typo;
@@ -40,11 +45,10 @@ pub(crate) static JUMP: Icon = Icon {
     body: r#"<path d="M8 2.5C11.04 2.5 13.5 4.69 13.5 7.4C13.5 10.1 11.04 12.3 8 12.3C7.3 12.3 6.64 12.19 6.03 11.98L3 13.5L3.6 10.83C2.92 9.85 2.5 8.67 2.5 7.4C2.5 4.69 4.96 2.5 8 2.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M5.5 7.4H10.25M8.5 5.65L10.25 7.4L8.5 9.15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-const FILTERS: [(ChatFilter, &str, &str); 4] = [
+const FILTERS: [(ChatFilter, &str, &str); 3] = [
     (ChatFilter::All, "All", "filter-all"),
     (ChatFilter::Unread, "Unread", "filter-unread"),
     (ChatFilter::Groups, "Groups", "filter-groups"),
-    (ChatFilter::Archived, "Archived", "filter-archived"),
 ];
 
 pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) -> El {
@@ -64,12 +68,18 @@ pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) 
         .child(header(s, t));
     if let ConnectionState::Syncing { progress } = &s.connection {
         sidebar = sidebar.child(
-            el().key("sync-progress")
-                .w_full()
-                .px(16.0)
-                .pb(6.0)
-                .child(Progress::new(*progress).label("Syncing chats").build(&t.kit)),
+            el().key("sync-progress").w_full().px(16.0).pb(6.0).child(
+                Progress::new(*progress)
+                    .label("Syncing chats")
+                    .build(&t.kit),
+            ),
         );
+    }
+    if s.filter == ChatFilter::Archived && !s.search_active {
+        return sidebar
+            .child(archived_header(t))
+            .child(el().w_full().h(1.0).fill(t.separator))
+            .child(body);
     }
     sidebar
         .child(search_bar(s, t))
@@ -104,16 +114,12 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
     row()
         .key("sidebar-header")
         .w_full()
-        .h(60.0)
-        .pl(18.0)
-        .pr(10.0)
-        .gap(10.0)
+        .h(56.0)
+        .pl(16.0)
+        .pr(8.0)
+        .gap(8.0)
         .center_y()
-        .child(
-            text("WhatsApp")
-                .font(typo::TITLE)
-                .color(t.text),
-        )
+        .child(text("WhatsApp").font(typo::TITLE).color(t.text))
         .child(connection_pill(&s.connection, t))
         .child(el().grow(1.0))
         .child(el().key("open-switcher").child(switcher))
@@ -132,9 +138,10 @@ pub(crate) fn connection_label(state: &ConnectionState, t: &WhatsAppTheme) -> (S
         ConnectionState::Unlinked => ("Not linked".into(), t.text_secondary),
         ConnectionState::Linking => ("Linking".into(), t.warning),
         ConnectionState::Connecting => ("Connecting".into(), t.warning),
-        ConnectionState::Syncing { progress: Some(p) } => {
-            (format!("Syncing {:.0}%", p.clamp(0.0, 1.0) * 100.0), t.accent)
-        }
+        ConnectionState::Syncing { progress: Some(p) } => (
+            format!("Syncing {:.0}%", p.clamp(0.0, 1.0) * 100.0),
+            t.accent,
+        ),
         ConnectionState::Syncing { progress: None } => ("Syncing".into(), t.accent),
         ConnectionState::Connected => ("Online".into(), t.accent),
         ConnectionState::Disconnected { .. } => ("Offline".into(), t.danger),
@@ -149,18 +156,33 @@ fn connection_pill(state: &ConnectionState, t: &WhatsAppTheme) -> El {
     } else {
         label.clone()
     };
+    if matches!(state, ConnectionState::Connected) {
+        return el()
+            .key("connection-pill")
+            .role("status")
+            .label(format!("Connection: {label}"))
+            .help(label)
+            .size(16.0, 16.0)
+            .center()
+            .child(
+                el().size(8.0, 8.0)
+                    .radius(4.0)
+                    .fill(dot)
+                    .border(2.0, dot.alpha(0.25)),
+            );
+    }
     let mut pill = row()
         .key("connection-pill")
         .role(if disconnected { "button" } else { "status" })
         .label(format!("Connection: {label}"))
         .h(22.0)
-        .px(9.0)
+        .px(8.0)
         .gap(6.0)
         .center_y()
         .radius(11.0)
-        .fill(t.row_selected)
-        .child(el().size(7.0, 7.0).radius(3.5).fill(dot))
-        .child(text(shown).font(typo::META_STRONG).color(t.text_secondary));
+        .fill(dot.alpha(if t.dark { 0.16 } else { 0.12 }))
+        .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
+        .child(text(shown).font(typo::META_STRONG).color(dot));
     if let ConnectionState::Disconnected { reason } = state {
         pill = pill
             .focusable(true)
@@ -179,11 +201,16 @@ fn connection_pill(state: &ConnectionState, t: &WhatsAppTheme) -> El {
 }
 
 fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let input = TextInput::new(&s.search_input)
+    let mut input = TextInput::new(&s.search_input)
         .placeholder("Search or start a new chat")
         .label("Search chats and messages")
-        .leading_icon(&glyphs::SEARCH)
-        .clear_button()
+        .leading_icon(&glyphs::SEARCH);
+    if !s.search_input.text.is_empty() {
+        input = input.clear_button();
+    }
+    let input = input
+        .plain()
+        .height(36.0)
         .width(None)
         .on_edit(|s: &mut AppUiState| &mut s.search_input)
         .on_change(|s: &mut AppUiState, _tx| run_search(s))
@@ -215,7 +242,24 @@ fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
             _ => false,
         })
         .build(&t.kit);
-    el().key("sidebar-search").w_full().px(12.0).pb(8.0).child(input)
+    let focused = s.search_input.focused;
+    el().key("sidebar-search").w_full().px(12.0).pb(10.0).child(
+        el().w_full()
+            .h(36.0)
+            .px(4.0)
+            .center_y()
+            .radius(18.0)
+            .fill(if focused { t.sidebar } else { t.row_selected })
+            .border(
+                1.0,
+                if focused {
+                    t.accent.alpha(0.7)
+                } else {
+                    t.row_selected
+                },
+            )
+            .child(input),
+    )
 }
 
 fn run_search(s: &mut AppUiState) {
@@ -262,38 +306,155 @@ fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .label("Chat filters")
         .w_full()
         .px(12.0)
-        .pb(10.0)
+        .pb(12.0)
         .gap(6.0);
     for (filter, label, key) in FILTERS {
         let selected = s.filter == filter;
-        let label = match filter {
-            ChatFilter::Unread if unread_chats > 0 => format!("{label} {unread_chats}"),
-            _ => label.to_owned(),
+        let count = match filter {
+            ChatFilter::Unread if unread_chats > 0 => Some(unread_chats),
+            _ => None,
         };
-        let (fill, ink) = if selected {
-            (pill_selected_fill(t), pill_selected_ink(t))
+        let a11y = match count {
+            Some(n) => format!("{label} {n}"),
+            None => label.to_owned(),
+        };
+        let (fill, ink, edge) = if selected {
+            let fill = pill_selected_fill(t);
+            (fill, pill_selected_ink(t), fill)
         } else {
-            (t.row_selected, t.text_secondary)
+            (t.sidebar, t.text_secondary, t.separator)
         };
-        strip = strip.child(
-            row()
-                .key(key)
-                .role("tab")
-                .label(label.clone())
-                .focusable(true)
-                .h(28.0)
-                .px(12.0)
-                .center_y()
-                .radius(14.0)
-                .fill(fill)
-                .hover(if selected { fill } else { t.tok.hover })
-                .press(t.tok.press)
-                .press_on_down()
-                .on_press(move |s: &mut AppUiState| set_filter(s, filter))
-                .child(text(label).font(typo::LABEL).color(ink)),
-        );
+        let mut pill = row()
+            .key(key)
+            .role("tab")
+            .label(a11y)
+            .focusable(true)
+            .h(30.0)
+            .px(10.0)
+            .gap(5.0)
+            .center_y()
+            .radius(15.0)
+            .fill(fill)
+            .border(1.0, edge)
+            .cursor(rune::Cursor::Pointer)
+            .hover(if selected { fill } else { t.tok.hover })
+            .press(t.tok.press)
+            .press_on_down()
+            .on_press(move |s: &mut AppUiState| set_filter(s, filter))
+            .child(text(label).font(typo::LABEL).color(ink));
+        if let Some(n) = count {
+            let badge_fill = if selected { ink } else { t.accent };
+            pill = pill.child(
+                el().h(17.0)
+                    .min_w(17.0)
+                    .px(5.0)
+                    .center()
+                    .radius(8.5)
+                    .fill(badge_fill)
+                    .child(
+                        text(if n > 99 {
+                            "99+".to_owned()
+                        } else {
+                            n.to_string()
+                        })
+                        .font(typo::BADGE)
+                        .color(if selected { fill } else { t.sidebar }),
+                    ),
+            );
+        }
+        strip = strip.child(pill);
     }
     strip
+}
+
+fn archived_header(t: &WhatsAppTheme) -> El {
+    let back = IconButton::new(&BACK_ICON)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Back to chats")
+        .help("Back to chats")
+        .on_press_tx(|s: &mut AppUiState, tx| {
+            tx.instant();
+            set_filter(s, ChatFilter::All);
+        })
+        .build(&t.kit);
+    row()
+        .key("archived-header")
+        .w_full()
+        .h(52.0)
+        .pl(18.0)
+        .pr(16.0)
+        .gap(12.0)
+        .center_y()
+        .child(el().key("archived-back").w(AVATAR).center().child(back))
+        .child(text("Archived").font(typo::HEADING).color(t.text))
+}
+
+fn archived_entry(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
+    if s.filter != ChatFilter::All {
+        return None;
+    }
+    let archived = s.chats.iter().filter(|c| c.archived).count();
+    if archived == 0 {
+        return None;
+    }
+    let unread = s
+        .chats
+        .iter()
+        .filter(|c| c.archived && c.unread_count > 0)
+        .count();
+    let mut line = row()
+        .w_full()
+        .h(50.0)
+        .px(8.0)
+        .gap(12.0)
+        .center_y()
+        .radius(10.0)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .child(
+            el().size(AVATAR, 26.0)
+                .center()
+                .child(icon(&ARCHIVE_ICON, 24.0).color(t.accent)),
+        )
+        .child(
+            text("Archived")
+                .font(typo::ROW_TITLE)
+                .color(t.text)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        );
+    if unread > 0 {
+        line = line.child(
+            el().h(20.0).min_w(20.0).px(6.0).center().child(
+                text(unread.to_string())
+                    .font(typo::META_STRONG)
+                    .color(t.accent),
+            ),
+        );
+    }
+    Some(
+        el().key("archived-entry")
+            .role("button")
+            .label(if unread > 0 {
+                format!("Archived, {unread} unread")
+            } else {
+                "Archived".to_owned()
+            })
+            .focusable(true)
+            .press_on_return()
+            .press_on_down()
+            .cursor(rune::Cursor::Pointer)
+            .w_full()
+            .h(56.0)
+            .px(10.0)
+            .center_y()
+            .child(line)
+            .on_press_tx(|s: &mut AppUiState, tx| {
+                tx.instant();
+                set_filter(s, ChatFilter::Archived);
+            }),
+    )
 }
 
 fn pill_selected_fill(t: &WhatsAppTheme) -> Color {
@@ -330,7 +491,8 @@ pub fn visible_chat_indices(s: &AppUiState) -> Vec<usize> {
 
 fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
     let order = visible_chat_indices(s);
-    if order.is_empty() {
+    let archived = archived_entry(s, t);
+    if order.is_empty() && archived.is_none() {
         return empty_state(s, t);
     }
 
@@ -355,6 +517,7 @@ fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        .children(archived)
         .child(
             col()
                 .key("chat-rows")
@@ -375,7 +538,9 @@ fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
                         Some(chat) => {
                             let row_key = chat_row_key(chat);
                             let row_version = chat_row_version(s, chat, theme, scale, now);
-                            memo(row_key, row_version, || chat_row(s, chat, theme, scale, now))
+                            memo(row_key, row_version, || {
+                                chat_row(s, chat, theme, scale, now)
+                            })
                         }
                         None => el().h(ROW_HEIGHT),
                     },
@@ -397,6 +562,8 @@ fn chat_row_version(
     chat.initials.hash(&mut h);
     chat.avatar_path.hash(&mut h);
     chat.last_message_preview.hash(&mut h);
+    chat.last_sender.hash(&mut h);
+    chat.last_media.hash(&mut h);
     chat.last_message_ts.hash(&mut h);
     chat.last_message_outgoing.hash(&mut h);
     chat.last_receipt.hash(&mut h);
@@ -431,7 +598,10 @@ fn empty_state(s: &AppUiState, t: &WhatsAppTheme) -> El {
         (_, ChatFilter::All) => ("No chats yet", "Start a conversation from your phone."),
         (_, ChatFilter::Unread) => ("You're all caught up", "No unread chats."),
         (_, ChatFilter::Groups) => ("No groups", "Groups you join will show up here."),
-        (_, ChatFilter::Archived) => ("No archived chats", "Archive a chat to keep it out of the way."),
+        (_, ChatFilter::Archived) => (
+            "No archived chats",
+            "Archive a chat to keep it out of the way.",
+        ),
     };
     col()
         .key("chat-list-empty")
@@ -456,7 +626,11 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
     let unread = chat.unread_count > 0;
     let muted = chat.is_muted(now);
 
-    let time_color = if unread && !muted { t.accent } else { t.text_secondary };
+    let time_color = if unread && !muted {
+        t.accent
+    } else {
+        t.text_secondary
+    };
     let top = row()
         .w_full()
         .min_w(0.0)
@@ -464,7 +638,11 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         .center_y()
         .child(
             text(chat.title.clone())
-                .font(if unread { typo::ROW_TITLE_UNREAD } else { typo::ROW_TITLE })
+                .font(if unread {
+                    typo::ROW_TITLE_UNREAD
+                } else {
+                    typo::ROW_TITLE
+                })
                 .color(t.text)
                 .grow(1.0)
                 .shrink()
@@ -473,7 +651,11 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         )
         .child(
             text(short_timestamp(chat.last_message_ts, now))
-                .font(if unread { typo::META_STRONG } else { typo::META })
+                .font(if unread {
+                    typo::META_STRONG
+                } else {
+                    typo::META
+                })
                 .color(time_color),
         );
 
@@ -516,6 +698,21 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         {
             bottom = bottom.child(receipt_mark(receipt, t, 15.0));
         }
+        if chat.kind == ChatKind::Group
+            && !chat.last_message_outgoing
+            && let Some(sender) = chat.last_sender.as_deref()
+        {
+            bottom = bottom.child(
+                text(format!("{}:", crate::domain::first_name(sender)))
+                    .font(typo::UI_STRONG)
+                    .color(t.text_secondary)
+                    .max_w(140.0)
+                    .truncate(),
+            );
+        }
+        if let Some(media) = chat.last_media {
+            bottom = bottom.child(icon(media_glyph(media), 15.0).color(t.text_secondary));
+        }
         bottom = bottom.child(
             text(chat.last_message_preview.clone())
                 .font(typo::UI)
@@ -527,11 +724,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         );
     }
     if muted {
-        bottom = bottom.child(
-            icon(&MUTED, 15.0)
-                .color(t.text_secondary)
-                .help("Muted"),
-        );
+        bottom = bottom.child(icon(&MUTED, 15.0).color(t.text_secondary).help("Muted"));
     }
     if chat.pinned {
         bottom = bottom.child(icon(&PIN, 15.0).color(t.text_secondary).help("Pinned"));
@@ -589,6 +782,17 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         })
 }
 
+fn media_glyph(media: MediaPreview) -> &'static rune::Icon {
+    match media {
+        MediaPreview::Photo => &IMAGE_ICON,
+        MediaPreview::Video => &VIDEO_ICON,
+        MediaPreview::Voice => &glyphs::MIC,
+        MediaPreview::Audio => &MUSIC_ICON,
+        MediaPreview::Document => &DOCUMENT_ICON,
+        MediaPreview::Sticker => &STICKER_ICON,
+    }
+}
+
 pub fn typing_label(chat: &ChatSummary) -> Option<String> {
     match chat.typing_users.as_slice() {
         [] => None,
@@ -604,7 +808,9 @@ pub(crate) fn receipt_mark(receipt: ReceiptState, t: &WhatsAppTheme, size: f32) 
         ReceiptState::Pending => icon(&glyphs::CLOCK, size - 2.0)
             .color(t.text_secondary)
             .help("Sending"),
-        ReceiptState::Sent => icon(&TICK_SINGLE, size).color(t.text_secondary).help("Sent"),
+        ReceiptState::Sent => icon(&TICK_SINGLE, size)
+            .color(t.text_secondary)
+            .help("Sent"),
         ReceiptState::Delivered => icon(&TICK_DOUBLE, size)
             .color(t.text_secondary)
             .help("Delivered"),
@@ -616,7 +822,11 @@ pub(crate) fn receipt_mark(receipt: ReceiptState, t: &WhatsAppTheme, size: f32) 
 }
 
 pub(crate) fn unread_badge(count: u32, muted: bool, t: &WhatsAppTheme) -> El {
-    let label = if count > 999 { "999+".to_owned() } else { count.to_string() };
+    let label = if count > 999 {
+        "999+".to_owned()
+    } else {
+        count.to_string()
+    };
     let (fill, ink) = if muted {
         (t.text_secondary, t.sidebar)
     } else {
@@ -656,6 +866,8 @@ mod tests {
             avatar_path: None,
             initials: title.chars().take(1).collect(),
             last_message_preview: format!("Last message from {title}"),
+            last_sender: None,
+            last_media: None,
             last_message_ts: ts,
             last_message_outgoing: false,
             last_receipt: None,
@@ -698,11 +910,20 @@ mod tests {
     fn virtualizes_a_thousand_chats() {
         let mut s = state_with_chats();
         s.chats = (0..1_000)
-            .map(|i| chat(&format!("c{i}@s.whatsapp.net"), &format!("Chat {i}"), 1_700_000_000 - i))
+            .map(|i| {
+                chat(
+                    &format!("c{i}@s.whatsapp.net"),
+                    &format!("Chat {i}"),
+                    1_700_000_000 - i,
+                )
+            })
             .collect();
         let rt = runtime(s);
         assert!(rt.find("chat-c0@s.whatsapp.net").is_some());
-        assert!(rt.find("chat-c999@s.whatsapp.net").is_none(), "far rows stay unbuilt");
+        assert!(
+            rt.find("chat-c999@s.whatsapp.net").is_none(),
+            "far rows stay unbuilt"
+        );
     }
 
     #[test]

@@ -211,6 +211,7 @@ pub fn join_worker(timeout: Duration) {
 pub fn poll(s: &mut AppUiState, t: f64, tx: &mut Tx) -> bool {
     let mut changed = s.expire_toasts(t, tx);
     changed |= s.expire_highlight(t, tx);
+    changed |= s.lightbox_waiting.get();
     changed |= with_runtime(|rt| rt.poll(s, tx)).unwrap_or(false);
     apply_view_requests(s, tx);
     changed
@@ -274,7 +275,10 @@ pub fn on_visibility(s: &mut AppUiState, visible: bool, tx: &mut Tx) {
 pub fn on_close(s: &mut AppUiState, tx: &mut Tx) {
     let keep = with_runtime(|rt| {
         let hiding = std::mem::take(&mut rt.hiding);
-        let tray_shown = rt.tray.as_ref().is_some_and(|t| t.host_shown() != Some(false));
+        let tray_shown = rt
+            .tray
+            .as_ref()
+            .is_some_and(|t| t.host_shown() != Some(false));
         tray_shown && (hiding || s.settings.keep_running_in_tray)
     })
     .unwrap_or(false);
@@ -320,13 +324,16 @@ impl DesktopRuntime {
         changed |= self.sync_recording(s, tx);
         self.sync_typing(s, tx);
 
-
         if self.last_active_chat != s.active_chat {
             self.last_active_chat = s.active_chat.clone();
             if let (Some(chat), Some(n)) = (&s.active_chat, &self.notifier) {
                 n.clear_chat(chat);
             }
-            if let Some(chat) = s.active_chat.as_ref().and_then(|id| s.chats.iter().find(|c| &c.id == id)) {
+            if let Some(chat) = s
+                .active_chat
+                .as_ref()
+                .and_then(|id| s.chats.iter().find(|c| &c.id == id))
+            {
                 tx.scroll_into_view_in("chat-scroll", crate::ui::sidebar::chat_row_key(chat));
             }
         }
@@ -566,7 +573,9 @@ impl DesktopRuntime {
             return ui_changed;
         }
         let source = s.message(&chat, &id).and_then(|m| match &m.kind {
-            MessageKind::Audio { media, .. } => Some((media.status.clone(), media.local_path.clone())),
+            MessageKind::Audio { media, .. } => {
+                Some((media.status.clone(), media.local_path.clone()))
+            }
             MessageKind::Sticker {
                 media,
                 sound: Some(_),
@@ -779,7 +788,10 @@ mod tests {
         assert_eq!(restored.active_chat, Some(chat.clone()));
         assert_eq!(restored.filter, ChatFilter::Groups);
         assert_eq!(restored.composer_draft.text, "hello there");
-        assert_eq!(restored.drafts.get(&chat).map(String::as_str), Some("hello there"));
+        assert_eq!(
+            restored.drafts.get(&chat).map(String::as_str),
+            Some("hello there")
+        );
         assert!(restored.info_drawer_open);
         assert!(restored.settings_open);
         assert_eq!(restored.search_input.text, "ada");

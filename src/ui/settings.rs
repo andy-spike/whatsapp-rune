@@ -46,6 +46,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .pb(4.0)
         .child(appearance(s, t))
         .child(notifications(s, t))
+        .child(media(s, t))
         .child(desktop(s, t))
         .child(account(s, t));
 
@@ -125,47 +126,27 @@ fn notifications(s: &AppUiState, t: &WhatsAppTheme) -> El {
 }
 
 fn desktop(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let folder = s
-        .settings
-        .download_dir
-        .as_ref()
-        .map_or_else(|| "Downloads".to_owned(), |p| p.display().to_string());
-    section(t, "settings-desktop", "Desktop")
-        .child(setting_row(
-            t,
-            "set-tray",
-            "Keep running in system tray when window closes",
-            Some("Keep receiving messages and notifications in the background"),
-            Switch::new(s.settings.keep_running_in_tray).on_toggle(|s: &mut AppUiState| {
-                update_settings(s, |st| st.keep_running_in_tray = !st.keep_running_in_tray)
-            }),
-        ))
-        .child(setting_row(
-            t,
-            "set-autodl",
-            "Auto-download images",
-            Some("Download photos as soon as they arrive"),
-            Switch::new(s.settings.auto_download_images).on_toggle(|s: &mut AppUiState| {
-                update_settings(s, |st| st.auto_download_images = !st.auto_download_images)
-            }),
-        ))
-        .child(
-            row()
-                .key("settings-download-dir")
-                .w_full()
-                .gap(16.0)
-                .center_y()
-                .child(text("Save files to").font(BODY).color(t.text))
-                .child(el().grow(1.0))
-                .child(
-                    text(folder)
-                        .font(NOTE)
-                        .color(t.text_secondary)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
-                ),
-        )
+    section(t, "settings-desktop", "Desktop").child(setting_row(
+        t,
+        "set-tray",
+        "Keep running in the background",
+        Some("Stay connected after you close the window"),
+        Switch::new(s.settings.keep_running_in_tray).on_toggle(|s: &mut AppUiState| {
+            update_settings(s, |st| st.keep_running_in_tray = !st.keep_running_in_tray)
+        }),
+    ))
+}
+
+fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    section(t, "settings-media", "Media").child(setting_row(
+        t,
+        "set-autodl",
+        "Auto-download photos and voice messages",
+        Some("Download them as they arrive or scroll into view"),
+        Switch::new(s.settings.auto_download_images).on_toggle(|s: &mut AppUiState| {
+            update_settings(s, |st| st.auto_download_images = !st.auto_download_images)
+        }),
+    ))
 }
 
 fn account(s: &AppUiState, t: &WhatsAppTheme) -> El {

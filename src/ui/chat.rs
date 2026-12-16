@@ -28,7 +28,7 @@ use crate::ui::state::{
     AppUiState, ChatSearchState, ContextMenuState, ContextMenuTarget, DEFAULT_MESSAGE_PAGE_SIZE,
 };
 use crate::ui::typo;
-use crate::ui::widgets::{fnv1a, formatted_body, initials_of, photo_avatar};
+use crate::ui::widgets::{fnv1a, formatted_body, initials_of, photo_avatar, previewable_avatar};
 
 pub use crate::ui::widgets::identity_color;
 
@@ -72,12 +72,13 @@ pub fn chat_pane_view(
     };
     let scale = cx.env().scale;
     let (win_w, _) = cx.window_size();
-    let drawer_take = if s.info_drawer_open && is_drawer_inline(win_w) {
+    let drawer_take = if s.info_drawer_open && is_drawer_inline(s.settings.sidebar_width, win_w) {
         DRAWER_WIDTH + 1.0
     } else {
         0.0
     };
-    let chat_w = (win_w - sidebar_width(win_w) - 1.0 - drawer_take).max(240.0);
+    let chat_w =
+        (win_w - sidebar_width(s.settings.sidebar_width, win_w) - 1.0 - drawer_take).max(240.0);
     let pane_px = if chat_w < 520.0 {
         16.0
     } else if chat_w < 680.0 {
@@ -169,7 +170,7 @@ fn empty_state(t: &WhatsAppTheme) -> El {
         .child(badge)
         .child(text("WhatsApp for Desktop").font(typo::DISPLAY).color(t.text))
         .child(
-            text("Send and receive messages from your computer. Your phone stays the source of truth.")
+            text("Send and receive messages from your computer. Your chats stay in sync with your phone.")
                 .font(typo::UI)
                 .color(t.text_secondary)
                 .max_w(420.0)
@@ -200,7 +201,7 @@ fn header(
         .grow(1.0)
         .shrink()
         .gap(1.0)
-        .child(text(title).font(TITLE).color(t.text).truncate());
+        .child(text(title.clone()).font(TITLE).color(t.text).truncate());
     if !subtitle.is_empty() {
         info = info.child(
             text(subtitle)
@@ -223,14 +224,12 @@ fn header(
         .gap(12.0)
         .cursor(rune::Cursor::Pointer)
         .on_press_tx(toggle_info)
-        .child(photo_avatar(
-            s,
-            t,
-            chat_id.as_str(),
-            &initials,
+        .child(previewable_avatar(
+            photo_avatar(s, t, chat_id.as_str(), &initials, avatar_path, 40.0, scale)
+                .key("chat/avatar"),
+            chat_id,
             avatar_path,
-            40.0,
-            scale,
+            &title,
         ))
         .child(info);
 
@@ -444,9 +443,9 @@ fn group_subtitle(s: &AppUiState, chat_id: &ChatId) -> String {
         .iter()
         .take(5)
         .map(|p| {
-            p.name.clone().unwrap_or_else(|| {
-                p.id.as_str().split('@').next().unwrap_or("").to_owned()
-            })
+            p.name
+                .clone()
+                .unwrap_or_else(|| p.id.as_str().split('@').next().unwrap_or("").to_owned())
         })
         .collect();
     if info.participants.len() > 5 {
@@ -455,7 +454,11 @@ fn group_subtitle(s: &AppUiState, chat_id: &ChatId) -> String {
     if names.is_empty() {
         "No participants".into()
     } else {
-        format!("{} participants · {}", info.participants.len(), names.join(", "))
+        format!(
+            "{} participants · {}",
+            info.participants.len(),
+            names.join(", ")
+        )
     }
 }
 
@@ -550,6 +553,7 @@ fn timeline(
                 .growth(GrowthSpec::default())
                 .virtual_rows_version(version)
                 .on_visible_rows(move |s: &mut AppUiState, range| {
+                    let downloading = s.download_visible_media(&older_chat, range.clone());
                     if range.start <= 5
                         && !s.timeline_at_bottom
                         && s.has_more.get(&older_chat).copied() == Some(true)
@@ -559,7 +563,7 @@ fn timeline(
                         s.request_older_messages(&older_chat);
                         return true;
                     }
-                    false
+                    downloading
                 })
                 .virtual_rows(
                     count,
@@ -597,8 +601,7 @@ fn timeline(
                             media_max_w,
                             now,
                         };
-                        let row_version =
-                            message_row_version(s, msg, &ctx, new_day, continued);
+                        let row_version = message_row_version(s, msg, &ctx, new_day, continued);
                         memo(message_key(&msg.id), row_version, || {
                             message_row(s, msg, &ctx, new_day, continued)
                         })
@@ -629,7 +632,11 @@ fn timeline(
             .radius(18.0)
             .fill(t.header)
             .border(1.0, t.separator)
-            .shadow(2.0, 10.0, Color::BLACK.alpha(if t.dark { 0.35 } else { 0.16 }))
+            .shadow(
+                2.0,
+                10.0,
+                Color::BLACK.alpha(if t.dark { 0.35 } else { 0.16 }),
+            )
             .hover(t.row_selected)
             .press(t.tok.press)
             .cursor(rune::Cursor::Pointer)
@@ -734,6 +741,10 @@ fn message_row_version(
     ctx.own.hash(&mut h);
     (s.highlighted_message.as_ref() == Some(&msg.id)).hash(&mut h);
     (s.highlight_fading.as_ref() == Some(&msg.id)).hash(&mut h);
+    s.reaction_picker_for
+        .as_ref()
+        .is_some_and(|(c, i)| c == &msg.chat_id && i == &msg.id)
+        .hash(&mut h);
     let playing_this = s
         .playing_audio
         .as_ref()
@@ -962,7 +973,18 @@ fn message_row(
             stack = stack.child(reactions);
         }
 
-        let actions = (!msg.deleted).then(|| hover_actions(t, msg).group_opacity(0.0, 1.0));
+        let reacting = s
+            .reaction_picker_for
+            .as_ref()
+            .is_some_and(|(c, i)| c == &msg.chat_id && i == &msg.id);
+        let actions = (!msg.deleted).then(|| {
+            let bar = hover_actions(t, msg);
+            if reacting {
+                bar
+            } else {
+                bar.group_opacity(0.0, 1.0)
+            }
+        });
 
         let mut line = row()
             .w_full()
@@ -1014,29 +1036,33 @@ fn hover_actions(t: &WhatsAppTheme, msg: &MessageItem) -> El {
 
     let btn = |key: String, glyph: &'static Icon, label: &'static str| {
         el().key(key)
-            .size(26.0, 26.0)
-            .radius(13.0)
+            .size(24.0, 24.0)
+            .radius(12.0)
             .center()
             .role("button")
             .label(label)
             .help(label)
             .cursor(rune::Cursor::Pointer)
-            .hover(t.row_selected)
+            .hover(t.tok.hover)
             .press(t.tok.press)
             .preserve_focus_on_press(true)
-            .child(icon(glyph, 14.0).color(t.text_secondary))
+            .child(icon(glyph, 15.0).color(t.text_secondary))
     };
 
     row()
         .key(format!("hover-actions/{}", msg.id))
-        .h(30.0)
-        .px(3.0)
-        .gap(1.0)
+        .h(28.0)
+        .px(2.0)
+        .gap(0.0)
         .center_y()
-        .radius(15.0)
-        .fill(t.header)
-        .border(1.0, t.separator)
-        .shadow(1.0, 4.0, Color::BLACK.alpha(if t.dark { 0.30 } else { 0.12 }))
+        .radius(14.0)
+        .fill(t.bubble_incoming)
+        .border(1.0, t.bubble_border)
+        .shadow(
+            1.0,
+            6.0,
+            Color::BLACK.alpha(if t.dark { 0.30 } else { 0.08 }),
+        )
         .child(
             btn(format!("hover-react/{}", msg.id), &EMOJI_ICON, "React").on_press(
                 move |s: &mut AppUiState| {
@@ -1057,13 +1083,12 @@ fn hover_actions(t: &WhatsAppTheme, msg: &MessageItem) -> El {
         .child(
             btn(format!("hover-more/{}", msg.id), &MORE_ICON, "More actions").on_press_tx(
                 move |s: &mut AppUiState, tx| {
-                    let at = tx.press_point().map_or(
-                        PointerPress { x: 200.0, y: 200.0 },
-                        |pt| PointerPress {
+                    let at = tx
+                        .press_point()
+                        .map_or(PointerPress { x: 200.0, y: 200.0 }, |pt| PointerPress {
                             x: pt.window_x,
                             y: pt.window_y,
-                        },
-                    );
+                        });
                     s.context_menu = Some(ContextMenuState {
                         target: ContextMenuTarget::Message {
                             chat_id: chat_more.clone(),
@@ -1075,6 +1100,20 @@ fn hover_actions(t: &WhatsAppTheme, msg: &MessageItem) -> El {
             ),
         )
 }
+
+const TAIL_W: f32 = 8.0;
+
+static TAIL_IN: Icon = Icon {
+    name: "wa-tail-in",
+    view: 8.0,
+    body: r#"<path d="M0 0H8V8Z" fill="currentColor"/>"#,
+};
+
+static TAIL_OUT: Icon = Icon {
+    name: "wa-tail-out",
+    view: 8.0,
+    body: r#"<path d="M8 0H0V8Z" fill="currentColor"/>"#,
+};
 
 fn bubble(
     s: &AppUiState,
@@ -1092,9 +1131,10 @@ fn bubble(
     } else {
         t.bubble_incoming
     };
-    let corners = match (continued, msg.outgoing) {
-        (false, true) => [9.0, 2.0, 9.0, 9.0],
-        (false, false) => [2.0, 9.0, 9.0, 9.0],
+    let tailed = !continued && !sticker;
+    let corners = match (tailed, msg.outgoing) {
+        (true, true) => [9.0, 0.0, 9.0, 9.0],
+        (true, false) => [0.0, 9.0, 9.0, 9.0],
         _ => [9.0; 4],
     };
     let chat_id = msg.chat_id.clone();
@@ -1125,6 +1165,18 @@ fn bubble(
             1.5,
             Color::BLACK.alpha(if t.dark { 0.25 } else { 0.10 }),
         );
+    }
+    if tailed {
+        let (glyph, x) = if msg.outgoing {
+            (&TAIL_OUT, None)
+        } else {
+            (&TAIL_IN, Some(-TAIL_W))
+        };
+        let tail = icon(glyph, TAIL_W).color(fill).a11y_hidden();
+        b = b.child(match x {
+            Some(x) => tail.absolute(x, 0.0),
+            None => tail.pin(None, Some(0.0), Some(-TAIL_W), None),
+        });
     }
     if s.highlighted_message.as_ref() == Some(&msg.id) {
         b = b.outline(2.0, 2.0, t.accent);
@@ -1316,11 +1368,7 @@ fn receipt(t: &WhatsAppTheme, msg: &MessageItem) -> El {
                 .press_on_return()
                 .cursor(rune::Cursor::Pointer)
                 .child(icon(&RETRY_ICON, 12.0).color(t.danger))
-                .child(
-                    text("Retry")
-                        .font(typo::META_STRONG)
-                        .color(t.danger),
-                )
+                .child(text("Retry").font(typo::META_STRONG).color(t.danger))
                 .on_press(move |s: &mut AppUiState| {
                     s.dispatch(UiCommand::RetrySend {
                         chat: chat.clone(),

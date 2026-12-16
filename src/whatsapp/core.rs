@@ -252,7 +252,8 @@ impl Core {
     }
 
     pub fn storage_failures(&self) -> u64 {
-        self.storage_failures.load(std::sync::atomic::Ordering::SeqCst)
+        self.storage_failures
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn checked<T>(&self, result: Result<T, StorageError>) -> Option<T> {
@@ -439,7 +440,10 @@ impl Core {
             {
                 let mut pending_reads = lock(&self.pending_reads);
                 if let Some(batches) = pending_reads.remove(from) {
-                    pending_reads.entry(into.clone()).or_default().extend(batches);
+                    pending_reads
+                        .entry(into.clone())
+                        .or_default()
+                        .extend(batches);
                 }
             }
             {
@@ -458,9 +462,7 @@ impl Core {
                     .collect();
                 for (id, sender) in moved {
                     eph.wire_senders.remove(&(from.clone(), id.clone()));
-                    eph.wire_senders
-                        .entry((into.clone(), id))
-                        .or_insert(sender);
+                    eph.wire_senders.entry((into.clone(), id)).or_insert(sender);
                 }
             }
         }
@@ -472,8 +474,7 @@ impl Core {
             });
             self.refresh_preview(into);
             if moved_any
-                && let Some(mut messages) =
-                    self.checked(self.store.list_messages(into, None, 51))
+                && let Some(mut messages) = self.checked(self.store.list_messages(into, None, 51))
             {
                 let has_more = messages.len() > 50;
                 if has_more {
@@ -573,10 +574,7 @@ impl Core {
     pub fn blank_chat(&self, id: &ChatId) -> ChatSummary {
         let kind = jid::kind_of(id.as_str());
         let (title, avatar_path) = match kind {
-            crate::domain::ChatKind::Group => (
-                self.get_group(id).map(|g| g.subject),
-                None,
-            ),
+            crate::domain::ChatKind::Group => (self.get_group(id).map(|g| g.subject), None),
             crate::domain::ChatKind::Direct => {
                 let contact = self.contact(id.as_str());
                 (
@@ -593,6 +591,8 @@ impl Core {
             title,
             avatar_path,
             last_message_preview: String::new(),
+            last_sender: None,
+            last_media: None,
             last_message_ts: 0,
             last_message_outgoing: false,
             last_receipt: None,
@@ -700,6 +700,8 @@ impl Core {
                 None => {
                     summary.last_message_ts = 0;
                     summary.last_message_preview.clear();
+                    summary.last_sender = None;
+                    summary.last_media = None;
                     summary.last_message_outgoing = false;
                     summary.last_receipt = None;
                 }
@@ -830,9 +832,27 @@ impl Core {
 
     pub fn avatar_path(&self, chat: &ChatId, pic_id: &str) -> PathBuf {
         let stem = cache_hash("avatar", chat.as_str(), pic_id);
-        self.media_dir
-            .join("avatars")
-            .join(format!("{stem}.jpg"))
+        self.media_dir.join("avatars").join(format!("{stem}.jpg"))
+    }
+
+    pub fn current_avatar(&self, chat: &ChatId) -> Option<PathBuf> {
+        self.get_chat(chat)
+            .and_then(|c| c.avatar_path)
+            .or_else(|| self.contact(chat.as_str()).and_then(|c| c.avatar_path))
+            .filter(|p| p.is_file())
+    }
+
+    pub fn full_avatar_ready(&self, chat: &ChatId, full: PathBuf) {
+        if self.current_avatar(chat).is_none() {
+            self.set_avatar(chat, Some(full));
+            return;
+        }
+        if let Some(summary) = self.get_chat(chat) {
+            self.emit(BackendEvent::ChatUpserted(summary));
+        }
+        if let Some(contact) = self.contact(chat.as_str()) {
+            self.emit(BackendEvent::ContactInfoLoaded(contact));
+        }
     }
 
     pub fn set_avatar(&self, chat: &ChatId, path: Option<PathBuf>) {
@@ -981,6 +1001,8 @@ pub fn set_last(chat: &mut ChatSummary, message: &MessageItem) {
     } else {
         message.kind.preview()
     };
+    chat.last_sender = crate::domain::last_sender_of(message);
+    chat.last_media = crate::domain::MediaPreview::of(message);
     chat.last_message_ts = message.timestamp;
     chat.last_message_outgoing = message.outgoing;
     chat.last_receipt = message.outgoing.then_some(message.receipt);

@@ -22,7 +22,9 @@ use super::core::{ChatFlags, Core, lock};
 use super::ingest::{self, Signal};
 use super::{actions, outgoing};
 use crate::bridge::{BackendEvent, OutgoingMediaKind, UiCommand, WorkerBridge};
-use crate::domain::{AuthPrompt, ChatFilter, ChatId, ConnectionState, MessageCursor, MessageId};
+use crate::domain::{
+    AuthPrompt, ChatFilter, ChatId, ConnectionState, MessageCursor, MessageId, full_avatar_path,
+};
 use crate::storage::{ChatStore, StagedHistoryKey, StagedHistoryMeta};
 
 const SYNC_IDLE: Duration = Duration::from_secs(20);
@@ -31,6 +33,7 @@ const OUTBOX_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const AVATAR_CONCURRENCY: usize = 4;
 const DOWNLOAD_CONCURRENCY: usize = 3;
+const PRIORITY_CONCURRENCY: usize = 4;
 const AVATAR_BATCH_LIMIT: usize = 80;
 
 struct Forward(mpsc::UnboundedSender<Arc<Event>>);
@@ -212,13 +215,15 @@ struct Worker {
     tasks: JoinSet<()>,
     downloads: Downloads,
     remote_history_in_flight: Arc<Mutex<HashMap<ChatId, RemoteHistoryRequest>>>,
-    avatar_checked: Arc<Mutex<HashSet<ChatId>>>,
+    avatar_checked: Arc<Mutex<HashSet<(ChatId, bool)>>>,
     avatar_in_flight: Arc<Mutex<HashSet<(ChatId, bool)>>>,
     group_info_in_flight: Arc<Mutex<HashSet<ChatId>>>,
     pairing_in_flight: Arc<AtomicBool>,
     latest_search_request: Arc<AtomicU64>,
     avatar_permits: Arc<Semaphore>,
     download_permits: Arc<Semaphore>,
+    priority_avatar_permits: Arc<Semaphore>,
+    priority_download_permits: Arc<Semaphore>,
     online: bool,
     open_chat: Option<ChatId>,
 }
@@ -233,6 +238,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     core.emit(BackendEvent::SettingsLoaded(core.settings()));
     recover_staged_chunks(&core);
     core.load_chats(ChatFilter::All);
+    core.load_chats(ChatFilter::Archived);
 
     let (signals, mut signal_rx) = mpsc::unbounded_channel();
     let mut worker = Worker {
@@ -251,6 +257,8 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         latest_search_request: Arc::new(AtomicU64::new(0)),
         avatar_permits: Arc::new(Semaphore::new(AVATAR_CONCURRENCY)),
         download_permits: Arc::new(Semaphore::new(DOWNLOAD_CONCURRENCY)),
+        priority_avatar_permits: Arc::new(Semaphore::new(PRIORITY_CONCURRENCY)),
+        priority_download_permits: Arc::new(Semaphore::new(PRIORITY_CONCURRENCY)),
         online: false,
         open_chat: None,
     };
@@ -527,7 +535,11 @@ impl Worker {
         }
         actions::mark_downloading(&self.core, &chat, &message_id, auto);
         let downloads = self.downloads.clone();
-        let permits = self.download_permits.clone();
+        let permits = if auto {
+            self.download_permits.clone()
+        } else {
+            self.priority_download_permits.clone()
+        };
         let job = actions::download(self.core.clone(), self.client(), chat, message_id, auto);
         self.tasks.spawn(async move {
             let _permit = permits.acquire_owned().await;
@@ -541,22 +553,28 @@ impl Worker {
             return;
         };
         if !force {
-            let has_file = self
-                .core
-                .get_chat(&chat)
-                .and_then(|c| c.avatar_path)
-                .is_some_and(|p| p.is_file());
-            if has_file || !lock(&self.avatar_checked).insert(chat.clone()) {
+            let has_file = self.core.current_avatar(&chat).is_some_and(|p| {
+                if full {
+                    full_avatar_path(&p).is_file()
+                } else {
+                    p.is_file()
+                }
+            });
+            if has_file || !lock(&self.avatar_checked).insert((chat.clone(), full)) {
                 return;
             }
         } else {
-            lock(&self.avatar_checked).insert(chat.clone());
+            lock(&self.avatar_checked).insert((chat.clone(), full));
         }
         if !lock(&self.avatar_in_flight).insert((chat.clone(), full)) {
             return;
         }
         let core = self.core.clone();
-        let permits = self.avatar_permits.clone();
+        let permits = if full {
+            self.priority_avatar_permits.clone()
+        } else {
+            self.avatar_permits.clone()
+        };
         let checked = self.avatar_checked.clone();
         let in_flight = self.avatar_in_flight.clone();
         self.tasks.spawn(async move {
@@ -564,10 +582,10 @@ impl Worker {
             if _permit.is_ok() {
                 let ok = actions::fetch_avatar(core, client, chat.clone(), full).await;
                 if !ok {
-                    lock(&checked).remove(&chat);
+                    lock(&checked).remove(&(chat.clone(), full));
                 }
             } else {
-                lock(&checked).remove(&chat);
+                lock(&checked).remove(&(chat.clone(), full));
             }
             lock(&in_flight).remove(&(chat, full));
         });
@@ -601,7 +619,7 @@ impl Worker {
                 break;
             }
             let has_file = chat.avatar_path.as_ref().is_some_and(|p| p.is_file());
-            let already = lock(&self.avatar_checked).contains(&chat.id)
+            let already = lock(&self.avatar_checked).contains(&(chat.id.clone(), false))
                 || lock(&self.avatar_in_flight).contains(&(chat.id.clone(), false));
             if has_file || already {
                 continue;
@@ -670,7 +688,8 @@ impl Worker {
             .map(|(chat, _)| chat)
             .collect();
         for chat in interrupted {
-            self.core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+            self.core
+                .emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
         }
     }
 
@@ -766,8 +785,7 @@ impl Worker {
         } = session;
         self.tasks.shutdown().await;
         self.fail_inflight_remote_history();
-        let stuck_downloads: Vec<(ChatId, MessageId)> =
-            lock(&self.downloads).drain().collect();
+        let stuck_downloads: Vec<(ChatId, MessageId)> = lock(&self.downloads).drain().collect();
         for (chat, id) in stuck_downloads {
             let chat = self.core.resolve_merged(&chat);
             let _ = self.core.checked(self.core.store.update_media(
@@ -859,10 +877,13 @@ impl Worker {
                 };
                 self.tasks
                     .spawn(actions::set_online(client.clone(), self.online));
-                self.tasks
-                    .spawn(actions::flush_pending_reads(self.core.clone(), client.clone()));
+                self.tasks.spawn(actions::flush_pending_reads(
+                    self.core.clone(),
+                    client.clone(),
+                ));
                 if let Some(chat) = self.open_chat.clone() {
-                    self.tasks.spawn(actions::subscribe_presence(client.clone(), chat.clone()));
+                    self.tasks
+                        .spawn(actions::subscribe_presence(client.clone(), chat.clone()));
                     self.queue_avatar(chat, true, false);
                 }
                 self.queue_missing_avatars(ChatFilter::All);
@@ -927,7 +948,10 @@ impl Worker {
             Signal::AutoDownload(chat, id) => self.download(chat, id, true),
             Signal::RefreshAvatar { chat, removed } => {
                 if removed {
-                    lock(&self.avatar_checked).remove(&chat);
+                    let mut checked = lock(&self.avatar_checked);
+                    checked.remove(&(chat.clone(), false));
+                    checked.remove(&(chat.clone(), true));
+                    drop(checked);
                     self.core.set_avatar(&chat, None);
                 } else {
                     self.queue_avatar(chat, false, true);
@@ -1067,7 +1091,10 @@ impl Worker {
                     self.tasks
                         .spawn(actions::subscribe_presence(client.clone(), chat.clone()));
                     if chat.as_str().ends_with("@g.us")
-                        && core.checked(core.store.get_group(&chat)).flatten().is_none()
+                        && core
+                            .checked(core.store.get_group(&chat))
+                            .flatten()
+                            .is_none()
                     {
                         let core_for_group = core.clone();
                         let chat_for_group = chat.clone();
@@ -1100,20 +1127,17 @@ impl Worker {
                 oldest_from_me,
                 oldest_timestamp,
                 count,
-            } => self.fetch_remote_history(
-                chat,
-                oldest_id,
-                oldest_from_me,
-                oldest_timestamp,
-                count,
-            ),
+            } => {
+                self.fetch_remote_history(chat, oldest_id, oldest_from_me, oldest_timestamp, count)
+            }
             UiCommand::Search {
                 request_id,
                 query,
                 chat,
                 limit,
             } => {
-                self.latest_search_request.store(request_id, Ordering::SeqCst);
+                self.latest_search_request
+                    .store(request_id, Ordering::SeqCst);
                 let latest = self.latest_search_request.clone();
                 self.spawn_blocking_read(move || {
                     if latest.load(Ordering::SeqCst) != request_id {
@@ -1215,10 +1239,20 @@ impl Worker {
                 self.enqueue(actions::mark_unread(core, client, chat));
             }
             UiCommand::SetPinned { chat, pinned } => {
-                self.enqueue(actions::set_flags(core, client, chat, ChatFlags::pinned(pinned)));
+                self.enqueue(actions::set_flags(
+                    core,
+                    client,
+                    chat,
+                    ChatFlags::pinned(pinned),
+                ));
             }
             UiCommand::SetMuted { chat, until } => {
-                self.enqueue(actions::set_flags(core, client, chat, ChatFlags::muted(until)));
+                self.enqueue(actions::set_flags(
+                    core,
+                    client,
+                    chat,
+                    ChatFlags::muted(until),
+                ));
             }
             UiCommand::SetArchived { chat, archived } => {
                 self.enqueue(actions::set_flags(
@@ -1249,6 +1283,7 @@ impl Worker {
                 self.queue_avatar(chat.clone(), true, false);
                 self.tasks.spawn(actions::group_info(core, client, chat));
             }
+            UiCommand::FetchFullAvatar { chat } => self.queue_avatar(chat, true, true),
             UiCommand::FetchContactInfo { user } => {
                 self.queue_avatar(ChatId::new(user.0.clone()), true, false);
                 self.tasks.spawn(actions::contact_info(core, client, user));

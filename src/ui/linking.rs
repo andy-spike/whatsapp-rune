@@ -152,12 +152,7 @@ fn instructions(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .color(t.text)
                 .wrap(),
         )
-        .child(
-            text("Settings → Linked Devices → Link a Device")
-                .font(typo::UI)
-                .color(t.text_secondary)
-                .wrap(),
-        )
+        .child(el().h(8.0))
         .child(list)
 }
 
@@ -243,9 +238,9 @@ fn waiting_panel(connection: &ConnectionState, t: &WhatsAppTheme) -> El {
         .child(Spinner::new().size(28.0).color(t.accent).build(&t.kit))
         .child(text(label).font(typo::UI).color(t.text_secondary))
         .child(
-            el().key("qr-retry").pt(4.0).child(
-                Button::new("Retry")
-                    .variant(ButtonVariant::Outline)
+            el().key("qr-retry").child(
+                Button::new("Try again")
+                    .variant(ButtonVariant::Ghost)
                     .on_press(|s: &mut AppUiState| s.dispatch(UiCommand::Connect))
                     .build(&t.kit),
             ),
@@ -314,7 +309,12 @@ fn phone_mode(s: &AppUiState, t: &WhatsAppTheme) -> El {
     col()
         .gap(14.0)
         .items_center()
-        .child(panel)
+        .child(
+            el().key("phone-mode-frame")
+                .h(QR_TARGET)
+                .center()
+                .child(panel),
+        )
         .child(mode_toggle("Use QR code instead", "use-qr", t, back_to_qr))
 }
 
@@ -342,7 +342,7 @@ fn phone_entry_panel(s: &AppUiState, auth: &AuthPrompt, t: &WhatsAppTheme) -> El
     let k = &t.kit;
     let digits = normalize_phone(&s.phone_input.text);
     let input = TextInput::new(&s.phone_input)
-        .placeholder("Country code + number (e.g. 15551234567)")
+        .placeholder("Country code and number")
         .label("Phone number")
         .leading(text("+").font(TextStyle::new(15.0, 500.0)).color(t.text_secondary))
         .large()

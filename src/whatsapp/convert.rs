@@ -1,21 +1,15 @@
 use whatsapp_rust::prelude::{MessageExt, wa};
 
-use crate::domain::{AppSettings, ChatSummary, MUTED_FOREVER, MediaMeta, MessageKind, StickerSound};
+use crate::domain::{
+    AppSettings, ChatSummary, MUTED_FOREVER, MediaMeta, MessageKind, StickerSound,
+};
 
 #[derive(Debug, PartialEq)]
 pub enum Content {
     Message(MessageKind),
-    Edit {
-        target: String,
-        body: String,
-    },
-    Revoke {
-        target: String,
-    },
-    Reaction {
-        target: String,
-        emoji: String,
-    },
+    Edit { target: String, body: String },
+    Revoke { target: String },
+    Reaction { target: String, emoji: String },
     Ignore,
 }
 
@@ -147,11 +141,13 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
 }
 
 fn sticker_sound(sticker: &wa::message::StickerMessage) -> Option<StickerSound> {
-    let Some(wa::message::sticker_message::Audio::AudioMessage(audio)) = sticker.audio.as_ref() else {
+    let Some(wa::message::sticker_message::Audio::AudioMessage(audio)) = sticker.audio.as_ref()
+    else {
         return None;
     };
     Some(StickerSound {
-        mime_type: non_empty(&audio.mimetype).unwrap_or_else(|| "audio/ogg; codecs=opus".to_owned()),
+        mime_type: non_empty(&audio.mimetype)
+            .unwrap_or_else(|| "audio/ogg; codecs=opus".to_owned()),
         duration_secs: audio.seconds,
     })
 }
@@ -329,7 +325,9 @@ mod tests {
         audio.seconds = Some(4);
         let mut sticker = wa::message::StickerMessage::default();
         sticker.mimetype = Some("image/webp".into());
-        sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(audio)));
+        sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+            audio,
+        )));
         let mut inner = wa::Message::default();
         inner.sticker_message = MessageField::some(sticker);
         let mut wrapper = wa::message::FutureProofMessage::default();
@@ -484,6 +482,8 @@ mod tests {
             avatar_path: None,
             initials: "A".into(),
             last_message_preview: String::new(),
+            last_sender: None,
+            last_media: None,
             last_message_ts: 0,
             last_message_outgoing: false,
             last_receipt: None,

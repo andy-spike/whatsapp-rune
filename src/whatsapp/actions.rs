@@ -19,7 +19,7 @@ use crate::bridge::BackendEvent;
 use crate::domain::{
     ChatId, ChatKind, ContactInfo, GroupInfo, GroupParticipant, MUTED_FOREVER, MediaMeta,
     MediaStatus, MessageId, MessageItem, MessageKind, PresenceState, Reaction, ReceiptState,
-    UserId,
+    UserId, full_avatar_path,
 };
 
 async fn run_remote<F, Fut>(
@@ -114,7 +114,10 @@ pub async fn fetch_remote_history(
     let chat_jid = match jid_of(chat.as_str()) {
         Ok(jid) => jid,
         Err(error) => {
-            core.error(Some(chat.clone()), format!("Could not load older messages: {error}"));
+            core.error(
+                Some(chat.clone()),
+                format!("Could not load older messages: {error}"),
+            );
             core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
             return None;
         }
@@ -133,7 +136,10 @@ pub async fn fetch_remote_history(
     {
         Ok(request_id) => Some(request_id),
         Err(error) => {
-            core.error(Some(chat.clone()), format!("Could not load older messages: {error}"));
+            core.error(
+                Some(chat.clone()),
+                format!("Could not load older messages: {error}"),
+            );
             core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
             None
         }
@@ -246,7 +252,10 @@ pub async fn edit(
     text: String,
 ) {
     let chat = core.resolve_merged(&chat);
-    let Some(message) = core.get_message(&chat, &id).filter(|m| m.outgoing && !m.deleted) else {
+    let Some(message) = core
+        .get_message(&chat, &id)
+        .filter(|m| m.outgoing && !m.deleted)
+    else {
         return;
     };
     if message.timestamp > 0 && now().saturating_sub(message.timestamp) > EDIT_WINDOW_SECS {
@@ -259,7 +268,9 @@ pub async fn edit(
         }
         _ => return core.error(Some(chat), "This message cannot be edited"),
     };
-    let old_raw = core.checked(core.store.get_raw_message(&chat, &id)).flatten();
+    let old_raw = core
+        .checked(core.store.get_raw_message(&chat, &id))
+        .flatten();
     let content = match &message.kind {
         MessageKind::Text(_) => Some(wa::Message::text(text.as_str())),
         MessageKind::Image { .. } | MessageKind::Video { .. } => {
@@ -557,16 +568,22 @@ pub fn mark_unread(
             lock(&core.pending_unreads).insert(chat.clone());
             return offline(&core, &chat, "mark the chat unread");
         };
-        let ok = run_remote(&core, Some(client), &chat, "mark the chat unread", |client| {
-            let chat = chat.clone();
-            async move {
-                client
-                    .chat_actions()
-                    .mark_chat_as_read(&jid_of(chat.as_str())?, false, None)
-                    .await
-                    .map_err(|e| e.to_string())
-            }
-        })
+        let ok = run_remote(
+            &core,
+            Some(client),
+            &chat,
+            "mark the chat unread",
+            |client| {
+                let chat = chat.clone();
+                async move {
+                    client
+                        .chat_actions()
+                        .mark_chat_as_read(&jid_of(chat.as_str())?, false, None)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            },
+        )
         .await;
         let chat = core.resolve_merged(&chat);
         if ok {
@@ -808,7 +825,10 @@ fn media_status(
     if core.checked(core.store.update_media(chat, id, &status, path, None)) != Some(true) {
         return;
     }
-    if let Some(media) = core.get_message(chat, id).and_then(|m| m.kind.media().cloned()) {
+    if let Some(media) = core
+        .get_message(chat, id)
+        .and_then(|m| m.kind.media().cloned())
+    {
         core.emit(BackendEvent::MediaUpdated {
             chat: chat.clone(),
             message_id: id.clone(),
@@ -840,7 +860,8 @@ impl ProgressWriter {
         media: &MediaMeta,
         path: &std::path::Path,
     ) -> Result<Self, String> {
-        let inner = std::fs::File::create(path.with_extension("part")).map_err(|e| e.to_string())?;
+        let inner =
+            std::fs::File::create(path.with_extension("part")).map_err(|e| e.to_string())?;
         let mut downloading = media.clone();
         downloading.status = MediaStatus::Downloading(0.0);
         Ok(Self {
@@ -915,7 +936,11 @@ pub fn mark_downloading(core: &Core, chat: &ChatId, id: &MessageId, auto: bool) 
     if message.kind.files_present() {
         return;
     }
-    if auto && media.size_bytes.is_some_and(|size| size > AUTO_DOWNLOAD_MAX_BYTES) {
+    if auto
+        && media
+            .size_bytes
+            .is_some_and(|size| size > AUTO_DOWNLOAD_MAX_BYTES)
+    {
         return;
     }
     if media.status == MediaStatus::Downloading(0.0) {
@@ -1153,9 +1178,21 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
     };
     match lookup {
         ProfilePictureLookup::Found(pic) => {
-            let path = core.avatar_path(&chat, &pic.id);
+            let preview = core.avatar_path(&chat, &pic.id);
+            let path = if full {
+                full_avatar_path(&core.current_avatar(&chat).unwrap_or(preview))
+            } else {
+                preview
+            };
+            let finish = |path: std::path::PathBuf| {
+                if full {
+                    core.full_avatar_ready(&chat, path);
+                } else {
+                    core.set_avatar(&chat, Some(path));
+                }
+            };
             if path.is_file() {
-                core.set_avatar(&chat, Some(path));
+                finish(path);
                 return true;
             }
             let response = match client
@@ -1197,13 +1234,13 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
             if let Err(error) = tokio::fs::rename(&partial, &path).await {
                 let _ = tokio::fs::remove_file(&partial).await;
                 if path.is_file() {
-                    core.set_avatar(&chat, Some(path));
+                    finish(path);
                     return true;
                 }
                 tracing::warn!(%error, "could not finalize avatar cache file");
                 return false;
             }
-            core.set_avatar(&chat, Some(path));
+            finish(path);
             true
         }
         ProfilePictureLookup::NotFound => {
@@ -1211,9 +1248,8 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
             true
         }
         ProfilePictureLookup::Unchanged => core
-            .get_chat(&chat)
-            .and_then(|c| c.avatar_path)
-            .is_some_and(|p| p.is_file()),
+            .current_avatar(&chat)
+            .is_some_and(|p| !full || full_avatar_path(&p).is_file()),
         ProfilePictureLookup::NotAuthorized | _ => true,
     }
 }
@@ -1256,7 +1292,12 @@ mod progress_tests {
             last_emitted_at: Instant::now() - Duration::from_millis(100),
             last_emitted_pct: 0.0,
         };
-        let chunks = [vec![1u8; 300], vec![2u8; 100], vec![3u8; 200], vec![4u8; 100]];
+        let chunks = [
+            vec![1u8; 300],
+            vec![2u8; 100],
+            vec![3u8; 200],
+            vec![4u8; 100],
+        ];
         writer.write_all(&chunks[0]).unwrap();
         writer.write_all(&chunks[1]).unwrap();
         std::thread::sleep(Duration::from_millis(70));

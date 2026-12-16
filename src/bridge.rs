@@ -147,6 +147,9 @@ pub enum UiCommand {
     FetchContactInfo {
         user: UserId,
     },
+    FetchFullAvatar {
+        chat: ChatId,
+    },
 
     LoadSettings,
     UpdateSettings(AppSettings),

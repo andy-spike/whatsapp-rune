@@ -1,16 +1,16 @@
 use std::path::{Path, PathBuf};
 
 use rune::tok::TextStyle;
-use rune::{Color, El, Icon, Image, Key, LoopSpec, SurfaceFit, col, el, icon, row, text};
-use rune_kit::{PreviewFrame, Spinner, glyphs};
+use rune::{Color, El, Icon, Image, LoopSpec, ScrollSpec, SurfaceFit, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, Dialog, Spinner, Stage, glyphs};
 
 use crate::domain::{MediaMeta, MediaStatus, MessageItem, MessageKind};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{
     DOCUMENT_ICON, DOWNLOAD_ICON, IMAGE_ICON, MESSAGE_TEXT, PAUSE_ICON, PLAY_ICON, RETRY_ICON,
-    SEND_ICON, SPEAKER_ICON, format_duration, format_file_size, render_formatted_text,
+    SEND_ICON, SPEAKER_ICON, format_duration, format_file_size,
 };
-use crate::ui::state::{AppUiState, LightboxState, VoiceRecordingAction};
+use crate::ui::state::{AppUiState, LightboxPreview, LightboxState, VoiceRecordingAction};
 use crate::ui::typo;
 use crate::ui::widgets::{fnv1a, formatted_body, icon_disc, open_external};
 
@@ -27,7 +27,6 @@ const BADGE: TextStyle = TextStyle::new(8.5, 700.0);
 const TIMER: TextStyle = TextStyle::new(15.0, 500.0);
 
 pub const LIGHTBOX_KEY: &str = "lightbox";
-pub const LIGHTBOX_CLOSE_KEY: &str = "lightbox-close";
 pub const LIGHTBOX_OPEN_KEY: &str = "lightbox-open";
 pub const VOICE_BAR_KEY: &str = "voice-bar";
 pub const VOICE_CANCEL_KEY: &str = "voice-cancel";
@@ -91,9 +90,15 @@ pub fn rich_media_body_scaled(
             caption,
             card_w,
         ),
-        MessageKind::Sticker { media, sound } => {
-            sticker_frame(msg, s, t, media, sound.is_some(), scale, STICKER_MAX.min(media_w))
-        }
+        MessageKind::Sticker { media, sound } => sticker_frame(
+            msg,
+            s,
+            t,
+            media,
+            sound.is_some(),
+            scale,
+            STICKER_MAX.min(media_w),
+        ),
         MessageKind::Text(body) | MessageKind::System(body) => formatted_body(t, body),
         MessageKind::Unavailable => row()
             .key(format!("unavailable/{}", msg.id))
@@ -125,6 +130,12 @@ fn download(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
     }
 }
 
+fn download_and_play(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
+    let chat = msg.chat_id.clone();
+    let message_id = msg.id.clone();
+    move |s: &mut AppUiState| s.download_and_play(chat.clone(), message_id.clone())
+}
+
 fn is_playing(s: &AppUiState, msg: &MessageItem) -> bool {
     s.playing_audio
         .as_ref()
@@ -134,13 +145,11 @@ fn is_playing(s: &AppUiState, msg: &MessageItem) -> bool {
 fn toggle_playback(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
     let this = (msg.chat_id.clone(), msg.id.clone());
     move |s: &mut AppUiState| {
+        s.play_when_ready = None;
         if s.playing_audio.as_ref() == Some(&this) {
             s.audio_paused = !s.audio_paused;
         } else {
-            s.playing_audio = Some(this.clone());
-            s.audio_paused = false;
-            s.audio_position_secs = 0.0;
-            s.audio_progress = 0.0;
+            s.start_playback(this.clone());
         }
     }
 }
@@ -155,7 +164,12 @@ fn ready_path<'a>(s: &AppUiState, media: &'a MediaMeta) -> Option<&'a PathBuf> {
     }
 }
 
-pub(crate) fn load_image_scaled(s: &AppUiState, path: &Path, size_pt: f32, scale: f32) -> Option<Image> {
+pub(crate) fn load_image_scaled(
+    s: &AppUiState,
+    path: &Path,
+    size_pt: f32,
+    scale: f32,
+) -> Option<Image> {
     let cache = s.image_cache.as_ref()?;
     let image = cache.file_scaled(path, size_pt, scale);
     s.pin_image(&image);
@@ -164,7 +178,7 @@ pub(crate) fn load_image_scaled(s: &AppUiState, path: &Path, size_pt: f32, scale
 
 fn load_image_full(s: &AppUiState, path: &Path) -> Option<Image> {
     let cache = s.image_cache.as_ref()?;
-    let image = cache.file(path, 1024.0, 2.0);
+    let image = cache.file_scaled(path, 1600.0, 2.0);
     s.pin_image(&image);
     Some(image)
 }
@@ -222,7 +236,6 @@ fn status_overlay(
     };
     let caption = match &media.status {
         MediaStatus::Failed(_) => Some("Couldn't download".to_string()),
-        MediaStatus::NotDownloaded => media.size_bytes.map(format_file_size),
         _ => None,
     };
     let label_color = if on_dark {
@@ -247,6 +260,8 @@ fn frame(t: &WhatsAppTheme, key: String, (w, h): (f32, f32)) -> El {
         .border(1.0, t.bubble_border)
 }
 
+const PREVIEW_BLUR: f32 = 22.0;
+
 fn photo_layer(image: &Image, fit: SurfaceFit) -> El {
     el().absolute(0.0, 0.0)
         .w_full()
@@ -254,20 +269,44 @@ fn photo_layer(image: &Image, fit: SurfaceFit) -> El {
         .pixels_fit(image.pixels(), fit)
 }
 
+fn blurred_layer(image: &Image, fit: SurfaceFit) -> El {
+    photo_layer(image, fit).blur(PREVIEW_BLUR).scale(1.12)
+}
+
+pub(crate) fn displayed_dimensions(path: &Path) -> Option<[u32; 2]> {
+    use image::ImageDecoder;
+    use image::metadata::Orientation;
+    let mut decoder = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let (w, h) = decoder.dimensions();
+    let turned = matches!(
+        decoder.orientation().unwrap_or(Orientation::NoTransforms),
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    );
+    (w > 0 && h > 0).then_some(if turned { [h, w] } else { [w, h] })
+}
+
 fn open_lightbox(
     msg: &MessageItem,
     path: PathBuf,
     caption: Option<String>,
+    preview: LightboxPreview,
 ) -> impl Fn(&mut AppUiState) + 'static {
-    let chat_id = msg.chat_id.clone();
-    let message_id = msg.id.clone();
+    let mut base = LightboxState::for_message(msg, path, caption);
+    base.preview = Some(preview);
     move |s: &mut AppUiState| {
-        s.open_lightbox(LightboxState {
-            chat_id: chat_id.clone(),
-            message_id: message_id.clone(),
-            path: path.clone(),
-            caption: caption.clone(),
-        });
+        let mut state = base.clone();
+        if let Some(size) = displayed_dimensions(&state.path) {
+            state.natural = Some(size);
+        }
+        s.open_lightbox(state);
     }
 }
 
@@ -293,6 +332,7 @@ fn image_frame(
     let mut tile = frame(t, format!("media/{}", msg.id), size);
     let overlay = status_overlay(s, msg, t, media, image.is_some());
     match &image {
+        Some(img) if ready.is_none() => tile = tile.child(blurred_layer(img, fit)),
         Some(img) => tile = tile.child(photo_layer(img, fit)),
         None if overlay.is_none() => {
             tile = tile.child(icon(&IMAGE_ICON, 40.0).color(t.text_secondary.alpha(0.55)));
@@ -315,7 +355,16 @@ fn image_frame(
             .role("button")
             .label("View photo")
             .cursor(rune::Cursor::Pointer)
-            .on_press(open_lightbox(msg, path, caption.clone()));
+            .on_press(open_lightbox(
+                msg,
+                path.clone(),
+                caption.clone(),
+                LightboxPreview {
+                    path,
+                    size_pt: max_w.max(IMAGE_MAX.1),
+                    scale,
+                },
+            ));
     } else if matches!(
         media.status,
         MediaStatus::NotDownloaded | MediaStatus::Failed(_)
@@ -431,15 +480,20 @@ fn video_frame(
         (180.0f32.min(max_w), 110.0),
     );
     let mut tile = frame(t, format!("media/{}", msg.id), size).fill(Color::BLACK.alpha(0.82));
+    let ready = ready_path(s, media).cloned();
     if let Some(img) = &poster {
-        tile = tile.child(photo_layer(img, fit)).child(
+        let layer = if ready.is_some() {
+            photo_layer(img, fit)
+        } else {
+            blurred_layer(img, fit)
+        };
+        tile = tile.child(layer).child(
             el().absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
                 .fill(Color::BLACK.alpha(0.18)),
         );
     }
-    let ready = ready_path(s, media).cloned();
     tile = match status_overlay(s, msg, t, media, true) {
         Some(overlay) => tile.child(overlay),
         None => tile.child(
@@ -474,11 +528,13 @@ fn video_frame(
         None if matches!(
             media.status,
             MediaStatus::NotDownloaded | MediaStatus::Failed(_)
-        ) => tile
-            .role("button")
-            .label("Download video")
-            .cursor(rune::Cursor::Pointer)
-            .on_press(download(msg)),
+        ) =>
+        {
+            tile.role("button")
+                .label("Download video")
+                .cursor(rune::Cursor::Pointer)
+                .on_press(download(msg))
+        }
         None => tile,
     }
 }
@@ -534,16 +590,28 @@ fn audio_play_button(
             .child(Spinner::new().size(18.0).color(ink).build(&t.kit)),
         _ if ready => {
             let glyph = if playing { &PAUSE_ICON } else { &PLAY_ICON };
-            icon_disc(key, 44.0, if playing { "Pause" } else { "Play" }, glyph, 22.0, ink)
-                .fill(fill)
-                .on_press(toggle_playback(msg))
-        }
-        MediaStatus::Failed(_) => icon_disc(key, 44.0, "Retry download", &RETRY_ICON, 18.0, t.danger)
-            .fill(t.danger.alpha(0.14))
-            .on_press(download(msg)),
-        _ => icon_disc(key, 44.0, "Download", &DOWNLOAD_ICON, 18.0, ink)
+            icon_disc(
+                key,
+                44.0,
+                if playing { "Pause" } else { "Play" },
+                glyph,
+                22.0,
+                ink,
+            )
             .fill(fill)
-            .on_press(download(msg)),
+            .on_press(toggle_playback(msg))
+        }
+        MediaStatus::Failed(_) => {
+            icon_disc(key, 44.0, "Retry download", &RETRY_ICON, 18.0, t.danger)
+                .fill(t.danger.alpha(0.14))
+                .on_press(download_and_play(msg))
+        }
+        _ if ptt => icon_disc(key, 44.0, "Play", &PLAY_ICON, 22.0, ink)
+            .fill(fill)
+            .on_press(download_and_play(msg)),
+        _ => icon_disc(key, 44.0, "Download and play", &DOWNLOAD_ICON, 18.0, ink)
+            .fill(fill)
+            .on_press(download_and_play(msg)),
     }
 }
 
@@ -611,7 +679,7 @@ fn audio_card(
             .unwrap_or_else(|| "--:--".into())
     };
     let meta_label = match media.size_bytes {
-        Some(size) if !ready => format!("{length} · {}", format_file_size(size)),
+        Some(size) if !ready && !ptt => format!("{length} · {}", format_file_size(size)),
         _ => length,
     };
     let meta = text(meta_label).font(META).color(t.bubble_meta);
@@ -629,7 +697,15 @@ fn audio_card(
         .center_y()
         .py(3.0)
         .child(button)
-        .child(col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(wave).child(meta_row))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(3.0)
+                .child(wave)
+                .child(meta_row),
+        )
 }
 
 pub fn extension_badge(file_name: &str, mime: &str) -> String {
@@ -675,7 +751,12 @@ fn document_card(
             .center()
             .border(1.5, t.text_secondary.alpha(0.55))
             .label("Downloading")
-            .child(Spinner::new().size(14.0).color(t.text_secondary).build(&t.kit)),
+            .child(
+                Spinner::new()
+                    .size(14.0)
+                    .color(t.text_secondary)
+                    .build(&t.kit),
+            ),
         _ if ready.is_some() => row()
             .key(format!("document-open/{}", msg.id))
             .h(28.0)
@@ -742,130 +823,210 @@ fn document_card(
     card
 }
 
-const ZOOM_STEP: f32 = std::f32::consts::SQRT_2;
-const ZOOM_MAX: f32 = 8.0;
-
-fn adjust_zoom(s: &mut AppUiState, f: impl FnOnce(f32) -> f32) {
-    s.lightbox_zoom = f(s.lightbox_zoom).clamp(1.0, ZOOM_MAX);
-}
-
 pub(crate) fn close_lightbox(s: &mut AppUiState) {
     s.close_lightbox();
 }
 
-fn lightbox_top_bar(path: &Path) -> El {
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let top_btn = |key: &str, label: &str, glyph: &'static Icon| {
-        icon_disc(key, 36.0, label, glyph, 18.0, Color::WHITE).fill(Color::WHITE.alpha(0.10))
+const AVATAR_FULL_SIDE: f32 = 640.0;
+
+enum LightboxImage {
+    Ready(Image),
+    Placeholder(Image),
+    Loading,
+    Failed,
+}
+
+fn lightbox_image(s: &AppUiState, lb: &LightboxState) -> LightboxImage {
+    let decoded = |path: &Path| {
+        if !path.is_file() {
+            return None;
+        }
+        load_image_full(s, path)
     };
+    let full = decoded(&lb.path);
+    if let Some(image) = full.as_ref().filter(|i| i.size().is_some()) {
+        return LightboxImage::Ready(image.clone());
+    }
+    let bubble = lb
+        .preview
+        .as_ref()
+        .and_then(|p| load_image_scaled(s, &p.path, p.size_pt, p.scale))
+        .filter(|i| i.size().is_some());
+    if let Some(image) = bubble {
+        return LightboxImage::Placeholder(image);
+    }
+    let fallback = lb.fallback.as_deref().and_then(decoded);
+    if let Some(image) = fallback.as_ref().filter(|i| i.size().is_some()) {
+        return LightboxImage::Placeholder(image.clone());
+    }
+    let pending = |image: &Option<Image>| image.as_ref().is_some_and(|i| i.error().is_none());
+    if pending(&full) || pending(&fallback) || (s.image_cache.is_none() && lb.path.is_file()) {
+        LightboxImage::Loading
+    } else {
+        LightboxImage::Failed
+    }
+}
+
+const LIGHTBOX_CAPTION_MAX_H: f32 = 168.0;
+const LIGHTBOX_CAPTION_PAD: f32 = 16.0;
+
+fn lightbox_caption_height(caption: &str, width: f32) -> f32 {
+    let per_line = ((width - 2.0 * LIGHTBOX_CAPTION_PAD) / 7.6).max(8.0);
+    let lines: f32 = caption
+        .lines()
+        .map(|l| (l.chars().count() as f32 / per_line).ceil().max(1.0))
+        .sum();
+    (lines * 21.0).min(LIGHTBOX_CAPTION_MAX_H) + 2.0 * 12.0 + 1.0
+}
+
+fn lightbox_stage_size(natural: [f32; 2], window: [f32; 2], caption: Option<&str>) -> [f32; 2] {
+    const SPARE: f32 = 48.0;
+    const CHROME: f32 = 64.0 + 76.0 + 56.0;
+    let max_w = (window[0] - 96.0).clamp(320.0, 1080.0);
+    let [nw, nh] = natural.map(|v| v.max(1.0));
+    let fit = |caption_h: f32| {
+        let max_h = (window[1] - CHROME - caption_h).max(200.0);
+        let k = ((max_w - SPARE) / nw).min((max_h - SPARE) / nh).min(1.0);
+        [
+            (nw * k + SPARE).clamp(420.0, max_w),
+            (nh * k + SPARE).clamp(200.0, max_h),
+        ]
+    };
+    let Some(caption) = caption else {
+        return fit(0.0);
+    };
+    let first = fit(lightbox_caption_height(caption, max_w));
+    fit(lightbox_caption_height(caption, first[0]))
+}
+
+fn lightbox_caption_section(t: &WhatsAppTheme, caption: &str, width: f32) -> El {
+    col()
+        .key("lightbox-caption")
+        .w(width)
+        .child(el().w_full().h(1.0).fill(t.separator))
+        .child(
+            col()
+                .key("lightbox-caption-scroll")
+                .w_full()
+                .max_h(LIGHTBOX_CAPTION_MAX_H + 24.0)
+                .px(LIGHTBOX_CAPTION_PAD)
+                .py(12.0)
+                .scroll(ScrollSpec::default())
+                .child(formatted_body(t, caption).w_full().min_w(0.0)),
+        )
+}
+
+fn lightbox_status(t: &WhatsAppTheme, size: [f32; 2], label: &str, busy: bool) -> El {
+    let mut status = col()
+        .key("lightbox-status")
+        .size(size[0], size[1])
+        .center()
+        .gap(12.0)
+        .fill(t.kit.c.layer_01);
+    status = if busy {
+        status.child(
+            Spinner::new()
+                .size(26.0)
+                .color(t.text_secondary)
+                .build(&t.kit),
+        )
+    } else {
+        status.child(icon(&IMAGE_ICON, 48.0).color(t.text_secondary.alpha(0.6)))
+    };
+    status.child(
+        text(label.to_owned())
+            .font(MESSAGE_TEXT)
+            .color(t.text_secondary),
+    )
+}
+
+fn lightbox_footer(t: &WhatsAppTheme, path: &Path) -> El {
     let open_path = path.to_path_buf();
     row()
-        .key("lightbox-top")
+        .key("lightbox-footer")
         .w_full()
-        .h(48.0)
-        .gap(10.0)
         .center_y()
-        .child(icon(&IMAGE_ICON, 18.0).color(Color::WHITE.alpha(0.7)))
+        .child(el().grow(1.0))
         .child(
-            text(file_name)
-                .font(typo::BODY_STRONG)
-                .color(Color::WHITE.alpha(0.92))
-                .truncate_middle()
-                .grow(1.0)
-                .shrink(),
-        )
-        .child(
-            top_btn(LIGHTBOX_OPEN_KEY, "Open externally", &OPEN_EXTERNAL_ICON)
-                .on_press(move |s: &mut AppUiState| open_external(s, &open_path)),
-        )
-        .child(top_btn(LIGHTBOX_CLOSE_KEY, "Close", &glyphs::CLOSE).on_press(close_lightbox))
-}
-
-fn lightbox_viewport(s: &AppUiState, path: &Path, zoom: f32) -> El {
-    let child = match load_image_full(s, path) {
-        Some(img) => el()
-            .key("lightbox-image")
-            .w_full()
-            .h_full()
-            .pixels_fit(img.pixels(), SurfaceFit::Fit)
-            .scale(zoom),
-        None => col()
-            .key("lightbox-image")
-            .center()
-            .gap(10.0)
-            .child(icon(&IMAGE_ICON, 64.0).color(Color::WHITE.alpha(0.35)))
-            .child(
-                text("Preview unavailable")
-                    .font(MESSAGE_TEXT)
-                    .color(Color::WHITE.alpha(0.6)),
+            el().key(LIGHTBOX_OPEN_KEY).child(
+                Button::new("Open in app")
+                    .variant(ButtonVariant::Ghost)
+                    .icon(&OPEN_EXTERNAL_ICON)
+                    .on_press(move |s: &mut AppUiState| open_external(s, &open_path))
+                    .build(&t.kit),
             ),
-    };
-    el().key("lightbox-viewport")
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .clip_soft(0.0)
-        .center()
-        .child(child)
+        )
 }
 
-pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], layer: &mut Vec<El>) {
     let Some(lb) = &s.lightbox else {
+        s.lightbox_waiting.set(false);
         return;
     };
-    let zoom = s.lightbox_zoom.clamp(1.0, ZOOM_MAX);
-    let mut content = col()
-        .key("lightbox-content")
-        .w_full()
-        .h_full()
-        .gap(12.0)
-        .child(lightbox_top_bar(&lb.path))
-        .child(lightbox_viewport(s, &lb.path, zoom));
-    if let Some(caption) = lb.caption.as_deref().filter(|c| !c.trim().is_empty()) {
-        content = content.child(
-            row().key("lightbox-caption").w_full().center().child(
-                render_formatted_text(
-                    caption,
-                    Color::WHITE.alpha(0.92),
-                    t.link,
-                    Color::WHITE.alpha(0.12),
-                )
-                .max_w(720.0),
-            ),
-        );
+    let shown_path = match &lb.fallback {
+        Some(fallback) if !lb.path.is_file() => fallback.as_path(),
+        _ => lb.path.as_path(),
+    };
+    let caption = lb.caption.as_deref().filter(|c| !c.trim().is_empty());
+    let title = lb.title.clone().unwrap_or_else(|| {
+        shown_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+    let image = lightbox_image(s, lb);
+    s.lightbox_waiting.set(match &image {
+        LightboxImage::Loading => true,
+        LightboxImage::Placeholder(_) => lb.path.is_file(),
+        LightboxImage::Ready(_) | LightboxImage::Failed => false,
+    });
+    let natural = match (lb.natural, &image) {
+        (Some([w, h]), _) => [w as f32, h as f32],
+        (None, LightboxImage::Ready(image)) => image
+            .size()
+            .map_or([1.0, 1.0], |[w, h]| [w as f32, h as f32]),
+        (None, LightboxImage::Placeholder(image)) => {
+            image
+                .size()
+                .map_or([AVATAR_FULL_SIDE, AVATAR_FULL_SIDE], |[w, h]| {
+                    let k = AVATAR_FULL_SIDE / w.max(h).max(1) as f32;
+                    [w as f32 * k, h as f32 * k]
+                })
+        }
+        (None, _) => [640.0, 480.0],
+    };
+    let size = lightbox_stage_size(natural, window, caption);
+    let body = match image {
+        LightboxImage::Ready(image) | LightboxImage::Placeholder(image) => Stage::new(
+            |s: &mut AppUiState| &mut s.lightbox_zoom,
+            natural,
+            el().key("lightbox-image")
+                .pixels_fit(image.pixels(), SurfaceFit::Fill),
+        )
+        .icons(&glyphs::PLUS, &glyphs::MINUS, &glyphs::FIT)
+        .labels("Zoom in", "Zoom out", "Fit", "Zoom controls")
+        .build(&s.lightbox_zoom, &t.kit, size),
+        LightboxImage::Loading => el()
+            .key("lightbox-status")
+            .size(size[0], size[1])
+            .fill(t.kit.c.layer_01),
+        LightboxImage::Failed => lightbox_status(t, size, "Can't show this photo", false),
+    };
+    let mut dialog = Dialog::new(LIGHTBOX_KEY, title)
+        .open(true)
+        .width(size[0])
+        .fit()
+        .layer_margin(32.0)
+        .child(el().key("lightbox-body").size(size[0], size[1]).child(body))
+        .footer(lightbox_footer(t, shown_path))
+        .on_close(close_lightbox);
+    if let Some(caption) = caption {
+        dialog = dialog.child(lightbox_caption_section(t, caption, size[0]));
     }
-
-    layer.push(
-        el().key(LIGHTBOX_KEY)
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .fill(Color::BLACK.alpha(0.88)),
-    );
-    layer.push(
-        PreviewFrame::new(content)
-            .zoom(
-                format!("{:.0}%", zoom * 100.0),
-                |s: &mut AppUiState, _| adjust_zoom(s, |z| z / ZOOM_STEP),
-                |s: &mut AppUiState, _| s.lightbox_zoom = 1.0,
-                |s: &mut AppUiState, _| adjust_zoom(s, |z| z * ZOOM_STEP),
-            )
-            .icons(&glyphs::MINUS, &glyphs::PLUS)
-            .labels("Zoom out", "Fit to window", "Zoom in", "Close")
-            .on_key(|s: &mut AppUiState, ev, _| {
-                let m = ev.mods;
-                if matches!(&ev.key, Key::Text(c) if c == "0") && !m.cmd && !m.ctrl && !m.alt {
-                    s.lightbox_zoom = 1.0;
-                    return true;
-                }
-                false
-            })
-            .on_close(|s: &mut AppUiState, _| close_lightbox(s))
-            .build(&t.kit),
-    );
+    if let Some(subtitle) = lb.subtitle.clone() {
+        dialog = dialog.description(subtitle);
+    }
+    dialog.build(&t.kit, layer);
 }
 
 fn end_recording(s: &mut AppUiState, action: VoiceRecordingAction) {
@@ -876,8 +1037,15 @@ fn end_recording(s: &mut AppUiState, action: VoiceRecordingAction) {
 }
 
 pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let cancel = icon_disc(VOICE_CANCEL_KEY, 40.0, "Cancel recording", &TRASH_ICON, 20.0, t.danger)
-        .on_press(|s: &mut AppUiState| end_recording(s, VoiceRecordingAction::Cancel));
+    let cancel = icon_disc(
+        VOICE_CANCEL_KEY,
+        40.0,
+        "Cancel recording",
+        &TRASH_ICON,
+        20.0,
+        t.danger,
+    )
+    .on_press(|s: &mut AppUiState| end_recording(s, VoiceRecordingAction::Cancel));
 
     let dot = el()
         .size(22.0, 22.0)

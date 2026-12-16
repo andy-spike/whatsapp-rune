@@ -7,7 +7,8 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
-    GroupInfo, MediaStatus, MessageId, MessageItem, PresenceState, QuotedMessage, SearchHit, UserId,
+    GroupInfo, MediaStatus, MessageId, MessageItem, MessageKind, PresenceState, QuotedMessage, SearchHit,
+    UserId,
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
@@ -71,12 +72,53 @@ pub struct ContextMenuState {
     pub at: PointerPress,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightboxPreview {
+    pub path: PathBuf,
+    pub size_pt: f32,
+    pub scale: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct LightboxState {
     pub chat_id: ChatId,
-    pub message_id: MessageId,
     pub path: PathBuf,
+    pub fallback: Option<PathBuf>,
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
     pub caption: Option<String>,
+    pub natural: Option<[u32; 2]>,
+    pub preview: Option<LightboxPreview>,
+}
+
+impl LightboxState {
+    pub fn for_message(msg: &MessageItem, path: PathBuf, caption: Option<String>) -> Self {
+        let sender = msg.sender_name.trim();
+        let title = if msg.outgoing {
+            Some("You".to_owned())
+        } else {
+            (!sender.is_empty()).then(|| sender.to_owned())
+        };
+        let subtitle = format!(
+            "{} at {}",
+            crate::ui::format::format_date_divider(msg.timestamp, crate::ui::format::now_ts()),
+            crate::ui::format::format_time(msg.timestamp)
+        );
+        let natural = msg.kind.media().and_then(|m| match (m.width, m.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => Some([w, h]),
+            _ => None,
+        });
+        Self {
+            chat_id: msg.chat_id.clone(),
+            path,
+            fallback: None,
+            title,
+            subtitle: Some(subtitle),
+            caption,
+            natural,
+            preview: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -176,7 +218,8 @@ pub struct AppUiState {
     pub context_menu: Option<ContextMenuState>,
     pub forward_dialog: Option<ForwardDialogState>,
     pub lightbox: Option<LightboxState>,
-    pub lightbox_zoom: f32,
+    pub lightbox_zoom: rune_kit::StageZoom,
+    pub lightbox_waiting: std::cell::Cell<bool>,
     pub toasts: Vec<ToastEntry>,
     pub next_toast_id: u64,
     pub recording_voice: bool,
@@ -184,6 +227,7 @@ pub struct AppUiState {
     pub recording_level: Live<f32>,
     pub voice_recording_action: VoiceRecordingAction,
     pub playing_audio: Option<(ChatId, MessageId)>,
+    pub play_when_ready: Option<(ChatId, MessageId)>,
     pub audio_paused: bool,
     pub audio_position_secs: f32,
     pub audio_progress: f32,
@@ -267,7 +311,8 @@ impl Default for AppUiState {
             context_menu: None,
             forward_dialog: None,
             lightbox: None,
-            lightbox_zoom: 1.0,
+            lightbox_zoom: rune_kit::StageZoom::default(),
+            lightbox_waiting: std::cell::Cell::new(false),
             toasts: Vec::new(),
             next_toast_id: 1,
             recording_voice: false,
@@ -275,6 +320,7 @@ impl Default for AppUiState {
             recording_level: Live::new(0.0),
             voice_recording_action: VoiceRecordingAction::None,
             playing_audio: None,
+            play_when_ready: None,
             audio_paused: false,
             audio_position_secs: 0.0,
             audio_progress: 0.0,
@@ -299,6 +345,52 @@ impl AppUiState {
         } else {
             self.dispatched_commands.push(command);
         }
+    }
+
+    pub fn start_playback(&mut self, target: (ChatId, MessageId)) {
+        self.playing_audio = Some(target);
+        self.audio_paused = false;
+        self.audio_position_secs = 0.0;
+        self.audio_progress = 0.0;
+    }
+
+    pub fn download_and_play(&mut self, chat: ChatId, message_id: MessageId) {
+        self.play_when_ready = Some((chat.clone(), message_id.clone()));
+        self.request_media_download(chat, message_id);
+    }
+
+    pub fn download_visible_media(&mut self, chat: &ChatId, rows: std::ops::Range<usize>) -> bool {
+        if !self.settings.auto_download_images {
+            return false;
+        }
+        let wanted: Vec<MessageId> = self
+            .messages
+            .get(chat)
+            .map(|list| {
+                list.get(rows.start.min(list.len())..rows.end.min(list.len()))
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|m| {
+                        !m.deleted
+                            && matches!(
+                                m.kind,
+                                MessageKind::Image { .. }
+                                    | MessageKind::Sticker { .. }
+                                    | MessageKind::Audio { ptt: true, .. }
+                            )
+                            && m.kind
+                                .media()
+                                .is_some_and(|media| media.status == MediaStatus::NotDownloaded)
+                    })
+                    .map(|m| m.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut started = false;
+        for id in wanted {
+            started |= self.request_media_download(chat.clone(), id);
+        }
+        started
     }
 
     pub fn request_media_download(&mut self, chat: ChatId, message_id: MessageId) -> bool {
@@ -440,12 +532,7 @@ impl AppUiState {
             || self.lightbox.is_some()
     }
 
-    pub fn request_messages_around(
-        &mut self,
-        chat: ChatId,
-        message_id: MessageId,
-        limit: usize,
-    ) {
+    pub fn request_messages_around(&mut self, chat: ChatId, message_id: MessageId, limit: usize) {
         self.pending_around = Some((chat.clone(), message_id.clone()));
         self.pending_scroll_bottom = false;
         self.dispatch(UiCommand::LoadMessagesAround {
@@ -540,7 +627,8 @@ impl AppUiState {
             } else if self.composer_draft.text.is_empty() {
                 self.drafts.remove(&prev);
             } else {
-                self.drafts.insert(prev.clone(), self.composer_draft.text.clone());
+                self.drafts
+                    .insert(prev.clone(), self.composer_draft.text.clone());
             }
             if self.typing_sent_for.as_ref() == Some(&prev) {
                 self.typing_sent_for = None;
@@ -626,10 +714,7 @@ impl AppUiState {
     }
 
     pub fn sort_chats(&mut self) {
-        if !self
-            .chats
-            .is_sorted_by(|a, b| a.sort_key() <= b.sort_key())
-        {
+        if !self.chats.is_sorted_by(|a, b| a.sort_key() <= b.sort_key()) {
             self.chats.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
             self.bump_chats_version();
         }
@@ -657,12 +742,12 @@ impl AppUiState {
 
     pub fn open_lightbox(&mut self, state: LightboxState) {
         self.lightbox = Some(state);
-        self.lightbox_zoom = 1.0;
+        self.lightbox_zoom = rune_kit::StageZoom::default();
     }
 
     pub fn close_lightbox(&mut self) {
         self.lightbox = None;
-        self.lightbox_zoom = 1.0;
+        self.lightbox_zoom = rune_kit::StageZoom::default();
     }
 
     pub fn active_messages(&self) -> &[MessageItem] {
@@ -743,7 +828,11 @@ impl AppUiState {
     }
 
     pub fn expire_highlight(&mut self, now: f64, tx: &mut Tx) -> bool {
-        let Some(id) = self.highlighted_message.clone().filter(|_| !self.chat_search.open) else {
+        let Some(id) = self
+            .highlighted_message
+            .clone()
+            .filter(|_| !self.chat_search.open)
+        else {
             self.highlight_since = None;
             tx.cancel_wake(HIGHLIGHT_WAKE_KEY);
             return false;
@@ -1001,6 +1090,7 @@ impl AppUiState {
                 message_id,
                 media,
             } => {
+                let status = media.status.clone();
                 let mut updated = false;
                 if let Some(msg) = self.message_mut(&chat, &message_id)
                     && let Some(slot) = msg.kind.media_mut()
@@ -1008,6 +1098,18 @@ impl AppUiState {
                 {
                     *slot = media;
                     updated = true;
+                }
+                let target = (chat.clone(), message_id);
+                if self.play_when_ready.as_ref() == Some(&target) {
+                    match status {
+                        MediaStatus::Ready => {
+                            self.play_when_ready = None;
+                            self.start_playback(target);
+                            updated = true;
+                        }
+                        MediaStatus::Failed(_) => self.play_when_ready = None,
+                        _ => {}
+                    }
                 }
                 updated && self.active_chat.as_ref() == Some(&chat)
             }
@@ -1129,6 +1231,7 @@ impl AppUiState {
         for pair in [
             &mut self.editing_message,
             &mut self.playing_audio,
+            &mut self.play_when_ready,
             &mut self.pending_around,
             &mut self.pending_reveal,
             &mut self.reaction_picker_for,
@@ -1228,10 +1331,18 @@ impl AppUiState {
         self.fetching_remote_history.remove(&chat_id);
         self.remote_history_exhausted.remove(&chat_id);
         self.drafts.remove(&chat_id);
-        if self.playing_audio.as_ref().is_some_and(|(c, _)| c == &chat_id) {
+        if self
+            .playing_audio
+            .as_ref()
+            .is_some_and(|(c, _)| c == &chat_id)
+        {
             self.stop_audio_playback();
         }
-        if self.pending_around.as_ref().is_some_and(|(c, _)| c == &chat_id) {
+        if self
+            .pending_around
+            .as_ref()
+            .is_some_and(|(c, _)| c == &chat_id)
+        {
             self.pending_around = None;
         }
         if self.active_chat.as_ref() == Some(&chat_id) {
@@ -1535,6 +1646,8 @@ mod tests {
             avatar_path: None,
             initials: "A".into(),
             last_message_preview: String::new(),
+            last_sender: None,
+            last_media: None,
             last_message_ts: 1_000,
             last_message_outgoing: false,
             last_receipt: None,
@@ -1563,6 +1676,120 @@ mod tests {
             starred: false,
             forwarded: false,
         }
+    }
+
+    #[test]
+    fn audio_pressed_before_download_plays_once_it_arrives() {
+        let chat_id = ChatId::new("ana@s.whatsapp.net");
+        let audio = |id: &str| {
+            let mut m = incoming_msg("ana@s.whatsapp.net", id, 1_000);
+            m.kind = MessageKind::Audio {
+                media: crate::domain::MediaMeta::default(),
+                duration_secs: Some(3),
+                ptt: false,
+                waveform: Vec::new(),
+            };
+            m
+        };
+        let mut s = AppUiState::default();
+        s.messages
+            .insert(chat_id.clone(), vec![audio("song"), audio("broken")]);
+        let ready = |status: MediaStatus| crate::domain::MediaMeta {
+            status,
+            local_path: Some("/tmp/song.ogg".into()),
+            ..crate::domain::MediaMeta::default()
+        };
+
+        s.download_and_play(chat_id.clone(), MessageId::new("song"));
+        assert!(s.playing_audio.is_none());
+        s.apply_event(BackendEvent::MediaUpdated {
+            chat: chat_id.clone(),
+            message_id: MessageId::new("song"),
+            media: ready(MediaStatus::Ready),
+        });
+        assert_eq!(
+            s.playing_audio,
+            Some((chat_id.clone(), MessageId::new("song")))
+        );
+        assert!(s.play_when_ready.is_none());
+
+        s.playing_audio = None;
+        s.download_and_play(chat_id.clone(), MessageId::new("broken"));
+        s.apply_event(BackendEvent::MediaUpdated {
+            chat: chat_id.clone(),
+            message_id: MessageId::new("broken"),
+            media: ready(MediaStatus::Failed("gone".into())),
+        });
+        assert!(s.playing_audio.is_none());
+        assert!(s.play_when_ready.is_none());
+    }
+
+    #[test]
+    fn visible_photos_and_voice_notes_download_once_and_respect_the_setting() {
+        let chat_id = ChatId::new("ana@s.whatsapp.net");
+        let photo = |id: &str, status: MediaStatus| {
+            let mut m = incoming_msg("ana@s.whatsapp.net", id, 1_000);
+            m.kind = MessageKind::Image {
+                media: crate::domain::MediaMeta {
+                    status,
+                    ..crate::domain::MediaMeta::default()
+                },
+                caption: None,
+            };
+            m
+        };
+        let audio = |id: &str, ptt: bool| {
+            let mut m = incoming_msg("ana@s.whatsapp.net", id, 1_000);
+            m.kind = MessageKind::Audio {
+                media: crate::domain::MediaMeta::default(),
+                duration_secs: Some(3),
+                ptt,
+                waveform: Vec::new(),
+            };
+            m
+        };
+        let voice = |id: &str| audio(id, true);
+        let song = |id: &str| audio(id, false);
+        let mut s = AppUiState::default();
+        s.messages.insert(
+            chat_id.clone(),
+            vec![
+                photo("off-screen", MediaStatus::NotDownloaded),
+                photo("visible", MediaStatus::NotDownloaded),
+                photo("failed", MediaStatus::Failed("gone".into())),
+                incoming_msg("ana@s.whatsapp.net", "text", 1_000),
+                voice("voice"),
+                song("song"),
+            ],
+        );
+        let downloads = |s: &AppUiState| {
+            s.dispatched_commands
+                .iter()
+                .filter(|c| matches!(c, UiCommand::DownloadMedia { .. }))
+                .count()
+        };
+
+        s.settings.auto_download_images = false;
+        assert!(!s.download_visible_media(&chat_id, 1..4));
+        assert_eq!(downloads(&s), 0);
+
+        s.settings.auto_download_images = true;
+        assert!(s.download_visible_media(&chat_id, 1..6));
+        assert!(!s.download_visible_media(&chat_id, 1..6));
+        assert!(!s.download_visible_media(&chat_id, 2..40));
+        assert_eq!(
+            s.dispatched_commands,
+            vec![
+                UiCommand::DownloadMedia {
+                    chat: chat_id.clone(),
+                    message_id: MessageId::new("visible"),
+                },
+                UiCommand::DownloadMedia {
+                    chat: chat_id.clone(),
+                    message_id: MessageId::new("voice"),
+                },
+            ]
+        );
     }
 
     #[test]
@@ -1812,7 +2039,11 @@ mod tests {
             ..Default::default()
         };
         s.manually_marked_unread.insert(a.clone());
-        s.apply_event(BackendEvent::ChatUpserted(chat("a@s.whatsapp.net", 1, false)));
+        s.apply_event(BackendEvent::ChatUpserted(chat(
+            "a@s.whatsapp.net",
+            1,
+            false,
+        )));
         assert_eq!(s.chats[0].unread_count, 1);
         assert!(s.dispatched_commands.is_empty());
 
@@ -1820,7 +2051,11 @@ mod tests {
             filter: ChatFilter::All,
             chats: vec![chat("a@s.whatsapp.net", 1, false)],
         });
-        assert!(s.chats.iter().any(|c| c.id.as_str() == "arch@s.whatsapp.net"));
+        assert!(
+            s.chats
+                .iter()
+                .any(|c| c.id.as_str() == "arch@s.whatsapp.net")
+        );
     }
 
     #[test]
@@ -1863,7 +2098,8 @@ mod tests {
     }
 
     #[test]
-    fn auto_read_waits_for_bottom_and_partial_clear_invalidates_targets_and_chat_merged_merges_drafts() {
+    fn auto_read_waits_for_bottom_and_partial_clear_invalidates_targets_and_chat_merged_merges_drafts()
+     {
         let a = ChatId::new("a@s.whatsapp.net");
         let mut s = AppUiState {
             chats: vec![chat("a@s.whatsapp.net", 1, false)],
@@ -1873,16 +2109,21 @@ mod tests {
             timeline_at_bottom: false,
             ..Default::default()
         };
-        s.apply_event(BackendEvent::ChatUpserted(chat("a@s.whatsapp.net", 2, false)));
+        s.apply_event(BackendEvent::ChatUpserted(chat(
+            "a@s.whatsapp.net",
+            2,
+            false,
+        )));
         assert_eq!(s.chats[0].unread_count, 2);
         assert!(s.dispatched_commands.is_empty());
 
         s.timeline_at_bottom = true;
         assert!(s.mark_active_chat_read());
         assert_eq!(s.chats[0].unread_count, 0);
-        assert!(s.dispatched_commands.contains(&UiCommand::MarkRead {
-            chat: a.clone(),
-        }));
+        assert!(
+            s.dispatched_commands
+                .contains(&UiCommand::MarkRead { chat: a.clone() })
+        );
 
         s.editing_message = Some((a.clone(), MessageId::new("cleared-id")));
         s.stashed_draft_for_edit = Some("stashed".into());
@@ -2005,10 +2246,8 @@ mod tests {
             connection: ConnectionState::Connected,
             ..Default::default()
         };
-        s.messages.insert(
-            lid.clone(),
-            vec![incoming_msg("123@lid", "m1", 900)],
-        );
+        s.messages
+            .insert(lid.clone(), vec![incoming_msg("123@lid", "m1", 900)]);
         s.remote_history_exhausted.insert(pn.clone());
         s.request_remote_history(&lid);
         assert!(s.fetching_remote_history.contains(&lid));

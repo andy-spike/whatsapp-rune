@@ -12,7 +12,9 @@ use crate::ui::format::{format_date_divider, format_file_size, now_ts};
 use crate::ui::menus::{set_archived, set_muted, set_pinned};
 use crate::ui::state::{AppUiState, LightboxState};
 use crate::ui::typo;
-use crate::ui::widgets::{initials_of, open_external, photo_avatar, setting_row};
+use crate::ui::widgets::{
+    initials_of, open_external, photo_avatar, previewable_avatar, setting_row,
+};
 
 pub const DRAWER_WIDTH: f32 = 320.0;
 
@@ -180,18 +182,16 @@ fn profile(
     let avatar_path = summary
         .and_then(|c| c.avatar_path.as_deref())
         .or_else(|| contact.and_then(|c| c.avatar_path.as_deref()));
+    let avatar = previewable_avatar(
+        photo_avatar(s, t, chat_id.as_str(), &initials, avatar_path, 96.0, 2.0).key("info-avatar"),
+        chat_id,
+        avatar_path,
+        &title,
+    );
     let card = section(t, "info-profile")
         .items_center()
         .py(24.0)
-        .child(photo_avatar(
-            s,
-            t,
-            chat_id.as_str(),
-            &initials,
-            avatar_path,
-            96.0,
-            2.0,
-        ))
+        .child(avatar)
         .child(el().h(4.0))
         .child(
             text(title)
@@ -260,10 +260,10 @@ fn append_contact_meta(
     {
         card = card.child(
             text(format!("~{push}"))
+                .key("info-push-name")
                 .font(META)
                 .color(t.text_secondary)
-                .w_full()
-                .min_w(0.0)
+                .max_w(280.0)
                 .truncate(),
         );
     }
@@ -399,7 +399,7 @@ fn media_tile(t: &WhatsAppTheme, msg: &MessageItem, size: f32) -> El {
             }
             _ => None,
         };
-        let (chat_id, message_id) = (msg.chat_id.clone(), msg.id.clone());
+        let base = LightboxState::for_message(msg, path.clone(), caption);
         tile = tile
             .role("button")
             .label(if video { "Play video" } else { "View photo" })
@@ -409,12 +409,11 @@ fn media_tile(t: &WhatsAppTheme, msg: &MessageItem, size: f32) -> El {
                 if video {
                     open_external(s, &path);
                 } else {
-                    s.open_lightbox(LightboxState {
-                        chat_id: chat_id.clone(),
-                        message_id: message_id.clone(),
-                        path: path.clone(),
-                        caption: caption.clone(),
-                    });
+                    let mut state = base.clone();
+                    if let Some(size) = crate::ui::media::displayed_dimensions(&state.path) {
+                        state.natural = Some(size);
+                    }
+                    s.open_lightbox(state);
                 }
             });
     } else {
@@ -547,10 +546,7 @@ fn participants(s: &AppUiState, t: &WhatsAppTheme, group: Option<&GroupInfo>) ->
     }
     for (p, role, name) in sorted_participants(s, group) {
         let initials = initials_of(&name);
-        let avatar_path = s
-            .contacts
-            .get(&p.id)
-            .and_then(|c| c.avatar_path.as_deref());
+        let avatar_path = s.contacts.get(&p.id).and_then(|c| c.avatar_path.as_deref());
         let mut line = row()
             .key(format!("participant-{}", p.id))
             .w_full()
@@ -590,4 +586,3 @@ fn participants(s: &AppUiState, t: &WhatsAppTheme, group: Option<&GroupInfo>) ->
     }
     card
 }
-

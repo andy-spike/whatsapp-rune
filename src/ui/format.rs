@@ -381,6 +381,11 @@ pub static ARCHIVE_ICON: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M3.5 5.5h17v3.5h-17zM5 9v9a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 18V9M10 13h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+pub static BACK_ICON: Icon = Icon {
+    name: "wa-back",
+    view: 24.0,
+    body: r#"<path d="M19.5 12h-15M10.5 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 pub static BELL_ICON: Icon = Icon {
     name: "wa-bell",
     view: 24.0,
@@ -420,6 +425,21 @@ pub static IMAGE_ICON: Icon = Icon {
     name: "wa-image",
     view: 24.0,
     body: r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="9.5" r="1.7" fill="currentColor"/><path d="m4 17 5-4.5 3.5 3 3-2.5 4.5 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>"#,
+};
+pub static VIDEO_ICON: Icon = Icon {
+    name: "wa-video",
+    view: 24.0,
+    body: r#"<rect x="3" y="6.5" width="12.5" height="11" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m15.5 10.5 4.4-2.6a.7.7 0 0 1 1.1.6v7a.7.7 0 0 1-1.1.6l-4.4-2.6Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>"#,
+};
+pub static MUSIC_ICON: Icon = Icon {
+    name: "wa-music",
+    view: 24.0,
+    body: r#"<path d="M9.5 17.5V6l10-2v11.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="7" cy="17.5" r="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="17" cy="15.5" r="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/>"#,
+};
+pub static STICKER_ICON: Icon = Icon {
+    name: "wa-sticker",
+    view: 24.0,
+    body: r#"<path d="M20.5 12.5V7a3.5 3.5 0 0 0-3.5-3.5H7A3.5 3.5 0 0 0 3.5 7v10A3.5 3.5 0 0 0 7 20.5h5.5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12.5 20.5v-4.5a3.5 3.5 0 0 1 3.5-3.5h4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8.5 14.5a4 4 0 0 0 3.5 1.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="9" cy="9.5" r="1.1" fill="currentColor"/><circle cx="15" cy="9.5" r="1.1" fill="currentColor"/>"#,
 };
 pub static SPEAKER_ICON: Icon = Icon {
     name: "wa-speaker",

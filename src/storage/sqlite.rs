@@ -13,11 +13,12 @@ use super::{
     StorageError, fts5_query,
 };
 use crate::domain::{
-    AppSettings, ChatFilter, ChatId, ChatSummary, ContactInfo, GroupInfo, MediaStatus,
-    MessageCursor, MessageId, MessageItem, MessageKind, Reaction, ReceiptState, SearchHit, UserId,
+    AppSettings, ChatFilter, ChatId, ChatSummary, ContactInfo, GroupInfo, MediaPreview,
+    MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind, Reaction, ReceiptState,
+    SearchHit, UserId,
 };
 
-const SCHEMA_VERSION: u32 = 7;
+const SCHEMA_VERSION: u32 = 9;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -33,7 +34,9 @@ CREATE TABLE chats (
     unread_count          INTEGER NOT NULL,
     pinned                INTEGER NOT NULL,
     muted_until           INTEGER,
-    archived              INTEGER NOT NULL
+    archived              INTEGER NOT NULL,
+    last_sender           TEXT,
+    last_media            TEXT
 );
 CREATE INDEX chats_order ON chats (archived, pinned DESC, last_message_ts DESC, id);
 
@@ -130,7 +133,7 @@ CREATE INDEX history_sync_staging_hash
 
 const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \
      last_message_ts, last_message_outgoing, last_receipt, unread_count, pinned, muted_until, \
-     archived";
+     archived, last_sender, last_media";
 
 const MESSAGE_COLUMNS: &str = "chat_id, id, timestamp, sender_id, sender_name, outgoing, \
      kind_json, reply_json, receipt, edited, deleted, starred, media_local_path, \
@@ -192,6 +195,12 @@ impl SqliteChatStore {
             }
             if version < 7 {
                 migrate_v6_to_v7(&tx)?;
+            }
+            if version < 8 {
+                migrate_v7_to_v8(&tx)?;
+            }
+            if version < 9 {
+                migrate_v8_to_v9(&tx)?;
             }
             if version < SCHEMA_VERSION {
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -317,13 +326,20 @@ impl ChatStore for SqliteChatStore {
 
     fn delete_chat(&self, chat: &ChatId) -> Result<bool> {
         self.with_tx(|tx| {
-            tx.execute("DELETE FROM pending_mutations WHERE chat_id = ?1", [&chat.0])?;
+            tx.execute(
+                "DELETE FROM pending_mutations WHERE chat_id = ?1",
+                [&chat.0],
+            )?;
             tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&chat.0])?;
             Ok(tx.execute("DELETE FROM chats WHERE id = ?1", [&chat.0])? > 0)
         })
     }
 
-    fn merge_chat_atomic(&self, from: &ChatId, into: &ChatId) -> Result<Option<(ChatSummary, bool)>> {
+    fn merge_chat_atomic(
+        &self,
+        from: &ChatId,
+        into: &ChatId,
+    ) -> Result<Option<(ChatSummary, bool)>> {
         if from == into {
             return Ok(None);
         }
@@ -398,7 +414,7 @@ impl ChatStore for SqliteChatStore {
             let merged = merge_chat_summaries(old, existing_target, into, dup_unread);
             let upsert_sql = format!(
                 "INSERT OR REPLACE INTO chats ({CHAT_COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
             );
             tx.execute(
                 &upsert_sql,
@@ -416,6 +432,8 @@ impl ChatStore for SqliteChatStore {
                     merged.pinned,
                     merged.muted_until,
                     merged.archived,
+                    merged.last_sender,
+                    merged.last_media.map(MediaPreview::as_str),
                 ],
             )?;
             tx.execute("DELETE FROM message_reactions WHERE chat_id = ?1", [&from.0])?;
@@ -1325,6 +1343,8 @@ fn merge_chat_summaries(
             if old.last_message_ts > chat.last_message_ts {
                 chat.last_message_ts = old.last_message_ts;
                 chat.last_message_preview = old.last_message_preview.clone();
+                chat.last_sender = old.last_sender.clone();
+                chat.last_media = old.last_media;
                 chat.last_message_outgoing = old.last_message_outgoing;
                 chat.last_receipt = old.last_receipt;
             }
@@ -1370,6 +1390,59 @@ fn migrate_v2_to_v3(tx: &Transaction<'_>) -> Result<()> {
             [],
         )?;
     }
+    Ok(())
+}
+
+fn migrate_v8_to_v9(tx: &Transaction<'_>) -> Result<()> {
+    let has_column: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name = 'last_media')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_column {
+        tx.execute_batch("ALTER TABLE chats ADD COLUMN last_media TEXT;")?;
+    }
+    tx.execute_batch(
+        "UPDATE chats SET last_media = (
+             SELECT CASE
+                 WHEN m.deleted THEN NULL
+                 WHEN m.kind_json LIKE '{\"Image\"%' THEN 'photo'
+                 WHEN m.kind_json LIKE '{\"Video\"%' THEN 'video'
+                 WHEN m.kind_json LIKE '{\"Audio\"%'
+                     THEN CASE WHEN json_extract(m.kind_json, '$.Audio.ptt') THEN 'voice' ELSE 'audio' END
+                 WHEN m.kind_json LIKE '{\"Document\"%' THEN 'document'
+                 WHEN m.kind_json LIKE '{\"Sticker\"%' THEN 'sticker'
+             END
+             FROM messages m
+             WHERE m.chat_id = chats.id
+             ORDER BY m.timestamp DESC, m.id DESC
+             LIMIT 1
+         );",
+    )?;
+    Ok(())
+}
+
+fn migrate_v7_to_v8(tx: &Transaction<'_>) -> Result<()> {
+    let has_column: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name = 'last_sender')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_column {
+        tx.execute_batch("ALTER TABLE chats ADD COLUMN last_sender TEXT;")?;
+    }
+    tx.execute_batch(
+        "UPDATE chats SET last_sender = (
+             SELECT CASE
+                 WHEN m.outgoing = 0 AND m.kind_json NOT LIKE '{\"System\"%' AND m.sender_name <> ''
+                 THEN m.sender_name
+             END
+             FROM messages m
+             WHERE m.chat_id = chats.id
+             ORDER BY m.timestamp DESC, m.id DESC
+             LIMIT 1
+         );",
+    )?;
     Ok(())
 }
 
@@ -1510,18 +1583,25 @@ fn migrate_v1_to_v2(tx: &Transaction<'_>) -> Result<()> {
             } else {
                 msg.kind.preview()
             };
-            let receipt_json = msg
-                .outgoing
-                .then(|| to_json(&msg.receipt))
-                .transpose()?;
+            let receipt_json = msg.outgoing.then(|| to_json(&msg.receipt)).transpose()?;
             tx.execute(
                 "UPDATE chats
                  SET last_message_ts = ?2,
                      last_message_preview = ?3,
                      last_message_outgoing = ?4,
-                     last_receipt = ?5
+                     last_receipt = ?5,
+                     last_sender = ?6,
+                     last_media = ?7
                  WHERE id = ?1",
-                params![chat_id, msg.timestamp, preview, msg.outgoing, receipt_json],
+                params![
+                    chat_id,
+                    msg.timestamp,
+                    preview,
+                    msg.outgoing,
+                    receipt_json,
+                    crate::domain::last_sender_of(&msg),
+                    MediaPreview::of(&msg).map(MediaPreview::as_str),
+                ],
             )?;
         }
     }
@@ -1615,6 +1695,11 @@ fn chat_from_row(row: &Row<'_>) -> Result<ChatSummary> {
         avatar_path: row.get::<_, Option<String>>(3)?.map(Into::into),
         initials: row.get(4)?,
         last_message_preview: row.get(5)?,
+        last_sender: row.get(13)?,
+        last_media: row
+            .get::<_, Option<String>>(14)?
+            .as_deref()
+            .and_then(MediaPreview::parse),
         last_message_ts: row.get(6)?,
         last_message_outgoing: row.get(7)?,
         last_receipt: from_json_opt(row.get(8)?)?,
@@ -1702,8 +1787,7 @@ fn attach_reactions(conn: &Connection, messages: &mut [MessageItem]) -> Result<(
             }
             let mut collected: Vec<(usize, Reaction)> = Vec::new();
             {
-                let mut params_vec: Vec<&dyn rusqlite::ToSql> =
-                    Vec::with_capacity(chunk.len() + 1);
+                let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
                 params_vec.push(&chat_id);
                 for &index in chunk {
                     params_vec.push(&messages[index].id.0);
@@ -1941,7 +2025,7 @@ const REPLACE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, send
 fn write_chat(conn: &Connection, chat: &ChatSummary) -> Result<()> {
     let sql = format!(
         "INSERT OR REPLACE INTO chats ({CHAT_COLUMNS})
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
     );
     conn.prepare_cached(&sql)?.execute(params![
         chat.id.0,
@@ -1957,6 +2041,8 @@ fn write_chat(conn: &Connection, chat: &ChatSummary) -> Result<()> {
         chat.pinned,
         chat.muted_until,
         chat.archived,
+        chat.last_sender,
+        chat.last_media.map(MediaPreview::as_str),
     ])?;
     Ok(())
 }
@@ -1974,9 +2060,8 @@ fn write_message_as(conn: &Connection, message: &MessageItem, mode: WriteMode) -
         WriteMode::Replace => REPLACE_UPSERT,
     };
 
-    let (row_id, stored_kind, stored_deleted): (i64, String, bool) = conn
-        .prepare_cached(sql)?
-        .query_row(
+    let (row_id, stored_kind, stored_deleted): (i64, String, bool) =
+        conn.prepare_cached(sql)?.query_row(
             params![
                 message.chat_id.0,
                 message.id.0,
@@ -2113,6 +2198,8 @@ mod tests {
             avatar_path: Some("/avatars/a.jpg".into()),
             initials: "T".into(),
             last_message_preview: "hi".into(),
+            last_sender: None,
+            last_media: None,
             last_message_ts: ts,
             last_message_outgoing: true,
             last_receipt: Some(ReceiptState::Delivered),
@@ -2311,13 +2398,7 @@ mod tests {
             store.upsert_message(&image("1", "cat")).unwrap();
             assert!(
                 store
-                    .update_media(
-                        &c(),
-                        &m("1"),
-                        &MediaStatus::Downloading(0.35),
-                        None,
-                        None
-                    )
+                    .update_media(&c(), &m("1"), &MediaStatus::Downloading(0.35), None, None)
                     .unwrap()
             );
             let saved = store.get_message(&c(), &m("1")).unwrap().unwrap();
@@ -2328,7 +2409,10 @@ mod tests {
         }
         let reopened = SqliteChatStore::open(&path).unwrap();
         let saved = reopened.get_message(&c(), &m("1")).unwrap().unwrap();
-        assert_eq!(saved.kind.media().unwrap().status, MediaStatus::NotDownloaded);
+        assert_eq!(
+            saved.kind.media().unwrap().status,
+            MediaStatus::NotDownloaded
+        );
         drop(reopened);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2378,7 +2462,11 @@ mod tests {
             reopened.get_wire_sender(&c(), &m("m1")).unwrap(),
             Some("123@lid".to_owned())
         );
-        assert!(!reopened.set_wire_sender(&c(), &m("none"), "123@lid").unwrap());
+        assert!(
+            !reopened
+                .set_wire_sender(&c(), &m("none"), "123@lid")
+                .unwrap()
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2421,8 +2509,12 @@ mod tests {
             Some("123@lid".to_owned())
         );
 
-        store.upsert_lid_pn("123@lid", "1555@s.whatsapp.net").unwrap();
-        store.upsert_lid_pn("456@lid", "1666@s.whatsapp.net").unwrap();
+        store
+            .upsert_lid_pn("123@lid", "1555@s.whatsapp.net")
+            .unwrap();
+        store
+            .upsert_lid_pn("456@lid", "1666@s.whatsapp.net")
+            .unwrap();
         let mut map = store.load_lid_pn_map().unwrap();
         map.sort();
         assert_eq!(
@@ -2461,7 +2553,12 @@ mod tests {
         assert!(merged.pinned);
         assert_eq!(merged.unread_count, 1);
         assert!(store.get_chat(&lid).unwrap().is_none());
-        assert!(store.get_message(&pn, &MessageId::new("m1")).unwrap().is_some());
+        assert!(
+            store
+                .get_message(&pn, &MessageId::new("m1"))
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -2975,11 +3072,17 @@ mod tests {
         let mut out = text("out-1", 10, "hello");
         out.chat_id = pn.clone();
         out.receipt = ReceiptState::Sent;
-        store.upsert_chat(&chat("15550001111@s.whatsapp.net", 10)).unwrap();
+        store
+            .upsert_chat(&chat("15550001111@s.whatsapp.net", 10))
+            .unwrap();
         store.upsert_message(&out).unwrap();
         assert!(store.set_receipt_failed(&pn, &m("out-1")).unwrap());
         assert_eq!(
-            store.get_message(&pn, &m("out-1")).unwrap().unwrap().receipt,
+            store
+                .get_message(&pn, &m("out-1"))
+                .unwrap()
+                .unwrap()
+                .receipt,
             ReceiptState::Failed
         );
 
@@ -3004,8 +3107,18 @@ mod tests {
         let saved = store.get_message(&pn, &m("dup-1")).unwrap().unwrap();
         assert!(saved.edited);
         assert_eq!(saved.kind, MessageKind::Text("edited body".into()));
-        assert!(saved.reactions.iter().any(|r| r.sender_id.as_str() == pn.as_str() && r.emoji == "❤️"));
-        assert!(saved.reactions.iter().any(|r| r.sender_id.as_str() == "other@s.whatsapp.net" && r.emoji == "👍"));
+        assert!(
+            saved
+                .reactions
+                .iter()
+                .any(|r| r.sender_id.as_str() == pn.as_str() && r.emoji == "❤️")
+        );
+        assert!(
+            saved
+                .reactions
+                .iter()
+                .any(|r| r.sender_id.as_str() == "other@s.whatsapp.net" && r.emoji == "👍")
+        );
         let hits = store.search_messages("edited", Some(&pn), 10).unwrap();
         assert_eq!(hits.len(), 1);
     }
@@ -3094,7 +3207,7 @@ mod tests {
             from_me: false,
             timestamp: 100,
             kind: PendingMutationKind::React {
-                emoji: "👍".into(),
+                emoji: "👍".into()
             },
         };
         store.save_pending_mutation(&edit).unwrap();
@@ -3153,7 +3266,7 @@ mod tests {
                 from_me: false,
                 timestamp: 10,
                 kind: PendingMutationKind::React {
-                    emoji: "❤️".into(),
+                    emoji: "❤️".into()
                 },
             })
             .unwrap();
@@ -3235,7 +3348,12 @@ mod tests {
                 .unwrap();
             assert!(exists, "{kind} {name}");
         }
-        assert!(reopened.list_pending_staged_history_chunks().unwrap().is_empty());
+        assert!(
+            reopened
+                .list_pending_staged_history_chunks()
+                .unwrap()
+                .is_empty()
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3312,7 +3430,12 @@ mod tests {
             store.mark_staged_history_ingested_by_hash(&hash).unwrap(),
             1
         );
-        assert!(store.list_pending_staged_history_chunks().unwrap().is_empty());
+        assert!(
+            store
+                .list_pending_staged_history_chunks()
+                .unwrap()
+                .is_empty()
+        );
         assert!(
             store
                 .list_pending_staged_history_notifications(200)
@@ -3351,7 +3474,12 @@ mod tests {
             .unwrap();
         assert!(store.mark_staged_history_ingested_by_key(&second).unwrap());
         assert!(!store.mark_staged_history_ingested_by_key(&second).unwrap());
-        assert!(store.list_pending_staged_history_chunks().unwrap().is_empty());
+        assert!(
+            store
+                .list_pending_staged_history_chunks()
+                .unwrap()
+                .is_empty()
+        );
 
         store.clear_account_data().unwrap();
         assert_eq!(count(&store, "history_sync_staging"), 0);
@@ -3373,6 +3501,7 @@ mod tests {
                 .execute_batch(
                     "DROP INDEX messages_irreplaceable_media;
                      DROP INDEX messages_replies;
+                     ALTER TABLE chats DROP COLUMN last_sender;
                      PRAGMA user_version = 6;",
                 )
                 .unwrap();
@@ -3383,7 +3512,7 @@ mod tests {
             let version: u32 = conn
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .unwrap();
-            assert_eq!(version, 7);
+            assert_eq!(version, SCHEMA_VERSION);
             for index in ["messages_irreplaceable_media", "messages_replies"] {
                 let exists: bool = conn
                     .query_row(
@@ -3410,12 +3539,127 @@ mod tests {
                     .any(|step| step.contains("messages_irreplaceable_media")),
                 "{plan:?}"
             );
-            assert!(!plan.iter().any(|step| step.contains("SCAN messages")), "{plan:?}");
+            assert!(
+                !plan.iter().any(|step| step.contains("SCAN messages")),
+                "{plan:?}"
+            );
         }
         assert_eq!(
             reopened.irreplaceable_media_paths().unwrap(),
             vec![PathBuf::from("/tmp/pic.jpg")]
         );
+        drop(reopened);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn migrate_v7_to_v8_backfills_last_sender_from_newest_message() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v8-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            for (chat_id, outgoing) in [("c", false), ("d", true)] {
+                store.upsert_chat(&chat(chat_id, 5)).unwrap();
+                let mut older = text(&format!("{chat_id}-old"), 1, "old");
+                older.chat_id = ChatId::new(chat_id);
+                older.outgoing = false;
+                older.sender_name = "Old Sender".into();
+                let mut newest = text(&format!("{chat_id}-new"), 5, "new");
+                newest.chat_id = ChatId::new(chat_id);
+                newest.outgoing = outgoing;
+                newest.sender_name = "Ana María".into();
+                store.upsert_message(&older).unwrap();
+                store.upsert_message(&newest).unwrap();
+            }
+            store
+                .conn()
+                .execute_batch(
+                    "ALTER TABLE chats DROP COLUMN last_sender;
+                     PRAGMA user_version = 7;",
+                )
+                .unwrap();
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        let sender = |id: &str| {
+            reopened
+                .get_chat(&ChatId::new(id))
+                .unwrap()
+                .unwrap()
+                .last_sender
+        };
+        assert_eq!(sender("c").as_deref(), Some("Ana María"));
+        assert_eq!(sender("d"), None);
+
+        let mut renamed = reopened.get_chat(&ChatId::new("d")).unwrap().unwrap();
+        renamed.last_sender = Some("Bea".into());
+        reopened.upsert_chat(&renamed).unwrap();
+        assert_eq!(sender("d").as_deref(), Some("Bea"));
+        drop(reopened);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn migrate_v8_to_v9_backfills_last_media_from_newest_message() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v9-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        let voice = MessageKind::Audio {
+            media: MediaMeta::default(),
+            duration_secs: Some(3),
+            ptt: true,
+            waveform: Vec::new(),
+        };
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            let mut deleted = image("x-new", "gone");
+            deleted.deleted = true;
+            for (chat_id, newest) in [
+                ("p", image("p-new", "pic")),
+                ("v", message("v-new", 9, voice)),
+                ("t", text("t-new", 9, "hello")),
+                ("x", deleted),
+            ] {
+                store.upsert_chat(&chat(chat_id, 9)).unwrap();
+                let mut newest = newest;
+                newest.chat_id = ChatId::new(chat_id);
+                newest.timestamp = 9;
+                store.upsert_message(&newest).unwrap();
+            }
+            store
+                .conn()
+                .execute_batch(
+                    "ALTER TABLE chats DROP COLUMN last_media;
+                     PRAGMA user_version = 8;",
+                )
+                .unwrap();
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        let media = |id: &str| {
+            reopened
+                .get_chat(&ChatId::new(id))
+                .unwrap()
+                .unwrap()
+                .last_media
+        };
+        assert_eq!(media("p"), Some(MediaPreview::Photo));
+        assert_eq!(media("v"), Some(MediaPreview::Voice));
+        assert_eq!(media("t"), None);
+        assert_eq!(media("x"), None);
+
+        for kind in [
+            MediaPreview::Photo,
+            MediaPreview::Video,
+            MediaPreview::Voice,
+            MediaPreview::Audio,
+            MediaPreview::Document,
+            MediaPreview::Sticker,
+        ] {
+            let mut summary = reopened.get_chat(&ChatId::new("t")).unwrap().unwrap();
+            summary.last_media = Some(kind);
+            reopened.upsert_chat(&summary).unwrap();
+            assert_eq!(media("t"), Some(kind));
+        }
         drop(reopened);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -3545,8 +3789,20 @@ mod tests {
         assert!(origin.starred);
         assert_eq!(origin.receipt, ReceiptState::Delivered);
         assert!(hits(&store, "vanishword").is_empty());
-        assert!(store.get_message(&cid, &m("doomed")).unwrap().unwrap().deleted);
-        assert!(store.get_message(&cid, &m("plain")).unwrap().unwrap().starred);
+        assert!(
+            store
+                .get_message(&cid, &m("doomed"))
+                .unwrap()
+                .unwrap()
+                .deleted
+        );
+        assert!(
+            store
+                .get_message(&cid, &m("plain"))
+                .unwrap()
+                .unwrap()
+                .starred
+        );
         assert_eq!(
             store.get_raw_message(&cid, &m("incoming")).unwrap(),
             Some(raw_bytes)

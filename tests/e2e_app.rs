@@ -62,6 +62,8 @@ fn chat(id: &str, kind: ChatKind, title: &str, ts: i64, unread: u32) -> ChatSumm
         avatar_path: None,
         initials: title[..1].into(),
         last_message_preview: "latest".into(),
+        last_sender: None,
+        last_media: None,
         last_message_ts: ts,
         last_message_outgoing: false,
         last_receipt: None,
@@ -280,7 +282,10 @@ fn store_worker_bridge_and_ui_state_round_trip() {
     pump_until(&mut s, "search results", |s| !s.search_hits.is_empty());
     assert_eq!(s.search_hits.len(), 1);
     let hit = &s.search_hits[0];
-    assert_eq!((hit.message_id.as_str(), hit.chat_title.as_str()), ("a2", "Ada"));
+    assert_eq!(
+        (hit.message_id.as_str(), hit.chat_title.as_str()),
+        ("a2", "Ada")
+    );
     let (start, end) = hit.highlights[0];
     assert_eq!(&hit.snippet[start..end], "zeppelin");
 
@@ -298,7 +303,10 @@ fn store_worker_bridge_and_ui_state_round_trip() {
 
     let reopened = SqliteChatStore::open(backend.dir.0.join("app.db")).unwrap();
     assert_eq!(reopened.load_settings().unwrap(), wanted);
-    assert!(!backend.dir.0.join("session.db").exists(), "never connected");
+    assert!(
+        !backend.dir.0.join("session.db").exists(),
+        "never connected"
+    );
 }
 
 #[test]
@@ -394,7 +402,12 @@ fn linking_by_phone_number_lands_in_the_shell() {
 
 #[test]
 fn open_chat_send_reply_insert_emoji_and_switch() {
-    let mut rt = runtime(linked(vec![text(ADA, "a1", 1_700_000_150, "Lunch tomorrow?")]));
+    let mut rt = runtime(linked(vec![text(
+        ADA,
+        "a1",
+        1_700_000_150,
+        "Lunch tomorrow?",
+    )]));
 
     click(&mut rt, &format!("chat-{ADA}"));
     assert_eq!(rt.state.active_chat, Some(ChatId::new(ADA)));
@@ -417,7 +430,11 @@ fn open_chat_send_reply_insert_emoji_and_switch() {
     assert!(has(&rt, "composer/banner"));
 
     click(&mut rt, "composer/emoji");
-    let first = emojis::Group::SmileysAndEmotion.emojis().next().unwrap().as_str();
+    let first = emojis::Group::SmileysAndEmotion
+        .emojis()
+        .next()
+        .unwrap()
+        .as_str();
     click(&mut rt, &format!("emoji/{first}"));
     assert_eq!(rt.state.composer_draft.text, first);
     press(&mut rt, Key::Escape, Mods::default());
@@ -478,9 +495,13 @@ fn escape_closes_one_layer_at_a_time() {
         });
         s.lightbox = Some(LightboxState {
             chat_id: ChatId::new(ADA),
-            message_id: MessageId::new("img"),
             path: photo.clone(),
+            fallback: None,
+            title: None,
+            subtitle: None,
             caption: None,
+            natural: None,
+            preview: None,
         });
     });
     settle(&mut rt);

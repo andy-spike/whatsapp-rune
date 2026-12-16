@@ -29,15 +29,9 @@ macro_rules! string_id {
     };
 }
 
-string_id!(
-    ChatId
-);
-string_id!(
-    MessageId
-);
-string_id!(
-    UserId
-);
+string_id!(ChatId);
+string_id!(MessageId);
+string_id!(UserId);
 
 pub const MUTED_FOREVER: i64 = i64::MAX;
 
@@ -75,6 +69,10 @@ pub struct ChatSummary {
     pub avatar_path: Option<PathBuf>,
     pub initials: String,
     pub last_message_preview: String,
+    #[serde(default)]
+    pub last_sender: Option<String>,
+    #[serde(default)]
+    pub last_media: Option<MediaPreview>,
     pub last_message_ts: i64,
     pub last_message_outgoing: bool,
     pub last_receipt: Option<ReceiptState>,
@@ -165,6 +163,83 @@ pub enum MessageKind {
     Unavailable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MediaPreview {
+    Photo,
+    Video,
+    Voice,
+    Audio,
+    Document,
+    Sticker,
+}
+
+impl MediaPreview {
+    pub fn of(message: &MessageItem) -> Option<Self> {
+        if message.deleted {
+            return None;
+        }
+        match &message.kind {
+            MessageKind::Image { .. } => Some(Self::Photo),
+            MessageKind::Video { .. } => Some(Self::Video),
+            MessageKind::Audio { ptt: true, .. } => Some(Self::Voice),
+            MessageKind::Audio { .. } => Some(Self::Audio),
+            MessageKind::Document { .. } => Some(Self::Document),
+            MessageKind::Sticker { .. } => Some(Self::Sticker),
+            MessageKind::Text(_) | MessageKind::System(_) | MessageKind::Unavailable => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Photo => "photo",
+            Self::Video => "video",
+            Self::Voice => "voice",
+            Self::Audio => "audio",
+            Self::Document => "document",
+            Self::Sticker => "sticker",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [
+            Self::Photo,
+            Self::Video,
+            Self::Voice,
+            Self::Audio,
+            Self::Document,
+            Self::Sticker,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == value)
+    }
+}
+
+pub fn last_sender_of(message: &MessageItem) -> Option<String> {
+    let system = matches!(message.kind, MessageKind::System(_));
+    let name = message.sender_name.trim();
+    (!message.outgoing && !system && !name.is_empty()).then(|| name.to_owned())
+}
+
+pub fn first_name(full: &str) -> &str {
+    let name = full.trim().trim_start_matches('~').trim_start();
+    if name.starts_with(|c: char| c == '+' || c.is_ascii_digit()) {
+        return name;
+    }
+    name.split_whitespace().next().unwrap_or(name)
+}
+
+pub fn full_avatar_path(avatar: &Path) -> PathBuf {
+    let is_full = avatar
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.ends_with(".full"));
+    if is_full {
+        avatar.to_path_buf()
+    } else {
+        avatar.with_extension("full.jpg")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct StickerSound {
     pub mime_type: String,
@@ -222,7 +297,10 @@ impl MessageKind {
             Self::Sticker {
                 media,
                 sound: Some(sound),
-            } => media.local_path.as_deref().map(|path| sound.path_beside(path)),
+            } => media
+                .local_path
+                .as_deref()
+                .map(|path| sound.path_beside(path)),
             _ => None,
         }
     }
@@ -445,6 +523,7 @@ pub struct AppSettings {
     pub keep_running_in_tray: bool,
     pub download_dir: Option<PathBuf>,
     pub auto_download_images: bool,
+    pub sidebar_width: Option<u32>,
 }
 
 impl Default for AppSettings {
@@ -456,6 +535,7 @@ impl Default for AppSettings {
             keep_running_in_tray: true,
             download_dir: None,
             auto_download_images: true,
+            sidebar_width: None,
         }
     }
 }
@@ -466,6 +546,24 @@ mod tests {
 
     use super::ReceiptState::{Delivered, Failed, Pending, Read, Sent};
     use super::{MediaMeta, MessageKind, StickerSound};
+
+    #[test]
+    fn full_avatars_live_beside_previews_without_compounding() {
+        use std::path::Path;
+        let preview = Path::new("/m/avatars/abc.jpg");
+        let full = super::full_avatar_path(preview);
+        assert_eq!(full, Path::new("/m/avatars/abc.full.jpg"));
+        assert_eq!(super::full_avatar_path(&full), full);
+    }
+
+    #[test]
+    fn first_names_skip_tildes_and_keep_phone_numbers_whole() {
+        assert_eq!(super::first_name("Ana María López"), "Ana");
+        assert_eq!(super::first_name("  ~ Rafa D. "), "Rafa");
+        assert_eq!(super::first_name("+57 300 123 4567"), "+57 300 123 4567");
+        assert_eq!(super::first_name("Juanmi"), "Juanmi");
+        assert_eq!(super::first_name(""), "");
+    }
 
     #[test]
     fn stickers_stored_before_sound_support_still_load() {
@@ -485,8 +583,14 @@ mod tests {
             sound("audio/ogg; codecs=opus").path_beside(sticker),
             PathBuf::from("/m/abc.sound.ogg")
         );
-        assert_eq!(sound("audio/mp4").path_beside(sticker), PathBuf::from("/m/abc.sound.m4a"));
-        assert_eq!(sound("").path_beside(sticker), PathBuf::from("/m/abc.sound.ogg"));
+        assert_eq!(
+            sound("audio/mp4").path_beside(sticker),
+            PathBuf::from("/m/abc.sound.m4a")
+        );
+        assert_eq!(
+            sound("").path_beside(sticker),
+            PathBuf::from("/m/abc.sound.ogg")
+        );
 
         let kind = MessageKind::Sticker {
             media: MediaMeta {

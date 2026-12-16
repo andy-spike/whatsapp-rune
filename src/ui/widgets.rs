@@ -4,10 +4,11 @@ use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, Icon, SurfaceFit, col, el, icon, oklch, row, text};
 use rune_kit::Switch;
 
-use crate::domain::{ChatKind, ChatSummary};
+use crate::bridge::UiCommand;
+use crate::domain::{ChatId, ChatKind, ChatSummary, full_avatar_path};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::render_formatted_text;
-use crate::ui::state::AppUiState;
+use crate::ui::state::{AppUiState, LightboxState};
 use crate::ui::typo;
 
 const ROW_BODY: TextStyle = typo::UI;
@@ -58,11 +59,7 @@ pub(crate) fn photo_avatar(
     let label = if initials.trim().is_empty() {
         "?".to_owned()
     } else {
-        initials
-            .chars()
-            .take(2)
-            .collect::<String>()
-            .to_uppercase()
+        initials.chars().take(2).collect::<String>().to_uppercase()
     };
     let mut avatar = el()
         .size(size, size)
@@ -88,6 +85,40 @@ pub(crate) fn photo_avatar(
         }
     }
     avatar
+}
+
+pub(crate) fn previewable_avatar(
+    avatar: El,
+    chat: &ChatId,
+    avatar_path: Option<&Path>,
+    title: &str,
+) -> El {
+    let Some(preview) = avatar_path.filter(|p| p.is_file()) else {
+        return avatar;
+    };
+    let (chat, preview, name) = (chat.clone(), preview.to_path_buf(), title.to_owned());
+    avatar
+        .role("button")
+        .label("View profile photo")
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut AppUiState| {
+            let full = full_avatar_path(&preview);
+            if !full.is_file() {
+                s.dispatch(UiCommand::FetchFullAvatar { chat: chat.clone() });
+            }
+            s.open_lightbox(LightboxState {
+                chat_id: chat.clone(),
+                path: full,
+                fallback: Some(preview.clone()),
+                title: Some(name.clone()),
+                subtitle: None,
+                caption: None,
+                natural: Some([640, 640]),
+                preview: None,
+            });
+        })
 }
 
 pub(crate) fn chat_avatar(

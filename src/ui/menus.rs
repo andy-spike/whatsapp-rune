@@ -1,7 +1,7 @@
 use rune::{Cursor, Cx, El, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Dialog, MenuItem, ScrollBar, TextInput, Toast, ToastRegion, context_menu,
-    glyphs, popover,
+    Button, ButtonVariant, Dialog, MenuItem, Placement, ScrollBar, TextInput, Toast, ToastRegion,
+    context_menu, glyphs, popover,
 };
 
 use crate::bridge::UiCommand;
@@ -92,10 +92,12 @@ fn menu_action(
     key: &'static str,
     action: impl Fn(&mut AppUiState) + 'static,
 ) -> MenuItem {
-    MenuItem::new(label).key(key).on_select(move |s: &mut AppUiState| {
-        action(s);
-        close_menu(s);
-    })
+    MenuItem::new(label)
+        .key(key)
+        .on_select(move |s: &mut AppUiState| {
+            action(s);
+            close_menu(s);
+        })
 }
 
 fn context_menu_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
@@ -156,39 +158,52 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
                 ("Mute always", "ctx-mute-forever", None),
             ] {
                 let id = chat.clone();
-                items.push(Some(menu_action(label, key, move |s| {
-                    let until = secs.map_or(MUTED_FOREVER, |secs| now_ts().saturating_add(secs));
-                    set_muted(s, &id, Some(until));
-                })
-                .icon(&MUTED)));
+                items.push(Some(
+                    menu_action(label, key, move |s| {
+                        let until =
+                            secs.map_or(MUTED_FOREVER, |secs| now_ts().saturating_add(secs));
+                        set_muted(s, &id, Some(until));
+                    })
+                    .icon(&MUTED),
+                ));
             }
         }
 
         let id = chat.clone();
         let archived = c.archived;
-        items.push(Some(menu_action(
-            if archived { "Unarchive chat" } else { "Archive chat" },
-            "ctx-archive",
-            move |s| set_archived(s, &id, !archived),
-        )
-        .icon(&ARCHIVE_ICON)));
+        items.push(Some(
+            menu_action(
+                if archived {
+                    "Unarchive chat"
+                } else {
+                    "Archive chat"
+                },
+                "ctx-archive",
+                move |s| set_archived(s, &id, !archived),
+            )
+            .icon(&ARCHIVE_ICON),
+        ));
 
         let id = chat.clone();
         if c.unread_count > 0 {
-            items.push(Some(menu_action("Mark as read", "ctx-read", move |s| {
-                s.manually_marked_unread.remove(&id);
-                if let Some(c) = s.chat_mut(&id) {
-                    c.unread_count = 0;
-                }
-                s.dispatch(UiCommand::MarkRead { chat: id.clone() });
-            })
-            .icon(&TICK_DOUBLE)));
+            items.push(Some(
+                menu_action("Mark as read", "ctx-read", move |s| {
+                    s.manually_marked_unread.remove(&id);
+                    if let Some(c) = s.chat_mut(&id) {
+                        c.unread_count = 0;
+                    }
+                    s.dispatch(UiCommand::MarkRead { chat: id.clone() });
+                })
+                .icon(&TICK_DOUBLE),
+            ));
         } else {
-            items.push(Some(menu_action("Mark as unread", "ctx-unread", move |s| {
-                s.manually_marked_unread.insert(id.clone());
-                s.dispatch(UiCommand::MarkUnread { chat: id.clone() });
-            })
-            .icon(&UNREAD_ICON)));
+            items.push(Some(
+                menu_action("Mark as unread", "ctx-unread", move |s| {
+                    s.manually_marked_unread.insert(id.clone());
+                    s.dispatch(UiCommand::MarkUnread { chat: id.clone() });
+                })
+                .icon(&UNREAD_ICON),
+            ));
         }
         items.push(None);
     }
@@ -214,7 +229,11 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
     if let Some(m) = msg.filter(|m| !m.deleted) {
         let quote = QuotedMessage {
             message_id: m.id.clone(),
-            sender_name: if m.outgoing { "You".into() } else { m.sender_name.clone() },
+            sender_name: if m.outgoing {
+                "You".into()
+            } else {
+                m.sender_name.clone()
+            },
             preview: m.kind.preview(),
         };
         items.push(Some(
@@ -261,17 +280,25 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         let starred = m.starred;
         let (c, i) = (chat.clone(), id.clone());
         items.push(Some(
-            menu_action(if starred { "Unstar" } else { "Star" }, "ctx-star", move |s| {
-                if let Some(m) = s.message_mut(&c, &i) {
-                    m.starred = !starred;
-                }
-                s.dispatch(UiCommand::SetStarred {
-                    chat: c.clone(),
-                    message_id: i.clone(),
-                    starred: !starred,
-                });
-            })
-            .icon(if starred { &glyphs::STAR_FILLED } else { &glyphs::STAR }),
+            menu_action(
+                if starred { "Unstar" } else { "Star" },
+                "ctx-star",
+                move |s| {
+                    if let Some(m) = s.message_mut(&c, &i) {
+                        m.starred = !starred;
+                    }
+                    s.dispatch(UiCommand::SetStarred {
+                        chat: c.clone(),
+                        message_id: i.clone(),
+                        starred: !starred,
+                    });
+                },
+            )
+            .icon(if starred {
+                &glyphs::STAR_FILLED
+            } else {
+                &glyphs::STAR
+            }),
         ));
     }
 
@@ -281,7 +308,11 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
             MessageKind::Text(_) | MessageKind::Image { .. } | MessageKind::Video { .. }
         )
     });
-    if outgoing && !deleted && can_edit_kind && let Some(body) = body {
+    if outgoing
+        && !deleted
+        && can_edit_kind
+        && let Some(body) = body
+    {
         let (c, i) = (chat.clone(), id.clone());
         items.push(Some(
             menu_action("Edit", "ctx-edit", move |s| {
@@ -328,6 +359,8 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
     items
 }
 
+const REACTION_EMOJI: rune::tok::TextStyle = rune::tok::TextStyle::new(19.0, 400.0);
+
 fn close_reactions(s: &mut AppUiState) {
     s.reaction_picker_for = None;
 }
@@ -347,7 +380,8 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             .map(|r| r.emoji.clone())
     });
 
-    let mut pill = row().gap(2.0).center_y();
+    let outgoing = s.message(chat, id).is_some_and(|m| m.outgoing);
+    let mut pill = row().gap(0.0).center_y();
     for (i, emoji) in QUICK_REACTIONS.iter().enumerate() {
         let mine = current.as_deref() == Some(*emoji);
         let (c, m) = (chat.clone(), id.clone());
@@ -358,8 +392,8 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         };
         let mut button = el()
             .key(format!("react-{i}"))
-            .size(40.0, 40.0)
-            .radius(20.0)
+            .size(34.0, 34.0)
+            .radius(17.0)
             .center()
             .role("button")
             .label(if mine {
@@ -370,7 +404,7 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             .cursor(Cursor::Pointer)
             .hover(t.tok.hover)
             .press(t.tok.press)
-            .child(text(*emoji).font(typo::EMOJI_LARGE))
+            .child(text(*emoji).font(REACTION_EMOJI))
             .on_press(move |s: &mut AppUiState| {
                 s.dispatch(UiCommand::React {
                     chat: c.clone(),
@@ -385,26 +419,37 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         pill = pill.child(button);
     }
     pill = pill
-        .child(el().w(1.0).h(24.0).mx(4.0).fill(t.separator))
+        .child(el().w(1.0).h(20.0).mx(3.0).fill(t.separator))
         .child(
-            icon_disc("react-close", 32.0, "Close", &glyphs::CLOSE, 14.0, t.text_secondary)
-                .hover(t.tok.hover)
-                .on_press(close_reactions),
+            icon_disc(
+                "react-close",
+                28.0,
+                "Close",
+                &glyphs::CLOSE,
+                12.0,
+                t.text_secondary,
+            )
+            .hover(t.tok.hover)
+            .on_press(close_reactions),
         );
 
-    let surface = popover::raised(&t.kit, pill.padding(6.0), 26.0)
+    let surface = popover::raised(&t.kit, pill.padding(4.0), 21.0)
         .key("reaction-picker")
         .role("dialog")
         .label("Quick reactions")
         .modal(true, close_reactions);
-    layer.push(
-        col()
-            .key("reaction-picker-layer")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .items_center()
-            .justify_center()
-            .child(surface),
-    );
+    let placement = if outgoing {
+        Placement::TopEnd
+    } else {
+        Placement::TopStart
+    };
+    layer.push(popover::anchored(
+        &t.kit,
+        surface,
+        &format!("hover-actions/{id}"),
+        placement,
+        6.0,
+    ));
 }
 
 pub fn open_forward_dialog(s: &mut AppUiState, from_chat: ChatId, message_ids: Vec<MessageId>) {
@@ -509,9 +554,13 @@ fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
     } else {
         list = list.child(
             el().w_full().px(10.0).pt(10.0).pb(6.0).child(
-                text(if fd.query.text.trim().is_empty() { "Recent chats" } else { "Chats" })
-                    .font(typo::SECTION)
-                    .color(t.text_secondary),
+                text(if fd.query.text.trim().is_empty() {
+                    "Recent chats"
+                } else {
+                    "Chats"
+                })
+                .font(typo::SECTION)
+                .color(t.text_secondary),
             ),
         );
     }
@@ -779,4 +828,3 @@ fn toast_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     }
     layer.push(region.build(k));
 }
-

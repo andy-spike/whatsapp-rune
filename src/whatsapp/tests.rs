@@ -80,7 +80,11 @@ impl ChatStore for MemStore {
         data.pending_mutations.retain(|m| &m.chat_id != chat);
         Ok(data.chats.remove(chat).is_some())
     }
-    fn merge_chat_atomic(&self, from: &ChatId, into: &ChatId) -> Result<Option<(ChatSummary, bool)>> {
+    fn merge_chat_atomic(
+        &self,
+        from: &ChatId,
+        into: &ChatId,
+    ) -> Result<Option<(ChatSummary, bool)>> {
         let mut data = self.data();
         let Some(old) = data.chats.remove(from) else {
             return Ok(None);
@@ -386,9 +390,7 @@ impl ChatStore for MemStore {
         Ok(self.data().raw.get(&(chat.clone(), id.clone())).cloned())
     }
     fn upsert_lid_pn(&self, lid: &str, pn: &str) -> Result<()> {
-        self.data()
-            .lid_pn
-            .insert(lid.to_owned(), pn.to_owned());
+        self.data().lid_pn.insert(lid.to_owned(), pn.to_owned());
         Ok(())
     }
     fn load_lid_pn_map(&self) -> Result<Vec<(String, String)>> {
@@ -971,21 +973,18 @@ fn history_conversation_batches_existing_updates_new_messages_and_wire_senders()
 
     let lid = "777111@lid";
     let pn = "15550003333@s.whatsapp.net";
-    let info = |id: &str,
-                ts: u64,
-                from_me: bool,
-                participant: Option<&str>,
-                message: wa::Message| {
-        let mut key = wa::MessageKey::default();
-        key.id = Some(id.into());
-        key.from_me = Some(from_me);
-        key.participant = participant.map(str::to_owned);
-        let mut info = wa::WebMessageInfo::default();
-        info.key = MessageField::some(key);
-        info.message = MessageField::some(message);
-        info.message_timestamp = Some(ts);
-        info
-    };
+    let info =
+        |id: &str, ts: u64, from_me: bool, participant: Option<&str>, message: wa::Message| {
+            let mut key = wa::MessageKey::default();
+            key.id = Some(id.into());
+            key.from_me = Some(from_me);
+            key.participant = participant.map(str::to_owned);
+            let mut info = wa::WebMessageInfo::default();
+            info.key = MessageField::some(key);
+            info.message = MessageField::some(message);
+            info.message_timestamp = Some(ts);
+            info
+        };
     let wrap = |info: wa::WebMessageInfo| {
         let mut entry = wa::HistorySyncMsg::default();
         entry.message = MessageField::some(info);
@@ -1055,9 +1054,7 @@ fn history_conversation_batches_existing_updates_new_messages_and_wire_senders()
             .is_some()
     );
     assert_eq!(
-        store
-            .get_wire_sender(&chat, &MessageId::new("H3"))
-            .unwrap(),
+        store.get_wire_sender(&chat, &MessageId::new("H3")).unwrap(),
         Some(lid.to_owned())
     );
 
@@ -1124,7 +1121,10 @@ fn on_demand_history_sync_reports_session_and_added_messages() {
         session_id: "session-1".into(),
         chats: vec![(ChatId::new(ANA), 1)],
     }));
-    assert_eq!(ingest::history(&rig.core, &sync), vec![(ChatId::new(ANA), 0)]);
+    assert_eq!(
+        ingest::history(&rig.core, &sync),
+        vec![(ChatId::new(ANA), 0)]
+    );
 }
 
 #[test]
@@ -1190,12 +1190,15 @@ fn history_stream_ingests_conversations_applies_lid_mappings_and_marks_staged_ch
         session_id: "session-1".into(),
         chats: vec![(ChatId::new(ANA), 1)],
     }));
-    assert!(store.list_pending_staged_history_chunks().unwrap().is_empty());
+    assert!(
+        store
+            .list_pending_staged_history_chunks()
+            .unwrap()
+            .is_empty()
+    );
     let chat = ChatId::new(ANA);
     assert_eq!(core.resolve_merged(&ChatId::new(lid)), chat);
-    let stored = core
-        .get_message(&chat, &MessageId::new("LH1"))
-        .unwrap();
+    let stored = core.get_message(&chat, &MessageId::new("LH1")).unwrap();
     assert_eq!(stored.kind, MessageKind::Text("hello from lid".into()));
     assert_eq!(stored.sender_id, UserId::new(ANA));
     assert_eq!(
@@ -1248,7 +1251,12 @@ fn recover_staged_chunks_ingests_persisted_chunk_on_startup() {
         .unwrap();
 
     super::worker::recover_staged_chunks(&core);
-    assert!(store.list_pending_staged_history_chunks().unwrap().is_empty());
+    assert!(
+        store
+            .list_pending_staged_history_chunks()
+            .unwrap()
+            .is_empty()
+    );
     let stored = core
         .get_message(&ChatId::new(ANA), &MessageId::new("RS1"))
         .unwrap();
@@ -1262,8 +1270,18 @@ fn recover_staged_chunks_ingests_persisted_chunk_on_startup() {
         .stage_history_chunk(&bad_key, &meta, b"not a zlib payload", super::core::now())
         .unwrap();
     super::worker::recover_staged_chunks(&core);
-    assert!(store.list_pending_staged_history_chunks().unwrap().is_empty());
-    assert!(store.list_pending_staged_history_notifications(i64::MAX).unwrap().is_empty());
+    assert!(
+        store
+            .list_pending_staged_history_chunks()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .list_pending_staged_history_notifications(i64::MAX)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -1366,6 +1384,10 @@ async fn worker_hydrates_offline_then_shuts_down() {
                 filter: ChatFilter::All,
                 chats: Vec::new()
             },
+            BackendEvent::ChatsLoaded {
+                filter: ChatFilter::Archived,
+                chats: Vec::new()
+            },
             BackendEvent::SettingsLoaded(settings.clone()),
         ]
     );
@@ -1384,6 +1406,8 @@ fn worker_serves_message_loads_and_search_asynchronously() {
             avatar_path: None,
             initials: "A".into(),
             last_message_preview: "hello searchable world".into(),
+            last_sender: None,
+            last_media: None,
             last_message_ts: 100,
             last_message_outgoing: false,
             last_receipt: None,
@@ -1505,12 +1529,12 @@ fn set_avatar_persists_on_chat_and_contact() {
         Some(path.clone())
     );
     let events = rig.events();
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, BackendEvent::ChatUpserted(c) if c.avatar_path == Some(path.clone()))));
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, BackendEvent::ContactInfoLoaded(c) if c.avatar_path == Some(path.clone()))));
+    assert!(events.iter().any(
+        |e| matches!(e, BackendEvent::ChatUpserted(c) if c.avatar_path == Some(path.clone()))
+    ));
+    assert!(events.iter().any(
+        |e| matches!(e, BackendEvent::ContactInfoLoaded(c) if c.avatar_path == Some(path.clone()))
+    ));
 
     assert_ne!(rig.core.avatar_path(&chat, "pic-2"), path);
 
@@ -1541,7 +1565,11 @@ fn merge_chats_with_pending_reads_and_deferred_flags_does_not_deadlock() {
     rig.core.learn(&lid_jid, &pn_jid);
 
     assert_eq!(rig.core.resolve_merged(&lid), pn);
-    assert!(super::core::lock(&rig.core.pending_reads).get(&lid).is_none());
+    assert!(
+        super::core::lock(&rig.core.pending_reads)
+            .get(&lid)
+            .is_none()
+    );
     assert_eq!(
         super::core::lock(&rig.core.pending_reads)
             .get(&pn)
@@ -1585,10 +1613,7 @@ fn undecryptable_message_stores_placeholder_and_replaces_when_resent() {
     rig.receive(dm("u1"), wa::Message::text("finally decrypted"));
 
     let replaced = rig.stored(ANA, "u1").unwrap();
-    assert_eq!(
-        replaced.kind,
-        MessageKind::Text("finally decrypted".into())
-    );
+    assert_eq!(replaced.kind, MessageKind::Text("finally decrypted".into()));
     assert_eq!(rig.chat(ANA).unread_count, 1);
 }
 
@@ -1639,7 +1664,8 @@ fn contact_removed_and_number_changed_update_and_merge_chats() {
     use whatsapp_rust::wacore::time::Timestamp;
 
     let rig = Rig::new();
-    rig.core.update_contact(ANA, Some("Ana Saved"), Some("AnaPush"));
+    rig.core
+        .update_contact(ANA, Some("Ana Saved"), Some("AnaPush"));
     let mut chat = rig.core.blank_chat(&ChatId::new(ANA));
     chat.title = "Ana Saved".into();
     rig.core.store.upsert_chat(&chat).unwrap();

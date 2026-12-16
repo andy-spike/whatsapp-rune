@@ -94,8 +94,7 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
             ) {
                 Ok(synced) => {
                     let hash = crate::storage::sha256_hex(sync.compressed_bytes());
-                    let _ = core
-                        .checked(core.store.mark_staged_history_ingested_by_hash(&hash));
+                    let _ = core.checked(core.store.mark_staged_history_ingested_by_hash(&hash));
                     synced
                 }
                 Err(error) => {
@@ -228,7 +227,10 @@ fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>> {
             ));
         }
         Event::ClientOutdated(_) => {
-            return Some(ended(core, "This app is out of date. Update it to connect."));
+            return Some(ended(
+                core,
+                "This app is out of date. Update it to connect.",
+            ));
         }
         _ => return None,
     }
@@ -264,8 +266,7 @@ fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
         if let Some(ts) = ack.timestamp {
             let secs = ts.as_secs();
             if secs > 0
-                && core
-                    .checked(core.store.set_message_timestamp(&chat, &msg_id, secs))
+                && core.checked(core.store.set_message_timestamp(&chat, &msg_id, secs))
                     == Some(true)
             {
                 core.emit_message_and_preview(&chat, &msg_id);
@@ -296,7 +297,10 @@ fn rollback_action(core: &Core, action: PendingAction, code: &str) {
             if updated {
                 core.emit_message_and_preview(&chat, &id);
             }
-            core.error(Some(chat), format!("Could not edit message (server code {code})"));
+            core.error(
+                Some(chat),
+                format!("Could not edit message (server code {code})"),
+            );
         }
         PendingAction::Revoke {
             chat,
@@ -308,7 +312,9 @@ fn rollback_action(core: &Core, action: PendingAction, code: &str) {
                 let chat = core.resolve_merged(&chat);
                 old_item.chat_id = chat.clone();
                 let updated = core.get_chat(&chat).is_some()
-                    && core.checked(core.store.replace_message(&old_item)).is_some();
+                    && core
+                        .checked(core.store.replace_message(&old_item))
+                        .is_some();
                 (chat, updated)
             };
             if updated {
@@ -378,7 +384,11 @@ fn user_presence(core: &Core, update: &whatsapp_rust::types::events::PresenceUpd
         (_, Some(seen)) => PresenceState::LastSeen(seen.as_secs()),
         _ => PresenceState::Unavailable,
     };
-    core.set_presence(&ChatId::new(user.as_str()), &UserId::new(user.as_str()), presence);
+    core.set_presence(
+        &ChatId::new(user.as_str()),
+        &UserId::new(user.as_str()),
+        presence,
+    );
 }
 
 fn handle_app_state_event(core: &Core, event: &Event) {
@@ -424,7 +434,12 @@ fn handle_app_state_event(core: &Core, event: &Event) {
                 .as_option()
                 .and_then(|r| r.last_message_timestamp)
                 .and_then(|ts| normalize_secs(ts.max(0) as u64))
-                .unwrap_or_else(|| update.action_timestamp.unwrap_or(update.timestamp).as_secs());
+                .unwrap_or_else(|| {
+                    update
+                        .action_timestamp
+                        .unwrap_or(update.timestamp)
+                        .as_secs()
+                });
             remove_chat(core, &chat_id(core, &update.jid), at, false, true);
         }
         Event::ClearChatUpdate(update) => {
@@ -434,7 +449,12 @@ fn handle_app_state_event(core: &Core, event: &Event) {
                 .as_option()
                 .and_then(|r| r.last_message_timestamp)
                 .and_then(|ts| normalize_secs(ts.max(0) as u64))
-                .unwrap_or_else(|| update.action_timestamp.unwrap_or(update.timestamp).as_secs());
+                .unwrap_or_else(|| {
+                    update
+                        .action_timestamp
+                        .unwrap_or(update.timestamp)
+                        .as_secs()
+                });
             remove_chat(
                 core,
                 &chat_id(core, &update.jid),
@@ -472,7 +492,10 @@ fn handle_app_state_event(core: &Core, event: &Event) {
                     core.learn(pn, lid);
                 }
             }
-            core.move_number(&chat_id(core, &update.old_jid), &chat_id(core, &update.new_jid));
+            core.move_number(
+                &chat_id(core, &update.old_jid),
+                &chat_id(core, &update.new_jid),
+            );
         }
         Event::OfflineSyncInterrupted(update) => {
             tracing::warn!(
@@ -539,6 +562,8 @@ fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_starr
     } else {
         summary.last_message_ts = 0;
         summary.last_message_preview.clear();
+        summary.last_sender = None;
+        summary.last_media = None;
         summary.last_message_outgoing = false;
         summary.last_receipt = None;
     }
@@ -836,11 +861,8 @@ fn ingest_new_message(
         Some(&inbound.message),
     );
     let raw_bytes = inbound.message.get_base_message().encode_to_vec();
-    let (new, summary) = core.insert_message_with_chat(
-        new,
-        Some(&raw_bytes),
-        false,
-        |summary, saved| {
+    let (new, summary) =
+        core.insert_message_with_chat(new, Some(&raw_bytes), false, |summary, saved| {
             if saved.timestamp >= summary.last_message_ts {
                 set_last(summary, saved);
             }
@@ -851,8 +873,7 @@ fn ingest_new_message(
                     summary.unread_count.saturating_add(1)
                 };
             }
-        },
-    )?;
+        })?;
     apply_pending_mutations(core, &new.chat_id, &new.id);
     let chat = new.chat_id.clone();
     if group && !from_me {
@@ -888,7 +909,7 @@ fn announce_new(
     }
     let auto = matches!(
         new.kind,
-        MessageKind::Image { .. } | MessageKind::Sticker { .. }
+        MessageKind::Image { .. } | MessageKind::Sticker { .. } | MessageKind::Audio { ptt: true, .. }
     );
     (auto && settings.auto_download_images)
         .then(|| Signal::AutoDownload(new.chat_id.clone(), new.id.clone()))
@@ -960,7 +981,13 @@ fn resolve_origin(core: &Core, info: &MessageInfo) -> Option<(ChatId, Author)> {
     if !from_me {
         core.update_contact(&sender, None, Some(info.push_name.as_str()));
     }
-    Some((chat, Author { id: sender, from_me }))
+    Some((
+        chat,
+        Author {
+            id: sender,
+            from_me,
+        },
+    ))
 }
 
 fn undecryptable(core: &Core, event: &UndecryptableMessage) {
@@ -976,7 +1003,11 @@ fn undecryptable(core: &Core, event: &UndecryptableMessage) {
         return;
     };
     let id = MessageId::new(info.id.as_str());
-    if core.checked(core.store.get_message(&chat, &id)).flatten().is_some() {
+    if core
+        .checked(core.store.get_message(&chat, &id))
+        .flatten()
+        .is_some()
+    {
         return;
     }
     let raw_ts = info.timestamp.as_secs();
@@ -1087,14 +1118,7 @@ fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
     }
 }
 
-fn edit(
-    core: &Core,
-    chat: &ChatId,
-    target: &MessageId,
-    author: &Author,
-    body: &str,
-    ts: i64,
-) {
+fn edit(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, body: &str, ts: i64) {
     let Some(original) = core.get_message(chat, target) else {
         stage_pending_mutation(
             core,
@@ -1144,14 +1168,7 @@ fn edit(
     }
 }
 
-fn revoke(
-    core: &Core,
-    chat: &ChatId,
-    target: &MessageId,
-    author: &Author,
-    admin: bool,
-    ts: i64,
-) {
+fn revoke(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, admin: bool, ts: i64) {
     let Some(original) = core.get_message(chat, target) else {
         stage_pending_mutation(
             core,
@@ -1171,14 +1188,7 @@ fn revoke(
     }
 }
 
-fn react(
-    core: &Core,
-    chat: &ChatId,
-    target: &MessageId,
-    author: &Author,
-    emoji: String,
-    ts: i64,
-) {
+fn react(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, emoji: String, ts: i64) {
     if core.get_message(chat, target).is_none() {
         stage_pending_mutation(
             core,
@@ -1422,9 +1432,7 @@ fn prepare_history_entries(
         let content = match message {
             Some(message) => convert::classify(message),
             None if revoked => Content::Message(MessageKind::System(String::new())),
-            None if entry.message_stub_type
-                == Some(wa::web_message_info::StubType::CIPHERTEXT) =>
-            {
+            None if entry.message_stub_type == Some(wa::web_message_info::StubType::CIPHERTEXT) => {
                 Content::Message(MessageKind::Unavailable)
             }
             None => Content::Ignore,
@@ -1448,10 +1456,7 @@ fn prepare_history_entries(
                         } else {
                             None
                         };
-                        if timestamp.is_some()
-                            || mark_deleted
-                            || mark_starred
-                            || receipt.is_some()
+                        if timestamp.is_some() || mark_deleted || mark_starred || receipt.is_some()
                         {
                             existing_updates.push(HistoryExistingUpdate {
                                 id,
@@ -1556,13 +1561,21 @@ fn prepare_history_entries(
                         .and_then(|p| p.key.as_option())
                         .is_some_and(|k| group && k.from_me == Some(false))
                 });
-                let ts = entry.message_timestamp.and_then(normalize_secs).unwrap_or(0);
+                let ts = entry
+                    .message_timestamp
+                    .and_then(normalize_secs)
+                    .unwrap_or(0);
                 changes.push((author, change, admin, ts));
             }
         }
     }
     if unread_count > 0 {
-        for item in new.iter_mut().rev().filter(|m| !m.outgoing).take(unread_count) {
+        for item in new
+            .iter_mut()
+            .rev()
+            .filter(|m| !m.outgoing)
+            .take(unread_count)
+        {
             item.receipt = ReceiptState::Delivered;
         }
     }

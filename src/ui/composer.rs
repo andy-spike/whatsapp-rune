@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use rune::tok::TextStyle;
-use rune::{ClipboardContent, Cx, El, FileDialogOptions, Key, Tx, col, el, icon, row, text};
+use rune::{
+    ClipboardContent, Cx, El, FileDialogOptions, Key, TextEdit, Tx, col, el, icon, row, text,
+};
 use rune_kit::{IconButton, IconButtonVariant, Placement, Popover, TextArea, TextInput, glyphs};
 
 use crate::bridge::{OutgoingMediaKind, UiCommand};
@@ -796,47 +798,128 @@ fn send_or_mic_action(s: &AppUiState, t: &WhatsAppTheme) -> El {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum EmojiPickerTarget {
+    Composer,
+    Reaction,
+}
+
+fn emoji_prefix(target: EmojiPickerTarget) -> &'static str {
+    match target {
+        EmojiPickerTarget::Composer => "composer",
+        EmojiPickerTarget::Reaction => "reaction",
+    }
+}
+
+fn emoji_item_key(target: EmojiPickerTarget, glyph: &str) -> String {
+    match target {
+        EmojiPickerTarget::Composer => format!("emoji/{glyph}"),
+        EmojiPickerTarget::Reaction => format!("reaction/emoji/{glyph}"),
+    }
+}
+
+fn emoji_search_field(s: &AppUiState, target: EmojiPickerTarget) -> &TextEdit {
+    match target {
+        EmojiPickerTarget::Composer => &s.emoji_search,
+        EmojiPickerTarget::Reaction => &s.reaction_emoji_search,
+    }
+}
+
+fn emoji_search_field_mut(s: &mut AppUiState, target: EmojiPickerTarget) -> &mut TextEdit {
+    match target {
+        EmojiPickerTarget::Composer => &mut s.emoji_search,
+        EmojiPickerTarget::Reaction => &mut s.reaction_emoji_search,
+    }
+}
+
+fn emoji_category_index(s: &AppUiState, target: EmojiPickerTarget) -> usize {
+    match target {
+        EmojiPickerTarget::Composer => s.emoji_category,
+        EmojiPickerTarget::Reaction => s.reaction_emoji_category,
+    }
+}
+
+fn set_emoji_category(s: &mut AppUiState, target: EmojiPickerTarget, index: usize) {
+    match target {
+        EmojiPickerTarget::Composer => s.emoji_category = index,
+        EmojiPickerTarget::Reaction => s.reaction_emoji_category = index,
+    }
+}
+
+fn pick_emoji(s: &mut AppUiState, target: EmojiPickerTarget, glyph: &'static str) {
+    match target {
+        EmojiPickerTarget::Composer => insert_emoji(s, glyph),
+        EmojiPickerTarget::Reaction => {
+            let Some((chat, message_id)) = s.reaction_picker_for.clone() else {
+                return;
+            };
+            s.dispatch(UiCommand::React {
+                chat,
+                message_id,
+                emoji: glyph.to_owned(),
+            });
+            s.close_reaction_picker();
+        }
+    }
+}
+
+pub(crate) fn reaction_emoji_picker(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    emoji_picker_panel(s, t, EmojiPickerTarget::Reaction)
+}
+
 fn emoji_picker(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let search = TextInput::new(&s.emoji_search)
+    emoji_picker_panel(s, t, EmojiPickerTarget::Composer)
+}
+
+fn emoji_picker_panel(s: &AppUiState, t: &WhatsAppTheme, target: EmojiPickerTarget) -> El {
+    let prefix = emoji_prefix(target);
+    let search = TextInput::new(emoji_search_field(s, target))
         .placeholder("Search emoji")
         .leading_icon(&glyphs::SEARCH)
         .clear_button()
-        .on_edit(|s: &mut AppUiState| &mut s.emoji_search)
-        .on_submit(|s: &mut AppUiState, _tx| {
-            let query = s.emoji_search.text.trim().to_lowercase();
-            if let Some(first) = emoji_list(&query, s.emoji_category).first() {
-                insert_emoji(s, first.as_str());
+        .on_edit(move |s: &mut AppUiState| emoji_search_field_mut(s, target))
+        .on_submit(move |s: &mut AppUiState, _tx| {
+            let query = emoji_search_field(s, target).text.trim().to_lowercase();
+            let category = emoji_category_index(s, target);
+            if let Some(first) = emoji_list(&query, category).first().map(|e| e.as_str()) {
+                pick_emoji(s, target, first);
             }
         })
-        .on_key(|s: &mut AppUiState, key, _tx| {
+        .on_key(move |s: &mut AppUiState, key, _tx| {
             if key.key != rune::Key::Escape {
                 return false;
             }
-            s.emoji_picker_open = false;
-            s.emoji_search.clear();
+            match target {
+                EmojiPickerTarget::Composer => {
+                    s.emoji_picker_open = false;
+                    s.emoji_search.clear();
+                }
+                EmojiPickerTarget::Reaction => s.close_reaction_picker(),
+            }
             s.pending_focus_composer = true;
             true
         })
         .build(&t.kit)
-        .key("composer/emoji-search");
+        .key(format!("{prefix}/emoji-search"));
 
-    let query = s.emoji_search.text.trim().to_lowercase();
-    let category = s.emoji_category.min(EMOJI_CATEGORIES.len() - 1);
+    let query = emoji_search_field(s, target).text.trim().to_lowercase();
+    let category = emoji_category_index(s, target).min(EMOJI_CATEGORIES.len() - 1);
     let heading = if query.is_empty() {
         EMOJI_CATEGORIES[category].0
     } else {
         "Search results"
     };
+    let grid_content_key = format!("{prefix}/emoji-grid-content");
 
     col()
-        .key("composer/emoji-body")
+        .key(format!("{prefix}/emoji-body"))
         .instant_changes()
         .w_full()
         .h(380.0)
         .gap(6.0)
         .pt(10.0)
         .child(row().px(10.0).child(search.grow(1.0)))
-        .child(emoji_tabs(query.is_empty(), category, t))
+        .child(emoji_tabs(query.is_empty(), category, t, target))
         .child(rune::rule(1.0, t.separator))
         .child(
             text(heading)
@@ -846,21 +929,27 @@ fn emoji_picker(s: &AppUiState, t: &WhatsAppTheme) -> El {
         )
         .child(
             col()
-                .key("composer/emoji-grid")
+                .key(format!("{prefix}/emoji-grid"))
                 .grow(1.0)
                 .shrink()
                 .min_h(0.0)
                 .pb(8.0)
                 .scroll(rune::ScrollSpec::default())
                 .child(rune::memo(
-                    "composer/emoji-grid-content",
-                    (query.as_str(), category, t.dark),
-                    || emoji_grid(&query, category, t),
+                    grid_content_key,
+                    (prefix, query.as_str(), category, t.dark),
+                    || emoji_grid(&query, category, t, target),
                 )),
         )
 }
 
-fn emoji_tabs(show_selection: bool, category: usize, t: &WhatsAppTheme) -> El {
+fn emoji_tabs(
+    show_selection: bool,
+    category: usize,
+    t: &WhatsAppTheme,
+    target: EmojiPickerTarget,
+) -> El {
+    let prefix = emoji_prefix(target);
     let mut tabs = row().w_full().justify_between().px(6.0);
     for (i, (label, glyph, _)) in EMOJI_CATEGORIES.iter().enumerate() {
         let selected = show_selection && i == category;
@@ -871,7 +960,7 @@ fn emoji_tabs(show_selection: bool, category: usize, t: &WhatsAppTheme) -> El {
         });
         tabs = tabs.child(
             col()
-                .key(format!("composer/emoji-tab/{i}"))
+                .key(format!("{prefix}/emoji-tab/{i}"))
                 .center()
                 .gap(3.0)
                 .size(36.0, 34.0)
@@ -883,8 +972,8 @@ fn emoji_tabs(show_selection: bool, category: usize, t: &WhatsAppTheme) -> El {
                 .child(text(*glyph).font(TextStyle::new(17.0, 400.0)))
                 .child(underline)
                 .on_press(move |s: &mut AppUiState| {
-                    s.emoji_category = i;
-                    s.emoji_search.clear();
+                    set_emoji_category(s, target, i);
+                    emoji_search_field_mut(s, target).clear();
                 }),
         );
     }
@@ -903,7 +992,12 @@ fn emoji_list(query: &str, category: usize) -> Vec<&'static emojis::Emoji> {
     }
 }
 
-fn emoji_grid(query: &str, category: usize, t: &WhatsAppTheme) -> El {
+fn emoji_grid(
+    query: &str,
+    category: usize,
+    t: &WhatsAppTheme,
+    target: EmojiPickerTarget,
+) -> El {
     let list = emoji_list(query, category);
     if list.is_empty() {
         return row().w_full().px(6.0).child(
@@ -919,7 +1013,7 @@ fn emoji_grid(query: &str, category: usize, t: &WhatsAppTheme) -> El {
     for e in list {
         let glyph = e.as_str();
         grid = grid.child(
-            el().key(format!("emoji/{glyph}"))
+            el().key(emoji_item_key(target, glyph))
                 .size(37.0, 37.0)
                 .center()
                 .radius(8.0)
@@ -927,7 +1021,7 @@ fn emoji_grid(query: &str, category: usize, t: &WhatsAppTheme) -> El {
                 .label(e.name())
                 .role("button")
                 .child(text(glyph).font(typo::EMOJI_LARGE))
-                .on_press(move |s: &mut AppUiState| insert_emoji(s, glyph)),
+                .on_press(move |s: &mut AppUiState| pick_emoji(s, target, glyph)),
         );
     }
     grid

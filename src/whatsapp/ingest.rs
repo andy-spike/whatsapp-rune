@@ -1074,14 +1074,18 @@ fn undecryptable(core: &Core, event: &UndecryptableMessage) {
         None,
     );
     let from_me = author.from_me;
-    core.insert_message_with_chat(placeholder, None, false, |summary, saved| {
+    if let Some((saved, _)) = core.insert_message_with_chat(placeholder, None, false, |summary, saved| {
         if saved.timestamp >= summary.last_message_ts {
             set_last(summary, saved);
         }
         if !from_me {
             summary.unread_count = summary.unread_count.saturating_add(1);
         }
-    });
+    }) && info.source.chat.is_group()
+        && !from_me
+    {
+        core.remember_wire_sender(&saved.chat_id, &saved.id, &info.source.sender);
+    }
 }
 
 fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> {

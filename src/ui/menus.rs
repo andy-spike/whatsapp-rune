@@ -7,18 +7,21 @@ use rune_kit::{
 use crate::bridge::UiCommand;
 use crate::domain::{
     ChatId, ChatSummary, MUTED_FOREVER, MessageId, MessageItem, MessageKind, QuotedMessage,
+    Reaction,
 };
 use crate::theme::WhatsAppTheme;
 use crate::ui::chat::REPLY_ICON;
 use crate::ui::chat::own_user_id;
+use crate::ui::composer::reaction_emoji_picker;
 use crate::ui::format::{
     ARCHIVE_ICON, BELL_ICON, EDIT_ICON, EMOJI_ICON, FORWARD_ICON, TICK_DOUBLE, UNREAD_ICON, now_ts,
+    phone_display,
 };
 use crate::ui::media::TRASH_ICON;
 use crate::ui::sidebar::{MUTED, PIN};
 use crate::ui::state::{AppUiState, ContextMenuTarget, ForwardDialogState};
 use crate::ui::typo;
-use crate::ui::widgets::{chat_avatar, icon_disc, row_surface};
+use crate::ui::widgets::{chat_avatar, icon_disc, initials_of, photo_avatar, row_surface};
 
 pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
@@ -33,6 +36,7 @@ pub fn overlays_view(
 ) {
     context_menu_overlay(s, t, layer);
     reaction_picker_overlay(s, t, layer);
+    reaction_details_overlay(s, t, layer);
     forward_dialog_overlay(s, t, layer);
     delete_confirm_overlays(s, t, layer);
     toast_overlay(s, t, layer);
@@ -249,7 +253,7 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         let (c, i) = (chat.clone(), id.clone());
         items.push(Some(
             menu_action("React", "ctx-react", move |s| {
-                s.reaction_picker_for = Some((c.clone(), i.clone()));
+                s.open_reaction_picker(c.clone(), i.clone());
             })
             .icon(&EMOJI_ICON),
         ));
@@ -362,7 +366,7 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
 const REACTION_EMOJI: rune::tok::TextStyle = rune::tok::TextStyle::new(19.0, 400.0);
 
 fn close_reactions(s: &mut AppUiState) {
-    s.reaction_picker_for = None;
+    s.close_reaction_picker();
 }
 
 fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
@@ -380,6 +384,7 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             .map(|r| r.emoji.clone())
     });
 
+    let expanded = s.reaction_picker_expanded;
     let outgoing = s.message(chat, id).is_some_and(|m| m.outgoing);
     let mut pill = row().gap(0.0).center_y();
     for (i, emoji) in QUICK_REACTIONS.iter().enumerate() {
@@ -418,7 +423,36 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         }
         pill = pill.child(button);
     }
+    let mut more = el()
+        .key("react-more")
+        .size(34.0, 34.0)
+        .radius(17.0)
+        .center()
+        .role("button")
+        .label(if expanded {
+            "Hide all emojis"
+        } else {
+            "More reactions"
+        })
+        .help("All emojis")
+        .cursor(Cursor::Pointer)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .child(
+            icon(&glyphs::PLUS, 15.0).color(if expanded {
+                t.accent
+            } else {
+                t.text_secondary
+            }),
+        )
+        .on_press(|s: &mut AppUiState| {
+            s.reaction_picker_expanded = !s.reaction_picker_expanded;
+        });
+    if expanded {
+        more = more.fill(t.row_selected);
+    }
     pill = pill
+        .child(more)
         .child(el().w(1.0).h(20.0).mx(3.0).fill(t.separator))
         .child(
             icon_disc(
@@ -433,10 +467,20 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             .on_press(close_reactions),
         );
 
-    let surface = popover::raised(&t.kit, pill.padding(4.0), 21.0)
+    let mut content = col().gap(2.0);
+    if expanded {
+        content = content.w(352.0);
+    }
+    content = content.child(pill.padding(4.0).key("reaction-quick-row"));
+    if expanded {
+        content = content
+            .child(rune::rule(1.0, t.separator).key("reaction-picker-rule"))
+            .child(reaction_emoji_picker(s, t));
+    }
+    let surface = popover::raised(&t.kit, content, if expanded { 16.0 } else { 21.0 })
         .key("reaction-picker")
         .role("dialog")
-        .label("Quick reactions")
+        .label("Reactions")
         .modal(true, close_reactions);
     let placement = if outgoing {
         Placement::TopEnd
@@ -447,6 +491,249 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         &t.kit,
         surface,
         &format!("hover-actions/{id}"),
+        placement,
+        6.0,
+    ));
+}
+
+fn close_reaction_details(s: &mut AppUiState) {
+    s.close_reaction_details();
+}
+
+fn reaction_display_name(s: &AppUiState, reaction: &Reaction) -> String {
+    if let Some(name) = reaction
+        .sender_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        return phone_display(name);
+    }
+    if let Some(contact) = s.contacts.get(&reaction.sender_id) {
+        return phone_display(&contact.display_name());
+    }
+    let raw = reaction.sender_id.as_str();
+    let user = raw.split('@').next().unwrap_or(raw);
+    if raw.ends_with("@s.whatsapp.net") {
+        format!("+{user}")
+    } else {
+        user.to_owned()
+    }
+}
+
+fn reaction_filter_tab(
+    key: String,
+    label: String,
+    selected: bool,
+    t: &WhatsAppTheme,
+    on_press: impl Fn(&mut AppUiState) + 'static,
+) -> El {
+    let mut tab = row()
+        .key(key)
+        .h(28.0)
+        .px(10.0)
+        .center_y()
+        .radius(14.0)
+        .role("tab")
+        .a11y_selected(selected)
+        .label(label.clone())
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .child(
+            text(label)
+                .font(typo::LABEL)
+                .color(if selected { t.accent } else { t.text_secondary }),
+        )
+        .on_press(on_press);
+    if selected {
+        tab = tab.fill(t.accent.alpha(0.14));
+    }
+    tab
+}
+
+fn reaction_details_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some((chat, id, selected)) = &s.reaction_details_for else {
+        return;
+    };
+    let Some(msg) = s.message(chat, id).filter(|m| !m.deleted) else {
+        return;
+    };
+    let reactions: Vec<&Reaction> = msg
+        .reactions
+        .iter()
+        .filter(|r| !r.emoji.is_empty())
+        .collect();
+    if reactions.is_empty() {
+        return;
+    }
+    let own = s
+        .own_user_id
+        .clone()
+        .or_else(|| s.messages.get(chat).and_then(|l| own_user_id(l)));
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for reaction in &reactions {
+        if let Some(entry) = counts
+            .iter_mut()
+            .find(|(emoji, _)| emoji == &reaction.emoji)
+        {
+            entry.1 += 1;
+        } else {
+            counts.push((reaction.emoji.clone(), 1));
+        }
+    }
+    let total = reactions.len();
+    let active = selected
+        .clone()
+        .filter(|emoji| counts.iter().any(|(candidate, _)| candidate == emoji));
+    let mut tabs = row()
+        .key("reaction-details-tabs")
+        .w_full()
+        .gap(4.0)
+        .px(10.0)
+        .py(8.0)
+        .flex_wrap();
+    let (all_chat, all_id) = (chat.clone(), id.clone());
+    tabs = tabs.child(reaction_filter_tab(
+        "reaction-filter/all".to_owned(),
+        format!("All {total}"),
+        active.is_none(),
+        t,
+        move |s: &mut AppUiState| {
+            s.reaction_details_for =
+                Some((all_chat.clone(), all_id.clone(), None));
+        },
+    ));
+    for (emoji, count) in &counts {
+        let (tab_chat, tab_id, tab_emoji) = (chat.clone(), id.clone(), emoji.clone());
+        tabs = tabs.child(reaction_filter_tab(
+            format!("reaction-filter/{emoji}"),
+            format!("{emoji} {count}"),
+            active.as_deref() == Some(emoji.as_str()),
+            t,
+            move |s: &mut AppUiState| {
+                s.reaction_details_for = Some((
+                    tab_chat.clone(),
+                    tab_id.clone(),
+                    Some(tab_emoji.clone()),
+                ));
+            },
+        ));
+    }
+    let mut list = col()
+        .key("reaction-details-list")
+        .w_full()
+        .gap(2.0)
+        .padding(4.0);
+    for reaction in reactions
+        .iter()
+        .filter(|r| active.as_deref().is_none_or(|emoji| r.emoji.as_str() == emoji))
+    {
+        let name = reaction_display_name(s, reaction);
+        let mine = own.as_ref() == Some(&reaction.sender_id);
+        let avatar_path = s
+            .contacts
+            .get(&reaction.sender_id)
+            .and_then(|c| c.avatar_path.as_deref());
+        let mut info = col()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .gap(1.0)
+            .child(
+                text(name.clone())
+                    .font(typo::ROW_TITLE)
+                    .color(t.text)
+                    .truncate(),
+            );
+        let mut row_el = row()
+            .key(format!(
+                "reaction-detail/{}/{}/{}",
+                id, reaction.sender_id, reaction.emoji
+            ))
+            .w_full()
+            .min_h(48.0)
+            .px(8.0)
+            .py(5.0)
+            .gap(10.0)
+            .center_y()
+            .radius(8.0);
+        if mine {
+            info = info.child(
+                text("Click to remove")
+                    .font(typo::CAPTION)
+                    .color(t.text_secondary)
+                    .truncate(),
+            );
+            let (target_chat, target_id) = (chat.clone(), id.clone());
+            row_el = row_el
+                .role("button")
+                .label(format!("Remove your {} reaction", reaction.emoji))
+                .focusable(true)
+                .press_on_return()
+                .hover(t.row_selected)
+                .press(t.tok.press)
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut AppUiState| {
+                    s.dispatch(UiCommand::React {
+                        chat: target_chat.clone(),
+                        message_id: target_id.clone(),
+                        emoji: String::new(),
+                    });
+                    s.close_reaction_details();
+                });
+        }
+        list = list.child(
+            row_el
+                .child(photo_avatar(
+                    s,
+                    t,
+                    reaction.sender_id.as_str(),
+                    &initials_of(&name),
+                    avatar_path,
+                    32.0,
+                    2.0,
+                ))
+                .child(info)
+                .child(
+                    text(reaction.emoji.clone())
+                        .font(REACTION_EMOJI)
+                        .color(t.text),
+                ),
+        );
+    }
+    let body = col()
+        .key("reaction-details-body")
+        .w(280.0)
+        .gap(0.0)
+        .child(tabs)
+        .child(rune::rule(1.0, t.separator))
+        .child(
+            col()
+                .key("reaction-details-scroll")
+                .w_full()
+                .max_h(260.0)
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec::default())
+                .scroll_bar(&t.kit)
+                .child(list),
+        );
+    let surface = popover::raised(&t.kit, body, 14.0)
+        .key("reaction-details")
+        .role("dialog")
+        .label("Reactions")
+        .modal(true, close_reaction_details);
+    let placement = if msg.outgoing {
+        Placement::BottomEnd
+    } else {
+        Placement::BottomStart
+    };
+    layer.push(popover::anchored(
+        &t.kit,
+        surface,
+        &format!("reactions/{id}"),
         placement,
         6.0,
     ));

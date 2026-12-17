@@ -751,6 +751,10 @@ fn message_row_version(
         .as_ref()
         .is_some_and(|(c, i)| c == &msg.chat_id && i == &msg.id)
         .hash(&mut h);
+    s.reaction_details_for
+        .as_ref()
+        .is_some_and(|(c, i, _)| c == &msg.chat_id && i == &msg.id)
+        .hash(&mut h);
     let playing_this = s
         .playing_audio
         .as_ref()
@@ -1072,7 +1076,7 @@ fn hover_actions(t: &WhatsAppTheme, msg: &MessageItem) -> El {
         .child(
             btn(format!("hover-react/{}", msg.id), &EMOJI_ICON, "React").on_press(
                 move |s: &mut AppUiState| {
-                    s.reaction_picker_for = Some((chat_react.clone(), id_react.clone()));
+                    s.open_reaction_picker(chat_react.clone(), id_react.clone());
                 },
             ),
         )
@@ -1411,6 +1415,7 @@ fn reactions_row(
         return None;
     }
     let mut pills = row()
+        .key(format!("reactions/{}", msg.id))
         .gap(4.0)
         .mt(-4.0)
         .px(8.0)
@@ -1419,7 +1424,7 @@ fn reactions_row(
     for (emoji, count, mine) in agg {
         let chat = msg.chat_id.clone();
         let message_id = msg.id.clone();
-        let send = if mine { String::new() } else { emoji.clone() };
+        let filter = emoji.clone();
         let mut pill = row()
             .key(format!("reaction/{}/{emoji}", msg.id))
             .h(24.0)
@@ -1441,18 +1446,16 @@ fn reactions_row(
             .role("button")
             .focusable(true)
             .press_on_return()
-            .label(if mine {
-                format!("Remove your {emoji} reaction")
-            } else {
-                format!("React with {emoji}")
-            })
+            .label(format!("{emoji} reactions, {count}"))
+            .help("See who reacted")
+            .cursor(rune::Cursor::Pointer)
             .child(text(emoji.clone()).font(TextStyle::new(13.0, 400.0)))
             .on_press(move |s: &mut AppUiState| {
-                s.dispatch(UiCommand::React {
-                    chat: chat.clone(),
-                    message_id: message_id.clone(),
-                    emoji: send.clone(),
-                });
+                s.open_reaction_details(
+                    chat.clone(),
+                    message_id.clone(),
+                    Some(filter.clone()),
+                );
             });
         if count > 1 {
             pill = pill.child(text(count.to_string()).font(META).color(t.text_secondary));

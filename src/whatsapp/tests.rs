@@ -1622,6 +1622,38 @@ fn undecryptable_message_stores_placeholder_and_replaces_when_resent() {
 }
 
 #[test]
+fn group_undecryptable_placeholder_remembers_wire_sender_for_retry() {
+    use whatsapp_rust::types::events::{DecryptFailMode, UnavailableType, UndecryptableMessage};
+
+    let rig = Rig::new();
+    let group = "120363000000000001@g.us";
+    let lid = "203040904720543@lid";
+    let info = Arc::new(MessageInfo {
+        source: MessageSource {
+            chat: jid::parse(group).unwrap(),
+            sender: jid::parse(lid).unwrap(),
+            is_group: true,
+            ..MessageSource::default()
+        },
+        id: "U-GROUP".into(),
+        push_name: "Ana".into(),
+        ..MessageInfo::default()
+    });
+    let event = Event::UndecryptableMessage(
+        UndecryptableMessage::builder()
+            .info(info)
+            .is_unavailable(true)
+            .unavailable_type(UnavailableType::Unknown)
+            .decrypt_fail_mode(DecryptFailMode::Show)
+            .build(),
+    );
+    ingest::handle(&rig.core, &event);
+    let placeholder = rig.stored(group, "U-GROUP").unwrap();
+    assert_eq!(placeholder.kind, MessageKind::Unavailable);
+    assert_eq!(rig.core.wire_sender(&placeholder), lid);
+}
+
+#[test]
 fn durability_hook_persists_once_and_announces_on_live_batch() {
     use whatsapp_rust::types::events::{BatchOrigin, InboundMessage, MessageBatch};
 

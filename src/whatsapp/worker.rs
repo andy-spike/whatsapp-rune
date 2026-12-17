@@ -1301,6 +1301,9 @@ impl Worker {
             }
 
             UiCommand::DownloadMedia { chat, message_id } => self.download(chat, message_id, false),
+            UiCommand::RetryPlaceholder { chat, message_id } => {
+                self.enqueue(actions::retry_placeholder(core, client, chat, message_id));
+            }
             UiCommand::FetchGroupInfo { chat } => {
                 self.queue_avatar(chat.clone(), true, false);
                 let signals = self.signals.clone();

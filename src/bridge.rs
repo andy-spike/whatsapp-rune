@@ -5,9 +5,9 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
-    EventRsvpStatus, GroupInfo, MediaMeta, Mention, MessageCursor, MessageId, MessageItem,
-    MessageReceiptEntry, NotificationPayload, PresenceState, ReceiptState, SearchHit,
-    SearchMediaFilter, StickerEntry, UserId,
+    EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipantAction, MediaMeta, Mention,
+    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, PresenceState,
+    ReceiptState, SearchHit, SearchMediaFilter, StickerEntry, UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -278,6 +278,53 @@ pub enum UiCommand {
     FetchGroupInfo {
         chat: ChatId,
     },
+    CreateGroup {
+        subject: String,
+        participants: Vec<UserId>,
+        avatar_path: Option<PathBuf>,
+    },
+    SetGroupSubject {
+        chat: ChatId,
+        subject: String,
+    },
+    SetGroupDescription {
+        chat: ChatId,
+        description: Option<String>,
+    },
+    SetGroupAvatar {
+        chat: ChatId,
+        path: Option<PathBuf>,
+    },
+    UpdateGroupParticipants {
+        chat: ChatId,
+        action: GroupParticipantAction,
+        users: Vec<UserId>,
+    },
+    LeaveGroup {
+        chat: ChatId,
+    },
+    FetchGroupInviteLink {
+        chat: ChatId,
+        reset: bool,
+    },
+    JoinGroupByLink {
+        code_or_url: String,
+    },
+    SetGroupSettings {
+        chat: ChatId,
+        announce: Option<bool>,
+        locked: Option<bool>,
+        approval: Option<bool>,
+        member_add_all: Option<bool>,
+    },
+    FetchGroupJoinRequests {
+        chat: ChatId,
+    },
+    HandleGroupJoinRequest {
+        chat: ChatId,
+        user: UserId,
+        approve: bool,
+    },
     FetchContactInfo {
         user: UserId,
     },
@@ -377,6 +424,14 @@ pub enum BackendEvent {
     },
     ContactInfoLoaded(ContactInfo),
     GroupInfoLoaded(GroupInfo),
+    GroupInviteLinkLoaded {
+        chat: ChatId,
+        link: String,
+    },
+    GroupJoinRequestsLoaded {
+        chat: ChatId,
+        requests: Vec<GroupJoinRequest>,
+    },
     SettingsLoaded(AppSettings),
     Notify(NotificationPayload),
     Toast {

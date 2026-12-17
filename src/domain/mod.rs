@@ -1037,6 +1037,29 @@ pub struct GroupInfo {
     pub admins_only: bool,
     #[serde(default)]
     pub ephemeral_expiration: u32,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub membership_approval: bool,
+    #[serde(default)]
+    pub member_add_mode_all: bool,
+    #[serde(default)]
+    pub invite_link: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupJoinRequest {
+    pub user_id: UserId,
+    pub name: Option<String>,
+    pub requested_at: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupParticipantAction {
+    Add,
+    Remove,
+    Promote,
+    Demote,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1414,5 +1437,23 @@ mod tests {
         assert!(SearchMediaFilter::Polls.matches_kind(&poll, None, false));
         assert!(!SearchMediaFilter::Polls.matches_kind(&poll, None, true));
         assert!(!SearchMediaFilter::Videos.matches_kind(&image, None, false));
+    }
+
+    #[test]
+    fn group_info_admin_settings_default_when_reading_legacy_json() {
+        let legacy = r#"{"id":"120363@g.us","subject":"Team","description":null,"owner":null,"created_at":null,"participants":[],"admins_only":false,"ephemeral_expiration":0}"#;
+        let parsed: super::GroupInfo = serde_json::from_str(legacy).unwrap();
+        assert!(!parsed.locked);
+        assert!(!parsed.membership_approval);
+        assert!(!parsed.member_add_mode_all);
+        assert_eq!(parsed.invite_link, None);
+
+        let mut group = parsed;
+        group.locked = true;
+        group.membership_approval = true;
+        group.member_add_mode_all = true;
+        group.invite_link = Some("https://chat.whatsapp.com/AbCdEfGh".into());
+        let json = serde_json::to_string(&group).unwrap();
+        assert_eq!(serde_json::from_str::<super::GroupInfo>(&json).unwrap(), group);
     }
 }

@@ -4166,6 +4166,10 @@ mod tests {
             }],
             admins_only: true,
             ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
         };
         store.upsert_contact(&contact).unwrap();
         store.upsert_group(&group).unwrap();
@@ -5202,6 +5206,10 @@ mod tests {
                 .collect(),
             admins_only: false,
             ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
         };
         store
             .upsert_group(&group("g1", "Zebra", &["u", "other"]))

@@ -371,6 +371,10 @@ mod tests {
                 ],
                 admins_only: false,
                 ephemeral_expiration: 0,
+                locked: false,
+                membership_approval: false,
+                member_add_mode_all: false,
+                invite_link: None,
             },
         );
         let receipts = vec![MessageReceiptEntry {

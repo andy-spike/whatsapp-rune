@@ -729,6 +729,15 @@ pub fn process_outgoing_image(path: &Path, hd: bool) -> Option<OutgoingImage> {
     })
 }
 
+pub const GROUP_AVATAR_MAX_SIDE: u32 = 640;
+const GROUP_AVATAR_JPEG_QUALITY: u8 = 85;
+
+pub fn encode_group_avatar(path: &Path) -> Option<Vec<u8>> {
+    let decoded = decode_image(path)?;
+    let resized = fit_within(&decoded, GROUP_AVATAR_MAX_SIDE);
+    encode_jpeg(&resized, GROUP_AVATAR_JPEG_QUALITY)
+}
+
 pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let be16 = |i: usize| {
         Some(u32::from(u16::from_be_bytes(
@@ -1429,6 +1438,29 @@ mod tests {
         let hd = process_outgoing_image(&huge, true).unwrap();
         assert_eq!((hd.width, hd.height), (4096, 82));
         assert!(hd.encoded.is_some());
+    }
+
+    #[test]
+    fn group_avatar_is_scaled_within_640_and_encoded_as_jpeg() {
+        use crate::media::test_dir::TestDir;
+        let dir = TestDir::new();
+        let large = dir.path().join("large.png");
+        image::RgbaImage::from_pixel(1280, 960, image::Rgba([10, 120, 200, 255]))
+            .save(&large)
+            .unwrap();
+        let encoded = encode_group_avatar(&large).unwrap();
+        assert!(encoded.starts_with(&[0xff, 0xd8]));
+        let decoded = image::load_from_memory(&encoded).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (640, 480));
+
+        let small = dir.path().join("small.png");
+        image::RgbaImage::from_pixel(120, 80, image::Rgba([1, 2, 3, 255]))
+            .save(&small)
+            .unwrap();
+        let encoded = encode_group_avatar(&small).unwrap();
+        let decoded = image::load_from_memory(&encoded).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (120, 80));
+        assert_eq!(encode_group_avatar(&dir.path().join("missing.png")), None);
     }
 
     #[test]

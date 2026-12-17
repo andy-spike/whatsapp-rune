@@ -12,6 +12,7 @@ use crate::domain::{
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{format_date_divider, format_file_size, now_ts, phone_display};
 use crate::ui::gallery;
+use crate::ui::group_admin;
 use crate::ui::menus::{set_archived, set_muted, set_pinned};
 use crate::ui::state::{AppUiState, LightboxState};
 use crate::ui::typo;
@@ -54,16 +55,25 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
         .scroll(ScrollSpec::default())
         .child(profile(s, t, chat_id, is_group, group, contact));
 
-    let about = if is_group {
-        group.and_then(|g| g.description.clone())
-    } else {
-        contact.and_then(|c| c.about.clone())
-    };
-    if let Some(about) = about.filter(|a| !a.trim().is_empty()) {
+    if is_group {
+        if let Some(group) = group {
+            body = body.child(group_admin::edit_section(s, t, chat_id, group));
+            if let Some(settings) = group_admin::settings_section(s, t, chat_id, group) {
+                body = body.child(settings);
+            }
+            if let Some(invite) = group_admin::invite_section(s, t, chat_id, group) {
+                body = body.child(invite);
+            }
+            if let Some(requests) = group_admin::join_requests_section(s, t, chat_id, group) {
+                body = body.child(requests);
+            }
+        }
+    } else if let Some(about) = contact.and_then(|c| c.about.clone()).filter(|a| !a.trim().is_empty())
+    {
         body = body.child(
             section(t, "info-about")
                 .child(
-                    text(if is_group { "Description" } else { "About" })
+                    text("About")
                         .font(LABEL)
                         .color(t.text_secondary),
                 )
@@ -95,6 +105,7 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
     }
     if is_group {
         body = body.child(participants(s, t, group));
+        body = body.child(group_admin::leave_group_section(t, chat_id));
     }
 
     let title = if is_group {
@@ -154,6 +165,13 @@ pub fn close_info_drawer(s: &mut AppUiState) {
     s.info_drawer_open = false;
     s.contact_editing = false;
     s.contact_name_input = rune::TextEdit::default();
+    s.group_subject_editing = false;
+    s.group_subject_input = rune::TextEdit::default();
+    s.group_description_editing = false;
+    s.group_description_input = rune::TextEdit::default();
+    s.participant_menu = None;
+    s.confirm_leave_group = None;
+    s.add_participants_dialog = None;
 }
 
 fn close(s: &mut AppUiState) {
@@ -1012,14 +1030,34 @@ fn participants(s: &AppUiState, t: &WhatsAppTheme, group: Option<&GroupInfo>) ->
     };
 
     let n = group.participants.len();
-    let mut card = section(t, "info-participants").child(
-        text(format!("{n} participant{}", if n == 1 { "" } else { "s" }))
-            .font(LABEL)
-            .color(t.text_secondary),
-    );
+    let mut header = row()
+        .key("group-participants-header")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(format!("{n} participant{}", if n == 1 { "" } else { "s" }))
+                .font(LABEL)
+                .color(t.text_secondary)
+                .grow(1.0),
+        );
+    if group_admin::can_add_participants(s, group) {
+        let chat_id = group.id.clone();
+        header = header.child(
+            Button::new("Add participant")
+                .variant(ButtonVariant::Ghost)
+                .on_press(move |s: &mut AppUiState| {
+                    group_admin::open_add_participants(s, chat_id.clone());
+                })
+                .build(k)
+                .key("group-add-participant"),
+        );
+    }
+    let mut card = section(t, "info-participants").child(header);
     if group.admins_only {
         card = card.child(
             text("Only admins can send messages")
+                .key("group-admins-only")
                 .font(META)
                 .color(t.text_secondary),
         );
@@ -1027,12 +1065,26 @@ fn participants(s: &AppUiState, t: &WhatsAppTheme, group: Option<&GroupInfo>) ->
     for (p, role, name) in sorted_participants(s, group) {
         let initials = initials_of(&name);
         let avatar_path = s.contacts.get(&p.id).and_then(|c| c.avatar_path.as_deref());
+        let chat_id = group.id.clone();
+        let target = p.id.clone();
         let mut line = row()
             .key(format!("participant-{}", p.id))
+            .role("button")
+            .label(format!("Participant actions for {name}"))
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
             .w_full()
             .py(6.0)
+            .px(6.0)
             .gap(12.0)
             .center_y()
+            .radius(8.0)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .on_press(move |s: &mut AppUiState| {
+                s.participant_menu = Some((chat_id.clone(), target.clone()));
+            })
             .child(photo_avatar(
                 s,
                 t,

@@ -7,8 +7,9 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
-    GroupInfo, MediaStatus, Mention, MessageId, MessageItem, MessageKind, MessageReceiptEntry,
-    PresenceState, QuotedMessage, SearchHit, SearchMediaFilter, StickerEntry, UserId,
+    GroupInfo, GroupJoinRequest, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
+    MessageReceiptEntry, PresenceState, QuotedMessage, SearchHit, SearchMediaFilter, StickerEntry,
+    UserId,
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
@@ -185,6 +186,23 @@ pub struct ContactDialogState {
     pub phone: TextEdit,
 }
 
+pub struct CreateGroupDialogState {
+    pub name: TextEdit,
+    pub query: TextEdit,
+    pub avatar_path: Option<PathBuf>,
+    pub selected: HashSet<UserId>,
+}
+
+pub struct JoinGroupDialogState {
+    pub input: TextEdit,
+}
+
+pub struct AddParticipantsDialogState {
+    pub chat: ChatId,
+    pub query: TextEdit,
+    pub selected: HashSet<UserId>,
+}
+
 #[derive(Default)]
 pub struct ChatSearchState {
     pub open: bool,
@@ -253,6 +271,8 @@ pub struct AppUiState {
     pub quick_switcher_index: usize,
     pub new_chat_open: bool,
     pub new_chat_query: TextEdit,
+    pub create_group_dialog: Option<CreateGroupDialogState>,
+    pub join_group_dialog: Option<JoinGroupDialogState>,
     pub starred_open: bool,
     pub starred_chat: Option<ChatId>,
     pub starred_messages: Vec<MessageItem>,
@@ -320,6 +340,16 @@ pub struct AppUiState {
     pub contact_editing: bool,
     pub contact_name_input: TextEdit,
     pub group_info: HashMap<ChatId, GroupInfo>,
+    pub group_invite_links: HashMap<ChatId, String>,
+    pub group_join_requests: HashMap<ChatId, Vec<GroupJoinRequest>>,
+    pub group_join_requests_loaded: HashSet<ChatId>,
+    pub group_subject_editing: bool,
+    pub group_subject_input: TextEdit,
+    pub group_description_editing: bool,
+    pub group_description_input: TextEdit,
+    pub add_participants_dialog: Option<AddParticipantsDialogState>,
+    pub participant_menu: Option<(ChatId, UserId)>,
+    pub confirm_leave_group: Option<ChatId>,
     pub info_drawer_open: bool,
     pub gallery: Option<ChatGalleryState>,
     pub gallery_cache: HashMap<ChatId, Vec<MessageItem>>,
@@ -399,6 +429,8 @@ impl Default for AppUiState {
             quick_switcher_index: 0,
             new_chat_open: false,
             new_chat_query: TextEdit::default(),
+            create_group_dialog: None,
+            join_group_dialog: None,
             starred_open: false,
             starred_chat: None,
             starred_messages: Vec::new(),
@@ -464,6 +496,16 @@ impl Default for AppUiState {
             contact_editing: false,
             contact_name_input: TextEdit::default(),
             group_info: HashMap::new(),
+            group_invite_links: HashMap::new(),
+            group_join_requests: HashMap::new(),
+            group_join_requests_loaded: HashSet::new(),
+            group_subject_editing: false,
+            group_subject_input: TextEdit::default(),
+            group_description_editing: false,
+            group_description_input: TextEdit::default(),
+            add_participants_dialog: None,
+            participant_menu: None,
+            confirm_leave_group: None,
             info_drawer_open: false,
             gallery: None,
             gallery_cache: HashMap::new(),
@@ -1331,6 +1373,11 @@ impl AppUiState {
             || self.create_poll_dialog.is_some()
             || self.create_event_dialog.is_some()
             || self.create_contact_dialog.is_some()
+            || self.create_group_dialog.is_some()
+            || self.join_group_dialog.is_some()
+            || self.add_participants_dialog.is_some()
+            || self.confirm_leave_group.is_some()
+            || self.participant_menu.is_some()
     }
 
     pub fn open_gallery(&mut self, chat: ChatId) {
@@ -1587,6 +1634,13 @@ impl AppUiState {
         self.chat_search = ChatSearchState::default();
         self.contact_editing = false;
         self.contact_name_input = TextEdit::default();
+        self.group_subject_editing = false;
+        self.group_subject_input = TextEdit::default();
+        self.group_description_editing = false;
+        self.group_description_input = TextEdit::default();
+        self.add_participants_dialog = None;
+        self.participant_menu = None;
+        self.confirm_leave_group = None;
         self.timeline_at_bottom = true;
         self.timeline_far_from_bottom = false;
         self.unseen_below = 0;
@@ -2070,6 +2124,11 @@ impl AppUiState {
             BackendEvent::ChatRemoved(chat_id) => self.on_chat_removed(chat_id),
             BackendEvent::ChatStarted(chat_id) => {
                 self.close_new_chat();
+                self.create_group_dialog = None;
+                self.join_group_dialog = None;
+                self.add_participants_dialog = None;
+                self.participant_menu = None;
+                self.confirm_leave_group = None;
                 self.select_chat(chat_id);
                 true
             }
@@ -2351,6 +2410,9 @@ impl AppUiState {
             }
             BackendEvent::GroupInfoLoaded(info) => {
                 let visible = self.active_chat.as_ref() == Some(&info.id);
+                if let Some(link) = info.invite_link.clone() {
+                    self.group_invite_links.insert(info.id.clone(), link);
+                }
                 let changed = self.group_info.get(&info.id) != Some(&info);
                 let group_id = info.id.clone();
                 self.group_info.insert(group_id.clone(), info);
@@ -2358,6 +2420,24 @@ impl AppUiState {
                     self.request_gallery_preview(&group_id);
                 }
                 changed && visible
+            }
+            BackendEvent::GroupInviteLinkLoaded { chat, link } => {
+                let changed = self.group_invite_links.get(&chat) != Some(&link)
+                    || self
+                        .group_info
+                        .get(&chat)
+                        .is_some_and(|group| group.invite_link.as_deref() != Some(link.as_str()));
+                self.group_invite_links.insert(chat.clone(), link.clone());
+                if let Some(group) = self.group_info.get_mut(&chat) {
+                    group.invite_link = Some(link);
+                }
+                changed && self.active_chat.as_ref() == Some(&chat)
+            }
+            BackendEvent::GroupJoinRequestsLoaded { chat, requests } => {
+                let changed = self.group_join_requests.get(&chat) != Some(&requests);
+                self.group_join_requests_loaded.insert(chat.clone());
+                self.group_join_requests.insert(chat.clone(), requests);
+                changed && self.active_chat.as_ref() == Some(&chat)
             }
             BackendEvent::SettingsLoaded(settings) => {
                 if self.settings == settings {
@@ -2627,6 +2707,27 @@ impl AppUiState {
         self.fetching_remote_history.remove(&chat_id);
         self.remote_history_exhausted.remove(&chat_id);
         self.drafts.remove(&chat_id);
+        self.group_info.remove(&chat_id);
+        self.group_invite_links.remove(&chat_id);
+        self.group_join_requests.remove(&chat_id);
+        self.group_join_requests_loaded.remove(&chat_id);
+        if self.confirm_leave_group.as_ref() == Some(&chat_id) {
+            self.confirm_leave_group = None;
+        }
+        if self
+            .participant_menu
+            .as_ref()
+            .is_some_and(|(chat, _)| chat == &chat_id)
+        {
+            self.participant_menu = None;
+        }
+        if self
+            .add_participants_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.chat == chat_id)
+        {
+            self.add_participants_dialog = None;
+        }
         self.poll_votes_open.retain(|(chat, _)| chat != &chat_id);
         if self
             .reaction_picker_for
@@ -4145,6 +4246,10 @@ mod tests {
                 ],
                 admins_only: false,
                 ephemeral_expiration: 0,
+                locked: false,
+                membership_approval: false,
+                member_add_mode_all: false,
+                invite_link: None,
             },
         );
         let incoming = incoming_msg("1203630000@g.us", "incoming", 100);
@@ -4491,6 +4596,10 @@ mod tests {
             }],
             admins_only: false,
             ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
         };
         assert!(s.apply_event(BackendEvent::CommonGroupsLoaded {
             user: user.clone(),
@@ -4591,4 +4700,111 @@ mod tests {
         assert_eq!(s.highlighted_message, Some(anchor.clone()));
         assert_eq!(s.pending_reveal, Some((chat_id, anchor)));
     }
+}
+
+#[test]
+fn group_admin_events_update_invite_link_and_join_requests() {
+    let mut s = AppUiState::default();
+    let chat = ChatId::new("120363025@g.us");
+    s.active_chat = Some(chat.clone());
+    let mut info = crate::domain::GroupInfo {
+        id: chat.clone(),
+        subject: "Design Team".into(),
+        description: None,
+        owner: None,
+        created_at: None,
+        participants: Vec::new(),
+        admins_only: false,
+        ephemeral_expiration: 0,
+        locked: false,
+        membership_approval: true,
+        member_add_mode_all: true,
+        invite_link: Some("https://chat.whatsapp.com/AbCdEfGh".into()),
+    };
+    assert!(s.apply_event(BackendEvent::GroupInfoLoaded(info.clone())));
+    assert_eq!(
+        s.group_invite_links.get(&chat).map(String::as_str),
+        Some("https://chat.whatsapp.com/AbCdEfGh")
+    );
+    assert!(s.group_info[&chat].membership_approval);
+    assert!(s.group_info[&chat].member_add_mode_all);
+    assert!(!s.apply_event(BackendEvent::GroupInfoLoaded(info.clone())));
+
+    info.invite_link = None;
+    let reset_link = "https://chat.whatsapp.com/ZyXwVuTs".to_owned();
+    assert!(s.apply_event(BackendEvent::GroupInviteLinkLoaded {
+        chat: chat.clone(),
+        link: reset_link.clone(),
+    }));
+    assert_eq!(
+        s.group_invite_links.get(&chat).map(String::as_str),
+        Some(reset_link.as_str())
+    );
+    assert_eq!(
+        s.group_info[&chat].invite_link.as_deref(),
+        Some(reset_link.as_str())
+    );
+    assert!(!s.apply_event(BackendEvent::GroupInviteLinkLoaded {
+        chat: chat.clone(),
+        link: reset_link,
+    }));
+
+    let requests = vec![
+        GroupJoinRequest {
+            user_id: UserId::new("15550001111@s.whatsapp.net"),
+            name: Some("Ada".into()),
+            requested_at: 1_700_000_000,
+        },
+        GroupJoinRequest {
+            user_id: UserId::new("15550002222@s.whatsapp.net"),
+            name: None,
+            requested_at: 1_700_000_100,
+        },
+    ];
+    assert!(s.apply_event(BackendEvent::GroupJoinRequestsLoaded {
+        chat: chat.clone(),
+        requests: requests.clone(),
+    }));
+    assert!(s.group_join_requests_loaded.contains(&chat));
+    assert_eq!(s.group_join_requests[&chat], requests);
+    assert!(s.apply_event(BackendEvent::GroupJoinRequestsLoaded {
+        chat: chat.clone(),
+        requests: Vec::new(),
+    }));
+    assert!(s.group_join_requests[&chat].is_empty());
+    assert!(!s.apply_event(BackendEvent::GroupJoinRequestsLoaded {
+        chat,
+        requests: Vec::new(),
+    }));
+}
+
+#[test]
+fn chat_started_closes_group_admin_dialogs_and_menus() {
+    let mut s = AppUiState::default();
+    let chat = ChatId::new("120363025@g.us");
+    let user = UserId::new("15550001111@s.whatsapp.net");
+    s.create_group_dialog = Some(CreateGroupDialogState {
+        name: TextEdit::new("Team"),
+        query: TextEdit::default(),
+        avatar_path: None,
+        selected: HashSet::new(),
+    });
+    s.join_group_dialog = Some(JoinGroupDialogState {
+        input: TextEdit::new("AbCdEfGh"),
+    });
+    s.add_participants_dialog = Some(AddParticipantsDialogState {
+        chat: chat.clone(),
+        query: TextEdit::default(),
+        selected: HashSet::new(),
+    });
+    s.participant_menu = Some((chat.clone(), user.clone()));
+    s.confirm_leave_group = Some(chat.clone());
+    assert!(s.has_blocking_modal());
+    s.apply_event(BackendEvent::ChatStarted(chat.clone()));
+    assert!(s.create_group_dialog.is_none());
+    assert!(s.join_group_dialog.is_none());
+    assert!(s.add_participants_dialog.is_none());
+    assert!(s.participant_menu.is_none());
+    assert!(s.confirm_leave_group.is_none());
+    assert_eq!(s.active_chat, Some(chat));
 }

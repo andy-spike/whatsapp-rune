@@ -5,7 +5,8 @@ use crate::domain::{AppSettings, AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::state::AppUiState;
 use crate::ui::{
-    chat, composer, contacts, gallery, info_drawer, linking, media, menus, rich_cards, search,
+    chat, composer, contacts, gallery, group_admin, info_drawer, linking, media, menus, rich_cards,
+    search,
     settings, sidebar, starred,
 };
 
@@ -154,6 +155,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     let (win_w, win_h) = cx.window_size();
     media::lightbox_overlay(s, t, [win_w, win_h], &mut layer);
     rich_cards::overlays(s, t, &mut layer);
+    group_admin::overlays(s, t, &mut layer);
 
     col()
         .key("root")
@@ -298,6 +300,16 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         s.close_report_dialog();
     } else if s.confirm_block_user.is_some() {
         s.cancel_block_contact();
+    } else if s.confirm_leave_group.is_some() {
+        group_admin::close_leave_group(s);
+    } else if s.create_group_dialog.is_some() {
+        group_admin::close_create_group(s);
+    } else if s.join_group_dialog.is_some() {
+        group_admin::close_join_group(s);
+    } else if s.add_participants_dialog.is_some() {
+        group_admin::close_add_participants(s);
+    } else if s.participant_menu.is_some() {
+        s.participant_menu = None;
     } else if s.lightbox.is_some() {
         media::close_lightbox(s);
     } else if s.gallery.is_some() {
@@ -802,6 +814,47 @@ mod tests {
         assert!(s.create_contact_dialog.is_some());
         assert!(close_topmost_overlay(&mut s));
         assert!(s.create_contact_dialog.is_none());
+    }
+
+    #[test]
+    fn escape_closes_group_admin_dialogs_menus_and_confirmation() {
+        use crate::domain::UserId;
+        use crate::ui::state::{
+            AddParticipantsDialogState, CreateGroupDialogState, JoinGroupDialogState,
+        };
+        let mut s = linked();
+        let group = ChatId::new("120363025@g.us");
+        s.create_group_dialog = Some(CreateGroupDialogState {
+            name: rune::TextEdit::default(),
+            query: rune::TextEdit::default(),
+            avatar_path: None,
+            selected: std::collections::HashSet::new(),
+        });
+        assert!(close_topmost_overlay(&mut s));
+        assert!(s.create_group_dialog.is_none());
+
+        s.join_group_dialog = Some(JoinGroupDialogState {
+            input: rune::TextEdit::default(),
+        });
+        assert!(close_topmost_overlay(&mut s));
+        assert!(s.join_group_dialog.is_none());
+
+        s.add_participants_dialog = Some(AddParticipantsDialogState {
+            chat: group.clone(),
+            query: rune::TextEdit::default(),
+            selected: std::collections::HashSet::new(),
+        });
+        assert!(close_topmost_overlay(&mut s));
+        assert!(s.add_participants_dialog.is_none());
+
+        s.participant_menu = Some((group.clone(), UserId::new("1@s.whatsapp.net")));
+        assert!(close_topmost_overlay(&mut s));
+        assert!(s.participant_menu.is_none());
+
+        s.confirm_leave_group = Some(group);
+        assert!(close_topmost_overlay(&mut s));
+        assert!(s.confirm_leave_group.is_none());
+        assert!(!s.has_blocking_modal());
     }
 
     #[test]

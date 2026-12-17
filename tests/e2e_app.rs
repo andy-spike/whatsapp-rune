@@ -11,8 +11,9 @@ use whatsapp_rune::bridge::{self, BackendEvent, OutgoingMediaKind, UiCommand};
 use whatsapp_rune::desktop::classify_dropped_files;
 use whatsapp_rune::domain::{
     AppSettings, AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
-    GroupParticipant, MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
-    Reaction, ReceiptState, SearchMediaFilter, ThemePreference, UserId,
+    GroupJoinRequest, GroupParticipant, GroupParticipantAction, MediaMeta, MediaStatus, Mention,
+    MessageId, MessageItem, MessageKind, Reaction, ReceiptState, SearchMediaFilter,
+    ThemePreference, UserId,
 };
 use whatsapp_rune::media::{MediaError, open_externally};
 use whatsapp_rune::storage::{ChatStore, SqliteChatStore};
@@ -208,6 +209,11 @@ fn settle(rt: &mut Runtime<AppUiState>) {
 
 fn click(rt: &mut Runtime<AppUiState>, key: &str) {
     rt.click(key);
+    settle(rt);
+}
+
+fn scroll_to(rt: &mut Runtime<AppUiState>, key: &str) {
+    rt.update(|_, tx| tx.scroll_into_view(key));
     settle(rt);
 }
 
@@ -697,6 +703,10 @@ fn mention_picker_inserts_names_and_sends_wire_tokens() {
             ],
             admins_only: false,
             ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
         },
     );
     let mut rt = runtime(s);
@@ -1288,4 +1298,212 @@ fn gallery_security_and_contact_modals_render_through_root() {
     assert!(has(&rt, "confirm-block-dialog"));
     click(&mut rt, "confirm-block-cancel");
     assert!(rt.state.confirm_block_user.is_none());
+}
+
+#[test]
+fn group_creation_and_admin_workflows_dispatch_commands() {
+    const ME: &str = "15550000000@s.whatsapp.net";
+    const BOB: &str = "15550000002@s.whatsapp.net";
+    const MIA: &str = "15550000009@s.whatsapp.net";
+    let mut s = linked(vec![text(TEAM, "t1", 1_700_000_100, "hello")]);
+    s.own_user_id = Some(UserId::new(ME));
+    let ada = ContactInfo {
+        id: UserId::new(ADA),
+        name: Some("Ada Lovelace".into()),
+        push_name: Some("Ada".into()),
+        phone: Some("15551230001".into()),
+        about: None,
+        avatar_path: None,
+    };
+    let bob = ContactInfo {
+        id: UserId::new(BOB),
+        name: Some("Bob".into()),
+        push_name: None,
+        phone: Some("15550000002".into()),
+        about: None,
+        avatar_path: None,
+    };
+    s.contacts.insert(ada.id.clone(), ada.clone());
+    s.contacts.insert(bob.id.clone(), bob.clone());
+    s.contact_directory = vec![ada.clone(), bob.clone()];
+    let chat = ChatId::new(TEAM);
+    s.group_info.insert(
+        chat.clone(),
+        GroupInfo {
+            id: chat.clone(),
+            subject: "Team".into(),
+            description: Some("Old description".into()),
+            owner: Some(UserId::new(ME)),
+            created_at: None,
+            participants: vec![
+                GroupParticipant {
+                    id: UserId::new(ME),
+                    name: Some("You".into()),
+                    is_admin: true,
+                    is_super_admin: false,
+                    wire: None,
+                },
+                GroupParticipant {
+                    id: UserId::new(ADA),
+                    name: Some("Ada Lovelace".into()),
+                    is_admin: false,
+                    is_super_admin: false,
+                    wire: None,
+                },
+            ],
+            admins_only: false,
+            ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
+        },
+    );
+    s.active_chat = Some(chat.clone());
+    s.info_drawer_open = true;
+    s.has_more.insert(chat.clone(), false);
+    let mut rt = runtime(s);
+    commands(&mut rt);
+
+    assert!(has(&rt, "group-settings"));
+    assert!(has(&rt, "group-invite-fetch"));
+    assert!(has(&rt, "group-join-refresh"));
+    assert!(has(&rt, "group-add-participant"));
+    assert!(has(&rt, "group-leave"));
+
+    press(&mut rt, Key::Text("n".into()), ctrl());
+    assert!(has(&rt, "new-chat-new-group"));
+    assert!(has(&rt, "new-chat-join-group"));
+    click(&mut rt, "new-chat-new-group");
+    assert!(!rt.state.new_chat_open);
+    assert!(has(&rt, "create-group-dialog"));
+    rt.update(|s, _| {
+        if let Some(dialog) = s.create_group_dialog.as_mut() {
+            dialog.name = TextEdit::new("Launch crew");
+        }
+    });
+    settle(&mut rt);
+    click(&mut rt, &format!("create-group-contact-{ADA}"));
+    assert!(has(&rt, "create-group-chips"));
+    click(&mut rt, "create-group-submit");
+    assert!(commands(&mut rt).contains(&UiCommand::CreateGroup {
+        subject: "Launch crew".into(),
+        participants: vec![UserId::new(ADA)],
+        avatar_path: None,
+    }));
+
+    press(&mut rt, Key::Text("n".into()), ctrl());
+    click(&mut rt, "new-chat-join-group");
+    assert!(has(&rt, "join-group-dialog"));
+    rt.update(|s, _| {
+        if let Some(dialog) = s.join_group_dialog.as_mut() {
+            dialog.input = TextEdit::new("https://chat.whatsapp.com/AbCdEfGh");
+        }
+    });
+    settle(&mut rt);
+    click(&mut rt, "join-group-submit");
+    assert!(commands(&mut rt).contains(&UiCommand::JoinGroupByLink {
+        code_or_url: "https://chat.whatsapp.com/AbCdEfGh".into(),
+    }));
+
+    click(&mut rt, "group-subject-edit");
+    assert!(has(&rt, "group-subject-input"));
+    rt.update(|s, _| s.group_subject_input = TextEdit::new("Renamed Team"));
+    settle(&mut rt);
+    click(&mut rt, "group-subject-save");
+    assert!(commands(&mut rt).contains(&UiCommand::SetGroupSubject {
+        chat: chat.clone(),
+        subject: "Renamed Team".into(),
+    }));
+    assert_eq!(rt.state.group_info[&chat].subject, "Renamed Team");
+
+    click(&mut rt, "group-description-edit");
+    assert!(has(&rt, "group-description-input"));
+    rt.update(|s, _| s.group_description_input = TextEdit::new("New notes"));
+    settle(&mut rt);
+    click(&mut rt, "group-description-save");
+    assert!(commands(&mut rt).contains(&UiCommand::SetGroupDescription {
+        chat: chat.clone(),
+        description: Some("New notes".into()),
+    }));
+
+    scroll_to(&mut rt, &format!("participant-{ADA}"));
+    click(&mut rt, &format!("participant-{ADA}"));
+    assert!(has(&rt, "participant-action-message"));
+    assert!(has(&rt, "participant-action-admin"));
+    assert!(has(&rt, "participant-action-remove"));
+    click(&mut rt, "participant-action-admin");
+    assert!(commands(&mut rt).contains(&UiCommand::UpdateGroupParticipants {
+        chat: chat.clone(),
+        action: GroupParticipantAction::Promote,
+        users: vec![UserId::new(ADA)],
+    }));
+    assert!(
+        rt.state.group_info[&chat]
+            .participants
+            .iter()
+            .any(|p| p.id == UserId::new(ADA) && p.is_admin)
+    );
+
+    scroll_to(&mut rt, "group-add-participant");
+    click(&mut rt, "group-add-participant");
+    assert!(has(&rt, "add-participants-dialog"));
+    assert!(!has(&rt, &format!("add-participants-contact-{ADA}")));
+    assert!(has(&rt, &format!("add-participants-contact-{BOB}")));
+    click(&mut rt, &format!("add-participants-contact-{BOB}"));
+    click(&mut rt, "add-participants-submit");
+    assert!(commands(&mut rt).contains(&UiCommand::UpdateGroupParticipants {
+        chat: chat.clone(),
+        action: GroupParticipantAction::Add,
+        users: vec![UserId::new(BOB)],
+    }));
+    assert_eq!(rt.state.group_info[&chat].participants.len(), 3);
+
+    scroll_to(&mut rt, "group-invite-fetch");
+    click(&mut rt, "group-invite-fetch");
+    assert!(commands(&mut rt).contains(&UiCommand::FetchGroupInviteLink {
+        chat: chat.clone(),
+        reset: false,
+    }));
+    rt.update(|s, _| {
+        s.apply_event(BackendEvent::GroupInviteLinkLoaded {
+            chat: ChatId::new(TEAM),
+            link: "https://chat.whatsapp.com/Invite123".into(),
+        });
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "group-invite-copy"));
+    click(&mut rt, "group-invite-reset");
+    assert!(commands(&mut rt).contains(&UiCommand::FetchGroupInviteLink {
+        chat: chat.clone(),
+        reset: true,
+    }));
+
+    let request = GroupJoinRequest {
+        user_id: UserId::new(MIA),
+        name: Some("Mia Chen".into()),
+        requested_at: 1_700_000_000,
+    };
+    rt.update(|s, _| {
+        s.apply_event(BackendEvent::GroupJoinRequestsLoaded {
+            chat: ChatId::new(TEAM),
+            requests: vec![request],
+        });
+    });
+    settle(&mut rt);
+    assert!(has(&rt, &format!("group-join-request-{MIA}")));
+    scroll_to(&mut rt, &format!("group-join-approve-{MIA}"));
+    click(&mut rt, &format!("group-join-approve-{MIA}"));
+    assert!(commands(&mut rt).contains(&UiCommand::HandleGroupJoinRequest {
+        chat: chat.clone(),
+        user: UserId::new(MIA),
+        approve: true,
+    }));
+
+    scroll_to(&mut rt, "group-leave");
+    click(&mut rt, "group-leave");
+    assert!(has(&rt, "leave-group-dialog"));
+    click(&mut rt, "leave-group-confirm");
+    assert!(commands(&mut rt).contains(&UiCommand::LeaveGroup { chat }));
+    assert!(!rt.state.info_drawer_open);
 }

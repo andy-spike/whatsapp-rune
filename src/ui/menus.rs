@@ -205,6 +205,13 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
                 .icon(&UNREAD_ICON),
             ));
         }
+        let id = chat.clone();
+        items.push(Some(
+            menu_action("Clear chat", "ctx-clear-chat", move |s| {
+                s.request_clear_chat(id.clone());
+            })
+            .icon(&glyphs::CIRCLE_X),
+        ));
         items.push(None);
     }
 
@@ -779,6 +786,97 @@ fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                 });
             },
         );
+    }
+
+    if let Some(chat_id) = s.confirm_clear_chat.clone() {
+        let k = &t.kit;
+        let title = s
+            .chats
+            .iter()
+            .find(|c| c.id == chat_id)
+            .map_or_else(|| "this chat".to_owned(), |c| format!("“{}”", c.title));
+        let delete_starred = s.clear_chat_delete_starred;
+        let toggle_row = row()
+            .key("clear-chat-starred")
+            .role("checkbox")
+            .label("Also delete starred messages")
+            .checked(delete_starred)
+            .focusable(true)
+            .press_on_return()
+            .press_on_down()
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .py(10.0)
+            .px(8.0)
+            .gap(12.0)
+            .center_y()
+            .radius(8.0)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .on_press(|s: &mut AppUiState| {
+                s.clear_chat_delete_starred = !s.clear_chat_delete_starred;
+            })
+            .child(icon(&glyphs::STAR_FILLED, 18.0).color(t.text_secondary))
+            .child(
+                text("Also delete starred messages")
+                    .font(typo::UI)
+                    .color(t.text)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(selection_mark(delete_starred, t));
+        let footer = row()
+            .w_full()
+            .gap(8.0)
+            .child(el().grow(1.0))
+            .child(
+                el().key("cancel-clear-chat").child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut AppUiState| s.cancel_clear_chat())
+                        .build(k),
+                ),
+            )
+            .child(
+                el().key("confirm-clear-chat").child(
+                    Button::new("Clear chat")
+                        .variant(ButtonVariant::Danger)
+                        .on_press(move |s: &mut AppUiState| {
+                            let chat = s.confirm_clear_chat.clone();
+                            s.cancel_clear_chat();
+                            if let Some(chat) = chat {
+                                s.dispatch(UiCommand::ClearChat {
+                                    chat,
+                                    delete_starred,
+                                });
+                            }
+                        })
+                        .build(k),
+                ),
+            );
+        let body = col()
+            .w_full()
+            .gap(12.0)
+            .child(
+                text(format!(
+                    "Clear all messages in {title} for you across your linked devices?"
+                ))
+                .font(typo::UI)
+                .color(t.text_secondary)
+                .wrap_anywhere()
+                .w_full(),
+            )
+            .child(toggle_row);
+        Dialog::new("confirm-clear-chat", "Clear chat?")
+            .open(true)
+            .width(420.0)
+            .fit()
+            .body_padded(true)
+            .child(body)
+            .footer(footer)
+            .on_close(|s: &mut AppUiState| s.cancel_clear_chat())
+            .build(k, layer);
     }
 
     if let Some((chat_id, msg_id)) = s.confirm_delete_for_everyone.clone() {

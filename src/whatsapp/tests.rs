@@ -420,6 +420,26 @@ impl ChatStore for MemStore {
     fn search_messages(&self, _: &str, _: Option<&ChatId>, _: usize) -> Result<Vec<SearchHit>> {
         Ok(Vec::new())
     }
+    fn list_starred_messages(
+        &self,
+        chat: Option<&ChatId>,
+        limit: usize,
+    ) -> Result<Vec<MessageItem>> {
+        let mut list: Vec<MessageItem> = self
+            .data()
+            .messages
+            .values()
+            .filter(|m| m.starred && !m.deleted && chat.is_none_or(|c| &m.chat_id == c))
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| {
+            b.timestamp
+                .cmp(&a.timestamp)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        list.truncate(limit);
+        Ok(list)
+    }
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()> {
         self.data()
             .contacts
@@ -428,6 +448,18 @@ impl ChatStore for MemStore {
     }
     fn get_contact(&self, id: &UserId) -> Result<Option<ContactInfo>> {
         Ok(self.data().contacts.get(id).cloned())
+    }
+    fn list_contacts(&self) -> Result<Vec<ContactInfo>> {
+        let mut contacts: Vec<ContactInfo> = self.data().contacts.values().cloned().collect();
+        contacts.sort_by(|a, b| {
+            let (a_name, b_name) = (a.display_name(), b.display_name());
+            a_name
+                .starts_with('+')
+                .cmp(&b_name.starts_with('+'))
+                .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(contacts)
     }
     fn upsert_group(&self, group: &GroupInfo) -> Result<()> {
         self.data().groups.insert(group.id.clone(), group.clone());
@@ -1703,6 +1735,299 @@ fn contact_removed_and_number_changed_update_and_merge_chats() {
         ChatId::new(new_pn)
     );
     assert!(rig.core.get_chat(&ChatId::new(new_pn)).is_some());
+}
+
+#[test]
+fn contacts_and_starred_loads_return_sorted_and_scoped_results() {
+    let rig = Rig::new();
+    let zoe = ContactInfo {
+        id: UserId::new(ANA),
+        name: Some("Zoe".into()),
+        push_name: None,
+        phone: Some("15550001111".into()),
+        about: None,
+        avatar_path: None,
+    };
+    let ana = ContactInfo {
+        id: UserId::new(BOB),
+        name: Some("Ana".into()),
+        push_name: None,
+        phone: Some("15550002222".into()),
+        about: None,
+        avatar_path: None,
+    };
+    rig.store.upsert_contact(&zoe).unwrap();
+    rig.store.upsert_contact(&ana).unwrap();
+    actions::load_contacts(&rig.core);
+    let events = rig.events();
+    let contacts = events
+        .iter()
+        .find_map(|event| match event {
+            BackendEvent::ContactsLoaded(contacts) => Some(contacts.clone()),
+            _ => None,
+        })
+        .expect("contacts event");
+    assert_eq!(
+        contacts
+            .iter()
+            .map(|c| c.display_name())
+            .collect::<Vec<_>>(),
+        ["Ana", "Zoe"]
+    );
+
+    let make = |id: &str, chat: &str, ts: i64, starred: bool| MessageItem {
+        id: MessageId::new(id),
+        chat_id: ChatId::new(chat),
+        sender_id: UserId::new(chat),
+        sender_name: "Ana".into(),
+        outgoing: false,
+        timestamp: ts,
+        kind: MessageKind::Text(id.into()),
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Delivered,
+        edited: false,
+        deleted: false,
+        starred,
+        forwarded: false,
+        mentions: Vec::new(),
+    };
+    let mut deleted = make("deleted", ANA, 90, true);
+    deleted.deleted = true;
+    rig.store
+        .upsert_messages(&[
+            make("old", ANA, 10, true),
+            make("other", BOB, 20, true),
+            make("new", ANA, 30, true),
+            make("plain", ANA, 40, false),
+            deleted,
+        ])
+        .unwrap();
+    actions::load_starred(&rig.core, None, 10);
+    let events = rig.events();
+    let all = events
+        .iter()
+        .find_map(|event| match event {
+            BackendEvent::StarredMessagesLoaded {
+                chat: None,
+                messages,
+            } => Some(messages.clone()),
+            _ => None,
+        })
+        .expect("global starred event");
+    assert_eq!(
+        all.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["new", "other", "old"]
+    );
+    actions::load_starred(&rig.core, Some(ChatId::new(ANA)), 10);
+    let events = rig.events();
+    let scoped = events
+        .iter()
+        .find_map(|event| match event {
+            BackendEvent::StarredMessagesLoaded {
+                chat: Some(chat),
+                messages,
+            } if chat.as_str() == ANA => Some(messages.clone()),
+            _ => None,
+        })
+        .expect("chat starred event");
+    assert_eq!(
+        scoped.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["new", "old"]
+    );
+}
+
+#[tokio::test]
+async fn save_and_remove_contact_update_local_contact_and_chat() {
+    let rig = Rig::new();
+    actions::save_contact(
+        rig.core.clone(),
+        None,
+        UserId::new(ANA),
+        "Ana Saved".into(),
+        "Ana".into(),
+    )
+    .await;
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::ContactInfoLoaded(info)
+            if info.id.as_str() == ANA && info.name.as_deref() == Some("Ana Saved")
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::ChatUpserted(chat)
+            if chat.id.as_str() == ANA && chat.title == "Ana Saved"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("Not connected")
+    )));
+    assert_eq!(
+        rig.store
+            .get_contact(&UserId::new(ANA))
+            .unwrap()
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Ana Saved")
+    );
+    assert_eq!(rig.chat(ANA).title, "Ana Saved");
+
+    let lid = "123456789@lid";
+    rig.core
+        .learn(&jid::parse(ANA).unwrap(), &jid::parse(lid).unwrap());
+    actions::save_contact(
+        rig.core.clone(),
+        None,
+        UserId::new(lid),
+        "Ana Via Lid".into(),
+        "Ana".into(),
+    )
+    .await;
+    rig.events();
+    assert_eq!(
+        rig.store
+            .get_contact(&UserId::new(ANA))
+            .unwrap()
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Ana Via Lid")
+    );
+    assert!(
+        rig.store
+            .get_contact(&UserId::new(lid))
+            .unwrap()
+            .is_none()
+    );
+
+    let unknown_lid = UserId::new("999999@lid");
+    actions::save_contact(
+        rig.core.clone(),
+        None,
+        unknown_lid.clone(),
+        "Nobody".into(),
+        "Nobody".into(),
+    )
+    .await;
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("phone number")
+    )));
+    assert!(rig.store.get_contact(&unknown_lid).unwrap().is_none());
+
+    actions::remove_contact(rig.core.clone(), None, UserId::new(ANA)).await;
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::ContactInfoLoaded(info)
+            if info.id.as_str() == ANA && info.name.is_none()
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::ChatUpserted(chat)
+            if chat.id.as_str() == ANA && chat.title == "+15550001111"
+    )));
+    assert_eq!(rig.chat(ANA).title, "+15550001111");
+    assert!(
+        rig.store
+            .get_contact(&UserId::new(ANA))
+            .unwrap()
+            .unwrap()
+            .name
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn start_chat_by_phone_validates_number_and_requires_connection() {
+    let rig = Rig::new();
+    actions::start_chat_by_phone(rig.core.clone(), None, "123".into()).await;
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("country code")
+    )));
+    actions::start_chat_by_phone(rig.core.clone(), None, "+57 300 123 4567".into()).await;
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("Not connected")
+    )));
+    assert!(
+        rig.store
+            .get_chat(&ChatId::new("573001234567@s.whatsapp.net"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn clear_chat_keeps_row_and_respects_starred_policy() {
+    let rig = Rig::new();
+    let chat_id = ChatId::new(ANA);
+    let now = super::core::now();
+    let mut summary = rig.core.blank_chat(&chat_id);
+    summary.title = "Ana".into();
+    summary.last_message_ts = now - 10;
+    summary.last_message_preview = "newer".into();
+    summary.unread_count = 2;
+    rig.store.upsert_chat(&summary).unwrap();
+    let make = |id: &str, ts: i64, starred: bool| MessageItem {
+        id: MessageId::new(id),
+        chat_id: chat_id.clone(),
+        sender_id: UserId::new(ANA),
+        sender_name: "Ana".into(),
+        outgoing: false,
+        timestamp: ts,
+        kind: MessageKind::Text(id.into()),
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Delivered,
+        edited: false,
+        deleted: false,
+        starred,
+        forwarded: false,
+        mentions: Vec::new(),
+    };
+    rig.store
+        .upsert_messages(&[make("keep", now - 20, true), make("plain", now - 10, false)])
+        .unwrap();
+
+    actions::clear_chat(rig.core.clone(), None, chat_id.clone(), false).await;
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::MessagesLoaded { chat, messages, .. }
+            if chat == &chat_id
+                && messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>() == ["keep"]
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::ChatUpserted(chat)
+            if chat.id == chat_id && chat.last_message_preview == "keep" && chat.unread_count == 1
+    )));
+    assert!(rig.stored(ANA, "plain").is_none());
+    assert!(rig.stored(ANA, "keep").is_some());
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("Not connected")
+    )));
+
+    actions::clear_chat(rig.core.clone(), None, chat_id.clone(), true).await;
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::MessagesLoaded { chat, messages, .. }
+            if chat == &chat_id && messages.is_empty()
+    )));
+    let chat = rig.chat(ANA);
+    assert_eq!(chat.last_message_preview, "");
+    assert_eq!(chat.last_message_ts, 0);
+    assert_eq!(chat.unread_count, 0);
+    assert!(rig.store.get_chat(&chat_id).unwrap().is_some());
 }
 
 #[test]

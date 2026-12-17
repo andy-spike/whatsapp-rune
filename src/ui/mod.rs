@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod composer;
+pub mod contacts;
 pub mod format;
 pub mod info_drawer;
 pub mod linking;
@@ -9,6 +10,7 @@ pub mod root;
 pub mod search;
 pub mod settings;
 pub mod sidebar;
+pub mod starred;
 pub mod state;
 pub mod typo;
 pub mod widgets;

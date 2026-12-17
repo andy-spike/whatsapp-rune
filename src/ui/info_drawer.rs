@@ -1,8 +1,10 @@
 use rune::{Cursor, El, ScrollSpec, TextStyle, col, el, icon, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, IconButton, IconButtonVariant, ScrollBar, Spinner, glyphs,
+    Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, ScrollBar, Spinner,
+    TextInput, glyphs,
 };
 
+use crate::bridge::UiCommand;
 use crate::domain::{
     ChatId, ContactInfo, GroupInfo, GroupParticipant, MUTED_FOREVER, MediaStatus, MessageItem,
     MessageKind, UserId,
@@ -80,6 +82,10 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
         body = body.child(media);
     }
     body = body.child(quick_actions(s, t, chat_id));
+    body = body.child(chat_actions(t, chat_id));
+    if !is_group {
+        body = body.child(contact_actions(s, t, chat_id, contact));
+    }
     if is_group {
         body = body.child(participants(s, t, group));
     }
@@ -137,8 +143,14 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
     )
 }
 
-fn close(s: &mut AppUiState) {
+pub fn close_info_drawer(s: &mut AppUiState) {
     s.info_drawer_open = false;
+    s.contact_editing = false;
+    s.contact_name_input = rune::TextEdit::default();
+}
+
+fn close(s: &mut AppUiState) {
+    close_info_drawer(s);
 }
 
 fn section(t: &WhatsAppTheme, key: &str) -> El {
@@ -305,6 +317,183 @@ fn quick_actions(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
             Toggle::new(archived)
                 .on_toggle(move |s: &mut AppUiState| set_archived(s, &c, !archived)),
         ))
+}
+
+fn action_row(
+    t: &WhatsAppTheme,
+    key: &str,
+    glyph: &'static rune::Icon,
+    label: &str,
+    danger: bool,
+    on_press: impl Fn(&mut AppUiState) + 'static,
+) -> El {
+    let ink = if danger { t.danger } else { t.text_secondary };
+    row()
+        .key(key)
+        .role("button")
+        .label(label.to_owned())
+        .focusable(true)
+        .press_on_return()
+        .press_on_down()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .py(8.0)
+        .px(6.0)
+        .gap(12.0)
+        .center_y()
+        .radius(8.0)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .on_press(on_press)
+        .child(icon(glyph, 18.0).color(ink))
+        .child(
+            text(label.to_owned())
+                .font(BODY)
+                .color(if danger { t.danger } else { t.text })
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        )
+}
+
+fn chat_actions(t: &WhatsAppTheme, chat_id: &ChatId) -> El {
+    let starred_chat = chat_id.clone();
+    let clear_chat = chat_id.clone();
+    section(t, "info-chat-actions")
+        .gap(2.0)
+        .child(action_row(
+            t,
+            "info-starred",
+            &glyphs::STAR_FILLED,
+            "Starred messages",
+            false,
+            move |s| {
+                crate::ui::starred::open_starred(s, Some(starred_chat.clone()));
+            },
+        ))
+        .child(action_row(
+            t,
+            "info-clear-chat",
+            &glyphs::CIRCLE_X,
+            "Clear chat",
+            true,
+            move |s| {
+                s.request_clear_chat(clear_chat.clone());
+            },
+        ))
+}
+
+fn current_contact_name(
+    s: &AppUiState,
+    chat_id: &ChatId,
+    contact: Option<&ContactInfo>,
+) -> String {
+    contact
+        .and_then(|c| c.name.clone())
+        .or_else(|| contact.and_then(|c| c.push_name.clone()))
+        .or_else(|| s.active_chat_summary().map(|c| c.title.clone()))
+        .unwrap_or_else(|| chat_id.to_string())
+}
+
+fn save_contact_name(s: &mut AppUiState, chat_id: &ChatId) {
+    let full_name = s.contact_name_input.text.trim().to_owned();
+    if full_name.is_empty() {
+        s.push_toast("Enter a contact name", true);
+        return;
+    }
+    let first_name = crate::domain::first_name(&full_name).to_owned();
+    s.contact_editing = false;
+    s.contact_name_input = rune::TextEdit::default();
+    s.dispatch(UiCommand::SaveContact {
+        user: UserId::new(chat_id.0.clone()),
+        full_name,
+        first_name,
+    });
+}
+
+fn contact_actions(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    chat_id: &ChatId,
+    contact: Option<&ContactInfo>,
+) -> El {
+    let mut card = section(t, "info-contact-actions").gap(4.0);
+    if s.contact_editing {
+        let submit_chat = chat_id.clone();
+        let input = TextInput::new(&s.contact_name_input)
+            .placeholder("Contact name")
+            .label("Contact name")
+            .plain()
+            .text_style(typo::BODY)
+            .width(None)
+            .on_edit(|s: &mut AppUiState| &mut s.contact_name_input)
+            .on_submit(move |s: &mut AppUiState, _tx| save_contact_name(s, &submit_chat))
+            .build(&t.kit)
+            .key("info-contact-name");
+        let buttons = row()
+            .w_full()
+            .gap(8.0)
+            .child(el().grow(1.0))
+            .child(
+                el().key("info-contact-cancel").child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut AppUiState| {
+                            s.contact_editing = false;
+                            s.contact_name_input = rune::TextEdit::default();
+                        })
+                        .build(&t.kit),
+                ),
+            )
+            .child(
+                el().key("info-contact-save").child(
+                    Button::new("Save")
+                        .variant(ButtonVariant::Submit)
+                        .disabled(s.contact_name_input.text.trim().is_empty())
+                        .on_press({
+                            let save_chat = chat_id.clone();
+                            move |s: &mut AppUiState| {
+                                save_contact_name(s, &save_chat);
+                            }
+                        })
+                        .build(&t.kit),
+                ),
+            );
+        card = card.child(input).child(buttons);
+        return card;
+    }
+
+    let current = current_contact_name(s, chat_id, contact);
+    card = card.child(action_row(
+        t,
+        "info-contact-edit",
+        &crate::ui::format::EDIT_ICON,
+        "Edit contact name",
+        false,
+        move |s| {
+            s.contact_editing = true;
+            s.contact_name_input = rune::TextEdit::new(current.clone());
+            s.contact_name_input.focused = true;
+        },
+    ));
+    if chat_id.as_str().ends_with("@s.whatsapp.net") {
+        let remove_user = UserId::new(chat_id.0.clone());
+        card = card.child(action_row(
+            t,
+            "info-remove-contact",
+            &crate::ui::media::TRASH_ICON,
+            "Remove contact",
+            true,
+            move |s| {
+                s.contact_editing = false;
+                s.contact_name_input = rune::TextEdit::default();
+                s.dispatch(UiCommand::RemoveContact {
+                    user: remove_user.clone(),
+                });
+            },
+        ));
+    }
+    card
 }
 
 fn ready_path(msg: &MessageItem) -> Option<std::path::PathBuf> {

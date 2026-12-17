@@ -59,6 +59,22 @@ pub enum UiCommand {
         chat: Option<ChatId>,
         limit: usize,
     },
+    LoadContacts,
+    StartChatByPhone {
+        phone: String,
+    },
+    SaveContact {
+        user: UserId,
+        full_name: String,
+        first_name: String,
+    },
+    RemoveContact {
+        user: UserId,
+    },
+    LoadStarredMessages {
+        chat: Option<ChatId>,
+        limit: usize,
+    },
 
     SendText {
         chat: ChatId,
@@ -131,6 +147,10 @@ pub enum UiCommand {
     DeleteChat {
         chat: ChatId,
     },
+    ClearChat {
+        chat: ChatId,
+        delete_starred: bool,
+    },
 
     SetTyping {
         chat: ChatId,
@@ -178,6 +198,7 @@ pub enum BackendEvent {
         into: ChatSummary,
     },
     ChatRemoved(ChatId),
+    ChatStarted(ChatId),
 
     MessagesLoaded {
         chat: ChatId,
@@ -214,6 +235,11 @@ pub enum BackendEvent {
         request_id: u64,
         hits: Vec<SearchHit>,
     },
+    StarredMessagesLoaded {
+        chat: Option<ChatId>,
+        messages: Vec<MessageItem>,
+    },
+    ContactsLoaded(Vec<ContactInfo>),
     PresenceChanged {
         chat: ChatId,
         user: UserId,

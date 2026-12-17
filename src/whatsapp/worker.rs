@@ -1167,6 +1167,30 @@ impl Worker {
                     actions::search(&core, request_id, &query, chat.as_ref(), limit);
                 });
             }
+            UiCommand::LoadContacts => {
+                self.spawn_blocking_read(move || actions::load_contacts(&core));
+            }
+            UiCommand::StartChatByPhone { phone } => {
+                self.tasks
+                    .spawn(actions::start_chat_by_phone(core, client, phone));
+            }
+            UiCommand::SaveContact {
+                user,
+                full_name,
+                first_name,
+            } => {
+                self.tasks.spawn(actions::save_contact(
+                    core, client, user, full_name, first_name,
+                ));
+            }
+            UiCommand::RemoveContact { user } => {
+                self.tasks.spawn(actions::remove_contact(core, client, user));
+            }
+            UiCommand::LoadStarredMessages { chat, limit } => {
+                self.spawn_blocking_read(move || {
+                    actions::load_starred(&core, chat, limit);
+                });
+            }
 
             UiCommand::SendText {
                 chat,
@@ -1289,6 +1313,12 @@ impl Worker {
             }
             UiCommand::DeleteChat { chat } => {
                 self.enqueue(actions::delete_chat(core, client, chat));
+            }
+            UiCommand::ClearChat {
+                chat,
+                delete_starred,
+            } => {
+                self.enqueue(actions::clear_chat(core, client, chat, delete_starred));
             }
 
             UiCommand::SetTyping { chat, state } => {

@@ -8,8 +8,9 @@ use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::{
-    EditRequest, GroupHierarchy, Jid, MessageRef, ProfilePictureLookup, ProfilePictureRequest,
-    ProfilePictureTarget, ProfilePictureType, SubgroupKind,
+    ClearChatOptions, EditRequest, GroupHierarchy, Jid, MessageRef, ProfilePictureLookup,
+    ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType, StarredMessages,
+    SubgroupKind,
 };
 
 use super::core::{ChatFlags, Core, PendingAction, PendingReadBatches, jid_of, lock, now};
@@ -151,6 +152,312 @@ pub fn search(core: &Core, request_id: u64, query: &str, chat: Option<&ChatId>, 
     if let Some(hits) = core.checked(core.store.search_messages(query, resolved.as_ref(), limit)) {
         core.emit(BackendEvent::SearchResults { request_id, hits });
     }
+}
+
+pub fn load_contacts(core: &Core) {
+    if let Some(contacts) = core.checked(core.store.list_contacts()) {
+        core.emit(BackendEvent::ContactsLoaded(contacts));
+    }
+}
+
+pub fn load_starred(core: &Core, chat: Option<ChatId>, limit: usize) {
+    let chat = chat.map(|c| core.resolve_merged(&c));
+    let limit = limit.min(500);
+    if let Some(messages) = core.checked(core.store.list_starred_messages(chat.as_ref(), limit)) {
+        core.emit(BackendEvent::StarredMessagesLoaded { chat, messages });
+    }
+}
+
+pub(crate) fn phone_digits(phone: &str) -> String {
+    phone.chars().filter(char::is_ascii_digit).collect()
+}
+
+async fn contact_pn_jid(
+    core: &Core,
+    client: Option<&Client>,
+    user: &UserId,
+) -> Result<Jid, String> {
+    let raw = jid_of(user.as_str())?;
+    if raw.is_lid() {
+        if let Some(client) = client
+            && let Ok(Some(entry)) = client.get_lid_pn_entry(&raw).await
+            && let Some(pn) = jid::parse(&format!("{}@s.whatsapp.net", entry.phone_number))
+        {
+            core.learn(&raw, &pn);
+        }
+        let canonical = core.canonical(&raw, None);
+        let resolved = jid::parse(&canonical).ok_or("Invalid contact address")?;
+        if resolved.is_pn() {
+            return Ok(resolved);
+        }
+        return Err("Can't save a contact without a phone number".to_owned());
+    }
+    if !raw.is_pn() {
+        return Err("Invalid contact address".to_owned());
+    }
+    let normalized =
+        jid::parse(&raw.to_non_ad_string()).ok_or("Invalid contact address")?;
+    if normalized.is_pn() {
+        Ok(normalized)
+    } else {
+        Err("Invalid contact address".to_owned())
+    }
+}
+
+fn save_local_contact(core: &Core, contact: &ContactInfo, create_chat: bool) -> bool {
+    let chat_id = ChatId::new(contact.id.0.clone());
+    let summary = {
+        let _guard = lock(&core.writes);
+        if core.checked(core.store.upsert_contact(contact)).is_none() {
+            return false;
+        }
+        match core.checked(core.store.get_chat(&chat_id)).flatten() {
+            Some(mut chat) => {
+                let title = contact.display_name();
+                chat.title = title.clone();
+                chat.initials = jid::initials(&title);
+                if core.checked(core.store.upsert_chat(&chat)).is_none() {
+                    return false;
+                }
+                Some(chat)
+            }
+            None if create_chat => {
+                let chat = core.blank_chat(&chat_id);
+                if core.checked(core.store.upsert_chat(&chat)).is_none() {
+                    return false;
+                }
+                Some(chat)
+            }
+            None => None,
+        }
+    };
+    core.emit(BackendEvent::ContactInfoLoaded(contact.clone()));
+    if let Some(chat) = summary {
+        core.emit_chat(chat);
+    }
+    true
+}
+
+pub async fn start_chat_by_phone(core: Arc<Core>, client: Option<Arc<Client>>, phone: String) {
+    let digits = phone_digits(&phone);
+    if !(7..=15).contains(&digits.len()) {
+        core.error(None, "Enter the phone number with its country code");
+        return;
+    }
+    let Some(client) = client else {
+        core.error(None, format!("Could not start chat: {NOT_CONNECTED}"));
+        return;
+    };
+    let jid = Jid::pn(digits);
+    let found = match client
+        .contacts()
+        .is_on_whatsapp(std::slice::from_ref(&jid))
+        .await
+    {
+        Ok(results) => results.into_iter().find(|result| result.is_registered),
+        Err(error) => {
+            core.error(None, format!("Could not check that phone number: {error}"));
+            return;
+        }
+    };
+    let Some(found) = found else {
+        core.error(None, "This phone number isn't on WhatsApp");
+        return;
+    };
+    if let Some(lid) = &found.lid {
+        core.learn(&jid, lid);
+    }
+    if let Some(pn) = &found.pn_jid {
+        core.learn(pn, &found.jid);
+    }
+    let chat_id = ChatId::new(core.canonical(&found.jid, Some(&jid)));
+    let (contact, summary) = {
+        let _guard = lock(&core.writes);
+        lock(&core.deleted_chats).remove(&chat_id);
+        let user_id = UserId::new(chat_id.0.clone());
+        let stored = core.checked(core.store.get_contact(&user_id)).flatten();
+        let mut contact = stored.clone().unwrap_or_else(|| ContactInfo {
+            id: user_id,
+            name: None,
+            push_name: None,
+            phone: jid::phone_of(chat_id.as_str()),
+            about: None,
+            avatar_path: None,
+        });
+        if contact.phone.is_none() {
+            contact.phone = jid::phone_of(chat_id.as_str());
+        }
+        let contact_changed = stored.as_ref() != Some(&contact);
+        if contact_changed && core.checked(core.store.upsert_contact(&contact)).is_none() {
+            return;
+        }
+        let summary = match core.checked(core.store.get_chat(&chat_id)).flatten() {
+            Some(chat) => Some(chat),
+            None => {
+                let chat = core.blank_chat(&chat_id);
+                if core.checked(core.store.upsert_chat(&chat)).is_none() {
+                    return;
+                }
+                Some(chat)
+            }
+        };
+        (contact_changed.then_some(contact), summary)
+    };
+    if let Some(contact) = contact {
+        core.emit(BackendEvent::ContactInfoLoaded(contact));
+    }
+    if let Some(chat) = summary {
+        core.emit_chat(chat);
+    }
+    core.emit(BackendEvent::ChatStarted(chat_id));
+}
+
+pub async fn save_contact(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    user: UserId,
+    full_name: String,
+    first_name: String,
+) {
+    let trimmed_full = full_name.trim().to_owned();
+    let trimmed_first = first_name.trim().to_owned();
+    let name = if trimmed_full.is_empty() {
+        trimmed_first.clone()
+    } else {
+        trimmed_full.clone()
+    };
+    if name.is_empty() {
+        core.error(None, "Enter a contact name");
+        return;
+    }
+    let pn = match contact_pn_jid(&core, client.as_deref(), &user).await {
+        Ok(pn) => pn,
+        Err(error) => {
+            core.error(None, error);
+            return;
+        }
+    };
+    let pn_id = UserId::new(pn.to_non_ad_string());
+    let mut contact = core.contact(pn_id.as_str()).unwrap_or_else(|| ContactInfo {
+        id: pn_id.clone(),
+        name: None,
+        push_name: None,
+        phone: jid::phone_of(pn_id.as_str()),
+        about: None,
+        avatar_path: None,
+    });
+    contact.name = Some(name);
+    if contact.phone.is_none() {
+        contact.phone = jid::phone_of(pn_id.as_str());
+    }
+    if !save_local_contact(&core, &contact, true) {
+        return;
+    }
+    let chat = ChatId::new(pn_id.0);
+    let Some(client) = client else {
+        offline(&core, &chat, "sync the contact");
+        return;
+    };
+    let full = (!trimmed_full.is_empty()).then_some(trimmed_full);
+    let first = (!trimmed_first.is_empty()).then_some(trimmed_first);
+    if let Err(error) = client
+        .chat_actions()
+        .save_contact(&pn, full, first, true)
+        .await
+    {
+        core.error(Some(chat), format!("Could not save the contact: {error}"));
+    }
+}
+
+pub async fn remove_contact(core: Arc<Core>, client: Option<Arc<Client>>, user: UserId) {
+    let pn = match contact_pn_jid(&core, client.as_deref(), &user).await {
+        Ok(pn) => pn,
+        Err(error) => {
+            core.error(None, error);
+            return;
+        }
+    };
+    let pn_id = UserId::new(pn.to_non_ad_string());
+    let fallback = ContactInfo {
+        id: pn_id.clone(),
+        name: None,
+        push_name: None,
+        phone: jid::phone_of(pn_id.as_str()),
+        about: None,
+        avatar_path: None,
+    };
+    match core.contact(pn_id.as_str()) {
+        Some(mut contact) => {
+            contact.name = None;
+            if !save_local_contact(&core, &contact, false) {
+                return;
+            }
+        }
+        None => {
+            let chat_id = ChatId::new(pn_id.0.clone());
+            let summary = {
+                let _guard = lock(&core.writes);
+                core.checked(core.store.get_chat(&chat_id))
+                    .flatten()
+                    .and_then(|mut chat| {
+                        let title = fallback.display_name();
+                        chat.title = title.clone();
+                        chat.initials = jid::initials(&title);
+                        core.checked(core.store.upsert_chat(&chat))
+                            .is_some()
+                            .then_some(chat)
+                    })
+            };
+            core.emit(BackendEvent::ContactInfoLoaded(fallback));
+            if let Some(chat) = summary {
+                core.emit_chat(chat);
+            }
+        }
+    }
+    let chat = ChatId::new(pn_id.0);
+    let Some(client) = client else {
+        offline(&core, &chat, "sync the contact removal");
+        return;
+    };
+    if let Err(error) = client.chat_actions().remove_contact(&pn).await {
+        core.error(
+            Some(chat),
+            format!("Could not remove the contact: {error}"),
+        );
+    }
+}
+
+pub async fn clear_chat(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    delete_starred: bool,
+) {
+    let chat = core.resolve_merged(&chat);
+    super::ingest::remove_chat(&core, &chat, now(), true, delete_starred);
+    let chat = core.resolve_merged(&chat);
+    let Some(client) = client else {
+        offline(&core, &chat, "clear the chat on your other devices");
+        return;
+    };
+    run_remote(&core, Some(client), &chat, "clear the chat", |client| {
+        let chat = chat.clone();
+        async move {
+            let options = ClearChatOptions::default().with_starred_messages(
+                if delete_starred {
+                    StarredMessages::Delete
+                } else {
+                    StarredMessages::Keep
+                },
+            );
+            client
+                .chat_actions()
+                .clear_chat_with_options(&jid_of(chat.as_str())?, options, None)
+                .await
+                .map_err(|e| e.to_string())
+        }
+    })
+    .await;
 }
 
 struct Target {

@@ -541,7 +541,7 @@ pub fn remove_message(core: &Core, chat: &ChatId, id: &MessageId) {
     }
 }
 
-fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_starred: bool) {
+pub(super) fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_starred: bool) {
     let guard = super::core::lock(&core.writes);
     let Some(mut summary) = core.get_chat(chat) else {
         return;

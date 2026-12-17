@@ -44,6 +44,11 @@ pub(crate) static JUMP: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M8 2.5C11.04 2.5 13.5 4.69 13.5 7.4C13.5 10.1 11.04 12.3 8 12.3C7.3 12.3 6.64 12.19 6.03 11.98L3 13.5L3.6 10.83C2.92 9.85 2.5 8.67 2.5 7.4C2.5 4.69 4.96 2.5 8 2.5Z" stroke="currentColor" stroke-linejoin="round"/><path d="M5.5 7.4H10.25M8.5 5.65L10.25 7.4L8.5 9.15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+pub(crate) static NEW_CHAT: Icon = Icon {
+    name: "wa-new-chat",
+    view: 16.0,
+    body: r#"<path d="M8.5 2.5H4.5C3.4 2.5 2.5 3.4 2.5 4.5V11.5C2.5 12.6 3.4 13.5 4.5 13.5H11.5C12.6 13.5 13.5 12.6 13.5 11.5V7.5M12.2 2.8C12.7 2.3 13.5 2.3 14 2.8C14.5 3.3 14.5 4.1 14 4.6L8.2 10.4L6 11L6.6 8.8L12.2 2.8Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 const FILTERS: [(ChatFilter, &str, &str); 3] = [
     (ChatFilter::All, "All", "filter-all"),
@@ -100,6 +105,31 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
             open_quick_switcher(s);
         })
         .build(k);
+    let new_chat = IconButton::new(&NEW_CHAT)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("New chat")
+        .help("New chat")
+        .shortcut("mod+n")
+        .pressed(s.new_chat_open)
+        .on_press_tx(|s: &mut AppUiState, tx| {
+            tx.instant();
+            crate::ui::contacts::open_new_chat(s);
+        })
+        .build(k);
+    let starred = IconButton::new(&glyphs::STAR)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Starred messages")
+        .help("Starred messages")
+        .pressed(s.starred_open && s.starred_chat.is_none())
+        .on_press_tx(|s: &mut AppUiState, tx| {
+            tx.instant();
+            if s.starred_open && s.starred_chat.is_none() {
+                crate::ui::starred::close_starred(s);
+            } else {
+                crate::ui::starred::open_starred(s, None);
+            }
+        })
+        .build(k);
     let settings = IconButton::new(&GEAR)
         .variant(IconButtonVariant::GhostMuted)
         .label("Settings")
@@ -117,12 +147,14 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .h(56.0)
         .pl(16.0)
         .pr(8.0)
-        .gap(8.0)
+        .gap(6.0)
         .center_y()
         .child(text("WhatsApp").font(typo::TITLE).color(t.text))
         .child(connection_pill(&s.connection, t))
         .child(el().grow(1.0))
         .child(el().key("open-switcher").child(switcher))
+        .child(el().key("open-new-chat").child(new_chat))
+        .child(el().key("open-starred").child(starred))
         .child(el().key("open-settings").child(settings))
 }
 

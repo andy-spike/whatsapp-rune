@@ -4,7 +4,10 @@ use rune_kit::{IconButton, IconButtonVariant};
 use crate::domain::{AppSettings, AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::state::AppUiState;
-use crate::ui::{chat, composer, info_drawer, linking, media, menus, search, settings, sidebar};
+use crate::ui::{
+    chat, composer, contacts, info_drawer, linking, media, menus, search, settings, sidebar,
+    starred,
+};
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 560.0;
@@ -143,6 +146,8 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     settings::settings_overlay(s, t, &mut layer);
     search::quick_switcher_overlay(s, t, &mut layer);
     menus::overlays_view(s, t, cx, &mut layer);
+    contacts::new_chat_overlay(s, t, &mut layer);
+    starred::starred_overlay(s, t, &mut layer);
     let (win_w, win_h) = cx.window_size();
     media::lightbox_overlay(s, t, [win_w, win_h], &mut layer);
 
@@ -228,7 +233,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
                 el().key("info-drawer-scrim")
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .fill(rune::Color::BLACK.alpha(0.28))
-                    .on_background_press(|s: &mut AppUiState| s.info_drawer_open = false),
+                    .on_background_press(|s: &mut AppUiState| info_drawer::close_info_drawer(s)),
             );
             layer.push(
                 el().key("info-drawer-overlay")
@@ -279,6 +284,12 @@ fn toggle_switcher(s: &mut AppUiState) {
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
     if s.lightbox.is_some() {
         media::close_lightbox(s);
+    } else if s.new_chat_open {
+        contacts::close_new_chat(s);
+    } else if s.starred_open {
+        starred::close_starred(s);
+    } else if s.confirm_clear_chat.is_some() {
+        s.cancel_clear_chat();
     } else if s.confirm_delete_chat.is_some() {
         s.confirm_delete_chat = None;
     } else if s.confirm_delete_for_everyone.is_some() {
@@ -302,7 +313,7 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
     } else if s.chat_search.open {
         chat::close_chat_search(s);
     } else if s.info_drawer_open {
-        s.info_drawer_open = false;
+        info_drawer::close_info_drawer(s);
     } else {
         return composer::cancel_banner(s);
     }
@@ -370,6 +381,10 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         match (c, m.shift) {
             ('k', false) => {
                 toggle_switcher(s);
+                return true;
+            }
+            ('n', false) => {
+                contacts::open_new_chat(s);
                 return true;
             }
             ('f', false) if !s.quick_switcher_open => {

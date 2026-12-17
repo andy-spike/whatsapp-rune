@@ -167,6 +167,12 @@ pub struct AppUiState {
     pub quick_switcher_open: bool,
     pub quick_switcher_input: TextEdit,
     pub quick_switcher_index: usize,
+    pub new_chat_open: bool,
+    pub new_chat_query: TextEdit,
+    pub starred_open: bool,
+    pub starred_chat: Option<ChatId>,
+    pub starred_messages: Vec<MessageItem>,
+    pub starred_loading: bool,
 
     pub messages: HashMap<ChatId, Vec<MessageItem>>,
     pub messages_version: HashMap<ChatId, u64>,
@@ -210,11 +216,16 @@ pub struct AppUiState {
 
     pub presences: HashMap<ChatId, PresenceState>,
     pub contacts: HashMap<UserId, ContactInfo>,
+    pub contact_directory: Vec<ContactInfo>,
+    pub contact_editing: bool,
+    pub contact_name_input: TextEdit,
     pub group_info: HashMap<ChatId, GroupInfo>,
     pub info_drawer_open: bool,
     pub settings_open: bool,
     pub confirm_logout: bool,
     pub confirm_delete_chat: Option<ChatId>,
+    pub confirm_clear_chat: Option<ChatId>,
+    pub clear_chat_delete_starred: bool,
     pub confirm_delete_for_everyone: Option<(ChatId, MessageId)>,
     pub settings: AppSettings,
 
@@ -272,6 +283,12 @@ impl Default for AppUiState {
             quick_switcher_open: false,
             quick_switcher_input: TextEdit::default(),
             quick_switcher_index: 0,
+            new_chat_open: false,
+            new_chat_query: TextEdit::default(),
+            starred_open: false,
+            starred_chat: None,
+            starred_messages: Vec::new(),
+            starred_loading: false,
             messages: HashMap::new(),
             messages_version: HashMap::new(),
             history_loaded: HashSet::new(),
@@ -313,11 +330,16 @@ impl Default for AppUiState {
             typing_last_sent: None,
             presences: HashMap::new(),
             contacts: HashMap::new(),
+            contact_directory: Vec::new(),
+            contact_editing: false,
+            contact_name_input: TextEdit::default(),
             group_info: HashMap::new(),
             info_drawer_open: false,
             settings_open: false,
             confirm_logout: false,
             confirm_delete_chat: None,
+            confirm_clear_chat: None,
+            clear_chat_delete_starred: false,
             confirm_delete_for_everyone: None,
             settings: AppSettings::default(),
             context_menu: None,
@@ -645,10 +667,53 @@ impl AppUiState {
 
     pub fn has_blocking_modal(&self) -> bool {
         self.settings_open
+            || self.new_chat_open
+            || self.starred_open
             || self.confirm_delete_chat.is_some()
+            || self.confirm_clear_chat.is_some()
             || self.confirm_delete_for_everyone.is_some()
             || self.forward_dialog.is_some()
             || self.lightbox.is_some()
+    }
+
+    pub fn open_new_chat(&mut self) {
+        self.new_chat_open = true;
+        self.new_chat_query = TextEdit::default();
+        self.new_chat_query.focused = true;
+        self.dispatch(UiCommand::LoadContacts);
+    }
+
+    pub fn close_new_chat(&mut self) {
+        self.new_chat_open = false;
+        self.new_chat_query = TextEdit::default();
+    }
+
+    pub fn open_starred(&mut self, chat: Option<ChatId>) {
+        self.starred_open = true;
+        self.starred_chat = chat.clone();
+        self.starred_messages.clear();
+        self.starred_loading = true;
+        self.dispatch(UiCommand::LoadStarredMessages {
+            chat,
+            limit: crate::ui::starred::STARRED_LIMIT,
+        });
+    }
+
+    pub fn close_starred(&mut self) {
+        self.starred_open = false;
+        self.starred_chat = None;
+        self.starred_messages.clear();
+        self.starred_loading = false;
+    }
+
+    pub fn request_clear_chat(&mut self, chat: ChatId) {
+        self.confirm_clear_chat = Some(chat);
+        self.clear_chat_delete_starred = false;
+    }
+
+    pub fn cancel_clear_chat(&mut self) {
+        self.confirm_clear_chat = None;
+        self.clear_chat_delete_starred = false;
     }
 
     pub fn request_messages_around(&mut self, chat: ChatId, message_id: MessageId, limit: usize) {
@@ -705,6 +770,8 @@ impl AppUiState {
         self.pending_reveal = None;
         self.pending_around = None;
         self.chat_search = ChatSearchState::default();
+        self.contact_editing = false;
+        self.contact_name_input = TextEdit::default();
         self.timeline_at_bottom = true;
         self.timeline_far_from_bottom = false;
         self.unseen_below = 0;
@@ -1157,6 +1224,11 @@ impl AppUiState {
             }
             BackendEvent::ChatUpserted(chat) => self.on_chat_upserted(chat),
             BackendEvent::ChatRemoved(chat_id) => self.on_chat_removed(chat_id),
+            BackendEvent::ChatStarted(chat_id) => {
+                self.close_new_chat();
+                self.select_chat(chat_id);
+                true
+            }
             BackendEvent::MessagesLoaded {
                 chat,
                 before,
@@ -1195,7 +1267,11 @@ impl AppUiState {
                 if removed {
                     self.bump_messages_version(&chat);
                 }
-                visible && removed
+                let starred_before = self.starred_messages.len();
+                self.starred_messages
+                    .retain(|m| !(m.chat_id == chat && m.id == message_id));
+                let starred_changed = self.starred_messages.len() != starred_before;
+                (visible && removed) || starred_changed
             }
             BackendEvent::ReceiptChanged {
                 chat,
@@ -1247,6 +1323,24 @@ impl AppUiState {
             BackendEvent::SearchResults { request_id, hits } => {
                 self.on_search_results(request_id, hits)
             }
+            BackendEvent::StarredMessagesLoaded { chat, messages } => {
+                if self.starred_open && self.starred_chat == chat {
+                    self.starred_messages = messages;
+                    self.starred_loading = false;
+                    true
+                } else {
+                    false
+                }
+            }
+            BackendEvent::ContactsLoaded(contacts) => {
+                for contact in &contacts {
+                    self.contacts.insert(contact.id.clone(), contact.clone());
+                }
+                let mut sorted = contacts;
+                sort_contacts(&mut sorted);
+                self.contact_directory = sorted;
+                true
+            }
             BackendEvent::PresenceChanged {
                 chat,
                 user: _,
@@ -1255,13 +1349,30 @@ impl AppUiState {
             } => self.on_presence_changed(chat, name, state),
             BackendEvent::ContactInfoLoaded(info) => {
                 let visible = self.info_drawer_open
+                    || self.new_chat_open
                     || self
                         .active_chat
                         .as_ref()
                         .is_some_and(|c| c.as_str() == info.id.as_str());
                 let changed = self.contacts.get(&info.id) != Some(&info);
-                self.contacts.insert(info.id.clone(), info);
-                changed && visible
+                self.contacts.insert(info.id.clone(), info.clone());
+                let mut directory_changed = false;
+                if let Some(existing) = self
+                    .contact_directory
+                    .iter_mut()
+                    .find(|contact| contact.id == info.id)
+                {
+                    if existing != &info {
+                        *existing = info;
+                        sort_contacts(&mut self.contact_directory);
+                        directory_changed = true;
+                    }
+                } else {
+                    self.contact_directory.push(info);
+                    sort_contacts(&mut self.contact_directory);
+                    directory_changed = true;
+                }
+                (changed || directory_changed) && visible
             }
             BackendEvent::GroupInfoLoaded(info) => {
                 let visible = self.active_chat.as_ref() == Some(&info.id);
@@ -1402,6 +1513,12 @@ impl AppUiState {
                 *slot = Some(into_id.clone());
             }
         }
+        if self.confirm_clear_chat.as_ref() == Some(&from) {
+            self.confirm_clear_chat = Some(into_id.clone());
+        }
+        if self.starred_chat.as_ref() == Some(&from) {
+            self.starred_chat = Some(into_id);
+        }
     }
 
     fn on_chat_upserted(&mut self, mut chat: ChatSummary) -> bool {
@@ -1475,6 +1592,12 @@ impl AppUiState {
             .is_some_and(|(c, _)| c == &chat_id)
         {
             self.pending_around = None;
+        }
+        if self.confirm_clear_chat.as_ref() == Some(&chat_id) {
+            self.cancel_clear_chat();
+        }
+        if self.starred_open && self.starred_chat.as_ref() == Some(&chat_id) {
+            self.close_starred();
         }
         if self.active_chat.as_ref() == Some(&chat_id) {
             self.cancel_voice_recording(false);
@@ -1624,6 +1747,39 @@ impl AppUiState {
             }
             self.invalidate_message_targets(&chat_id, Some(&msg.id));
         }
+        let mut starred_changed = false;
+        if self.starred_open {
+            let in_scope = self
+                .starred_chat
+                .as_ref()
+                .is_none_or(|c| c == &msg.chat_id);
+            if !msg.starred || msg.deleted {
+                let before = self.starred_messages.len();
+                self.starred_messages
+                    .retain(|m| !(m.chat_id == msg.chat_id && m.id == msg.id));
+                starred_changed = self.starred_messages.len() != before;
+            } else if in_scope {
+                let existing = self
+                    .starred_messages
+                    .iter()
+                    .position(|m| m.chat_id == msg.chat_id && m.id == msg.id);
+                let changed = existing
+                    .map(|index| self.starred_messages[index] != msg)
+                    .unwrap_or(true);
+                if changed {
+                    match existing {
+                        Some(index) => self.starred_messages[index] = msg.clone(),
+                        None => self.starred_messages.push(msg.clone()),
+                    }
+                    self.starred_messages.sort_by(|a, b| {
+                        b.timestamp
+                            .cmp(&a.timestamp)
+                            .then_with(|| b.id.cmp(&a.id))
+                    });
+                    starred_changed = true;
+                }
+            }
+        }
         let in_around = self.viewing_around.contains(&chat_id);
         let history_loaded = self.history_loaded.contains(&chat_id);
         let entry = self.messages.entry(chat_id.clone()).or_default();
@@ -1632,7 +1788,7 @@ impl AppUiState {
             if visible && incoming {
                 self.unseen_below = self.unseen_below.saturating_add(1);
             }
-            return visible;
+            return visible || starred_changed;
         }
         if was_new
             && history_loaded
@@ -1640,7 +1796,7 @@ impl AppUiState {
                 .first()
                 .is_some_and(|oldest| msg.cursor() < oldest.cursor())
         {
-            return false;
+            return starred_changed;
         }
         upsert_message_vec(entry, msg);
         entry.sort_by_key(MessageItem::cursor);
@@ -1654,7 +1810,7 @@ impl AppUiState {
                 self.unseen_below = self.unseen_below.saturating_add(1);
             }
         }
-        visible
+        visible || starred_changed
     }
 
     fn on_search_results(&mut self, request_id: u64, hits: Vec<SearchHit>) -> bool {
@@ -1772,6 +1928,17 @@ fn upsert_message_vec(messages: &mut Vec<MessageItem>, msg: MessageItem) {
     } else {
         messages.push(msg);
     }
+}
+
+fn sort_contacts(contacts: &mut [ContactInfo]) {
+    contacts.sort_by(|a, b| {
+        let (a_name, b_name) = (a.display_name(), b.display_name());
+        a_name
+            .starts_with('+')
+            .cmp(&b_name.starts_with('+'))
+            .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
 }
 
 #[cfg(test)]
@@ -2542,6 +2709,127 @@ mod tests {
         assert!(s.remote_history_exhausted.contains(&a));
         s.request_remote_history(&a);
         assert_eq!(s.dispatched_commands.len(), 1);
+    }
+
+    #[test]
+    fn contacts_directory_and_chat_started_state_workflow() {
+        let mut s = AppUiState::default();
+        let contact = |id: &str, name: &str| ContactInfo {
+            id: UserId::new(id),
+            name: Some(name.into()),
+            push_name: None,
+            phone: None,
+            about: None,
+            avatar_path: None,
+        };
+        let zoe = contact("zoe@s.whatsapp.net", "Zoe");
+        let ana = contact("ana@s.whatsapp.net", "Ana");
+        assert!(s.apply_event(BackendEvent::ContactsLoaded(vec![
+            zoe.clone(),
+            ana.clone()
+        ])));
+        assert_eq!(s.contact_directory.len(), 2);
+        assert_eq!(
+            s.contact_directory
+                .iter()
+                .map(|c| c.display_name())
+                .collect::<Vec<_>>(),
+            ["Ana", "Zoe"]
+        );
+        assert_eq!(s.contacts.get(&ana.id), Some(&ana));
+
+        let mut renamed = ana.clone();
+        renamed.name = Some("Ana Updated".into());
+        s.info_drawer_open = true;
+        assert!(s.apply_event(BackendEvent::ContactInfoLoaded(renamed.clone())));
+        assert_eq!(s.contacts.get(&ana.id), Some(&renamed));
+        assert_eq!(s.contact_directory[0].name.as_deref(), Some("Ana Updated"));
+
+        s.open_new_chat();
+        assert!(s.new_chat_open);
+        assert!(s.new_chat_query.focused);
+        assert_eq!(s.dispatched_commands.last(), Some(&UiCommand::LoadContacts));
+        s.close_new_chat();
+        assert!(!s.new_chat_open);
+        assert!(s.new_chat_query.text.is_empty());
+
+        s.open_new_chat();
+        let target = ChatId::new("zoe@s.whatsapp.net");
+        s.chats.push(chat("zoe@s.whatsapp.net", 0, false));
+        assert!(s.apply_event(BackendEvent::ChatStarted(target.clone())));
+        assert!(!s.new_chat_open);
+        assert_eq!(s.active_chat, Some(target.clone()));
+        assert!(
+            s.dispatched_commands
+                .contains(&UiCommand::OpenChat { chat: target })
+        );
+    }
+
+    #[test]
+    fn starred_messages_scope_unstar_and_close_workflow() {
+        let mut s = AppUiState::default();
+        let a = ChatId::new("a@s.whatsapp.net");
+        let mut m1 = incoming_msg("a@s.whatsapp.net", "m1", 100);
+        m1.starred = true;
+        let mut m2 = incoming_msg("b@s.whatsapp.net", "m2", 200);
+        m2.starred = true;
+
+        s.open_starred(None);
+        assert!(s.starred_open && s.starred_loading);
+        assert!(s.dispatched_commands.contains(&UiCommand::LoadStarredMessages {
+            chat: None,
+            limit: crate::ui::starred::STARRED_LIMIT,
+        }));
+        assert!(!s.apply_event(BackendEvent::StarredMessagesLoaded {
+            chat: Some(a.clone()),
+            messages: vec![m1.clone()],
+        }));
+        assert!(
+            s.apply_event(BackendEvent::StarredMessagesLoaded {
+                chat: None,
+                messages: vec![m2.clone(), m1.clone()],
+            })
+        );
+        assert_eq!(s.starred_messages.len(), 2);
+        assert!(!s.starred_loading);
+
+        s.dispatched_commands.clear();
+        s.open_starred(Some(a.clone()));
+        assert_eq!(s.starred_chat, Some(a.clone()));
+        assert!(s.dispatched_commands.contains(&UiCommand::LoadStarredMessages {
+            chat: Some(a.clone()),
+            limit: crate::ui::starred::STARRED_LIMIT,
+        }));
+        assert!(
+            s.apply_event(BackendEvent::StarredMessagesLoaded {
+                chat: Some(a.clone()),
+                messages: vec![m1.clone()],
+            })
+        );
+        assert_eq!(s.starred_messages.len(), 1);
+
+        let mut unstarred = m1;
+        unstarred.starred = false;
+        assert!(s.apply_event(BackendEvent::MessageUpserted(unstarred)));
+        assert!(s.starred_messages.is_empty());
+
+        s.close_starred();
+        assert!(!s.starred_open && s.starred_chat.is_none());
+        assert!(s.starred_messages.is_empty() && !s.starred_loading);
+    }
+
+    #[test]
+    fn clear_chat_confirmation_defaults_to_keeping_starred_messages() {
+        let mut s = AppUiState::default();
+        let a = ChatId::new("a@s.whatsapp.net");
+        s.clear_chat_delete_starred = true;
+        s.request_clear_chat(a.clone());
+        assert_eq!(s.confirm_clear_chat, Some(a));
+        assert!(!s.clear_chat_delete_starred);
+        s.clear_chat_delete_starred = true;
+        s.cancel_clear_chat();
+        assert!(s.confirm_clear_chat.is_none());
+        assert!(!s.clear_chat_delete_starred);
     }
 
     #[test]

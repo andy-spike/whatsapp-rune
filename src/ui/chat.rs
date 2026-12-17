@@ -382,10 +382,12 @@ fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
 }
 
 pub fn toggle_info_drawer(s: &mut AppUiState, is_group: bool) {
-    s.info_drawer_open = !s.info_drawer_open;
-    if s.info_drawer_open
-        && let Some(chat) = s.active_chat.clone()
-    {
+    if s.info_drawer_open {
+        crate::ui::info_drawer::close_info_drawer(s);
+        return;
+    }
+    s.info_drawer_open = true;
+    if let Some(chat) = s.active_chat.clone() {
         if is_group {
             s.dispatch(UiCommand::FetchGroupInfo { chat });
         } else {

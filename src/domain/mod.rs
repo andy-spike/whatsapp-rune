@@ -1091,18 +1091,183 @@ pub enum ThemePreference {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrivacyScope {
+    Everyone,
+    Contacts,
+    ContactsExcept,
+    Nobody,
+    MatchLastSeen,
+    Known,
+    Off,
+    OnStandard,
+    Unknown(String),
+}
+
+impl PrivacyScope {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Everyone => "Everyone",
+            Self::Contacts => "Contacts",
+            Self::ContactsExcept => "My contacts except…",
+            Self::Nobody => "Nobody",
+            Self::MatchLastSeen => "Same as last seen",
+            Self::Known => "Known numbers",
+            Self::Off => "Off",
+            Self::OnStandard => "On",
+            Self::Unknown(value) => value.as_str(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PrivacySettingKind {
+    LastSeen,
+    Online,
+    ProfilePhoto,
+    About,
+    GroupAdd,
+    ReadReceipts,
+    CallAdd,
+    Messages,
+    DefenseMode,
+}
+
+impl PrivacySettingKind {
+    pub const ALL: [Self; 9] = [
+        Self::LastSeen,
+        Self::Online,
+        Self::ProfilePhoto,
+        Self::About,
+        Self::GroupAdd,
+        Self::ReadReceipts,
+        Self::CallAdd,
+        Self::Messages,
+        Self::DefenseMode,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LastSeen => "last_seen",
+            Self::Online => "online",
+            Self::ProfilePhoto => "profile_photo",
+            Self::About => "about",
+            Self::GroupAdd => "group_add",
+            Self::ReadReceipts => "read_receipts",
+            Self::CallAdd => "call_add",
+            Self::Messages => "messages",
+            Self::DefenseMode => "defense_mode",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LastSeen => "Last seen",
+            Self::Online => "Online",
+            Self::ProfilePhoto => "Profile photo",
+            Self::About => "About",
+            Self::GroupAdd => "Groups",
+            Self::ReadReceipts => "Read receipts",
+            Self::CallAdd => "Calls",
+            Self::Messages => "Messages",
+            Self::DefenseMode => "Defense mode",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivacySettings {
+    #[serde(default)]
+    pub last_seen: Option<PrivacyScope>,
+    #[serde(default)]
+    pub online: Option<PrivacyScope>,
+    #[serde(default)]
+    pub profile_photo: Option<PrivacyScope>,
+    #[serde(default)]
+    pub about: Option<PrivacyScope>,
+    #[serde(default)]
+    pub group_add: Option<PrivacyScope>,
+    #[serde(default)]
+    pub read_receipts: Option<PrivacyScope>,
+    #[serde(default)]
+    pub call_add: Option<PrivacyScope>,
+    #[serde(default)]
+    pub messages: Option<PrivacyScope>,
+    #[serde(default)]
+    pub defense_mode: Option<PrivacyScope>,
+    #[serde(default)]
+    pub default_disappearing_secs: u32,
+    #[serde(default)]
+    pub loaded: bool,
+}
+
+impl PrivacySettings {
+    pub fn scope(&self, kind: PrivacySettingKind) -> Option<&PrivacyScope> {
+        match kind {
+            PrivacySettingKind::LastSeen => self.last_seen.as_ref(),
+            PrivacySettingKind::Online => self.online.as_ref(),
+            PrivacySettingKind::ProfilePhoto => self.profile_photo.as_ref(),
+            PrivacySettingKind::About => self.about.as_ref(),
+            PrivacySettingKind::GroupAdd => self.group_add.as_ref(),
+            PrivacySettingKind::ReadReceipts => self.read_receipts.as_ref(),
+            PrivacySettingKind::CallAdd => self.call_add.as_ref(),
+            PrivacySettingKind::Messages => self.messages.as_ref(),
+            PrivacySettingKind::DefenseMode => self.defense_mode.as_ref(),
+        }
+    }
+
+    pub fn set_scope(&mut self, kind: PrivacySettingKind, scope: Option<PrivacyScope>) {
+        match kind {
+            PrivacySettingKind::LastSeen => self.last_seen = scope,
+            PrivacySettingKind::Online => self.online = scope,
+            PrivacySettingKind::ProfilePhoto => self.profile_photo = scope,
+            PrivacySettingKind::About => self.about = scope,
+            PrivacySettingKind::GroupAdd => self.group_add = scope,
+            PrivacySettingKind::ReadReceipts => self.read_receipts = scope,
+            PrivacySettingKind::CallAdd => self.call_add = scope,
+            PrivacySettingKind::Messages => self.messages = scope,
+            PrivacySettingKind::DefenseMode => self.defense_mode = scope,
+        }
+    }
+
+    pub fn has_contacts_except(&self) -> bool {
+        PrivacySettingKind::ALL.into_iter().any(|kind| {
+            matches!(self.scope(kind), Some(PrivacyScope::ContactsExcept))
+        })
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_false() -> bool {
+    false
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub theme: ThemePreference,
     pub notifications_enabled: bool,
     pub notification_preview: bool,
     pub keep_running_in_tray: bool,
+    #[serde(default)]
     pub download_dir: Option<PathBuf>,
     pub auto_download_images: bool,
     pub sidebar_width: Option<u32>,
     pub drawer_width: Option<u32>,
     #[serde(default)]
     pub disable_link_previews: bool,
+    #[serde(default = "default_true")]
+    pub auto_download_photos: bool,
+    #[serde(default = "default_true")]
+    pub auto_download_audio: bool,
+    #[serde(default = "default_false")]
+    pub auto_download_videos: bool,
+    #[serde(default = "default_false")]
+    pub auto_download_documents: bool,
+    #[serde(default = "default_true")]
+    pub keep_chats_archived: bool,
 }
 
 impl Default for AppSettings {
@@ -1117,6 +1282,27 @@ impl Default for AppSettings {
             sidebar_width: None,
             drawer_width: None,
             disable_link_previews: false,
+            auto_download_photos: true,
+            auto_download_audio: true,
+            auto_download_videos: false,
+            auto_download_documents: false,
+            keep_chats_archived: true,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn should_auto_download(&self, kind: &MessageKind) -> bool {
+        if !self.auto_download_images {
+            return false;
+        }
+        match kind {
+            MessageKind::Image { .. } => self.auto_download_photos,
+            MessageKind::Audio { .. } => self.auto_download_audio,
+            MessageKind::Video { .. } => self.auto_download_videos,
+            MessageKind::Document { .. } => self.auto_download_documents,
+            MessageKind::Sticker { .. } => true,
+            _ => false,
         }
     }
 }
@@ -1126,7 +1312,10 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::ReceiptState::{Delivered, Failed, Pending, Read, Sent};
-    use super::{MediaMeta, MessageKind, StickerSound};
+    use super::{
+        AppSettings, MediaMeta, MessageKind, PrivacyScope, PrivacySettingKind, PrivacySettings,
+        StickerSound,
+    };
 
     #[test]
     fn full_avatars_live_beside_previews_without_compounding() {
@@ -1437,6 +1626,163 @@ mod tests {
         assert!(SearchMediaFilter::Polls.matches_kind(&poll, None, false));
         assert!(!SearchMediaFilter::Polls.matches_kind(&poll, None, true));
         assert!(!SearchMediaFilter::Videos.matches_kind(&image, None, false));
+    }
+
+    #[test]
+    fn app_settings_legacy_json_defaults_new_media_and_privacy_fields() {
+        let legacy = r#"{"theme":"Dark","notifications_enabled":false,"notification_preview":false,"keep_running_in_tray":false,"download_dir":null,"auto_download_images":true,"sidebar_width":null,"drawer_width":null,"disable_link_previews":true}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.auto_download_photos);
+        assert!(parsed.auto_download_audio);
+        assert!(!parsed.auto_download_videos);
+        assert!(!parsed.auto_download_documents);
+        assert!(parsed.keep_chats_archived);
+        assert!(parsed.auto_download_images);
+        assert!(parsed.disable_link_previews);
+
+        let old_off = r#"{"theme":"Light","notifications_enabled":true,"notification_preview":true,"keep_running_in_tray":true,"download_dir":null,"auto_download_images":false,"sidebar_width":null,"drawer_width":null,"disable_link_previews":false}"#;
+        let parsed: AppSettings = serde_json::from_str(old_off).unwrap();
+        assert!(!parsed.auto_download_images);
+        assert!(parsed.auto_download_photos);
+        assert!(parsed.auto_download_audio);
+
+        let custom = AppSettings {
+            auto_download_images: false,
+            auto_download_photos: false,
+            auto_download_audio: false,
+            auto_download_videos: true,
+            auto_download_documents: true,
+            download_dir: Some("/tmp/downloads".into()),
+            keep_chats_archived: false,
+            ..AppSettings::default()
+        };
+        let json = serde_json::to_string(&custom).unwrap();
+        assert_eq!(serde_json::from_str::<AppSettings>(&json).unwrap(), custom);
+    }
+
+    #[test]
+    fn should_auto_download_honors_per_type_flags_and_master_toggle() {
+        let image = MessageKind::Image {
+            media: MediaMeta::default(),
+            caption: None,
+        };
+        let voice = MessageKind::Audio {
+            media: MediaMeta::default(),
+            duration_secs: None,
+            ptt: true,
+            waveform: Vec::new(),
+        };
+        let song = MessageKind::Audio {
+            media: MediaMeta::default(),
+            duration_secs: None,
+            ptt: false,
+            waveform: Vec::new(),
+        };
+        let video = MessageKind::Video {
+            media: MediaMeta::default(),
+            caption: None,
+            duration_secs: None,
+            gif_playback: false,
+        };
+        let gif = MessageKind::Video {
+            media: MediaMeta {
+                mime_type: "image/gif".into(),
+                ..MediaMeta::default()
+            },
+            caption: None,
+            duration_secs: None,
+            gif_playback: true,
+        };
+        let document = MessageKind::Document {
+            media: MediaMeta::default(),
+            file_name: "report.pdf".into(),
+            caption: None,
+        };
+        let sticker = MessageKind::Sticker {
+            media: MediaMeta::default(),
+            sound: None,
+        };
+        let text = MessageKind::Text("hello".into());
+
+        let defaults = AppSettings::default();
+        assert!(defaults.should_auto_download(&image));
+        assert!(defaults.should_auto_download(&voice));
+        assert!(defaults.should_auto_download(&song));
+        assert!(!defaults.should_auto_download(&video));
+        assert!(!defaults.should_auto_download(&gif));
+        assert!(!defaults.should_auto_download(&document));
+        assert!(defaults.should_auto_download(&sticker));
+        assert!(!defaults.should_auto_download(&text));
+
+        let photos_off = AppSettings {
+            auto_download_photos: false,
+            ..AppSettings::default()
+        };
+        assert!(!photos_off.should_auto_download(&image));
+        assert!(photos_off.should_auto_download(&voice));
+        assert!(photos_off.should_auto_download(&sticker));
+
+        let media_on = AppSettings {
+            auto_download_audio: false,
+            auto_download_videos: true,
+            auto_download_documents: true,
+            ..AppSettings::default()
+        };
+        assert!(!media_on.should_auto_download(&voice));
+        assert!(!media_on.should_auto_download(&song));
+        assert!(media_on.should_auto_download(&image));
+        assert!(media_on.should_auto_download(&video));
+        assert!(media_on.should_auto_download(&gif));
+        assert!(media_on.should_auto_download(&document));
+
+        let master_off = AppSettings {
+            auto_download_images: false,
+            auto_download_videos: true,
+            auto_download_documents: true,
+            ..AppSettings::default()
+        };
+        for kind in [
+            &image, &voice, &song, &video, &gif, &document, &sticker,
+        ] {
+            assert!(!master_off.should_auto_download(kind));
+        }
+    }
+
+    #[test]
+    fn privacy_settings_round_trip_known_scopes_and_contacts_except() {
+        let empty = PrivacySettings::default();
+        assert!(!empty.has_contacts_except());
+        assert_eq!(empty.scope(PrivacySettingKind::LastSeen), None);
+        let mut privacy = PrivacySettings {
+            default_disappearing_secs: 604_800,
+            loaded: true,
+            ..PrivacySettings::default()
+        };
+        privacy.set_scope(
+            PrivacySettingKind::LastSeen,
+            Some(PrivacyScope::ContactsExcept),
+        );
+        privacy.set_scope(
+            PrivacySettingKind::Online,
+            Some(PrivacyScope::MatchLastSeen),
+        );
+        privacy.set_scope(
+            PrivacySettingKind::DefenseMode,
+            Some(PrivacyScope::OnStandard),
+        );
+        assert!(privacy.has_contacts_except());
+        assert_eq!(
+            privacy.scope(PrivacySettingKind::LastSeen),
+            Some(&PrivacyScope::ContactsExcept)
+        );
+        assert_eq!(
+            privacy.scope(PrivacySettingKind::Online),
+            Some(&PrivacyScope::MatchLastSeen)
+        );
+        assert_eq!(privacy.default_disappearing_secs, 604_800);
+        assert_eq!(PrivacyScope::Unknown("new".into()).label(), "new");
+        let json = serde_json::to_string(&privacy).unwrap();
+        assert_eq!(serde_json::from_str::<PrivacySettings>(&json).unwrap(), privacy);
     }
 
     #[test]

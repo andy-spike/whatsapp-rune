@@ -12,15 +12,15 @@ use whatsapp_rune::desktop::classify_dropped_files;
 use whatsapp_rune::domain::{
     AppSettings, AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
     GroupJoinRequest, GroupParticipant, GroupParticipantAction, MediaMeta, MediaStatus, Mention,
-    MessageId, MessageItem, MessageKind, Reaction, ReceiptState, SearchMediaFilter,
-    ThemePreference, UserId,
+    MessageId, MessageItem, MessageKind, PrivacyScope, PrivacySettingKind, PrivacySettings,
+    Reaction, ReceiptState, SearchMediaFilter, ThemePreference, UserId,
 };
 use whatsapp_rune::media::{MediaError, open_externally};
 use whatsapp_rune::storage::{ChatStore, SqliteChatStore};
 use whatsapp_rune::theme::WhatsAppTheme;
 use whatsapp_rune::ui::composer::COMPOSER_INPUT_KEY;
 use whatsapp_rune::ui::root::{DROP_ZONE_KEY, handle_global_key};
-use whatsapp_rune::ui::state::{ContextMenuState, ContextMenuTarget, LightboxState};
+use whatsapp_rune::ui::state::{ContextMenuState, ContextMenuTarget, LightboxState, SettingsTab};
 use whatsapp_rune::ui::{AppUiState, root_view};
 use whatsapp_rune::whatsapp::{WorkerConfig, spawn_worker};
 
@@ -566,6 +566,119 @@ fn settings_dialog_theme_and_logout_against_the_real_worker() {
         backend.store.load_settings().unwrap().theme,
         ThemePreference::Dark
     );
+}
+
+#[test]
+fn settings_privacy_media_and_shortcuts_workflows() {
+    let mut s = linked(Vec::new());
+    s.settings_open = true;
+    s.settings_tab = SettingsTab::Privacy;
+    s.blocklist_loaded = true;
+    let blocked = UserId::new("15550002222@s.whatsapp.net");
+    s.blocklist.insert(blocked.clone());
+    let mut privacy = PrivacySettings {
+        loaded: true,
+        default_disappearing_secs: 86_400,
+        ..PrivacySettings::default()
+    };
+    privacy.set_scope(
+        PrivacySettingKind::LastSeen,
+        Some(PrivacyScope::ContactsExcept),
+    );
+    privacy.set_scope(PrivacySettingKind::Online, Some(PrivacyScope::MatchLastSeen));
+    privacy.set_scope(PrivacySettingKind::ProfilePhoto, Some(PrivacyScope::Everyone));
+    privacy.set_scope(PrivacySettingKind::About, Some(PrivacyScope::Contacts));
+    privacy.set_scope(PrivacySettingKind::GroupAdd, Some(PrivacyScope::Nobody));
+    privacy.set_scope(PrivacySettingKind::ReadReceipts, Some(PrivacyScope::Everyone));
+    privacy.set_scope(PrivacySettingKind::CallAdd, Some(PrivacyScope::Everyone));
+    privacy.set_scope(PrivacySettingKind::Messages, Some(PrivacyScope::Contacts));
+    privacy.set_scope(PrivacySettingKind::DefenseMode, Some(PrivacyScope::Off));
+    s.apply_event(BackendEvent::PrivacySettingsLoaded(privacy));
+    s.privacy_loading = true;
+    let mut rt = runtime(s);
+    assert!(has(&rt, "settings-content"));
+    assert!(has(&rt, "set-privacy-last-seen"));
+    assert!(has(&rt, "set-privacy-last-seen-picker"));
+    assert!(has(&rt, "blocklist-unblock-15550002222@s.whatsapp.net"));
+
+    scroll_to(&mut rt, "set-privacy-last-seen-picker");
+    click(&mut rt, "set-privacy-last-seen-picker/segment2");
+    assert!(commands(&mut rt).contains(&UiCommand::SetPrivacySetting {
+        kind: PrivacySettingKind::LastSeen,
+        scope: PrivacyScope::Nobody,
+    }));
+    assert_eq!(
+        rt.state.privacy.scope(PrivacySettingKind::LastSeen),
+        Some(&PrivacyScope::Nobody)
+    );
+
+    scroll_to(&mut rt, "set-privacy-read-receipts");
+    click(&mut rt, "set-privacy-read-receipts");
+    assert!(commands(&mut rt).contains(&UiCommand::SetPrivacySetting {
+        kind: PrivacySettingKind::ReadReceipts,
+        scope: PrivacyScope::Nobody,
+    }));
+
+    scroll_to(&mut rt, "set-privacy-calls-picker");
+    click(&mut rt, "set-privacy-calls-picker/segment1");
+    assert!(commands(&mut rt).contains(&UiCommand::SetPrivacySetting {
+        kind: PrivacySettingKind::CallAdd,
+        scope: PrivacyScope::Contacts,
+    }));
+
+    scroll_to(&mut rt, "set-disappearing-picker");
+    click(&mut rt, "set-disappearing-picker/segment2");
+    assert!(commands(&mut rt).contains(&UiCommand::SetDefaultDisappearingTimer {
+        secs: 604_800,
+    }));
+    assert_eq!(rt.state.privacy.default_disappearing_secs, 604_800);
+
+    scroll_to(&mut rt, "set-keep-archived");
+    click(&mut rt, "set-keep-archived");
+    assert!(!rt.state.settings.keep_chats_archived);
+    assert!(commands(&mut rt).contains(&UiCommand::SetKeepChatsArchived(false)));
+
+    scroll_to(&mut rt, "blocklist-unblock-15550002222@s.whatsapp.net");
+    click(&mut rt, "blocklist-unblock-15550002222@s.whatsapp.net");
+    assert!(commands(&mut rt).contains(&UiCommand::SetBlocked {
+        user: blocked,
+        blocked: false,
+    }));
+
+    scroll_to(&mut rt, "settings-tabs");
+    click(&mut rt, "settings-tabs/segment2");
+    assert_eq!(rt.state.settings_tab, SettingsTab::Media);
+    assert!(has(&rt, "settings-media"));
+    assert!(has(&rt, "set-autodl"));
+    assert!(has(&rt, "set-autodl-photos"));
+    assert!(has(&rt, "set-autodl-audio"));
+    assert!(has(&rt, "set-autodl-videos"));
+    assert!(has(&rt, "set-autodl-docs"));
+    assert!(has(&rt, "set-download-dir"));
+    assert!(has(&rt, "set-download-dir-value"));
+    assert!(rt.state.settings.auto_download_photos);
+    click(&mut rt, "set-autodl-photos");
+    assert!(!rt.state.settings.auto_download_photos);
+    assert!(commands(&mut rt).iter().any(|command| matches!(
+        command,
+        UiCommand::UpdateSettings(settings) if !settings.auto_download_photos
+    )));
+    click(&mut rt, "set-autodl-videos");
+    assert!(rt.state.settings.auto_download_videos);
+    assert!(commands(&mut rt).iter().any(|command| matches!(
+        command,
+        UiCommand::UpdateSettings(settings) if settings.auto_download_videos
+    )));
+
+    scroll_to(&mut rt, "settings-tabs");
+    click(&mut rt, "settings-tabs/segment3");
+    assert_eq!(rt.state.settings_tab, SettingsTab::Shortcuts);
+    assert!(has(&rt, "settings-shortcuts"));
+    assert!(has(&rt, "shortcut-0"));
+
+    click(&mut rt, "settings-tabs/segment4");
+    assert_eq!(rt.state.settings_tab, SettingsTab::Account);
+    assert!(has(&rt, "settings-logout"));
 }
 
 #[test]

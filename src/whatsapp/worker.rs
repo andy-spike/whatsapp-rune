@@ -1645,13 +1645,44 @@ impl Worker {
                 core.emit(BackendEvent::SettingsLoaded(core.settings()));
             }
             UiCommand::UpdateSettings(settings) => {
+                let previous = core.settings();
                 let disabled = settings.disable_link_previews;
-                let changed = core.settings().disable_link_previews != disabled;
+                let link_changed = previous.disable_link_previews != disabled;
+                let keep_changed = previous.keep_chats_archived != settings.keep_chats_archived;
+                let keep_archived = settings.keep_chats_archived;
                 core.set_settings(settings);
-                if changed && let Some(client) = client {
+                if link_changed && let Some(client) = client.clone() {
                     self.tasks
                         .spawn(actions::sync_link_previews(client, disabled));
                 }
+                if keep_changed && let Some(client) = client {
+                    self.tasks.spawn(actions::set_keep_chats_archived(
+                        core.clone(),
+                        Some(client),
+                        keep_archived,
+                    ));
+                }
+            }
+            UiCommand::LoadPrivacySettings => {
+                self.tasks
+                    .spawn(actions::load_privacy_settings(core, client));
+            }
+            UiCommand::SetPrivacySetting { kind, scope } => {
+                self.tasks.spawn(actions::set_privacy_setting(
+                    core, client, kind, scope,
+                ));
+            }
+            UiCommand::SetDefaultDisappearingTimer { secs } => {
+                self.tasks.spawn(actions::set_default_disappearing_timer(
+                    core, client, secs,
+                ));
+            }
+            UiCommand::SetKeepChatsArchived(keep_archived) => {
+                self.tasks.spawn(actions::set_keep_chats_archived(
+                    core,
+                    client,
+                    keep_archived,
+                ));
             }
         }
     }

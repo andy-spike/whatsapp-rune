@@ -227,7 +227,8 @@ pub fn join_worker(timeout: Duration) {
 }
 
 pub fn poll(s: &mut AppUiState, t: f64, tx: &mut Tx) -> bool {
-    let mut changed = s.expire_toasts(t, tx);
+    let mut changed = s.sync_settings_overlay();
+    changed |= s.expire_toasts(t, tx);
     changed |= s.expire_highlight(t, tx);
     changed |= s.lightbox_waiting.get();
     changed |= with_runtime(|rt| rt.poll(s, tx)).unwrap_or(false);

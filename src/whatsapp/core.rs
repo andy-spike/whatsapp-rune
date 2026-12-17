@@ -12,7 +12,7 @@ use super::jid::{self, LidMap};
 use crate::bridge::{BackendEvent, EventSink};
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ContactInfo, MessageId, MessageItem,
-    PresenceState, ReceiptState, StickerEntry, UserId,
+    PresenceState, PrivacySettings, ReceiptState, StickerEntry, UserId,
 };
 use crate::media::StickerCatalog;
 use crate::storage::{ChatStore, StorageError};
@@ -183,6 +183,7 @@ pub struct Core {
     sticker_catalog: Mutex<StickerCatalog>,
     storage_failures: std::sync::atomic::AtomicU64,
     settings: Mutex<AppSettings>,
+    privacy: Mutex<PrivacySettings>,
     lids: Mutex<LidMap>,
     own: Mutex<Own>,
     pub writes: Mutex<()>,
@@ -234,6 +235,7 @@ impl Core {
             sticker_catalog: Mutex::new(sticker_catalog),
             storage_failures: std::sync::atomic::AtomicU64::new(0),
             settings: Mutex::new(settings),
+            privacy: Mutex::default(),
             lids: Mutex::new(lids),
             own: Mutex::default(),
             writes: Mutex::default(),
@@ -308,6 +310,14 @@ impl Core {
             *lock(&self.settings) = settings;
         }
         self.emit(BackendEvent::SettingsLoaded(self.settings()));
+    }
+
+    pub fn privacy_settings(&self) -> PrivacySettings {
+        lock(&self.privacy).clone()
+    }
+
+    pub fn set_privacy_settings(&self, settings: PrivacySettings) {
+        *lock(&self.privacy) = settings;
     }
 
     pub fn own(&self) -> Own {
@@ -1168,6 +1178,7 @@ impl Core {
         lock(&self.pending_reads).clear();
         lock(&self.pending_unreads).clear();
         lock(&self.ephemeral).clear();
+        *lock(&self.privacy) = PrivacySettings::default();
         self.reset_linking();
     }
 }

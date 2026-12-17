@@ -2175,6 +2175,33 @@ fn contact_removed_and_number_changed_update_and_merge_chats() {
 }
 
 #[test]
+fn unarchive_chats_setting_update_inverts_keep_chats_archived_and_persists() {
+    use whatsapp_rust::types::events::UnarchiveChatsSettingUpdate;
+    let rig = Rig::new();
+    for unarchive in [true, false] {
+        let mut action = wa::sync_action_value::UnarchiveChatsSetting::default();
+        action.unarchive_chats = Some(unarchive);
+        let update = UnarchiveChatsSettingUpdate::builder()
+            .unarchive_chats(unarchive)
+            .timestamp(whatsapp_rust::Timestamp::from_secs(1_700_000_000).unwrap())
+            .action(Box::new(action))
+            .from_full_sync(false)
+            .build();
+        ingest::handle(&rig.core, &Event::UnarchiveChatsSettingUpdate(update));
+        assert_eq!(rig.core.settings().keep_chats_archived, !unarchive);
+        assert_eq!(
+            rig.store.load_settings().unwrap().keep_chats_archived,
+            !unarchive
+        );
+        assert!(rig.events().iter().any(|event| matches!(
+            event,
+            BackendEvent::SettingsLoaded(settings)
+                if settings.keep_chats_archived == !unarchive
+        )));
+    }
+}
+
+#[test]
 fn contacts_and_starred_loads_return_sorted_and_scoped_results() {
     let rig = Rig::new();
     let zoe = ContactInfo {

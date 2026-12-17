@@ -7,7 +7,8 @@ use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
     EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipantAction, MediaMeta, Mention,
     MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, PresenceState,
-    ReceiptState, SearchHit, SearchMediaFilter, StickerEntry, UserId,
+    PrivacyScope, PrivacySettingKind, PrivacySettings, ReceiptState, SearchHit, SearchMediaFilter,
+    StickerEntry, UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -334,6 +335,15 @@ pub enum UiCommand {
 
     LoadSettings,
     UpdateSettings(AppSettings),
+    LoadPrivacySettings,
+    SetPrivacySetting {
+        kind: PrivacySettingKind,
+        scope: PrivacyScope,
+    },
+    SetDefaultDisappearingTimer {
+        secs: u32,
+    },
+    SetKeepChatsArchived(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -433,6 +443,7 @@ pub enum BackendEvent {
         requests: Vec<GroupJoinRequest>,
     },
     SettingsLoaded(AppSettings),
+    PrivacySettingsLoaded(PrivacySettings),
     Notify(NotificationPayload),
     Toast {
         message: String,

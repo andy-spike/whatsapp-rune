@@ -86,7 +86,7 @@ fn init_worker_and_cache(wake: &rune::Waker) -> (Option<AppBridge>, PathBuf, Opt
                 .name("media-cache-prune".into())
                 .spawn(move || {
                     use crate::storage::ChatStore;
-                    let keep: std::collections::HashSet<PathBuf> = match prune_store
+                    let mut keep: std::collections::HashSet<PathBuf> = match prune_store
                         .irreplaceable_media_paths()
                     {
                         Ok(paths) => paths.into_iter().collect(),
@@ -95,6 +95,11 @@ fn init_worker_and_cache(wake: &rune::Waker) -> (Option<AppBridge>, PathBuf, Opt
                             return;
                         }
                     };
+                    for entry in crate::media::StickerCatalog::load(&prune_dir).entries {
+                        if !entry.path.as_os_str().is_empty() {
+                            keep.insert(entry.path);
+                        }
+                    }
                     let protected = |path: &std::path::Path| keep.contains(path);
                     match crate::media::prune_cache_paths(
                         &prune_dir,
@@ -154,6 +159,7 @@ pub fn start(handle: AppHandle<AppUiState>) {
     let image_wake: rune::Waker = Arc::new(move || {
         image_wake_handle.wake();
     });
+    let ui_cache_dir = media_cache_dir.clone();
 
     RUNTIME.with(|rt| {
         *rt.borrow_mut() = Some(DesktopRuntime {
@@ -183,9 +189,11 @@ pub fn start(handle: AppHandle<AppUiState>) {
 
     handle.update(move |s: &mut AppUiState, _tx| {
         s.image_cache = Some(rune::ImageCache::new(image_wake));
+        s.media_cache_dir = Some(ui_cache_dir.clone());
         if let Some(app_bridge) = app_bridge {
             s.bridge = Some(app_bridge);
             s.dispatch(UiCommand::Connect);
+            s.dispatch(UiCommand::LoadStickers);
             s.dispatch(UiCommand::SetOnline(s.window_focused));
             if s.filter != ChatFilter::All {
                 s.dispatch(UiCommand::LoadChats { filter: s.filter });

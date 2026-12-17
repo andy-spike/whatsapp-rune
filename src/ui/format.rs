@@ -5,7 +5,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use linkify::{LinkFinder, LinkKind};
 use rune::tok::TextStyle;
-use rune::{Color, El, Icon, Link, Span, rich};
+use rune::{Color, El, Icon, Link, Span, col, el, rich, row, text};
 
 use crate::ui::state::AppUiState;
 
@@ -17,6 +17,13 @@ pub enum InlineSpan {
     Strike(String),
     Code(String),
     Link(String),
+    Styled {
+        text: String,
+        bold: bool,
+        italic: bool,
+        strike: bool,
+        code: bool,
+    },
 }
 
 impl InlineSpan {
@@ -27,9 +34,18 @@ impl InlineSpan {
             | Self::Italic(s)
             | Self::Strike(s)
             | Self::Code(s)
-            | Self::Link(s) => s,
+            | Self::Link(s)
+            | Self::Styled { text: s, .. } => s,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FormattedBlock {
+    Paragraph(Vec<InlineSpan>),
+    Quote(Vec<InlineSpan>),
+    Bullet(Vec<InlineSpan>),
+    Numbered { number: u32, spans: Vec<InlineSpan> },
 }
 
 pub fn parse_whatsapp_text(input: &str) -> Vec<InlineSpan> {
@@ -90,9 +106,73 @@ fn is_marker(c: char) -> bool {
     matches!(c, '*' | '_' | '~' | '`')
 }
 
-fn parse_markers(text: &str, out: &mut Vec<InlineSpan>) {
-    if !text.contains(['*', '_', '~', '`']) {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct InlineStyles {
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    code: bool,
+}
+
+impl InlineStyles {
+    fn with_marker(self, marker: char) -> Self {
+        match marker {
+            '*' => Self {
+                bold: true,
+                ..self
+            },
+            '_' => Self {
+                italic: true,
+                ..self
+            },
+            '~' => Self {
+                strike: true,
+                ..self
+            },
+            _ => Self { code: true, ..self },
+        }
+    }
+}
+
+fn push_styled(out: &mut Vec<InlineSpan>, text: &str, styles: InlineStyles) {
+    if text.is_empty() {
+        return;
+    }
+    let count = u8::from(styles.bold)
+        + u8::from(styles.italic)
+        + u8::from(styles.strike)
+        + u8::from(styles.code);
+    if count == 0 {
         push(out, InlineSpan::Plain(text.to_owned()));
+    } else if count == 1 && styles.bold {
+        push(out, InlineSpan::Bold(text.to_owned()));
+    } else if count == 1 && styles.italic {
+        push(out, InlineSpan::Italic(text.to_owned()));
+    } else if count == 1 && styles.strike {
+        push(out, InlineSpan::Strike(text.to_owned()));
+    } else if count == 1 && styles.code {
+        push(out, InlineSpan::Code(text.to_owned()));
+    } else {
+        push(
+            out,
+            InlineSpan::Styled {
+                text: text.to_owned(),
+                bold: styles.bold,
+                italic: styles.italic,
+                strike: styles.strike,
+                code: styles.code,
+            },
+        );
+    }
+}
+
+fn parse_markers(text: &str, out: &mut Vec<InlineSpan>) {
+    parse_styled(text, InlineStyles::default(), out);
+}
+
+fn parse_styled(text: &str, styles: InlineStyles, out: &mut Vec<InlineSpan>) {
+    if !text.contains(['*', '_', '~', '`']) {
+        push_styled(out, text, styles);
         return;
     }
     let mut plain_from = 0;
@@ -106,24 +186,123 @@ fn parse_markers(text: &str, out: &mut Vec<InlineSpan>) {
             continue;
         }
         let Some(close) = find_close(text, i, c) else {
-            i += 1;
+            i += c.len_utf8();
             continue;
         };
-        push(out, InlineSpan::Plain(text[plain_from..i].to_owned()));
-        let inner = text[i + 1..close].to_owned();
-        push(
-            out,
-            match c {
-                '*' => InlineSpan::Bold(inner),
-                '_' => InlineSpan::Italic(inner),
-                '~' => InlineSpan::Strike(inner),
-                _ => InlineSpan::Code(inner),
-            },
-        );
+        push_styled(out, &text[plain_from..i], styles);
+        let inner = &text[i + 1..close];
+        let inner_styles = styles.with_marker(c);
+        if c == '`' {
+            push_styled(out, inner, inner_styles);
+        } else {
+            parse_styled(inner, inner_styles, out);
+        }
         i = close + 1;
         plain_from = i;
     }
-    push(out, InlineSpan::Plain(text[plain_from..].to_owned()));
+    push_styled(out, &text[plain_from..], styles);
+}
+
+fn quote_body(line: &str) -> Option<&str> {
+    line.strip_prefix("> ")
+        .or_else(|| (line == ">").then_some(""))
+}
+
+fn bullet_body(line: &str) -> Option<&str> {
+    line.strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))
+        .or_else(|| line.strip_prefix("• "))
+}
+
+fn numbered_prefix(line: &str) -> Option<(u32, &str)> {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 3 {
+        return None;
+    }
+    let body = line.get(digits..)?.strip_prefix(". ")?;
+    let number: u32 = line[..digits].parse().ok()?;
+    (number > 0).then_some((number, body))
+}
+
+fn flush_paragraph(
+    blocks: &mut Vec<FormattedBlock>,
+    paragraph: &mut String,
+    open: &mut bool,
+) {
+    if *open {
+        blocks.push(FormattedBlock::Paragraph(parse_whatsapp_text(
+            std::mem::take(paragraph).as_str(),
+        )));
+        *open = false;
+    }
+}
+
+fn flush_quote(blocks: &mut Vec<FormattedBlock>, quote: &mut String, open: &mut bool) {
+    if *open {
+        blocks.push(FormattedBlock::Quote(parse_whatsapp_text(
+            std::mem::take(quote).as_str(),
+        )));
+        *open = false;
+    }
+}
+
+pub fn parse_whatsapp_blocks(input: &str) -> Vec<FormattedBlock> {
+    if input.is_empty() {
+        return Vec::new();
+    }
+    let mut blocks = Vec::new();
+    let mut paragraph = String::new();
+    let mut paragraph_open = false;
+    let mut quote = String::new();
+    let mut quote_open = false;
+    let mut fence_open = false;
+    for line in input.split('\n') {
+        let fence_marker = line.matches("```").count();
+        if fence_open {
+            flush_quote(&mut blocks, &mut quote, &mut quote_open);
+            if paragraph_open {
+                paragraph.push('\n');
+            }
+            paragraph.push_str(line);
+            paragraph_open = true;
+            if fence_marker % 2 == 1 {
+                fence_open = false;
+            }
+            continue;
+        }
+        if let Some(body) = quote_body(line) {
+            flush_paragraph(&mut blocks, &mut paragraph, &mut paragraph_open);
+            if quote_open {
+                quote.push('\n');
+            }
+            quote.push_str(body);
+            quote_open = true;
+        } else if let Some(body) = bullet_body(line) {
+            flush_paragraph(&mut blocks, &mut paragraph, &mut paragraph_open);
+            flush_quote(&mut blocks, &mut quote, &mut quote_open);
+            blocks.push(FormattedBlock::Bullet(parse_whatsapp_text(body)));
+        } else if let Some((number, body)) = numbered_prefix(line) {
+            flush_paragraph(&mut blocks, &mut paragraph, &mut paragraph_open);
+            flush_quote(&mut blocks, &mut quote, &mut quote_open);
+            blocks.push(FormattedBlock::Numbered {
+                number,
+                spans: parse_whatsapp_text(body),
+            });
+        } else {
+            flush_quote(&mut blocks, &mut quote, &mut quote_open);
+            if paragraph_open {
+                paragraph.push('\n');
+            }
+            paragraph.push_str(line);
+            paragraph_open = true;
+            if fence_marker % 2 == 1 {
+                fence_open = true;
+            }
+        }
+    }
+    flush_paragraph(&mut blocks, &mut paragraph, &mut paragraph_open);
+    flush_quote(&mut blocks, &mut quote, &mut quote_open);
+    blocks
 }
 
 fn opens_at(text: &str, i: usize) -> bool {
@@ -266,32 +445,32 @@ pub fn encode_mentions<T: Clone>(text: &str, picked: &[(String, String, T)]) -> 
     (encoded, used)
 }
 
-pub fn render_formatted_text(
-    input: &str,
+fn render_inline_spans(
+    spans: Vec<InlineSpan>,
     text_color: Color,
     link_color: Color,
     code_bg: Color,
     mentions: &[MentionLabel],
     mention_color: Color,
+    italic: bool,
 ) -> El {
-    let labelled;
-    let input = if mentions.is_empty() {
-        input
-    } else {
-        labelled = label_mentions(input, mentions);
-        labelled.as_str()
-    };
-    let mut content = String::with_capacity(input.len());
+    let mut content = String::new();
     let mut styles = Vec::new();
     let mut strikes = Vec::new();
     let mut links = Vec::new();
-    for span in parse_whatsapp_text(input) {
+    for span in spans {
         let start = content.len();
         content.push_str(span.text());
         let end = content.len();
         match &span {
             InlineSpan::Plain(_) => {}
-            InlineSpan::Bold(_) => styles.push(Span::new(start, end).bold()),
+            InlineSpan::Bold(_) => {
+                if italic {
+                    styles.push(Span::new(start, end).bold().italic());
+                } else {
+                    styles.push(Span::new(start, end).bold());
+                }
+            }
             InlineSpan::Italic(_) => styles.push(Span::new(start, end).italic()),
             InlineSpan::Strike(_) => strikes.push((start, end, None)),
             InlineSpan::Code(_) => styles.push(Span::new(start, end).mono().bg(code_bg, 3.0)),
@@ -302,6 +481,28 @@ pub fn render_formatted_text(
                         .underline(link_color.alpha(0.5)),
                 );
                 links.push(Link::new(start..end, url.clone()));
+            }
+            InlineSpan::Styled {
+                bold,
+                italic: span_italic,
+                strike,
+                code,
+                ..
+            } => {
+                let mut style = Span::new(start, end);
+                if *bold {
+                    style = style.bold();
+                }
+                if *span_italic || italic {
+                    style = style.italic();
+                }
+                if *code {
+                    style = style.mono().bg(code_bg, 3.0);
+                }
+                styles.push(style);
+                if *strike {
+                    strikes.push((start, end, None));
+                }
             }
         }
     }
@@ -337,6 +538,152 @@ pub fn render_formatted_text(
         });
     }
     e
+}
+
+fn render_block(
+    block: FormattedBlock,
+    text_color: Color,
+    link_color: Color,
+    code_bg: Color,
+    mentions: &[MentionLabel],
+    mention_color: Color,
+) -> El {
+    match block {
+        FormattedBlock::Paragraph(spans) => render_inline_spans(
+            spans,
+            text_color,
+            link_color,
+            code_bg,
+            mentions,
+            mention_color,
+            false,
+        ),
+        FormattedBlock::Quote(spans) => row()
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .items_start()
+            .child(
+                el().w(3.0)
+                    .min_h(18.0)
+                    .radius(1.5)
+                    .fill(link_color.alpha(0.75)),
+            )
+            .child(
+                render_inline_spans(
+                    spans,
+                    text_color.alpha(0.78),
+                    link_color,
+                    code_bg,
+                    mentions,
+                    mention_color,
+                    true,
+                )
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+            ),
+        FormattedBlock::Bullet(spans) => row()
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .items_start()
+            .child(
+                text("•")
+                    .font(MESSAGE_TEXT)
+                    .color(link_color),
+            )
+            .child(
+                render_inline_spans(
+                    spans,
+                    text_color,
+                    link_color,
+                    code_bg,
+                    mentions,
+                    mention_color,
+                    false,
+                )
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+            ),
+        FormattedBlock::Numbered { number, spans } => row()
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .items_start()
+            .child(
+                text(format!("{number}."))
+                    .font(MESSAGE_TEXT)
+                    .color(text_color.alpha(0.7)),
+            )
+            .child(
+                render_inline_spans(
+                    spans,
+                    text_color,
+                    link_color,
+                    code_bg,
+                    mentions,
+                    mention_color,
+                    false,
+                )
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+            ),
+    }
+}
+
+pub fn render_formatted_text(
+    input: &str,
+    text_color: Color,
+    link_color: Color,
+    code_bg: Color,
+    mentions: &[MentionLabel],
+    mention_color: Color,
+) -> El {
+    let labelled;
+    let input = if mentions.is_empty() {
+        input
+    } else {
+        labelled = label_mentions(input, mentions);
+        labelled.as_str()
+    };
+    let blocks = parse_whatsapp_blocks(input);
+    if blocks.is_empty() {
+        return render_inline_spans(
+            Vec::new(),
+            text_color,
+            link_color,
+            code_bg,
+            mentions,
+            mention_color,
+            false,
+        );
+    }
+    if blocks.len() == 1 {
+        let block = blocks.into_iter().next().expect("one block");
+        return render_block(
+            block,
+            text_color,
+            link_color,
+            code_bg,
+            mentions,
+            mention_color,
+        );
+    }
+    let mut body = col().min_w(0.0).gap(3.0);
+    for block in blocks {
+        body = body.child(render_block(
+            block,
+            text_color,
+            link_color,
+            code_bg,
+            mentions,
+            mention_color,
+        ));
+    }
+    body
 }
 
 fn local_date(ts: i64, tz: &TimeZone) -> Option<Date> {
@@ -662,6 +1009,122 @@ mod tests {
             p("(*hi*)."),
             vec![Plain("(".into()), Bold("hi".into()), Plain(").".into())]
         );
+    }
+
+    #[test]
+    fn parses_nested_inline_formatting() {
+        assert_eq!(
+            p("*_bold italic_*"),
+            vec![Styled {
+                text: "bold italic".into(),
+                bold: true,
+                italic: true,
+                strike: false,
+                code: false,
+            }]
+        );
+        assert_eq!(
+            p("*bold ~strike~*"),
+            vec![
+                Bold("bold ".into()),
+                Styled {
+                    text: "strike".into(),
+                    bold: true,
+                    italic: false,
+                    strike: true,
+                    code: false,
+                },
+            ]
+        );
+        assert_eq!(
+            p("_italic *bold*_"),
+            vec![
+                Italic("italic ".into()),
+                Styled {
+                    text: "bold".into(),
+                    bold: true,
+                    italic: true,
+                    strike: false,
+                    code: false,
+                },
+            ]
+        );
+        assert_eq!(
+            p("~_both_~"),
+            vec![Styled {
+                text: "both".into(),
+                bold: false,
+                italic: true,
+                strike: true,
+                code: false,
+            }]
+        );
+        assert_eq!(
+            p("*`code`*"),
+            vec![Styled {
+                text: "code".into(),
+                bold: true,
+                italic: false,
+                strike: false,
+                code: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn parses_quotes_and_lists_as_blocks() {
+        assert_eq!(
+            parse_whatsapp_blocks(
+                "hello\n> quoted *text*\n> second\n- one\n- *two*\n1. first\n2. second"
+            ),
+            vec![
+                FormattedBlock::Paragraph(vec![Plain("hello".into())]),
+                FormattedBlock::Quote(vec![
+                    Plain("quoted ".into()),
+                    Bold("text".into()),
+                    Plain("\nsecond".into()),
+                ]),
+                FormattedBlock::Bullet(vec![Plain("one".into())]),
+                FormattedBlock::Bullet(vec![Bold("two".into())]),
+                FormattedBlock::Numbered {
+                    number: 1,
+                    spans: vec![Plain("first".into())],
+                },
+                FormattedBlock::Numbered {
+                    number: 2,
+                    spans: vec![Plain("second".into())],
+                },
+            ]
+        );
+        assert_eq!(
+            parse_whatsapp_blocks("*bold* not a list\n* star bullet\n> quote"),
+            vec![
+                FormattedBlock::Paragraph(vec![Bold("bold".into()), Plain(" not a list".into())]),
+                FormattedBlock::Bullet(vec![Plain("star bullet".into())]),
+                FormattedBlock::Quote(vec![Plain("quote".into())]),
+            ]
+        );
+        assert_eq!(
+            parse_whatsapp_blocks("line one\nline two"),
+            vec![FormattedBlock::Paragraph(vec![Plain(
+                "line one\nline two".into()
+            )])]
+        );
+        assert_eq!(
+            parse_whatsapp_blocks("2024. not a list"),
+            vec![FormattedBlock::Paragraph(vec![Plain(
+                "2024. not a list".into()
+            )])]
+        );
+        assert_eq!(
+            parse_whatsapp_blocks("before\n```code\n- not bullet```\nafter"),
+            vec![FormattedBlock::Paragraph(vec![
+                Plain("before\n".into()),
+                Code("code\n- not bullet".into()),
+                Plain("\nafter".into()),
+            ])]
+        );
+        assert!(parse_whatsapp_blocks("").is_empty());
     }
 
     #[test]

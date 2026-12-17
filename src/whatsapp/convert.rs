@@ -206,6 +206,7 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
             ),
             caption: non_empty(&m.caption),
             duration_secs: m.seconds,
+            gif_playback: m.gif_playback.unwrap_or(false),
         });
     }
     if let Some(m) = base.audio_message.as_option() {

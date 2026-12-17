@@ -7,8 +7,8 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
-    GroupInfo, MediaStatus, Mention, MessageId, MessageItem, MessageKind, PresenceState, QuotedMessage, SearchHit,
-    UserId,
+    GroupInfo, MediaStatus, Mention, MessageId, MessageItem, MessageKind, PresenceState,
+    QuotedMessage, SearchHit, StickerEntry, UserId,
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
@@ -56,6 +56,18 @@ pub struct PendingAttachment {
     pub file_name: String,
     pub temp_file: bool,
     pub view_once: bool,
+    pub caption: String,
+    pub hd: bool,
+    pub send_as_document: bool,
+    pub gif_playback: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ComposerPickerTab {
+    #[default]
+    Emoji,
+    Stickers,
+    Gifs,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,11 +240,16 @@ pub struct AppUiState {
     pub create_poll_dialog: Option<PollDialogState>,
     pub create_event_dialog: Option<EventDialogState>,
     pub create_contact_dialog: Option<ContactDialogState>,
+    pub selected_attachment: Option<usize>,
     pub last_send_clock: Option<f64>,
     pub drafts: HashMap<ChatId, String>,
     pub reply_to: Option<QuotedMessage>,
     pub editing_message: Option<(ChatId, MessageId)>,
     pub emoji_picker_open: bool,
+    pub composer_picker_tab: ComposerPickerTab,
+    pub stickers: Vec<StickerEntry>,
+    pub stickers_loaded: bool,
+    pub media_cache_dir: Option<PathBuf>,
     pub composer_mentions: Vec<(String, String, Mention)>,
     pub mention_index: usize,
     pub mention_dismissed: Option<usize>,
@@ -354,11 +371,16 @@ impl Default for AppUiState {
             create_poll_dialog: None,
             create_event_dialog: None,
             create_contact_dialog: None,
+            selected_attachment: None,
             last_send_clock: None,
             drafts: HashMap::new(),
             reply_to: None,
             editing_message: None,
             emoji_picker_open: false,
+            composer_picker_tab: ComposerPickerTab::Emoji,
+            stickers: Vec::new(),
+            stickers_loaded: false,
+            media_cache_dir: None,
             composer_mentions: Vec::new(),
             mention_index: 0,
             mention_dismissed: None,
@@ -553,33 +575,43 @@ impl AppUiState {
     }
 
     pub fn download_visible_media(&mut self, chat: &ChatId, rows: std::ops::Range<usize>) -> bool {
-        if !self.settings.auto_download_images {
-            return false;
-        }
-        let wanted: Vec<MessageId> = self
+        let ids: Vec<MessageId> = self
             .messages
             .get(chat)
             .map(|list| {
                 list.get(rows.start.min(list.len())..rows.end.min(list.len()))
                     .unwrap_or_default()
                     .iter()
-                    .filter(|m| {
-                        !m.deleted
-                            && !m.view_once
-                            && matches!(
-                                m.kind,
-                                MessageKind::Image { .. }
-                                    | MessageKind::Sticker { .. }
-                                    | MessageKind::Audio { ptt: true, .. }
-                            )
-                            && m.kind
-                                .media()
-                                .is_some_and(|media| media.status == MediaStatus::NotDownloaded)
-                    })
                     .map(|m| m.id.clone())
                     .collect()
             })
             .unwrap_or_default();
+        self.download_visible_message_ids(chat, &ids)
+    }
+
+    pub fn download_visible_message_ids(&mut self, chat: &ChatId, ids: &[MessageId]) -> bool {
+        if !self.settings.auto_download_images {
+            return false;
+        }
+        let wanted: Vec<MessageId> = ids
+            .iter()
+            .filter(|id| {
+                self.message(chat, id).is_some_and(|m| {
+                    !m.deleted
+                        && !m.view_once
+                        && matches!(
+                            m.kind,
+                            MessageKind::Image { .. }
+                                | MessageKind::Sticker { .. }
+                                | MessageKind::Audio { ptt: true, .. }
+                        )
+                        && m.kind
+                            .media()
+                            .is_some_and(|media| media.status == MediaStatus::NotDownloaded)
+                })
+            })
+            .cloned()
+            .collect();
         let mut started = false;
         for id in wanted {
             started |= self.request_media_download(chat.clone(), id);
@@ -843,6 +875,7 @@ impl AppUiState {
         if self.pending_attachments.is_empty() {
             return false;
         }
+        self.selected_attachment = None;
         for attachment in self.pending_attachments.drain(..) {
             if attachment.temp_file {
                 let _ = std::fs::remove_file(&attachment.path);
@@ -851,12 +884,80 @@ impl AppUiState {
         true
     }
 
+    pub fn sync_selected_attachment_caption(&mut self) {
+        if self.editing_message.is_some() {
+            return;
+        }
+        let Some(index) = self.selected_attachment else {
+            return;
+        };
+        if let Some(attachment) = self.pending_attachments.get_mut(index) {
+            attachment.caption = self.composer_draft.text.clone();
+        }
+    }
+
+    pub fn select_attachment(&mut self, index: usize) -> bool {
+        if index >= self.pending_attachments.len() {
+            return false;
+        }
+        if self.selected_attachment == Some(index) {
+            return false;
+        }
+        self.sync_selected_attachment_caption();
+        self.selected_attachment = Some(index);
+        if self.editing_message.is_none() {
+            let caption = self.pending_attachments[index].caption.clone();
+            self.composer_draft = TextEdit::new(caption);
+            self.pending_focus_composer = true;
+        }
+        true
+    }
+
+    pub fn toggle_attachment_hd(&mut self, index: usize) {
+        if let Some(attachment) = self.pending_attachments.get_mut(index) {
+            attachment.hd = !attachment.hd;
+        }
+    }
+
+    pub fn toggle_attachment_document(&mut self, index: usize) {
+        if let Some(attachment) = self.pending_attachments.get_mut(index) {
+            attachment.send_as_document = !attachment.send_as_document;
+        }
+    }
+
     pub fn remove_pending_attachment(&mut self, index: usize) {
-        if index < self.pending_attachments.len() {
-            let removed = self.pending_attachments.remove(index);
-            if removed.temp_file {
-                let _ = std::fs::remove_file(&removed.path);
+        if index >= self.pending_attachments.len() {
+            return;
+        }
+        self.sync_selected_attachment_caption();
+        let removed = self.pending_attachments.remove(index);
+        if removed.temp_file {
+            let _ = std::fs::remove_file(&removed.path);
+        }
+        match self.selected_attachment {
+            Some(selected) if selected == index => {
+                if self.pending_attachments.is_empty() {
+                    self.selected_attachment = None;
+                } else {
+                    let next = index.min(self.pending_attachments.len() - 1);
+                    self.selected_attachment = Some(next);
+                    if self.editing_message.is_none() {
+                        self.composer_draft =
+                            TextEdit::new(self.pending_attachments[next].caption.clone());
+                    }
+                }
             }
+            Some(selected) if selected > index => {
+                self.selected_attachment = Some(selected - 1);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn select_composer_picker_tab(&mut self, tab: ComposerPickerTab) {
+        self.composer_picker_tab = tab;
+        if tab == ComposerPickerTab::Stickers && !self.stickers_loaded {
+            self.dispatch(UiCommand::LoadStickers);
         }
     }
 
@@ -975,6 +1076,7 @@ impl AppUiState {
         self.create_poll_dialog = None;
         self.create_event_dialog = None;
         self.create_contact_dialog = None;
+        self.composer_picker_tab = ComposerPickerTab::Emoji;
         self.composer_mentions.clear();
         self.mention_index = 0;
         self.mention_dismissed = None;
@@ -1379,6 +1481,7 @@ impl AppUiState {
             next_toast_id: old.next_toast_id,
             search_request_id: old.search_request_id,
             image_cache: old.image_cache,
+            media_cache_dir: old.media_cache_dir,
             window_focused: old.window_focused,
             window_visible: old.window_visible,
             bridge: old.bridge,
@@ -1564,6 +1667,12 @@ impl AppUiState {
                 } else {
                     false
                 }
+            }
+            BackendEvent::StickersLoaded(stickers) => {
+                self.stickers_loaded = true;
+                let changed = self.stickers != stickers;
+                self.stickers = stickers;
+                changed
             }
             BackendEvent::ContactsLoaded(contacts) => {
                 for contact in &contacts {
@@ -2822,6 +2931,7 @@ mod tests {
                 message_id: MessageId::new("m2"),
                 sender_name: "Ana".into(),
                 preview: "hi".into(),
+                thumbnail_path: None,
             }),
             ..Default::default()
         };
@@ -2883,6 +2993,7 @@ mod tests {
             message_id: MessageId::new("cleared-id"),
             sender_name: "Ana".into(),
             preview: "old".into(),
+            thumbnail_path: None,
         });
         s.apply_event(BackendEvent::MessagesLoaded {
             chat: a.clone(),
@@ -2924,6 +3035,7 @@ mod tests {
             message_id: MessageId::new("q1"),
             sender_name: "Ana".into(),
             preview: "original".into(),
+            thumbnail_path: None,
         };
         s.editing_message = Some((ChatId::new("a@s.whatsapp.net"), MessageId::new("m1")));
         s.stashed_draft_for_edit = Some("draft".into());
@@ -3190,5 +3302,24 @@ mod tests {
         let stored = s.message(&chat_id, &msg.id).unwrap();
         assert_eq!(stored.kind.media().unwrap().status, MediaStatus::NotDownloaded);
         assert!(stored.kind.media().unwrap().local_path.is_none());
+    }
+
+    #[test]
+    fn stickers_loaded_event_replaces_visible_catalog() {
+        let mut s = AppUiState::default();
+        assert!(!s.stickers_loaded);
+        let entry = StickerEntry {
+            filehash: "hash".into(),
+            path: PathBuf::from("sticker.webp"),
+            favorite: true,
+            recent: true,
+            last_used: 10,
+            width: Some(512),
+            height: Some(512),
+        };
+        assert!(s.apply_event(BackendEvent::StickersLoaded(vec![entry.clone()])));
+        assert!(s.stickers_loaded);
+        assert_eq!(s.stickers, vec![entry]);
+        assert!(!s.apply_event(BackendEvent::StickersLoaded(s.stickers.clone())));
     }
 }

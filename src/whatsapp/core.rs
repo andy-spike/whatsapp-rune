@@ -12,8 +12,9 @@ use super::jid::{self, LidMap};
 use crate::bridge::{BackendEvent, EventSink};
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ContactInfo, MessageId, MessageItem,
-    PresenceState, ReceiptState, UserId,
+    PresenceState, ReceiptState, StickerEntry, UserId,
 };
+use crate::media::StickerCatalog;
 use crate::storage::{ChatStore, StorageError};
 
 const RECENT_JOIN_LIMIT: usize = 3;
@@ -178,6 +179,8 @@ pub struct Core {
     pub store: Arc<dyn ChatStore>,
     pub sink: EventSink,
     pub media_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    sticker_catalog: Mutex<StickerCatalog>,
     storage_failures: std::sync::atomic::AtomicU64,
     settings: Mutex<AppSettings>,
     lids: Mutex<LidMap>,
@@ -222,10 +225,13 @@ impl Core {
                 LidMap::default()
             }
         };
+        let sticker_catalog = StickerCatalog::load(&media_cache_dir);
         Self {
             store,
             sink,
             media_dir: media_cache_dir.join("wa"),
+            cache_dir: media_cache_dir,
+            sticker_catalog: Mutex::new(sticker_catalog),
             storage_failures: std::sync::atomic::AtomicU64::new(0),
             settings: Mutex::new(settings),
             lids: Mutex::new(lids),
@@ -253,6 +259,28 @@ impl Core {
             chat,
             message: message.into(),
         });
+    }
+
+    pub fn sticker_entries(&self) -> Vec<StickerEntry> {
+        lock(&self.sticker_catalog).entries()
+    }
+
+    pub fn update_sticker_catalog(
+        &self,
+        update: impl FnOnce(&mut StickerCatalog) -> bool,
+    ) -> bool {
+        let entries = {
+            let mut catalog = lock(&self.sticker_catalog);
+            if !update(&mut catalog) {
+                return false;
+            }
+            if let Err(error) = catalog.save(&self.cache_dir) {
+                tracing::warn!(%error, "could not save the sticker catalog");
+            }
+            catalog.entries()
+        };
+        self.emit(BackendEvent::StickersLoaded(entries));
+        true
     }
 
     pub fn storage_failures(&self) -> u64 {

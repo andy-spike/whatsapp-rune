@@ -132,7 +132,10 @@ fn never_prune(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     name.ends_with(".thumb.jpg")
         || name.ends_with(".part")
-        || path.components().any(|c| c.as_os_str() == "avatars")
+        || name == super::stickers::STICKERS_FILE
+        || path.components().any(|c| {
+            c.as_os_str() == "avatars" || c.as_os_str() == super::stickers::STICKERS_DIR
+        })
 }
 
 pub fn prune_cache_paths(

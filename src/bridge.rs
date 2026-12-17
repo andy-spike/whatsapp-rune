@@ -6,7 +6,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
     EventRsvpStatus, GroupInfo, MediaMeta, Mention, MessageCursor, MessageId, MessageItem,
-    NotificationPayload, PresenceState, ReceiptState, SearchHit, UserId,
+    NotificationPayload, PresenceState, ReceiptState, SearchHit, StickerEntry, UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -75,6 +75,15 @@ pub enum UiCommand {
         chat: Option<ChatId>,
         limit: usize,
     },
+    LoadStickers,
+    ImportSticker {
+        path: PathBuf,
+    },
+    SetFavoriteSticker {
+        chat: ChatId,
+        message_id: MessageId,
+        favorite: bool,
+    },
 
     SendText {
         chat: ChatId,
@@ -89,6 +98,8 @@ pub enum UiCommand {
         caption: Option<String>,
         reply_to: Option<MessageId>,
         view_once: bool,
+        hd: bool,
+        gif_playback: bool,
     },
     SendVoiceNote {
         chat: ChatId,
@@ -304,6 +315,7 @@ pub enum BackendEvent {
         chat: Option<ChatId>,
         messages: Vec<MessageItem>,
     },
+    StickersLoaded(Vec<StickerEntry>),
     ContactsLoaded(Vec<ContactInfo>),
     PresenceChanged {
         chat: ChatId,

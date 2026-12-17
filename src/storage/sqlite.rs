@@ -2674,6 +2674,7 @@ mod tests {
                 message_id: MessageId::new("m1"),
                 sender_name: "Ana".into(),
                 preview: "pdo original".into(),
+                thumbnail_path: None,
             });
             store.upsert_message(&reply).unwrap();
 
@@ -3041,6 +3042,7 @@ mod tests {
             message_id: m("0"),
             sender_name: "Bo".into(),
             preview: "yo".into(),
+            thumbnail_path: None,
         });
         item.reactions = vec![reaction("a", "👍"), reaction("b", "🎉")];
         let media = item.kind.media_mut().unwrap();
@@ -4335,6 +4337,7 @@ mod tests {
             message_id: m("origin"),
             sender_name: "Ana".into(),
             preview: "original".into(),
+            thumbnail_path: None,
         });
         store.upsert_message(&reply).unwrap();
         store

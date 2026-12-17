@@ -660,6 +660,7 @@ fn timeline(
     if msgs.is_empty() {
         scroll = scroll.child(col().key("chat/messages").w_full().pb(16.0));
     } else {
+        let rows = Rc::new(group_timeline_rows(msgs));
         let mut version_hasher = std::collections::hash_map::DefaultHasher::new();
         chat_id.hash(&mut version_hasher);
         s.messages_version
@@ -668,12 +669,16 @@ fn timeline(
             .unwrap_or(0)
             .hash(&mut version_hasher);
         msgs.len().hash(&mut version_hasher);
+        rows.len().hash(&mut version_hasher);
         let version = version_hasher.finish();
 
-        let count = msgs.len();
+        let row_count = rows.len();
         let key_chat = chat_id.clone();
         let build_chat = chat_id.clone();
         let older_chat = chat_id.clone();
+        let key_rows = Rc::clone(&rows);
+        let build_rows = Rc::clone(&rows);
+        let visible_rows = Rc::clone(&rows);
         let theme: &'static WhatsAppTheme = WhatsAppTheme::cached(t.dark);
 
         scroll = scroll.child(
@@ -685,7 +690,19 @@ fn timeline(
                 .growth(GrowthSpec::default())
                 .virtual_rows_version(version)
                 .on_visible_rows(move |s: &mut AppUiState, range| {
-                    let downloading = s.download_visible_media(&older_chat, range.clone());
+                    let ids: Vec<MessageId> = {
+                        let list = s.messages.get(&older_chat).map(Vec::as_slice).unwrap_or(&[]);
+                        range
+                            .clone()
+                            .filter_map(|row_index| visible_rows.get(row_index))
+                            .flat_map(|row| match row {
+                                TimelineRowModel::Single(index) => vec![*index],
+                                TimelineRowModel::Album(indices) => indices.clone(),
+                            })
+                            .filter_map(|index| list.get(index).map(|m| m.id.clone()))
+                            .collect()
+                    };
+                    let downloading = s.download_visible_message_ids(&older_chat, &ids);
                     if range.start <= 5
                         && !s.timeline_at_bottom
                         && s.has_more.get(&older_chat).copied() == Some(true)
@@ -698,31 +715,34 @@ fn timeline(
                     downloading
                 })
                 .virtual_rows(
-                    count,
+                    row_count,
                     64.0,
-                    move |s: &AppUiState, i| -> Cow<'_, str> {
-                        match s.messages.get(&key_chat).and_then(|list| list.get(i)) {
+                    move |s: &AppUiState, row_index| -> Cow<'_, str> {
+                        let Some(row) = key_rows.get(row_index) else {
+                            return Cow::Owned(format!("msg-missing-{row_index}"));
+                        };
+                        let message_index = match row {
+                            TimelineRowModel::Single(index) => *index,
+                            TimelineRowModel::Album(indices) => {
+                                indices.first().copied().unwrap_or(0)
+                            }
+                        };
+                        match s
+                            .messages
+                            .get(&key_chat)
+                            .and_then(|list| list.get(message_index))
+                        {
                             Some(msg) => Cow::Owned(message_key(&msg.id)),
-                            None => Cow::Owned(format!("msg-missing-{i}")),
+                            None => Cow::Owned(format!("msg-missing-{row_index}")),
                         }
                     },
-                    move |s: &AppUiState, i| {
+                    move |s: &AppUiState, row_index| {
                         let Some(list) = s.messages.get(&build_chat) else {
                             return el().h(64.0);
                         };
-                        let Some(msg) = list.get(i) else {
+                        let Some(row) = build_rows.get(row_index) else {
                             return el().h(64.0);
                         };
-                        let prev = i.checked_sub(1).and_then(|j| list.get(j));
-                        let new_day =
-                            prev.is_none_or(|p| !same_local_day(p.timestamp, msg.timestamp));
-                        let continued = !new_day
-                            && prev.is_some_and(|p| {
-                                p.sender_id == msg.sender_id
-                                    && p.outgoing == msg.outgoing
-                                    && !matches!(p.kind, MessageKind::System(_))
-                                    && msg.timestamp - p.timestamp < 15 * 60
-                            });
                         let ctx = RowContext {
                             theme,
                             is_group,
@@ -733,10 +753,56 @@ fn timeline(
                             media_max_w,
                             now,
                         };
-                        let row_version = message_row_version(s, msg, &ctx, new_day, continued);
-                        memo(message_key(&msg.id), row_version, || {
-                            message_row(s, msg, &ctx, new_day, continued)
-                        })
+                        match row {
+                            TimelineRowModel::Single(index) => {
+                                let Some(msg) = list.get(*index) else {
+                                    return el().h(64.0);
+                                };
+                                let prev = index.checked_sub(1).and_then(|j| list.get(j));
+                                let new_day =
+                                    prev.is_none_or(|p| !same_local_day(p.timestamp, msg.timestamp));
+                                let continued = !new_day
+                                    && prev.is_some_and(|p| {
+                                        p.sender_id == msg.sender_id
+                                            && p.outgoing == msg.outgoing
+                                            && !matches!(p.kind, MessageKind::System(_))
+                                            && msg.timestamp - p.timestamp < 15 * 60
+                                    });
+                                let row_version =
+                                    message_row_version(s, msg, &ctx, new_day, continued);
+                                memo(message_key(&msg.id), row_version, || {
+                                    message_row(s, msg, &ctx, new_day, continued)
+                                })
+                            }
+                            TimelineRowModel::Album(indices) => {
+                                let selected: Vec<&MessageItem> = indices
+                                    .iter()
+                                    .filter_map(|index| list.get(*index))
+                                    .collect();
+                                let Some(first) = selected.first().copied() else {
+                                    return el().h(64.0);
+                                };
+                                let first_index = indices.first().copied().unwrap_or(0);
+                                let prev = first_index.checked_sub(1).and_then(|j| list.get(j));
+                                let new_day = prev.is_none_or(|p| {
+                                    !same_local_day(p.timestamp, first.timestamp)
+                                });
+                                let continued = !new_day
+                                    && prev.is_some_and(|p| {
+                                        p.sender_id == first.sender_id
+                                            && p.outgoing == first.outgoing
+                                            && !matches!(p.kind, MessageKind::System(_))
+                                            && first.timestamp - p.timestamp < 15 * 60
+                                    });
+                                let row_version =
+                                    album_row_version(s, &selected, &ctx, new_day, continued);
+                                memo(format!("album/{}", first.id), row_version, || {
+                                    album_message_row(
+                                        s, first, &selected, &ctx, new_day, continued,
+                                    )
+                                })
+                            }
+                        }
                     },
                 ),
         );
@@ -828,6 +894,58 @@ fn timeline(
     host
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TimelineRowModel {
+    Single(usize),
+    Album(Vec<usize>),
+}
+
+fn album_eligible(msg: &MessageItem) -> bool {
+    if msg.deleted
+        || msg.edited
+        || msg.view_once
+        || msg.reply_to.is_some()
+        || !msg.reactions.is_empty()
+    {
+        return false;
+    }
+    let MessageKind::Image { caption, .. } = &msg.kind else {
+        return false;
+    };
+    caption.as_deref().is_none_or(|caption| caption.trim().is_empty())
+}
+
+fn same_album_sender(a: &MessageItem, b: &MessageItem) -> bool {
+    a.sender_id == b.sender_id
+        && a.outgoing == b.outgoing
+        && b.timestamp >= a.timestamp
+        && b.timestamp - a.timestamp <= 60
+}
+
+pub fn group_timeline_rows(messages: &[MessageItem]) -> Vec<TimelineRowModel> {
+    let mut rows = Vec::new();
+    let mut i = 0;
+    while i < messages.len() {
+        let mut end = i + 1;
+        if album_eligible(&messages[i]) {
+            while end < messages.len()
+                && album_eligible(&messages[end])
+                && same_album_sender(&messages[end - 1], &messages[end])
+            {
+                end += 1;
+            }
+        }
+        if end - i >= 2 {
+            rows.push(TimelineRowModel::Album((i..end).collect()));
+            i = end;
+        } else {
+            rows.push(TimelineRowModel::Single(i));
+            i += 1;
+        }
+    }
+    rows
+}
+
 struct RowContext<'a> {
     theme: &'a WhatsAppTheme,
     is_group: bool,
@@ -872,6 +990,7 @@ fn message_row_version(
         q.message_id.hash(&mut h);
         q.sender_name.hash(&mut h);
         q.preview.hash(&mut h);
+        q.thumbnail_path.hash(&mut h);
     }
     for r in &msg.reactions {
         r.emoji.hash(&mut h);
@@ -959,11 +1078,13 @@ fn hash_message_kind(kind: &MessageKind, h: &mut impl Hasher) {
             media,
             caption,
             duration_secs,
+            gif_playback,
         } => {
             2u8.hash(h);
             hash_media_meta(media, h);
             caption.hash(h);
             duration_secs.hash(h);
+            gif_playback.hash(h);
         }
         MessageKind::Audio {
             media,
@@ -1266,18 +1387,157 @@ fn message_row(
     }
 }
 
+fn album_row_version(
+    s: &AppUiState,
+    msgs: &[&MessageItem],
+    ctx: &RowContext<'_>,
+    new_day: bool,
+    continued: bool,
+) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    0xA1B0u16.hash(&mut h);
+    msgs.len().hash(&mut h);
+    new_day.hash(&mut h);
+    continued.hash(&mut h);
+    if new_day {
+        (ctx.now / 3600).hash(&mut h);
+    }
+    for msg in msgs {
+        message_row_version(s, msg, ctx, false, false).hash(&mut h);
+    }
+    h.finish()
+}
+
+fn album_message_row(
+    s: &AppUiState,
+    first: &MessageItem,
+    msgs: &[&MessageItem],
+    ctx: &RowContext<'_>,
+    new_day: bool,
+    continued: bool,
+) -> El {
+    let t = ctx.theme;
+    let key = message_key(&first.id);
+    let inner = album_row_content(s, first, msgs, ctx, continued);
+    if new_day {
+        col()
+            .key(key)
+            .w_full()
+            .child(date_divider(t, first.timestamp, ctx.now))
+            .child(inner)
+    } else {
+        inner.key(key)
+    }
+}
+
+fn album_row_content(
+    s: &AppUiState,
+    first: &MessageItem,
+    msgs: &[&MessageItem],
+    ctx: &RowContext<'_>,
+    continued: bool,
+) -> El {
+    let t = ctx.theme;
+    let mut stack = col().max_w(ctx.bubble_max_w).min_w(0.0).shrink();
+    stack = if first.outgoing {
+        stack.items_end()
+    } else {
+        stack.self_start()
+    };
+    let fill = if first.outgoing {
+        t.bubble_outgoing
+    } else {
+        t.bubble_incoming
+    };
+    let chat_id = first.chat_id.clone();
+    let message_id = first.id.clone();
+    let mut card = col()
+        .key(format!("album/{}", first.id))
+        .max_w(ctx.bubble_max_w)
+        .min_w(0.0)
+        .shrink()
+        .corners([9.0; 4])
+        .fill(fill)
+        .px(4.0)
+        .pt(4.0)
+        .pb(4.0)
+        .gap(3.0)
+        .shadow(
+            1.0,
+            1.5,
+            Color::BLACK.alpha(if t.dark { 0.25 } else { 0.10 }),
+        )
+        .on_secondary_press(move |s: &mut AppUiState, at: PointerPress, _tx| {
+            s.context_menu = Some(ContextMenuState {
+                target: ContextMenuTarget::Message {
+                    chat_id: chat_id.clone(),
+                    message_id: message_id.clone(),
+                },
+                at,
+            });
+        });
+    if ctx.is_group && !first.outgoing && !continued {
+        card = card.child(
+            text(phone_display(&first.sender_name))
+                .key(format!("sender/{}", first.id))
+                .font(SENDER)
+                .color(identity_color(t, first.sender_id.as_str()))
+                .truncate(),
+        );
+    }
+    if first.forwarded {
+        card = card.child(
+            row()
+                .key(format!("forwarded/{}", first.id))
+                .gap(4.0)
+                .center_y()
+                .child(icon(&glyphs::ARROW_RIGHT, 11.0).color(t.text_secondary))
+                .child(
+                    text("Forwarded")
+                        .font(META.italic())
+                        .color(t.text_secondary),
+                ),
+        );
+    }
+    let album_max = (ctx.bubble_max_w - 22.0).clamp(160.0, 340.0);
+    let tile = ((album_max - 2.0) / 2.0).clamp(72.0, 150.0);
+    let mut grid = col().gap(2.0);
+    for chunk in msgs.chunks(2) {
+        let mut line = row().gap(2.0);
+        for msg in chunk {
+            line = line.child(crate::ui::media::album_tile(msg, s, t, ctx.scale, tile));
+        }
+        grid = grid.child(line);
+    }
+    let last = msgs.last().copied().unwrap_or(first);
+    card = card.child(grid).child(footer(t, last).self_end());
+    stack = stack.child(card);
+    let mut line = row()
+        .w_full()
+        .px(ctx.pane_px)
+        .pt(if continued { 2.0 } else { 8.0 })
+        .gap(6.0)
+        .center_y()
+        .hover_group();
+    if first.outgoing {
+        line = line.justify_end().child(stack);
+    } else {
+        line = line.child(stack);
+    }
+    line
+}
+
 fn hover_actions(t: &WhatsAppTheme, msg: &MessageItem) -> El {
     let chat_react = msg.chat_id.clone();
     let id_react = msg.id.clone();
-    let quote = QuotedMessage {
-        message_id: msg.id.clone(),
-        sender_name: if msg.outgoing {
-            "You".into()
+    let quote = QuotedMessage::from_message(
+        msg,
+        if msg.outgoing {
+            "You"
         } else {
-            msg.sender_name.clone()
+            msg.sender_name.as_str()
         },
-        preview: msg.kind.preview(),
-    };
+    );
     let chat_more = msg.chat_id.clone();
     let id_more = msg.id.clone();
 
@@ -1454,7 +1714,7 @@ fn bubble(
         );
     }
     if let Some(quote) = msg.reply_to.as_ref().filter(|_| !msg.deleted) {
-        b = b.child(quote_card(t, &msg.chat_id, &msg.id, quote));
+        b = b.child(quote_card(s, t, &msg.chat_id, &msg.id, quote, ctx.scale));
     }
 
     let footer = footer(t, msg);
@@ -1645,15 +1905,23 @@ fn link_preview_card(
 }
 
 fn quote_card(
+    s: &AppUiState,
     t: &WhatsAppTheme,
     chat_id: &ChatId,
     msg_id: &MessageId,
     quote: &QuotedMessage,
+    scale: f32,
 ) -> El {
     let bar_color = identity_color(t, &quote.sender_name);
     let chat = chat_id.clone();
     let target = quote.message_id.clone();
-    row()
+    let thumbnail = quote
+        .thumbnail_path
+        .as_deref()
+        .filter(|path| path.is_file())
+        .and_then(|path| crate::ui::media::load_image_scaled(s, path, 36.0, scale))
+        .filter(|image| image.size().is_some());
+    let mut card = row()
         .key(format!("quote/{msg_id}"))
         .w_full()
         .min_w(0.0)
@@ -1665,6 +1933,7 @@ fn quote_card(
         .child(el().w(4.0).fill(bar_color))
         .child(
             col()
+                .grow(1.0)
                 .shrink()
                 .min_w(0.0)
                 .px(8.0)
@@ -1683,7 +1952,24 @@ fn quote_card(
                         .wrap_anywhere()
                         .max_lines(2),
                 ),
-        )
+        );
+    if let Some(image) = thumbnail {
+        card = card.child(
+            el().key(format!("quote-thumb/{msg_id}"))
+                .size(36.0, 36.0)
+                .radius(6.0)
+                .clip_rounded(6.0)
+                .mr(4.0)
+                .center()
+                .child(
+                    el().absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
+                ),
+        );
+    }
+    card
 }
 
 pub fn jump_to_message(s: &mut AppUiState, tx: &mut Tx, chat: &ChatId, message_id: &MessageId) {
@@ -1694,7 +1980,23 @@ pub fn jump_to_message(s: &mut AppUiState, tx: &mut Tx, chat: &ChatId, message_i
         .get(chat)
         .is_some_and(|list| list.iter().any(|m| &m.id == message_id));
     if loaded {
-        tx.scroll_center_in(TIMELINE_KEY, message_key(message_id));
+        let target = s
+            .messages
+            .get(chat)
+            .and_then(|list| {
+                let index = list.iter().position(|m| &m.id == message_id)?;
+                let row = group_timeline_rows(list).into_iter().find(|row| match row {
+                    TimelineRowModel::Single(i) => *i == index,
+                    TimelineRowModel::Album(indices) => indices.contains(&index),
+                })?;
+                let first = match row {
+                    TimelineRowModel::Single(i) => i,
+                    TimelineRowModel::Album(indices) => *indices.first()?,
+                };
+                list.get(first).map(|m| message_key(&m.id))
+            })
+            .unwrap_or_else(|| message_key(message_id));
+        tx.scroll_center_in(TIMELINE_KEY, target);
     } else {
         s.request_messages_around(chat.clone(), message_id.clone(), DEFAULT_MESSAGE_PAGE_SIZE);
     }
@@ -1867,6 +2169,162 @@ pub fn waveform_bars(waveform: &[u8], bars: usize, seed: &str) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::{Reaction, UserId};
+
+    fn photo(id: &str, sender: &str, timestamp: i64) -> MessageItem {
+        MessageItem {
+            id: MessageId::new(id),
+            chat_id: ChatId::new("chat@s.whatsapp.net"),
+            sender_id: UserId::new(sender),
+            sender_name: "Ana".into(),
+            outgoing: false,
+            timestamp,
+            kind: MessageKind::Image {
+                media: MediaMeta::default(),
+                caption: None,
+            },
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Read,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+            mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            link_preview: None,
+        }
+    }
+
+    #[test]
+    fn groups_consecutive_plain_photos_into_albums() {
+        let messages = vec![
+            photo("a", "ana", 100),
+            photo("b", "ana", 110),
+            photo("c", "ana", 170),
+            photo("d", "ana", 230),
+            photo("e", "bob", 240),
+        ];
+        let rows = group_timeline_rows(&messages);
+        assert_eq!(
+            rows,
+            vec![
+                TimelineRowModel::Album(vec![0, 1, 2, 3]),
+                TimelineRowModel::Single(4),
+            ]
+        );
+        assert_eq!(rows, group_timeline_rows(&messages));
+        let pair = vec![photo("x", "ana", 100), photo("y", "ana", 160)];
+        assert_eq!(
+            group_timeline_rows(&pair),
+            vec![TimelineRowModel::Album(vec![0, 1])]
+        );
+    }
+
+    #[test]
+    fn album_grouping_requires_plain_images_from_same_sender_within_a_minute() {
+        let mut messages = vec![photo("a", "ana", 100), photo("b", "ana", 160)];
+        assert_eq!(
+            group_timeline_rows(&messages),
+            vec![TimelineRowModel::Album(vec![0, 1])]
+        );
+        messages[1].timestamp = 161;
+        assert_eq!(
+            group_timeline_rows(&messages),
+            vec![TimelineRowModel::Single(0), TimelineRowModel::Single(1)]
+        );
+
+        let mut messages = vec![photo("a", "ana", 100), photo("b", "ana", 110)];
+        messages[1].sender_id = UserId::new("bob");
+        assert_eq!(
+            group_timeline_rows(&messages),
+            vec![TimelineRowModel::Single(0), TimelineRowModel::Single(1)]
+        );
+
+        let mut messages = vec![photo("a", "ana", 100), photo("b", "ana", 110)];
+        messages[1].outgoing = true;
+        assert_eq!(
+            group_timeline_rows(&messages),
+            vec![TimelineRowModel::Single(0), TimelineRowModel::Single(1)]
+        );
+
+        let mut messages = vec![photo("a", "ana", 100), photo("b", "ana", 110)];
+        messages[1].kind = MessageKind::Image {
+            media: MediaMeta::default(),
+            caption: Some("look".into()),
+        };
+        assert_eq!(
+            group_timeline_rows(&messages),
+            vec![TimelineRowModel::Single(0), TimelineRowModel::Single(1)]
+        );
+
+        let mut messages = vec![photo("a", "ana", 100), photo("b", "ana", 110)];
+        let mut reply = photo("origin", "ana", 90);
+        reply.kind = MessageKind::Text("hi".into());
+        messages[1].reply_to = Some(QuotedMessage::from_message(&reply, "Ana"));
+        assert_eq!(
+            group_timeline_rows(&messages),
+            vec![TimelineRowModel::Single(0), TimelineRowModel::Single(1)]
+        );
+
+        let mut messages = vec![photo("a", "ana", 100), photo("b", "ana", 110)];
+        messages[1].reactions.push(Reaction {
+            emoji: "👍".into(),
+            sender_id: UserId::new("bob"),
+            sender_name: Some("Bob".into()),
+        });
+        assert_eq!(
+            group_timeline_rows(&messages),
+            vec![TimelineRowModel::Single(0), TimelineRowModel::Single(1)]
+        );
+
+        let mut messages = vec![photo("a", "ana", 100), photo("b", "ana", 110)];
+        messages[1].edited = true;
+        assert_eq!(
+            group_timeline_rows(&messages),
+            vec![TimelineRowModel::Single(0), TimelineRowModel::Single(1)]
+        );
+
+        let mut messages = vec![photo("a", "ana", 100), photo("b", "ana", 110)];
+        messages[0].deleted = true;
+        assert_eq!(
+            group_timeline_rows(&messages),
+            vec![TimelineRowModel::Single(0), TimelineRowModel::Single(1)]
+        );
+    }
+
+    #[test]
+    fn album_grouping_splits_around_non_album_messages() {
+        let mut middle = photo("c", "ana", 120);
+        middle.kind = MessageKind::Image {
+            media: MediaMeta::default(),
+            caption: Some("caption".into()),
+        };
+        let mut text = photo("t", "ana", 140);
+        text.kind = MessageKind::Text("hello".into());
+        let messages = vec![
+            photo("a", "ana", 100),
+            photo("b", "ana", 110),
+            middle,
+            photo("d", "ana", 150),
+            photo("e", "ana", 160),
+            text,
+            photo("f", "ana", 170),
+        ];
+        assert_eq!(
+            group_timeline_rows(&messages),
+            vec![
+                TimelineRowModel::Album(vec![0, 1]),
+                TimelineRowModel::Single(2),
+                TimelineRowModel::Album(vec![3, 4]),
+                TimelineRowModel::Single(5),
+                TimelineRowModel::Single(6),
+            ]
+        );
+    }
 
     #[test]
     fn waveform_resamples() {

@@ -146,8 +146,24 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
         Event::ServerAck(ack) => server_ack(core, ack),
         Event::ChatPresence(update) => chat_presence(core, update),
         Event::Presence(update) => user_presence(core, update),
+        Event::NewsletterLiveUpdate(update) => return newsletter_live_update(core, update),
         _ => handle_app_state_event(core, event),
     }
+    Vec::new()
+}
+
+fn newsletter_live_update(
+    core: &Core,
+    update: &whatsapp_rust::types::events::NewsletterLiveUpdate,
+) -> Vec<Signal> {
+    let channel = ChatId::new(update.newsletter_jid.to_non_ad_string());
+    let mut cached = core.channel_posts(&channel);
+    let posts = super::actions::apply_channel_live_update(&mut cached, &update.messages);
+    if posts.is_empty() {
+        return Vec::new();
+    }
+    core.set_channel_posts(&channel, cached);
+    core.emit(BackendEvent::ChannelLiveUpdated { channel, posts });
     Vec::new()
 }
 

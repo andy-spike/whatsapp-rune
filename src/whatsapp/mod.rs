@@ -12,6 +12,7 @@ mod tests;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub use actions::parse_channel_invite_code;
 pub use worker::run_worker;
 
 use crate::bridge::{BackendEvent, WorkerBridge};

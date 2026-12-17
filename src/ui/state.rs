@@ -6,12 +6,12 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
-    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatLabel, ChatSummary, CommentItem,
-    CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, GroupInfo,
-    GroupJoinRequest, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
-    MessageReceiptEntry, OwnProfile, PresenceState, PrivacySettings, QuotedMessage, SearchHit,
-    SearchMediaFilter, StatusAuthorGroup, StatusContent, StatusItem, StickerEntry,
-    TextStatusDuration, UserId,
+    AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, ChannelPost, ChannelPostKind, ChannelReactionCount,
+    ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup,
+    CommunitySummary, ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, MediaStatus,
+    Mention, MessageId, MessageItem, MessageKind, MessageReceiptEntry, OwnProfile, PresenceState,
+    PrivacySettings, QuotedMessage, SearchHit, SearchMediaFilter, StatusAuthorGroup, StatusContent,
+    StatusItem, StickerEntry, TextStatusDuration, UserId,
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
@@ -321,6 +321,22 @@ pub struct CommentsDialogState {
     pub loading: bool,
 }
 
+pub struct ChannelJoinDialogState {
+    pub input: TextEdit,
+}
+
+pub struct ChannelEditorDialogState {
+    pub target: Option<ChatId>,
+    pub name: TextEdit,
+    pub description: TextEdit,
+}
+
+pub struct ChannelPollDialogState {
+    pub question: TextEdit,
+    pub options: Vec<TextEdit>,
+    pub multiple: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasscodeDialogMode {
     Set,
@@ -442,6 +458,21 @@ pub struct AppUiState {
     pub status_viewer_elapsed: f64,
     pub status_viewer_last_tick: Option<f64>,
     pub status_post_dialog: Option<StatusPostDialogState>,
+    pub channels: Vec<ChannelSummary>,
+    pub channels_loaded: bool,
+    pub channels_loading: bool,
+    pub selected_channel: Option<ChatId>,
+    pub channel_posts: HashMap<ChatId, Vec<ChannelPost>>,
+    pub channel_posts_loaded: HashSet<ChatId>,
+    pub channel_loading_posts: HashSet<ChatId>,
+    pub channel_loading_older: HashSet<ChatId>,
+    pub channel_has_more: HashMap<ChatId, bool>,
+    pub channel_draft: TextEdit,
+    pub channel_join_dialog: Option<ChannelJoinDialogState>,
+    pub channel_editor_dialog: Option<ChannelEditorDialogState>,
+    pub channel_poll_dialog: Option<ChannelPollDialogState>,
+    pub confirm_leave_channel: Option<ChatId>,
+    pub confirm_delete_channel: Option<ChatId>,
 
     pub messages: HashMap<ChatId, Vec<MessageItem>>,
     pub messages_version: HashMap<ChatId, u64>,
@@ -641,6 +672,21 @@ impl Default for AppUiState {
             status_viewer_elapsed: 0.0,
             status_viewer_last_tick: None,
             status_post_dialog: None,
+            channels: Vec::new(),
+            channels_loaded: false,
+            channels_loading: false,
+            selected_channel: None,
+            channel_posts: HashMap::new(),
+            channel_posts_loaded: HashSet::new(),
+            channel_loading_posts: HashSet::new(),
+            channel_loading_older: HashSet::new(),
+            channel_has_more: HashMap::new(),
+            channel_draft: TextEdit::default(),
+            channel_join_dialog: None,
+            channel_editor_dialog: None,
+            channel_poll_dialog: None,
+            confirm_leave_channel: None,
+            confirm_delete_channel: None,
             messages: HashMap::new(),
             messages_version: HashMap::new(),
             history_loaded: HashSet::new(),
@@ -1682,6 +1728,11 @@ impl AppUiState {
             || self.participant_menu.is_some()
             || self.status_viewer.is_some()
             || self.status_post_dialog.is_some()
+            || self.channel_join_dialog.is_some()
+            || self.channel_editor_dialog.is_some()
+            || self.channel_poll_dialog.is_some()
+            || self.confirm_leave_channel.is_some()
+            || self.confirm_delete_channel.is_some()
     }
 
     pub fn open_gallery(&mut self, chat: ChatId) {
@@ -1861,6 +1912,11 @@ impl AppUiState {
             self.dispatch(UiCommand::LoadCommunities);
         } else if section == NavSection::Status {
             self.dispatch(UiCommand::LoadStatuses);
+        } else if section == NavSection::Channels
+            && !self.channels_loaded
+            && !self.channels_loading
+        {
+            self.request_channels();
         }
     }
 
@@ -1968,6 +2024,115 @@ impl AppUiState {
         let remaining = (duration - self.status_viewer_elapsed).max(0.05);
         tx.wake_at_key(STATUS_VIEWER_WAKE_KEY, now + remaining);
         changed
+    }
+
+    pub fn request_channels(&mut self) {
+        self.channels_loading = true;
+        self.dispatch(UiCommand::LoadChannels);
+    }
+
+    pub fn select_channel(&mut self, channel: ChatId) {
+        self.selected_channel = Some(channel.clone());
+        self.channel_draft = TextEdit::default();
+        self.channel_loading_older.remove(&channel);
+        self.channel_loading_posts.insert(channel.clone());
+        self.dispatch(UiCommand::LoadChannelPosts {
+            channel: channel.clone(),
+            before_server_id: None,
+        });
+        self.dispatch(UiCommand::SubscribeChannelLive { channel });
+    }
+
+    pub fn channel_oldest_server_id(&self, channel: &ChatId) -> Option<u64> {
+        self.channel_posts
+            .get(channel)
+            .and_then(|posts| posts.iter().map(|post| post.server_id).min())
+    }
+
+    pub fn selected_channel_summary(&self) -> Option<&ChannelSummary> {
+        let id = self.selected_channel.as_ref()?;
+        self.channels.iter().find(|channel| &channel.id == id)
+    }
+
+    pub fn set_channel_muted_local(&mut self, channel: &ChatId, muted: bool) {
+        if let Some(summary) = self.channels.iter_mut().find(|summary| &summary.id == channel) {
+            summary.muted = muted;
+        }
+    }
+
+    pub fn toggle_channel_reaction(&mut self, channel: ChatId, server_id: u64, emoji: &str) {
+        let mut outgoing = emoji.to_owned();
+        if let Some(post) = self
+            .channel_posts
+            .get_mut(&channel)
+            .and_then(|posts| posts.iter_mut().find(|post| post.server_id == server_id))
+        {
+            let remove = post.my_reaction.as_deref() == Some(emoji);
+            if let Some(previous) = post.my_reaction.clone() {
+                let mut drop_entry = None;
+                if let Some(entry) = post.reactions.iter_mut().find(|r| r.emoji == previous) {
+                    entry.count = entry.count.saturating_sub(1);
+                    if entry.count == 0 {
+                        drop_entry = Some(previous);
+                    }
+                }
+                if let Some(previous) = drop_entry {
+                    post.reactions.retain(|reaction| reaction.emoji != previous);
+                }
+            }
+            if remove {
+                post.my_reaction = None;
+                outgoing.clear();
+            } else {
+                if let Some(entry) = post.reactions.iter_mut().find(|r| r.emoji == emoji) {
+                    entry.count = entry.count.saturating_add(1);
+                } else {
+                    post.reactions.push(ChannelReactionCount {
+                        emoji: emoji.to_owned(),
+                        count: 1,
+                    });
+                }
+                post.my_reaction = Some(emoji.to_owned());
+            }
+        }
+        self.dispatch(UiCommand::ReactToChannelPost {
+            channel,
+            server_id,
+            emoji: outgoing,
+        });
+    }
+
+    pub fn vote_channel_poll(
+        &mut self,
+        channel: ChatId,
+        server_id: u64,
+        option_names: Vec<String>,
+    ) {
+        if let Some(post) = self
+            .channel_posts
+            .get_mut(&channel)
+            .and_then(|posts| posts.iter_mut().find(|post| post.server_id == server_id))
+            && let ChannelPostKind::Poll {
+                options, my_votes, ..
+            } = &mut post.kind
+        {
+            let previous = std::mem::take(my_votes);
+            for option in options.iter_mut() {
+                let was = previous.iter().any(|name| name == &option.name);
+                let now = option_names.iter().any(|name| name == &option.name);
+                if was && !now {
+                    option.vote_count = option.vote_count.saturating_sub(1);
+                } else if !was && now {
+                    option.vote_count = option.vote_count.saturating_add(1);
+                }
+            }
+            *my_votes = option_names.clone();
+        }
+        self.dispatch(UiCommand::VoteChannelPoll {
+            channel,
+            server_id,
+            option_names,
+        });
     }
 
     pub fn go_to_chats(&mut self) {
@@ -3324,6 +3489,93 @@ impl AppUiState {
                 let changed = self.privacy != settings || self.privacy_loading;
                 self.privacy = settings;
                 self.privacy_loading = false;
+                changed
+            }
+            BackendEvent::ChannelsLoaded(channels) => {
+                let was_loaded = self.channels_loaded;
+                let was_loading = self.channels_loading;
+                let changed = self.channels != channels || !was_loaded || was_loading;
+                self.channels = channels;
+                self.channels_loaded = true;
+                self.channels_loading = false;
+                let allowed: HashSet<ChatId> =
+                    self.channels.iter().map(|channel| channel.id.clone()).collect();
+                let removed_selected = self
+                    .selected_channel
+                    .as_ref()
+                    .is_some_and(|id| !allowed.contains(id));
+                if removed_selected {
+                    self.selected_channel = None;
+                    self.channel_draft = TextEdit::default();
+                }
+                self.channel_posts.retain(|id, _| allowed.contains(id));
+                self.channel_posts_loaded.retain(|id| allowed.contains(id));
+                self.channel_loading_posts.retain(|id| allowed.contains(id));
+                self.channel_loading_older.retain(|id| allowed.contains(id));
+                self.channel_has_more.retain(|id, _| allowed.contains(id));
+                changed || removed_selected
+            }
+            BackendEvent::ChannelPostsLoaded {
+                channel,
+                posts,
+                append_older,
+            } => {
+                let batch_len = posts.len();
+                let was_loading = self.channel_loading_posts.remove(&channel)
+                    | self.channel_loading_older.remove(&channel);
+                let mut next = if append_older {
+                    self.channel_posts
+                        .get(&channel)
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                for post in posts {
+                    if let Some(existing) = next
+                        .iter_mut()
+                        .find(|existing| existing.server_id == post.server_id)
+                    {
+                        *existing = post;
+                    } else {
+                        next.push(post);
+                    }
+                }
+                next.sort_by_key(|post| (post.timestamp, post.server_id));
+                let changed = self.channel_posts.get(&channel) != Some(&next);
+                self.channel_posts.insert(channel.clone(), next);
+                self.channel_posts_loaded.insert(channel.clone());
+                self.channel_has_more
+                    .insert(channel, batch_len >= CHANNEL_PAGE_SIZE);
+                changed || was_loading
+            }
+            BackendEvent::ChannelLiveUpdated { channel, posts } => {
+                let mut changed = false;
+                {
+                    let entry = self.channel_posts.entry(channel).or_default();
+                    for post in posts {
+                        if let Some(existing) = entry
+                            .iter_mut()
+                            .find(|existing| existing.server_id == post.server_id)
+                        {
+                            if post.message_id.is_empty() && post.timestamp == 0 {
+                                if existing.reactions != post.reactions {
+                                    existing.reactions = post.reactions.clone();
+                                    changed = true;
+                                }
+                            } else if existing != &post {
+                                *existing = post;
+                                changed = true;
+                            }
+                        } else if !(post.message_id.is_empty() && post.timestamp == 0) {
+                            entry.push(post);
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        entry.sort_by_key(|post| (post.timestamp, post.server_id));
+                    }
+                }
                 changed
             }
             BackendEvent::Notify(_) => false,
@@ -6154,6 +6406,188 @@ mod label_lock_state_tests {
         assert!(!s.locked_chats_accessible());
         assert_eq!(s.filtered_chats().len(), 1);
     }
+    #[test]
+    fn channels_select_live_updates_votes_and_dialog_lifecycle_work() {
+        let mut s = AppUiState::default();
+        let channel = ChatId::new("120363000000000001@newsletter");
+        let summary = crate::domain::ChannelSummary {
+            id: channel.clone(),
+            name: "Design Weekly".into(),
+            description: Some("Product updates".into()),
+            invite_code: Some("AbCd1234".into()),
+            subscriber_count: 1200,
+            verified: true,
+            muted: false,
+            role: crate::domain::ChannelRole::Subscriber,
+            avatar_path: None,
+            preview_text: None,
+            last_post_at: None,
+        };
+        assert!(s.apply_event(BackendEvent::ChannelsLoaded(vec![summary.clone()])));
+        assert!(s.channels_loaded);
+        assert_eq!(s.channels, vec![summary]);
+        s.dispatched_commands.clear();
+
+        s.select_channel(channel.clone());
+        assert_eq!(s.selected_channel, Some(channel.clone()));
+        assert_eq!(
+            s.dispatched_commands,
+            [
+                UiCommand::LoadChannelPosts {
+                    channel: channel.clone(),
+                    before_server_id: None,
+                },
+                UiCommand::SubscribeChannelLive {
+                    channel: channel.clone(),
+                },
+            ]
+        );
+        s.dispatched_commands.clear();
+
+        let post = ChannelPost {
+            server_id: 10,
+            message_id: "POST10".into(),
+            timestamp: 1_700_000_000,
+            views_count: 5,
+            kind: ChannelPostKind::Text("Hello".into()),
+            reactions: Vec::new(),
+            my_reaction: None,
+            edited: false,
+        };
+        let poll = ChannelPost {
+            server_id: 11,
+            message_id: "POST11".into(),
+            timestamp: 1_700_000_100,
+            views_count: 0,
+            kind: ChannelPostKind::Poll {
+                question: "Ready?".into(),
+                options: vec![
+                    crate::domain::ChannelPollOption {
+                        name: "Yes".into(),
+                        vote_count: 2,
+                    },
+                    crate::domain::ChannelPollOption {
+                        name: "No".into(),
+                        vote_count: 1,
+                    },
+                ],
+                my_votes: Vec::new(),
+            },
+            reactions: Vec::new(),
+            my_reaction: None,
+            edited: false,
+        };
+        assert!(s.apply_event(BackendEvent::ChannelPostsLoaded {
+            channel: channel.clone(),
+            posts: vec![poll.clone(), post.clone()],
+            append_older: false,
+        }));
+        assert_eq!(s.channel_posts[&channel].len(), 2);
+        assert_eq!(s.channel_posts[&channel][0].server_id, 10);
+        assert_eq!(s.channel_oldest_server_id(&channel), Some(10));
+
+        s.toggle_channel_reaction(channel.clone(), 10, "👍");
+        let post_after = &s.channel_posts[&channel][0];
+        assert_eq!(post_after.my_reaction.as_deref(), Some("👍"));
+        assert_eq!(
+            post_after.reactions,
+            [ChannelReactionCount {
+                emoji: "👍".into(),
+                count: 1,
+            }]
+        );
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::ReactToChannelPost {
+                channel: channel.clone(),
+                server_id: 10,
+                emoji: "👍".into(),
+            })
+        );
+        s.dispatched_commands.clear();
+        s.toggle_channel_reaction(channel.clone(), 10, "👍");
+        assert_eq!(s.channel_posts[&channel][0].my_reaction, None);
+        assert!(s.channel_posts[&channel][0].reactions.is_empty());
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::ReactToChannelPost {
+                channel: channel.clone(),
+                server_id: 10,
+                emoji: String::new(),
+            })
+        );
+        s.dispatched_commands.clear();
+
+        s.vote_channel_poll(channel.clone(), 11, vec!["No".into()]);
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::VoteChannelPoll {
+                channel: channel.clone(),
+                server_id: 11,
+                option_names: vec!["No".into()],
+            })
+        );
+        let kind = &s.channel_posts[&channel][1].kind;
+        let ChannelPostKind::Poll {
+            options, my_votes, ..
+        } = kind
+        else {
+            panic!("poll expected");
+        };
+        assert_eq!(my_votes, &vec!["No".to_owned()]);
+        assert_eq!(options[0].vote_count, 2);
+        assert_eq!(options[1].vote_count, 2);
+        s.dispatched_commands.clear();
+
+        let mut live = post.clone();
+        live.reactions = vec![ChannelReactionCount {
+            emoji: "🔥".into(),
+            count: 4,
+        }];
+        assert!(s.apply_event(BackendEvent::ChannelLiveUpdated {
+            channel: channel.clone(),
+            posts: vec![live],
+        }));
+        assert_eq!(
+            s.channel_posts[&channel][0].reactions[0],
+            ChannelReactionCount {
+                emoji: "🔥".into(),
+                count: 4,
+            }
+        );
+
+        let older = ChannelPost {
+            server_id: 5,
+            message_id: "POST5".into(),
+            timestamp: 1_699_999_900,
+            views_count: 1,
+            kind: ChannelPostKind::Revoked,
+            reactions: Vec::new(),
+            my_reaction: None,
+            edited: false,
+        };
+        assert!(s.apply_event(BackendEvent::ChannelPostsLoaded {
+            channel: channel.clone(),
+            posts: vec![older],
+            append_older: true,
+        }));
+        assert_eq!(s.channel_posts[&channel].len(), 3);
+        assert_eq!(s.channel_posts[&channel][0].server_id, 5);
+
+        crate::ui::channels::open_join_channel_dialog(&mut s);
+        s.channel_join_dialog.as_mut().unwrap().input = TextEdit::new(
+            "https://whatsapp.com/channel/AbCd1234",
+        );
+        s.dispatched_commands.clear();
+        crate::ui::channels::close_join_channel_dialog(&mut s);
+        assert!(s.channel_join_dialog.is_none());
+
+        assert!(s.apply_event(BackendEvent::ChannelsLoaded(Vec::new())));
+        assert!(s.channels.is_empty());
+        assert_eq!(s.selected_channel, None);
+        assert!(s.channel_posts.is_empty());
+    }
+
 }
 
 #[cfg(test)]

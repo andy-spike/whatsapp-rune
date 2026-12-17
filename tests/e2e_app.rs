@@ -10,13 +10,13 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 use whatsapp_rune::bridge::{self, BackendEvent, OutgoingMediaKind, UiCommand};
 use whatsapp_rune::desktop::classify_dropped_files;
 use whatsapp_rune::domain::{
-    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatKind, ChatLabel, ChatSummary, CommentItem,
-    CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, GroupInfo,
-    GroupJoinRequest, GroupParticipant, GroupParticipantAction, MediaMeta, MediaStatus, Mention,
-    MessageId, MessageItem, MessageKind, OwnProfile, PrivacyScope, PrivacySettingKind,
-    PrivacySettings, Reaction, ReceiptState, SearchMediaFilter, StatusAuthorGroup, StatusContent,
-    StatusItem, TextStatusDuration,
-    ThemePreference, UserId,
+    AppSettings, AuthPrompt, ChannelPollOption, ChannelPost, ChannelPostKind, ChannelReactionCount,
+    ChannelRole, ChannelSummary, ChatFilter, ChatId, ChatKind, ChatLabel, ChatSummary, CommentItem,
+    CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest,
+    GroupParticipant, GroupParticipantAction, MediaMeta, MediaStatus, Mention, MessageId,
+    MessageItem, MessageKind, OwnProfile, PrivacyScope, PrivacySettingKind, PrivacySettings,
+    Reaction, ReceiptState, SearchMediaFilter, StatusAuthorGroup, StatusContent, StatusItem,
+    TextStatusDuration, ThemePreference, UserId,
 };
 use whatsapp_rune::media::{MediaError, open_externally};
 use whatsapp_rune::storage::{ChatStore, SqliteChatStore};
@@ -2359,4 +2359,241 @@ fn status_sidebar_viewer_react_reply_and_post_dialog_work_end_to_end() {
     }));
     press(&mut rt, Key::Escape, Mods::default());
     assert!(!has(&rt, "status-viewer"));
+}
+
+#[test]
+fn channels_sidebar_feed_reactions_polls_and_dialogs_work_end_to_end() {
+    let mut s = linked(vec![]);
+    let channel = ChatId::new("120363000000000900@newsletter");
+    s.channels = vec![ChannelSummary {
+        id: channel.clone(),
+        name: "Design Weekly".into(),
+        description: Some("Product updates".into()),
+        invite_code: Some("AbCd1234".into()),
+        subscriber_count: 1200,
+        verified: true,
+        muted: false,
+        role: ChannelRole::Owner,
+        avatar_path: None,
+        preview_text: Some("Welcome to the channel".into()),
+        last_post_at: Some(1_700_000_100),
+    }];
+    s.channels_loaded = true;
+    s.channel_posts.insert(
+        channel.clone(),
+        vec![
+            ChannelPost {
+                server_id: 10,
+                message_id: "POST10".into(),
+                timestamp: 1_700_000_000,
+                views_count: 12,
+                kind: ChannelPostKind::Text("*Hello* _channel_".into()),
+                reactions: vec![ChannelReactionCount {
+                    emoji: "👍".into(),
+                    count: 2,
+                }],
+                my_reaction: None,
+                edited: false,
+            },
+            ChannelPost {
+                server_id: 11,
+                message_id: "POST11".into(),
+                timestamp: 1_700_000_100,
+                views_count: 4,
+                kind: ChannelPostKind::Poll {
+                    question: "Ready?".into(),
+                    options: vec![
+                        ChannelPollOption {
+                            name: "Yes".into(),
+                            vote_count: 2,
+                        },
+                        ChannelPollOption {
+                            name: "No".into(),
+                            vote_count: 1,
+                        },
+                    ],
+                    my_votes: Vec::new(),
+                },
+                reactions: Vec::new(),
+                my_reaction: None,
+                edited: false,
+            },
+        ],
+    );
+    let mut rt = runtime(s);
+    commands(&mut rt);
+
+    click(&mut rt, "nav-channels");
+    assert_eq!(rt.state.nav_section, NavSection::Channels);
+    assert!(has(&rt, "channels-sidebar"));
+    assert!(has(&rt, &format!("channel-row-{channel}")));
+    assert!(has(&rt, &format!("channel-verified-{channel}")));
+    assert!(has(&rt, &format!("channel-role-{channel}")));
+
+    click(&mut rt, &format!("channel-row-{channel}"));
+    let dispatched = commands(&mut rt);
+    assert!(dispatched.contains(&UiCommand::LoadChannelPosts {
+        channel: channel.clone(),
+        before_server_id: None,
+    }));
+    assert!(dispatched.contains(&UiCommand::SubscribeChannelLive {
+        channel: channel.clone(),
+    }));
+    assert!(has(&rt, "channel-feed"));
+    assert!(has(&rt, "channel-header"));
+    assert!(has(&rt, "channel-mute"));
+    assert!(has(&rt, "channel-copy-invite"));
+    assert!(has(&rt, "channel-edit"));
+    assert!(has(&rt, "channel-delete"));
+    assert!(has(&rt, "channel-post-10"));
+    assert!(has(&rt, "channel-post-11"));
+    assert!(has(&rt, "channel-load-older"));
+    assert!(has(&rt, "channel-composer"));
+    assert!(has(&rt, "channel-new-poll"));
+    assert!(has(&rt, "channel-send"));
+
+    click(&mut rt, "channel-quick-react-10-0");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::ReactToChannelPost {
+            channel: channel.clone(),
+            server_id: 10,
+            emoji: "👍".into(),
+        })
+    );
+    assert_eq!(
+        rt.state.channel_posts[&channel][0].my_reaction.as_deref(),
+        Some("👍")
+    );
+
+    click(&mut rt, "channel-poll-option-11-1");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::VoteChannelPoll {
+            channel: channel.clone(),
+            server_id: 11,
+            option_names: vec!["No".into()],
+        })
+    );
+
+    click(&mut rt, "channel-follow-link");
+    assert!(has(&rt, "channel-join-dialog"));
+    assert!(has(&rt, "channel-join-hint"));
+    rt.update(|s, _| {
+        s.channel_join_dialog.as_mut().unwrap().input =
+            TextEdit::new("https://whatsapp.com/channel/AbCd1234");
+    });
+    settle(&mut rt);
+    click(&mut rt, "channel-join-submit");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::JoinChannelByInvite {
+            invite: "https://whatsapp.com/channel/AbCd1234".into(),
+        })
+    );
+
+    click(&mut rt, "channel-new");
+    assert!(has(&rt, "channel-editor-dialog"));
+    rt.update(|s, _| {
+        let dialog = s.channel_editor_dialog.as_mut().unwrap();
+        dialog.name = TextEdit::new("Launch News");
+        dialog.description = TextEdit::new("Release updates");
+    });
+    settle(&mut rt);
+    click(&mut rt, "channel-editor-submit");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::CreateChannel {
+            name: "Launch News".into(),
+            description: Some("Release updates".into()),
+        })
+    );
+
+    rt.update(|s, _| s.channel_draft = TextEdit::new("Big release today"));
+    settle(&mut rt);
+    click(&mut rt, "channel-send");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::SendChannelText {
+            channel: channel.clone(),
+            text: "Big release today".into(),
+        })
+    );
+
+    click(&mut rt, "channel-new-poll");
+    assert!(has(&rt, "channel-poll-dialog"));
+    rt.update(|s, _| {
+        let dialog = s.channel_poll_dialog.as_mut().unwrap();
+        dialog.question = TextEdit::new("Ship it?");
+        dialog.options[0] = TextEdit::new("Yes");
+        dialog.options[1] = TextEdit::new("No");
+    });
+    settle(&mut rt);
+    click(&mut rt, "channel-poll-submit");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::SendChannelPoll {
+            channel: channel.clone(),
+            question: "Ship it?".into(),
+            options: vec!["Yes".into(), "No".into()],
+            max_selections: 1,
+        })
+    );
+
+    click(&mut rt, "channel-delete");
+    assert!(has(&rt, "channel-delete-dialog"));
+    click(&mut rt, "channel-delete-cancel");
+    assert!(!has(&rt, "channel-delete-dialog"));
+    click(&mut rt, "channel-edit");
+    assert!(has(&rt, "channel-editor-dialog"));
+    rt.update(|s, _| {
+        s.channel_editor_dialog.as_mut().unwrap().name = TextEdit::new("Design Weekly Updated");
+    });
+    settle(&mut rt);
+    click(&mut rt, "channel-editor-submit");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::UpdateChannel {
+            channel: channel.clone(),
+            name: Some("Design Weekly Updated".into()),
+            description: Some("Product updates".into()),
+        })
+    );
+}
+
+#[test]
+fn channel_subscriber_has_unfollow_but_no_composer() {
+    let mut s = linked(vec![]);
+    let channel = ChatId::new("120363000000000901@newsletter");
+    s.channels = vec![ChannelSummary {
+        id: channel.clone(),
+        name: "Public Updates".into(),
+        description: None,
+        invite_code: None,
+        subscriber_count: 10,
+        verified: false,
+        muted: true,
+        role: ChannelRole::Subscriber,
+        avatar_path: None,
+        preview_text: None,
+        last_post_at: None,
+    }];
+    s.channels_loaded = true;
+    s.nav_section = NavSection::Channels;
+    s.selected_channel = Some(channel.clone());
+    s.channel_posts.insert(channel.clone(), Vec::new());
+    let mut rt = runtime(s);
+    commands(&mut rt);
+    assert!(has(&rt, "channel-feed"));
+    assert!(has(&rt, "channel-unfollow"));
+    assert!(!has(&rt, "channel-composer"));
+    assert!(!has(&rt, "channel-edit"));
+    assert!(!has(&rt, "channel-delete"));
+    click(&mut rt, "channel-unfollow");
+    assert!(has(&rt, "channel-leave-dialog"));
+    click(&mut rt, "channel-leave-confirm");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::LeaveChannel { channel })
+    );
 }

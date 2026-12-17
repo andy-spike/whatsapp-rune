@@ -1887,6 +1887,105 @@ impl Worker {
                     keep_archived,
                 ));
             }
+            UiCommand::LoadChannels => {
+                self.tasks.spawn(actions::load_channels(core, client));
+            }
+            UiCommand::LoadChannelPosts {
+                channel,
+                before_server_id,
+            } => {
+                self.tasks.spawn(actions::load_channel_posts(
+                    core,
+                    client,
+                    channel,
+                    before_server_id,
+                ));
+            }
+            UiCommand::SubscribeChannelLive { channel } => {
+                self.tasks
+                    .spawn(actions::subscribe_channel_live(core, client, channel));
+            }
+            UiCommand::JoinChannelByInvite { invite } => {
+                self.tasks
+                    .spawn(actions::join_channel_by_invite(core, client, invite));
+            }
+            UiCommand::LeaveChannel { channel } => {
+                self.tasks
+                    .spawn(actions::leave_channel(core, client, channel));
+            }
+            UiCommand::SetChannelMuted { channel, muted } => {
+                self.tasks
+                    .spawn(actions::set_channel_muted(core, client, channel, muted));
+            }
+            UiCommand::ReactToChannelPost {
+                channel,
+                server_id,
+                emoji,
+            } => {
+                self.tasks.spawn(actions::react_to_channel_post(
+                    core, client, channel, server_id, emoji,
+                ));
+            }
+            UiCommand::VoteChannelPoll {
+                channel,
+                server_id,
+                option_names,
+            } => {
+                self.tasks.spawn(actions::vote_channel_poll(
+                    core,
+                    client,
+                    channel,
+                    server_id,
+                    option_names,
+                ));
+            }
+            UiCommand::CreateChannel { name, description } => {
+                self.tasks
+                    .spawn(actions::create_channel(core, client, name, description));
+            }
+            UiCommand::UpdateChannel {
+                channel,
+                name,
+                description,
+            } => {
+                self.tasks.spawn(actions::update_channel(
+                    core,
+                    client,
+                    channel,
+                    name,
+                    description,
+                ));
+            }
+            UiCommand::DeleteChannel { channel } => {
+                self.tasks
+                    .spawn(actions::delete_channel(core, client, channel));
+            }
+            UiCommand::SendChannelText { channel, text } => {
+                self.tasks
+                    .spawn(actions::send_channel_text(core, client, channel, text));
+            }
+            UiCommand::SendChannelPoll {
+                channel,
+                question,
+                options,
+                max_selections,
+            } => {
+                self.tasks.spawn(actions::send_channel_poll(
+                    core,
+                    client,
+                    channel,
+                    question,
+                    options,
+                    max_selections,
+                ));
+            }
+            UiCommand::RevokeChannelPost {
+                channel,
+                server_id,
+            } => {
+                self.tasks
+                    .spawn(actions::revoke_channel_post(core, client, channel, server_id));
+            }
         }
     }
 }

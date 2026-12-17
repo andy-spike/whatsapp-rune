@@ -88,12 +88,12 @@ fn rail_button(
     label: &str,
     selected: bool,
     badge: Option<u32>,
-    dot: bool,
+    dot: Option<(&'static str, &'static str)>,
     on_press: impl Fn(&mut AppUiState) + 'static,
 ) -> El {
     let a11y = match badge {
         Some(count) => format!("{label} {count} unread"),
-        None if dot => format!("{label}, unviewed status updates"),
+        None if dot.is_some() => format!("{label}{}", dot.map_or("", |dot| dot.1)),
         None => label.to_owned(),
     };
     let mut button = el()
@@ -142,9 +142,9 @@ fn rail_button(
                     .color(t.on_accent),
                 ),
         );
-    } else if dot {
+    } else if let Some((dot_key, _)) = dot {
         button = button.child(
-            el().key("nav-status-dot")
+            el().key(dot_key)
                 .absolute(21.0, 6.0)
                 .size(8.0, 8.0)
                 .radius(4.0)
@@ -194,7 +194,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "Chats",
             s.nav_section == NavSection::Chats && s.filter != ChatFilter::Archived,
             Some(s.total_unread()).filter(|count| *count > 0),
-            false,
+            None,
             |s| s.go_to_chats(),
         ))
         .child(rail_button(
@@ -204,7 +204,8 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "Calls",
             s.nav_section == NavSection::Calls,
             None,
-            false,
+            s.missed_calls_unseen
+                .then_some(("nav-calls-dot", ", new missed calls")),
             |s| s.nav_to(NavSection::Calls),
         ))
         .child(rail_button(
@@ -214,7 +215,8 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "Status",
             s.nav_section == NavSection::Status,
             None,
-            s.status_unviewed_count() > 0,
+            (s.status_unviewed_count() > 0)
+                .then_some(("nav-status-dot", ", unviewed status updates")),
             |s| s.nav_to(NavSection::Status),
         ))
         .child(rail_button(
@@ -224,7 +226,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "Channels",
             s.nav_section == NavSection::Channels,
             None,
-            false,
+            None,
             |s| s.nav_to(NavSection::Channels),
         ))
         .child(rail_button(
@@ -234,7 +236,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "Communities",
             s.nav_section == NavSection::Communities,
             None,
-            false,
+            None,
             |s| s.nav_to(NavSection::Communities),
         ));
 
@@ -271,7 +273,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "Starred messages",
             s.starred_open && s.starred_chat.is_none(),
             None,
-            false,
+            None,
             |s: &mut AppUiState| {
                 if s.starred_open && s.starred_chat.is_none() {
                     crate::ui::starred::close_starred(s);
@@ -287,7 +289,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "Archived chats",
             s.filter == ChatFilter::Archived,
             None,
-            false,
+            None,
             |s| s.toggle_archived_chats(),
         ))
         .child(rail_button(
@@ -297,7 +299,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "Settings",
             s.settings_open,
             None,
-            false,
+            None,
             |s| {
                 if s.settings_open {
                     s.close_settings();

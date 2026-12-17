@@ -4,12 +4,13 @@ use std::sync::mpsc as std_mpsc;
 use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::domain::{
-    AppSettings, AuthPrompt, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel,
+    AppSettings, AuthPrompt, CallRecord, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel,
     ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo,
-    EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipantAction, MediaMeta, Mention,
-    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, OwnProfile,
-    PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings, ReceiptState, SearchHit,
-    SearchMediaFilter, StatusAuthorGroup, StickerEntry, UserId,
+    EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipantAction, IncomingCallAlert,
+    MediaMeta, Mention, MessageCursor, MessageId, MessageItem, MessageReceiptEntry,
+    NotificationPayload, OwnProfile, PresenceState, PrivacyScope, PrivacySettingKind,
+    PrivacySettings, ReceiptState, SearchHit, SearchMediaFilter, StatusAuthorGroup, StickerEntry,
+    UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -509,6 +510,18 @@ pub enum UiCommand {
         channel: ChatId,
         server_id: u64,
     },
+
+    LoadCallLogs,
+    DeclineIncomingCall {
+        call_id: String,
+    },
+    SilenceIncomingCall {
+        call_id: String,
+    },
+    DeleteCallLog {
+        call_id: String,
+    },
+    ClearCallLogs,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -635,6 +648,12 @@ pub enum BackendEvent {
     ChannelLiveUpdated {
         channel: ChatId,
         posts: Vec<ChannelPost>,
+    },
+    CallLogsLoaded(Vec<CallRecord>),
+    IncomingCallRinging(IncomingCallAlert),
+    IncomingCallEnded {
+        call_id: String,
+        reason: String,
     },
     Notify(NotificationPayload),
     Toast {

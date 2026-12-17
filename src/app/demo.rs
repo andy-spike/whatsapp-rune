@@ -1,10 +1,11 @@
 use crate::domain::{
-    AuthPrompt, ChannelPollOption, ChannelPost, ChannelPostKind, ChannelReactionCount,
-    ChannelRole, ChannelSummary, ChatId, ChatKind, ChatSummary, CommentItem, CommunitySubgroup,
-    CommunitySummary, ConnectionState, ContactInfo, GroupInfo, GroupParticipant, LinkPreview,
-    MediaMeta, MediaPreview, MediaStatus, Mention, MessageId, MessageItem, MessageKind, OwnProfile,
-    PresenceState, QuotedMessage, Reaction, ReceiptState, StickerSound, TextStatusDuration,
-    ThemePreference, UserId,
+    AuthPrompt, CallDirection, CallOutcome, CallRecord, ChannelPollOption, ChannelPost,
+    ChannelPostKind, ChannelReactionCount, ChannelRole, ChannelSummary, ChatId, ChatKind,
+    ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo,
+    GroupInfo, GroupParticipant, IncomingCallAlert, LinkPreview, MediaMeta, MediaPreview,
+    MediaStatus, Mention, MessageId, MessageItem, MessageKind, OwnProfile, PresenceState,
+    QuotedMessage, Reaction, ReceiptState, StickerSound, TextStatusDuration, ThemePreference,
+    UserId,
 };
 use crate::ui::AppUiState;
 use crate::ui::format::now_ts;
@@ -39,6 +40,8 @@ pub const SCENES: &[Scene] = &[
     ("communities", communities),
     ("comments", comments),
     ("channels", channels),
+    ("calls", calls),
+    ("incoming-call", incoming_call),
 ];
 
 pub fn linking_qr(s: &mut AppUiState) {
@@ -899,6 +902,87 @@ pub fn channels(s: &mut AppUiState) {
     s.channel_posts.insert(community, Vec::new());
     s.selected_channel = Some(design);
     s.channel_draft = rune::TextEdit::new("");
+}
+
+pub fn calls(s: &mut AppUiState) {
+    chat_dark(s);
+    s.nav_section = NavSection::Calls;
+    s.calls_loaded = true;
+    let now = now_ts();
+    let recent = CallRecord {
+        call_id: "demo-call-ada".into(),
+        peer_id: UserId::new(ADA),
+        peer_name: "Ada Lovelace".into(),
+        chat_id: Some(ChatId::new(ADA)),
+        direction: CallDirection::Outgoing,
+        is_video: true,
+        is_group: false,
+        outcome: CallOutcome::Connected,
+        started_at: now - 15 * 60,
+        duration_secs: Some(8 * 60 + 15),
+        participants: vec![UserId::new(ADA), UserId::new(ME)],
+    };
+    let bob = CallRecord {
+        call_id: "demo-call-bob".into(),
+        peer_id: UserId::new(BOB),
+        peer_name: "Bob Martínez".into(),
+        chat_id: Some(ChatId::new(BOB)),
+        direction: CallDirection::Incoming,
+        is_video: false,
+        is_group: false,
+        outcome: CallOutcome::Missed,
+        started_at: now - 2 * 3_600,
+        duration_secs: None,
+        participants: vec![UserId::new(BOB)],
+    };
+    let team = CallRecord {
+        call_id: "demo-call-team".into(),
+        peer_id: UserId::new(ADA),
+        peer_name: "Design Team".into(),
+        chat_id: Some(ChatId::new(TEAM)),
+        direction: CallDirection::Incoming,
+        is_video: true,
+        is_group: true,
+        outcome: CallOutcome::Connected,
+        started_at: now - 26 * 3_600,
+        duration_secs: Some(32 * 60),
+        participants: vec![
+            UserId::new(ADA),
+            UserId::new(BOB),
+            UserId::new(MIA),
+        ],
+    };
+    let mia = CallRecord {
+        call_id: "demo-call-mia".into(),
+        peer_id: UserId::new(MIA),
+        peer_name: "Mia Chen".into(),
+        chat_id: Some(ChatId::new(MIA)),
+        direction: CallDirection::Outgoing,
+        is_video: false,
+        is_group: false,
+        outcome: CallOutcome::Cancelled,
+        started_at: now - 3 * 86_400,
+        duration_secs: Some(0),
+        participants: vec![UserId::new(MIA)],
+    };
+    s.calls = vec![recent, bob, team, mia];
+    s.selected_call = Some("demo-call-ada".into());
+}
+
+pub fn incoming_call(s: &mut AppUiState) {
+    chat_dark(s);
+    s.nav_section = NavSection::Calls;
+    s.calls_loaded = true;
+    s.incoming_call = Some(IncomingCallAlert {
+        call_id: "demo-ringing".into(),
+        caller: UserId::new(ADA),
+        caller_name: "Ada Lovelace".into(),
+        caller_avatar: None,
+        group_jid: None,
+        is_video: true,
+        is_group: false,
+        received_at: now_ts(),
+    });
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 use whatsapp_rust::Jid;
+use whatsapp_rust::types::call::IncomingCall;
 
 use super::jid::{self, LidMap};
 use crate::bridge::{BackendEvent, EventSink};
@@ -217,6 +218,7 @@ pub struct Core {
     linking: Mutex<Linking>,
     channels: Mutex<Vec<ChannelSummary>>,
     channel_posts: Mutex<HashMap<ChatId, Vec<ChannelPost>>>,
+    incoming_calls: Mutex<HashMap<String, IncomingCall>>,
 }
 
 #[derive(Default)]
@@ -275,6 +277,7 @@ impl Core {
             linking: Mutex::default(),
             channels: Mutex::default(),
             channel_posts: Mutex::default(),
+            incoming_calls: Mutex::default(),
         }
     }
 
@@ -402,6 +405,19 @@ impl Core {
 
     pub fn remove_channel_posts(&self, channel: &ChatId) {
         lock(&self.channel_posts).remove(channel);
+    }
+
+    pub fn remember_incoming_call(&self, call_id: String, incoming: IncomingCall) {
+        lock(&self.incoming_calls).insert(call_id, incoming);
+    }
+
+    #[allow(dead_code)]
+    pub fn get_incoming_call(&self, call_id: &str) -> Option<IncomingCall> {
+        lock(&self.incoming_calls).get(call_id).cloned()
+    }
+
+    pub fn take_incoming_call(&self, call_id: &str) -> Option<IncomingCall> {
+        lock(&self.incoming_calls).remove(call_id)
     }
 
     pub fn set_settings(&self, settings: AppSettings) {
@@ -1407,6 +1423,7 @@ impl Core {
         *lock(&self.privacy) = PrivacySettings::default();
         lock(&self.channels).clear();
         lock(&self.channel_posts).clear();
+        lock(&self.incoming_calls).clear();
         self.reset_linking();
     }
 }

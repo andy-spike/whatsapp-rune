@@ -1,3 +1,4 @@
+pub mod calls;
 pub mod channels;
 pub mod chat;
 pub mod communities;

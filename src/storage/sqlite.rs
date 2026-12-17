@@ -13,13 +13,13 @@ use super::{
     StorageError, fts5_query,
 };
 use crate::domain::{
-    AppSettings, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, GroupInfo, LinkPreview,
-    MediaPreview, MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind,
-    MessageReceiptEntry, Reaction, ReceiptState, SearchHit, SearchMediaFilter, StatusContent,
-    StatusItem, UserId, message_urls,
+    AppSettings, CallDirection, CallOutcome, CallRecord, ChatFilter, ChatId, ChatLabel, ChatSummary,
+    ContactInfo, GroupInfo, LinkPreview, MediaPreview, MediaStatus, MessageCursor, MessageId,
+    MessageItem, MessageKind, MessageReceiptEntry, Reaction, ReceiptState, SearchHit,
+    SearchMediaFilter, StatusContent, StatusItem, UserId, message_urls,
 };
 
-const SCHEMA_VERSION: u32 = 16;
+const SCHEMA_VERSION: u32 = 17;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -193,6 +193,21 @@ CREATE TABLE status_mutes (
     user_id TEXT PRIMARY KEY NOT NULL,
     muted   INTEGER NOT NULL DEFAULT 1
 );
+
+CREATE TABLE call_logs (
+    call_id           TEXT PRIMARY KEY NOT NULL,
+    peer_id           TEXT NOT NULL,
+    peer_name         TEXT NOT NULL,
+    chat_id           TEXT,
+    direction         TEXT NOT NULL,
+    is_video          INTEGER NOT NULL DEFAULT 0,
+    is_group          INTEGER NOT NULL DEFAULT 0,
+    outcome           TEXT NOT NULL,
+    started_at        INTEGER NOT NULL,
+    duration_secs     INTEGER,
+    participants_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX call_logs_started_at ON call_logs(started_at DESC);
 ";
 
 const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \
@@ -288,6 +303,9 @@ impl SqliteChatStore {
             }
             if version < 16 {
                 migrate_v15_to_v16_status_tables(&tx)?;
+            }
+            if version < 17 {
+                migrate_v16_to_v17_call_logs(&tx)?;
             }
             if version < SCHEMA_VERSION {
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -1836,6 +1854,69 @@ impl ChatStore for SqliteChatStore {
         Ok(())
     }
 
+    fn upsert_call_log(&self, record: &CallRecord) -> Result<()> {
+        let participants = to_json(&record.participants)?;
+        self.conn().execute(
+            "INSERT INTO call_logs
+                 (call_id, peer_id, peer_name, chat_id, direction, is_video, is_group,
+                  outcome, started_at, duration_secs, participants_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(call_id) DO UPDATE SET
+                 peer_id = excluded.peer_id,
+                 peer_name = excluded.peer_name,
+                 chat_id = excluded.chat_id,
+                 direction = excluded.direction,
+                 is_video = excluded.is_video,
+                 is_group = excluded.is_group,
+                 outcome = excluded.outcome,
+                 started_at = excluded.started_at,
+                 duration_secs = excluded.duration_secs,
+                 participants_json = excluded.participants_json",
+            params![
+                record.call_id,
+                record.peer_id.0,
+                record.peer_name,
+                record.chat_id.as_ref().map(|chat| chat.0.as_str()),
+                record.direction.as_str(),
+                record.is_video,
+                record.is_group,
+                record.outcome.as_str(),
+                record.started_at,
+                record.duration_secs.map(i64::from),
+                participants,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn list_call_logs(&self, limit: usize) -> Result<Vec<CallRecord>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        query_rows(
+            &self.conn(),
+            "SELECT call_id, peer_id, peer_name, chat_id, direction, is_video, is_group,
+                    outcome, started_at, duration_secs, participants_json
+             FROM call_logs
+             ORDER BY started_at DESC, call_id ASC
+             LIMIT ?1",
+            [sql_limit(limit)],
+            call_log_from_row,
+        )
+    }
+
+    fn delete_call_log(&self, call_id: &str) -> Result<bool> {
+        let removed = self
+            .conn()
+            .execute("DELETE FROM call_logs WHERE call_id = ?1", [call_id])?;
+        Ok(removed > 0)
+    }
+
+    fn clear_call_logs(&self) -> Result<()> {
+        self.conn().execute("DELETE FROM call_logs", [])?;
+        Ok(())
+    }
+
     fn stage_history_notification(
         &self,
         key: &StagedHistoryKey,
@@ -2062,7 +2143,8 @@ impl ChatStore for SqliteChatStore {
                  DELETE FROM pending_mutations;
                  DELETE FROM history_sync_staging;
                  DELETE FROM status_items;
-                 DELETE FROM status_mutes;",
+                 DELETE FROM status_mutes;
+                 DELETE FROM call_logs;",
             )?;
             Ok(())
         })
@@ -2329,6 +2411,27 @@ fn migrate_v15_to_v16_status_tables(tx: &Transaction<'_>) -> Result<()> {
              user_id TEXT PRIMARY KEY NOT NULL,
              muted   INTEGER NOT NULL DEFAULT 1
          );",
+    )?;
+    Ok(())
+}
+
+fn migrate_v16_to_v17_call_logs(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS call_logs (
+             call_id           TEXT PRIMARY KEY NOT NULL,
+             peer_id           TEXT NOT NULL,
+             peer_name         TEXT NOT NULL,
+             chat_id           TEXT,
+             direction         TEXT NOT NULL,
+             is_video          INTEGER NOT NULL DEFAULT 0,
+             is_group          INTEGER NOT NULL DEFAULT 0,
+             outcome           TEXT NOT NULL,
+             started_at        INTEGER NOT NULL,
+             duration_secs     INTEGER,
+             participants_json TEXT NOT NULL DEFAULT '[]'
+         );
+         CREATE INDEX IF NOT EXISTS call_logs_started_at
+             ON call_logs (started_at DESC);",
     )?;
     Ok(())
 }
@@ -2759,6 +2862,30 @@ fn path_text(path: Option<&Path>) -> Result<Option<&str>> {
 
 fn sql_limit(limit: usize) -> i64 {
     i64::try_from(limit).unwrap_or(i64::MAX)
+}
+
+fn call_log_from_row(row: &Row<'_>) -> Result<CallRecord> {
+    let direction = row.get::<_, String>(4)?;
+    let outcome = row.get::<_, String>(7)?;
+    let duration = row.get::<_, Option<i64>>(9)?;
+    let participants_json: String = row.get(10)?;
+    Ok(CallRecord {
+        call_id: row.get(0)?,
+        peer_id: UserId(row.get(1)?),
+        peer_name: row.get(2)?,
+        chat_id: row.get::<_, Option<String>>(3)?.map(ChatId),
+        direction: CallDirection::parse(&direction).ok_or_else(|| {
+            StorageError::Corrupt(format!("unknown call direction {direction}"))
+        })?,
+        is_video: row.get::<_, i64>(5)? != 0,
+        is_group: row.get::<_, i64>(6)? != 0,
+        outcome: CallOutcome::parse(&outcome).ok_or_else(|| {
+            StorageError::Corrupt(format!("unknown call outcome {outcome}"))
+        })?,
+        started_at: row.get(8)?,
+        duration_secs: duration.and_then(|value| u32::try_from(value).ok()),
+        participants: serde_json::from_str(&participants_json)?,
+    })
 }
 
 fn chat_from_row(row: &Row<'_>) -> Result<ChatSummary> {
@@ -6226,6 +6353,158 @@ mod tests {
             content,
             viewed: false,
             raw_proto: None,
+        }
+    }
+
+    #[test]
+    fn migrate_v16_to_v17_adds_call_logs() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v17-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            store.upsert_chat(&chat("c", 9)).unwrap();
+            store.upsert_message(&text("old", 9, "hello")).unwrap();
+            store
+                .conn()
+                .execute_batch(
+                    "DROP INDEX call_logs_started_at;
+                     DROP TABLE call_logs;
+                     PRAGMA user_version = 16;",
+                )
+                .unwrap();
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        {
+            let conn = reopened.conn();
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                     WHERE type = 'table' AND name = 'call_logs')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(exists);
+            let index: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                     WHERE type = 'index' AND name = 'call_logs_started_at')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(index);
+        }
+        assert!(reopened.get_chat(&ChatId::new("c")).unwrap().is_some());
+        assert_eq!(
+            reopened
+                .get_message(&ChatId::new("c"), &MessageId::new("old"))
+                .unwrap()
+                .unwrap()
+                .kind,
+            MessageKind::Text("hello".into())
+        );
+        let record = call_record("call-1", "ana@s.whatsapp.net", 1_700_000_000);
+        reopened.upsert_call_log(&record).unwrap();
+        assert_eq!(reopened.list_call_logs(10).unwrap(), vec![record]);
+        reopened.clear_account_data().unwrap();
+        assert_eq!(count(&reopened, "call_logs"), 0);
+        drop(reopened);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn call_logs_upsert_list_delete_clear_and_wipe() {
+        let store = store();
+        let mut newest = call_record("newest", "ana@s.whatsapp.net", 300);
+        newest.outcome = CallOutcome::Missed;
+        newest.is_video = false;
+        newest.participants = vec![UserId::new("ana@s.whatsapp.net"), UserId::new("bob@s.whatsapp.net")];
+        let middle = CallRecord {
+            call_id: "middle".into(),
+            peer_id: UserId::new("bob@s.whatsapp.net"),
+            peer_name: "Bob".into(),
+            chat_id: Some(ChatId::new("group@g.us")),
+            direction: CallDirection::Outgoing,
+            is_video: true,
+            is_group: true,
+            outcome: CallOutcome::Connected,
+            started_at: 200,
+            duration_secs: Some(125),
+            participants: vec![UserId::new("bob@s.whatsapp.net")],
+        };
+        let oldest = call_record("oldest", "mia@s.whatsapp.net", 100);
+        for record in [&oldest, &middle, &newest] {
+            store.upsert_call_log(record).unwrap();
+        }
+        let listed = store.list_call_logs(10).unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|record| record.call_id.as_str())
+                .collect::<Vec<_>>(),
+            ["newest", "middle", "oldest"]
+        );
+        assert_eq!(listed[0], newest);
+        assert_eq!(listed[1], middle);
+        assert_eq!(
+            store
+                .list_call_logs(2)
+                .unwrap()
+                .iter()
+                .map(|record| record.call_id.as_str())
+                .collect::<Vec<_>>(),
+            ["newest", "middle"]
+        );
+        assert!(store.list_call_logs(0).unwrap().is_empty());
+
+        newest.peer_name = "Ana Updated".into();
+        newest.outcome = CallOutcome::Connected;
+        newest.duration_secs = Some(42);
+        store.upsert_call_log(&newest).unwrap();
+        let updated = store.list_call_logs(1).unwrap();
+        assert_eq!(updated[0].peer_name, "Ana Updated");
+        assert_eq!(updated[0].outcome, CallOutcome::Connected);
+        assert_eq!(updated[0].duration_secs, Some(42));
+        assert_eq!(updated[0].participants, newest.participants);
+
+        assert!(store.delete_call_log("middle").unwrap());
+        assert!(!store.delete_call_log("middle").unwrap());
+        assert_eq!(
+            store
+                .list_call_logs(10)
+                .unwrap()
+                .iter()
+                .map(|record| record.call_id.as_str())
+                .collect::<Vec<_>>(),
+            ["newest", "oldest"]
+        );
+        store.clear_call_logs().unwrap();
+        assert!(store.list_call_logs(10).unwrap().is_empty());
+
+        store.upsert_call_log(&newest).unwrap();
+        store.clear_account_data().unwrap();
+        assert!(store.list_call_logs(10).unwrap().is_empty());
+    }
+
+    fn call_record(call_id: &str, peer: &str, started_at: i64) -> CallRecord {
+        CallRecord {
+            call_id: call_id.into(),
+            peer_id: UserId::new(peer),
+            peer_name: "Ana".into(),
+            chat_id: Some(ChatId::new(peer)),
+            direction: CallDirection::Incoming,
+            is_video: true,
+            is_group: false,
+            outcome: CallOutcome::Connected,
+            started_at,
+            duration_secs: Some(60),
+            participants: vec![UserId::new(peer)],
         }
     }
 

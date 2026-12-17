@@ -196,6 +196,7 @@ pub fn start(handle: AppHandle<AppUiState>) {
             s.dispatch(UiCommand::LoadStickers);
             s.dispatch(UiCommand::LoadOwnProfile);
             s.dispatch(UiCommand::LoadLabels);
+            s.dispatch(UiCommand::LoadCallLogs);
             s.dispatch(UiCommand::SetOnline(s.window_focused));
             if s.filter != ChatFilter::All {
                 s.dispatch(UiCommand::LoadChats {
@@ -266,6 +267,7 @@ fn apply_view_requests(s: &mut AppUiState, tx: &mut Tx) {
             && s.report_dialog.is_none()
             && s.confirm_delete_chat.is_none()
             && s.confirm_clear_chat.is_none()
+            && !s.confirm_clear_calls
             && s.confirm_delete_for_everyone.is_none()
             && s.status_viewer.is_none()
             && s.status_post_dialog.is_none()

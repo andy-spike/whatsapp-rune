@@ -1382,6 +1382,110 @@ pub struct SearchHit {
     pub highlights: Vec<(usize, usize)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CallDirection {
+    Incoming,
+    Outgoing,
+}
+
+impl CallDirection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Incoming => "incoming",
+            Self::Outgoing => "outgoing",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "incoming" => Some(Self::Incoming),
+            "outgoing" => Some(Self::Outgoing),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CallOutcome {
+    Connected,
+    Missed,
+    Declined,
+    Cancelled,
+    Unavailable,
+    Ongoing,
+}
+
+impl CallOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::Missed => "missed",
+            Self::Declined => "declined",
+            Self::Cancelled => "cancelled",
+            Self::Unavailable => "unavailable",
+            Self::Ongoing => "ongoing",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "connected" => Some(Self::Connected),
+            "missed" => Some(Self::Missed),
+            "declined" => Some(Self::Declined),
+            "cancelled" => Some(Self::Cancelled),
+            "unavailable" => Some(Self::Unavailable),
+            "ongoing" => Some(Self::Ongoing),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Connected => "Connected",
+            Self::Missed => "Missed",
+            Self::Declined => "Declined",
+            Self::Cancelled => "Cancelled",
+            Self::Unavailable => "Unavailable",
+            Self::Ongoing => "Ongoing",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallRecord {
+    pub call_id: String,
+    pub peer_id: UserId,
+    pub peer_name: String,
+    pub chat_id: Option<ChatId>,
+    pub direction: CallDirection,
+    pub is_video: bool,
+    pub is_group: bool,
+    pub outcome: CallOutcome,
+    pub started_at: i64,
+    pub duration_secs: Option<u32>,
+    pub participants: Vec<UserId>,
+}
+
+impl CallRecord {
+    pub fn chat_target(&self) -> ChatId {
+        self.chat_id
+            .clone()
+            .unwrap_or_else(|| ChatId::new(self.peer_id.as_str()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IncomingCallAlert {
+    pub call_id: String,
+    pub caller: UserId,
+    pub caller_name: String,
+    pub caller_avatar: Option<PathBuf>,
+    pub group_jid: Option<ChatId>,
+    pub is_video: bool,
+    pub is_group: bool,
+    pub received_at: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationPayload {
     pub chat_id: ChatId,

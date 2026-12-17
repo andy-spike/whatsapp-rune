@@ -3,8 +3,11 @@ use std::path::{Path, PathBuf};
 
 use whatsapp_rust::Jid;
 use whatsapp_rust::prelude::{MessageBuilderExt, MessageExt, wa};
+use whatsapp_rust::types::call::{
+    CallAction, CallEndedElsewhere, ElsewhereOutcome, IncomingCall, MissedCall,
+};
 use whatsapp_rust::types::events::{
-    Event, GroupUpdate, InboundMessage, Receipt, UndecryptableMessage,
+    CallLogHistory, CallLogSync, Event, GroupUpdate, InboundMessage, Receipt, UndecryptableMessage,
 };
 use whatsapp_rust::types::message::{EditAttribute, MessageInfo};
 use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
@@ -21,10 +24,10 @@ use super::core::{ChatFlags, Core, PendingAction, now, set_last};
 use super::jid;
 use crate::bridge::BackendEvent;
 use crate::domain::{
-    AuthPrompt, ChatId, ChatKind, ChatLabel, ChatSummary, CommentItem, ConnectionState, EventRsvp,
-    EventRsvpStatus, GroupParticipant, MessageId, Mention, MessageItem, MessageKind,
-    NotificationPayload, PollOption, PollVote, PresenceState, QuotedMessage, Reaction,
-    ReceiptState, StatusItem, UserId,
+    AuthPrompt, CallDirection, CallOutcome, CallRecord, ChatId, ChatKind, ChatLabel, ChatSummary,
+    CommentItem, ConnectionState, EventRsvp, EventRsvpStatus, GroupParticipant, IncomingCallAlert,
+    MessageId, Mention, MessageItem, MessageKind, NotificationPayload, PollOption, PollVote,
+    PresenceState, QuotedMessage, Reaction, ReceiptState, StatusItem, UserId,
 };
 use crate::storage::{HistoryExistingUpdate, PendingMutation, PendingMutationKind};
 
@@ -147,8 +150,537 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
         Event::ChatPresence(update) => chat_presence(core, update),
         Event::Presence(update) => user_presence(core, update),
         Event::NewsletterLiveUpdate(update) => return newsletter_live_update(core, update),
+        Event::CallLogSync(update) => return call_log_sync(core, update),
+        Event::CallLogHistory(history) => return call_log_history(core, history),
+        Event::IncomingCall(incoming) => return incoming_call_event(core, incoming),
+        Event::MissedCall(missed) => return missed_call_event(core, missed),
+        Event::CallEndedElsewhere(ended) => return call_ended_elsewhere_event(core, ended),
         _ => handle_app_state_event(core, event),
     }
+    Vec::new()
+}
+
+struct IncomingMeta {
+    caller: UserId,
+    caller_name: String,
+    caller_avatar: Option<PathBuf>,
+    group_jid: Option<ChatId>,
+    is_video: bool,
+    is_group: bool,
+    received_at: i64,
+}
+
+fn incoming_meta(core: &Core, incoming: &IncomingCall) -> IncomingMeta {
+    let (caller_alt, action_video, action_group, action_is_group) = match &incoming.action {
+        CallAction::Offer {
+            caller_pn,
+            is_video,
+            group_jid,
+            ..
+        } => (
+            caller_pn.clone(),
+            *is_video,
+            group_jid.clone(),
+            group_jid.is_some(),
+        ),
+        CallAction::OfferNotice {
+            is_video,
+            is_group,
+            ..
+        } => (None, *is_video, None, *is_group),
+        _ => (None, false, None, false),
+    };
+    let caller = UserId::new(core.canonical(&incoming.from, caller_alt.as_ref()));
+    let group_jid = action_group
+        .or_else(|| {
+            incoming
+                .group
+                .as_ref()
+                .and_then(|group| group.group_jid.clone())
+        })
+        .map(|jid| ChatId::new(core.canonical(&jid, None)));
+    let is_group = action_is_group || group_jid.is_some() || incoming.group.is_some();
+    let received_at = incoming
+        .timestamp
+        .map(|ts| normalize_call_secs(ts.as_secs()))
+        .filter(|&ts| ts > 0)
+        .unwrap_or_else(now);
+    let caller_name = incoming_caller_name(core, &caller, incoming.notify.as_deref());
+    let caller_avatar = caller_avatar_path(core, &caller);
+    IncomingMeta {
+        caller,
+        caller_name,
+        caller_avatar,
+        group_jid,
+        is_video: action_video,
+        is_group,
+        received_at,
+    }
+}
+
+fn incoming_caller_name(core: &Core, caller: &UserId, notify: Option<&str>) -> String {
+    if let Some(contact) = core.contact(caller.as_str()) {
+        let name = contact.display_name();
+        if !name.trim().is_empty() {
+            return name;
+        }
+    }
+    if let Some(name) = notify.map(str::trim).filter(|name| !name.is_empty()) {
+        return name.to_owned();
+    }
+    let name = core.name_of(caller.as_str());
+    if name.trim().is_empty() {
+        "Unknown caller".to_owned()
+    } else {
+        name
+    }
+}
+
+fn caller_avatar_path(core: &Core, caller: &UserId) -> Option<PathBuf> {
+    core.contact(caller.as_str())
+        .and_then(|contact| contact.avatar_path)
+        .or_else(|| {
+            core.get_chat(&ChatId::new(caller.as_str()))
+                .and_then(|chat| chat.avatar_path)
+        })
+}
+
+fn record_avatar_path(core: &Core, record: &CallRecord) -> Option<PathBuf> {
+    let chat_id = record.chat_target();
+    core.get_chat(&chat_id)
+        .and_then(|chat| chat.avatar_path)
+        .or_else(|| {
+            core.contact(record.peer_id.as_str())
+                .and_then(|contact| contact.avatar_path)
+        })
+}
+
+fn is_own_user(core: &Core, user: &str) -> bool {
+    let own = core.own();
+    if own.is(user) {
+        return true;
+    }
+    let canonical = core.canonical_str(user);
+    own.is(&canonical)
+}
+
+fn normalize_call_secs(value: i64) -> i64 {
+    if value >= 100_000_000_000 {
+        value / 1000
+    } else {
+        value
+    }
+}
+
+fn call_display_name(
+    core: &Core,
+    is_group: bool,
+    chat_id: Option<&ChatId>,
+    peer_id: &UserId,
+) -> String {
+    if is_group && let Some(chat_id) = chat_id {
+        if let Some(group) = core.get_group(chat_id) {
+            let subject = group.subject.trim();
+            if !subject.is_empty() {
+                return subject.to_owned();
+            }
+        }
+        if let Some(chat) = core.get_chat(chat_id) {
+            let title = chat.title.trim();
+            if !title.is_empty() {
+                return title.to_owned();
+            }
+        }
+    }
+    let name = core.name_of(peer_id.as_str());
+    if name.trim().is_empty() {
+        "Unknown".to_owned()
+    } else {
+        name
+    }
+}
+
+fn call_participants(core: &Core, record: &wa::CallLogRecord) -> Vec<UserId> {
+    let mut users = Vec::new();
+    for participant in &record.participants {
+        let Some(raw) = participant.user_jid.as_deref() else {
+            continue;
+        };
+        let Some(parsed) = jid::parse(raw) else {
+            continue;
+        };
+        let canonical = core.canonical(&parsed, None);
+        if canonical.is_empty() {
+            continue;
+        }
+        let user = UserId::new(canonical);
+        if !users.contains(&user) {
+            users.push(user);
+        }
+    }
+    users
+}
+
+fn call_outcome(record: &wa::CallLogRecord) -> CallOutcome {
+    use whatsapp_rust::prelude::wa::call_log_record::CallResult as ProtoResult;
+    let result = record.call_result;
+    if result == Some(ProtoResult::CONNECTED) || result == Some(ProtoResult::ACCEPTEDELSEWHERE) {
+        CallOutcome::Connected
+    } else if result == Some(ProtoResult::MISSED) || result == Some(ProtoResult::ABANDONED) {
+        CallOutcome::Missed
+    } else if result == Some(ProtoResult::REJECTED) {
+        CallOutcome::Declined
+    } else if result == Some(ProtoResult::CANCELLED) {
+        CallOutcome::Cancelled
+    } else if result == Some(ProtoResult::UNAVAILABLE)
+        || result == Some(ProtoResult::FAILED)
+        || result == Some(ProtoResult::INVALID)
+    {
+        CallOutcome::Unavailable
+    } else if result == Some(ProtoResult::ONGOING) || result == Some(ProtoResult::UPCOMING) {
+        CallOutcome::Ongoing
+    } else if record.duration.unwrap_or(0) > 0 {
+        CallOutcome::Connected
+    } else {
+        CallOutcome::Missed
+    }
+}
+
+fn call_record_from_proto(
+    core: &Core,
+    call_id: String,
+    creator: Option<UserId>,
+    from_me: bool,
+    fallback_ts: i64,
+    record: &wa::CallLogRecord,
+) -> Option<CallRecord> {
+    let call_id = call_id.trim().to_owned();
+    if call_id.is_empty() {
+        return None;
+    }
+    let group_id = record
+        .group_jid
+        .as_deref()
+        .and_then(jid::parse)
+        .map(|parsed| ChatId::new(core.canonical(&parsed, None)));
+    let is_group = group_id.is_some();
+    let participants = call_participants(core, record);
+    let creator = creator.or_else(|| {
+        record
+            .call_creator_jid
+            .as_deref()
+            .and_then(jid::parse)
+            .map(|parsed| UserId::new(core.canonical(&parsed, None)))
+    });
+    let peer_id = creator
+        .clone()
+        .filter(|user| !is_own_user(core, user.as_str()))
+        .or_else(|| {
+            participants
+                .iter()
+                .find(|user| !is_own_user(core, user.as_str()))
+                .cloned()
+        })
+        .or(creator)
+        .or_else(|| participants.first().cloned())
+        .unwrap_or_else(|| UserId::new(String::new()));
+    let chat_id = if is_group {
+        group_id.clone()
+    } else if peer_id.as_str().is_empty() {
+        None
+    } else {
+        Some(ChatId::new(peer_id.as_str()))
+    };
+    let peer_name = call_display_name(core, is_group, group_id.as_ref(), &peer_id);
+    let record_started = normalize_call_secs(record.start_time.unwrap_or(0));
+    let started_at = if record_started > 0 {
+        record_started
+    } else if fallback_ts > 0 {
+        normalize_call_secs(fallback_ts)
+    } else {
+        now()
+    };
+    let duration_secs = record.duration.and_then(|seconds| {
+        (0..=i64::from(u32::MAX))
+            .contains(&seconds)
+            .then_some(seconds as u32)
+    });
+    Some(CallRecord {
+        call_id,
+        peer_id,
+        peer_name,
+        chat_id,
+        direction: if from_me {
+            CallDirection::Outgoing
+        } else {
+            CallDirection::Incoming
+        },
+        is_video: record.is_video.unwrap_or(false),
+        is_group,
+        outcome: call_outcome(record),
+        started_at,
+        duration_secs,
+        participants,
+    })
+}
+
+fn stored_call_log(core: &Core, call_id: &str) -> Option<CallRecord> {
+    core.checked(core.store.list_call_logs(usize::MAX))?
+        .into_iter()
+        .find(|record| record.call_id == call_id)
+}
+
+fn live_call_record(
+    core: &Core,
+    call_id: String,
+    meta: Option<&IncomingMeta>,
+    caller: &UserId,
+    outcome: CallOutcome,
+    timestamp: i64,
+) -> CallRecord {
+    let is_group = meta.is_some_and(|meta| meta.is_group);
+    let is_video = meta.is_some_and(|meta| meta.is_video);
+    let group_jid = meta.and_then(|meta| meta.group_jid.clone());
+    let peer_id = caller.clone();
+    let chat_id = if is_group {
+        group_jid.clone()
+    } else if peer_id.as_str().is_empty() {
+        None
+    } else {
+        Some(ChatId::new(peer_id.as_str()))
+    };
+    let peer_name = match meta {
+        Some(meta) if !is_group => meta.caller_name.clone(),
+        _ => call_display_name(core, is_group, group_jid.as_ref(), &peer_id),
+    };
+    CallRecord {
+        call_id,
+        peer_id,
+        peer_name,
+        chat_id,
+        direction: CallDirection::Incoming,
+        is_video,
+        is_group,
+        outcome,
+        started_at: if timestamp > 0 { timestamp } else { now() },
+        duration_secs: None,
+        participants: vec![caller.clone()],
+    }
+}
+
+fn call_notification_body(is_group: bool, is_video: bool, missed: bool) -> String {
+    let kind = if is_video { "video" } else { "voice" };
+    match (missed, is_group) {
+        (true, true) => format!("Missed group {kind} call"),
+        (true, false) => format!("Missed {kind} call"),
+        (false, true) => format!("Incoming group {kind} call"),
+        (false, false) => format!("Incoming {kind} call"),
+    }
+}
+
+fn refresh_call_record(core: &Core, record: &mut CallRecord) {
+    let peer_name = call_display_name(
+        core,
+        record.is_group,
+        record.chat_id.as_ref(),
+        &record.peer_id,
+    );
+    if !peer_name.trim().is_empty() {
+        record.peer_name = peer_name;
+    }
+    if record.participants.is_empty() && !record.peer_id.as_str().is_empty() {
+        record.participants.push(record.peer_id.clone());
+    }
+}
+
+fn call_log_sync(core: &Core, update: &CallLogSync) -> Vec<Signal> {
+    let creator = UserId::new(core.canonical(&update.call_creator_jid, None));
+    let fallback_ts = update.timestamp.as_secs();
+    if let Some(record) = call_record_from_proto(
+        core,
+        update.call_id.clone(),
+        Some(creator),
+        update.from_me,
+        fallback_ts,
+        &update.record,
+    ) {
+        let _ = core.checked(core.store.upsert_call_log(&record));
+    }
+    super::actions::load_call_logs(core);
+    Vec::new()
+}
+
+fn call_log_history(core: &Core, history: &CallLogHistory) -> Vec<Signal> {
+    let creator_jid = history.call_creator_jid.clone().or_else(|| {
+        history
+            .record
+            .call_creator_jid
+            .as_deref()
+            .and_then(jid::parse)
+    });
+    let creator = creator_jid
+        .as_ref()
+        .map(|parsed| UserId::new(core.canonical(parsed, None)));
+    let from_me = history.from_me.unwrap_or_else(|| {
+        creator
+            .as_ref()
+            .is_some_and(|creator| is_own_user(core, creator.as_str()))
+    });
+    let fallback_ts = history
+        .timestamp
+        .map(|ts| ts.as_secs())
+        .unwrap_or_else(now);
+    if let Some(call_id) = history.record.call_id.clone()
+        && let Some(record) = call_record_from_proto(
+            core,
+            call_id,
+            creator,
+            from_me,
+            fallback_ts,
+            &history.record,
+        )
+    {
+        let _ = core.checked(core.store.upsert_call_log(&record));
+    }
+    super::actions::load_call_logs(core);
+    Vec::new()
+}
+
+fn incoming_call_event(core: &Core, incoming: &IncomingCall) -> Vec<Signal> {
+    let call_id = incoming.action.call_id().trim().to_owned();
+    if call_id.is_empty() {
+        return Vec::new();
+    }
+    let meta = incoming_meta(core, incoming);
+    let mut record = live_call_record(
+        core,
+        call_id.clone(),
+        Some(&meta),
+        &meta.caller,
+        CallOutcome::Ongoing,
+        meta.received_at,
+    );
+    refresh_call_record(core, &mut record);
+    core.remember_incoming_call(call_id.clone(), incoming.clone());
+    let _ = core.checked(core.store.upsert_call_log(&record));
+    core.emit(BackendEvent::IncomingCallRinging(IncomingCallAlert {
+        call_id: call_id.clone(),
+        caller: meta.caller.clone(),
+        caller_name: meta.caller_name.clone(),
+        caller_avatar: meta.caller_avatar.clone(),
+        group_jid: meta.group_jid.clone(),
+        is_video: meta.is_video,
+        is_group: meta.is_group,
+        received_at: meta.received_at,
+    }));
+    if core.settings().notifications_enabled {
+        core.emit(BackendEvent::Notify(NotificationPayload {
+            chat_id: record.chat_target(),
+            message_id: MessageId::new(format!("call-ringing-{call_id}")),
+            title: if meta.is_group {
+                record.peer_name.clone()
+            } else {
+                meta.caller_name.clone()
+            },
+            body: call_notification_body(meta.is_group, meta.is_video, false),
+            avatar_path: meta.caller_avatar.clone(),
+        }));
+    }
+    super::actions::load_call_logs(core);
+    Vec::new()
+}
+
+fn missed_call_event(core: &Core, missed: &MissedCall) -> Vec<Signal> {
+    let ended = core.take_incoming_call(&missed.call_id);
+    let meta = ended.as_ref().map(|incoming| incoming_meta(core, incoming));
+    let caller = meta
+        .as_ref()
+        .map(|meta| meta.caller.clone())
+        .unwrap_or_else(|| UserId::new(core.canonical(&missed.from, None)));
+    let ended_ts = normalize_call_secs(missed.timestamp.as_secs()).max(0);
+    let mut record = stored_call_log(core, &missed.call_id).unwrap_or_else(|| {
+        live_call_record(
+            core,
+            missed.call_id.clone(),
+            meta.as_ref(),
+            &caller,
+            CallOutcome::Missed,
+            ended_ts,
+        )
+    });
+    if record.started_at <= 0 {
+        record.started_at = if ended_ts > 0 { ended_ts } else { now() };
+    }
+    if record.peer_id.as_str().is_empty() {
+        record.peer_id = caller;
+    }
+    refresh_call_record(core, &mut record);
+    record.outcome = CallOutcome::Missed;
+    record.duration_secs = None;
+    let _ = core.checked(core.store.upsert_call_log(&record));
+    core.emit(BackendEvent::IncomingCallEnded {
+        call_id: missed.call_id.clone(),
+        reason: "missed".to_owned(),
+    });
+    if core.settings().notifications_enabled {
+        core.emit(BackendEvent::Notify(NotificationPayload {
+            chat_id: record.chat_target(),
+            message_id: MessageId::new(format!("call-missed-{}", missed.call_id)),
+            title: record.peer_name.clone(),
+            body: call_notification_body(record.is_group, record.is_video, true),
+            avatar_path: record_avatar_path(core, &record),
+        }));
+    }
+    super::actions::load_call_logs(core);
+    Vec::new()
+}
+
+fn call_ended_elsewhere_event(core: &Core, ended: &CallEndedElsewhere) -> Vec<Signal> {
+    let ringing = core.take_incoming_call(&ended.call_id);
+    let meta = ringing.as_ref().map(|incoming| incoming_meta(core, incoming));
+    let caller = meta
+        .as_ref()
+        .map(|meta| meta.caller.clone())
+        .unwrap_or_else(|| UserId::new(core.canonical(&ended.from, None)));
+    let accepted = ended.outcome == ElsewhereOutcome::Accepted;
+    let outcome = if accepted {
+        CallOutcome::Connected
+    } else {
+        CallOutcome::Declined
+    };
+    let reason = if accepted {
+        "accepted_elsewhere"
+    } else {
+        "rejected_elsewhere"
+    };
+    let ended_ts = normalize_call_secs(ended.timestamp.as_secs()).max(0);
+    let mut record = stored_call_log(core, &ended.call_id).unwrap_or_else(|| {
+        live_call_record(
+            core,
+            ended.call_id.clone(),
+            meta.as_ref(),
+            &caller,
+            outcome,
+            ended_ts,
+        )
+    });
+    if record.started_at <= 0 {
+        record.started_at = if ended_ts > 0 { ended_ts } else { now() };
+    }
+    if record.peer_id.as_str().is_empty() {
+        record.peer_id = caller;
+    }
+    refresh_call_record(core, &mut record);
+    record.outcome = outcome;
+    if outcome == CallOutcome::Declined {
+        record.duration_secs = None;
+    }
+    let _ = core.checked(core.store.upsert_call_log(&record));
+    core.emit(BackendEvent::IncomingCallEnded {
+        call_id: ended.call_id.clone(),
+        reason: reason.to_owned(),
+    });
+    super::actions::load_call_logs(core);
     Vec::new()
 }
 

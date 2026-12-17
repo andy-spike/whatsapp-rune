@@ -6,12 +6,13 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
-    AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, ChannelPost, ChannelPostKind, ChannelReactionCount,
-    ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup,
-    CommunitySummary, ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, MediaStatus,
-    Mention, MessageId, MessageItem, MessageKind, MessageReceiptEntry, OwnProfile, PresenceState,
-    PrivacySettings, QuotedMessage, SearchHit, SearchMediaFilter, StatusAuthorGroup, StatusContent,
-    StatusItem, StickerEntry, TextStatusDuration, UserId,
+    AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallOutcome, CallRecord, ChannelPost,
+    ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId, ChatLabel,
+    ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo,
+    GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaStatus, Mention, MessageId, MessageItem,
+    MessageKind, MessageReceiptEntry, OwnProfile, PresenceState, PrivacySettings, QuotedMessage,
+    SearchHit, SearchMediaFilter, StatusAuthorGroup, StatusContent, StatusItem, StickerEntry,
+    TextStatusDuration, UserId,
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
@@ -106,6 +107,29 @@ impl NavSection {
             Self::Status => "Share updates that disappear after 24 hours. Status updates will appear here.",
             Self::Channels => "Follow channels for updates from people and organizations you care about.",
             Self::Communities => "Stay connected with communities and their announcement groups.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CallFilter {
+    #[default]
+    All,
+    Missed,
+}
+
+impl CallFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Missed => "Missed",
+        }
+    }
+
+    pub fn matches(self, call: &CallRecord) -> bool {
+        match self {
+            Self::All => true,
+            Self::Missed => call.outcome == CallOutcome::Missed,
         }
     }
 }
@@ -473,6 +497,13 @@ pub struct AppUiState {
     pub channel_poll_dialog: Option<ChannelPollDialogState>,
     pub confirm_leave_channel: Option<ChatId>,
     pub confirm_delete_channel: Option<ChatId>,
+    pub calls: Vec<CallRecord>,
+    pub calls_loaded: bool,
+    pub selected_call: Option<String>,
+    pub call_filter: CallFilter,
+    pub incoming_call: Option<IncomingCallAlert>,
+    pub missed_calls_unseen: bool,
+    pub confirm_clear_calls: bool,
 
     pub messages: HashMap<ChatId, Vec<MessageItem>>,
     pub messages_version: HashMap<ChatId, u64>,
@@ -687,6 +718,13 @@ impl Default for AppUiState {
             channel_poll_dialog: None,
             confirm_leave_channel: None,
             confirm_delete_channel: None,
+            calls: Vec::new(),
+            calls_loaded: false,
+            selected_call: None,
+            call_filter: CallFilter::All,
+            incoming_call: None,
+            missed_calls_unseen: false,
+            confirm_clear_calls: false,
             messages: HashMap::new(),
             messages_version: HashMap::new(),
             history_loaded: HashSet::new(),
@@ -1733,6 +1771,7 @@ impl AppUiState {
             || self.channel_poll_dialog.is_some()
             || self.confirm_leave_channel.is_some()
             || self.confirm_delete_channel.is_some()
+            || self.confirm_clear_calls
     }
 
     pub fn open_gallery(&mut self, chat: ChatId) {
@@ -1908,7 +1947,10 @@ impl AppUiState {
 
     pub fn nav_to(&mut self, section: NavSection) {
         self.nav_section = section;
-        if section == NavSection::Communities {
+        if section == NavSection::Calls {
+            self.missed_calls_unseen = false;
+            self.dispatch(UiCommand::LoadCallLogs);
+        } else if section == NavSection::Communities {
             self.dispatch(UiCommand::LoadCommunities);
         } else if section == NavSection::Status {
             self.dispatch(UiCommand::LoadStatuses);
@@ -1918,6 +1960,76 @@ impl AppUiState {
         {
             self.request_channels();
         }
+    }
+
+    pub fn select_call(&mut self, call_id: String) {
+        self.selected_call = Some(call_id);
+    }
+
+    pub fn selected_call_record(&self) -> Option<&CallRecord> {
+        let selected = self.selected_call.as_deref()?;
+        self.calls
+            .iter()
+            .find(|call| call.call_id == selected)
+    }
+
+    pub fn filtered_calls(&self) -> Vec<&CallRecord> {
+        let mut calls: Vec<&CallRecord> = self
+            .calls
+            .iter()
+            .filter(|call| self.call_filter.matches(call))
+            .collect();
+        calls.sort_by(|a, b| {
+            b.started_at
+                .cmp(&a.started_at)
+                .then_with(|| a.call_id.cmp(&b.call_id))
+        });
+        calls
+    }
+
+    pub fn message_call_peer(&mut self, chat_id: ChatId) {
+        self.nav_section = NavSection::Chats;
+        if matches!(self.filter, ChatFilter::Archived | ChatFilter::Locked) {
+            self.locked_chats_unlocked = false;
+            self.filter = ChatFilter::All;
+            self.dispatch(UiCommand::LoadChats {
+                filter: ChatFilter::All,
+            });
+        }
+        self.select_chat(chat_id);
+    }
+
+    pub fn request_clear_call_logs(&mut self) {
+        self.confirm_clear_calls = true;
+    }
+
+    pub fn cancel_clear_call_logs(&mut self) {
+        self.confirm_clear_calls = false;
+    }
+
+    pub fn silence_incoming_call(&mut self) {
+        let Some(alert) = self.incoming_call.take() else {
+            return;
+        };
+        self.dispatch(UiCommand::SilenceIncomingCall {
+            call_id: alert.call_id,
+        });
+    }
+
+    pub fn decline_incoming_call(&mut self) {
+        let Some(alert) = self.incoming_call.take() else {
+            return;
+        };
+        self.dispatch(UiCommand::DeclineIncomingCall {
+            call_id: alert.call_id,
+        });
+    }
+
+    pub fn remove_call_log(&mut self, call_id: String) {
+        if self.selected_call.as_deref() == Some(call_id.as_str()) {
+            self.selected_call = None;
+        }
+        self.dispatch(UiCommand::DeleteCallLog { call_id });
     }
 
     pub fn status_unviewed_count(&self) -> usize {
@@ -3575,6 +3687,55 @@ impl AppUiState {
                     if changed {
                         entry.sort_by_key(|post| (post.timestamp, post.server_id));
                     }
+                }
+                changed
+            }
+            BackendEvent::CallLogsLoaded(calls) => {
+                let selected_removed = self.selected_call.as_deref().is_some_and(|selected| {
+                    !calls.iter().any(|call| call.call_id == selected)
+                });
+                let new_missed = self.calls_loaded
+                    && calls.iter().any(|call| {
+                        call.outcome == CallOutcome::Missed
+                            && !self.calls.iter().any(|old| {
+                                old.call_id == call.call_id && old.outcome == CallOutcome::Missed
+                            })
+                    });
+                let mark_unseen = new_missed
+                    && self.nav_section != NavSection::Calls
+                    && !self.missed_calls_unseen;
+                let changed =
+                    self.calls != calls || !self.calls_loaded || selected_removed || mark_unseen;
+                self.calls = calls;
+                self.calls_loaded = true;
+                if selected_removed {
+                    self.selected_call = None;
+                }
+                if mark_unseen {
+                    self.missed_calls_unseen = true;
+                }
+                changed
+            }
+            BackendEvent::IncomingCallRinging(alert) => {
+                self.incoming_call = Some(alert);
+                true
+            }
+            BackendEvent::IncomingCallEnded { call_id, reason } => {
+                let mut changed = false;
+                if self
+                    .incoming_call
+                    .as_ref()
+                    .is_some_and(|alert| alert.call_id == call_id)
+                {
+                    self.incoming_call = None;
+                    changed = true;
+                }
+                if reason == "missed"
+                    && self.nav_section != NavSection::Calls
+                    && !self.missed_calls_unseen
+                {
+                    self.missed_calls_unseen = true;
+                    changed = true;
                 }
                 changed
             }
@@ -6829,6 +6990,174 @@ mod community_comment_state_tests {
 
         assert!(crate::ui::root::close_topmost_overlay(&mut s));
         assert!(s.comments_dialog.is_none());
+        assert!(!s.has_blocking_modal());
+    }
+}
+
+#[cfg(test)]
+mod call_state_tests {
+    use super::*;
+    use crate::domain::{CallDirection, CallOutcome, CallRecord};
+
+    fn call(call_id: &str, outcome: CallOutcome, started_at: i64) -> CallRecord {
+        CallRecord {
+            call_id: call_id.into(),
+            peer_id: UserId::new("ana@s.whatsapp.net"),
+            peer_name: "Ana".into(),
+            chat_id: Some(ChatId::new("ana@s.whatsapp.net")),
+            direction: CallDirection::Incoming,
+            is_video: false,
+            is_group: false,
+            outcome,
+            started_at,
+            duration_secs: Some(60),
+            participants: vec![UserId::new("ana@s.whatsapp.net")],
+        }
+    }
+
+    fn alert(call_id: &str) -> IncomingCallAlert {
+        IncomingCallAlert {
+            call_id: call_id.into(),
+            caller: UserId::new("ana@s.whatsapp.net"),
+            caller_name: "Ana".into(),
+            caller_avatar: None,
+            group_jid: None,
+            is_video: true,
+            is_group: false,
+            received_at: 500,
+        }
+    }
+
+    #[test]
+    fn calls_load_filter_select_message_and_delete_work() {
+        let mut s = AppUiState::default();
+        let missed = call("c1", CallOutcome::Missed, 100);
+        let connected = CallRecord {
+            call_id: "c2".into(),
+            peer_id: UserId::new("bob@s.whatsapp.net"),
+            peer_name: "Bob".into(),
+            chat_id: Some(ChatId::new("bob@s.whatsapp.net")),
+            direction: CallDirection::Outgoing,
+            is_video: true,
+            is_group: false,
+            outcome: CallOutcome::Connected,
+            started_at: 200,
+            duration_secs: Some(135),
+            participants: vec![UserId::new("bob@s.whatsapp.net")],
+        };
+        assert!(s.apply_event(BackendEvent::CallLogsLoaded(vec![
+            connected.clone(),
+            missed.clone(),
+        ])));
+        assert!(s.calls_loaded);
+        assert!(!s.missed_calls_unseen);
+        assert_eq!(s.calls.len(), 2);
+        assert_eq!(s.filtered_calls()[0].call_id, "c2");
+        assert_eq!(s.filtered_calls().len(), 2);
+        s.call_filter = CallFilter::Missed;
+        let filtered = s.filtered_calls();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].call_id, "c1");
+        assert!(!s.apply_event(BackendEvent::CallLogsLoaded(vec![
+            connected.clone(),
+            missed.clone(),
+        ])));
+        s.call_filter = CallFilter::All;
+
+        s.select_call("c2".into());
+        assert_eq!(
+            s.selected_call_record().map(|record| record.call_id.as_str()),
+            Some("c2")
+        );
+        s.dispatched_commands.clear();
+        s.message_call_peer(ChatId::new("bob@s.whatsapp.net"));
+        assert_eq!(s.nav_section, NavSection::Chats);
+        assert_eq!(s.active_chat, Some(ChatId::new("bob@s.whatsapp.net")));
+        assert!(s.dispatched_commands.iter().any(|command| matches!(
+            command,
+            UiCommand::OpenChat { chat } if chat == &ChatId::new("bob@s.whatsapp.net")
+        )));
+
+        s.dispatched_commands.clear();
+        s.remove_call_log("c2".into());
+        assert_eq!(s.selected_call, None);
+        assert!(s.dispatched_commands.contains(&UiCommand::DeleteCallLog {
+            call_id: "c2".into(),
+        }));
+        assert!(s.apply_event(BackendEvent::CallLogsLoaded(vec![missed])));
+        assert_eq!(s.calls.len(), 1);
+        assert_eq!(s.selected_call, None);
+    }
+
+    #[test]
+    fn missed_calls_mark_unseen_away_from_calls_and_clear_when_opening_tab() {
+        let mut s = AppUiState::default();
+        let missed = call("c1", CallOutcome::Missed, 100);
+        assert!(s.apply_event(BackendEvent::CallLogsLoaded(Vec::new())));
+        assert!(s.apply_event(BackendEvent::CallLogsLoaded(vec![missed.clone()])));
+        assert!(s.missed_calls_unseen);
+        s.dispatched_commands.clear();
+        s.nav_to(NavSection::Calls);
+        assert!(!s.missed_calls_unseen);
+        assert_eq!(s.dispatched_commands.last(), Some(&UiCommand::LoadCallLogs));
+
+        let newer = call("c2", CallOutcome::Missed, 300);
+        assert!(s.apply_event(BackendEvent::CallLogsLoaded(vec![
+            newer.clone(),
+            missed.clone(),
+        ])));
+        assert!(!s.missed_calls_unseen);
+        s.nav_to(NavSection::Chats);
+        assert!(s.apply_event(BackendEvent::IncomingCallEnded {
+            call_id: "c9".into(),
+            reason: "missed".into(),
+        }));
+        assert!(s.missed_calls_unseen);
+        s.nav_to(NavSection::Calls);
+        assert!(!s.missed_calls_unseen);
+    }
+
+    #[test]
+    fn incoming_call_banner_handles_silence_decline_and_clear_dialog() {
+        let mut s = AppUiState::default();
+        let first = alert("ring-1");
+        assert!(s.apply_event(BackendEvent::IncomingCallRinging(first.clone())));
+        assert_eq!(s.incoming_call.as_ref(), Some(&first));
+        s.dispatched_commands.clear();
+        s.silence_incoming_call();
+        assert!(s.incoming_call.is_none());
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::SilenceIncomingCall {
+                call_id: "ring-1".into(),
+            })
+        );
+
+        let second = alert("ring-2");
+        assert!(s.apply_event(BackendEvent::IncomingCallRinging(second)));
+        s.dispatched_commands.clear();
+        s.decline_incoming_call();
+        assert!(s.incoming_call.is_none());
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::DeclineIncomingCall {
+                call_id: "ring-2".into(),
+            })
+        );
+
+        s.incoming_call = Some(alert("ring-3"));
+        assert!(s.apply_event(BackendEvent::IncomingCallEnded {
+            call_id: "ring-3".into(),
+            reason: "declined".into(),
+        }));
+        assert!(s.incoming_call.is_none());
+        assert!(!crate::ui::root::close_topmost_overlay(&mut s));
+
+        s.request_clear_call_logs();
+        assert!(s.confirm_clear_calls);
+        assert!(s.has_blocking_modal());
+        assert!(crate::ui::root::close_topmost_overlay(&mut s));
+        assert!(!s.confirm_clear_calls);
         assert!(!s.has_blocking_modal());
     }
 }

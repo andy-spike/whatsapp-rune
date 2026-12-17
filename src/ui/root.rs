@@ -7,8 +7,8 @@ use crate::ui::nav_rail;
 use crate::ui::state::{AppUiState, NavSection};
 pub use crate::ui::nav_rail::NAV_RAIL_WIDTH;
 use crate::ui::{
-    channels, chat, communities, composer, contacts, gallery, group_admin, info_drawer, labels,
-    linking, media, menus, profile, rich_cards, search, settings, sidebar, starred, status,
+    calls, channels, chat, communities, composer, contacts, gallery, group_admin, info_drawer,
+    labels, linking, media, menus, profile, rich_cards, search, settings, sidebar, starred, status,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -170,6 +170,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     rich_cards::overlays(s, t, &mut layer);
     group_admin::overlays(s, t, &mut layer);
     channels::overlays(s, t, &mut layer);
+    calls::incoming_call_overlay(s, t, &mut layer);
     profile::own_profile_overlay(s, t, &mut layer);
     labels::overlays(s, t, &mut layer);
     communities::overlays(s, t, &mut layer);
@@ -215,15 +216,16 @@ fn linking_screen(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) ->
 }
 
 fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut Vec<El>) -> El {
-    let center_key = if s.nav_section == NavSection::Channels {
-        "channel-center"
-    } else {
-        DROP_ZONE_KEY
+    let center_key = match s.nav_section {
+        NavSection::Calls => "calls-center",
+        NavSection::Channels => "channel-center",
+        _ => DROP_ZONE_KEY,
     };
     let center_content = match s.nav_section {
         NavSection::Communities => communities::community_detail_view(s, t, cx),
         NavSection::Status => status::status_center_view(s, t),
         NavSection::Channels => channels::channel_feed_view(s, t, cx),
+        NavSection::Calls => calls::call_detail_view(s, t, cx),
         _ => chat::chat_pane_view(s, t, cx, layer),
     };
     let mut center = col()
@@ -247,7 +249,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
         NavSection::Communities => communities::communities_sidebar_view(s, t, cx),
         NavSection::Status => status::status_sidebar_view(s, t, cx),
         NavSection::Channels => channels::channels_sidebar_view(s, t, cx),
-        _ => nav_rail::section_view(s, t),
+        NavSection::Calls => calls::calls_sidebar_view(s, t, cx),
     };
     let mut shell = row()
         .key("shell")
@@ -336,6 +338,10 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         status::close_viewer(s);
     } else if s.status_post_dialog.is_some() {
         status::close_post_status(s);
+    } else if s.incoming_call.is_some() {
+        s.silence_incoming_call();
+    } else if s.confirm_clear_calls {
+        s.cancel_clear_call_logs();
     } else if communities::close_topmost_overlay(s) {
         return true;
     } else if s.own_profile_open {
@@ -718,9 +724,14 @@ mod tests {
         assert!(has(&rt, "sidebar"));
         click(&mut rt, "nav-calls");
         assert_eq!(rt.state.nav_section, NavSection::Calls);
-        assert!(has(&rt, "nav-section-calls"));
-        assert!(has(&rt, "nav-section-back"));
-        click(&mut rt, "nav-section-back");
+        assert!(has(&rt, "calls-sidebar"));
+        assert!(has(&rt, "calls-detail"));
+        assert!(
+            rt.state
+                .dispatched_commands
+                .contains(&UiCommand::LoadCallLogs)
+        );
+        click(&mut rt, "nav-chats");
         assert_eq!(rt.state.nav_section, NavSection::Chats);
         assert!(has(&rt, "sidebar"));
         click(&mut rt, "nav-archived");

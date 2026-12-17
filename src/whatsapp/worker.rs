@@ -243,6 +243,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     core.load_chats(ChatFilter::Locked);
     core.emit_labels();
     actions::load_statuses(&core);
+    actions::load_call_logs(&core);
 
     let (signals, mut signal_rx) = mpsc::unbounded_channel();
     let mut worker = Worker {
@@ -390,6 +391,31 @@ fn event_addresses(event: &Event) -> Vec<&whatsapp_rust::Jid> {
         Event::UserStatusMuteUpdate(u) => addresses.push(&u.jid),
         Event::ContactUpdate(u) => addresses.push(&u.jid),
         Event::ContactRemoved(u) => addresses.push(&u.jid),
+        Event::IncomingCall(call) => {
+            addresses.push(&call.from);
+            if let whatsapp_rust::types::call::CallAction::Offer {
+                caller_pn: Some(pn),
+                ..
+            } = &call.action
+            {
+                addresses.push(pn);
+            }
+            if let Some(group) = call
+                .group
+                .as_ref()
+                .and_then(|group| group.group_jid.as_ref())
+            {
+                addresses.push(group);
+            }
+        }
+        Event::MissedCall(call) => addresses.push(&call.from),
+        Event::CallEndedElsewhere(call) => addresses.push(&call.from),
+        Event::CallLogSync(call) => addresses.push(&call.call_creator_jid),
+        Event::CallLogHistory(call) => {
+            if let Some(creator) = &call.call_creator_jid {
+                addresses.push(creator);
+            }
+        }
         Event::ServerAck(u) => {
             if let Some(from) = &u.from {
                 addresses.push(from);
@@ -1985,6 +2011,22 @@ impl Worker {
             } => {
                 self.tasks
                     .spawn(actions::revoke_channel_post(core, client, channel, server_id));
+            }
+            UiCommand::LoadCallLogs => {
+                self.spawn_blocking_read(move || actions::load_call_logs(&core));
+            }
+            UiCommand::DeclineIncomingCall { call_id } => {
+                self.tasks
+                    .spawn(actions::decline_incoming_call(core, client, call_id));
+            }
+            UiCommand::SilenceIncomingCall { call_id } => {
+                actions::silence_incoming_call(&core, call_id);
+            }
+            UiCommand::DeleteCallLog { call_id } => {
+                self.spawn_blocking_read(move || actions::delete_call_log(&core, call_id));
+            }
+            UiCommand::ClearCallLogs => {
+                self.spawn_blocking_read(move || actions::clear_call_logs(&core));
             }
         }
     }

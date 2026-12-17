@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::domain::{
-    AppSettings, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, GroupInfo, MediaStatus,
-    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, Reaction, ReceiptState, SearchHit,
-    SearchMediaFilter, StatusItem, UserId,
+    AppSettings, CallRecord, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, GroupInfo,
+    MediaStatus, MessageCursor, MessageId, MessageItem, MessageReceiptEntry, Reaction, ReceiptState,
+    SearchHit, SearchMediaFilter, StatusItem, UserId,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -389,6 +389,11 @@ pub trait ChatStore: Send + Sync {
 
     fn load_settings(&self) -> Result<AppSettings>;
     fn save_settings(&self, settings: &AppSettings) -> Result<()>;
+
+    fn upsert_call_log(&self, record: &CallRecord) -> Result<()>;
+    fn list_call_logs(&self, limit: usize) -> Result<Vec<CallRecord>>;
+    fn delete_call_log(&self, call_id: &str) -> Result<bool>;
+    fn clear_call_logs(&self) -> Result<()>;
 
     fn stage_history_notification(
         &self,

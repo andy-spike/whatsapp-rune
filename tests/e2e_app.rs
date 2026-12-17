@@ -10,10 +10,11 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 use whatsapp_rune::bridge::{self, BackendEvent, OutgoingMediaKind, UiCommand};
 use whatsapp_rune::desktop::classify_dropped_files;
 use whatsapp_rune::domain::{
-    AppSettings, AuthPrompt, ChannelPollOption, ChannelPost, ChannelPostKind, ChannelReactionCount,
-    ChannelRole, ChannelSummary, ChatFilter, ChatId, ChatKind, ChatLabel, ChatSummary, CommentItem,
-    CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest,
-    GroupParticipant, GroupParticipantAction, MediaMeta, MediaStatus, Mention, MessageId,
+    AppSettings, AuthPrompt, CallDirection, CallOutcome, CallRecord, ChannelPollOption,
+    ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelRole, ChannelSummary, ChatFilter,
+    ChatId, ChatKind, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary,
+    ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, GroupParticipant,
+    GroupParticipantAction, IncomingCallAlert, MediaMeta, MediaStatus, Mention, MessageId,
     MessageItem, MessageKind, OwnProfile, PrivacyScope, PrivacySettingKind, PrivacySettings,
     Reaction, ReceiptState, SearchMediaFilter, StatusAuthorGroup, StatusContent, StatusItem,
     TextStatusDuration, ThemePreference, UserId,
@@ -1841,9 +1842,10 @@ fn nav_rail_and_own_profile_editor_work_end_to_end() {
     assert!(has(&rt, "sidebar"));
     click(&mut rt, "nav-calls");
     assert_eq!(rt.state.nav_section, NavSection::Calls);
-    assert!(has(&rt, "nav-section-calls"));
-    assert!(!has(&rt, "sidebar"));
-    click(&mut rt, "nav-section-back");
+    assert!(has(&rt, "calls-sidebar"));
+    assert!(has(&rt, "calls-detail"));
+    assert!(commands(&mut rt).contains(&UiCommand::LoadCallLogs));
+    click(&mut rt, "nav-chats");
     assert_eq!(rt.state.nav_section, NavSection::Chats);
     assert!(has(&rt, "sidebar"));
     click(&mut rt, "nav-archived");
@@ -2596,4 +2598,196 @@ fn channel_subscriber_has_unfollow_but_no_composer() {
         commands(&mut rt).last(),
         Some(&UiCommand::LeaveChannel { channel })
     );
+}
+
+#[test]
+fn calls_tab_and_incoming_call_alert_work_end_to_end() {
+    let mut s = linked(vec![text(ADA, "a1", 1_700_000_150, "Lunch tomorrow?")]);
+    let ada_call = CallRecord {
+        call_id: "call-ada".into(),
+        peer_id: UserId::new(ADA),
+        peer_name: "Ada".into(),
+        chat_id: Some(ChatId::new(ADA)),
+        direction: CallDirection::Outgoing,
+        is_video: true,
+        is_group: false,
+        outcome: CallOutcome::Connected,
+        started_at: 1_700_000_200,
+        duration_secs: Some(135),
+        participants: vec![UserId::new(ADA), UserId::new("15550000000@s.whatsapp.net")],
+    };
+    let missed_call = CallRecord {
+        call_id: "call-missed".into(),
+        peer_id: UserId::new(TEAM),
+        peer_name: "Team".into(),
+        chat_id: Some(ChatId::new(TEAM)),
+        direction: CallDirection::Incoming,
+        is_video: false,
+        is_group: true,
+        outcome: CallOutcome::Missed,
+        started_at: 1_700_000_100,
+        duration_secs: None,
+        participants: vec![UserId::new(ADA)],
+    };
+    s.calls = vec![ada_call.clone(), missed_call.clone()];
+    s.calls_loaded = true;
+    let mut rt = runtime(s);
+
+    click(&mut rt, "nav-calls");
+    assert_eq!(rt.state.nav_section, NavSection::Calls);
+    assert!(has(&rt, "calls-sidebar"));
+    assert!(has(&rt, "calls-detail"));
+    assert!(has(&rt, "calls-empty-detail"));
+    assert!(has(&rt, "call-row-call-ada"));
+    assert!(has(&rt, "call-row-call-missed"));
+    assert!(commands(&mut rt).contains(&UiCommand::LoadCallLogs));
+
+    click(&mut rt, "calls-filter-missed");
+    assert_eq!(rt.state.call_filter, whatsapp_rune::ui::state::CallFilter::Missed);
+    assert!(!has(&rt, "call-row-call-ada"));
+    assert!(has(&rt, "call-row-call-missed"));
+    click(&mut rt, "calls-filter-all");
+    assert!(has(&rt, "call-row-call-ada"));
+
+    click(&mut rt, "call-row-call-ada");
+    assert_eq!(rt.state.selected_call.as_deref(), Some("call-ada"));
+    assert!(has(&rt, "call-detail"));
+    assert!(has(&rt, "call-message"));
+    assert!(has(&rt, "call-remove"));
+    assert!(!has(&rt, "calls-empty-detail"));
+
+    click(&mut rt, "call-message");
+    assert_eq!(rt.state.nav_section, NavSection::Chats);
+    assert_eq!(rt.state.active_chat, Some(ChatId::new(ADA)));
+    assert!(has(&rt, "sidebar"));
+    assert!(commands(&mut rt).iter().any(|command| matches!(
+        command,
+        UiCommand::OpenChat { chat } if chat == &ChatId::new(ADA)
+    )));
+
+    click(&mut rt, "nav-calls");
+    click(&mut rt, "call-row-call-ada");
+    click(&mut rt, "call-remove");
+    assert_eq!(rt.state.selected_call, None);
+    assert!(commands(&mut rt).contains(&UiCommand::DeleteCallLog {
+        call_id: "call-ada".into(),
+    }));
+    rt.update(|s, _| {
+        s.apply_event(BackendEvent::CallLogsLoaded(vec![missed_call.clone()]));
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.calls.len(), 1);
+    assert!(!has(&rt, "call-row-call-ada"));
+    assert!(has(&rt, "call-row-call-missed"));
+
+    click(&mut rt, "calls-clear");
+    assert!(rt.state.confirm_clear_calls);
+    assert!(has(&rt, "calls-clear-confirm"));
+    click(&mut rt, "calls-clear-cancel");
+    assert!(!rt.state.confirm_clear_calls);
+    click(&mut rt, "calls-clear");
+    click(&mut rt, "calls-clear-confirm");
+    assert!(commands(&mut rt).contains(&UiCommand::ClearCallLogs));
+    assert!(!rt.state.confirm_clear_calls);
+
+    let alert = IncomingCallAlert {
+        call_id: "ring-1".into(),
+        caller: UserId::new(ADA),
+        caller_name: "Ada".into(),
+        caller_avatar: None,
+        group_jid: None,
+        is_video: true,
+        is_group: false,
+        received_at: 1_700_000_300,
+    };
+    rt.update(|s, _| {
+        s.apply_event(BackendEvent::IncomingCallRinging(alert.clone()));
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "incoming-call-overlay"));
+    assert!(has(&rt, "incoming-call-silence"));
+    assert!(has(&rt, "incoming-call-decline"));
+    commands(&mut rt);
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.incoming_call.is_none());
+    assert!(!has(&rt, "incoming-call-overlay"));
+    assert!(commands(&mut rt).contains(&UiCommand::SilenceIncomingCall {
+        call_id: "ring-1".into(),
+    }));
+
+    rt.update(|s, _| {
+        s.apply_event(BackendEvent::IncomingCallRinging(alert));
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "incoming-call-overlay"));
+    click(&mut rt, "incoming-call-decline");
+    assert!(rt.state.incoming_call.is_none());
+    assert!(!has(&rt, "incoming-call-overlay"));
+    assert!(commands(&mut rt).contains(&UiCommand::DeclineIncomingCall {
+        call_id: "ring-1".into(),
+    }));
+}
+
+#[test]
+fn worker_call_logs_load_resolve_delete_and_clear_end_to_end() {
+    let mut s = AppUiState::default();
+    let mut backend = Backend::start_with(&mut s, |store| {
+        store
+            .upsert_call_log(&CallRecord {
+                call_id: "c1".into(),
+                peer_id: UserId::new(ADA),
+                peer_name: "Old Name".into(),
+                chat_id: Some(ChatId::new(ADA)),
+                direction: CallDirection::Outgoing,
+                is_video: false,
+                is_group: false,
+                outcome: CallOutcome::Connected,
+                started_at: 1_700_000_000,
+                duration_secs: Some(60),
+                participants: vec![UserId::new(ADA)],
+            })
+            .unwrap();
+    });
+    pump_until(&mut s, "call log hydration", |s| {
+        s.calls_loaded && s.calls.len() == 1
+    });
+    assert_eq!(s.calls[0].call_id, "c1");
+    assert_eq!(s.calls[0].peer_name, "Ada");
+
+    s.dispatch(UiCommand::DeleteCallLog {
+        call_id: "c1".into(),
+    });
+    pump_until(&mut s, "call log deleted", |s| {
+        s.calls_loaded && s.calls.is_empty()
+    });
+    assert!(backend.store.list_call_logs(10).unwrap().is_empty());
+
+    backend
+        .store
+        .upsert_call_log(&CallRecord {
+            call_id: "c2".into(),
+            peer_id: UserId::new(ADA),
+            peer_name: "Ada".into(),
+            chat_id: Some(ChatId::new(ADA)),
+            direction: CallDirection::Incoming,
+            is_video: true,
+            is_group: false,
+            outcome: CallOutcome::Missed,
+            started_at: 1_700_000_100,
+            duration_secs: None,
+            participants: vec![UserId::new(ADA)],
+        })
+        .unwrap();
+    s.dispatch(UiCommand::LoadCallLogs);
+    pump_until(&mut s, "call log reloaded", |s| {
+        s.calls.iter().any(|record| record.call_id == "c2")
+    });
+    s.dispatch(UiCommand::ClearCallLogs);
+    pump_until(&mut s, "call log cleared", |s| {
+        s.calls_loaded && s.calls.is_empty()
+    });
+    assert!(backend.store.list_call_logs(10).unwrap().is_empty());
+
+    s.dispatch(UiCommand::Shutdown);
+    backend.join();
 }

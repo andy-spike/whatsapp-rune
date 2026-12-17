@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::io::{Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use whatsapp_rust::download::{DownloadLimits, DownloadParams, DownloadWriter, Do
 use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::types::message::{MessageInfo, MessageSource};
+use whatsapp_rust::upload::UploadOptions;
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::{
     BlockingError, ClearChatOptions, EditRequest, EventCreationParams, EventResponseType,
@@ -17,11 +18,12 @@ use whatsapp_rust::{
     GroupSubject, Jid, JoinGroupResult, MediaRetryResult, MediaReuploadRequest, MemberAddMode,
     MembershipApprovalMode, MessageRef, PinDuration, PreviousDescription, ProfilePictureLookup,
     ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType, PushNameOutcome,
-    SecurityCodeVersion, SpamFlow, SpamReportRequest, StarredMessages, SubgroupKind,
-    TextStatusExpiry,
+    SecurityCodeVersion, SpamFlow, SpamReportRequest, StarredMessages, StatusPrivacySetting,
+    StatusSendOptions, SubgroupKind, TextStatusExpiry,
 };
 
-use whatsapp_rust::waproto::protobuf::MessageField;
+use whatsapp_rust::download::MediaType;
+use whatsapp_rust::waproto::protobuf::{Enumeration as _, MessageField};
 
 use super::core::{
     ChatFlags, Core, OwnStatusMeta, PendingAction, PendingReadBatches, jid_of, lock, now, set_last,
@@ -29,13 +31,14 @@ use super::core::{
 use super::jid;
 use super::outgoing::{NOT_CONNECTED, encode_group_avatar, raw_message};
 use crate::media::StickerCatalog;
-use crate::bridge::BackendEvent;
+use crate::bridge::{BackendEvent, OutgoingMediaKind};
 use crate::domain::{
     ChatFilter, ChatId, ChatKind, ChatLabel, ContactInfo, EventRsvp, EventRsvpStatus, GroupInfo,
     GroupJoinRequest, GroupParticipant, GroupParticipantAction, MUTED_FOREVER, MediaMeta,
     MediaStatus, MessageId, MessageItem, MessageKind, OwnProfile, PollOption, PollVote,
     PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings, Reaction, ReceiptState,
-    SearchMediaFilter, UserId, full_avatar_path,
+    STATUS_TTL_SECS, SearchMediaFilter, StatusAuthorGroup, StatusContent, StatusItem, UserId,
+    full_avatar_path,
 };
 
 async fn run_remote<F, Fut>(
@@ -4678,6 +4681,1002 @@ pub async fn remove_own_profile_picture(core: Arc<Core>, client: Option<Arc<Clie
     emit_own_profile(&core, Some(&client));
 }
 
+fn status_toast(core: &Core, message: impl Into<String>, is_error: bool) {
+    core.emit(BackendEvent::Toast {
+        message: message.into(),
+        is_error,
+    });
+}
+
+fn status_group_rank(group: &StatusAuthorGroup) -> u8 {
+    if group.is_own {
+        0
+    } else if group.muted {
+        3
+    } else if group.unviewed_count > 0 {
+        1
+    } else {
+        2
+    }
+}
+
+pub fn load_statuses(core: &Core) {
+    let since = now().saturating_sub(STATUS_TTL_SECS);
+    let Some(items) = core.checked(core.store.list_active_statuses(since)) else {
+        return;
+    };
+    let muted: HashSet<UserId> = core
+        .checked(core.store.list_muted_status_users())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let own = core.own();
+    let own_id = own.id();
+    let own_user = (!own_id.is_empty()).then(|| UserId::new(core.canonical_str(&own_id)));
+    let mut grouped: Vec<StatusAuthorGroup> = Vec::new();
+    for mut item in items {
+        let raw_author = item.author.0.clone();
+        let author = if item.outgoing || own.is(&raw_author) {
+            own_user
+                .as_ref()
+                .map(|user| user.0.clone())
+                .unwrap_or_else(|| core.canonical_str(&raw_author))
+        } else {
+            core.canonical_str(&raw_author)
+        };
+        item.author = UserId::new(author.clone());
+        if let Some(group) = grouped.iter_mut().find(|group| group.author.0 == author) {
+            group.items.push(item);
+        } else {
+            grouped.push(StatusAuthorGroup {
+                author: UserId::new(author),
+                author_name: String::new(),
+                avatar_path: None,
+                is_own: false,
+                muted: false,
+                items: vec![item],
+                latest_timestamp: 0,
+                unviewed_count: 0,
+            });
+        }
+    }
+    for group in &mut grouped {
+        group.items.sort_by(|a, b| {
+            a.timestamp
+                .cmp(&b.timestamp)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        group.latest_timestamp = group
+            .items
+            .iter()
+            .map(|item| item.timestamp)
+            .max()
+            .unwrap_or(0);
+        group.is_own = own_user.as_ref() == Some(&group.author)
+            || own.is(group.author.as_str())
+            || group.items.iter().any(|item| item.outgoing);
+        group.muted = !group.is_own && muted.contains(&group.author);
+        group.unviewed_count = if group.is_own {
+            0
+        } else {
+            group.items.iter().filter(|item| !item.viewed).count()
+        };
+        let contact = core.contact(group.author.as_str());
+        group.avatar_path = contact.as_ref().and_then(|c| c.avatar_path.clone());
+        let contact_name = contact
+            .as_ref()
+            .map(ContactInfo::display_name)
+            .filter(|name| !name.trim().is_empty());
+        group.author_name = match contact_name {
+            Some(name) => name,
+            None if group.is_own => "You".to_owned(),
+            None => group
+                .items
+                .last()
+                .map(|item| item.author_name.clone())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| core.name_of(group.author.as_str())),
+        };
+    }
+    grouped.sort_by(|a, b| {
+        status_group_rank(a)
+            .cmp(&status_group_rank(b))
+            .then_with(|| b.latest_timestamp.cmp(&a.latest_timestamp))
+            .then_with(|| a.author.cmp(&b.author))
+    });
+    core.emit(BackendEvent::StatusesLoaded(grouped));
+}
+
+pub fn status_recipients(
+    own_jid: Option<&str>,
+    contacts: &[String],
+    audience: Option<&wa::sync_action_value::StatusPrivacyAction>,
+    canonical: &dyn Fn(&str) -> String,
+) -> (StatusPrivacySetting, Vec<String>) {
+    use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
+    let normalize = |raw: &str| -> Option<String> {
+        let parsed = jid::parse(raw)?;
+        if parsed.is_group()
+            || parsed.is_status_broadcast()
+            || parsed.is_broadcast_list()
+            || parsed.is_newsletter()
+        {
+            return None;
+        }
+        let bare = parsed.to_non_ad_string();
+        Some(canonical(&bare))
+    };
+    let listed = |action: &wa::sync_action_value::StatusPrivacyAction| -> HashSet<String> {
+        let mut set = HashSet::new();
+        for raw in &action.user_jid {
+            if let Some(value) = normalize(raw) {
+                set.insert(value);
+            }
+        }
+        for list in &action.custom_lists {
+            if list.is_selected.unwrap_or(false) {
+                for raw in &list.user_jid {
+                    if let Some(value) = normalize(raw) {
+                        set.insert(value);
+                    }
+                }
+            }
+        }
+        set
+    };
+    let mut privacy = StatusPrivacySetting::Contacts;
+    let mut filter: Option<(bool, HashSet<String>)> = None;
+    if let Some(action) = audience {
+        let mode = action.mode.and_then(|value| value.as_known());
+        match mode {
+            Some(Mode::CONTACTS) => privacy = StatusPrivacySetting::Contacts,
+            Some(Mode::ALLOW_LIST) => {
+                privacy = StatusPrivacySetting::AllowList;
+                filter = Some((true, listed(action)));
+            }
+            Some(Mode::DENY_LIST) => {
+                privacy = StatusPrivacySetting::DenyList;
+                filter = Some((false, listed(action)));
+            }
+            Some(Mode::CLOSE_FRIENDS) | Some(Mode::CUSTOM_LIST) | Some(_) => {
+                privacy = StatusPrivacySetting::AllowList;
+                filter = Some((true, listed(action)));
+            }
+            None => {
+                if action.mode.is_some() {
+                    privacy = StatusPrivacySetting::AllowList;
+                    filter = Some((true, listed(action)));
+                }
+            }
+        }
+    }
+    let mut recipients = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(own) = own_jid.and_then(normalize) {
+        seen.insert(own.clone());
+        recipients.push(own);
+    }
+    for raw in contacts {
+        let Some(value) = normalize(raw) else {
+            continue;
+        };
+        let allowed = match &filter {
+            Some((allow, set)) => {
+                if *allow {
+                    set.contains(&value)
+                } else {
+                    !set.contains(&value)
+                }
+            }
+            None => true,
+        };
+        if allowed && seen.insert(value.clone()) {
+            recipients.push(value);
+        }
+    }
+    (privacy, recipients)
+}
+
+fn status_send_audience(core: &Core, client: &Client) -> (StatusPrivacySetting, Vec<Jid>) {
+    let contacts: Vec<String> = core
+        .checked(core.store.list_contacts())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|contact| contact.id.0)
+        .collect();
+    let own = core.own();
+    let own_jid = own.pn.clone().or_else(|| {
+        let id = own.id();
+        (!id.is_empty()).then_some(id)
+    });
+    let audience = client.status().audience();
+    let canonical = |raw: &str| core.canonical_str(raw);
+    let (privacy, strings) =
+        status_recipients(own_jid.as_deref(), &contacts, audience.as_deref(), &canonical);
+    let mut recipients = Vec::new();
+    for raw in strings {
+        if let Some(parsed) = jid::parse(&raw)
+            && !recipients.contains(&parsed)
+        {
+            recipients.push(parsed);
+        }
+    }
+    (privacy, recipients)
+}
+
+fn own_status_author(core: &Core) -> (String, String) {
+    let own = core.own();
+    let id = core.canonical_str(&own.id());
+    let wire = own
+        .pn
+        .clone()
+        .or_else(|| own.lid.clone())
+        .unwrap_or_else(|| id.clone());
+    (id, wire)
+}
+
+pub async fn post_text_status(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    text: String,
+    background_argb: u32,
+    font: i32,
+) {
+    let text = text.trim().to_owned();
+    if text.is_empty() {
+        status_toast(&core, "Write something for your status", true);
+        return;
+    }
+    let Some(client) = client else {
+        status_toast(&core, format!("Could not post status: {NOT_CONNECTED}"), true);
+        return;
+    };
+    let (author, wire_author) = own_status_author(&core);
+    if author.is_empty() {
+        status_toast(&core, format!("Could not post status: {NOT_CONNECTED}"), true);
+        return;
+    }
+    let (privacy, recipients) = status_send_audience(&core, &client);
+    if recipients.is_empty() {
+        status_toast(
+            &core,
+            "No recipients are available for your status. Check your status privacy settings.",
+            true,
+        );
+        return;
+    }
+    let font_type = wa::message::extended_text_message::FontType::from_i32(font)
+        .unwrap_or(wa::message::extended_text_message::FontType::SYSTEM);
+    let options = StatusSendOptions::default().with_privacy(privacy);
+    let result = tokio::time::timeout(
+        Duration::from_secs(60),
+        client
+            .status()
+            .send_text(&text, background_argb, font_type, &recipients, options),
+    )
+    .await;
+    let result = match result {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => {
+            status_toast(&core, format!("Could not post status: {error}"), true);
+            return;
+        }
+        Err(_) => {
+            status_toast(&core, "Could not post status: timed out", true);
+            return;
+        }
+    };
+    let id = if result.message_id.as_str().is_empty() {
+        super::core::new_message_id()
+    } else {
+        MessageId::new(result.message_id.as_str())
+    };
+    let raw = whatsapp_rust::waproto::protobuf::Message::encode_to_vec(&*result.message);
+    let item = StatusItem {
+        id,
+        author: UserId::new(author),
+        author_name: "You".to_owned(),
+        wire_author: Some(wire_author),
+        outgoing: true,
+        timestamp: now(),
+        content: StatusContent::Text {
+            text,
+            background_argb,
+            font,
+        },
+        viewed: true,
+        raw_proto: Some(raw.clone()),
+    };
+    if core
+        .checked(core.store.upsert_status(&item, Some(&raw)))
+        .is_some()
+    {
+        load_statuses(&core);
+        status_toast(&core, "Status posted", false);
+    }
+}
+
+fn status_extension(mime: &str) -> &'static str {
+    let subtype = mime
+        .split(';')
+        .next()
+        .and_then(|value| value.split('/').nth(1))
+        .unwrap_or("");
+    match subtype.trim() {
+        "jpeg" | "jpg" => "jpg",
+        "png" => "png",
+        "webp" => "webp",
+        "gif" => "gif",
+        "mp4" => "mp4",
+        "quicktime" => "mov",
+        "3gpp" => "3gp",
+        "webm" => "webm",
+        _ => "bin",
+    }
+}
+
+pub async fn post_media_status(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    path: PathBuf,
+    caption: Option<String>,
+) {
+    let caption = caption
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    let kind = crate::media::infer_outgoing_kind(&path);
+    if !matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video) {
+        status_toast(&core, "Choose a photo or video for your status", true);
+        return;
+    }
+    let metadata = match tokio::fs::metadata(&path).await {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => meta,
+        _ => {
+            status_toast(&core, "Could not read that file", true);
+            return;
+        }
+    };
+    if metadata.len() > 2 * 1024 * 1024 * 1024 {
+        status_toast(&core, "Status media must be smaller than 2 GB", true);
+        return;
+    }
+    let Some(client) = client else {
+        status_toast(&core, format!("Could not post status: {NOT_CONNECTED}"), true);
+        return;
+    };
+    let (author, wire_author) = own_status_author(&core);
+    if author.is_empty() {
+        status_toast(&core, format!("Could not post status: {NOT_CONNECTED}"), true);
+        return;
+    }
+    let (privacy, recipients) = status_send_audience(&core, &client);
+    if recipients.is_empty() {
+        status_toast(
+            &core,
+            "No recipients are available for your status. Check your status privacy settings.",
+            true,
+        );
+        return;
+    }
+    let local_id = super::core::new_message_id();
+    let is_image = kind == OutgoingMediaKind::Image;
+    let (bytes, mime, width, height, thumbnail, extension) = if is_image {
+        let Some(prepared) = super::outgoing::process_outgoing_image(&path, false) else {
+            status_toast(&core, "Could not read that photo", true);
+            return;
+        };
+        let (bytes, mime, extension) = if prepared.encoded.is_some() {
+            (
+                prepared.encoded.clone().unwrap_or_default(),
+                "image/jpeg".to_owned(),
+                "jpg".to_owned(),
+            )
+        } else {
+            let bytes = match tokio::fs::read(&path).await {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    status_toast(&core, "Could not read that photo", true);
+                    return;
+                }
+            };
+            let extension = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_ascii_lowercase)
+                .filter(|ext| !ext.is_empty())
+                .unwrap_or_else(|| "jpg".to_owned());
+            (
+                bytes,
+                super::outgoing::mime_for(&path, kind).to_owned(),
+                extension,
+            )
+        };
+        (
+            bytes,
+            mime,
+            Some(prepared.width),
+            Some(prepared.height),
+            Some(prepared.thumbnail),
+            extension,
+        )
+    } else {
+        let bytes = match tokio::fs::read(&path).await {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                status_toast(&core, "Could not read that video", true);
+                return;
+            }
+        };
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .filter(|ext| !ext.is_empty())
+            .unwrap_or_else(|| "mp4".to_owned());
+        let thumbnail = super::outgoing::generate_jpeg_thumbnail(
+            &path,
+            super::outgoing::THUMBNAIL_MAX_SIDE,
+        );
+        (
+            bytes,
+            super::outgoing::mime_for(&path, kind).to_owned(),
+            None,
+            None,
+            thumbnail,
+            extension,
+        )
+    };
+    let cached = core.status_media_path(&local_id, &extension);
+    let cached = if tokio::fs::create_dir_all(&core.media_dir).await.is_ok()
+        && tokio::fs::write(&cached, &bytes).await.is_ok()
+    {
+        Some(cached)
+    } else {
+        None
+    };
+    let mut thumbnail_path = None;
+    if let (Some(cached), Some(thumb_bytes)) = (cached.as_ref(), thumbnail.as_ref())
+        && !thumb_bytes.is_empty()
+    {
+        let thumb_path = cached.with_extension("thumb.jpg");
+        if tokio::fs::write(&thumb_path, thumb_bytes).await.is_ok() {
+            thumbnail_path = Some(thumb_path);
+        }
+    }
+    let upload_type = if is_image {
+        MediaType::Image
+    } else {
+        MediaType::Video
+    };
+    let uploaded = tokio::time::timeout(
+        Duration::from_secs(180),
+        client.upload(bytes.clone(), upload_type, UploadOptions::new()),
+    )
+    .await;
+    let upload = match uploaded {
+        Ok(Ok(upload)) => upload,
+        Ok(Err(error)) => {
+            status_toast(&core, format!("Could not upload status media: {error}"), true);
+            return;
+        }
+        Err(_) => {
+            status_toast(&core, "Could not upload status media: timed out", true);
+            return;
+        }
+    };
+    let wa_id = match whatsapp_rust::MessageId::new(local_id.as_str()) {
+        Ok(id) => id,
+        Err(error) => {
+            status_toast(&core, format!("Could not post status: {error}"), true);
+            return;
+        }
+    };
+    let options = StatusSendOptions::default()
+        .with_privacy(privacy)
+        .with_message_id(wa_id);
+    let thumb_bytes = thumbnail.clone().unwrap_or_default();
+    let sent = if is_image {
+        tokio::time::timeout(
+            Duration::from_secs(90),
+            client.status().send_image(
+                upload,
+                thumb_bytes,
+                caption.as_deref(),
+                &recipients,
+                options,
+            ),
+        )
+        .await
+    } else {
+        tokio::time::timeout(
+            Duration::from_secs(90),
+            client.status().send_video(
+                upload,
+                thumb_bytes,
+                0,
+                caption.as_deref(),
+                &recipients,
+                options,
+            ),
+        )
+        .await
+    };
+    let result = match sent {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => {
+            status_toast(&core, format!("Could not post status: {error}"), true);
+            return;
+        }
+        Err(_) => {
+            status_toast(&core, "Could not post status: timed out", true);
+            return;
+        }
+    };
+    let final_id = if result.message_id.as_str().is_empty() {
+        local_id
+    } else {
+        MessageId::new(result.message_id.as_str())
+    };
+    let media = MediaMeta {
+        mime_type: mime,
+        size_bytes: Some(bytes.len() as u64),
+        width,
+        height,
+        local_path: cached,
+        thumbnail_path,
+        status: MediaStatus::Ready,
+        remote_ref: None,
+    };
+    let content = if is_image {
+        StatusContent::Image {
+            media,
+            caption: caption.clone(),
+        }
+    } else {
+        StatusContent::Video {
+            media,
+            caption: caption.clone(),
+            duration_secs: None,
+        }
+    };
+    let raw = whatsapp_rust::waproto::protobuf::Message::encode_to_vec(&*result.message);
+    let item = StatusItem {
+        id: final_id,
+        author: UserId::new(author),
+        author_name: "You".to_owned(),
+        wire_author: Some(wire_author),
+        outgoing: true,
+        timestamp: now(),
+        content,
+        viewed: true,
+        raw_proto: Some(raw.clone()),
+    };
+    if core
+        .checked(core.store.upsert_status(&item, Some(&raw)))
+        .is_some()
+    {
+        load_statuses(&core);
+        status_toast(&core, "Status posted", false);
+    }
+}
+
+fn status_media_ended(core: &Core, id: &MessageId, error: String) {
+    let _ = core.checked(core.store.update_status_media(
+        id,
+        MediaStatus::Failed(error),
+        None,
+    ));
+    load_statuses(core);
+}
+
+struct StatusFileWriter {
+    inner: std::fs::File,
+}
+
+impl Write for StatusFileWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl Seek for StatusFileWriter {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+impl DownloadWriter for StatusFileWriter {
+    fn truncate(&mut self, len: u64) -> std::io::Result<()> {
+        self.inner.set_len(len)
+    }
+}
+
+const STATUS_DOWNLOAD_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+async fn fetch_status_file(
+    client: &Client,
+    source: &dyn Downloadable,
+    path: &Path,
+) -> Result<(), String> {
+    let partial = path.with_extension("part");
+    let file = std::fs::File::create(&partial).map_err(|e| e.to_string())?;
+    let writer = StatusFileWriter { inner: file };
+    let cap = STATUS_DOWNLOAD_MAX_BYTES;
+    let download = tokio::time::timeout(
+        Duration::from_secs(180),
+        client.download_to_writer(
+            source,
+            writer,
+            DownloadLimits::new(cap + 64 * 1024, cap),
+        ),
+    )
+    .await;
+    let file = match download {
+        Ok(Ok(writer)) => writer.inner,
+        Ok(Err(error)) => {
+            let _ = tokio::fs::remove_file(&partial).await;
+            return Err(error.to_string());
+        }
+        Err(_) => {
+            let _ = tokio::fs::remove_file(&partial).await;
+            return Err("Download timed out".to_owned());
+        }
+    };
+    if let Err(error) = file.sync_all() {
+        let _ = tokio::fs::remove_file(&partial).await;
+        return Err(error.to_string());
+    }
+    drop(file);
+    tokio::fs::rename(&partial, path)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub async fn download_status_media(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    id: MessageId,
+) {
+    let since = now().saturating_sub(STATUS_TTL_SECS);
+    let Some(items) = core.checked(core.store.list_active_statuses(since)) else {
+        return;
+    };
+    let Some(item) = items.into_iter().find(|item| item.id == id) else {
+        load_statuses(&core);
+        return;
+    };
+    let Some(media) = item.content.media().cloned() else {
+        return;
+    };
+    if media.status == MediaStatus::Ready
+        && media
+            .local_path
+            .as_ref()
+            .is_some_and(|path| path.is_file())
+    {
+        load_statuses(&core);
+        return;
+    }
+    let path = media
+        .local_path
+        .clone()
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| core.status_media_path(&id, status_extension(&media.mime_type)));
+    if core.checked(core.store.update_status_media(
+        &id,
+        MediaStatus::Downloading(0.0),
+        None,
+    )) != Some(true)
+    {
+        return;
+    }
+    load_statuses(&core);
+    let Some(client) = client else {
+        status_media_ended(&core, &id, NOT_CONNECTED.to_owned());
+        return;
+    };
+    let Some(raw_bytes) = core.checked(core.store.get_status_raw_proto(&id)).flatten() else {
+        status_media_ended(
+            &core,
+            &id,
+            "The status media is no longer available".to_owned(),
+        );
+        return;
+    };
+    let raw = match whatsapp_rust::waproto::codec::message_decode(&raw_bytes) {
+        Ok(message) => message,
+        Err(_) => {
+            status_media_ended(
+                &core,
+                &id,
+                "The status media is no longer available".to_owned(),
+            );
+            return;
+        }
+    };
+    let Some(source) = downloadable(&raw) else {
+        status_media_ended(
+            &core,
+            &id,
+            "The status media is no longer available".to_owned(),
+        );
+        return;
+    };
+    if let Err(error) = tokio::fs::create_dir_all(&core.media_dir).await {
+        status_media_ended(&core, &id, error.to_string());
+        return;
+    }
+    match fetch_status_file(&client, source, &path).await {
+        Ok(()) => {
+            let _ = core.checked(core.store.update_status_media(
+                &id,
+                MediaStatus::Ready,
+                Some(&path),
+            ));
+            load_statuses(&core);
+        }
+        Err(error) => status_media_ended(&core, &id, error),
+    }
+}
+
+pub async fn mark_status_viewed(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    id: MessageId,
+    author: UserId,
+) {
+    let since = now().saturating_sub(STATUS_TTL_SECS);
+    let item = core
+        .checked(core.store.list_active_statuses(since))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|item| item.id == id);
+    let Some(item) = item else {
+        load_statuses(&core);
+        return;
+    };
+    let changed = core.checked(core.store.mark_status_viewed(&id)) == Some(true);
+    if changed {
+        load_statuses(&core);
+    }
+    if item.outgoing || item.viewed {
+        return;
+    }
+    let Some(client) = client else {
+        return;
+    };
+    let sender = item
+        .wire_author
+        .as_deref()
+        .and_then(jid::parse)
+        .or_else(|| jid::parse(author.as_str()));
+    let status_jid = Jid::status_broadcast();
+    if let Err(error) = client
+        .mark_as_read(&status_jid, sender.as_ref(), &[id.as_str()])
+        .await
+    {
+        tracing::debug!(%error, "could not send status read receipt");
+    }
+}
+
+pub async fn set_status_muted(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    user: UserId,
+    muted: bool,
+) {
+    let canonical = core.canonical_str(user.as_str());
+    let user = UserId::new(canonical);
+    if core
+        .checked(core.store.set_status_muted(&user, muted))
+        .is_some()
+    {
+        load_statuses(&core);
+    }
+    let Some(client) = client else {
+        status_toast(
+            &core,
+            format!("Could not update status mute: {NOT_CONNECTED}"),
+            true,
+        );
+        return;
+    };
+    let Ok(address) = jid_of(user.as_str()) else {
+        status_toast(&core, "Invalid contact address", true);
+        return;
+    };
+    match client
+        .chat_actions()
+        .set_user_status_mute(&address, muted)
+        .await
+    {
+        Ok(()) => status_toast(
+            &core,
+            if muted {
+                "Status muted"
+            } else {
+                "Status unmuted"
+            },
+            false,
+        ),
+        Err(error) => status_toast(&core, format!("Could not update status mute: {error}"), true),
+    }
+}
+
+pub async fn react_to_status(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    id: MessageId,
+    author: UserId,
+    emoji: String,
+) {
+    let emoji = emoji.trim().to_owned();
+    if emoji.is_empty() {
+        status_toast(&core, "Choose a reaction", true);
+        return;
+    }
+    let Some(client) = client else {
+        status_toast(
+            &core,
+            format!("Could not react to status: {NOT_CONNECTED}"),
+            true,
+        );
+        return;
+    };
+    let since = now().saturating_sub(STATUS_TTL_SECS);
+    let item = core
+        .checked(core.store.list_active_statuses(since))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|item| item.id == id);
+    let Some(item) = item else {
+        status_toast(&core, "This status is no longer available", true);
+        return;
+    };
+    let Some(sender) = item
+        .wire_author
+        .as_deref()
+        .and_then(jid::parse)
+        .or_else(|| jid::parse(author.as_str()))
+    else {
+        status_toast(
+            &core,
+            "Could not react to status: the author is unavailable",
+            true,
+        );
+        return;
+    };
+    let Ok(wa_id) = whatsapp_rust::MessageId::new(id.as_str()) else {
+        status_toast(&core, "Could not react to status: invalid status id", true);
+        return;
+    };
+    let status_jid = Jid::status_broadcast();
+    let reference = match MessageRef::new(&status_jid, wa_id, Some(&sender), item.outgoing) {
+        Ok(reference) => reference,
+        Err(error) => {
+            status_toast(
+                &core,
+                format!("Could not react to status: {error}"),
+                true,
+            );
+            return;
+        }
+    };
+    match tokio::time::timeout(
+        Duration::from_secs(30),
+        client.send_reaction(&reference, &emoji),
+    )
+    .await
+    {
+        Ok(Ok(_)) => status_toast(&core, format!("Reacted {emoji}"), false),
+        Ok(Err(error)) => status_toast(&core, format!("Could not react to status: {error}"), true),
+        Err(_) => status_toast(&core, "Could not react to status: timed out", true),
+    }
+}
+
+pub async fn reply_to_status(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    id: MessageId,
+    author: UserId,
+    text: String,
+) {
+    let text = text.trim().to_owned();
+    if text.is_empty() {
+        status_toast(&core, "Write a reply first", true);
+        return;
+    }
+    let Some(client) = client else {
+        status_toast(
+            &core,
+            format!("Could not reply to status: {NOT_CONNECTED}"),
+            true,
+        );
+        return;
+    };
+    let since = now().saturating_sub(STATUS_TTL_SECS);
+    let item = core
+        .checked(core.store.list_active_statuses(since))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|item| item.id == id);
+    let Some(item) = item else {
+        status_toast(&core, "This status is no longer available", true);
+        return;
+    };
+    let Some(delivery) = super::outgoing::status_reply(&core, &author, &item, text) else {
+        status_toast(&core, "Could not reply to status", true);
+        return;
+    };
+    let chat = delivery.chat.clone();
+    let message_id = delivery.id.clone();
+    super::outgoing::deliver(core.clone(), Some(client), delivery).await;
+    if core
+        .get_message(&chat, &message_id)
+        .is_some_and(|message| message.receipt != ReceiptState::Failed)
+    {
+        status_toast(&core, "Reply sent", false);
+    }
+}
+
+pub async fn delete_own_status(core: Arc<Core>, client: Option<Arc<Client>>, id: MessageId) {
+    let since = now().saturating_sub(STATUS_TTL_SECS);
+    let item = core
+        .checked(core.store.list_active_statuses(since))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|item| item.id == id);
+    let Some(item) = item else {
+        status_toast(&core, "This status is no longer available", true);
+        return;
+    };
+    if !item.outgoing {
+        status_toast(&core, "You can only delete your own status", true);
+        return;
+    }
+    let Some(client) = client else {
+        status_toast(
+            &core,
+            format!("Could not delete status: {NOT_CONNECTED}"),
+            true,
+        );
+        return;
+    };
+    let (privacy, recipients) = status_send_audience(&core, &client);
+    if recipients.is_empty() {
+        status_toast(
+            &core,
+            "No recipients are available to revoke this status",
+            true,
+        );
+        return;
+    }
+    let Ok(wa_id) = whatsapp_rust::MessageId::new(id.as_str()) else {
+        status_toast(&core, "Could not delete status: invalid status id", true);
+        return;
+    };
+    let options = StatusSendOptions::default().with_privacy(privacy);
+    match tokio::time::timeout(
+        Duration::from_secs(60),
+        client.status().revoke(wa_id, &recipients, options),
+    )
+    .await
+    {
+        Ok(Ok(_)) => {
+            if core.checked(core.store.delete_status(&id)) == Some(true) {
+                load_statuses(&core);
+                status_toast(&core, "Status deleted", false);
+            }
+        }
+        Ok(Err(error)) => status_toast(&core, format!("Could not delete status: {error}"), true),
+        Err(_) => status_toast(&core, "Could not delete status: timed out", true),
+    }
+}
+
 #[cfg(test)]
 mod profile_tests {
     use super::*;
@@ -5818,5 +6817,351 @@ mod privacy_tests {
             BackendEvent::SettingsLoaded(settings) if !settings.keep_chats_archived
         )));
         assert!(!core.privacy_settings().loaded);
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+    use crate::bridge;
+    use crate::storage::{ChatStore, SqliteChatStore};
+    use whatsapp_rust::waproto::protobuf::EnumValue;
+
+    type PrivacyAction = wa::sync_action_value::StatusPrivacyAction;
+    type Mode = wa::sync_action_value::status_privacy_action::StatusDistributionMode;
+
+    fn privacy_action(mode: Option<Mode>, listed: &[&str]) -> PrivacyAction {
+        let mut action = PrivacyAction::default();
+        action.mode = mode.map(EnumValue::from);
+        action.user_jid = listed.iter().map(|jid| (*jid).to_owned()).collect();
+        action
+    }
+
+    #[test]
+    fn status_recipients_filter_allow_deny_and_canonical_aliases() {
+        let contacts = vec![
+            "15550001111@s.whatsapp.net".to_owned(),
+            "15550002222@s.whatsapp.net".to_owned(),
+            "999@lid".to_owned(),
+            "status@broadcast".to_owned(),
+        ];
+        let own = Some("15559999999@s.whatsapp.net");
+        let canonical = |raw: &str| match raw {
+            "999@lid" => "15550009999@s.whatsapp.net".to_owned(),
+            other => other.to_owned(),
+        };
+        let (privacy, recipients) = status_recipients(own, &contacts, None, &canonical);
+        assert_eq!(privacy, StatusPrivacySetting::Contacts);
+        assert_eq!(
+            recipients,
+            vec![
+                "15559999999@s.whatsapp.net".to_owned(),
+                "15550001111@s.whatsapp.net".to_owned(),
+                "15550002222@s.whatsapp.net".to_owned(),
+                "15550009999@s.whatsapp.net".to_owned(),
+            ]
+        );
+
+        let allow = privacy_action(
+            Some(Mode::ALLOW_LIST),
+            &["15550001111@s.whatsapp.net", "999@lid"],
+        );
+        let (privacy, recipients) = status_recipients(own, &contacts, Some(&allow), &canonical);
+        assert_eq!(privacy, StatusPrivacySetting::AllowList);
+        assert_eq!(
+            recipients,
+            vec![
+                "15559999999@s.whatsapp.net".to_owned(),
+                "15550001111@s.whatsapp.net".to_owned(),
+                "15550009999@s.whatsapp.net".to_owned(),
+            ]
+        );
+
+        let deny = privacy_action(Some(Mode::DENY_LIST), &["15550002222@s.whatsapp.net"]);
+        let (privacy, recipients) = status_recipients(own, &contacts, Some(&deny), &canonical);
+        assert_eq!(privacy, StatusPrivacySetting::DenyList);
+        assert!(recipients.contains(&"15550001111@s.whatsapp.net".to_owned()));
+        assert!(recipients.contains(&"15550009999@s.whatsapp.net".to_owned()));
+        assert!(!recipients.contains(&"15550002222@s.whatsapp.net".to_owned()));
+
+        let close_friends = privacy_action(
+            Some(Mode::CLOSE_FRIENDS),
+            &["15550002222@s.whatsapp.net"],
+        );
+        let (privacy, recipients) =
+            status_recipients(own, &contacts, Some(&close_friends), &canonical);
+        assert_eq!(privacy, StatusPrivacySetting::AllowList);
+        assert_eq!(
+            recipients,
+            vec![
+                "15559999999@s.whatsapp.net".to_owned(),
+                "15550002222@s.whatsapp.net".to_owned(),
+            ]
+        );
+
+        let mut unknown = privacy_action(None, &["15550001111@s.whatsapp.net"]);
+        unknown.mode = Some(EnumValue::from(99));
+        let (privacy, recipients) = status_recipients(own, &contacts, Some(&unknown), &canonical);
+        assert_eq!(privacy, StatusPrivacySetting::AllowList);
+        assert_eq!(
+            recipients,
+            vec![
+                "15559999999@s.whatsapp.net".to_owned(),
+                "15550001111@s.whatsapp.net".to_owned(),
+            ]
+        );
+    }
+
+    fn status_core() -> (Arc<Core>, Arc<SqliteChatStore>, bridge::AppBridge) {
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let (app, worker) = bridge::channel(None);
+        let core = Arc::new(Core::new(
+            store.clone(),
+            worker.sink(),
+            std::env::temp_dir().join("whatsapp-rune-status-tests"),
+        ));
+        core.set_own(
+            jid::parse("15559999999@s.whatsapp.net").as_ref(),
+            None,
+        );
+        (core, store, app)
+    }
+
+    fn item(
+        id: &str,
+        author: &str,
+        timestamp: i64,
+        outgoing: bool,
+        viewed: bool,
+    ) -> StatusItem {
+        StatusItem {
+            id: MessageId::new(id),
+            author: UserId::new(author),
+            author_name: "Item".into(),
+            wire_author: Some(author.to_owned()),
+            outgoing,
+            timestamp,
+            content: StatusContent::Text {
+                text: format!("status {id}"),
+                background_argb: 0xFF1E6E4F,
+                font: 0,
+            },
+            viewed,
+            raw_proto: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn load_statuses_groups_orders_prunes_and_resolves_contacts() {
+        let (core, store, app) = status_core();
+        let own = "15559999999@s.whatsapp.net";
+        let ana = "15550001111@s.whatsapp.net";
+        let bob = "15550002222@s.whatsapp.net";
+        let mia = "15550003333@s.whatsapp.net";
+        let dave = "15550004444@s.whatsapp.net";
+        let avatar = PathBuf::from("/tmp/ana-avatar.jpg");
+        store
+            .upsert_contact(&ContactInfo {
+                id: UserId::new(ana),
+                name: Some("Ana Lovelace".into()),
+                push_name: Some("Ana".into()),
+                phone: Some("15550001111".into()),
+                about: None,
+                avatar_path: Some(avatar.clone()),
+            })
+            .unwrap();
+        store
+            .upsert_contact(&ContactInfo {
+                id: UserId::new(bob),
+                name: None,
+                push_name: Some("Bobby".into()),
+                phone: Some("15550002222".into()),
+                about: None,
+                avatar_path: None,
+            })
+            .unwrap();
+        let now = now();
+        store
+            .upsert_status(
+                &item("own-1", own, now - 500, true, true),
+                Some(&[1]),
+            )
+            .unwrap();
+        store
+            .upsert_status(&item("ana-2", ana, now - 100, false, false), None)
+            .unwrap();
+        store
+            .upsert_status(&item("ana-1", ana, now - 300, false, false), None)
+            .unwrap();
+        store
+            .upsert_status(&item("bob-1", bob, now - 200, false, true), None)
+            .unwrap();
+        store
+            .upsert_status(&item("mia-1", mia, now - 900, false, false), None)
+            .unwrap();
+        store
+            .upsert_status(&item("dave-old", dave, now - STATUS_TTL_SECS - 10, false, false), None)
+            .unwrap();
+        store
+            .set_status_muted(&UserId::new(mia), true)
+            .unwrap();
+        load_statuses(&core);
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        let groups = events
+            .into_iter()
+            .find_map(|event| match event {
+                BackendEvent::StatusesLoaded(groups) => Some(groups),
+                _ => None,
+            })
+            .expect("statuses loaded");
+        assert_eq!(
+            groups
+                .iter()
+                .map(|group| group.author.as_str())
+                .collect::<Vec<_>>(),
+            [own, ana, bob, mia]
+        );
+        assert!(groups[0].is_own);
+        assert_eq!(groups[0].unviewed_count, 0);
+        let ana_group = &groups[1];
+        assert_eq!(ana_group.author_name, "Ana Lovelace");
+        assert_eq!(ana_group.avatar_path.as_deref(), Some(avatar.as_path()));
+        assert_eq!(ana_group.unviewed_count, 2);
+        assert_eq!(
+            ana_group
+                .items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ana-1", "ana-2"]
+        );
+        assert_eq!(ana_group.latest_timestamp, now - 100);
+        assert_eq!(groups[2].author_name, "Bobby");
+        assert_eq!(groups[2].unviewed_count, 0);
+        assert!(groups[3].muted);
+        assert_eq!(groups[3].unviewed_count, 1);
+        assert!(store
+            .list_active_statuses(0)
+            .unwrap()
+            .iter()
+            .all(|item| item.id.as_str() != "dave-old"));
+
+        let first_ana = ana_group.items[0].clone();
+        mark_status_viewed(
+            core,
+            None,
+            first_ana.id.clone(),
+            first_ana.author.clone(),
+        )
+        .await;
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        let updated = events
+            .into_iter()
+            .rev()
+            .find_map(|event| match event {
+                BackendEvent::StatusesLoaded(groups) => Some(groups),
+                _ => None,
+            })
+            .expect("statuses reloaded");
+        let ana = updated
+            .iter()
+            .find(|group| group.author.as_str() == ana)
+            .unwrap();
+        assert_eq!(ana.unviewed_count, 1);
+        assert!(ana.items[0].viewed);
+    }
+
+    #[tokio::test]
+    async fn download_status_media_offline_marks_media_failed_and_emits_statuses() {
+        let (core, store, app) = status_core();
+        let author = "15550001111@s.whatsapp.net";
+        let status = StatusItem {
+            id: MessageId::new("img-1"),
+            author: UserId::new(author),
+            author_name: "Ana".into(),
+            wire_author: Some(author.into()),
+            outgoing: false,
+            timestamp: now(),
+            content: StatusContent::Image {
+                media: MediaMeta {
+                    mime_type: "image/jpeg".into(),
+                    ..MediaMeta::default()
+                },
+                caption: Some("Photo".into()),
+            },
+            viewed: false,
+            raw_proto: None,
+        };
+        store.upsert_status(&status, Some(&[1, 2, 3])).unwrap();
+        app.drain_events(&mut Vec::new());
+        download_status_media(core, None, status.id.clone()).await;
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        let failed = events
+            .into_iter()
+            .rev()
+            .find_map(|event| match event {
+                BackendEvent::StatusesLoaded(groups) => groups
+                    .into_iter()
+                    .flat_map(|group| group.items)
+                    .find(|item| item.id == status.id)
+                    .and_then(|item| item.content.media().map(|media| media.status.clone())),
+                _ => None,
+            })
+            .expect("status media updated");
+        assert_eq!(failed, MediaStatus::Failed(NOT_CONNECTED.to_owned()));
+        let stored = store.list_active_statuses(0).unwrap();
+        assert_eq!(
+            stored[0].content.media().unwrap().status,
+            MediaStatus::Failed(NOT_CONNECTED.to_owned())
+        );
+    }
+
+    #[test]
+    fn status_reply_quotes_status_in_a_direct_chat() {
+        let (core, store, _app) = status_core();
+        let ana = "15550001111@s.whatsapp.net";
+        let status = StatusItem {
+            id: MessageId::new("status-1"),
+            author: UserId::new(ana),
+            author_name: "Ana Lovelace".into(),
+            wire_author: Some("999@lid".into()),
+            outgoing: false,
+            timestamp: now(),
+            content: StatusContent::Text {
+                text: "Hello status".into(),
+                background_argb: 0xFF1E6E4F,
+                font: 0,
+            },
+            viewed: false,
+            raw_proto: None,
+        };
+        let delivery = super::super::outgoing::status_reply(
+            &core,
+            &UserId::new(ana),
+            &status,
+            "Looks great".into(),
+        )
+        .expect("reply delivery");
+        let context = delivery.message.context_info().unwrap();
+        assert_eq!(context.remote_jid.as_deref(), Some("status@broadcast"));
+        assert_eq!(context.stanza_id.as_deref(), Some("status-1"));
+        assert_eq!(context.participant.as_deref(), Some("999@lid"));
+        assert!(context.quoted_message.as_option().is_some());
+        let chat = ChatId::new(ana);
+        let stored = store
+            .get_message(&chat, &delivery.id)
+            .unwrap()
+            .expect("stored reply");
+        assert_eq!(stored.chat_id, chat);
+        assert!(stored.outgoing);
+        assert_eq!(stored.receipt, ReceiptState::Pending);
+        let quoted = stored.reply_to.unwrap();
+        assert_eq!(quoted.message_id, MessageId::new("status-1"));
+        assert_eq!(quoted.sender_name, "Ana Lovelace");
+        assert_eq!(quoted.preview, "Hello status");
+        assert_eq!(quoted.remote_jid, Some(ChatId::new("status@broadcast")));
     }
 }

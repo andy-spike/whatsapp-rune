@@ -19,6 +19,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod starred;
 pub mod state;
+pub mod status;
 pub mod typo;
 pub mod widgets;
 

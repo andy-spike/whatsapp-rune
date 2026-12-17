@@ -9,8 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::domain::{
     AppSettings, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, GroupInfo, MediaStatus,
     MessageCursor, MessageId, MessageItem, MessageReceiptEntry, Reaction, ReceiptState, SearchHit,
-    SearchMediaFilter,
-    UserId,
+    SearchMediaFilter, StatusItem, UserId,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -335,6 +334,43 @@ pub trait ChatStore: Send + Sync {
     fn upsert_group(&self, group: &GroupInfo) -> Result<()>;
     fn get_group(&self, id: &ChatId) -> Result<Option<GroupInfo>>;
     fn list_common_groups(&self, user: &UserId) -> Result<Vec<GroupInfo>>;
+
+    fn upsert_status(&self, item: &StatusItem, raw_proto: Option<&[u8]>) -> Result<()> {
+        let _ = (item, raw_proto);
+        Ok(())
+    }
+    fn delete_status(&self, id: &MessageId) -> Result<bool> {
+        let _ = id;
+        Ok(false)
+    }
+    fn list_active_statuses(&self, since_ts: i64) -> Result<Vec<StatusItem>> {
+        let _ = since_ts;
+        Ok(Vec::new())
+    }
+    fn mark_status_viewed(&self, id: &MessageId) -> Result<bool> {
+        let _ = id;
+        Ok(false)
+    }
+    fn set_status_muted(&self, user: &UserId, muted: bool) -> Result<()> {
+        let _ = (user, muted);
+        Ok(())
+    }
+    fn list_muted_status_users(&self) -> Result<Vec<UserId>> {
+        Ok(Vec::new())
+    }
+    fn get_status_raw_proto(&self, id: &MessageId) -> Result<Option<Vec<u8>>> {
+        let _ = id;
+        Ok(None)
+    }
+    fn update_status_media(
+        &self,
+        id: &MessageId,
+        status: MediaStatus,
+        local_path: Option<&Path>,
+    ) -> Result<bool> {
+        let _ = (id, status, local_path);
+        Ok(false)
+    }
 
     fn update_media(
         &self,

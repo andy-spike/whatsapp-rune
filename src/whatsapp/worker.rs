@@ -214,6 +214,7 @@ struct Worker {
     generation: u64,
     tasks: JoinSet<()>,
     downloads: Downloads,
+    status_downloads: Arc<Mutex<HashSet<MessageId>>>,
     remote_history_in_flight: Arc<Mutex<HashMap<ChatId, RemoteHistoryRequest>>>,
     avatar_checked: Arc<Mutex<HashSet<(ChatId, bool)>>>,
     avatar_in_flight: Arc<Mutex<HashSet<(ChatId, bool)>>>,
@@ -241,6 +242,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     core.load_chats(ChatFilter::Archived);
     core.load_chats(ChatFilter::Locked);
     core.emit_labels();
+    actions::load_statuses(&core);
 
     let (signals, mut signal_rx) = mpsc::unbounded_channel();
     let mut worker = Worker {
@@ -251,6 +253,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         generation: 0,
         tasks: JoinSet::new(),
         downloads: Downloads::default(),
+        status_downloads: Arc::new(Mutex::new(HashSet::new())),
         remote_history_in_flight: Arc::new(Mutex::new(HashMap::new())),
         avatar_checked: Arc::new(Mutex::new(HashSet::new())),
         avatar_in_flight: Arc::new(Mutex::new(HashSet::new())),
@@ -384,6 +387,7 @@ fn event_addresses(event: &Event) -> Vec<&whatsapp_rust::Jid> {
         Event::StarUpdate(u) => addresses.push(&u.chat_jid),
         Event::DeleteMessageForMeUpdate(u) => addresses.push(&u.chat_jid),
         Event::PictureUpdate(u) => addresses.push(&u.jid),
+        Event::UserStatusMuteUpdate(u) => addresses.push(&u.jid),
         Event::ContactUpdate(u) => addresses.push(&u.jid),
         Event::ContactRemoved(u) => addresses.push(&u.jid),
         Event::ServerAck(u) => {
@@ -812,6 +816,7 @@ impl Worker {
         lock(&self.avatar_checked).clear();
         lock(&self.avatar_in_flight).clear();
         lock(&self.group_info_in_flight).clear();
+        lock(&self.status_downloads).clear();
         drop(outbox);
         if !drain
             || tokio::time::timeout(OUTBOX_DRAIN_TIMEOUT, &mut outbox_task)
@@ -891,6 +896,7 @@ impl Worker {
                     self.queue_avatar(chat, true, false);
                 }
                 self.queue_missing_avatars(ChatFilter::All);
+                actions::load_statuses(&self.core);
                 self.tasks.spawn(actions::load_labels(
                     self.core.clone(),
                     Some(client.clone()),
@@ -1263,6 +1269,56 @@ impl Worker {
                 message_id,
                 favorite,
             )),
+            UiCommand::LoadStatuses => {
+                let read_core = core.clone();
+                self.spawn_blocking_read(move || actions::load_statuses(&read_core));
+            }
+            UiCommand::MarkStatusViewed { id, author } => {
+                self.tasks
+                    .spawn(actions::mark_status_viewed(core, client, id, author));
+            }
+            UiCommand::DownloadStatusMedia { id } => {
+                if lock(&self.status_downloads).insert(id.clone()) {
+                    let downloads = self.status_downloads.clone();
+                    self.tasks.spawn(async move {
+                        actions::download_status_media(core, client, id.clone()).await;
+                        lock(&downloads).remove(&id);
+                    });
+                }
+            }
+            UiCommand::SetStatusMuted { user, muted } => {
+                self.tasks
+                    .spawn(actions::set_status_muted(core, client, user, muted));
+            }
+            UiCommand::ReactToStatus { id, author, emoji } => {
+                self.tasks
+                    .spawn(actions::react_to_status(core, client, id, author, emoji));
+            }
+            UiCommand::ReplyToStatus { id, author, text } => {
+                self.tasks
+                    .spawn(actions::reply_to_status(core, client, id, author, text));
+            }
+            UiCommand::PostTextStatus {
+                text,
+                background_argb,
+                font,
+            } => {
+                self.tasks.spawn(actions::post_text_status(
+                    core,
+                    client,
+                    text,
+                    background_argb,
+                    font,
+                ));
+            }
+            UiCommand::PostMediaStatus { path, caption } => {
+                self.tasks
+                    .spawn(actions::post_media_status(core, client, path, caption));
+            }
+            UiCommand::DeleteOwnStatus { id } => {
+                self.tasks
+                    .spawn(actions::delete_own_status(core, client, id));
+            }
 
             UiCommand::SendText {
                 chat,

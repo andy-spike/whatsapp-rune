@@ -1084,6 +1084,98 @@ impl TextStatusDuration {
     }
 }
 
+pub const STATUS_TTL_SECS: i64 = 86_400;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum StatusContent {
+    Text {
+        text: String,
+        background_argb: u32,
+        font: i32,
+    },
+    Image {
+        media: MediaMeta,
+        caption: Option<String>,
+    },
+    Video {
+        media: MediaMeta,
+        caption: Option<String>,
+        duration_secs: Option<u32>,
+    },
+}
+
+impl StatusContent {
+    pub fn media(&self) -> Option<&MediaMeta> {
+        match self {
+            Self::Image { media, .. } | Self::Video { media, .. } => Some(media),
+            Self::Text { .. } => None,
+        }
+    }
+
+    pub fn media_mut(&mut self) -> Option<&mut MediaMeta> {
+        match self {
+            Self::Image { media, .. } | Self::Video { media, .. } => Some(media),
+            Self::Text { .. } => None,
+        }
+    }
+
+    pub fn caption(&self) -> Option<&str> {
+        match self {
+            Self::Image { caption, .. } | Self::Video { caption, .. } => {
+                caption.as_deref().filter(|text| !text.trim().is_empty())
+            }
+            Self::Text { .. } => None,
+        }
+    }
+
+    pub fn preview(&self) -> String {
+        match self {
+            Self::Text { text, .. } => text.split_whitespace().collect::<Vec<_>>().join(" "),
+            Self::Image { caption, .. } => caption
+                .clone()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or_else(|| "Photo".to_owned()),
+            Self::Video { caption, .. } => caption
+                .clone()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or_else(|| "Video".to_owned()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StatusItem {
+    pub id: MessageId,
+    pub author: UserId,
+    pub author_name: String,
+    #[serde(default)]
+    pub wire_author: Option<String>,
+    pub outgoing: bool,
+    pub timestamp: i64,
+    pub content: StatusContent,
+    pub viewed: bool,
+    #[serde(default, skip_serializing)]
+    pub raw_proto: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StatusAuthorGroup {
+    pub author: UserId,
+    pub author_name: String,
+    pub avatar_path: Option<PathBuf>,
+    pub is_own: bool,
+    pub muted: bool,
+    pub items: Vec<StatusItem>,
+    pub latest_timestamp: i64,
+    pub unviewed_count: usize,
+}
+
+impl StatusAuthorGroup {
+    pub fn first_unviewed(&self) -> Option<&StatusItem> {
+        self.items.iter().find(|item| !item.viewed)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactInfo {
     pub id: UserId,

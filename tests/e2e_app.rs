@@ -14,7 +14,8 @@ use whatsapp_rune::domain::{
     CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, GroupInfo,
     GroupJoinRequest, GroupParticipant, GroupParticipantAction, MediaMeta, MediaStatus, Mention,
     MessageId, MessageItem, MessageKind, OwnProfile, PrivacyScope, PrivacySettingKind,
-    PrivacySettings, Reaction, ReceiptState, SearchMediaFilter, TextStatusDuration,
+    PrivacySettings, Reaction, ReceiptState, SearchMediaFilter, StatusAuthorGroup, StatusContent,
+    StatusItem, TextStatusDuration,
     ThemePreference, UserId,
 };
 use whatsapp_rune::media::{MediaError, open_externally};
@@ -2088,4 +2089,274 @@ fn chat_lock_passcode_gate_and_label_dialogs_work_in_the_ui() {
     assert!(has(&rt, "chat-label-new-input"));
     click(&mut rt, "chat-labels-close");
     assert!(!has(&rt, "chat-labels-dialog"));
+}
+
+fn e2e_status_group(
+    author: &str,
+    name: &str,
+    is_own: bool,
+    muted: bool,
+    items: Vec<StatusItem>,
+) -> StatusAuthorGroup {
+    let unviewed_count = if is_own {
+        0
+    } else {
+        items.iter().filter(|item| !item.viewed).count()
+    };
+    let latest_timestamp = items.iter().map(|item| item.timestamp).max().unwrap_or(0);
+    StatusAuthorGroup {
+        author: UserId::new(author),
+        author_name: name.into(),
+        avatar_path: None,
+        is_own,
+        muted,
+        items,
+        latest_timestamp,
+        unviewed_count,
+    }
+}
+
+fn e2e_status_item(
+    id: &str,
+    author: &str,
+    name: &str,
+    outgoing: bool,
+    timestamp: i64,
+    viewed: bool,
+    content: StatusContent,
+) -> StatusItem {
+    StatusItem {
+        id: MessageId::new(id),
+        author: UserId::new(author),
+        author_name: name.into(),
+        wire_author: Some(author.into()),
+        outgoing,
+        timestamp,
+        content,
+        viewed,
+        raw_proto: None,
+    }
+}
+
+#[test]
+fn status_sidebar_viewer_react_reply_and_post_dialog_work_end_to_end() {
+    use whatsapp_rune::ui::status::STATUS_COLORS;
+    const OWN: &str = "15550000000@s.whatsapp.net";
+    const BOB: &str = "15551230002@s.whatsapp.net";
+    const MIA: &str = "15551230003@s.whatsapp.net";
+    let now = 1_700_000_100i64;
+    let mut s = linked(vec![]);
+    s.own_user_id = Some(UserId::new(OWN));
+    s.contacts.insert(
+        UserId::new(ADA),
+        ContactInfo {
+            id: UserId::new(ADA),
+            name: Some("Ada Lovelace".into()),
+            push_name: None,
+            phone: Some("15551230001".into()),
+            about: None,
+            avatar_path: None,
+        },
+    );
+    s.statuses = vec![
+        e2e_status_group(
+            OWN,
+            "You",
+            true,
+            false,
+            vec![e2e_status_item(
+                "own-1",
+                OWN,
+                "You",
+                true,
+                now - 600,
+                true,
+                StatusContent::Text {
+                    text: "My update".into(),
+                    background_argb: STATUS_COLORS[0],
+                    font: 0,
+                },
+            )],
+        ),
+        e2e_status_group(
+            ADA,
+            "Ada Lovelace",
+            false,
+            false,
+            vec![
+                e2e_status_item(
+                    "ada-1",
+                    ADA,
+                    "Ada Lovelace",
+                    false,
+                    now - 300,
+                    false,
+                    StatusContent::Text {
+                        text: "First story".into(),
+                        background_argb: STATUS_COLORS[1],
+                        font: 2,
+                    },
+                ),
+                e2e_status_item(
+                    "ada-2",
+                    ADA,
+                    "Ada Lovelace",
+                    false,
+                    now - 120,
+                    true,
+                    StatusContent::Text {
+                        text: "Second story".into(),
+                        background_argb: STATUS_COLORS[2],
+                        font: 0,
+                    },
+                ),
+            ],
+        ),
+        e2e_status_group(
+            BOB,
+            "Bob Martínez",
+            false,
+            false,
+            vec![e2e_status_item(
+                "bob-1",
+                BOB,
+                "Bob Martínez",
+                false,
+                now - 60,
+                false,
+                StatusContent::Image {
+                    media: MediaMeta {
+                        mime_type: "image/jpeg".into(),
+                        status: MediaStatus::NotDownloaded,
+                        ..MediaMeta::default()
+                    },
+                    caption: Some("Sunset".into()),
+                },
+            )],
+        ),
+        e2e_status_group(
+            MIA,
+            "Mia Chen",
+            false,
+            true,
+            vec![e2e_status_item(
+                "mia-1",
+                MIA,
+                "Mia Chen",
+                false,
+                now - 500,
+                false,
+                StatusContent::Text {
+                    text: "Muted story".into(),
+                    background_argb: STATUS_COLORS[3],
+                    font: 0,
+                },
+            )],
+        ),
+    ];
+    s.statuses_loaded = true;
+    let mut rt = runtime(s);
+    assert!(has(&rt, "nav-status-dot"));
+    click(&mut rt, "nav-status");
+    assert!(has(&rt, "status-sidebar"));
+    assert!(has(&rt, "status-center"));
+    assert!(has(&rt, "status-own"));
+    assert!(has(&rt, "status-section-recent"));
+    assert!(has(&rt, &format!("status-row-{ADA}")));
+    assert!(has(&rt, &format!("status-row-{BOB}")));
+    assert!(!has(&rt, &format!("status-row-{MIA}")));
+    click(&mut rt, "status-muted-toggle");
+    assert!(has(&rt, &format!("status-row-{MIA}")));
+    assert!(has(&rt, &format!("status-unmute-{MIA}")));
+    click(&mut rt, &format!("status-unmute-{MIA}"));
+    assert!(commands(&mut rt).contains(&UiCommand::SetStatusMuted {
+        user: UserId::new(MIA),
+        muted: false,
+    }));
+
+    click(&mut rt, "status-center-post");
+    assert!(has(&rt, "status-post-dialog"));
+    rt.update(|s, _| {
+        s.status_post_dialog.as_mut().unwrap().text_input = TextEdit::new("Hello from status");
+    });
+    settle(&mut rt);
+    click(&mut rt, "status-color-4");
+    click(&mut rt, "status-font-2");
+    click(&mut rt, "status-post-submit");
+    assert!(commands(&mut rt).contains(&UiCommand::PostTextStatus {
+        text: "Hello from status".into(),
+        background_argb: STATUS_COLORS[4],
+        font: 2,
+    }));
+    assert!(!has(&rt, "status-post-dialog"));
+
+    click(&mut rt, "status-center-post");
+    click(&mut rt, "status-tab-media");
+    rt.update(|s, _| {
+        let dialog = s.status_post_dialog.as_mut().unwrap();
+        dialog.media_path = Some(PathBuf::from("/tmp/status-video.mp4"));
+        dialog.caption_input = TextEdit::new("Clip");
+    });
+    settle(&mut rt);
+    click(&mut rt, "status-post-submit");
+    assert!(commands(&mut rt).contains(&UiCommand::PostMediaStatus {
+        path: PathBuf::from("/tmp/status-video.mp4"),
+        caption: Some("Clip".into()),
+    }));
+
+    rt.state.dispatched_commands.clear();
+    click(&mut rt, &format!("status-row-{ADA}"));
+    assert!(has(&rt, "status-viewer"));
+    assert!(has(&rt, "status-progress"));
+    assert!(has(&rt, "status-text-body"));
+    assert_eq!(rt.state.status_viewer.as_ref().unwrap().item_index, 0);
+    assert!(commands(&mut rt).contains(&UiCommand::MarkStatusViewed {
+        id: MessageId::new("ada-1"),
+        author: UserId::new(ADA),
+    }));
+    click(&mut rt, "status-react-2");
+    assert!(commands(&mut rt).contains(&UiCommand::ReactToStatus {
+        id: MessageId::new("ada-1"),
+        author: UserId::new(ADA),
+        emoji: "😮".into(),
+    }));
+    rt.update(|s, _| {
+        s.status_viewer.as_mut().unwrap().reply_input = TextEdit::new("Love this!");
+    });
+    settle(&mut rt);
+    click(&mut rt, "status-reply-send");
+    assert!(commands(&mut rt).contains(&UiCommand::ReplyToStatus {
+        id: MessageId::new("ada-1"),
+        author: UserId::new(ADA),
+        text: "Love this!".into(),
+    }));
+    press(&mut rt, Key::Right, Mods::default());
+    assert_eq!(rt.state.status_viewer.as_ref().unwrap().item_index, 1);
+    press(&mut rt, Key::Right, Mods::default());
+    assert_eq!(
+        rt.state.status_viewer.as_ref().unwrap().author,
+        UserId::new(BOB)
+    );
+    assert!(has(&rt, "status-image"));
+    let next_commands = commands(&mut rt);
+    assert!(next_commands.contains(&UiCommand::DownloadStatusMedia {
+        id: MessageId::new("bob-1"),
+    }));
+    assert!(next_commands.contains(&UiCommand::MarkStatusViewed {
+        id: MessageId::new("bob-1"),
+        author: UserId::new(BOB),
+    }));
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!has(&rt, "status-viewer"));
+    assert!(!has(&rt, "nav-status-dot"));
+
+    click(&mut rt, "status-own");
+    assert!(has(&rt, "status-viewer"));
+    assert!(has(&rt, "status-delete"));
+    click(&mut rt, "status-delete");
+    assert!(commands(&mut rt).contains(&UiCommand::DeleteOwnStatus {
+        id: MessageId::new("own-1"),
+    }));
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!has(&rt, "status-viewer"));
 }

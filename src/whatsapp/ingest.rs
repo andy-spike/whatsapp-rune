@@ -24,7 +24,7 @@ use crate::domain::{
     AuthPrompt, ChatId, ChatKind, ChatLabel, ChatSummary, CommentItem, ConnectionState, EventRsvp,
     EventRsvpStatus, GroupParticipant, MessageId, Mention, MessageItem, MessageKind,
     NotificationPayload, PollOption, PollVote, PresenceState, QuotedMessage, Reaction,
-    ReceiptState, UserId,
+    ReceiptState, StatusItem, UserId,
 };
 use crate::storage::{HistoryExistingUpdate, PendingMutation, PendingMutationKind};
 
@@ -648,6 +648,16 @@ fn handle_app_state_event(core: &Core, event: &Event) {
             let cutoff = update.action.last_sticker_sent_ts.map(sync_ts_to_secs);
             let filehash = update.filehash.clone();
             core.update_sticker_catalog(|catalog| catalog.remove_recent(&filehash, cutoff));
+        }
+        Event::UserStatusMuteUpdate(update) => {
+            let user = UserId::new(core.canonical(&update.jid, None));
+            let muted = update.action.muted.unwrap_or(false);
+            if core
+                .checked(core.store.set_status_muted(&user, muted))
+                .is_some()
+            {
+                super::actions::load_statuses(core);
+            }
         }
         _ => {}
     }
@@ -1350,9 +1360,67 @@ fn undecryptable(core: &Core, event: &UndecryptableMessage) {
     }
 }
 
+fn status_message(core: &Core, inbound: &InboundMessage) {
+    let info = &inbound.info;
+    let source = &info.source;
+    if let Content::Revoke { target } = convert::classify(&inbound.message) {
+        if core
+            .checked(core.store.delete_status(&MessageId::new(target)))
+            == Some(true)
+        {
+            super::actions::load_statuses(core);
+        }
+        return;
+    }
+    let Some(mut content) = convert::status_content(&inbound.message) else {
+        return;
+    };
+    if let Some(alt) = &source.sender_alt {
+        core.learn(&source.sender, alt);
+    }
+    let from_me = source.is_from_me;
+    let author = core.canonical(&source.sender, source.sender_alt.as_ref());
+    let author_name = sender_name(core, &author, from_me, info.push_name.as_str());
+    let id = MessageId::new(info.id.as_str());
+    let (ts, _, _) = resolve_inbound_timestamp(inbound);
+    let ts = if ts > 0 { ts } else { now() };
+    if let Some(thumbnail) = convert::thumbnail(&inbound.message) {
+        let path = core.status_media_path(&id, "jpg").with_extension("thumb.jpg");
+        if std::fs::create_dir_all(&core.media_dir)
+            .and_then(|()| std::fs::write(&path, thumbnail))
+            .is_ok()
+            && let Some(media) = content.media_mut()
+        {
+            media.thumbnail_path = Some(path);
+        }
+    }
+    let raw_bytes = inbound.message.get_base_message().encode_to_vec();
+    let item = StatusItem {
+        id,
+        author: UserId::new(author),
+        author_name,
+        wire_author: Some(source.sender.to_non_ad_string()),
+        outgoing: from_me,
+        timestamp: ts,
+        content,
+        viewed: from_me,
+        raw_proto: None,
+    };
+    if core
+        .checked(core.store.upsert_status(&item, Some(&raw_bytes)))
+        .is_some()
+    {
+        super::actions::load_statuses(core);
+    }
+}
+
 fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> {
     let info = &inbound.info;
     let source = &info.source;
+    if source.chat.is_status_broadcast() {
+        status_message(core, inbound);
+        return None;
+    }
     if !jid::is_chat(&source.chat) {
         return None;
     }

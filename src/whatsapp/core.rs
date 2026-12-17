@@ -1159,6 +1159,10 @@ impl Core {
         self.media_dir.join(format!("{stem}.{extension}"))
     }
 
+    pub fn status_media_path(&self, id: &MessageId, extension: &str) -> PathBuf {
+        self.media_path(&ChatId::new("status@broadcast"), id, extension)
+    }
+
     pub fn avatar_path(&self, chat: &ChatId, pic_id: &str) -> PathBuf {
         let stem = cache_hash("avatar", chat.as_str(), pic_id);
         self.media_dir.join("avatars").join(format!("{stem}.jpg"))

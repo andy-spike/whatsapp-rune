@@ -2,7 +2,7 @@ use whatsapp_rust::prelude::{MessageExt, wa};
 
 use crate::domain::{
     AppSettings, ChatSummary, EventRsvp, LinkPreview, MUTED_FOREVER, MediaMeta, MessageKind,
-    PollOption, PollVote, SharedContact, StickerSound, extract_vcard_phones,
+    PollOption, PollVote, SharedContact, StatusContent, StickerSound, extract_vcard_phones,
 };
 
 #[derive(Debug, PartialEq)]
@@ -37,6 +37,49 @@ pub enum Content {
 }
 
 pub const DEFAULT_PIN_DURATION_SECS: u32 = 7 * 86_400;
+pub const DEFAULT_STATUS_BACKGROUND: u32 = 0xFF1E6E4F;
+
+pub fn status_content(message: &wa::Message) -> Option<StatusContent> {
+    let base = message.get_base_message();
+    if let Some(m) = base.image_message.as_option() {
+        return Some(StatusContent::Image {
+            media: media(&m.mimetype, m.file_length, m.width, m.height, &m.direct_path),
+            caption: non_empty(&m.caption),
+        });
+    }
+    if let Some(m) = base
+        .video_message
+        .as_option()
+        .or_else(|| base.ptv_message.as_option())
+    {
+        return Some(StatusContent::Video {
+            media: media(&m.mimetype, m.file_length, m.width, m.height, &m.direct_path),
+            caption: non_empty(&m.caption),
+            duration_secs: m.seconds,
+        });
+    }
+    if let Some(ext) = base.extended_text_message.as_option()
+        && let Some(text) = non_empty(&ext.text)
+    {
+        return Some(StatusContent::Text {
+            text,
+            background_argb: ext.background_argb.unwrap_or(DEFAULT_STATUS_BACKGROUND),
+            font: ext.font.map_or(0, |font| font as i32),
+        });
+    }
+    if let Some(text) = base
+        .conversation
+        .as_deref()
+        .filter(|text| !text.is_empty())
+    {
+        return Some(StatusContent::Text {
+            text: text.to_owned(),
+            background_argb: DEFAULT_STATUS_BACKGROUND,
+            font: 0,
+        });
+    }
+    None
+}
 
 pub fn classify(message: &wa::Message) -> Content {
     use wa::message::protocol_message::Type;

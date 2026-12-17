@@ -9,7 +9,7 @@ use crate::domain::{
     GroupJoinRequest, GroupParticipantAction, MediaMeta, Mention, MessageCursor, MessageId,
     MessageItem, MessageReceiptEntry, NotificationPayload, OwnProfile, PresenceState,
     PrivacyScope, PrivacySettingKind, PrivacySettings, ReceiptState, SearchHit, SearchMediaFilter,
-    StickerEntry, UserId,
+    StatusAuthorGroup, StickerEntry, UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -115,6 +115,41 @@ pub enum UiCommand {
         chat: ChatId,
         message_id: MessageId,
         favorite: bool,
+    },
+
+    LoadStatuses,
+    MarkStatusViewed {
+        id: MessageId,
+        author: UserId,
+    },
+    DownloadStatusMedia {
+        id: MessageId,
+    },
+    SetStatusMuted {
+        user: UserId,
+        muted: bool,
+    },
+    ReactToStatus {
+        id: MessageId,
+        author: UserId,
+        emoji: String,
+    },
+    ReplyToStatus {
+        id: MessageId,
+        author: UserId,
+        text: String,
+    },
+    PostTextStatus {
+        text: String,
+        background_argb: u32,
+        font: i32,
+    },
+    PostMediaStatus {
+        path: PathBuf,
+        caption: Option<String>,
+    },
+    DeleteOwnStatus {
+        id: MessageId,
     },
 
     SendText {
@@ -501,6 +536,7 @@ pub enum BackendEvent {
         messages: Vec<MessageItem>,
     },
     StickersLoaded(Vec<StickerEntry>),
+    StatusesLoaded(Vec<StatusAuthorGroup>),
     LabelsLoaded(Vec<ChatLabel>),
     ContactsLoaded(Vec<ContactInfo>),
     PresenceChanged {

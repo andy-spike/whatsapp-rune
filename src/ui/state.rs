@@ -10,7 +10,8 @@ use crate::domain::{
     CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, GroupInfo,
     GroupJoinRequest, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
     MessageReceiptEntry, OwnProfile, PresenceState, PrivacySettings, QuotedMessage, SearchHit,
-    SearchMediaFilter, StickerEntry, TextStatusDuration, UserId,
+    SearchMediaFilter, StatusAuthorGroup, StatusContent, StatusItem, StickerEntry,
+    TextStatusDuration, UserId,
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
@@ -20,6 +21,11 @@ const TOAST_WAKE_KEY: WakeKey = WakeKey::new(0x70A5_7E01);
 pub const HIGHLIGHT_HOLD_SECS: f64 = 1.6;
 const HIGHLIGHT_WAKE_KEY: WakeKey = WakeKey::new(0x4161_1E01);
 const PINNED_IMAGE_CAPACITY: usize = 256;
+const STATUS_VIEWER_WAKE_KEY: WakeKey = WakeKey::new(0x57A7_0501);
+pub const STATUS_DEFAULT_BACKGROUND: u32 = 0xFF1E6E4F;
+pub const STATUS_VIEWER_TEXT_SECS: f64 = 5.0;
+pub const STATUS_VIEWER_IMAGE_SECS: f64 = 5.0;
+pub const STATUS_VIEWER_VIDEO_SECS: f64 = 8.0;
 
 #[derive(Default)]
 pub struct ImagePinCache {
@@ -132,6 +138,29 @@ impl SettingsTab {
             Self::Account => "Account",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatusPostTab {
+    #[default]
+    Text,
+    Media,
+}
+
+pub struct StatusPostDialogState {
+    pub tab: StatusPostTab,
+    pub text_input: TextEdit,
+    pub background_argb: u32,
+    pub font: i32,
+    pub media_path: Option<PathBuf>,
+    pub caption_input: TextEdit,
+}
+
+pub struct StatusViewerState {
+    pub author: UserId,
+    pub item_index: usize,
+    pub paused: bool,
+    pub reply_input: TextEdit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -405,6 +434,14 @@ pub struct AppUiState {
     pub starred_chat: Option<ChatId>,
     pub starred_messages: Vec<MessageItem>,
     pub starred_loading: bool,
+    pub statuses: Vec<StatusAuthorGroup>,
+    pub statuses_loaded: bool,
+    pub status_muted_expanded: bool,
+    pub status_viewer: Option<StatusViewerState>,
+    pub status_viewer_progress: f32,
+    pub status_viewer_elapsed: f64,
+    pub status_viewer_last_tick: Option<f64>,
+    pub status_post_dialog: Option<StatusPostDialogState>,
 
     pub messages: HashMap<ChatId, Vec<MessageItem>>,
     pub messages_version: HashMap<ChatId, u64>,
@@ -596,6 +633,14 @@ impl Default for AppUiState {
             starred_chat: None,
             starred_messages: Vec::new(),
             starred_loading: false,
+            statuses: Vec::new(),
+            statuses_loaded: false,
+            status_muted_expanded: false,
+            status_viewer: None,
+            status_viewer_progress: 0.0,
+            status_viewer_elapsed: 0.0,
+            status_viewer_last_tick: None,
+            status_post_dialog: None,
             messages: HashMap::new(),
             messages_version: HashMap::new(),
             history_loaded: HashSet::new(),
@@ -1635,6 +1680,8 @@ impl AppUiState {
             || self.add_participants_dialog.is_some()
             || self.confirm_leave_group.is_some()
             || self.participant_menu.is_some()
+            || self.status_viewer.is_some()
+            || self.status_post_dialog.is_some()
     }
 
     pub fn open_gallery(&mut self, chat: ChatId) {
@@ -1812,7 +1859,115 @@ impl AppUiState {
         self.nav_section = section;
         if section == NavSection::Communities {
             self.dispatch(UiCommand::LoadCommunities);
+        } else if section == NavSection::Status {
+            self.dispatch(UiCommand::LoadStatuses);
         }
+    }
+
+    pub fn status_unviewed_count(&self) -> usize {
+        self.statuses
+            .iter()
+            .filter(|group| !group.is_own && !group.muted)
+            .map(|group| group.unviewed_count)
+            .sum()
+    }
+
+    pub fn current_status(&self) -> Option<(&StatusAuthorGroup, &StatusItem)> {
+        let viewer = self.status_viewer.as_ref()?;
+        let group = self.statuses.iter().find(|group| group.author == viewer.author)?;
+        let item = group.items.get(viewer.item_index)?;
+        Some((group, item))
+    }
+
+    pub fn status_viewer_duration(&self) -> f64 {
+        match self.current_status().map(|(_, item)| &item.content) {
+            Some(StatusContent::Text { .. }) => STATUS_VIEWER_TEXT_SECS,
+            Some(StatusContent::Image { .. }) => STATUS_VIEWER_IMAGE_SECS,
+            Some(StatusContent::Video { duration_secs, .. }) => duration_secs
+                .map(|secs| f64::from(secs).clamp(5.0, 30.0))
+                .unwrap_or(STATUS_VIEWER_VIDEO_SECS),
+            None => STATUS_VIEWER_TEXT_SECS,
+        }
+    }
+
+    pub fn reset_status_viewer_timing(&mut self) {
+        self.status_viewer_progress = 0.0;
+        self.status_viewer_elapsed = 0.0;
+        self.status_viewer_last_tick = None;
+    }
+
+    pub fn ensure_status_media_download(&mut self) -> bool {
+        let Some((author, index)) = self
+            .status_viewer
+            .as_ref()
+            .map(|viewer| (viewer.author.clone(), viewer.item_index))
+        else {
+            return false;
+        };
+        let id = {
+            let Some(item) = self
+                .statuses
+                .iter_mut()
+                .find(|group| group.author == author)
+                .and_then(|group| group.items.get_mut(index))
+            else {
+                return false;
+            };
+            let Some(media) = item.content.media_mut() else {
+                return false;
+            };
+            if matches!(media.status, MediaStatus::NotDownloaded) {
+                media.status = MediaStatus::Downloading(0.0);
+                Some(item.id.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(id) = id {
+            self.dispatch(UiCommand::DownloadStatusMedia { id });
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn poll_status_viewer(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if self.status_viewer.is_none() {
+            let had_timing = self.status_viewer_progress != 0.0
+                || self.status_viewer_elapsed != 0.0
+                || self.status_viewer_last_tick.is_some();
+            self.reset_status_viewer_timing();
+            tx.cancel_wake(STATUS_VIEWER_WAKE_KEY);
+            return had_timing;
+        }
+        if self
+            .status_viewer
+            .as_ref()
+            .is_some_and(|viewer| viewer.paused)
+        {
+            self.status_viewer_last_tick = None;
+            tx.cancel_wake(STATUS_VIEWER_WAKE_KEY);
+            return false;
+        }
+        let duration = self.status_viewer_duration().max(0.1);
+        if let Some(last) = self.status_viewer_last_tick {
+            self.status_viewer_elapsed += (now - last).max(0.0);
+        }
+        self.status_viewer_last_tick = Some(now);
+        let progress = (self.status_viewer_elapsed / duration).clamp(0.0, 1.0) as f32;
+        let mut changed = false;
+        if (progress - self.status_viewer_progress).abs() > 0.001 {
+            self.status_viewer_progress = progress;
+            changed = true;
+        }
+        if self.status_viewer_elapsed >= duration {
+            crate::ui::status::viewer_next(self);
+            self.reset_status_viewer_timing();
+            return true;
+        }
+        let remaining = (duration - self.status_viewer_elapsed).max(0.05);
+        tx.wake_at_key(STATUS_VIEWER_WAKE_KEY, now + remaining);
+        changed
     }
 
     pub fn go_to_chats(&mut self) {
@@ -2940,6 +3095,47 @@ impl AppUiState {
                 let changed = self.stickers != stickers;
                 self.stickers = stickers;
                 changed
+            }
+            BackendEvent::StatusesLoaded(groups) => {
+                let changed = self.statuses != groups;
+                self.statuses = groups;
+                self.statuses_loaded = true;
+                let mut viewer_changed = false;
+                if let Some(author) = self.status_viewer.as_ref().map(|viewer| viewer.author.clone()) {
+                    let items = self
+                        .statuses
+                        .iter()
+                        .find(|group| group.author == author)
+                        .map(|group| group.items.len());
+                    match items {
+                        Some(len) if len > 0 => {
+                            let clamped = self
+                                .status_viewer
+                                .as_mut()
+                                .is_some_and(|viewer| {
+                                    if viewer.item_index >= len {
+                                        viewer.item_index = len - 1;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                });
+                            if clamped {
+                                self.reset_status_viewer_timing();
+                                viewer_changed = true;
+                            }
+                        }
+                        _ => {
+                            self.status_viewer = None;
+                            self.reset_status_viewer_timing();
+                            viewer_changed = true;
+                        }
+                    }
+                }
+                if self.status_viewer.is_some() {
+                    viewer_changed |= self.ensure_status_media_download();
+                }
+                changed || viewer_changed
             }
             BackendEvent::LabelsLoaded(labels) => {
                 let changed = self.labels != labels;

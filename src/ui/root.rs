@@ -8,7 +8,7 @@ use crate::ui::state::{AppUiState, NavSection};
 pub use crate::ui::nav_rail::NAV_RAIL_WIDTH;
 use crate::ui::{
     chat, communities, composer, contacts, gallery, group_admin, info_drawer, labels, linking,
-    media, menus, profile, rich_cards, search, settings, sidebar, starred,
+    media, menus, profile, rich_cards, search, settings, sidebar, starred, status,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -172,6 +172,8 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     profile::own_profile_overlay(s, t, &mut layer);
     labels::overlays(s, t, &mut layer);
     communities::overlays(s, t, &mut layer);
+    status::post_status_dialog(s, t, &mut layer);
+    status::status_viewer_overlay(s, t, cx, &mut layer);
 
     col()
         .key("root")
@@ -214,6 +216,7 @@ fn linking_screen(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) ->
 fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut Vec<El>) -> El {
     let center_content = match s.nav_section {
         NavSection::Communities => communities::community_detail_view(s, t, cx),
+        NavSection::Status => status::status_center_view(s, t),
         _ => chat::chat_pane_view(s, t, cx, layer),
     };
     let mut center = col()
@@ -224,7 +227,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
         .h_full()
         .min_h(0.0)
         .child(center_content);
-    if s.active_chat.is_some() && s.nav_section != NavSection::Communities {
+    if s.active_chat.is_some() && s.nav_section == NavSection::Chats {
         center =
             center.on_drop_files(|s: &mut AppUiState, paths, _tx| send_dropped_files(s, paths));
     }
@@ -235,6 +238,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
     let sidebar_content = match s.nav_section {
         NavSection::Chats => sidebar::sidebar_view(s, t, cx),
         NavSection::Communities => communities::communities_sidebar_view(s, t, cx),
+        NavSection::Status => status::status_sidebar_view(s, t, cx),
         _ => nav_rail::section_view(s, t),
     };
     let mut shell = row()
@@ -320,10 +324,13 @@ fn toggle_switcher(s: &mut AppUiState) {
 }
 
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
-    if communities::close_topmost_overlay(s) {
+    if s.status_viewer.is_some() {
+        status::close_viewer(s);
+    } else if s.status_post_dialog.is_some() {
+        status::close_post_status(s);
+    } else if communities::close_topmost_overlay(s) {
         return true;
-    }
-    if s.own_profile_open {
+    } else if s.own_profile_open {
         profile::close(s);
     } else if s.passcode_dialog.is_some() {
         labels::close_passcode_dialog(s);
@@ -456,6 +463,20 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+
+    if s.status_viewer.is_some() && !primary && !m.alt {
+        match ev.key {
+            Key::Left => {
+                status::viewer_prev(s);
+                return true;
+            }
+            Key::Right => {
+                status::viewer_next(s);
+                return true;
+            }
+            _ => {}
+        }
     }
 
     if s.lightbox.is_some() && !primary && !m.alt {
@@ -697,7 +718,8 @@ mod tests {
         click(&mut rt, "nav-channels");
         assert!(has(&rt, "nav-section-channels"));
         click(&mut rt, "nav-status");
-        assert!(has(&rt, "nav-section-status"));
+        assert!(has(&rt, "status-sidebar"));
+        assert!(has(&rt, "status-center"));
         click(&mut rt, "nav-communities");
         assert_eq!(rt.state.nav_section, NavSection::Communities);
         assert!(has(&rt, "communities-sidebar"));
@@ -1157,5 +1179,190 @@ mod tests {
         assert_eq!(rt.state.pending_attachments.len(), 1);
         assert!(close_topmost_overlay(&mut rt.state));
         assert!(rt.state.pending_attachments.is_empty());
+    }
+
+    fn status_group(
+        id: &str,
+        name: &str,
+        viewed: [bool; 2],
+        muted: bool,
+    ) -> crate::domain::StatusAuthorGroup {
+        use crate::domain::{StatusAuthorGroup, StatusContent, StatusItem, UserId};
+        let author = UserId::new(id);
+        let items = viewed
+            .iter()
+            .enumerate()
+            .map(|(index, viewed)| StatusItem {
+                id: crate::domain::MessageId::new(format!("{id}-{index}")),
+                author: author.clone(),
+                author_name: name.into(),
+                wire_author: Some(id.into()),
+                outgoing: false,
+                timestamp: 1_700_000_000 + index as i64 * 60,
+                content: StatusContent::Text {
+                    text: format!("Status {index}"),
+                    background_argb: 0xFF1E6E4F,
+                    font: 0,
+                },
+                viewed: *viewed,
+                raw_proto: None,
+            })
+            .collect::<Vec<_>>();
+        let unviewed_count = items.iter().filter(|item| !item.viewed).count();
+        let latest_timestamp = items
+            .iter()
+            .map(|item| item.timestamp)
+            .max()
+            .unwrap_or(0);
+        StatusAuthorGroup {
+            author,
+            author_name: name.into(),
+            avatar_path: None,
+            is_own: false,
+            muted,
+            items,
+            latest_timestamp,
+            unviewed_count,
+        }
+    }
+
+    #[test]
+    fn status_viewer_navigates_reacts_replies_mutes_and_escape_closes() {
+        use crate::bridge::UiCommand;
+        use crate::domain::{MessageId, UserId};
+        let mut s = linked();
+        s.statuses = vec![
+            status_group("1@s.whatsapp.net", "Ada", [false, false], false),
+            status_group("2@s.whatsapp.net", "Bob", [true, true], false),
+        ];
+        s.statuses_loaded = true;
+        let mut rt = runtime(s);
+        assert!(has(&rt, "nav-status-dot"));
+        click(&mut rt, "nav-status");
+        assert!(has(&rt, "status-sidebar"));
+        assert!(has(&rt, "status-center"));
+        assert!(has(&rt, "status-section-recent"));
+        assert!(has(&rt, "status-section-viewed"));
+        assert!(has(&rt, "status-row-1@s.whatsapp.net"));
+        assert!(has(&rt, "status-row-2@s.whatsapp.net"));
+        assert!(has(&rt, "status-own"));
+        click(&mut rt, "status-row-1@s.whatsapp.net");
+        assert!(has(&rt, "status-viewer"));
+        assert!(has(&rt, "status-progress"));
+        assert_eq!(rt.state.status_viewer.as_ref().unwrap().item_index, 0);
+        assert!(rt.state.dispatched_commands.contains(&UiCommand::MarkStatusViewed {
+            id: MessageId::new("1@s.whatsapp.net-0"),
+            author: UserId::new("1@s.whatsapp.net"),
+        }));
+        key(&mut rt, Key::Right, Mods::default());
+        assert_eq!(rt.state.status_viewer.as_ref().unwrap().item_index, 1);
+        assert!(rt.state.dispatched_commands.contains(&UiCommand::MarkStatusViewed {
+            id: MessageId::new("1@s.whatsapp.net-1"),
+            author: UserId::new("1@s.whatsapp.net"),
+        }));
+        assert_eq!(rt.state.statuses[0].unviewed_count, 0);
+        assert!(!has(&rt, "nav-status-dot"));
+        click(&mut rt, "status-react-1");
+        assert!(rt.state.dispatched_commands.contains(&UiCommand::ReactToStatus {
+            id: MessageId::new("1@s.whatsapp.net-1"),
+            author: UserId::new("1@s.whatsapp.net"),
+            emoji: "😂".into(),
+        }));
+        rt.update(|s, _| {
+            s.status_viewer.as_mut().unwrap().reply_input = rune::TextEdit::new("Nice one");
+        });
+        settle(&mut rt);
+        click(&mut rt, "status-reply-send");
+        assert!(rt.state.dispatched_commands.contains(&UiCommand::ReplyToStatus {
+            id: MessageId::new("1@s.whatsapp.net-1"),
+            author: UserId::new("1@s.whatsapp.net"),
+            text: "Nice one".into(),
+        }));
+        click(&mut rt, "status-mute-toggle");
+        assert!(rt.state.dispatched_commands.contains(&UiCommand::SetStatusMuted {
+            user: UserId::new("1@s.whatsapp.net"),
+            muted: true,
+        }));
+        assert!(rt.state.statuses[0].muted);
+        click(&mut rt, "status-pause-toggle");
+        assert!(rt.state.status_viewer.as_ref().unwrap().paused);
+        click(&mut rt, "status-pause-toggle");
+        assert!(!rt.state.status_viewer.as_ref().unwrap().paused);
+        key(&mut rt, Key::Right, Mods::default());
+        assert_eq!(
+            rt.state.status_viewer.as_ref().unwrap().author,
+            UserId::new("2@s.whatsapp.net")
+        );
+        key(&mut rt, Key::Left, Mods::default());
+        assert_eq!(
+            rt.state.status_viewer.as_ref().unwrap().author,
+            UserId::new("1@s.whatsapp.net")
+        );
+        assert_eq!(rt.state.status_viewer.as_ref().unwrap().item_index, 1);
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(rt.state.status_viewer.is_none());
+        assert!(!has(&rt, "status-viewer"));
+    }
+
+    #[test]
+    fn status_post_dialog_dispatches_text_and_media_posts_and_escape_closes() {
+        use crate::bridge::UiCommand;
+        use crate::ui::status::STATUS_COLORS;
+        let mut rt = runtime(linked());
+        click(&mut rt, "nav-status");
+        click(&mut rt, "status-center-post");
+        assert!(has(&rt, "status-post-dialog"));
+        for key in [
+            "status-tab-text",
+            "status-tab-media",
+            "status-post-text",
+            "status-color-0",
+            "status-color-7",
+            "status-font-0",
+            "status-font-4",
+            "status-post-submit",
+        ] {
+            assert!(has(&rt, key), "missing {key}");
+        }
+        rt.update(|s, _| {
+            s.status_post_dialog.as_mut().unwrap().text_input = rune::TextEdit::new("Hello world");
+        });
+        settle(&mut rt);
+        click(&mut rt, "status-color-2");
+        click(&mut rt, "status-font-1");
+        click(&mut rt, "status-post-submit");
+        assert!(rt.state.status_post_dialog.is_none());
+        assert!(rt.state.dispatched_commands.contains(&UiCommand::PostTextStatus {
+            text: "Hello world".into(),
+            background_argb: STATUS_COLORS[2],
+            font: 6,
+        }));
+
+        rt.state.dispatched_commands.clear();
+        click(&mut rt, "status-center-post");
+        click(&mut rt, "status-tab-media");
+        assert!(has(&rt, "status-choose-media"));
+        assert!(has(&rt, "status-media-filename"));
+        assert!(has(&rt, "status-caption-input"));
+        rt.update(|s, _| {
+            let dialog = s.status_post_dialog.as_mut().unwrap();
+            dialog.media_path = Some(std::path::PathBuf::from("/tmp/photo.jpg"));
+            dialog.caption_input = rune::TextEdit::new("A caption");
+        });
+        settle(&mut rt);
+        click(&mut rt, "status-post-submit");
+        assert!(rt.state.status_post_dialog.is_none());
+        assert!(rt.state.dispatched_commands.contains(&UiCommand::PostMediaStatus {
+            path: std::path::PathBuf::from("/tmp/photo.jpg"),
+            caption: Some("A caption".into()),
+        }));
+
+        rt.state.dispatched_commands.clear();
+        click(&mut rt, "status-center-post");
+        click(&mut rt, "status-post-submit");
+        assert!(rt.state.status_post_dialog.is_some());
+        assert!(rt.state.dispatched_commands.is_empty());
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(rt.state.status_post_dialog.is_none());
     }
 }

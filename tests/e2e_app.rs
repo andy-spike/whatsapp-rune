@@ -10,7 +10,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 use whatsapp_rune::bridge::{self, BackendEvent, OutgoingMediaKind, UiCommand};
 use whatsapp_rune::desktop::classify_dropped_files;
 use whatsapp_rune::domain::{
-    AppSettings, AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, GroupInfo,
+    AppSettings, AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
     GroupParticipant, MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
     ReceiptState, ThemePreference, UserId,
 };
@@ -309,6 +309,197 @@ fn store_worker_bridge_and_ui_state_round_trip() {
         !backend.dir.0.join("session.db").exists(),
         "never connected"
     );
+}
+
+#[test]
+fn contacts_starred_and_clear_chat_round_trip_through_worker() {
+    let mut s = AppUiState::default();
+    let mut backend = Backend::start(&mut s);
+    pump_until(&mut s, "chats", |s| s.chats.len() == 2);
+    let contact = ContactInfo {
+        id: UserId::new(ADA),
+        name: Some("Ada Lovelace".into()),
+        push_name: Some("Ada".into()),
+        phone: Some("15551230001".into()),
+        about: None,
+        avatar_path: None,
+    };
+    backend.store.upsert_contact(&contact).unwrap();
+    let ada = ChatId::new(ADA);
+    let mut starred = backend
+        .store
+        .get_message(&ada, &MessageId::new("a2"))
+        .unwrap()
+        .unwrap();
+    starred.starred = true;
+    backend.store.upsert_message(&starred).unwrap();
+
+    s.dispatch(UiCommand::LoadContacts);
+    pump_until(&mut s, "contacts", |s| s.contact_directory.len() == 1);
+    assert_eq!(s.contact_directory[0].display_name(), "Ada Lovelace");
+
+    s.open_starred(None);
+    pump_until(&mut s, "starred messages", |s| {
+        s.starred_open && !s.starred_loading && s.starred_messages.len() == 1
+    });
+    assert_eq!(s.starred_messages[0].id.as_str(), "a2");
+
+    s.dispatch(UiCommand::ClearChat {
+        chat: ada.clone(),
+        delete_starred: false,
+    });
+    pump_until(&mut s, "clear keeping starred", |s| {
+        s.messages
+            .get(&ada)
+            .is_some_and(|messages| {
+                messages.len() == 1 && messages[0].id.as_str() == "a2"
+            })
+    });
+    assert!(backend.store.get_chat(&ada).unwrap().is_some());
+    assert!(
+        backend
+            .store
+            .get_message(&ada, &MessageId::new("a1"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        backend
+            .store
+            .get_message(&ada, &MessageId::new("a2"))
+            .unwrap()
+            .is_some()
+    );
+    let summary = s.chats.iter().find(|c| c.id == ada).unwrap();
+    assert_eq!(summary.last_message_preview, "Bring the zeppelin blueprints");
+
+    s.dispatch(UiCommand::ClearChat {
+        chat: ada.clone(),
+        delete_starred: true,
+    });
+    pump_until(&mut s, "clear deleting starred", |s| {
+        s.messages.get(&ada).is_some_and(Vec::is_empty)
+    });
+    assert!(
+        backend
+            .store
+            .get_message(&ada, &MessageId::new("a2"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(backend.store.get_chat(&ada).unwrap().is_some());
+    let summary = s.chats.iter().find(|c| c.id == ada).unwrap();
+    assert_eq!(summary.last_message_preview, "");
+
+    s.dispatch(UiCommand::Shutdown);
+    backend.join();
+}
+
+#[test]
+fn new_chat_starred_and_clear_chat_overlays_work_end_to_end() {
+    let mut s = linked(vec![text(ADA, "a1", 1_700_000_150, "Lunch tomorrow?")]);
+    s.own_user_id = Some(UserId::new("15550000000@s.whatsapp.net"));
+    let ada_contact = ContactInfo {
+        id: UserId::new(ADA),
+        name: Some("Ada Lovelace".into()),
+        push_name: Some("Ada".into()),
+        phone: Some("15551230001".into()),
+        about: None,
+        avatar_path: None,
+    };
+    s.contacts.insert(ada_contact.id.clone(), ada_contact.clone());
+    s.contact_directory = vec![ada_contact];
+    let mut rt = runtime(s);
+    commands(&mut rt);
+
+    press(&mut rt, Key::Text("n".into()), ctrl());
+    assert!(rt.state.new_chat_open && has(&rt, "new-chat-dialog"));
+    assert!(has(&rt, "new-chat-self"));
+    rt.update(|s, _| s.new_chat_query = TextEdit::new("+57 300 123 4567"));
+    settle(&mut rt);
+    assert!(has(&rt, "new-chat-phone"));
+    click(&mut rt, "new-chat-phone");
+    assert!(!rt.state.new_chat_open);
+    assert!(commands(&mut rt).contains(&UiCommand::StartChatByPhone {
+        phone: "573001234567".into(),
+    }));
+
+    press(&mut rt, Key::Text("n".into()), ctrl());
+    click(&mut rt, &format!("new-chat-contact-{ADA}"));
+    assert!(!rt.state.new_chat_open);
+    assert_eq!(rt.state.active_chat, Some(ChatId::new(ADA)));
+
+    click(&mut rt, "open-starred");
+    assert!(rt.state.starred_open && has(&rt, "starred-dialog"));
+    rt.update(|s, _| {
+        let mut message = message(ADA, "a1", 1_700_000_150, MessageKind::Text("Lunch".into()));
+        message.starred = true;
+        s.apply_event(BackendEvent::StarredMessagesLoaded {
+            chat: None,
+            messages: vec![message],
+        });
+    });
+    settle(&mut rt);
+    assert!(has(&rt, &format!("starred-row-{ADA}-a1")));
+    click(&mut rt, &format!("starred-open-{ADA}-a1"));
+    assert!(!rt.state.starred_open);
+    assert_eq!(rt.state.active_chat, Some(ChatId::new(ADA)));
+    assert_eq!(rt.state.highlighted_message, Some(MessageId::new("a1")));
+    assert_eq!(
+        rt.state.pending_around,
+        Some((ChatId::new(ADA), MessageId::new("a1")))
+    );
+
+    right_click(&mut rt, &format!("chat-{ADA}"));
+    click_suffix(&mut rt, "ctx-clear-chat");
+    assert!(has(&rt, "confirm-clear-chat-dialog"));
+    assert!(!rt.state.clear_chat_delete_starred);
+    click(&mut rt, "clear-chat-starred");
+    assert!(rt.state.clear_chat_delete_starred);
+    click(&mut rt, "cancel-clear-chat");
+    assert!(rt.state.confirm_clear_chat.is_none());
+    assert!(!rt.state.clear_chat_delete_starred);
+
+    commands(&mut rt);
+    right_click(&mut rt, &format!("chat-{ADA}"));
+    click_suffix(&mut rt, "ctx-clear-chat");
+    click(&mut rt, "confirm-clear-chat");
+    assert_eq!(
+        commands(&mut rt),
+        [UiCommand::ClearChat {
+            chat: ChatId::new(ADA),
+            delete_starred: false,
+        }]
+    );
+
+    rt.update(|s, _| s.info_drawer_open = true);
+    settle(&mut rt);
+    assert!(has(&rt, "info-starred"));
+    assert!(has(&rt, "info-clear-chat"));
+    assert!(has(&rt, "info-contact-edit"));
+    assert!(has(&rt, "info-remove-contact"));
+    click(&mut rt, "info-contact-edit");
+    assert!(has(&rt, "info-contact-name"));
+    rt.update(|s, _| s.contact_name_input = TextEdit::new("Ada Updated"));
+    settle(&mut rt);
+    click(&mut rt, "info-contact-save");
+    assert!(commands(&mut rt).contains(&UiCommand::SaveContact {
+        user: UserId::new(ADA),
+        full_name: "Ada Updated".into(),
+        first_name: "Ada".into(),
+    }));
+    click(&mut rt, "info-remove-contact");
+    assert!(commands(&mut rt).contains(&UiCommand::RemoveContact {
+        user: UserId::new(ADA),
+    }));
+    click(&mut rt, "info-starred");
+    assert!(rt.state.starred_open);
+    assert_eq!(rt.state.starred_chat, Some(ChatId::new(ADA)));
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.starred_open);
+    assert!(rt.state.info_drawer_open);
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.info_drawer_open);
 }
 
 #[test]

@@ -18,7 +18,7 @@ use crate::domain::{
     SearchHit, UserId,
 };
 
-const SCHEMA_VERSION: u32 = 10;
+const SCHEMA_VERSION: u32 = 11;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -70,6 +70,9 @@ CREATE INDEX messages_irreplaceable_media
 CREATE INDEX messages_replies
     ON messages (chat_id)
     WHERE reply_json IS NOT NULL;
+CREATE INDEX messages_starred
+    ON messages (starred, timestamp DESC)
+    WHERE starred = 1;
 
 CREATE TABLE message_reactions (
     chat_id     TEXT NOT NULL,
@@ -205,6 +208,9 @@ impl SqliteChatStore {
             }
             if version < 10 {
                 migrate_v9_to_v10(&tx)?;
+            }
+            if version < 11 {
+                migrate_v10_to_v11(&tx)?;
             }
             if version < SCHEMA_VERSION {
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -913,6 +919,25 @@ impl ChatStore for SqliteChatStore {
         )
     }
 
+    fn list_starred_messages(
+        &self,
+        chat: Option<&ChatId>,
+        limit: usize,
+    ) -> Result<Vec<MessageItem>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        query_messages(
+            &self.conn(),
+            &format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages
+                 WHERE starred = 1 AND deleted = 0 AND (?1 IS NULL OR chat_id = ?1)
+                 ORDER BY timestamp DESC, id DESC LIMIT ?2"
+            ),
+            params![chat.map(ChatId::as_str), sql_limit(limit)],
+        )
+    }
+
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()> {
         self.conn().execute(
             "INSERT OR REPLACE INTO contacts (id, json) VALUES (?1, ?2)",
@@ -927,6 +952,27 @@ impl ChatStore for SqliteChatStore {
             "SELECT json FROM contacts WHERE id = ?1",
             [&id.0],
         )
+    }
+
+    fn list_contacts(&self) -> Result<Vec<ContactInfo>> {
+        let mut contacts: Vec<ContactInfo> = query_rows(
+            &self.conn(),
+            "SELECT json FROM contacts",
+            [],
+            |row| {
+                let json: String = row.get(0)?;
+                Ok(serde_json::from_str(&json)?)
+            },
+        )?;
+        contacts.sort_by(|a, b| {
+            let (a_name, b_name) = (a.display_name(), b.display_name());
+            a_name
+                .starts_with('+')
+                .cmp(&b_name.starts_with('+'))
+                .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(contacts)
     }
 
     fn upsert_group(&self, group: &GroupInfo) -> Result<()> {
@@ -1406,6 +1452,15 @@ fn migrate_v9_to_v10(tx: &Transaction<'_>) -> Result<()> {
     if !has_column {
         tx.execute_batch("ALTER TABLE messages ADD COLUMN mentions_json TEXT;")?;
     }
+    Ok(())
+}
+
+fn migrate_v10_to_v11(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_starred
+             ON messages (starred, timestamp DESC)
+             WHERE starred = 1;",
+    )?;
     Ok(())
 }
 
@@ -3021,6 +3076,150 @@ mod tests {
         assert!(store.set_starred(&c(), &m("1"), false).unwrap());
         assert!(!store.get_message(&c(), &m("1")).unwrap().unwrap().starred);
         assert!(!store.set_starred(&c(), &m("none"), true).unwrap());
+    }
+
+    #[test]
+    fn list_contacts_returns_sorted_saved_contacts() {
+        let store = store();
+        let contact = |id: &str, name: Option<&str>, push: Option<&str>, phone: Option<&str>| {
+            ContactInfo {
+                id: UserId::new(id),
+                name: name.map(str::to_owned),
+                push_name: push.map(str::to_owned),
+                phone: phone.map(str::to_owned),
+                about: None,
+                avatar_path: None,
+            }
+        };
+        let zoe = contact("zoe@s.whatsapp.net", Some("Zoe"), None, None);
+        let ana = contact("ana@s.whatsapp.net", None, Some("Ana Push"), None);
+        let bob = contact("bob@s.whatsapp.net", Some("bob"), None, None);
+        let phone = contact("15551234567@s.whatsapp.net", None, None, Some("15551234567"));
+        for c in [&zoe, &ana, &bob, &phone] {
+            store.upsert_contact(c).unwrap();
+        }
+        let list = store.list_contacts().unwrap();
+        let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "ana@s.whatsapp.net",
+                "bob@s.whatsapp.net",
+                "zoe@s.whatsapp.net",
+                "15551234567@s.whatsapp.net"
+            ]
+        );
+        assert!(store.list_contacts().unwrap().contains(&zoe));
+    }
+
+    #[test]
+    fn list_starred_messages_filters_chat_deleted_and_limits_newest_first() {
+        let store = store();
+        let mut a_old = text("a-old", 100, "old star");
+        a_old.chat_id = ChatId::new("a");
+        a_old.starred = true;
+        let mut a_new = text("a-new", 300, "new star");
+        a_new.chat_id = ChatId::new("a");
+        a_new.starred = true;
+        let mut b_star = text("b-star", 200, "b star");
+        b_star.chat_id = ChatId::new("b");
+        b_star.starred = true;
+        let mut plain = text("a-plain", 400, "not starred");
+        plain.chat_id = ChatId::new("a");
+        let mut deleted = text("a-deleted", 500, "deleted star");
+        deleted.chat_id = ChatId::new("a");
+        deleted.starred = true;
+        deleted.deleted = true;
+        let mut reacted = text("a-reacted", 250, "reacted star");
+        reacted.chat_id = ChatId::new("a");
+        reacted.starred = true;
+        reacted.reactions = vec![reaction("u", "👍")];
+        store
+            .upsert_messages(&[a_old, a_new.clone(), b_star, plain, deleted, reacted])
+            .unwrap();
+
+        let all_ids: Vec<String> = store
+            .list_starred_messages(None, 10)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id.0)
+            .collect();
+        assert_eq!(all_ids, ["a-new", "a-reacted", "b-star", "a-old"]);
+        let limited = store.list_starred_messages(None, 2).unwrap();
+        assert_eq!(ids(&limited), ["a-new", "a-reacted"]);
+        assert_eq!(limited[1].reactions.len(), 1);
+
+        let a = ChatId::new("a");
+        assert_eq!(
+            ids(&store.list_starred_messages(Some(&a), 10).unwrap()),
+            ["a-new", "a-reacted", "a-old"]
+        );
+        assert!(store.list_starred_messages(None, 0).unwrap().is_empty());
+        assert!(
+            store
+                .list_starred_messages(Some(&ChatId::new("missing")), 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn migrate_v10_to_v11_adds_starred_index() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v11-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            store.upsert_chat(&chat("c", 9)).unwrap();
+            let mut item = text("starred", 10, "keep me");
+            item.chat_id = ChatId::new("c");
+            item.starred = true;
+            store.upsert_message(&item).unwrap();
+            store
+                .conn()
+                .execute_batch(
+                    "DROP INDEX messages_starred;
+                     PRAGMA user_version = 10;",
+                )
+                .unwrap();
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        {
+            let conn = reopened.conn();
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                     WHERE type = 'index' AND name = 'messages_starred')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(exists);
+            let plan: Vec<String> = conn
+                .prepare(
+                    "EXPLAIN QUERY PLAN SELECT id FROM messages
+                     WHERE starred = 1 AND deleted = 0
+                     ORDER BY timestamp DESC, id DESC LIMIT 10",
+                )
+                .unwrap()
+                .query_map([], |row| row.get(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert!(
+                plan.iter().any(|step| step.contains("messages_starred")),
+                "{plan:?}"
+            );
+        }
+        let cid = ChatId::new("c");
+        let found = reopened.list_starred_messages(Some(&cid), 10).unwrap();
+        assert_eq!(ids(&found), ["starred"]);
+        drop(reopened);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

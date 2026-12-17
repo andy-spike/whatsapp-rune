@@ -25,6 +25,9 @@ pub const SCENES: &[Scene] = &[
     ("chat-dark", chat_dark),
     ("chat-light", chat_light),
     ("chat-info", chat_info),
+    ("new-chat", new_chat),
+    ("starred", starred),
+    ("clear-chat", clear_chat),
     ("settings", settings),
 ];
 
@@ -64,6 +67,80 @@ pub fn chat_light(s: &mut AppUiState) {
 pub fn chat_info(s: &mut AppUiState) {
     chat_dark(s);
     s.info_drawer_open = true;
+}
+
+pub fn new_chat(s: &mut AppUiState) {
+    chat_dark(s);
+    s.own_user_id = Some(UserId::new(ME));
+    for (id, name, phone) in [
+        (BOB, "Bob Martínez", "15551230002"),
+        (MIA, "Mia Chen", "15551230003"),
+        ("15551230009@s.whatsapp.net", "Landlord", "15551230009"),
+        ("573001234567@s.whatsapp.net", "Camilo Rojas", "573001234567"),
+    ] {
+        s.contacts.insert(
+            UserId::new(id),
+            ContactInfo {
+                id: UserId::new(id),
+                name: Some(name.into()),
+                push_name: None,
+                phone: Some(phone.into()),
+                about: None,
+                avatar_path: None,
+            },
+        );
+    }
+    let mut directory: Vec<ContactInfo> = s.contacts.values().cloned().collect();
+    directory.sort_by(|a, b| {
+        let (a_name, b_name) = (a.display_name(), b.display_name());
+        a_name
+            .starts_with('+')
+            .cmp(&b_name.starts_with('+'))
+            .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase()))
+    });
+    s.contact_directory = directory;
+    s.new_chat_open = true;
+    s.new_chat_query = rune::TextEdit::new("");
+    s.new_chat_query.focused = true;
+}
+
+pub fn starred(s: &mut AppUiState) {
+    chat_dark(s);
+    let direct = MessageItem {
+        id: MessageId::new("s-ada"),
+        chat_id: ChatId::new(ADA),
+        sender_id: UserId::new(ADA),
+        sender_name: "Ada".into(),
+        outgoing: false,
+        timestamp: now_ts() - 7 * 3_600,
+        kind: text("Don't forget the blueprints for tomorrow's demo"),
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Read,
+        edited: false,
+        deleted: false,
+        starred: true,
+        forwarded: false,
+        mentions: Vec::new(),
+    };
+    s.messages.insert(ChatId::new(ADA), vec![direct]);
+    let mut starred: Vec<MessageItem> = s
+        .messages
+        .values()
+        .flatten()
+        .filter(|m| m.starred)
+        .cloned()
+        .collect();
+    starred.sort_by_key(|message| std::cmp::Reverse(message.timestamp));
+    s.starred_open = true;
+    s.starred_chat = None;
+    s.starred_loading = false;
+    s.starred_messages = starred;
+}
+
+pub fn clear_chat(s: &mut AppUiState) {
+    chat_dark(s);
+    s.request_clear_chat(ChatId::new(TEAM));
 }
 
 pub fn settings(s: &mut AppUiState) {
@@ -256,6 +333,7 @@ pub fn workspace(s: &mut AppUiState) {
         ago: 26 * 3_600,
         kind: text("Morning team! The *new onboarding flow* is ready for review 🎉"),
     });
+    m1.starred = true;
     m1.reactions = vec![
         react("🎉", BOB, "Bob"),
         react("🎉", MIA, "Mia"),
@@ -347,6 +425,7 @@ pub fn workspace(s: &mut AppUiState) {
         ago: 2 * 60,
         kind: text("@15551230003 shipping it tonight 🚀 @all"),
     });
+    m7.starred = true;
     m7.reactions = vec![react("👍", ADA, "Ada")];
     m7.mentions = vec![
         Mention {

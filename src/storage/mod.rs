@@ -255,9 +255,15 @@ pub trait ChatStore: Send + Sync {
         chat: Option<&ChatId>,
         limit: usize,
     ) -> Result<Vec<SearchHit>>;
+    fn list_starred_messages(
+        &self,
+        chat: Option<&ChatId>,
+        limit: usize,
+    ) -> Result<Vec<MessageItem>>;
 
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()>;
     fn get_contact(&self, id: &UserId) -> Result<Option<ContactInfo>>;
+    fn list_contacts(&self) -> Result<Vec<ContactInfo>>;
     fn upsert_group(&self, group: &GroupInfo) -> Result<()>;
     fn get_group(&self, id: &ChatId) -> Result<Option<GroupInfo>>;
 

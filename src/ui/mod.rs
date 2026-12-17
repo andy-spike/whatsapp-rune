@@ -9,6 +9,8 @@ pub mod linking;
 pub mod media;
 pub mod menus;
 pub mod message_info;
+pub mod nav_rail;
+pub mod profile;
 pub mod rich_cards;
 pub mod root;
 pub mod search;

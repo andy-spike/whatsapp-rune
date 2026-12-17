@@ -1640,6 +1640,39 @@ impl Worker {
                 self.queue_avatar(ChatId::new(user.0.clone()), true, false);
                 self.tasks.spawn(actions::contact_info(core, client, user));
             }
+            UiCommand::LoadOwnProfile => {
+                self.tasks
+                    .spawn(actions::load_own_profile(core, client));
+            }
+            UiCommand::SetOwnPushName { name } => {
+                self.tasks
+                    .spawn(actions::set_own_push_name(core, client, name));
+            }
+            UiCommand::SetOwnTextStatus {
+                text,
+                emoji,
+                duration_secs,
+            } => {
+                self.tasks.spawn(actions::set_own_text_status(
+                    core,
+                    client,
+                    text,
+                    emoji,
+                    duration_secs,
+                ));
+            }
+            UiCommand::ClearOwnTextStatus => {
+                self.tasks
+                    .spawn(actions::clear_own_text_status(core, client));
+            }
+            UiCommand::SetOwnProfilePicture { path } => {
+                self.tasks
+                    .spawn(actions::set_own_profile_picture(core, client, path));
+            }
+            UiCommand::RemoveOwnProfilePicture => {
+                self.tasks
+                    .spawn(actions::remove_own_profile_picture(core, client));
+            }
 
             UiCommand::LoadSettings => {
                 core.emit(BackendEvent::SettingsLoaded(core.settings()));

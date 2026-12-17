@@ -194,6 +194,7 @@ pub fn start(handle: AppHandle<AppUiState>) {
             s.bridge = Some(app_bridge);
             s.dispatch(UiCommand::Connect);
             s.dispatch(UiCommand::LoadStickers);
+            s.dispatch(UiCommand::LoadOwnProfile);
             s.dispatch(UiCommand::SetOnline(s.window_focused));
             if s.filter != ChatFilter::All {
                 s.dispatch(UiCommand::LoadChats { filter: s.filter });
@@ -250,6 +251,7 @@ fn apply_view_requests(s: &mut AppUiState, tx: &mut Tx) {
         if s.active_chat.is_some()
             && !s.quick_switcher_open
             && !s.settings_open
+            && !s.own_profile_open
             && !s.new_chat_open
             && !s.starred_open
             && s.forward_dialog.is_none()

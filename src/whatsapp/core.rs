@@ -82,6 +82,12 @@ impl Own {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct OwnStatusMeta {
+    pub emoji: Option<String>,
+    pub expires_at: Option<i64>,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct ChatFlags {
     pub pinned: Option<bool>,
@@ -185,6 +191,8 @@ pub struct Core {
     settings: Mutex<AppSettings>,
     lids: Mutex<LidMap>,
     own: Mutex<Own>,
+    own_username: Mutex<Option<String>>,
+    own_status: Mutex<OwnStatusMeta>,
     pub writes: Mutex<()>,
     merged_to: Mutex<HashMap<ChatId, ChatId>>,
     pub deleted_chats: Mutex<HashSet<ChatId>>,
@@ -236,6 +244,8 @@ impl Core {
             settings: Mutex::new(settings),
             lids: Mutex::new(lids),
             own: Mutex::default(),
+            own_username: Mutex::default(),
+            own_status: Mutex::default(),
             writes: Mutex::default(),
             merged_to: Mutex::default(),
             deleted_chats: Mutex::default(),
@@ -312,6 +322,24 @@ impl Core {
 
     pub fn own(&self) -> Own {
         lock(&self.own).clone()
+    }
+
+    pub fn own_username(&self) -> Option<String> {
+        lock(&self.own_username).clone()
+    }
+
+    pub fn set_own_username(&self, username: Option<String>) {
+        *lock(&self.own_username) = username
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+    }
+
+    pub fn own_status_meta(&self) -> OwnStatusMeta {
+        lock(&self.own_status).clone()
+    }
+
+    pub fn set_own_status_meta(&self, meta: OwnStatusMeta) {
+        *lock(&self.own_status) = meta;
     }
 
     pub fn set_own(&self, pn: Option<&Jid>, lid: Option<&Jid>) {
@@ -1160,6 +1188,8 @@ impl Core {
         }
         lock(&self.lids).clear();
         *lock(&self.own) = Own::default();
+        *lock(&self.own_username) = None;
+        *lock(&self.own_status) = OwnStatusMeta::default();
         lock(&self.typing).clear();
         lock(&self.deferred).clear();
         lock(&self.sending).clear();

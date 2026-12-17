@@ -996,6 +996,58 @@ pub enum AuthPrompt {
     Error(String),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnProfile {
+    pub user_id: Option<UserId>,
+    pub push_name: String,
+    pub about: Option<String>,
+    pub about_emoji: Option<String>,
+    pub about_expires_at: Option<i64>,
+    pub username: Option<String>,
+    pub phone: Option<String>,
+    pub avatar_path: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextStatusDuration {
+    #[default]
+    Never,
+    Hours24,
+    Days3,
+    Week1,
+    Month1,
+}
+
+impl TextStatusDuration {
+    pub const ALL: [Self; 5] = [
+        Self::Never,
+        Self::Hours24,
+        Self::Days3,
+        Self::Week1,
+        Self::Month1,
+    ];
+
+    pub fn duration_secs(self) -> Option<u64> {
+        match self {
+            Self::Never => None,
+            Self::Hours24 => Some(24 * 3_600),
+            Self::Days3 => Some(3 * 24 * 3_600),
+            Self::Week1 => Some(7 * 24 * 3_600),
+            Self::Month1 => Some(30 * 24 * 3_600),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Never => "Never",
+            Self::Hours24 => "24h",
+            Self::Days3 => "3d",
+            Self::Week1 => "1w",
+            Self::Month1 => "1m",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactInfo {
     pub id: UserId,
@@ -1437,6 +1489,32 @@ mod tests {
         assert!(SearchMediaFilter::Polls.matches_kind(&poll, None, false));
         assert!(!SearchMediaFilter::Polls.matches_kind(&poll, None, true));
         assert!(!SearchMediaFilter::Videos.matches_kind(&image, None, false));
+    }
+
+    #[test]
+    fn text_status_durations_map_to_expected_seconds_and_labels() {
+        assert_eq!(super::TextStatusDuration::Never.duration_secs(), None);
+        assert_eq!(
+            super::TextStatusDuration::Hours24.duration_secs(),
+            Some(86_400)
+        );
+        assert_eq!(
+            super::TextStatusDuration::Days3.duration_secs(),
+            Some(259_200)
+        );
+        assert_eq!(
+            super::TextStatusDuration::Week1.duration_secs(),
+            Some(604_800)
+        );
+        assert_eq!(
+            super::TextStatusDuration::Month1.duration_secs(),
+            Some(2_592_000)
+        );
+        let labels: Vec<&str> = super::TextStatusDuration::ALL
+            .iter()
+            .map(|duration| duration.label())
+            .collect();
+        assert_eq!(labels, ["Never", "24h", "3d", "1w", "1m"]);
     }
 
     #[test]

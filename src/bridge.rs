@@ -6,8 +6,8 @@ use tokio::sync::mpsc as tokio_mpsc;
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
     EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipantAction, MediaMeta, Mention,
-    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, PresenceState,
-    ReceiptState, SearchHit, SearchMediaFilter, StickerEntry, UserId,
+    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, OwnProfile,
+    PresenceState, ReceiptState, SearchHit, SearchMediaFilter, StickerEntry, UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -331,6 +331,20 @@ pub enum UiCommand {
     FetchFullAvatar {
         chat: ChatId,
     },
+    LoadOwnProfile,
+    SetOwnPushName {
+        name: String,
+    },
+    SetOwnTextStatus {
+        text: String,
+        emoji: Option<String>,
+        duration_secs: Option<u64>,
+    },
+    ClearOwnTextStatus,
+    SetOwnProfilePicture {
+        path: PathBuf,
+    },
+    RemoveOwnProfilePicture,
 
     LoadSettings,
     UpdateSettings(AppSettings),
@@ -342,6 +356,7 @@ pub enum BackendEvent {
     ConnectionChanged(ConnectionState),
     Auth(AuthPrompt),
     OwnUserLoaded(UserId),
+    OwnProfileLoaded(OwnProfile),
     LoggedOut,
 
     ChatsLoaded {

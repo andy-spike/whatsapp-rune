@@ -1,8 +1,8 @@
 use crate::domain::{
     AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
     GroupParticipant, LinkPreview, MediaMeta, MediaPreview, MediaStatus, Mention, MessageId,
-    MessageItem, MessageKind, PresenceState, QuotedMessage, Reaction, ReceiptState, StickerSound,
-    ThemePreference, UserId,
+    MessageItem, MessageKind, OwnProfile, PresenceState, QuotedMessage, Reaction, ReceiptState,
+    StickerSound, TextStatusDuration, ThemePreference, UserId,
 };
 use crate::ui::AppUiState;
 use crate::ui::format::now_ts;
@@ -30,6 +30,7 @@ pub const SCENES: &[Scene] = &[
     ("starred", starred),
     ("clear-chat", clear_chat),
     ("settings", settings),
+    ("profile", profile),
     ("multi-select", multi_select),
     ("message-info", message_info),
 ];
@@ -155,6 +156,27 @@ pub fn settings(s: &mut AppUiState) {
     chat_dark(s);
     s.settings_open = true;
     s.settings.auto_download_images = true;
+}
+
+pub fn profile(s: &mut AppUiState) {
+    chat_dark(s);
+    s.own_user_id = Some(UserId::new(ME));
+    s.own_profile = Some(OwnProfile {
+        user_id: Some(UserId::new(ME)),
+        push_name: "Alex Rivera".into(),
+        about: Some("Building calm software".into()),
+        about_emoji: Some("✨".into()),
+        about_expires_at: None,
+        username: Some("alexrivera".into()),
+        phone: Some("15550000000".into()),
+        avatar_path: None,
+    });
+    s.own_profile_open = true;
+    s.own_profile_dirty = false;
+    s.own_profile_name_input = rune::TextEdit::new("Alex Rivera");
+    s.own_profile_about_input = rune::TextEdit::new("Building calm software");
+    s.own_profile_emoji_input = rune::TextEdit::new("✨");
+    s.own_profile_duration = TextStatusDuration::Never;
 }
 
 pub fn multi_select(s: &mut AppUiState) {

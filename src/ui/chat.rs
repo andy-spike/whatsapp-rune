@@ -25,7 +25,7 @@ use crate::ui::format::{
 };
 use crate::ui::sidebar::PIN;
 use crate::ui::info_drawer::drawer_commit_motion;
-use crate::ui::root::{drawer_width, is_drawer_inline, sidebar_width};
+use crate::ui::root::{NAV_RAIL_WIDTH, drawer_width, is_drawer_inline, sidebar_width};
 use crate::ui::state::{
     AppUiState, ChatSearchState, ContextMenuState, ContextMenuTarget, DEFAULT_MESSAGE_PAGE_SIZE,
     message_selectable,
@@ -82,8 +82,12 @@ pub fn chat_pane_view(
     } else {
         0.0
     };
-    let chat_w =
-        (win_w - sidebar_width(s.settings.sidebar_width, win_w) - 1.0 - drawer_take).max(240.0);
+    let chat_w = (win_w
+        - NAV_RAIL_WIDTH
+        - sidebar_width(s.settings.sidebar_width, win_w)
+        - 2.0
+        - drawer_take)
+        .max(240.0);
     let pane_px = if chat_w < 520.0 {
         16.0
     } else if chat_w < 680.0 {

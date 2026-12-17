@@ -10,17 +10,19 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 use whatsapp_rune::bridge::{self, BackendEvent, OutgoingMediaKind, UiCommand};
 use whatsapp_rune::desktop::classify_dropped_files;
 use whatsapp_rune::domain::{
-    AppSettings, AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
-    GroupJoinRequest, GroupParticipant, GroupParticipantAction, MediaMeta, MediaStatus, Mention,
-    MessageId, MessageItem, MessageKind, Reaction, ReceiptState, SearchMediaFilter,
-    ThemePreference, UserId,
+    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatKind, ChatSummary, ConnectionState,
+    ContactInfo, GroupInfo, GroupJoinRequest, GroupParticipant, GroupParticipantAction, MediaMeta,
+    MediaStatus, Mention, MessageId, MessageItem, MessageKind, OwnProfile, Reaction, ReceiptState,
+    SearchMediaFilter, TextStatusDuration, ThemePreference, UserId,
 };
 use whatsapp_rune::media::{MediaError, open_externally};
 use whatsapp_rune::storage::{ChatStore, SqliteChatStore};
 use whatsapp_rune::theme::WhatsAppTheme;
 use whatsapp_rune::ui::composer::COMPOSER_INPUT_KEY;
 use whatsapp_rune::ui::root::{DROP_ZONE_KEY, handle_global_key};
-use whatsapp_rune::ui::state::{ContextMenuState, ContextMenuTarget, LightboxState};
+use whatsapp_rune::ui::state::{
+    ContextMenuState, ContextMenuTarget, LightboxState, NavSection,
+};
 use whatsapp_rune::ui::{AppUiState, root_view};
 use whatsapp_rune::whatsapp::{WorkerConfig, spawn_worker};
 
@@ -1506,4 +1508,89 @@ fn group_creation_and_admin_workflows_dispatch_commands() {
     click(&mut rt, "leave-group-confirm");
     assert!(commands(&mut rt).contains(&UiCommand::LeaveGroup { chat }));
     assert!(!rt.state.info_drawer_open);
+}
+
+#[test]
+fn nav_rail_and_own_profile_editor_work_end_to_end() {
+    let me = "15550000000@s.whatsapp.net";
+    let mut s = linked(vec![text(ADA, "a1", 1_700_000_150, "Lunch tomorrow?")]);
+    s.chats[0].unread_count = 5;
+    s.own_user_id = Some(UserId::new(me));
+    s.own_profile = Some(OwnProfile {
+        user_id: Some(UserId::new(me)),
+        push_name: "Alex Rivera".into(),
+        about: Some("Building calm software".into()),
+        about_emoji: Some("✨".into()),
+        about_expires_at: None,
+        username: Some("alexrivera".into()),
+        phone: Some("15550000000".into()),
+        avatar_path: None,
+    });
+    let mut rt = runtime(s);
+    commands(&mut rt);
+    assert!(has(&rt, "nav-rail"));
+    assert!(has(&rt, "nav-chats"));
+    assert!(has(&rt, "sidebar"));
+    click(&mut rt, "nav-calls");
+    assert_eq!(rt.state.nav_section, NavSection::Calls);
+    assert!(has(&rt, "nav-section-calls"));
+    assert!(!has(&rt, "sidebar"));
+    click(&mut rt, "nav-section-back");
+    assert_eq!(rt.state.nav_section, NavSection::Chats);
+    assert!(has(&rt, "sidebar"));
+    click(&mut rt, "nav-archived");
+    assert_eq!(rt.state.filter, ChatFilter::Archived);
+    assert!(commands(&mut rt).contains(&UiCommand::LoadChats {
+        filter: ChatFilter::Archived,
+    }));
+    click(&mut rt, "nav-chats");
+    assert_eq!(rt.state.filter, ChatFilter::All);
+    assert!(commands(&mut rt).contains(&UiCommand::LoadChats {
+        filter: ChatFilter::All,
+    }));
+
+    click(&mut rt, "nav-profile");
+    assert!(rt.state.own_profile_open && has(&rt, "profile-dialog"));
+    assert!(commands(&mut rt).contains(&UiCommand::LoadOwnProfile));
+    assert!(has(&rt, "profile-phone"));
+    assert!(has(&rt, "profile-username"));
+    rt.update(|s, _| {
+        s.apply_event(BackendEvent::OwnProfileLoaded(OwnProfile {
+            user_id: Some(UserId::new(me)),
+            push_name: "Server Updated".into(),
+            about: Some("Fresh status".into()),
+            about_emoji: Some("🔥".into()),
+            about_expires_at: Some(123),
+            username: Some("alexrivera".into()),
+            phone: Some("15550000000".into()),
+            avatar_path: None,
+        }));
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.own_profile_name_input.text, "Server Updated");
+    assert_eq!(rt.state.own_profile_about_input.text, "Fresh status");
+    assert_eq!(rt.state.own_profile_emoji_input.text, "🔥");
+    rt.update(|s, _| {
+        s.own_profile_name_input = TextEdit::new("  Alex Updated  ");
+        s.own_profile_about_input = TextEdit::new("Shipping today");
+        s.own_profile_emoji_input = TextEdit::new("🚀");
+    });
+    settle(&mut rt);
+    click(&mut rt, "profile-name-save");
+    assert!(commands(&mut rt).contains(&UiCommand::SetOwnPushName {
+        name: "Alex Updated".into(),
+    }));
+    click(&mut rt, "profile-duration/segment2");
+    assert_eq!(rt.state.own_profile_duration, TextStatusDuration::Days3);
+    click(&mut rt, "profile-about-save");
+    assert!(commands(&mut rt).contains(&UiCommand::SetOwnTextStatus {
+        text: "Shipping today".into(),
+        emoji: Some("🚀".into()),
+        duration_secs: Some(259_200),
+    }));
+    click(&mut rt, "profile-about-clear");
+    assert!(commands(&mut rt).contains(&UiCommand::ClearOwnTextStatus));
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.own_profile_open && !has(&rt, "profile-dialog"));
+    assert!(!rt.state.has_blocking_modal());
 }

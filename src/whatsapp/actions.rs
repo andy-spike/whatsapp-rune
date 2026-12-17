@@ -14,14 +14,15 @@ use whatsapp_rust::{
     GroupCreateOptions, GroupDescription, GroupError, GroupHierarchy, GroupParticipantOptions,
     GroupSubject, Jid, JoinGroupResult, MediaRetryResult, MediaReuploadRequest, MemberAddMode,
     MembershipApprovalMode, MessageRef, PinDuration, PreviousDescription, ProfilePictureLookup,
-    ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType, SecurityCodeVersion, SpamFlow,
-    SpamReportRequest, StarredMessages, SubgroupKind,
+    ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType, PushNameOutcome,
+    SecurityCodeVersion, SpamFlow, SpamReportRequest, StarredMessages, SubgroupKind,
+    TextStatusExpiry,
 };
 
 use whatsapp_rust::waproto::protobuf::MessageField;
 
 use super::core::{
-    ChatFlags, Core, PendingAction, PendingReadBatches, jid_of, lock, now, set_last,
+    ChatFlags, Core, OwnStatusMeta, PendingAction, PendingReadBatches, jid_of, lock, now, set_last,
 };
 use super::jid;
 use super::outgoing::{NOT_CONNECTED, encode_group_avatar, raw_message};
@@ -30,8 +31,8 @@ use crate::bridge::BackendEvent;
 use crate::domain::{
     ChatId, ChatKind, ContactInfo, EventRsvp, EventRsvpStatus, GroupInfo, GroupJoinRequest,
     GroupParticipant, GroupParticipantAction, MUTED_FOREVER, MediaMeta, MediaStatus, MessageId,
-    MessageItem, MessageKind, PollOption, PollVote, PresenceState, Reaction, ReceiptState,
-    SearchMediaFilter, UserId, full_avatar_path,
+    MessageItem, MessageKind, OwnProfile, PollOption, PollVote, PresenceState, Reaction,
+    ReceiptState, SearchMediaFilter, UserId, full_avatar_path,
 };
 
 async fn run_remote<F, Fut>(
@@ -3865,6 +3866,456 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
             .current_avatar(&chat)
             .is_some_and(|p| !full || full_avatar_path(&p).is_file()),
         ProfilePictureLookup::NotAuthorized | _ => true,
+    }
+}
+
+fn own_contact(core: &Core, id: &UserId) -> ContactInfo {
+    core.contact(id.as_str()).unwrap_or_else(|| ContactInfo {
+        id: id.clone(),
+        name: None,
+        push_name: None,
+        phone: jid::phone_of(id.as_str()),
+        about: None,
+        avatar_path: None,
+    })
+}
+
+fn own_user_id(core: &Core, client: Option<&Client>) -> Option<UserId> {
+    let id = core.own().id();
+    if !id.is_empty() {
+        return Some(UserId::new(id));
+    }
+    let client = client?;
+    client
+        .pn()
+        .map(|jid| jid.to_non_ad_string())
+        .or_else(|| client.lid().map(|jid| jid.to_non_ad_string()))
+        .filter(|id| !id.is_empty())
+        .map(UserId::new)
+}
+
+fn own_profile_from_state(core: &Core, client: Option<&Client>) -> OwnProfile {
+    let user_id = own_user_id(core, client);
+    let id = user_id.as_ref().map(|user| user.as_str().to_owned());
+    let contact = id.as_deref().and_then(|id| core.contact(id));
+    let meta = core.own_status_meta();
+    let expired = meta.expires_at.is_some_and(|expires| expires <= now());
+    let about_emoji = if expired { None } else { meta.emoji };
+    let about_expires_at = if expired { None } else { meta.expires_at };
+    let about = if expired {
+        None
+    } else {
+        contact
+            .as_ref()
+            .and_then(|contact| contact.about.clone())
+            .filter(|text| !text.is_empty())
+    };
+    let client_name = client
+        .map(Client::push_name)
+        .filter(|name| !name.trim().is_empty());
+    let push_name = client_name
+        .or_else(|| {
+            contact
+                .as_ref()
+                .and_then(|contact| contact.push_name.clone())
+                .filter(|name| !name.trim().is_empty())
+        })
+        .or_else(|| {
+            contact
+                .as_ref()
+                .and_then(|contact| contact.name.clone())
+                .filter(|name| !name.trim().is_empty())
+        })
+        .unwrap_or_default();
+    let phone = contact
+        .as_ref()
+        .and_then(|contact| contact.phone.clone())
+        .or_else(|| id.as_deref().and_then(jid::phone_of));
+    let avatar_path = contact
+        .as_ref()
+        .and_then(|contact| contact.avatar_path.clone())
+        .or_else(|| {
+            id.as_ref()
+                .and_then(|id| core.current_avatar(&ChatId::new(id.clone())))
+        });
+    OwnProfile {
+        user_id,
+        push_name,
+        about,
+        about_emoji,
+        about_expires_at,
+        username: core.own_username(),
+        phone,
+        avatar_path,
+    }
+}
+
+fn emit_own_profile(core: &Core, client: Option<&Client>) {
+    core.emit(BackendEvent::OwnProfileLoaded(own_profile_from_state(
+        core, client,
+    )));
+}
+
+fn online_client(core: &Core, client: Option<Arc<Client>>, what: &str) -> Option<Arc<Client>> {
+    match client {
+        Some(client) if client.is_socket_connected() => Some(client),
+        _ => {
+            core.error(None, format!("Could not {what}: {NOT_CONNECTED}"));
+            None
+        }
+    }
+}
+
+fn apply_own_push_name(core: &Core, id: &UserId, name: &str) {
+    let mut contact = own_contact(core, id);
+    if contact.push_name.as_deref() == Some(name) && contact.phone.is_some() {
+        return;
+    }
+    contact.push_name = Some(name.to_owned());
+    if contact.phone.is_none() {
+        contact.phone = jid::phone_of(id.as_str());
+    }
+    if core.checked(core.store.upsert_contact(&contact)).is_some() {
+        core.emit(BackendEvent::ContactInfoLoaded(contact));
+    }
+}
+
+fn apply_own_about(core: &Core, id: &UserId, about: Option<&str>) {
+    let next = about
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
+    let existing = core.contact(id.as_str());
+    if existing.is_none() && next.is_none() {
+        return;
+    }
+    let mut contact = existing.unwrap_or_else(|| own_contact(core, id));
+    if contact.about == next {
+        return;
+    }
+    contact.about = next;
+    if core.checked(core.store.upsert_contact(&contact)).is_some() {
+        core.emit(BackendEvent::ContactInfoLoaded(contact));
+    }
+}
+
+fn save_own_avatar(core: &Core, id: &UserId, bytes: &[u8]) -> Option<PathBuf> {
+    let path = core.avatar_path(&ChatId::new(id.0.clone()), "own-profile");
+    let parent = path.parent()?;
+    std::fs::create_dir_all(parent).ok()?;
+    std::fs::write(&path, bytes).ok()?;
+    Some(path)
+}
+
+pub async fn load_own_profile(core: Arc<Core>, client: Option<Arc<Client>>) {
+    if let Some(client) = client.as_ref().filter(|client| client.is_socket_connected()) {
+        match client.mex().get_username().await {
+            Ok(found) => core.set_own_username(found.and_then(|username| username.username)),
+            Err(error) => tracing::debug!(%error, "could not load own username"),
+        }
+    }
+    emit_own_profile(&core, client.as_deref());
+}
+
+pub async fn set_own_push_name(core: Arc<Core>, client: Option<Arc<Client>>, name: String) {
+    let trimmed = name.trim().to_owned();
+    if trimmed.is_empty() {
+        core.error(None, "Enter a display name");
+        return;
+    }
+    let Some(client) = online_client(&core, client, "change your display name") else {
+        return;
+    };
+    match client.profile().set_push_name(&trimmed).await {
+        Ok(PushNameOutcome::Synced) => core.emit(BackendEvent::Toast {
+            message: "Display name updated".to_owned(),
+            is_error: false,
+        }),
+        Ok(PushNameOutcome::SyncPending { .. }) => core.emit(BackendEvent::Toast {
+            message: "Display name updated; sync with your other devices is pending".to_owned(),
+            is_error: false,
+        }),
+        Ok(_) => {}
+        Err(error) => {
+            core.error(None, format!("Could not change your display name: {error}"));
+            return;
+        }
+    }
+    if let Some(id) = own_user_id(&core, Some(&client)) {
+        apply_own_push_name(&core, &id, &trimmed);
+    }
+    emit_own_profile(&core, Some(&client));
+}
+
+pub async fn set_own_text_status(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    text: String,
+    emoji: Option<String>,
+    duration_secs: Option<u64>,
+) {
+    let trimmed = text.trim().to_owned();
+    let emoji = emoji
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if trimmed.is_empty() && emoji.is_none() {
+        core.error(None, "Add some text or an emoji for your status");
+        return;
+    }
+    let expiry = match duration_secs {
+        None => TextStatusExpiry::Never,
+        Some(0) => {
+            core.error(None, "Status duration must be at least one second");
+            return;
+        }
+        Some(secs) => TextStatusExpiry::After(Duration::from_secs(secs)),
+    };
+    let Some(client) = online_client(&core, client, "update your status") else {
+        return;
+    };
+    if let Err(error) = client
+        .profile()
+        .set_text_status(&trimmed, emoji.as_deref(), expiry)
+        .await
+    {
+        core.error(None, format!("Could not update your status: {error}"));
+        return;
+    }
+    let about = if trimmed.is_empty() {
+        emoji.clone().unwrap_or_default()
+    } else {
+        trimmed
+    };
+    if let Some(id) = own_user_id(&core, Some(&client)) {
+        apply_own_about(&core, &id, Some(&about));
+    }
+    let expires_at = duration_secs.map(|secs| {
+        now().saturating_add(i64::try_from(secs).unwrap_or(i64::MAX))
+    });
+    core.set_own_status_meta(OwnStatusMeta {
+        emoji,
+        expires_at,
+    });
+    core.emit(BackendEvent::Toast {
+        message: "Status updated".to_owned(),
+        is_error: false,
+    });
+    emit_own_profile(&core, Some(&client));
+}
+
+pub async fn clear_own_text_status(core: Arc<Core>, client: Option<Arc<Client>>) {
+    let Some(client) = online_client(&core, client, "clear your status") else {
+        return;
+    };
+    if let Err(error) = client.profile().clear_text_status().await {
+        core.error(None, format!("Could not clear your status: {error}"));
+        return;
+    }
+    if let Some(id) = own_user_id(&core, Some(&client)) {
+        apply_own_about(&core, &id, None);
+    }
+    core.set_own_status_meta(OwnStatusMeta::default());
+    core.emit(BackendEvent::Toast {
+        message: "Status cleared".to_owned(),
+        is_error: false,
+    });
+    emit_own_profile(&core, Some(&client));
+}
+
+pub async fn set_own_profile_picture(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    path: PathBuf,
+) {
+    let Some(client) = online_client(&core, client, "change your profile photo") else {
+        return;
+    };
+    let Some(bytes) = encode_group_avatar(&path) else {
+        core.error(None, "Could not read that photo");
+        return;
+    };
+    if let Err(error) = client
+        .profile()
+        .set_profile_picture(bytes.clone())
+        .await
+    {
+        core.error(None, format!("Could not change your profile photo: {error}"));
+        return;
+    }
+    if let Some(id) = own_user_id(&core, Some(&client)) {
+        match save_own_avatar(&core, &id, &bytes) {
+            Some(saved) => core.set_avatar(&ChatId::new(id.0), Some(saved)),
+            None => core.error(None, "Could not save the profile photo locally"),
+        }
+    }
+    core.emit(BackendEvent::Toast {
+        message: "Profile photo updated".to_owned(),
+        is_error: false,
+    });
+    emit_own_profile(&core, Some(&client));
+}
+
+pub async fn remove_own_profile_picture(core: Arc<Core>, client: Option<Arc<Client>>) {
+    let Some(client) = online_client(&core, client, "remove your profile photo") else {
+        return;
+    };
+    if let Err(error) = client.profile().remove_profile_picture().await {
+        core.error(None, format!("Could not remove your profile photo: {error}"));
+        return;
+    }
+    if let Some(id) = own_user_id(&core, Some(&client)) {
+        if let Some(old) = core
+            .contact(id.as_str())
+            .and_then(|contact| contact.avatar_path)
+            && old.starts_with(core.media_dir.join("avatars"))
+        {
+            let _ = std::fs::remove_file(old);
+        }
+        core.set_avatar(&ChatId::new(id.0), None);
+    }
+    core.emit(BackendEvent::Toast {
+        message: "Profile photo removed".to_owned(),
+        is_error: false,
+    });
+    emit_own_profile(&core, Some(&client));
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+    use crate::storage::{ChatStore, SqliteChatStore};
+
+    fn core_with_store() -> (Arc<Core>, Arc<SqliteChatStore>, crate::bridge::AppBridge) {
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let (app, worker) = crate::bridge::channel(None);
+        let core = Arc::new(Core::new(
+            store.clone(),
+            worker.sink(),
+            std::env::temp_dir().join("whatsapp-rune-profile-tests"),
+        ));
+        core.set_own(jid::parse("15550000000@s.whatsapp.net").as_ref(), None);
+        (core, store, app)
+    }
+
+    #[tokio::test]
+    async fn load_own_profile_offline_uses_local_contact_and_own_id() {
+        let (core, store, app) = core_with_store();
+        let id = UserId::new("15550000000@s.whatsapp.net");
+        let avatar = PathBuf::from("/tmp/profile.jpg");
+        store
+            .upsert_contact(&ContactInfo {
+                id: id.clone(),
+                name: Some("Local Name".into()),
+                push_name: Some("Push Name".into()),
+                phone: Some("15550000000".into()),
+                about: Some("Local about".into()),
+                avatar_path: Some(avatar.clone()),
+            })
+            .unwrap();
+        core.set_own_status_meta(OwnStatusMeta {
+            emoji: Some("✨".into()),
+            expires_at: Some(now() + 600),
+        });
+        load_own_profile(core.clone(), None).await;
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        let profile = events
+            .iter()
+            .find_map(|event| match event {
+                BackendEvent::OwnProfileLoaded(profile) => Some(profile.clone()),
+                _ => None,
+            })
+            .expect("profile loaded");
+        assert_eq!(profile.user_id, Some(id));
+        assert_eq!(profile.push_name, "Push Name");
+        assert_eq!(profile.about.as_deref(), Some("Local about"));
+        assert_eq!(profile.about_emoji.as_deref(), Some("✨"));
+        assert!(profile.about_expires_at.is_some());
+        assert_eq!(profile.username, None);
+        assert_eq!(profile.phone.as_deref(), Some("15550000000"));
+        assert_eq!(profile.avatar_path, Some(avatar));
+    }
+
+    #[test]
+    fn own_contact_updates_persist_push_name_and_about() {
+        let (core, store, app) = core_with_store();
+        let id = UserId::new("15550000000@s.whatsapp.net");
+        apply_own_push_name(&core, &id, "Alex Rivera");
+        apply_own_about(&core, &id, Some("Building calm software"));
+        let contact = store.get_contact(&id).unwrap().unwrap();
+        assert_eq!(contact.push_name.as_deref(), Some("Alex Rivera"));
+        assert_eq!(contact.about.as_deref(), Some("Building calm software"));
+        assert_eq!(contact.phone.as_deref(), Some("15550000000"));
+        apply_own_about(&core, &id, None);
+        let cleared = store.get_contact(&id).unwrap().unwrap();
+        assert_eq!(cleared.about, None);
+        assert_eq!(cleared.push_name.as_deref(), Some("Alex Rivera"));
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, BackendEvent::ContactInfoLoaded(_)))
+                .count(),
+            3
+        );
+        let profile = own_profile_from_state(&core, None);
+        assert_eq!(profile.push_name, "Alex Rivera");
+        assert_eq!(profile.about, None);
+    }
+
+    #[tokio::test]
+    async fn own_profile_mutations_guard_offline_and_validate_inputs() {
+        let (core, store, app) = core_with_store();
+        let path = std::env::temp_dir().join("wa-profile-offline.png");
+        set_own_push_name(core.clone(), None, "New Name".into()).await;
+        set_own_text_status(core.clone(), None, "Status".into(), Some("✨".into()), Some(86_400)).await;
+        clear_own_text_status(core.clone(), None).await;
+        set_own_profile_picture(core.clone(), None, path).await;
+        remove_own_profile_picture(core.clone(), None).await;
+        set_own_push_name(core.clone(), None, "   ".into()).await;
+        set_own_text_status(core.clone(), None, "  ".into(), Some("  ".into()), None).await;
+        set_own_text_status(core.clone(), None, "Hi".into(), None, Some(0)).await;
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        let errors: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                BackendEvent::Error { message, .. } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors.len(), 8);
+        assert!(
+            errors[0].contains("Could not change your display name")
+                && errors[0].contains("Not connected")
+        );
+        assert!(
+            errors[1].contains("Could not update your status")
+                && errors[1].contains("Not connected")
+        );
+        assert!(
+            errors[2].contains("Could not clear your status")
+                && errors[2].contains("Not connected")
+        );
+        assert!(
+            errors[3].contains("Could not change your profile photo")
+                && errors[3].contains("Not connected")
+        );
+        assert!(
+            errors[4].contains("Could not remove your profile photo")
+                && errors[4].contains("Not connected")
+        );
+        assert!(errors[5].contains("Enter a display name"));
+        assert!(errors[6].contains("Add some text or an emoji"));
+        assert!(errors[7].contains("Status duration must be at least one second"));
+        assert!(events
+            .iter()
+            .all(|event| !matches!(event, BackendEvent::Toast { .. })));
+        assert!(events
+            .iter()
+            .all(|event| !matches!(event, BackendEvent::OwnProfileLoaded(_))));
+        assert!(store.list_contacts().unwrap().is_empty());
     }
 }
 

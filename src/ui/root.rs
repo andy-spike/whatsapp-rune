@@ -3,11 +3,12 @@ use rune_kit::{IconButton, IconButtonVariant};
 
 use crate::domain::{AppSettings, AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
-use crate::ui::state::AppUiState;
+use crate::ui::nav_rail;
+use crate::ui::state::{AppUiState, NavSection};
+pub use crate::ui::nav_rail::NAV_RAIL_WIDTH;
 use crate::ui::{
-    chat, composer, contacts, gallery, group_admin, info_drawer, linking, media, menus, rich_cards,
-    search,
-    settings, sidebar, starred,
+    chat, composer, contacts, gallery, group_admin, info_drawer, linking, media, menus, profile,
+    rich_cards, search, settings, sidebar, starred,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -21,7 +22,8 @@ const DRAWER_OVERLAY_MARGIN: f32 = 48.0;
 pub const DROP_ZONE_KEY: &str = "chat-drop-zone";
 
 pub fn sidebar_width(preferred: Option<u32>, win_w: f32) -> f32 {
-    let max = (win_w - 1.0 - MIN_INLINE_CHAT_WIDTH).clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+    let max = (win_w - NAV_RAIL_WIDTH - 2.0 - MIN_INLINE_CHAT_WIDTH)
+        .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
     match preferred {
         Some(w) => (w as f32).clamp(SIDEBAR_MIN_WIDTH, max),
         None => (win_w * 0.3)
@@ -31,12 +33,23 @@ pub fn sidebar_width(preferred: Option<u32>, win_w: f32) -> f32 {
 }
 
 pub fn is_drawer_inline(preferred: Option<u32>, win_w: f32) -> bool {
-    win_w >= sidebar_width(preferred, win_w) + DRAWER_MIN_WIDTH + 2.0 + MIN_INLINE_CHAT_WIDTH
+    win_w
+        >= NAV_RAIL_WIDTH
+            + 1.0
+            + sidebar_width(preferred, win_w)
+            + DRAWER_MIN_WIDTH
+            + 2.0
+            + MIN_INLINE_CHAT_WIDTH
 }
 
 pub fn drawer_width(settings: &AppSettings, win_w: f32) -> f32 {
     let room = if is_drawer_inline(settings.sidebar_width, win_w) {
-        win_w - sidebar_width(settings.sidebar_width, win_w) - 2.0 - MIN_INLINE_CHAT_WIDTH
+        win_w
+            - NAV_RAIL_WIDTH
+            - 1.0
+            - sidebar_width(settings.sidebar_width, win_w)
+            - 2.0
+            - MIN_INLINE_CHAT_WIDTH
     } else {
         win_w - DRAWER_OVERLAY_MARGIN
     };
@@ -91,7 +104,7 @@ fn drawer_resize_handle(t: &WhatsAppTheme, current: f32, settings: &AppSettings,
 
 fn sidebar_resize_handle(t: &WhatsAppTheme, current: f32, win_w: f32) -> El {
     el().key("sidebar-resize")
-        .pin(Some(current - 4.0), Some(0.0), None, Some(0.0))
+        .pin(Some(NAV_RAIL_WIDTH + 1.0 + current - 4.0), Some(0.0), None, Some(0.0))
         .w(9.0)
         .role("separator")
         .label("Resize sidebar")
@@ -156,6 +169,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     media::lightbox_overlay(s, t, [win_w, win_h], &mut layer);
     rich_cards::overlays(s, t, &mut layer);
     group_admin::overlays(s, t, &mut layer);
+    profile::own_profile_overlay(s, t, &mut layer);
 
     col()
         .key("root")
@@ -212,18 +226,29 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
     let (win_w, _) = cx.window_size();
     let preferred = s.settings.sidebar_width;
     let side_w = sidebar_width(preferred, win_w);
+    let sidebar_content = match s.nav_section {
+        NavSection::Chats => sidebar::sidebar_view(s, t, cx),
+        _ => nav_rail::section_view(s, t),
+    };
     let mut shell = row()
         .key("shell")
         .w_full()
         .h_full()
         .grow(1.0)
         .min_h(0.0)
+        .child(nav_rail::nav_rail_view(s, t, cx))
+        .child(
+            el().key("nav-rail-separator")
+                .w(1.0)
+                .h_full()
+                .fill(t.separator),
+        )
         .child(
             el().key("sidebar-pane")
                 .w(side_w)
                 .h_full()
                 .min_h(0.0)
-                .child(sidebar::sidebar_view(s, t, cx)),
+                .child(sidebar_content),
         )
         .child(el().w(1.0).h_full().fill(t.separator))
         .child(center)
@@ -288,7 +313,9 @@ fn toggle_switcher(s: &mut AppUiState) {
 }
 
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
-    if s.create_poll_dialog.is_some() {
+    if s.own_profile_open {
+        profile::close(s);
+    } else if s.create_poll_dialog.is_some() {
         rich_cards::close_poll_dialog(s);
     } else if s.create_event_dialog.is_some() {
         rich_cards::close_event_dialog(s);
@@ -541,7 +568,7 @@ mod tests {
         assert_eq!(sidebar_width(Some(9000), 3000.0), SIDEBAR_MAX_WIDTH);
         assert_eq!(
             sidebar_width(Some(500), 800.0),
-            800.0 - 1.0 - MIN_INLINE_CHAT_WIDTH
+            800.0 - NAV_RAIL_WIDTH - 2.0 - MIN_INLINE_CHAT_WIDTH
         );
         assert_eq!(sidebar_width(Some(500), 400.0), SIDEBAR_MIN_WIDTH);
     }
@@ -559,10 +586,199 @@ mod tests {
         assert_eq!(drawer_width(&with(Some(9000)), 3000.0), DRAWER_MAX_WIDTH);
         assert_eq!(
             drawer_width(&with(Some(500)), 1100.0),
-            1100.0 - 300.0 - 2.0 - MIN_INLINE_CHAT_WIDTH
+            1100.0 - NAV_RAIL_WIDTH - 1.0 - 300.0 - 2.0 - MIN_INLINE_CHAT_WIDTH
         );
         assert_eq!(drawer_width(&with(Some(500)), 700.0), 500.0);
         assert_eq!(drawer_width(&with(Some(500)), 200.0), 200.0);
+    }
+
+    #[test]
+    fn rail_layout_math_preserves_chat_width_at_tiling_minimum() {
+        assert_eq!(NAV_RAIL_WIDTH, 52.0);
+        assert_eq!(sidebar_width(None, 760.0), 300.0);
+        assert_eq!(
+            sidebar_width(Some(500), 760.0),
+            760.0 - NAV_RAIL_WIDTH - 2.0 - MIN_INLINE_CHAT_WIDTH
+        );
+        assert!(!is_drawer_inline(Some(300), 760.0));
+        assert!(is_drawer_inline(Some(300), 1400.0));
+        assert_eq!(
+            drawer_width(
+                &AppSettings {
+                    sidebar_width: Some(300),
+                    ..AppSettings::default()
+                },
+                1400.0
+            ),
+            info_drawer::DRAWER_WIDTH
+        );
+        let mut s = linked();
+        s.active_chat = Some(ChatId::new("1@s.whatsapp.net"));
+        s.has_more.insert(ChatId::new("1@s.whatsapp.net"), false);
+        let mut rt = Runtime::new(s, root_view, (760.0, 520.0), Env::new(true, 1.0));
+        rt.on_key = Some(handle_global_key);
+        rt.frame(0.0);
+        let rail = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("nav-rail"))
+            .expect("nav rail");
+        assert_eq!(rail.rect[2], NAV_RAIL_WIDTH);
+        let chat = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("chat-pane"))
+            .expect("chat pane");
+        assert!(
+            chat.rect[2] >= MIN_INLINE_CHAT_WIDTH,
+            "chat pane crushed to {} px",
+            chat.rect[2]
+        );
+    }
+
+    #[test]
+    fn nav_rail_switches_sections_and_toggles_overlays_and_profile() {
+        use crate::bridge::UiCommand;
+        use crate::domain::ChatFilter;
+        use crate::ui::state::NavSection;
+        let mut s = linked();
+        s.chats[0].unread_count = 4;
+        let mut rt = runtime(s);
+        for key in [
+            "nav-rail",
+            "nav-chats",
+            "nav-calls",
+            "nav-status",
+            "nav-channels",
+            "nav-communities",
+            "nav-starred",
+            "nav-archived",
+            "nav-settings",
+            "nav-profile",
+        ] {
+            assert!(has(&rt, key), "missing {key}");
+        }
+        assert!(has(&rt, "sidebar"));
+        click(&mut rt, "nav-calls");
+        assert_eq!(rt.state.nav_section, NavSection::Calls);
+        assert!(has(&rt, "nav-section-calls"));
+        assert!(has(&rt, "nav-section-back"));
+        click(&mut rt, "nav-section-back");
+        assert_eq!(rt.state.nav_section, NavSection::Chats);
+        assert!(has(&rt, "sidebar"));
+        click(&mut rt, "nav-archived");
+        assert_eq!(rt.state.filter, ChatFilter::Archived);
+        assert!(rt.state.dispatched_commands.contains(&UiCommand::LoadChats {
+            filter: ChatFilter::Archived,
+        }));
+        click(&mut rt, "nav-chats");
+        assert_eq!(rt.state.filter, ChatFilter::All);
+        assert!(rt.state.dispatched_commands.contains(&UiCommand::LoadChats {
+            filter: ChatFilter::All,
+        }));
+        click(&mut rt, "nav-channels");
+        assert!(has(&rt, "nav-section-channels"));
+        click(&mut rt, "nav-status");
+        assert!(has(&rt, "nav-section-status"));
+        click(&mut rt, "nav-communities");
+        assert!(has(&rt, "nav-section-communities"));
+        click(&mut rt, "nav-section-back");
+        click(&mut rt, "nav-starred");
+        assert!(rt.state.starred_open && has(&rt, "starred-dialog"));
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(!rt.state.starred_open);
+        click(&mut rt, "nav-settings");
+        assert!(rt.state.settings_open && has(&rt, "settings-content"));
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(!rt.state.settings_open);
+        rt.state.dispatched_commands.clear();
+        click(&mut rt, "nav-profile");
+        assert!(rt.state.own_profile_open && has(&rt, "profile-dialog"));
+        assert!(
+            rt.state
+                .dispatched_commands
+                .contains(&UiCommand::LoadOwnProfile)
+        );
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(!rt.state.own_profile_open);
+        assert!(!has(&rt, "profile-dialog"));
+    }
+
+    #[test]
+    fn profile_dialog_renders_fields_and_dispatches_saves() {
+        use crate::bridge::UiCommand;
+        use crate::domain::OwnProfile;
+        let mut s = linked();
+        let own_id = crate::domain::UserId::new("15550000000@s.whatsapp.net");
+        s.own_user_id = Some(own_id.clone());
+        s.own_profile = Some(OwnProfile {
+            user_id: Some(own_id),
+            push_name: "Alex Rivera".into(),
+            about: Some("Building calm software".into()),
+            about_emoji: Some("✨".into()),
+            about_expires_at: None,
+            username: Some("alexrivera".into()),
+            phone: Some("15550000000".into()),
+            avatar_path: None,
+        });
+        let mut rt = runtime(s);
+        rt.update(|s, _| s.open_own_profile());
+        settle(&mut rt);
+        for key in [
+            "profile-dialog",
+            "profile-avatar",
+            "profile-change-photo",
+            "profile-remove-photo",
+            "profile-name-input",
+            "profile-name-save",
+            "profile-about-input",
+            "profile-emoji-input",
+            "profile-duration",
+            "profile-about-save",
+            "profile-about-clear",
+            "profile-phone",
+            "profile-username",
+        ] {
+            assert!(has(&rt, key), "missing {key}");
+        }
+        rt.state.dispatched_commands.clear();
+        rt.update(|s, _| {
+            s.own_profile_name_input = rune::TextEdit::new("  Alex Updated  ");
+        });
+        settle(&mut rt);
+        click(&mut rt, "profile-name-save");
+        assert_eq!(
+            rt.state.dispatched_commands.last(),
+            Some(&UiCommand::SetOwnPushName {
+                name: "Alex Updated".into(),
+            })
+        );
+        rt.update(|s, _| {
+            s.own_profile_about_input = rune::TextEdit::new("New status");
+            s.own_profile_emoji_input = rune::TextEdit::new("🔥");
+        });
+        settle(&mut rt);
+        click(&mut rt, "profile-duration/segment1");
+        assert_eq!(
+            rt.state.own_profile_duration,
+            crate::domain::TextStatusDuration::Hours24
+        );
+        click(&mut rt, "profile-about-save");
+        assert_eq!(
+            rt.state.dispatched_commands.last(),
+            Some(&UiCommand::SetOwnTextStatus {
+                text: "New status".into(),
+                emoji: Some("🔥".into()),
+                duration_secs: Some(86_400),
+            })
+        );
+        click(&mut rt, "profile-about-clear");
+        assert_eq!(
+            rt.state.dispatched_commands.last(),
+            Some(&UiCommand::ClearOwnTextStatus)
+        );
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(!rt.state.own_profile_open);
     }
 
     fn chat(id: &str, title: &str) -> ChatSummary {

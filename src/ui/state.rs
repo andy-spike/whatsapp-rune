@@ -8,8 +8,8 @@ use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
     GroupInfo, GroupJoinRequest, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
-    MessageReceiptEntry, PresenceState, QuotedMessage, SearchHit, SearchMediaFilter, StickerEntry,
-    UserId,
+    MessageReceiptEntry, OwnProfile, PresenceState, QuotedMessage, SearchHit, SearchMediaFilter,
+    StickerEntry, TextStatusDuration, UserId,
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
@@ -69,6 +69,38 @@ pub enum ComposerPickerTab {
     Emoji,
     Stickers,
     Gifs,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NavSection {
+    #[default]
+    Chats,
+    Calls,
+    Status,
+    Channels,
+    Communities,
+}
+
+impl NavSection {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chats => "Chats",
+            Self::Calls => "Calls",
+            Self::Status => "Status",
+            Self::Channels => "Channels",
+            Self::Communities => "Communities",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Chats => "All of your conversations",
+            Self::Calls => "Recent voice and video calls will appear here once calls are available.",
+            Self::Status => "Share updates that disappear after 24 hours. Status updates will appear here.",
+            Self::Channels => "Follow channels for updates from people and organizations you care about.",
+            Self::Communities => "Stay connected with communities and their announcement groups.",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,6 +290,14 @@ pub struct AppUiState {
     pub chats_version: u64,
     pub manually_marked_unread: HashSet<ChatId>,
     pub filter: ChatFilter,
+    pub nav_section: NavSection,
+    pub own_profile: Option<OwnProfile>,
+    pub own_profile_open: bool,
+    pub own_profile_dirty: bool,
+    pub own_profile_name_input: TextEdit,
+    pub own_profile_about_input: TextEdit,
+    pub own_profile_emoji_input: TextEdit,
+    pub own_profile_duration: TextStatusDuration,
     pub active_chat: Option<ChatId>,
     pub search_input: TextEdit,
     pub search_active: bool,
@@ -416,6 +456,14 @@ impl Default for AppUiState {
             chats_version: 0,
             manually_marked_unread: HashSet::new(),
             filter: ChatFilter::All,
+            nav_section: NavSection::Chats,
+            own_profile: None,
+            own_profile_open: false,
+            own_profile_dirty: false,
+            own_profile_name_input: TextEdit::default(),
+            own_profile_about_input: TextEdit::default(),
+            own_profile_emoji_input: TextEdit::default(),
+            own_profile_duration: TextStatusDuration::Never,
             active_chat: None,
             search_input: TextEdit::default(),
             search_active: false,
@@ -1356,6 +1404,7 @@ impl AppUiState {
 
     pub fn has_blocking_modal(&self) -> bool {
         self.settings_open
+            || self.own_profile_open
             || self.new_chat_open
             || self.starred_open
             || self.gallery.is_some()
@@ -1549,6 +1598,124 @@ impl AppUiState {
         self.starred_chat = None;
         self.starred_messages.clear();
         self.starred_loading = false;
+    }
+
+    pub fn nav_to(&mut self, section: NavSection) {
+        self.nav_section = section;
+    }
+
+    pub fn go_to_chats(&mut self) {
+        self.nav_section = NavSection::Chats;
+        if self.filter == ChatFilter::Archived {
+            self.filter = ChatFilter::All;
+            self.dispatch(UiCommand::LoadChats {
+                filter: ChatFilter::All,
+            });
+        }
+    }
+
+    pub fn toggle_archived_chats(&mut self) {
+        self.nav_section = NavSection::Chats;
+        let filter = if self.filter == ChatFilter::Archived {
+            ChatFilter::All
+        } else {
+            ChatFilter::Archived
+        };
+        self.filter = filter;
+        self.dispatch(UiCommand::LoadChats { filter });
+    }
+
+    fn sync_own_profile_inputs(&mut self) {
+        let (name, about, emoji) = match &self.own_profile {
+            Some(profile) => (
+                profile.push_name.clone(),
+                profile.about.clone().unwrap_or_default(),
+                profile.about_emoji.clone().unwrap_or_default(),
+            ),
+            None => (String::new(), String::new(), String::new()),
+        };
+        self.own_profile_name_input = TextEdit::new(name);
+        self.own_profile_about_input = TextEdit::new(about);
+        self.own_profile_emoji_input = TextEdit::new(emoji);
+    }
+
+    pub fn open_own_profile(&mut self) {
+        self.own_profile_open = true;
+        self.own_profile_dirty = false;
+        if self
+            .own_profile
+            .as_ref()
+            .is_none_or(|profile| profile.about_expires_at.is_none())
+        {
+            self.own_profile_duration = TextStatusDuration::Never;
+        }
+        self.sync_own_profile_inputs();
+        self.dispatch(UiCommand::LoadOwnProfile);
+    }
+
+    pub fn close_own_profile(&mut self) {
+        self.own_profile_open = false;
+        self.own_profile_dirty = false;
+    }
+
+    pub fn apply_own_profile(&mut self, profile: OwnProfile) -> bool {
+        if self.own_profile.as_ref() == Some(&profile) {
+            return false;
+        }
+        if self.own_user_id.is_none() && profile.user_id.is_some() {
+            self.own_user_id = profile.user_id.clone();
+        }
+        self.own_profile = Some(profile);
+        if self.own_profile_open && !self.own_profile_dirty {
+            self.sync_own_profile_inputs();
+        }
+        true
+    }
+
+    pub fn mark_own_profile_dirty(&mut self) {
+        self.own_profile_dirty = true;
+    }
+
+    pub fn submit_own_profile_name(&mut self) {
+        let name = self.own_profile_name_input.text.trim().to_owned();
+        if name.is_empty() {
+            self.push_toast("Enter a display name", true);
+            return;
+        }
+        self.own_profile_dirty = false;
+        self.dispatch(UiCommand::SetOwnPushName { name });
+    }
+
+    pub fn submit_own_text_status(&mut self) {
+        let text = self.own_profile_about_input.text.trim().to_owned();
+        let emoji = self.own_profile_emoji_input.text.trim().to_owned();
+        let emoji = (!emoji.is_empty()).then_some(emoji);
+        if text.is_empty() && emoji.is_none() {
+            self.push_toast("Add some text or an emoji for your status", true);
+            return;
+        }
+        let duration_secs = self.own_profile_duration.duration_secs();
+        self.own_profile_dirty = false;
+        self.dispatch(UiCommand::SetOwnTextStatus {
+            text,
+            emoji,
+            duration_secs,
+        });
+    }
+
+    pub fn clear_own_text_status(&mut self) {
+        self.own_profile_dirty = false;
+        self.own_profile_about_input = TextEdit::default();
+        self.own_profile_emoji_input = TextEdit::default();
+        self.dispatch(UiCommand::ClearOwnTextStatus);
+    }
+
+    pub fn submit_own_profile_picture(&mut self, path: PathBuf) {
+        self.dispatch(UiCommand::SetOwnProfilePicture { path });
+    }
+
+    pub fn remove_own_profile_picture(&mut self) {
+        self.dispatch(UiCommand::RemoveOwnProfilePicture);
     }
 
     pub fn request_clear_chat(&mut self, chat: ChatId) {
@@ -2092,6 +2259,7 @@ impl AppUiState {
                 self.own_user_id = Some(user);
                 changed
             }
+            BackendEvent::OwnProfileLoaded(profile) => self.apply_own_profile(profile),
             BackendEvent::LoggedOut => {
                 self.reset_account();
                 true
@@ -4699,6 +4867,140 @@ mod tests {
         }));
         assert_eq!(s.highlighted_message, Some(anchor.clone()));
         assert_eq!(s.pending_reveal, Some((chat_id, anchor)));
+    }
+
+    #[test]
+    fn nav_sections_switch_and_chats_clears_archive_filter() {
+        let mut s = AppUiState::default();
+        assert_eq!(s.nav_section, NavSection::Chats);
+        s.nav_to(NavSection::Calls);
+        assert_eq!(s.nav_section, NavSection::Calls);
+        s.filter = ChatFilter::Archived;
+        s.go_to_chats();
+        assert_eq!(s.nav_section, NavSection::Chats);
+        assert_eq!(s.filter, ChatFilter::All);
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::LoadChats {
+                filter: ChatFilter::All,
+            })
+        );
+
+        s.dispatched_commands.clear();
+        s.nav_to(NavSection::Status);
+        s.toggle_archived_chats();
+        assert_eq!(s.nav_section, NavSection::Chats);
+        assert_eq!(s.filter, ChatFilter::Archived);
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::LoadChats {
+                filter: ChatFilter::Archived,
+            })
+        );
+        s.toggle_archived_chats();
+        assert_eq!(s.filter, ChatFilter::All);
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::LoadChats {
+                filter: ChatFilter::All,
+            })
+        );
+    }
+
+    #[test]
+    fn own_profile_dialog_lifecycle_syncs_event_and_dispatches_edits() {
+        let mut s = AppUiState::default();
+        assert!(!s.own_profile_open);
+        assert!(!s.has_blocking_modal());
+        s.open_own_profile();
+        assert!(s.own_profile_open);
+        assert!(s.has_blocking_modal());
+        assert_eq!(s.dispatched_commands.last(), Some(&UiCommand::LoadOwnProfile));
+
+        let profile = OwnProfile {
+            user_id: Some(UserId::new("15550000000@s.whatsapp.net")),
+            push_name: "Alex Rivera".into(),
+            about: Some("Building calm software".into()),
+            about_emoji: Some("✨".into()),
+            about_expires_at: None,
+            username: Some("alexrivera".into()),
+            phone: Some("15550000000".into()),
+            avatar_path: None,
+        };
+        assert!(s.apply_event(BackendEvent::OwnProfileLoaded(profile.clone())));
+        assert_eq!(s.own_profile.as_ref(), Some(&profile));
+        assert_eq!(
+            s.own_user_id,
+            Some(UserId::new("15550000000@s.whatsapp.net"))
+        );
+        assert_eq!(s.own_profile_name_input.text, "Alex Rivera");
+        assert_eq!(s.own_profile_about_input.text, "Building calm software");
+        assert_eq!(s.own_profile_emoji_input.text, "✨");
+        assert!(!s.apply_event(BackendEvent::OwnProfileLoaded(profile.clone())));
+
+        s.own_profile_name_input = TextEdit::new("  Alex Updated  ");
+        s.mark_own_profile_dirty();
+        let updated = OwnProfile {
+            push_name: "Server Name".into(),
+            ..profile.clone()
+        };
+        assert!(s.apply_event(BackendEvent::OwnProfileLoaded(updated)));
+        assert_eq!(s.own_profile_name_input.text, "  Alex Updated  ");
+        s.submit_own_profile_name();
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::SetOwnPushName {
+                name: "Alex Updated".into(),
+            })
+        );
+
+        s.own_profile_about_input = TextEdit::new("  Building things  ");
+        s.own_profile_emoji_input = TextEdit::new(" 🔥 ");
+        s.own_profile_duration = TextStatusDuration::Hours24;
+        s.submit_own_text_status();
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::SetOwnTextStatus {
+                text: "Building things".into(),
+                emoji: Some("🔥".into()),
+                duration_secs: Some(86_400),
+            })
+        );
+
+        let before = s.dispatched_commands.len();
+        s.own_profile_name_input = TextEdit::new("   ");
+        s.submit_own_profile_name();
+        assert_eq!(s.dispatched_commands.len(), before);
+        s.own_profile_about_input = TextEdit::default();
+        s.own_profile_emoji_input = TextEdit::default();
+        s.submit_own_text_status();
+        assert_eq!(s.dispatched_commands.len(), before);
+        assert!(s.toasts.iter().any(|toast| toast.is_error));
+
+        s.clear_own_text_status();
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::ClearOwnTextStatus)
+        );
+        assert!(s.own_profile_about_input.text.is_empty());
+        assert!(s.own_profile_emoji_input.text.is_empty());
+
+        s.submit_own_profile_picture(PathBuf::from("/tmp/photo.png"));
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::SetOwnProfilePicture {
+                path: PathBuf::from("/tmp/photo.png"),
+            })
+        );
+        s.remove_own_profile_picture();
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::RemoveOwnProfilePicture)
+        );
+
+        s.close_own_profile();
+        assert!(!s.own_profile_open);
+        assert!(!s.has_blocking_modal());
     }
 }
 

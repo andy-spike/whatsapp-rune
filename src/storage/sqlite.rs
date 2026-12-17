@@ -13,9 +13,10 @@ use super::{
     StorageError, fts5_query,
 };
 use crate::domain::{
-    AppSettings, ChatFilter, ChatId, ChatSummary, ContactInfo, GroupInfo, MediaPreview,
-    MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind, MessageReceiptEntry, Reaction,
-    ReceiptState, SearchHit, UserId,
+    AppSettings, ChatFilter, ChatId, ChatSummary, ContactInfo, GroupInfo, LinkPreview,
+    MediaPreview, MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind,
+    MessageReceiptEntry, Reaction, ReceiptState, SearchHit, SearchMediaFilter, UserId,
+    message_urls,
 };
 
 const SCHEMA_VERSION: u32 = 14;
@@ -1159,6 +1160,91 @@ impl ChatStore for SqliteChatStore {
         )
     }
 
+    fn search_messages_filtered(
+        &self,
+        query: &str,
+        chat: Option<&ChatId>,
+        filter: Option<SearchMediaFilter>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(filter) = filter else {
+            return self.search_messages(query, chat, limit);
+        };
+        let conn = self.conn();
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            let mut hits = Vec::new();
+            let mut stmt = conn.prepare_cached(
+                "SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
+                        m.kind_json, m.link_preview_json
+                 FROM messages m
+                 LEFT JOIN chats c ON c.id = m.chat_id
+                 WHERE m.deleted = 0 AND (?1 IS NULL OR m.chat_id = ?1)
+                 ORDER BY m.timestamp DESC, m.id DESC",
+            )?;
+            let mut rows = stmt.query(params![chat.map(ChatId::as_str)])?;
+            while let Some(row) = rows.next()? {
+                let kind: MessageKind = serde_json::from_str(&row.get::<_, String>(5)?)?;
+                let preview: Option<LinkPreview> = from_json_opt(row.get(6)?)?;
+                if !filter.matches_kind(&kind, preview.as_ref(), false) {
+                    continue;
+                }
+                hits.push(SearchHit {
+                    chat_id: ChatId(row.get(0)?),
+                    chat_title: row.get(1)?,
+                    message_id: MessageId(row.get(2)?),
+                    sender_name: row.get(3)?,
+                    timestamp: row.get(4)?,
+                    snippet: plain_snippet(&kind),
+                    highlights: Vec::new(),
+                });
+                if hits.len() >= limit {
+                    break;
+                }
+            }
+            return Ok(hits);
+        }
+        let Some(expression) = fts5_query(&trimmed.replace('\0', " ")) else {
+            return Ok(Vec::new());
+        };
+        let mut hits = Vec::new();
+        let mut stmt = conn.prepare_cached(
+            "SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
+                    snippet(messages_fts, 2, char(1), char(2), '…', 12),
+                    m.kind_json, m.link_preview_json
+             FROM messages_fts
+             JOIN messages m ON m.row_id = messages_fts.rowid
+             LEFT JOIN chats c ON c.id = m.chat_id
+             WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2) AND m.deleted = 0
+             ORDER BY m.timestamp DESC, m.id DESC",
+        )?;
+        let mut rows = stmt.query(params![expression, chat.map(ChatId::as_str)])?;
+        while let Some(row) = rows.next()? {
+            let kind: MessageKind = serde_json::from_str(&row.get::<_, String>(6)?)?;
+            let preview: Option<LinkPreview> = from_json_opt(row.get(7)?)?;
+            if !filter.matches_kind(&kind, preview.as_ref(), false) {
+                continue;
+            }
+            let (snippet, highlights) = split_highlights(&row.get::<_, String>(5)?);
+            hits.push(SearchHit {
+                chat_id: ChatId(row.get(0)?),
+                chat_title: row.get(1)?,
+                message_id: MessageId(row.get(2)?),
+                sender_name: row.get(3)?,
+                timestamp: row.get(4)?,
+                snippet,
+                highlights,
+            });
+            if hits.len() >= limit {
+                break;
+            }
+        }
+        Ok(hits)
+    }
+
     fn list_starred_messages(
         &self,
         chat: Option<&ChatId>,
@@ -1229,6 +1315,107 @@ impl ChatStore for SqliteChatStore {
             "SELECT json FROM groups WHERE id = ?1",
             [&id.0],
         )
+    }
+
+    fn list_common_groups(&self, user: &UserId) -> Result<Vec<GroupInfo>> {
+        let mut groups: Vec<GroupInfo> = query_rows(
+            &self.conn(),
+            "SELECT json FROM groups",
+            [],
+            |row| {
+                let json: String = row.get(0)?;
+                Ok(serde_json::from_str(&json)?)
+            },
+        )?;
+        groups.retain(|group| group.participants.iter().any(|p| &p.id == user));
+        groups.sort_by(|a, b| {
+            a.subject
+                .to_lowercase()
+                .cmp(&b.subject.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(groups)
+    }
+
+    fn list_chat_gallery(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn();
+        let batch = 256usize;
+        let mut out = Vec::new();
+        let mut before: Option<(i64, String)> = None;
+        loop {
+            let rows = match &before {
+                Some((timestamp, id)) => query_messages(
+                    &conn,
+                    &format!(
+                        "SELECT {MESSAGE_COLUMNS} FROM messages
+                         WHERE chat_id = ?1 AND deleted = 0
+                           AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))
+                         ORDER BY timestamp DESC, id DESC LIMIT ?4"
+                    ),
+                    params![chat.0, timestamp, id, sql_limit(batch)],
+                )?,
+                None => query_messages(
+                    &conn,
+                    &format!(
+                        "SELECT {MESSAGE_COLUMNS} FROM messages
+                         WHERE chat_id = ?1 AND deleted = 0
+                         ORDER BY timestamp DESC, id DESC LIMIT ?2"
+                    ),
+                    params![chat.0, sql_limit(batch)],
+                )?,
+            };
+            if rows.is_empty() {
+                break;
+            }
+            let fetched = rows.len();
+            if let Some(last) = rows.last() {
+                before = Some((last.timestamp, last.id.0.clone()));
+            }
+            for message in rows {
+                if !message_in_gallery(&message) {
+                    continue;
+                }
+                out.push(message);
+                if out.len() >= limit {
+                    return Ok(out);
+                }
+            }
+            if fetched < batch {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn find_message_on_or_after(
+        &self,
+        chat: &ChatId,
+        timestamp: i64,
+    ) -> Result<Option<MessageId>> {
+        let conn = self.conn();
+        let after: Option<String> = conn
+            .prepare_cached(
+                "SELECT id FROM messages
+                 WHERE chat_id = ?1 AND deleted = 0 AND timestamp >= ?2
+                 ORDER BY timestamp ASC, id ASC LIMIT 1",
+            )?
+            .query_row(params![chat.0, timestamp], |row| row.get(0))
+            .optional()?;
+        if let Some(id) = after {
+            return Ok(Some(MessageId(id)));
+        }
+        let before: Option<String> = conn
+            .prepare_cached(
+                "SELECT id FROM messages
+                 WHERE chat_id = ?1 AND deleted = 0 AND timestamp < ?2
+                 ORDER BY timestamp DESC, id DESC LIMIT 1",
+            )?
+            .query_row(params![chat.0, timestamp], |row| row.get(0))
+            .optional()?;
+        Ok(before.map(MessageId))
     }
 
     fn update_media(
@@ -2096,6 +2283,31 @@ fn apply_body_edit(kind: &mut MessageKind, body: &str) -> bool {
         | MessageKind::GroupInvite { .. }
         | MessageKind::System(_)
         | MessageKind::Unavailable => false,
+    }
+}
+
+fn message_in_gallery(message: &MessageItem) -> bool {
+    if message.deleted {
+        return false;
+    }
+    matches!(
+        message.kind,
+        MessageKind::Image { .. } | MessageKind::Video { .. } | MessageKind::Document { .. }
+    ) || message.link_preview.is_some()
+        || !message_urls(message).is_empty()
+}
+
+fn plain_snippet(kind: &MessageKind) -> String {
+    let raw = kind
+        .searchable_text()
+        .unwrap_or_else(|| kind.preview());
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() > 160 {
+        let mut out: String = collapsed.chars().take(159).collect();
+        out.push('…');
+        out
+    } else {
+        collapsed
     }
 }
 
@@ -4902,5 +5114,322 @@ mod tests {
         };
         assert_eq!(votes.len(), 1);
         assert_eq!(votes[0].selected, vec!["Yes".to_owned()]);
+    }
+
+    #[test]
+    fn list_chat_gallery_returns_media_docs_and_links_newest_first() {
+        let store = store();
+        let mut image = text("img", 100, "photo");
+        image.kind = MessageKind::Image {
+            media: MediaMeta::default(),
+            caption: Some("look".into()),
+        };
+        let mut video = text("vid", 200, "video");
+        video.kind = MessageKind::Video {
+            media: MediaMeta {
+                mime_type: "video/mp4".into(),
+                ..MediaMeta::default()
+            },
+            caption: None,
+            duration_secs: Some(4),
+            gif_playback: false,
+        };
+        let mut doc = text("doc", 300, "report.pdf");
+        doc.kind = MessageKind::Document {
+            media: MediaMeta::default(),
+            file_name: "report.pdf".into(),
+            caption: None,
+        };
+        let link = text("link", 400, "see https://example.com/news today");
+        let mut preview = text("preview", 500, "https://preview.test");
+        preview.link_preview = Some(LinkPreview {
+            url: "https://preview.test/article".into(),
+            title: Some("Preview".into()),
+            description: None,
+            canonical_url: None,
+            thumbnail_path: None,
+        });
+        let plain = text("plain", 600, "just words");
+        let mut deleted = text("deleted", 700, "https://deleted.test");
+        deleted.kind = MessageKind::Image {
+            media: MediaMeta::default(),
+            caption: None,
+        };
+        deleted.deleted = true;
+        let mut other = text("other", 800, "https://other.test");
+        other.chat_id = ChatId::new("other");
+        store
+            .upsert_messages(&[
+                image, video, doc, link, preview, plain, deleted, other,
+            ])
+            .unwrap();
+        let gallery = store.list_chat_gallery(&c(), 10).unwrap();
+        assert_eq!(
+            ids(&gallery),
+            ["preview", "link", "doc", "vid", "img"]
+        );
+        assert_eq!(
+            ids(&store.list_chat_gallery(&c(), 2).unwrap()),
+            ["preview", "link"]
+        );
+        assert!(store.list_chat_gallery(&c(), 0).unwrap().is_empty());
+        assert!(
+            store
+                .list_chat_gallery(&ChatId::new("missing"), 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn list_common_groups_filters_by_participant_and_sorts_by_subject() {
+        let store = store();
+        let group = |id: &str, subject: &str, members: &[&str]| GroupInfo {
+            id: ChatId::new(id),
+            subject: subject.into(),
+            description: None,
+            owner: None,
+            created_at: None,
+            participants: members
+                .iter()
+                .map(|member| GroupParticipant {
+                    id: UserId::new(*member),
+                    name: None,
+                    is_admin: false,
+                    is_super_admin: false,
+                    wire: None,
+                })
+                .collect(),
+            admins_only: false,
+            ephemeral_expiration: 0,
+        };
+        store
+            .upsert_group(&group("g1", "Zebra", &["u", "other"]))
+            .unwrap();
+        store
+            .upsert_group(&group("g2", "alpha", &["u"]))
+            .unwrap();
+        store
+            .upsert_group(&group("g3", "Beta", &["other"]))
+            .unwrap();
+        let common = store.list_common_groups(&UserId::new("u")).unwrap();
+        assert_eq!(
+            common
+                .iter()
+                .map(|g| g.subject.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha", "Zebra"]
+        );
+        assert!(
+            store
+                .list_common_groups(&UserId::new("nobody"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn filtered_search_combines_query_and_media_types_without_query() {
+        let store = store();
+        let mut photo = text("photo", 100, "beach day");
+        photo.kind = MessageKind::Image {
+            media: MediaMeta::default(),
+            caption: Some("beach day".into()),
+        };
+        let mut video = text("video", 200, "surf clip");
+        video.kind = MessageKind::Video {
+            media: MediaMeta::default(),
+            caption: Some("surf clip".into()),
+            duration_secs: Some(2),
+            gif_playback: false,
+        };
+        let gif = MessageKind::Video {
+            media: MediaMeta {
+                mime_type: "image/gif".into(),
+                ..MediaMeta::default()
+            },
+            caption: Some("party gif".into()),
+            duration_secs: None,
+            gif_playback: true,
+        };
+        let mut gif_msg = text("gif", 250, "party");
+        gif_msg.kind = gif;
+        let mut audio = text("audio", 300, "");
+        audio.kind = MessageKind::Audio {
+            media: MediaMeta::default(),
+            duration_secs: Some(5),
+            ptt: true,
+            waveform: Vec::new(),
+        };
+        let mut doc = text("doc", 400, "quarterly report");
+        doc.kind = MessageKind::Document {
+            media: MediaMeta::default(),
+            file_name: "quarterly-report.pdf".into(),
+            caption: Some("quarterly report".into()),
+        };
+        let link = text("link", 500, "quarterly https://example.com/q");
+        let poll = text(
+            "poll",
+            600,
+            "quarterly poll",
+        );
+        let mut poll_msg = poll;
+        poll_msg.kind = MessageKind::Poll {
+            question: "quarterly poll".into(),
+            options: Vec::new(),
+            selectable_count: 1,
+            is_quiz: false,
+            correct_option: None,
+            votes: Vec::new(),
+        };
+        let mut deleted = text("deleted", 700, "quarterly https://example.com/deleted");
+        deleted.deleted = true;
+        store
+            .upsert_chat(&chat("other", 300))
+            .unwrap();
+        store
+            .upsert_messages(&[
+                photo, video, gif_msg, audio, doc, link, poll_msg, deleted,
+            ])
+            .unwrap();
+
+        let ids_of = |hits: Vec<SearchHit>| {
+            hits.into_iter()
+                .map(|hit| hit.message_id.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids_of(
+                store
+                    .search_messages_filtered("", Some(&c()), Some(SearchMediaFilter::Photos), 10)
+                    .unwrap()
+            ),
+            ["photo"]
+        );
+        assert_eq!(
+            ids_of(
+                store
+                    .search_messages_filtered("", None, Some(SearchMediaFilter::Gifs), 10)
+                    .unwrap()
+            ),
+            ["gif"]
+        );
+        assert_eq!(
+            ids_of(
+                store
+                    .search_messages_filtered("", None, Some(SearchMediaFilter::Audio), 10)
+                    .unwrap()
+            ),
+            ["audio"]
+        );
+        assert_eq!(
+            ids_of(
+                store
+                    .search_messages_filtered("", None, Some(SearchMediaFilter::Links), 10)
+                    .unwrap()
+            ),
+            ["link"]
+        );
+        assert_eq!(
+            ids_of(
+                store
+                    .search_messages_filtered("", None, Some(SearchMediaFilter::Polls), 10)
+                    .unwrap()
+            ),
+            ["poll"]
+        );
+        assert_eq!(
+            ids_of(
+                store
+                    .search_messages_filtered(
+                        "quarterly",
+                        None,
+                        Some(SearchMediaFilter::Documents),
+                        10,
+                    )
+                    .unwrap()
+            ),
+            ["doc"]
+        );
+        assert_eq!(
+            ids_of(
+                store
+                    .search_messages_filtered(
+                        "quarterly",
+                        None,
+                        Some(SearchMediaFilter::Links),
+                        10,
+                    )
+                    .unwrap()
+            ),
+            ["link"]
+        );
+        assert!(
+            store
+                .search_messages_filtered(
+                    "quarterly",
+                    None,
+                    Some(SearchMediaFilter::Photos),
+                    10,
+                )
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            ids_of(store.search_messages_filtered("quarterly", None, None, 10).unwrap()),
+            ["poll", "link", "doc"]
+        );
+        let limited = store
+            .search_messages_filtered("", None, Some(SearchMediaFilter::Photos), 0)
+            .unwrap();
+        assert!(limited.is_empty());
+    }
+
+    #[test]
+    fn jump_to_date_finds_earliest_after_or_latest_before_and_skips_deleted() {
+        let store = store();
+        for (id, ts) in [("m1", 100), ("m2", 200), ("m3", 300)] {
+            store.upsert_message(&text(id, ts, id)).unwrap();
+        }
+        let mut deleted = text("deleted", 250, "gone");
+        deleted.deleted = true;
+        store.upsert_message(&deleted).unwrap();
+
+        assert_eq!(
+            store.find_message_on_or_after(&c(), 50).unwrap(),
+            Some(m("m1"))
+        );
+        assert_eq!(
+            store.find_message_on_or_after(&c(), 100).unwrap(),
+            Some(m("m1"))
+        );
+        assert_eq!(
+            store.find_message_on_or_after(&c(), 150).unwrap(),
+            Some(m("m2"))
+        );
+        assert_eq!(
+            store.find_message_on_or_after(&c(), 250).unwrap(),
+            Some(m("m3"))
+        );
+        assert_eq!(
+            store.find_message_on_or_after(&c(), 1000).unwrap(),
+            Some(m("m3"))
+        );
+        assert_eq!(
+            store
+                .find_message_on_or_after(&ChatId::new("missing"), 100)
+                .unwrap(),
+            None
+        );
+        let mut only_deleted = text("d2", 400, "gone");
+        only_deleted.chat_id = ChatId::new("empty");
+        only_deleted.deleted = true;
+        store.upsert_message(&only_deleted).unwrap();
+        assert_eq!(
+            store
+                .find_message_on_or_after(&ChatId::new("empty"), 100)
+                .unwrap(),
+            None
+        );
     }
 }

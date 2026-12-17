@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::domain::{
     AppSettings, ChatFilter, ChatId, ChatSummary, ContactInfo, GroupInfo, MediaStatus,
     MessageCursor, MessageId, MessageItem, MessageReceiptEntry, Reaction, ReceiptState, SearchHit,
+    SearchMediaFilter,
     UserId,
 };
 
@@ -297,17 +298,31 @@ pub trait ChatStore: Send + Sync {
         chat: Option<&ChatId>,
         limit: usize,
     ) -> Result<Vec<SearchHit>>;
+    fn search_messages_filtered(
+        &self,
+        query: &str,
+        chat: Option<&ChatId>,
+        filter: Option<SearchMediaFilter>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>>;
     fn list_starred_messages(
         &self,
         chat: Option<&ChatId>,
         limit: usize,
     ) -> Result<Vec<MessageItem>>;
+    fn list_chat_gallery(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>>;
+    fn find_message_on_or_after(
+        &self,
+        chat: &ChatId,
+        timestamp: i64,
+    ) -> Result<Option<MessageId>>;
 
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()>;
     fn get_contact(&self, id: &UserId) -> Result<Option<ContactInfo>>;
     fn list_contacts(&self) -> Result<Vec<ContactInfo>>;
     fn upsert_group(&self, group: &GroupInfo) -> Result<()>;
     fn get_group(&self, id: &ChatId) -> Result<Option<GroupInfo>>;
+    fn list_common_groups(&self, user: &UserId) -> Result<Vec<GroupInfo>>;
 
     fn update_media(
         &self,

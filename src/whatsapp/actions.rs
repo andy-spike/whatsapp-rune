@@ -9,10 +9,10 @@ use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::types::message::{MessageInfo, MessageSource};
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::{
-    ClearChatOptions, EditRequest, EventCreationParams, EventResponseType, GroupHierarchy, Jid,
-    JoinGroupResult, MediaRetryResult, MediaReuploadRequest, MessageRef, PinDuration,
-    ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType,
-    StarredMessages,
+    BlockingError, ClearChatOptions, EditRequest, EventCreationParams, EventResponseType,
+    GroupHierarchy, Jid, JoinGroupResult, MediaRetryResult, MediaReuploadRequest, MessageRef,
+    PinDuration, ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget,
+    ProfilePictureType, SecurityCodeVersion, SpamFlow, SpamReportRequest, StarredMessages,
     SubgroupKind,
 };
 
@@ -28,7 +28,7 @@ use crate::bridge::BackendEvent;
 use crate::domain::{
     ChatId, ChatKind, ContactInfo, EventRsvp, EventRsvpStatus, GroupInfo, GroupParticipant,
     MUTED_FOREVER, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind, PollOption,
-    PollVote, PresenceState, Reaction, ReceiptState, UserId, full_avatar_path,
+    PollVote, PresenceState, Reaction, ReceiptState, SearchMediaFilter, UserId, full_avatar_path,
 };
 
 async fn run_remote<F, Fut>(
@@ -155,10 +155,412 @@ pub async fn fetch_remote_history(
     }
 }
 
-pub fn search(core: &Core, request_id: u64, query: &str, chat: Option<&ChatId>, limit: usize) {
+pub fn search(
+    core: &Core,
+    request_id: u64,
+    query: &str,
+    chat: Option<&ChatId>,
+    filter: Option<SearchMediaFilter>,
+    limit: usize,
+) {
     let resolved = chat.map(|c| core.resolve_merged(c));
-    if let Some(hits) = core.checked(core.store.search_messages(query, resolved.as_ref(), limit)) {
+    if let Some(hits) = core.checked(core.store.search_messages_filtered(
+        query,
+        resolved.as_ref(),
+        filter,
+        limit,
+    )) {
         core.emit(BackendEvent::SearchResults { request_id, hits });
+    }
+}
+
+pub fn jump_to_date(core: &Core, chat: ChatId, timestamp: i64) {
+    let chat = core.resolve_merged(&chat);
+    let Some(found) = core.checked(core.store.find_message_on_or_after(&chat, timestamp)) else {
+        return;
+    };
+    match found {
+        Some(anchor) => load_around(core, chat, anchor, 50),
+        None => core.emit(BackendEvent::Toast {
+            message: "No messages on or after that date".to_owned(),
+            is_error: false,
+        }),
+    }
+}
+
+pub fn load_gallery(core: &Core, chat: ChatId, limit: usize) {
+    let chat = core.resolve_merged(&chat);
+    let limit = if limit == 0 { 200 } else { limit.min(500) };
+    if let Some(messages) = core.checked(core.store.list_chat_gallery(&chat, limit)) {
+        core.emit(BackendEvent::ChatGalleryLoaded { chat, messages });
+    }
+}
+
+pub fn load_common_groups(core: &Core, user: UserId) {
+    let canonical = core.canonical_str(user.as_str());
+    if let Some(groups) = core.checked(core.store.list_common_groups(&UserId::new(canonical))) {
+        core.emit(BackendEvent::CommonGroupsLoaded { user, groups });
+    }
+}
+
+pub async fn load_blocklist(core: Arc<Core>, client: Option<Arc<Client>>) {
+    let Some(client) = client else {
+        core.emit(BackendEvent::BlocklistLoaded(Vec::new()));
+        return;
+    };
+    match client.blocking().get_blocklist().await {
+        Ok(entries) => {
+            let mut users: Vec<UserId> = Vec::new();
+            for entry in entries {
+                let canonical = core.canonical(&entry.jid, None);
+                let user = UserId::new(canonical);
+                if !users.contains(&user) {
+                    users.push(user);
+                }
+            }
+            core.emit(BackendEvent::BlocklistLoaded(users));
+        }
+        Err(error) => core.error(None, format!("Could not load blocked contacts: {error}")),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BlockIdentities {
+    lid: Option<String>,
+    pn: Option<String>,
+}
+
+fn known_block_identities(core: &Core, user: &UserId) -> Result<BlockIdentities, String> {
+    let raw = jid_of(user.as_str())?;
+    let bare = raw.to_non_ad();
+    if !(bare.is_lid() || bare.is_pn()) {
+        return Err("This contact can't be blocked".to_owned());
+    }
+    let bare_str = bare.to_non_ad_string();
+    let canonical = core.canonical(&bare, None);
+    let mut lid = None;
+    let mut pn = None;
+    for candidate in [bare_str.clone(), canonical] {
+        let Ok(parsed) = jid_of(&candidate) else {
+            continue;
+        };
+        if parsed.is_lid() {
+            lid = Some(parsed.to_non_ad_string());
+        } else if parsed.is_pn() {
+            pn = Some(parsed.to_non_ad_string());
+        }
+    }
+    if (lid.is_none() || pn.is_none())
+        && let Some(swapped) = core.swap_user(&bare_str)
+        && let Ok(parsed) = jid_of(&swapped)
+    {
+        if parsed.is_lid() {
+            lid = Some(parsed.to_non_ad_string());
+        } else if parsed.is_pn() {
+            pn = Some(parsed.to_non_ad_string());
+        }
+    }
+    Ok(BlockIdentities { lid, pn })
+}
+
+fn missing_block_mapping(ids: &BlockIdentities, bare: &Jid, blocked: bool) -> bool {
+    if !blocked && bare.is_lid() {
+        return false;
+    }
+    ids.lid.is_none() || ids.pn.is_none()
+}
+
+async fn resolve_block_jid(
+    core: &Core,
+    client: &Client,
+    user: &UserId,
+    blocked: bool,
+) -> Result<Jid, String> {
+    let raw = jid_of(user.as_str())?;
+    let bare = raw.to_non_ad();
+    let mut ids = known_block_identities(core, user)?;
+    if let Ok(Some(entry)) = client.get_lid_pn_entry(&bare).await {
+        let lid = format!("{}@lid", entry.lid);
+        let pn = format!("{}@s.whatsapp.net", entry.phone_number);
+        if let (Some(lid_jid), Some(pn_jid)) = (jid::parse(&lid), jid::parse(&pn)) {
+            core.learn(&lid_jid, &pn_jid);
+            ids.lid = Some(lid_jid.to_non_ad_string());
+            ids.pn = Some(pn_jid.to_non_ad_string());
+        }
+    }
+    if missing_block_mapping(&ids, &bare, blocked) {
+        return Err(
+            "WhatsApp hasn't shared a phone-number mapping for this contact yet. \
+             Try again after exchanging a message."
+                .to_owned(),
+        );
+    }
+    let target = bare.clone();
+    if let (Some(lid), Some(pn)) = (&ids.lid, &ids.pn)
+        && client
+            .get_lid_pn_entry(&bare)
+            .await
+            .ok()
+            .flatten()
+            .is_none()
+    {
+        let lid_user = lid.split('@').next().unwrap_or(lid.as_str());
+        let pn_user = pn.split('@').next().unwrap_or(pn.as_str());
+        let _ = client
+            .add_lid_pn_mapping(
+                lid_user,
+                pn_user,
+                whatsapp_rust::lid_pn_cache::LearningSource::Other,
+            )
+            .await;
+    }
+    Ok(target)
+}
+
+pub async fn set_blocked(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    user: UserId,
+    blocked: bool,
+) {
+    let action = if blocked { "block" } else { "unblock" };
+    let Some(client) = client else {
+        core.error(
+            Some(ChatId::new(user.0.clone())),
+            format!("Could not {action} this contact: {NOT_CONNECTED}"),
+        );
+        return;
+    };
+    let target = match resolve_block_jid(&core, &client, &user, blocked).await {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(
+                Some(ChatId::new(user.0.clone())),
+                format!("Could not {action} this contact: {error}"),
+            );
+            return;
+        }
+    };
+    let result = if blocked {
+        client.blocking().block(&target).await
+    } else {
+        client.blocking().unblock(&target).await
+    };
+    match result {
+        Ok(()) => {
+            core.emit(BackendEvent::Toast {
+                message: if blocked {
+                    "Contact blocked".to_owned()
+                } else {
+                    "Contact unblocked".to_owned()
+                },
+                is_error: false,
+            });
+            load_blocklist(core, Some(client)).await;
+        }
+        Err(error) => {
+            let detail = match error {
+                BlockingError::InvalidJid(reason) => reason,
+                other => other.to_string(),
+            };
+            core.error(
+                Some(ChatId::new(user.0.clone())),
+                format!("Could not {action} this contact: {detail}"),
+            );
+        }
+    }
+}
+
+fn spam_media_type(kind: &MessageKind) -> Option<&'static str> {
+    match kind {
+        MessageKind::Image { .. } => Some("image"),
+        MessageKind::Video { .. } => Some("video"),
+        MessageKind::Audio { .. } => Some("audio"),
+        MessageKind::Document { .. } => Some("document"),
+        MessageKind::Sticker { .. } => Some("sticker"),
+        _ => None,
+    }
+}
+
+fn spam_local_type(kind: &MessageKind) -> &'static str {
+    match kind {
+        MessageKind::Text(_) => "text",
+        MessageKind::Image { .. } => "image",
+        MessageKind::Video { .. } => "video",
+        MessageKind::Audio { .. } => "audio",
+        MessageKind::Document { .. } => "document",
+        MessageKind::Sticker { .. } => "sticker",
+        MessageKind::Poll { .. } => "poll",
+        MessageKind::Event { .. } => "event",
+        MessageKind::Location { .. } => "location",
+        MessageKind::ContactCard { .. } => "contact",
+        MessageKind::GroupInvite { .. } => "group_invite",
+        MessageKind::System(_) => "system",
+        MessageKind::Unavailable => "unavailable",
+    }
+}
+
+pub fn build_spam_report(
+    core: &Core,
+    chat: &ChatId,
+    message_id: Option<&MessageId>,
+) -> Result<SpamReportRequest, String> {
+    let chat = core.resolve_merged(chat);
+    let chat_jid = jid_of(chat.as_str())?;
+    let is_group = chat.as_str().ends_with("@g.us");
+    let mut request = SpamReportRequest {
+        spam_flow: if message_id.is_some() {
+            SpamFlow::MessageMenu
+        } else if is_group {
+            SpamFlow::GroupInfoReport
+        } else {
+            SpamFlow::ContactInfo
+        },
+        ..SpamReportRequest::default()
+    };
+    if is_group {
+        request.group_jid = Some(chat_jid.clone());
+        request.group_subject = core
+            .get_chat(&chat)
+            .map(|summary| summary.title)
+            .filter(|subject| !subject.trim().is_empty());
+    }
+    match message_id {
+        Some(id) => {
+            let message = core
+                .get_message(&chat, id)
+                .filter(|message| !message.deleted)
+                .ok_or_else(|| "That message is no longer available".to_owned())?;
+            request.message_id = id.0.clone();
+            request.message_timestamp = u64::try_from(message.timestamp.max(0)).unwrap_or(0);
+            if is_group {
+                let wire = core.wire_sender(&message);
+                request.participant_jid = jid::parse(&wire)
+                    .or_else(|| jid::parse(message.sender_id.as_str()))
+                    .or_else(|| Some(chat_jid.clone()))
+                    .map(|jid| jid.to_non_ad());
+            } else {
+                request.from_jid = Some(chat_jid.to_non_ad());
+            }
+            request.raw_message = core.checked(core.store.get_raw_message(&chat, id)).flatten();
+            request.media_type = spam_media_type(&message.kind).map(str::to_owned);
+            request.local_message_type = Some(spam_local_type(&message.kind).to_owned());
+        }
+        None => {
+            request.message_timestamp = u64::try_from(now()).unwrap_or(0);
+            if !is_group {
+                request.from_jid = Some(chat_jid.to_non_ad());
+            }
+        }
+    }
+    Ok(request)
+}
+
+pub async fn report_spam(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    message_id: Option<MessageId>,
+    block_after: bool,
+) {
+    let chat = core.resolve_merged(&chat);
+    let Some(client) = client else {
+        offline(&core, &chat, "report to WhatsApp");
+        return;
+    };
+    let request = match build_spam_report(&core, &chat, message_id.as_ref()) {
+        Ok(request) => request,
+        Err(error) => {
+            core.error(Some(chat), format!("Could not report to WhatsApp: {error}"));
+            return;
+        }
+    };
+    match client.send_spam_report(request).await {
+        Ok(_) => {
+            core.emit(BackendEvent::Toast {
+                message: "Thanks for reporting".to_owned(),
+                is_error: false,
+            });
+            if block_after && !chat.as_str().ends_with("@g.us") {
+                set_blocked(core.clone(), Some(client), UserId::new(chat.0.clone()), true).await;
+            }
+        }
+        Err(error) => core.error(
+            Some(chat),
+            format!("Could not report to WhatsApp: {error}"),
+        ),
+    }
+}
+
+pub async fn fetch_security_code(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    user: UserId,
+) {
+    let fail = |core: &Core, message: String| {
+        core.error(
+            Some(ChatId::new(user.0.clone())),
+            format!("Could not load security code: {message}"),
+        );
+        core.emit(BackendEvent::SecurityCodeLoaded {
+            user: user.clone(),
+            digits: String::new(),
+            qr_data: None,
+        });
+    };
+    let Some(client) = client else {
+        fail(&core, NOT_CONNECTED.to_owned());
+        return;
+    };
+    let raw = match jid_of(user.as_str()) {
+        Ok(jid) => jid,
+        Err(error) => {
+            fail(&core, error);
+            return;
+        }
+    };
+    let bare = raw.to_non_ad();
+    let (peer, version) = if bare.is_lid() {
+        let mut resolved_pn = None;
+        if let Ok(Some(entry)) = client.get_lid_pn_entry(&bare).await {
+            let lid = format!("{}@lid", entry.lid);
+            let pn = format!("{}@s.whatsapp.net", entry.phone_number);
+            if let (Some(lid_jid), Some(pn_jid)) = (jid::parse(&lid), jid::parse(&pn)) {
+                core.learn(&lid_jid, &pn_jid);
+                resolved_pn = Some(pn_jid.to_non_ad());
+            }
+        }
+        if resolved_pn.is_none()
+            && let Some(swapped) = core.swap_user(user.as_str())
+            && let Some(pn_jid) = jid::parse(&swapped)
+            && pn_jid.is_pn()
+        {
+            resolved_pn = Some(pn_jid.to_non_ad());
+        }
+        match resolved_pn {
+            Some(pn) => (pn, SecurityCodeVersion::V3),
+            None => (bare.clone(), SecurityCodeVersion::V4),
+        }
+    } else if bare.is_pn() {
+        (bare.clone(), SecurityCodeVersion::V3)
+    } else {
+        fail(&core, "This contact can't be verified".to_owned());
+        return;
+    };
+    match client.signal().security_code(&peer, version).await {
+        Ok(raw_digits) => {
+            let digits: String = raw_digits.chars().filter(char::is_ascii_digit).collect();
+            if digits.len() != 60 {
+                fail(&core, "WhatsApp returned an unexpected security code".to_owned());
+                return;
+            }
+            core.emit(BackendEvent::SecurityCodeLoaded {
+                user,
+                digits,
+                qr_data: None,
+            });
+        }
+        Err(error) => fail(&core, error.to_string()),
     }
 }
 
@@ -3070,5 +3472,270 @@ mod recovery_tests {
         let reference = target.as_ref().unwrap();
         assert!(reference.from_me());
         assert!(reference.sender().is_none());
+    }
+}
+
+#[cfg(test)]
+mod moderation_tests {
+    use super::*;
+    use crate::bridge;
+    use crate::domain::{ChatKind, ChatSummary, ReceiptState};
+    use crate::storage::{ChatStore, SqliteChatStore};
+
+    fn core_with_store() -> (Arc<Core>, Arc<SqliteChatStore>, crate::bridge::AppBridge) {
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let (app, worker) = bridge::channel(None);
+        let core = Arc::new(Core::new(
+            store.clone(),
+            worker.sink(),
+            std::env::temp_dir().join("whatsapp-rune-moderation-tests"),
+        ));
+        core.set_own(jid::parse("15559999999@s.whatsapp.net").as_ref(), None);
+        (core, store, app)
+    }
+
+    fn summary(id: &str, kind: ChatKind, title: &str) -> ChatSummary {
+        ChatSummary {
+            id: ChatId::new(id),
+            kind,
+            title: title.into(),
+            avatar_path: None,
+            initials: "T".into(),
+            last_message_preview: String::new(),
+            last_sender: None,
+            last_media: None,
+            last_message_ts: 1,
+            last_message_outgoing: false,
+            last_receipt: None,
+            unread_count: 0,
+            pinned: false,
+            muted_until: None,
+            archived: false,
+            typing_users: Vec::new(),
+            ephemeral_expiration: 0,
+            pinned_message_id: None,
+            pinned_until: None,
+        }
+    }
+
+    fn item(chat: &str, id: &str, kind: MessageKind) -> MessageItem {
+        MessageItem {
+            id: MessageId::new(id),
+            chat_id: ChatId::new(chat),
+            sender_id: UserId::new("15550001111@s.whatsapp.net"),
+            sender_name: "Ana".into(),
+            outgoing: false,
+            timestamp: 1_700_000_123,
+            kind,
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Read,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+            mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            link_preview: None,
+        }
+    }
+
+    #[test]
+    fn block_identity_resolution_resolves_both_namespaces_and_flags_missing() {
+        let (core, _store, _app) = core_with_store();
+        let pn = UserId::new("15550001111@s.whatsapp.net");
+        let lid = jid::parse("123456789@lid").unwrap();
+        let known = known_block_identities(&core, &pn).unwrap();
+        assert_eq!(known.pn.as_deref(), Some(pn.as_str()));
+        assert_eq!(known.lid, None);
+        let bare = jid_of(pn.as_str()).unwrap().to_non_ad();
+        assert!(missing_block_mapping(&known, &bare, true));
+        assert!(missing_block_mapping(&known, &bare, false));
+
+        core.learn(jid::parse(pn.as_str()).as_ref().unwrap(), &lid);
+        let mapped = known_block_identities(&core, &pn).unwrap();
+        assert_eq!(mapped.pn.as_deref(), Some(pn.as_str()));
+        assert_eq!(mapped.lid.as_deref(), Some("123456789@lid"));
+        assert!(!missing_block_mapping(&mapped, &bare, true));
+        assert!(!missing_block_mapping(&mapped, &bare, false));
+
+        let lid_user = UserId::new("123456789@lid");
+        let mapped_from_lid = known_block_identities(&core, &lid_user).unwrap();
+        assert_eq!(mapped_from_lid.pn.as_deref(), Some(pn.as_str()));
+        assert_eq!(mapped_from_lid.lid.as_deref(), Some("123456789@lid"));
+
+        let unknown_lid = jid_of("987654321@lid").unwrap().to_non_ad();
+        let only_lid = known_block_identities(&core, &UserId::new("987654321@lid")).unwrap();
+        assert!(only_lid.lid.is_some() && only_lid.pn.is_none());
+        assert!(missing_block_mapping(&only_lid, &unknown_lid, true));
+        assert!(!missing_block_mapping(&only_lid, &unknown_lid, false));
+    }
+
+    #[test]
+    fn spam_report_builds_direct_and_group_requests_with_raw_message() {
+        let (core, store, _app) = core_with_store();
+        let direct = ChatId::new("15550001111@s.whatsapp.net");
+        store
+            .upsert_chat(&summary(direct.as_str(), ChatKind::Direct, "Ana"))
+            .unwrap();
+        let mut photo = item(
+            direct.as_str(),
+            "M1",
+            MessageKind::Image {
+                media: MediaMeta::default(),
+                caption: Some("caption".into()),
+            },
+        );
+        photo.timestamp = 1_700_000_222;
+        store.upsert_message(&photo).unwrap();
+        store.set_raw_message(&direct, &photo.id, &[1, 2, 3]).unwrap();
+        let request = build_spam_report(&core, &direct, Some(&photo.id)).unwrap();
+        assert_eq!(request.spam_flow, SpamFlow::MessageMenu);
+        assert_eq!(request.message_id, "M1");
+        assert_eq!(request.message_timestamp, 1_700_000_222);
+        assert_eq!(request.from_jid.as_ref().map(|j| j.to_non_ad_string()), Some(direct.0.clone()));
+        assert_eq!(request.raw_message.as_deref(), Some(&[1u8, 2, 3][..]));
+        assert_eq!(request.media_type.as_deref(), Some("image"));
+        assert_eq!(request.local_message_type.as_deref(), Some("image"));
+        assert!(request.group_jid.is_none());
+
+        let contact_request = build_spam_report(&core, &direct, None).unwrap();
+        assert_eq!(contact_request.spam_flow, SpamFlow::ContactInfo);
+        assert!(contact_request.message_id.is_empty());
+        assert_eq!(
+            contact_request.from_jid.as_ref().map(|j| j.to_non_ad_string()),
+            Some(direct.0.clone())
+        );
+        assert!(contact_request.raw_message.is_none());
+
+        let group = ChatId::new("120363000001@g.us");
+        store
+            .upsert_chat(&summary(group.as_str(), ChatKind::Group, "Team"))
+            .unwrap();
+        let mut doc = item(
+            group.as_str(),
+            "G1",
+            MessageKind::Document {
+                media: MediaMeta::default(),
+                file_name: "a.pdf".into(),
+                caption: None,
+            },
+        );
+        doc.sender_id = UserId::new("15550002222@s.whatsapp.net");
+        store.upsert_message(&doc).unwrap();
+        let group_request = build_spam_report(&core, &group, Some(&doc.id)).unwrap();
+        assert_eq!(group_request.spam_flow, SpamFlow::MessageMenu);
+        assert_eq!(
+            group_request.group_jid.as_ref().map(|j| j.to_non_ad_string()),
+            Some(group.0.clone())
+        );
+        assert_eq!(group_request.group_subject.as_deref(), Some("Team"));
+        assert_eq!(
+            group_request
+                .participant_jid
+                .as_ref()
+                .map(|j| j.to_non_ad_string()),
+            Some("15550002222@s.whatsapp.net".to_owned())
+        );
+        assert_eq!(group_request.media_type.as_deref(), Some("document"));
+        assert!(build_spam_report(&core, &group, Some(&MessageId::new("missing"))).is_err());
+    }
+
+    #[tokio::test]
+    async fn offline_moderation_actions_emit_clear_errors_and_empty_blocklist() {
+        let (core, _store, app) = core_with_store();
+        let user = UserId::new("15550001111@s.whatsapp.net");
+        let chat = ChatId::new(user.0.clone());
+
+        load_blocklist(core.clone(), None).await;
+        set_blocked(core.clone(), None, user.clone(), true).await;
+        report_spam(core.clone(), None, chat.clone(), None, true).await;
+        fetch_security_code(core.clone(), None, user.clone()).await;
+
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::BlocklistLoaded(users) if users.is_empty()
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Error { message, .. }
+                if message.contains("Could not block this contact")
+                    && message.contains("Not connected")
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Error { message, .. }
+                if message.contains("Could not report to WhatsApp")
+                    && message.contains("Not connected")
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Error { message, .. }
+                if message.contains("Could not load security code")
+                    && message.contains("Not connected")
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::SecurityCodeLoaded { user: event_user, digits, qr_data }
+                if event_user == &user && digits.is_empty() && qr_data.is_none()
+        )));
+    }
+
+    #[test]
+    fn gallery_and_common_group_actions_emit_loaded_events() {
+        let (core, store, app) = core_with_store();
+        let chat = ChatId::new("15550001111@s.whatsapp.net");
+        store
+            .upsert_chat(&summary(chat.as_str(), ChatKind::Direct, "Ana"))
+            .unwrap();
+        let photo = item(
+            chat.as_str(),
+            "M1",
+            MessageKind::Image {
+                media: MediaMeta::default(),
+                caption: None,
+            },
+        );
+        store.upsert_message(&photo).unwrap();
+        load_gallery(&core, chat.clone(), 200);
+        let mut gallery_events = Vec::new();
+        app.drain_events(&mut gallery_events);
+        assert!(gallery_events.iter().any(|event| matches!(
+            event,
+            BackendEvent::ChatGalleryLoaded { chat: event_chat, messages }
+                if event_chat == &chat && messages.len() == 1
+        )));
+
+        let user = UserId::new(chat.as_str());
+        let group = GroupInfo {
+            id: ChatId::new("120363000001@g.us"),
+            subject: "Team".into(),
+            description: None,
+            owner: None,
+            created_at: None,
+            participants: vec![GroupParticipant {
+                id: user.clone(),
+                name: None,
+                is_admin: false,
+                is_super_admin: false,
+                wire: None,
+            }],
+            admins_only: false,
+            ephemeral_expiration: 0,
+        };
+        store.upsert_group(&group).unwrap();
+        load_common_groups(&core, user.clone());
+        let mut group_events = Vec::new();
+        app.drain_events(&mut group_events);
+        assert!(group_events.iter().any(|event| matches!(
+            event,
+            BackendEvent::CommonGroupsLoaded { user: event_user, groups }
+                if event_user == &user && groups.len() == 1 && groups[0].subject == "Team"
+        )));
     }
 }

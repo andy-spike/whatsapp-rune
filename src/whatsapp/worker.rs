@@ -1160,6 +1160,7 @@ impl Worker {
                 request_id,
                 query,
                 chat,
+                filter,
                 limit,
             } => {
                 self.latest_search_request
@@ -1169,8 +1170,48 @@ impl Worker {
                     if latest.load(Ordering::SeqCst) != request_id {
                         return;
                     }
-                    actions::search(&core, request_id, &query, chat.as_ref(), limit);
+                    actions::search(&core, request_id, &query, chat.as_ref(), filter, limit);
                 });
+            }
+            UiCommand::JumpToDate { chat, timestamp } => {
+                self.spawn_blocking_read(move || {
+                    actions::jump_to_date(&core, chat, timestamp);
+                });
+            }
+            UiCommand::LoadChatGallery { chat, limit } => {
+                self.spawn_blocking_read(move || {
+                    actions::load_gallery(&core, chat, limit);
+                });
+            }
+            UiCommand::LoadCommonGroups { user } => {
+                self.spawn_blocking_read(move || {
+                    actions::load_common_groups(&core, user);
+                });
+            }
+            UiCommand::LoadBlocklist => {
+                self.tasks
+                    .spawn(actions::load_blocklist(core, client));
+            }
+            UiCommand::SetBlocked { user, blocked } => {
+                self.tasks
+                    .spawn(actions::set_blocked(core, client, user, blocked));
+            }
+            UiCommand::ReportSpam {
+                chat,
+                message_id,
+                block_after,
+            } => {
+                self.tasks.spawn(actions::report_spam(
+                    core,
+                    client,
+                    chat,
+                    message_id,
+                    block_after,
+                ));
+            }
+            UiCommand::FetchSecurityCode { user } => {
+                self.tasks
+                    .spawn(actions::fetch_security_code(core, client, user));
             }
             UiCommand::LoadContacts => {
                 self.spawn_blocking_read(move || actions::load_contacts(&core));

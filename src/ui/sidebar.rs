@@ -86,9 +86,16 @@ pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) 
             .child(el().w_full().h(1.0).fill(t.separator))
             .child(body);
     }
+    let search_mode = s.search_input.focused
+        || !s.search_input.text.trim().is_empty()
+        || s.search_filter.is_some();
     sidebar
         .child(search_bar(s, t))
-        .child(filter_pills(s, t))
+        .child(if search_mode {
+            crate::ui::search::search_filter_chips(s, t)
+        } else {
+            filter_pills(s, t)
+        })
         .child(el().w_full().h(1.0).fill(t.separator))
         .child(body)
 }
@@ -252,7 +259,9 @@ fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         })
         .on_action(|s: &mut AppUiState, _tx| clear_search(s))
         .on_key(|s: &mut AppUiState, key, tx| match key.key {
-            rune::Key::Escape if !s.search_input.text.is_empty() => {
+            rune::Key::Escape
+                if !s.search_input.text.is_empty() || s.search_filter.is_some() =>
+            {
                 clear_search(s);
                 true
             }
@@ -315,6 +324,7 @@ pub(crate) fn clear_search(s: &mut AppUiState) {
     let focused = s.search_input.focused;
     s.search_input = TextEdit::default();
     s.search_input.focused = focused;
+    s.search_filter = None;
     s.trigger_search(String::new(), None);
 }
 

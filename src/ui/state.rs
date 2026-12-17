@@ -8,7 +8,7 @@ use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
     GroupInfo, MediaStatus, Mention, MessageId, MessageItem, MessageKind, MessageReceiptEntry,
-    PresenceState, QuotedMessage, SearchHit, StickerEntry, UserId,
+    PresenceState, QuotedMessage, SearchHit, SearchMediaFilter, StickerEntry, UserId,
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
@@ -193,6 +193,40 @@ pub struct ChatSearchState {
     pub searching: bool,
     pub hits: Vec<SearchHit>,
     pub index: usize,
+    pub date_popover_open: bool,
+    pub date_input: TextEdit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GalleryTab {
+    Media,
+    Links,
+    Docs,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatGalleryState {
+    pub chat: ChatId,
+    pub tab: GalleryTab,
+    pub messages: Vec<MessageItem>,
+    pub loading: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecurityCodeState {
+    pub user: UserId,
+    pub name: String,
+    pub loading: bool,
+    pub digits: String,
+    pub qr_data: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportSpamState {
+    pub chat: ChatId,
+    pub message_id: Option<MessageId>,
+    pub block_after: bool,
+    pub name: String,
 }
 
 pub struct AppUiState {
@@ -209,6 +243,7 @@ pub struct AppUiState {
     pub active_chat: Option<ChatId>,
     pub search_input: TextEdit,
     pub search_active: bool,
+    pub search_filter: Option<SearchMediaFilter>,
     pub search_request_id: u64,
     pub global_search_request_id: u64,
     pub search_hits: Vec<SearchHit>,
@@ -229,6 +264,7 @@ pub struct AppUiState {
     pub history_prefetched: HashSet<ChatId>,
     pub viewing_around: HashSet<ChatId>,
     pub pending_around: Option<(ChatId, MessageId)>,
+    pub pending_date_jump: Option<ChatId>,
     pub has_more: HashMap<ChatId, bool>,
     pub loading_older: HashSet<ChatId>,
     pub fetching_remote_history: HashSet<ChatId>,
@@ -285,6 +321,15 @@ pub struct AppUiState {
     pub contact_name_input: TextEdit,
     pub group_info: HashMap<ChatId, GroupInfo>,
     pub info_drawer_open: bool,
+    pub gallery: Option<ChatGalleryState>,
+    pub gallery_cache: HashMap<ChatId, Vec<MessageItem>>,
+    pub common_groups: HashMap<UserId, Vec<GroupInfo>>,
+    pub common_groups_loaded: HashSet<UserId>,
+    pub blocklist: HashSet<UserId>,
+    pub blocklist_loaded: bool,
+    pub confirm_block_user: Option<UserId>,
+    pub report_dialog: Option<ReportSpamState>,
+    pub security_code: Option<SecurityCodeState>,
     pub settings_open: bool,
     pub confirm_logout: bool,
     pub confirm_delete_chat: Option<ChatId>,
@@ -344,6 +389,7 @@ impl Default for AppUiState {
             active_chat: None,
             search_input: TextEdit::default(),
             search_active: false,
+            search_filter: None,
             search_request_id: 0,
             global_search_request_id: 0,
             search_hits: Vec::new(),
@@ -363,6 +409,7 @@ impl Default for AppUiState {
             history_prefetched: HashSet::new(),
             viewing_around: HashSet::new(),
             pending_around: None,
+            pending_date_jump: None,
             has_more: HashMap::new(),
             loading_older: HashSet::new(),
             fetching_remote_history: HashSet::new(),
@@ -418,6 +465,15 @@ impl Default for AppUiState {
             contact_name_input: TextEdit::default(),
             group_info: HashMap::new(),
             info_drawer_open: false,
+            gallery: None,
+            gallery_cache: HashMap::new(),
+            common_groups: HashMap::new(),
+            common_groups_loaded: HashSet::new(),
+            blocklist: HashSet::new(),
+            blocklist_loaded: false,
+            confirm_block_user: None,
+            report_dialog: None,
+            security_code: None,
             settings_open: false,
             confirm_logout: false,
             confirm_delete_chat: None,
@@ -1260,6 +1316,10 @@ impl AppUiState {
         self.settings_open
             || self.new_chat_open
             || self.starred_open
+            || self.gallery.is_some()
+            || self.security_code.is_some()
+            || self.confirm_block_user.is_some()
+            || self.report_dialog.is_some()
             || self.confirm_delete_chat.is_some()
             || self.confirm_clear_chat.is_some()
             || self.confirm_delete_for_everyone.is_some()
@@ -1271,6 +1331,140 @@ impl AppUiState {
             || self.create_poll_dialog.is_some()
             || self.create_event_dialog.is_some()
             || self.create_contact_dialog.is_some()
+    }
+
+    pub fn open_gallery(&mut self, chat: ChatId) {
+        let cached = self.gallery_cache.get(&chat).cloned();
+        let loading = cached.is_none();
+        self.gallery = Some(ChatGalleryState {
+            chat: chat.clone(),
+            tab: GalleryTab::Media,
+            messages: cached.unwrap_or_default(),
+            loading,
+        });
+        self.dispatch(UiCommand::LoadChatGallery {
+            chat,
+            limit: crate::ui::gallery::GALLERY_LIMIT,
+        });
+    }
+
+    pub fn close_gallery(&mut self) {
+        self.gallery = None;
+    }
+
+    pub fn select_gallery_tab(&mut self, tab: GalleryTab) {
+        if let Some(gallery) = &mut self.gallery {
+            gallery.tab = tab;
+        }
+    }
+
+    pub fn request_gallery_download(&mut self, chat: &ChatId, message_id: &MessageId) -> bool {
+        let Some(message) = self
+            .gallery
+            .as_mut()
+            .and_then(|gallery| {
+                (gallery.chat == *chat)
+                    .then(|| gallery.messages.iter_mut().find(|m| &m.id == message_id))
+                    .flatten()
+            })
+        else {
+            return false;
+        };
+        let Some(media) = message.kind.media_mut() else {
+            return false;
+        };
+        if matches!(media.status, MediaStatus::Downloading(_)) {
+            return false;
+        }
+        media.status = MediaStatus::Downloading(0.0);
+        self.dispatch(UiCommand::DownloadMedia {
+            chat: chat.clone(),
+            message_id: message_id.clone(),
+        });
+        true
+    }
+
+    pub fn open_security_code(&mut self, user: UserId, name: String) {
+        self.security_code = Some(SecurityCodeState {
+            user: user.clone(),
+            name,
+            loading: true,
+            digits: String::new(),
+            qr_data: None,
+        });
+        self.dispatch(UiCommand::FetchSecurityCode { user });
+    }
+
+    pub fn close_security_code(&mut self) {
+        self.security_code = None;
+    }
+
+    pub fn request_block_contact(&mut self, user: UserId) {
+        self.confirm_block_user = Some(user);
+    }
+
+    pub fn cancel_block_contact(&mut self) {
+        self.confirm_block_user = None;
+    }
+
+    pub fn confirm_block_contact(&mut self) {
+        if let Some(user) = self.confirm_block_user.take() {
+            self.dispatch(UiCommand::SetBlocked {
+                user,
+                blocked: true,
+            });
+        }
+    }
+
+    pub fn unblock_contact(&mut self, user: UserId) {
+        self.dispatch(UiCommand::SetBlocked {
+            user,
+            blocked: false,
+        });
+    }
+
+    pub fn open_report_dialog(
+        &mut self,
+        chat: ChatId,
+        message_id: Option<MessageId>,
+        name: String,
+    ) {
+        self.report_dialog = Some(ReportSpamState {
+            chat,
+            message_id,
+            block_after: false,
+            name,
+        });
+    }
+
+    pub fn close_report_dialog(&mut self) {
+        self.report_dialog = None;
+    }
+
+    pub fn toggle_report_block(&mut self) {
+        if let Some(dialog) = &mut self.report_dialog {
+            dialog.block_after = !dialog.block_after;
+        }
+    }
+
+    pub fn submit_report_dialog(&mut self) {
+        let Some(dialog) = self.report_dialog.take() else {
+            return;
+        };
+        self.dispatch(UiCommand::ReportSpam {
+            chat: dialog.chat,
+            message_id: dialog.message_id,
+            block_after: dialog.block_after,
+        });
+    }
+
+    pub fn request_jump_to_date(&mut self, chat: ChatId, timestamp: i64) {
+        self.pending_around = None;
+        self.pending_date_jump = Some(chat.clone());
+        self.pending_scroll_bottom = false;
+        self.chat_search.date_popover_open = false;
+        self.chat_search.date_input = TextEdit::default();
+        self.dispatch(UiCommand::JumpToDate { chat, timestamp });
     }
 
     pub fn toggle_poll_votes(&mut self, chat: &ChatId, message_id: &MessageId) {
@@ -1322,6 +1516,7 @@ impl AppUiState {
 
     pub fn request_messages_around(&mut self, chat: ChatId, message_id: MessageId, limit: usize) {
         self.pending_around = Some((chat.clone(), message_id.clone()));
+        self.pending_date_jump = None;
         self.pending_scroll_bottom = false;
         self.dispatch(UiCommand::LoadMessagesAround {
             chat,
@@ -1388,6 +1583,7 @@ impl AppUiState {
         self.highlighted_message = None;
         self.pending_reveal = None;
         self.pending_around = None;
+        self.pending_date_jump = None;
         self.chat_search = ChatSearchState::default();
         self.contact_editing = false;
         self.contact_name_input = TextEdit::default();
@@ -1497,6 +1693,7 @@ impl AppUiState {
                     user: UserId::new(chat_id.as_str()),
                 });
             }
+            self.request_gallery_preview(&chat_id);
         }
 
         if !self.history_loaded.contains(&chat_id) || self.viewing_around.contains(&chat_id) {
@@ -1691,7 +1888,12 @@ impl AppUiState {
         self.global_search_request_id = self.search_request_id;
         self.search_hits.clear();
         let trimmed = query.trim();
-        if trimmed.is_empty() {
+        let filter = if chat.is_none() {
+            self.search_filter
+        } else {
+            None
+        };
+        if trimmed.is_empty() && filter.is_none() {
             self.search_active = false;
             return;
         }
@@ -1700,8 +1902,20 @@ impl AppUiState {
             request_id: self.global_search_request_id,
             query: trimmed.to_owned(),
             chat,
+            filter,
             limit: 40,
         });
+    }
+
+    pub fn toggle_search_filter(&mut self, filter: SearchMediaFilter) {
+        self.search_filter = if self.search_filter == Some(filter) {
+            None
+        } else {
+            Some(filter)
+        };
+        self.search_cursor = 0;
+        let query = self.search_input.text.clone();
+        self.trigger_search(query, None);
     }
 
     pub fn trigger_chat_search(&mut self) {
@@ -1724,6 +1938,7 @@ impl AppUiState {
             request_id: self.chat_search.request_id,
             query: trimmed,
             chat: Some(chat),
+            filter: None,
             limit: 60,
         });
     }
@@ -1927,7 +2142,24 @@ impl AppUiState {
                 self.starred_messages
                     .retain(|m| !(m.chat_id == chat && m.id == message_id));
                 let starred_changed = self.starred_messages.len() != starred_before;
-                (visible && removed) || starred_changed
+                let mut gallery_changed = self
+                    .gallery_cache
+                    .get_mut(&chat)
+                    .is_some_and(|list| {
+                        let before = list.len();
+                        list.retain(|m| m.id != message_id);
+                        list.len() != before
+                    });
+                if let Some(gallery) = self.gallery.as_mut()
+                    && gallery.chat == chat
+                {
+                    let before = gallery.messages.len();
+                    gallery
+                        .messages
+                        .retain(|m| !(m.chat_id == chat && m.id == message_id));
+                    gallery_changed |= gallery.messages.len() != before;
+                }
+                (visible && removed) || starred_changed || gallery_changed
             }
             BackendEvent::ReceiptChanged {
                 chat,
@@ -1959,7 +2191,7 @@ impl AppUiState {
                     && let Some(slot) = msg.kind.media_mut()
                     && *slot != media
                 {
-                    *slot = media;
+                    *slot = media.clone();
                     updated = true;
                 }
                 let target = (chat.clone(), message_id.clone());
@@ -1981,10 +2213,75 @@ impl AppUiState {
                         _ => {}
                     }
                 }
-                updated && self.active_chat.as_ref() == Some(&chat)
+                let mut gallery_changed = false;
+                let cache_matches = self
+                    .gallery_cache
+                    .get_mut(&chat)
+                    .is_some_and(|list| {
+                        if let Some(message) = list.iter_mut().find(|m| m.id == message_id)
+                            && let Some(slot) = message.kind.media_mut()
+                            && *slot != media
+                        {
+                            *slot = media.clone();
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                gallery_changed |= cache_matches;
+                if let Some(gallery) = self.gallery.as_mut()
+                    && gallery.chat == chat
+                    && let Some(message) = gallery.messages.iter_mut().find(|m| m.id == message_id)
+                    && let Some(slot) = message.kind.media_mut()
+                    && *slot != media
+                {
+                    *slot = media.clone();
+                    gallery_changed = true;
+                }
+                (updated && self.active_chat.as_ref() == Some(&chat)) || gallery_changed
             }
             BackendEvent::SearchResults { request_id, hits } => {
                 self.on_search_results(request_id, hits)
+            }
+            BackendEvent::ChatGalleryLoaded { chat, messages } => {
+                let mut changed = self.gallery_cache.insert(chat.clone(), messages.clone()).as_ref()
+                    != Some(&messages);
+                if let Some(gallery) = self.gallery.as_mut()
+                    && gallery.chat == chat
+                {
+                    gallery.messages = messages;
+                    gallery.loading = false;
+                    changed = true;
+                }
+                changed
+            }
+            BackendEvent::CommonGroupsLoaded { user, groups } => {
+                let changed = self.common_groups.get(&user) != Some(&groups);
+                self.common_groups.insert(user, groups);
+                changed
+            }
+            BackendEvent::BlocklistLoaded(users) => {
+                let next: HashSet<UserId> = users.into_iter().collect();
+                let changed = self.blocklist != next;
+                self.blocklist = next;
+                self.blocklist_loaded = true;
+                changed
+            }
+            BackendEvent::SecurityCodeLoaded {
+                user,
+                digits,
+                qr_data,
+            } => {
+                let Some(state) = self.security_code.as_mut() else {
+                    return false;
+                };
+                if state.user != user {
+                    return false;
+                }
+                state.digits = digits;
+                state.qr_data = qr_data;
+                state.loading = false;
+                true
             }
             BackendEvent::StarredMessagesLoaded { chat, messages } => {
                 if self.starred_open && self.starred_chat == chat {
@@ -2017,6 +2314,11 @@ impl AppUiState {
                 state,
             } => self.on_presence_changed(chat, name, state),
             BackendEvent::ContactInfoLoaded(info) => {
+                let active_contact = self.info_drawer_open
+                    && self
+                        .active_chat
+                        .as_ref()
+                        .is_some_and(|c| c.as_str() == info.id.as_str());
                 let visible = self.info_drawer_open
                     || self.new_chat_open
                     || self
@@ -2024,12 +2326,13 @@ impl AppUiState {
                         .as_ref()
                         .is_some_and(|c| c.as_str() == info.id.as_str());
                 let changed = self.contacts.get(&info.id) != Some(&info);
-                self.contacts.insert(info.id.clone(), info.clone());
+                let contact_id = info.id.clone();
+                self.contacts.insert(contact_id.clone(), info.clone());
                 let mut directory_changed = false;
                 if let Some(existing) = self
                     .contact_directory
                     .iter_mut()
-                    .find(|contact| contact.id == info.id)
+                    .find(|contact| contact.id == contact_id)
                 {
                     if existing != &info {
                         *existing = info;
@@ -2041,12 +2344,19 @@ impl AppUiState {
                     sort_contacts(&mut self.contact_directory);
                     directory_changed = true;
                 }
+                if active_contact {
+                    self.request_contact_side_data(&contact_id);
+                }
                 (changed || directory_changed) && visible
             }
             BackendEvent::GroupInfoLoaded(info) => {
                 let visible = self.active_chat.as_ref() == Some(&info.id);
                 let changed = self.group_info.get(&info.id) != Some(&info);
-                self.group_info.insert(info.id.clone(), info);
+                let group_id = info.id.clone();
+                self.group_info.insert(group_id.clone(), info);
+                if self.info_drawer_open && self.active_chat.as_ref() == Some(&group_id) {
+                    self.request_gallery_preview(&group_id);
+                }
                 changed && visible
             }
             BackendEvent::SettingsLoaded(settings) => {
@@ -2058,6 +2368,9 @@ impl AppUiState {
             }
             BackendEvent::Notify(_) => false,
             BackendEvent::Toast { message, is_error } => {
+                if message == "No messages on or after that date" {
+                    self.pending_date_jump = None;
+                }
                 self.push_toast(message, is_error);
                 true
             }
@@ -2066,6 +2379,34 @@ impl AppUiState {
                 true
             }
         }
+    }
+
+    fn request_contact_side_data(&mut self, user: &UserId) {
+        if self.common_groups_loaded.insert(user.clone()) {
+            self.dispatch(UiCommand::LoadCommonGroups { user: user.clone() });
+        }
+        if !self.blocklist_loaded {
+            self.blocklist_loaded = true;
+            self.dispatch(UiCommand::LoadBlocklist);
+        }
+        self.request_gallery_preview(&ChatId::new(user.0.clone()));
+    }
+
+    fn request_gallery_preview(&mut self, chat: &ChatId) {
+        if self.gallery_cache.contains_key(chat) {
+            return;
+        }
+        if self
+            .gallery
+            .as_ref()
+            .is_some_and(|gallery| &gallery.chat == chat)
+        {
+            return;
+        }
+        self.dispatch(UiCommand::LoadChatGallery {
+            chat: chat.clone(),
+            limit: crate::ui::gallery::GALLERY_LIMIT,
+        });
     }
 
     fn append_to_active_draft(&mut self, extra: String) {
@@ -2338,6 +2679,14 @@ impl AppUiState {
         if self.starred_open && self.starred_chat.as_ref() == Some(&chat_id) {
             self.close_starred();
         }
+        self.gallery_cache.remove(&chat_id);
+        if self
+            .gallery
+            .as_ref()
+            .is_some_and(|gallery| gallery.chat == chat_id)
+        {
+            self.close_gallery();
+        }
         if self.active_chat.as_ref() == Some(&chat_id) {
             self.cancel_voice_recording(false);
             self.active_chat = None;
@@ -2414,10 +2763,12 @@ impl AppUiState {
             .pending_around
             .as_ref()
             .is_some_and(|(c, m)| c == &chat && m == &anchor);
-        if !expected {
+        let date_jump = self.pending_date_jump.as_ref() == Some(&chat);
+        if !expected && !date_jump {
             return false;
         }
         self.pending_around = None;
+        self.pending_date_jump = None;
         if self.active_chat.as_ref() != Some(&chat) {
             return false;
         }
@@ -3914,5 +4265,330 @@ mod tests {
         assert_eq!(info.receipts, receipts);
         assert!(crate::ui::root::close_topmost_overlay(&mut s));
         assert!(s.message_info.is_none());
+    }
+
+    #[test]
+    fn gallery_open_load_tabs_downloads_and_removals_workflow() {
+        let mut s = AppUiState::default();
+        let chat_id = ChatId::new("ana@s.whatsapp.net");
+        let mut photo = incoming_msg("ana@s.whatsapp.net", "photo", 1_000);
+        photo.kind = MessageKind::Image {
+            media: crate::domain::MediaMeta::default(),
+            caption: Some("beach".into()),
+        };
+        let note = incoming_msg("ana@s.whatsapp.net", "note", 2_000);
+
+        s.open_gallery(chat_id.clone());
+        let gallery = s.gallery.as_ref().unwrap();
+        assert_eq!(gallery.chat, chat_id);
+        assert!(gallery.loading && gallery.messages.is_empty());
+        assert_eq!(gallery.tab, GalleryTab::Media);
+        assert!(s.dispatched_commands.contains(&UiCommand::LoadChatGallery {
+            chat: chat_id.clone(),
+            limit: crate::ui::gallery::GALLERY_LIMIT,
+        }));
+
+        assert!(s.apply_event(BackendEvent::ChatGalleryLoaded {
+            chat: chat_id.clone(),
+            messages: vec![note.clone(), photo.clone()],
+        }));
+        let gallery = s.gallery.as_ref().unwrap();
+        assert!(!gallery.loading);
+        assert_eq!(gallery.messages.len(), 2);
+        assert_eq!(s.gallery_cache.get(&chat_id).map(Vec::len), Some(2));
+
+        s.select_gallery_tab(GalleryTab::Links);
+        assert_eq!(s.gallery.as_ref().unwrap().tab, GalleryTab::Links);
+        assert!(s.request_gallery_download(&chat_id, &photo.id));
+        assert!(s.dispatched_commands.contains(&UiCommand::DownloadMedia {
+            chat: chat_id.clone(),
+            message_id: photo.id.clone(),
+        }));
+        assert!(matches!(
+            s.gallery
+                .as_ref()
+                .unwrap()
+                .messages
+                .iter()
+                .find(|m| m.id == photo.id)
+                .unwrap()
+                .kind
+                .media()
+                .unwrap()
+                .status,
+            MediaStatus::Downloading(_)
+        ));
+        let ready = crate::domain::MediaMeta {
+            mime_type: "image/jpeg".into(),
+            local_path: Some(PathBuf::from("/tmp/photo.jpg")),
+            status: MediaStatus::Ready,
+            ..crate::domain::MediaMeta::default()
+        };
+        assert!(s.apply_event(BackendEvent::MediaUpdated {
+            chat: chat_id.clone(),
+            message_id: photo.id.clone(),
+            media: ready.clone(),
+        }));
+        let gallery_photo = s
+            .gallery
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|m| m.id == photo.id)
+            .unwrap();
+        assert_eq!(gallery_photo.kind.media(), Some(&ready));
+        let cached_photo = s
+            .gallery_cache
+            .get(&chat_id)
+            .unwrap()
+            .iter()
+            .find(|m| m.id == photo.id)
+            .unwrap();
+        assert_eq!(cached_photo.kind.media(), Some(&ready));
+
+        assert!(s.apply_event(BackendEvent::MessageRemoved {
+            chat: chat_id.clone(),
+            message_id: note.id.clone(),
+        }));
+        assert!(s
+            .gallery
+            .as_ref()
+            .is_some_and(|g| g.messages.len() == 1));
+
+        s.close_gallery();
+        assert!(s.gallery.is_none());
+        assert!(s.gallery_cache.contains_key(&chat_id));
+        s.open_gallery(chat_id.clone());
+        let reopened = s.gallery.as_ref().unwrap();
+        assert!(!reopened.loading);
+        assert_eq!(reopened.messages.len(), 1);
+    }
+
+    #[test]
+    fn search_filters_activate_empty_query_and_combine_with_query() {
+        use crate::domain::SearchMediaFilter;
+
+        let mut s = AppUiState::default();
+        s.toggle_search_filter(SearchMediaFilter::Photos);
+        assert_eq!(s.search_filter, Some(SearchMediaFilter::Photos));
+        assert!(s.search_active);
+        let request_id = s.global_search_request_id;
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::Search {
+                request_id,
+                query: String::new(),
+                chat: None,
+                filter: Some(SearchMediaFilter::Photos),
+                limit: 40,
+            })
+        );
+
+        s.search_input = TextEdit::new("beach");
+        s.toggle_search_filter(SearchMediaFilter::Links);
+        assert_eq!(s.search_filter, Some(SearchMediaFilter::Links));
+        let request_id = s.global_search_request_id;
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::Search {
+                request_id,
+                query: "beach".into(),
+                chat: None,
+                filter: Some(SearchMediaFilter::Links),
+                limit: 40,
+            })
+        );
+
+        s.toggle_search_filter(SearchMediaFilter::Links);
+        assert_eq!(s.search_filter, None);
+        let request_id = s.global_search_request_id;
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::Search {
+                request_id,
+                query: "beach".into(),
+                chat: None,
+                filter: None,
+                limit: 40,
+            })
+        );
+
+        s.search_input = TextEdit::default();
+        s.toggle_search_filter(SearchMediaFilter::Videos);
+        assert!(s.search_active);
+        s.toggle_search_filter(SearchMediaFilter::Videos);
+        assert!(!s.search_active && s.search_filter.is_none());
+
+        let chat_id = ChatId::new("ana@s.whatsapp.net");
+        s.search_filter = Some(SearchMediaFilter::Audio);
+        s.trigger_search("hello".into(), Some(chat_id.clone()));
+        let request_id = s.global_search_request_id;
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::Search {
+                request_id,
+                query: "hello".into(),
+                chat: Some(chat_id),
+                filter: None,
+                limit: 40,
+            })
+        );
+    }
+
+    #[test]
+    fn contact_info_side_data_block_report_and_security_workflow() {
+        let mut s = AppUiState::default();
+        let user = UserId::new("ana@s.whatsapp.net");
+        let chat_id = ChatId::new(user.as_str());
+        s.active_chat = Some(chat_id.clone());
+        s.info_drawer_open = true;
+        let info = ContactInfo {
+            id: user.clone(),
+            name: Some("Ana".into()),
+            push_name: None,
+            phone: Some("15550001111".into()),
+            about: None,
+            avatar_path: None,
+        };
+        assert!(s.apply_event(BackendEvent::ContactInfoLoaded(info.clone())));
+        assert!(s.common_groups_loaded.contains(&user));
+        assert!(s.blocklist_loaded);
+        assert!(s.dispatched_commands.contains(&UiCommand::LoadCommonGroups {
+            user: user.clone(),
+        }));
+        assert!(s
+            .dispatched_commands
+            .contains(&UiCommand::LoadBlocklist));
+        assert!(s.dispatched_commands.iter().any(|command| matches!(
+            command,
+            UiCommand::LoadChatGallery { chat, .. } if chat == &chat_id
+        )));
+        s.common_groups_loaded.clear();
+        s.dispatched_commands.clear();
+        s.apply_event(BackendEvent::ContactInfoLoaded(info));
+        assert_eq!(s.dispatched_commands.len(), 2);
+        assert!(s
+            .dispatched_commands
+            .contains(&UiCommand::LoadCommonGroups { user: user.clone() }));
+        assert!(s.dispatched_commands.iter().any(|command| matches!(
+            command,
+            UiCommand::LoadChatGallery { chat, .. } if chat == &chat_id
+        )));
+
+        let group = GroupInfo {
+            id: ChatId::new("120363000001@g.us"),
+            subject: "Team".into(),
+            description: None,
+            owner: None,
+            created_at: None,
+            participants: vec![crate::domain::GroupParticipant {
+                id: user.clone(),
+                name: None,
+                is_admin: false,
+                is_super_admin: false,
+                wire: None,
+            }],
+            admins_only: false,
+            ephemeral_expiration: 0,
+        };
+        assert!(s.apply_event(BackendEvent::CommonGroupsLoaded {
+            user: user.clone(),
+            groups: vec![group.clone()],
+        }));
+        assert_eq!(s.common_groups.get(&user), Some(&vec![group]));
+        assert!(s.apply_event(BackendEvent::BlocklistLoaded(vec![user.clone()])));
+        assert!(s.blocklist.contains(&user));
+        assert!(!s.apply_event(BackendEvent::BlocklistLoaded(vec![user.clone()])));
+
+        s.open_security_code(user.clone(), "Ana".into());
+        assert!(s.security_code.as_ref().is_some_and(|state| state.loading));
+        assert!(s
+            .dispatched_commands
+            .contains(&UiCommand::FetchSecurityCode { user: user.clone() }));
+        let digits = "123456789012345678901234567890123456789012345678901234567890";
+        assert!(s.apply_event(BackendEvent::SecurityCodeLoaded {
+            user: user.clone(),
+            digits: digits.into(),
+            qr_data: None,
+        }));
+        let state = s.security_code.as_ref().unwrap();
+        assert!(!state.loading);
+        assert_eq!(state.digits, digits);
+        assert!(!s.apply_event(BackendEvent::SecurityCodeLoaded {
+            user: UserId::new("other@s.whatsapp.net"),
+            digits: String::new(),
+            qr_data: None,
+        }));
+        s.close_security_code();
+        assert!(s.security_code.is_none());
+
+        s.dispatched_commands.clear();
+        s.open_report_dialog(chat_id.clone(), None, "Ana".into());
+        assert!(!s.report_dialog.as_ref().unwrap().block_after);
+        s.toggle_report_block();
+        assert!(s.report_dialog.as_ref().unwrap().block_after);
+        s.submit_report_dialog();
+        assert!(s.report_dialog.is_none());
+        assert_eq!(
+            s.dispatched_commands,
+            [UiCommand::ReportSpam {
+                chat: chat_id.clone(),
+                message_id: None,
+                block_after: true,
+            }]
+        );
+
+        s.dispatched_commands.clear();
+        s.request_block_contact(user.clone());
+        assert_eq!(s.confirm_block_user, Some(user.clone()));
+        s.cancel_block_contact();
+        assert!(s.confirm_block_user.is_none());
+        s.request_block_contact(user.clone());
+        s.confirm_block_contact();
+        assert!(s.confirm_block_user.is_none());
+        s.unblock_contact(user.clone());
+        assert_eq!(
+            s.dispatched_commands,
+            [
+                UiCommand::SetBlocked {
+                    user: user.clone(),
+                    blocked: true,
+                },
+                UiCommand::SetBlocked {
+                    user,
+                    blocked: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn jump_to_date_dispatches_and_accepts_around_page_without_pending_search() {
+        let mut s = AppUiState::default();
+        let chat_id = ChatId::new("ana@s.whatsapp.net");
+        s.active_chat = Some(chat_id.clone());
+        s.chat_search.date_popover_open = true;
+        s.chat_search.date_input = TextEdit::new("2026-12-16");
+        s.request_jump_to_date(chat_id.clone(), 1_797_379_200);
+        assert!(!s.chat_search.date_popover_open);
+        assert!(s.chat_search.date_input.text.is_empty());
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::JumpToDate {
+                chat: chat_id.clone(),
+                timestamp: 1_797_379_200,
+            })
+        );
+
+        let anchor = MessageId::new("m2");
+        let messages = vec![incoming_msg("ana@s.whatsapp.net", "m2", 1_797_379_200)];
+        assert!(s.apply_event(BackendEvent::MessagesAroundLoaded {
+            chat: chat_id.clone(),
+            anchor: anchor.clone(),
+            messages,
+        }));
+        assert_eq!(s.highlighted_message, Some(anchor.clone()));
+        assert_eq!(s.pending_reveal, Some((chat_id, anchor)));
     }
 }

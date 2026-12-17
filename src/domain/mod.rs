@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use linkify::{LinkFinder, LinkKind};
 use serde::{Deserialize, Serialize};
 
 macro_rules! string_id {
@@ -39,6 +40,86 @@ pub const MUTED_FOREVER: i64 = i64::MAX;
 pub enum ChatKind {
     Direct,
     Group,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SearchMediaFilter {
+    Photos,
+    Videos,
+    Links,
+    Gifs,
+    Audio,
+    Documents,
+    Polls,
+}
+
+impl SearchMediaFilter {
+    pub const ALL: [Self; 7] = [
+        Self::Photos,
+        Self::Videos,
+        Self::Links,
+        Self::Gifs,
+        Self::Audio,
+        Self::Documents,
+        Self::Polls,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Photos => "Photos",
+            Self::Videos => "Videos",
+            Self::Links => "Links",
+            Self::Gifs => "GIFs",
+            Self::Audio => "Audio",
+            Self::Documents => "Docs",
+            Self::Polls => "Polls",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Photos => "photos",
+            Self::Videos => "videos",
+            Self::Links => "links",
+            Self::Gifs => "gifs",
+            Self::Audio => "audio",
+            Self::Documents => "docs",
+            Self::Polls => "polls",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|filter| filter.as_str() == value)
+    }
+
+    pub fn matches(self, message: &MessageItem) -> bool {
+        self.matches_kind(&message.kind, message.link_preview.as_ref(), message.deleted)
+    }
+
+    pub fn matches_kind(
+        self,
+        kind: &MessageKind,
+        link_preview: Option<&LinkPreview>,
+        deleted: bool,
+    ) -> bool {
+        if deleted {
+            return false;
+        }
+        match self {
+            Self::Photos => matches!(kind, MessageKind::Image { .. }) && !kind.is_gif(),
+            Self::Videos => matches!(kind, MessageKind::Video { .. }) && !kind.is_gif(),
+            Self::Links => {
+                link_preview.is_some_and(|preview| !preview.url.trim().is_empty())
+                    || kind
+                        .searchable_text()
+                        .is_some_and(|text| !extract_urls(&text).is_empty())
+            }
+            Self::Gifs => kind.is_gif(),
+            Self::Audio => matches!(kind, MessageKind::Audio { .. }),
+            Self::Documents => matches!(kind, MessageKind::Document { .. }),
+            Self::Polls => matches!(kind, MessageKind::Poll { .. }),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -425,6 +506,79 @@ impl MediaPreview {
         .into_iter()
         .find(|kind| kind.as_str() == value)
     }
+}
+
+pub fn extract_urls(text: &str) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || (!trimmed.contains('.') && !trimmed.contains("://")) {
+        return Vec::new();
+    }
+    let mut finder = LinkFinder::new();
+    finder.kinds(&[LinkKind::Url]);
+    finder.url_must_have_scheme(false);
+    let mut urls = Vec::new();
+    for link in finder.links(trimmed) {
+        let url = link
+            .as_str()
+            .trim()
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+        if url.is_empty() || !url.contains('.') {
+            continue;
+        }
+        let lower = url.to_ascii_lowercase();
+        if !lower.starts_with("http://")
+            && !lower.starts_with("https://")
+            && !lower.starts_with("www.")
+        {
+            let host = lower.split(['/', '?', '#']).next().unwrap_or(&lower);
+            let tld = host.rsplit('.').next().unwrap_or("");
+            const FILE_EXTENSIONS: [&str; 24] = [
+                "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "txt", "md", "csv",
+                "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "rar", "mp3", "mp4", "mov",
+                "avi", "mkv",
+            ];
+            if FILE_EXTENSIONS.contains(&tld) {
+                continue;
+            }
+        }
+        if !urls.iter().any(|existing| existing == url) {
+            urls.push(url.to_owned());
+        }
+    }
+    urls
+}
+
+pub fn message_urls(message: &MessageItem) -> Vec<String> {
+    let mut urls = Vec::new();
+    if let Some(preview) = &message.link_preview {
+        let url = preview
+            .url
+            .trim()
+            .trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+        if !url.is_empty() {
+            urls.push(url.to_owned());
+        }
+    }
+    if let Some(text) = message.kind.searchable_text() {
+        for url in extract_urls(&text) {
+            if !urls.iter().any(|existing| existing == &url) {
+                urls.push(url);
+            }
+        }
+    }
+    urls
+}
+
+pub fn message_has_url(message: &MessageItem) -> bool {
+    !message_urls(message).is_empty()
+}
+
+pub fn security_code_groups(digits: &str) -> Vec<String> {
+    let clean: Vec<char> = digits.chars().filter(char::is_ascii_digit).collect();
+    clean
+        .chunks(5)
+        .map(|chunk| chunk.iter().collect())
+        .collect()
 }
 
 pub fn last_sender_of(message: &MessageItem) -> Option<String> {
@@ -1198,5 +1352,67 @@ mod tests {
         let old = r#"{"Poll":{"question":"Q","options":[{"name":"A"}],"selectable_count":1,"is_quiz":false,"correct_option":null}}"#;
         let parsed: MessageKind = serde_json::from_str(old).unwrap();
         assert!(matches!(parsed, MessageKind::Poll { votes, .. } if votes.is_empty()));
+    }
+
+    #[test]
+    fn security_code_groups_split_sixty_digits_into_twelve_groups() {
+        let digits = "123456789012345678901234567890123456789012345678901234567890";
+        let groups = super::security_code_groups(digits);
+        assert_eq!(groups.len(), 12);
+        assert!(groups.iter().all(|group| group.len() == 5));
+        assert_eq!(
+            groups.join(" "),
+            "12345 67890 12345 67890 12345 67890 12345 67890 12345 67890 12345 67890"
+        );
+        assert_eq!(
+            super::security_code_groups(" 12-345 67890 "),
+            ["12345", "67890"]
+        );
+        assert!(super::security_code_groups("").is_empty());
+    }
+
+    #[test]
+    fn extracts_unique_trailing_punctuation_free_urls() {
+        assert_eq!(
+            super::extract_urls(
+                "See https://example.com/a?b=1. Also example.org/x, then https://example.com/a?b=1"
+            ),
+            ["https://example.com/a?b=1", "example.org/x"]
+        );
+        assert!(super::extract_urls("no links here").is_empty());
+    }
+
+    #[test]
+    fn media_filters_match_distinct_message_kinds() {
+        use super::SearchMediaFilter;
+        let image = MessageKind::Image {
+            media: MediaMeta::default(),
+            caption: None,
+        };
+        let gif = MessageKind::Video {
+            media: MediaMeta {
+                mime_type: "image/gif".into(),
+                ..MediaMeta::default()
+            },
+            caption: None,
+            duration_secs: None,
+            gif_playback: true,
+        };
+        let link = MessageKind::Text("read https://example.com today".into());
+        let poll = MessageKind::Poll {
+            question: "Q".into(),
+            options: Vec::new(),
+            selectable_count: 1,
+            is_quiz: false,
+            correct_option: None,
+            votes: Vec::new(),
+        };
+        assert!(SearchMediaFilter::Photos.matches_kind(&image, None, false));
+        assert!(!SearchMediaFilter::Photos.matches_kind(&gif, None, false));
+        assert!(SearchMediaFilter::Gifs.matches_kind(&gif, None, false));
+        assert!(SearchMediaFilter::Links.matches_kind(&link, None, false));
+        assert!(SearchMediaFilter::Polls.matches_kind(&poll, None, false));
+        assert!(!SearchMediaFilter::Polls.matches_kind(&poll, None, true));
+        assert!(!SearchMediaFilter::Videos.matches_kind(&image, None, false));
     }
 }

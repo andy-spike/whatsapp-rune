@@ -253,6 +253,10 @@ fn apply_view_requests(s: &mut AppUiState, tx: &mut Tx) {
             && !s.new_chat_open
             && !s.starred_open
             && s.forward_dialog.is_none()
+            && s.gallery.is_none()
+            && s.security_code.is_none()
+            && s.confirm_block_user.is_none()
+            && s.report_dialog.is_none()
             && s.confirm_delete_chat.is_none()
             && s.confirm_clear_chat.is_none()
             && s.confirm_delete_for_everyone.is_none()

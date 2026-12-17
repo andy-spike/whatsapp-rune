@@ -7,7 +7,7 @@ use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
     EventRsvpStatus, GroupInfo, MediaMeta, Mention, MessageCursor, MessageId, MessageItem,
     MessageReceiptEntry, NotificationPayload, PresenceState, ReceiptState, SearchHit,
-    StickerEntry, UserId,
+    SearchMediaFilter, StickerEntry, UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -62,7 +62,32 @@ pub enum UiCommand {
         request_id: u64,
         query: String,
         chat: Option<ChatId>,
+        filter: Option<SearchMediaFilter>,
         limit: usize,
+    },
+    JumpToDate {
+        chat: ChatId,
+        timestamp: i64,
+    },
+    LoadChatGallery {
+        chat: ChatId,
+        limit: usize,
+    },
+    LoadCommonGroups {
+        user: UserId,
+    },
+    LoadBlocklist,
+    SetBlocked {
+        user: UserId,
+        blocked: bool,
+    },
+    ReportSpam {
+        chat: ChatId,
+        message_id: Option<MessageId>,
+        block_after: bool,
+    },
+    FetchSecurityCode {
+        user: UserId,
     },
     LoadContacts,
     StartChatByPhone {
@@ -323,6 +348,20 @@ pub enum BackendEvent {
     SearchResults {
         request_id: u64,
         hits: Vec<SearchHit>,
+    },
+    ChatGalleryLoaded {
+        chat: ChatId,
+        messages: Vec<MessageItem>,
+    },
+    CommonGroupsLoaded {
+        user: UserId,
+        groups: Vec<GroupInfo>,
+    },
+    BlocklistLoaded(Vec<UserId>),
+    SecurityCodeLoaded {
+        user: UserId,
+        digits: String,
+        qr_data: Option<String>,
     },
     StarredMessagesLoaded {
         chat: Option<ChatId>,

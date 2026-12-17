@@ -776,6 +776,27 @@ pub fn format_duration(secs: u32) -> String {
     }
 }
 
+pub(crate) fn parse_date_input_in(input: &str, tz: &TimeZone) -> Option<i64> {
+    let trimmed = input.trim();
+    let date = Date::strptime("%Y-%m-%d", trimmed).ok()?;
+    let zoned = date.to_zoned_datetime(tz.clone()).ok()?;
+    Some(zoned.timestamp().as_second())
+}
+
+pub fn parse_date_input(input: &str) -> Option<i64> {
+    parse_date_input_in(input, system_tz())
+}
+
+pub(crate) fn local_day_start_in(ts: i64, tz: &TimeZone) -> Option<i64> {
+    let date = local_date(ts, tz)?;
+    let zoned = date.to_zoned_datetime(tz.clone()).ok()?;
+    Some(zoned.timestamp().as_second())
+}
+
+pub fn local_day_start(ts: i64) -> Option<i64> {
+    local_day_start_in(ts, system_tz())
+}
+
 pub fn format_file_size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["kB", "MB", "GB", "TB"];
     if bytes < 1000 {
@@ -1231,6 +1252,25 @@ mod tests {
         assert_eq!(format_file_size(532), "532 B");
         assert_eq!(format_file_size(12_400), "12 kB");
         assert_eq!(format_file_size(3_400_000), "3.4 MB");
+    }
+
+    #[test]
+    fn parses_iso_dates_and_finds_local_day_start() {
+        let tz = TimeZone::UTC;
+        assert_eq!(
+            super::parse_date_input_in("2026-12-16", &tz),
+            Some(1_797_379_200)
+        );
+        assert_eq!(
+            super::parse_date_input_in(" 2026-12-16 ", &tz),
+            Some(1_797_379_200)
+        );
+        assert!(super::parse_date_input_in("16/12/2026", &tz).is_none());
+        assert!(super::parse_date_input_in("2026-02-30", &tz).is_none());
+        assert_eq!(
+            super::local_day_start_in(NOW, &tz),
+            Some(NOW - 15 * 3600 - 30 * 60)
+        );
     }
 }
 

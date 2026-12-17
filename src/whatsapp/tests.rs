@@ -565,6 +565,53 @@ impl ChatStore for MemStore {
     fn search_messages(&self, _: &str, _: Option<&ChatId>, _: usize) -> Result<Vec<SearchHit>> {
         Ok(Vec::new())
     }
+    fn search_messages_filtered(
+        &self,
+        query: &str,
+        chat: Option<&ChatId>,
+        filter: Option<SearchMediaFilter>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let data = self.data();
+        let needle = query.trim().to_lowercase();
+        let mut list: Vec<MessageItem> = data
+            .messages
+            .values()
+            .filter(|m| !m.deleted)
+            .filter(|m| chat.is_none_or(|c| &m.chat_id == c))
+            .filter(|m| filter.is_none_or(|f| f.matches(m)))
+            .filter(|m| {
+                needle.is_empty()
+                    || m.kind
+                        .searchable_text()
+                        .unwrap_or_else(|| m.kind.preview())
+                        .to_lowercase()
+                        .contains(&needle)
+            })
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+        list.truncate(limit);
+        Ok(list
+            .into_iter()
+            .map(|m| SearchHit {
+                chat_title: data
+                    .chats
+                    .get(&m.chat_id)
+                    .map(|c| c.title.clone())
+                    .unwrap_or_else(|| m.chat_id.0.clone()),
+                chat_id: m.chat_id,
+                message_id: m.id,
+                sender_name: m.sender_name,
+                timestamp: m.timestamp,
+                snippet: m.kind.preview(),
+                highlights: Vec::new(),
+            })
+            .collect())
+    }
     fn list_starred_messages(
         &self,
         chat: Option<&ChatId>,
@@ -584,6 +631,51 @@ impl ChatStore for MemStore {
         });
         list.truncate(limit);
         Ok(list)
+    }
+    fn list_chat_gallery(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut list: Vec<MessageItem> = self
+            .data()
+            .messages
+            .values()
+            .filter(|m| &m.chat_id == chat && !m.deleted)
+            .filter(|m| {
+                matches!(
+                    m.kind,
+                    MessageKind::Image { .. }
+                        | MessageKind::Video { .. }
+                        | MessageKind::Document { .. }
+                ) || m.link_preview.is_some()
+                    || !crate::domain::message_urls(m).is_empty()
+            })
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+        list.truncate(limit);
+        Ok(list)
+    }
+    fn find_message_on_or_after(
+        &self,
+        chat: &ChatId,
+        timestamp: i64,
+    ) -> Result<Option<MessageId>> {
+        let data = self.data();
+        let mut messages: Vec<&MessageItem> = data
+            .messages
+            .values()
+            .filter(|m| &m.chat_id == chat && !m.deleted)
+            .collect();
+        messages.sort_by_key(|m| m.cursor());
+        if let Some(next) = messages.iter().find(|m| m.timestamp >= timestamp) {
+            return Ok(Some(next.id.clone()));
+        }
+        Ok(messages
+            .iter()
+            .rev()
+            .find(|m| m.timestamp < timestamp)
+            .map(|m| m.id.clone()))
     }
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()> {
         self.data()
@@ -612,6 +704,17 @@ impl ChatStore for MemStore {
     }
     fn get_group(&self, id: &ChatId) -> Result<Option<GroupInfo>> {
         Ok(self.data().groups.get(id).cloned())
+    }
+    fn list_common_groups(&self, user: &UserId) -> Result<Vec<GroupInfo>> {
+        let mut groups: Vec<GroupInfo> = self
+            .data()
+            .groups
+            .values()
+            .filter(|group| group.participants.iter().any(|p| &p.id == user))
+            .cloned()
+            .collect();
+        groups.sort_by_key(|group| group.subject.to_lowercase());
+        Ok(groups)
     }
     fn update_media(
         &self,
@@ -1788,12 +1891,14 @@ fn worker_serves_message_loads_and_search_asynchronously() {
         request_id: 1,
         query: "searchable".into(),
         chat: None,
+        filter: None,
         limit: 20,
     }));
     assert!(app.send(UiCommand::Search {
         request_id: 2,
         query: "world".into(),
         chat: None,
+        filter: None,
         limit: 20,
     }));
 

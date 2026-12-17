@@ -3,7 +3,7 @@ use std::hash::{Hash, Hasher};
 use rune::{Color, El, Span, TextEdit, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_kit::{Dialog, ScrollBar, TextInput, glyphs};
 
-use crate::domain::{ChatId, ChatKind, ChatSummary, MessageId, SearchHit};
+use crate::domain::{ChatId, ChatKind, ChatSummary, MessageId, SearchHit, SearchMediaFilter};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::now_ts;
 use crate::ui::sidebar::{clear_search, short_timestamp, unread_badge};
@@ -197,6 +197,14 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
 
     list = list.child(section_label("Messages", t));
     if s.search_hits.is_empty() {
+        let detail = if query.is_empty() {
+            match s.search_filter {
+                Some(filter) => format!("No {} found in your chats yet.", filter.label().to_lowercase()),
+                None => "Type to search messages.".to_owned(),
+            }
+        } else {
+            format!("Nothing matches “{query}” yet.")
+        };
         list = list.child(
             col()
                 .key("search-no-messages")
@@ -211,7 +219,7 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
                         .color(t.text_secondary),
                 )
                 .child(
-                    text(format!("Nothing matches “{query}” yet."))
+                    text(detail)
                         .font(typo::UI)
                         .color(t.text_secondary)
                         .wrap_anywhere()
@@ -235,6 +243,49 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .scroll(rune::ScrollSpec::default())
         .child(list)
         .scroll_bar(&t.kit)
+}
+
+pub fn search_filter_chips(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let mut strip = row()
+        .key("search-filter-pills")
+        .role("tablist")
+        .label("Search type filters")
+        .w_full()
+        .px(12.0)
+        .pb(10.0)
+        .gap(5.0)
+        .flex_wrap();
+    for filter in SearchMediaFilter::ALL {
+        let selected = s.search_filter == Some(filter);
+        let fill = if selected {
+            t.accent.alpha(if t.dark { 0.24 } else { 0.16 })
+        } else {
+            t.text.alpha(0.06)
+        };
+        let ink = if selected { t.accent } else { t.text_secondary };
+        strip = strip.child(
+            el()
+                .key(format!("search-filter-{}", filter.as_str()))
+                .role("tab")
+                .label(filter.label())
+                .a11y_selected(selected)
+                .focusable(true)
+                .press_on_return()
+                .press_on_down()
+                .cursor(rune::Cursor::Pointer)
+                .h(26.0)
+                .px(9.0)
+                .center_y()
+                .radius(13.0)
+                .fill(fill)
+                .border(1.0, if selected { t.accent.alpha(0.6) } else { t.separator })
+                .hover(t.tok.hover)
+                .press(t.tok.press)
+                .on_press(move |s: &mut AppUiState| s.toggle_search_filter(filter))
+                .child(text(filter.label()).font(typo::META_STRONG).color(ink)),
+        );
+    }
+    strip
 }
 
 fn section_label(label: &str, t: &WhatsAppTheme) -> El {

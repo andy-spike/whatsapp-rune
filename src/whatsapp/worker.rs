@@ -1512,6 +1512,78 @@ impl Worker {
                     }
                 });
             }
+            UiCommand::CreateGroup {
+                subject,
+                participants,
+                avatar_path,
+            } => {
+                self.tasks.spawn(actions::create_group(
+                    core,
+                    client,
+                    subject,
+                    participants,
+                    avatar_path,
+                ));
+            }
+            UiCommand::SetGroupSubject { chat, subject } => {
+                self.tasks
+                    .spawn(actions::set_subject(core, client, chat, subject));
+            }
+            UiCommand::SetGroupDescription { chat, description } => {
+                self.tasks
+                    .spawn(actions::set_description(core, client, chat, description));
+            }
+            UiCommand::SetGroupAvatar { chat, path } => {
+                self.tasks
+                    .spawn(actions::set_group_avatar(core, client, chat, path));
+            }
+            UiCommand::UpdateGroupParticipants {
+                chat,
+                action,
+                users,
+            } => {
+                self.tasks.spawn(actions::update_group_participants(
+                    core, client, chat, action, users,
+                ));
+            }
+            UiCommand::LeaveGroup { chat } => {
+                self.tasks
+                    .spawn(actions::leave_group(core, client, chat));
+            }
+            UiCommand::FetchGroupInviteLink { chat, reset } => {
+                self.tasks
+                    .spawn(actions::fetch_group_invite_link(core, client, chat, reset));
+            }
+            UiCommand::JoinGroupByLink { code_or_url } => {
+                self.tasks
+                    .spawn(actions::join_group_by_link(core, client, code_or_url));
+            }
+            UiCommand::SetGroupSettings {
+                chat,
+                announce,
+                locked,
+                approval,
+                member_add_all,
+            } => {
+                self.tasks.spawn(actions::set_group_settings(
+                    core,
+                    client,
+                    chat,
+                    announce,
+                    locked,
+                    approval,
+                    member_add_all,
+                ));
+            }
+            UiCommand::FetchGroupJoinRequests { chat } => {
+                self.tasks
+                    .spawn(actions::fetch_group_join_requests(core, client, chat));
+            }
+            UiCommand::HandleGroupJoinRequest { chat, user, approve } => {
+                self.tasks.spawn(actions::handle_group_join_request(
+                    core, client, chat, user, approve,
+                ));
+            }
             UiCommand::FetchFullAvatar { chat } => self.queue_avatar(chat, true, true),
             UiCommand::FetchContactInfo { user } => {
                 self.queue_avatar(ChatId::new(user.0.clone()), true, false);

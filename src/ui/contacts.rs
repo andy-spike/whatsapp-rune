@@ -301,6 +301,31 @@ fn self_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
     )
 }
 
+fn group_action_row(
+    key: &str,
+    title: &str,
+    subtitle: &str,
+    glyph: &'static rune::Icon,
+    t: &WhatsAppTheme,
+    on_press: impl Fn(&mut AppUiState) + 'static,
+) -> El {
+    let icon_el = el()
+        .size(38.0, 38.0)
+        .radius(19.0)
+        .center()
+        .fill(t.accent.alpha(if t.dark { 0.18 } else { 0.12 }))
+        .child(icon(glyph, 18.0).color(t.accent));
+    entry_row(
+        key.to_owned(),
+        title.to_owned(),
+        Some(subtitle.to_owned()),
+        icon_el,
+        false,
+        t,
+        on_press,
+    )
+}
+
 fn phone_row(digits: &str, t: &WhatsAppTheme) -> El {
     let label = phone_display(&format!("+{digits}"));
     let icon_el = el()
@@ -389,6 +414,23 @@ pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
     let contacts = filtered_contacts(&s.contact_directory, &query);
 
     let mut list = col().key("new-chat-list").w_full().gap(2.0).px(8.0).pb(8.0);
+    list = list
+        .child(group_action_row(
+            "new-chat-new-group",
+            "New group",
+            "Create a group with your contacts",
+            crate::ui::group_admin::group_icon(),
+            t,
+            crate::ui::group_admin::open_create_group,
+        ))
+        .child(group_action_row(
+            "new-chat-join-group",
+            "Join group by link",
+            "Use an invite link or code",
+            crate::ui::group_admin::link_icon(),
+            t,
+            crate::ui::group_admin::open_join_group_dialog,
+        ));
     if show_self {
         list = list.child(self_row(s, t));
     }

@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::io::{Seek, SeekFrom, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,11 +10,11 @@ use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::types::message::{MessageInfo, MessageSource};
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::{
-    ClearChatOptions, EditRequest, EventCreationParams, EventResponseType, GroupHierarchy, Jid,
-    JoinGroupResult, MediaRetryResult, MediaReuploadRequest, MessageRef, PinDuration,
-    ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType,
-    StarredMessages,
-    SubgroupKind,
+    ClearChatOptions, EditRequest, EventCreationParams, EventResponseType, GroupCreateOptions,
+    GroupDescription, GroupError, GroupHierarchy, GroupParticipantOptions, GroupSubject, Jid,
+    JoinGroupResult, MediaRetryResult, MediaReuploadRequest, MemberAddMode, MembershipApprovalMode,
+    MessageRef, PinDuration, PreviousDescription, ProfilePictureLookup, ProfilePictureRequest,
+    ProfilePictureTarget, ProfilePictureType, StarredMessages, SubgroupKind,
 };
 
 use whatsapp_rust::waproto::protobuf::MessageField;
@@ -22,13 +23,14 @@ use super::core::{
     ChatFlags, Core, PendingAction, PendingReadBatches, jid_of, lock, now, set_last,
 };
 use super::jid;
-use super::outgoing::{NOT_CONNECTED, raw_message};
+use super::outgoing::{NOT_CONNECTED, encode_group_avatar, raw_message};
 use crate::media::StickerCatalog;
 use crate::bridge::BackendEvent;
 use crate::domain::{
-    ChatId, ChatKind, ContactInfo, EventRsvp, EventRsvpStatus, GroupInfo, GroupParticipant,
-    MUTED_FOREVER, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind, PollOption,
-    PollVote, PresenceState, Reaction, ReceiptState, UserId, full_avatar_path,
+    ChatId, ChatKind, ContactInfo, EventRsvp, EventRsvpStatus, GroupInfo, GroupJoinRequest,
+    GroupParticipant, GroupParticipantAction, MUTED_FOREVER, MediaMeta, MediaStatus, MessageId,
+    MessageItem, MessageKind, PollOption, PollVote, PresenceState, Reaction, ReceiptState, UserId,
+    full_avatar_path,
 };
 
 async fn run_remote<F, Fut>(
@@ -2371,6 +2373,162 @@ async fn fetch_to(
     Ok(())
 }
 
+fn group_info_from_metadata(
+    core: &Core,
+    chat: &ChatId,
+    meta: &whatsapp_rust::GroupMetadata,
+) -> GroupInfo {
+    let own = core.own();
+    let participants = meta
+        .participants
+        .iter()
+        .map(|p| {
+            if let Some(pn) = &p.phone_number {
+                core.learn(&p.jid, pn);
+            }
+            if let Some(lid) = &p.lid {
+                core.learn(&p.jid, lid);
+            }
+            let id = core.canonical(&p.jid, p.phone_number.as_ref());
+            GroupParticipant {
+                name: Some(if own.is(&id) {
+                    "You".to_owned()
+                } else {
+                    core.name_of(&id)
+                }),
+                id: UserId::new(id),
+                is_admin: p.is_admin(),
+                is_super_admin: p.is_super_admin(),
+                wire: Some(p.jid.to_non_ad_string()),
+            }
+        })
+        .collect();
+    GroupInfo {
+        id: chat.clone(),
+        subject: meta.subject.clone().unwrap_or_default(),
+        description: meta.description.clone(),
+        owner: meta
+            .creator
+            .as_ref()
+            .map(|c| UserId::new(core.canonical(c, meta.creator_pn.as_ref()))),
+        created_at: meta.creation_time.map(|t| t as i64),
+        participants,
+        admins_only: meta.is_announcement,
+        ephemeral_expiration: meta
+            .ephemeral
+            .as_ref()
+            .and_then(|ephemeral| ephemeral.expiration)
+            .unwrap_or(0),
+        locked: meta.is_locked,
+        membership_approval: meta.membership_approval,
+        member_add_mode_all: matches!(meta.member_add_mode, Some(MemberAddMode::AllMemberAdd)),
+        invite_link: core.get_group(chat).and_then(|group| group.invite_link),
+    }
+}
+
+fn update_group_cache(core: &Core, chat: &ChatId, change: impl FnOnce(&mut GroupInfo)) -> bool {
+    let Some(mut group) = core.get_group(chat) else {
+        return false;
+    };
+    change(&mut group);
+    if core.checked(core.store.upsert_group(&group)).is_some() {
+        core.emit(BackendEvent::GroupInfoLoaded(group));
+        true
+    } else {
+        false
+    }
+}
+
+fn participant_jids(users: &[UserId]) -> Result<Vec<Jid>, String> {
+    let mut jids = Vec::with_capacity(users.len());
+    for user in users {
+        let parsed = jid::parse(user.as_str())
+            .ok_or_else(|| format!("Invalid participant address: {}", user.as_str()))?;
+        jids.push(parsed);
+    }
+    Ok(jids)
+}
+
+fn participant_errors(responses: &[whatsapp_rust::ParticipantChangeResponse]) -> Vec<String> {
+    responses
+        .iter()
+        .filter_map(|response| {
+            response
+                .error
+                .as_ref()
+                .map(|error| format!("{} ({error})", response.jid))
+        })
+        .collect()
+}
+
+fn valid_invite_code(code: &str) -> Option<String> {
+    let code = code.trim();
+    (!code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then(|| code.to_owned())
+}
+
+fn invite_code_from_query(input: &str) -> Option<String> {
+    let query = input.split('?').nth(1)?;
+    for pair in query.split('&') {
+        if let Some(value) = pair.strip_prefix("code=") {
+            let value = value.split('#').next().unwrap_or(value);
+            if let Some(code) = valid_invite_code(value.trim_end_matches('/')) {
+                return Some(code);
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_group_invite_code(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(code) = invite_code_from_query(trimmed) {
+        return Some(code);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const HOST_PREFIXES: [&str; 6] = [
+        "https://chat.whatsapp.com/",
+        "http://chat.whatsapp.com/",
+        "https://www.chat.whatsapp.com/",
+        "http://www.chat.whatsapp.com/",
+        "chat.whatsapp.com/",
+        "www.chat.whatsapp.com/",
+    ];
+    let path = HOST_PREFIXES
+        .iter()
+        .find_map(|prefix| lower.starts_with(prefix).then(|| &trimmed[prefix.len()..]));
+    if let Some(path) = path {
+        let path = if path
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("invite/"))
+        {
+            &path[7..]
+        } else {
+            path
+        };
+        let code = path
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(path)
+            .trim_end_matches('/');
+        return valid_invite_code(code);
+    }
+    if trimmed.contains("://") || trimmed.contains('?') || trimmed.contains('#') {
+        return None;
+    }
+    if trimmed.contains('/') {
+        let stripped = trimmed.trim_end_matches('/');
+        if stripped.contains('/') {
+            return None;
+        }
+        return valid_invite_code(stripped);
+    }
+    valid_invite_code(trimmed)
+}
+
 pub async fn group_info(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId) {
     if let Some(cached) = core.get_group(&chat) {
         core.emit(BackendEvent::GroupInfoLoaded(cached));
@@ -2394,56 +2552,634 @@ pub async fn group_info(core: Arc<Core>, client: Option<Arc<Client>>, chat: Chat
                 return core.error(Some(chat), "Loading group info timed out".to_owned());
             }
         };
-    let build = || {
-        let own = core.own();
-        let participants = meta
-            .participants
-            .iter()
-            .map(|p| {
-                if let Some(pn) = &p.phone_number {
-                    core.learn(&p.jid, pn);
-                }
-                if let Some(lid) = &p.lid {
-                    core.learn(&p.jid, lid);
-                }
-                let id = core.canonical(&p.jid, p.phone_number.as_ref());
-                GroupParticipant {
-                    name: Some(if own.is(&id) {
-                        "You".to_owned()
-                    } else {
-                        core.name_of(&id)
-                    }),
-                    id: UserId::new(id),
-                    is_admin: p.is_admin(),
-                    is_super_admin: p.is_super_admin(),
-                    wire: Some(p.jid.to_non_ad_string()),
-                }
-            })
-            .collect();
-        GroupInfo {
-            id: chat.clone(),
-            subject: meta.subject.clone().unwrap_or_default(),
-            description: meta.description.clone(),
-            owner: meta
-                .creator
-                .as_ref()
-                .map(|c| UserId::new(core.canonical(c, meta.creator_pn.as_ref()))),
-            created_at: meta.creation_time.map(|t| t as i64),
-            participants,
-            admins_only: meta.is_announcement,
-            ephemeral_expiration: meta
-                .ephemeral
-                .as_ref()
-                .and_then(|ephemeral| ephemeral.expiration)
-                .unwrap_or(0),
-        }
-    };
-    let group = build();
+    let group = group_info_from_metadata(&core, &chat, &meta);
     core.checked(core.store.upsert_group(&group));
     core.rename_chat(&chat, &group.subject);
     core.set_chat_ephemeral(&chat, group.ephemeral_expiration);
     core.emit(BackendEvent::GroupInfoLoaded(group));
     core.evaluate_group_reads(&chat);
+}
+
+pub async fn create_group(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    subject: String,
+    participants: Vec<UserId>,
+    avatar_path: Option<PathBuf>,
+) {
+    let subject = subject.trim().to_owned();
+    if subject.is_empty() {
+        core.error(None, "Enter a group name");
+        return;
+    }
+    let subject = match GroupSubject::new(subject) {
+        Ok(subject) => subject.into_string(),
+        Err(error) => {
+            core.error(None, format!("Could not create the group: {error}"));
+            return;
+        }
+    };
+    let Some(client) = client else {
+        core.error(
+            None,
+            format!("Could not create the group: {NOT_CONNECTED}"),
+        );
+        return;
+    };
+    let mut options = GroupCreateOptions::new(subject);
+    let mut invalid = None;
+    for user in &participants {
+        let Ok(parsed) = jid_of(user.as_str()) else {
+            invalid = Some(user.as_str().to_owned());
+            break;
+        };
+        let mut participant = GroupParticipantOptions::new(parsed.clone());
+        if parsed.is_lid()
+            && let Some(phone) = core
+                .swap_user(user.as_str())
+                .and_then(|value| jid::parse(&value))
+        {
+            participant = participant.with_phone_number(phone);
+        }
+        options.participants.push(participant);
+    }
+    if let Some(address) = invalid {
+        core.error(None, format!("Invalid participant address: {address}"));
+        return;
+    }
+    let result = match client.groups().create_group(options).await {
+        Ok(result) => result,
+        Err(error) => {
+            core.error(None, format!("Could not create the group: {error}"));
+            return;
+        }
+    };
+    let meta = result.metadata;
+    let group_jid = meta.id.clone();
+    let chat = ChatId::new(group_jid.to_non_ad_string());
+    let group = group_info_from_metadata(&core, &chat, &meta);
+    core.checked(core.store.upsert_group(&group));
+    if core.lacks_chat(&chat) {
+        core.add_joined_group(&chat, Some(group.subject.clone()), now());
+    } else {
+        core.rename_chat(&chat, &group.subject);
+    }
+    core.emit(BackendEvent::ChatStarted(chat.clone()));
+    core.emit(BackendEvent::GroupInfoLoaded(group));
+    if let Some(path) = avatar_path {
+        match encode_group_avatar(&path) {
+            Some(bytes) => match client.groups().set_profile_picture(group_jid, bytes).await {
+                Ok(_) => {
+                    fetch_avatar(core.clone(), client.clone(), chat, false).await;
+                }
+                Err(error) => core.error(
+                    Some(chat),
+                    format!("Could not set the group photo: {error}"),
+                ),
+            },
+            None => core.error(Some(chat), "Could not read that photo"),
+        }
+    }
+}
+
+pub async fn set_subject(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    subject: String,
+) {
+    let subject = subject.trim().to_owned();
+    if subject.is_empty() {
+        core.error(Some(chat), "Group name cannot be empty");
+        return;
+    }
+    let subject = match GroupSubject::new(subject) {
+        Ok(subject) => subject,
+        Err(error) => {
+            core.error(Some(chat), format!("Could not change the group name: {error}"));
+            return;
+        }
+    };
+    let text = subject.as_str().to_owned();
+    if update_group_cache(&core, &chat, |group| group.subject = text.clone()) {
+        core.rename_chat(&chat, &text);
+    }
+    let Some(client) = client else {
+        offline(&core, &chat, "change the group name");
+        return;
+    };
+    let address = match jid_of(chat.as_str()) {
+        Ok(address) => address,
+        Err(error) => {
+            core.error(Some(chat), error);
+            return;
+        }
+    };
+    if let Err(error) = client.groups().set_subject(address, subject).await {
+        core.error(Some(chat), format!("Could not change the group name: {error}"));
+    }
+}
+
+pub async fn set_description(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    description: Option<String>,
+) {
+    let cleaned = trimmed_opt(description);
+    let description = match cleaned
+        .as_deref()
+        .map(|text| GroupDescription::new(text.to_owned()))
+        .transpose()
+    {
+        Ok(description) => description,
+        Err(error) => {
+            core.error(
+                Some(chat),
+                format!("Could not change the group description: {error}"),
+            );
+            return;
+        }
+    };
+    update_group_cache(&core, &chat, |group| group.description = cleaned);
+    let Some(client) = client else {
+        offline(&core, &chat, "change the group description");
+        return;
+    };
+    let address = match jid_of(chat.as_str()) {
+        Ok(address) => address,
+        Err(error) => {
+            core.error(Some(chat), error);
+            return;
+        }
+    };
+    if let Err(error) = client
+        .groups()
+        .set_description(address, description, PreviousDescription::Resolve)
+        .await
+    {
+        let message = if matches!(&error, GroupError::DescriptionConflict) {
+            "The group description changed on another device. Try again.".to_owned()
+        } else {
+            format!("Could not change the group description: {error}")
+        };
+        core.error(Some(chat), message);
+    }
+}
+
+pub async fn set_group_avatar(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    path: Option<PathBuf>,
+) {
+    let Some(client) = client else {
+        offline(&core, &chat, "change the group photo");
+        return;
+    };
+    let address = match jid_of(chat.as_str()) {
+        Ok(address) => address,
+        Err(error) => {
+            core.error(Some(chat), error);
+            return;
+        }
+    };
+    match path {
+        Some(path) => {
+            let Some(bytes) = encode_group_avatar(&path) else {
+                core.error(Some(chat), "Could not read that photo");
+                return;
+            };
+            match client.groups().set_profile_picture(address, bytes).await {
+                Ok(_) => {
+                    core.emit(BackendEvent::Toast {
+                        message: "Group photo updated".to_owned(),
+                        is_error: false,
+                    });
+                    fetch_avatar(core.clone(), client.clone(), chat.clone(), false).await;
+                }
+                Err(error) => {
+                    core.error(Some(chat), format!("Could not change the group photo: {error}"));
+                }
+            }
+        }
+        None => match client.groups().remove_profile_picture(address).await {
+            Ok(_) => {
+                core.set_avatar(&chat, None);
+                core.emit(BackendEvent::Toast {
+                    message: "Group photo removed".to_owned(),
+                    is_error: false,
+                });
+            }
+            Err(error) => {
+                core.error(Some(chat), format!("Could not remove the group photo: {error}"));
+            }
+        },
+    }
+}
+
+pub async fn update_group_participants(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    action: GroupParticipantAction,
+    users: Vec<UserId>,
+) {
+    if users.is_empty() {
+        return;
+    }
+    let what = match action {
+        GroupParticipantAction::Add => "add participants",
+        GroupParticipantAction::Remove => "remove participants",
+        GroupParticipantAction::Promote => "promote participants",
+        GroupParticipantAction::Demote => "demote participants",
+    };
+    let Some(client) = client else {
+        offline(&core, &chat, what);
+        return;
+    };
+    let address = match jid_of(chat.as_str()) {
+        Ok(address) => address,
+        Err(error) => {
+            core.error(Some(chat), error);
+            return;
+        }
+    };
+    let jids = match participant_jids(&users) {
+        Ok(jids) => jids,
+        Err(error) => {
+            core.error(Some(chat), error);
+            return;
+        }
+    };
+    let result = match action {
+        GroupParticipantAction::Add => {
+            client.groups().add_participants(address, &jids).await
+        }
+        GroupParticipantAction::Remove => {
+            client.groups().remove_participants(address, &jids).await
+        }
+        GroupParticipantAction::Promote => {
+            client.groups().promote_participants(address, &jids).await
+        }
+        GroupParticipantAction::Demote => {
+            client.groups().demote_participants(address, &jids).await
+        }
+    };
+    match result {
+        Ok(responses) => {
+            update_group_cache(&core, &chat, |group| match action {
+                GroupParticipantAction::Add => {
+                    for user in &users {
+                        if !group.participants.iter().any(|p| &p.id == user) {
+                            group.participants.push(GroupParticipant {
+                                name: Some(core.name_of(user.as_str())),
+                                id: user.clone(),
+                                is_admin: false,
+                                is_super_admin: false,
+                                wire: None,
+                            });
+                        }
+                    }
+                }
+                GroupParticipantAction::Remove => {
+                    group.participants.retain(|p| !users.contains(&p.id));
+                }
+                GroupParticipantAction::Promote => {
+                    for participant in &mut group.participants {
+                        if users.contains(&participant.id) {
+                            participant.is_admin = true;
+                        }
+                    }
+                }
+                GroupParticipantAction::Demote => {
+                    for participant in &mut group.participants {
+                        if users.contains(&participant.id) {
+                            participant.is_admin = false;
+                            participant.is_super_admin = false;
+                        }
+                    }
+                }
+            });
+            let failures = participant_errors(&responses);
+            if !failures.is_empty() {
+                core.error(
+                    Some(chat),
+                    format!("Could not {what} for {}", failures.join(", ")),
+                );
+            }
+        }
+        Err(error) => core.error(Some(chat), format!("Could not {what}: {error}")),
+    }
+}
+
+pub async fn leave_group(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId) {
+    let Some(client) = client else {
+        offline(&core, &chat, "leave the group");
+        return;
+    };
+    let address = match jid_of(chat.as_str()) {
+        Ok(address) => address,
+        Err(error) => {
+            core.error(Some(chat), error);
+            return;
+        }
+    };
+    match client.groups().leave(address).await {
+        Ok(()) => {
+            core.delete_chat(&chat);
+            core.emit(BackendEvent::ChatRemoved(chat));
+            core.emit(BackendEvent::Toast {
+                message: "You left the group".to_owned(),
+                is_error: false,
+            });
+        }
+        Err(error) => core.error(Some(chat), format!("Could not leave the group: {error}")),
+    }
+}
+
+pub async fn fetch_group_invite_link(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    reset: bool,
+) {
+    let Some(client) = client else {
+        offline(&core, &chat, "get the invite link");
+        return;
+    };
+    let address = match jid_of(chat.as_str()) {
+        Ok(address) => address,
+        Err(error) => {
+            core.error(Some(chat), error);
+            return;
+        }
+    };
+    match client.groups().get_invite_link(address, reset).await {
+        Ok(link) => {
+            update_group_cache(&core, &chat, |group| group.invite_link = Some(link.clone()));
+            core.emit(BackendEvent::GroupInviteLinkLoaded { chat, link });
+        }
+        Err(error) => core.error(Some(chat), format!("Could not get the invite link: {error}")),
+    }
+}
+
+pub async fn join_group_by_link(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    code_or_url: String,
+) {
+    let Some(code) = parse_group_invite_code(&code_or_url) else {
+        core.error(None, "Enter a valid WhatsApp group invite link or code");
+        return;
+    };
+    let Some(client) = client else {
+        core.error(
+            None,
+            format!("Could not join the group: {NOT_CONNECTED}"),
+        );
+        return;
+    };
+    match client.groups().join_with_invite_code(&code).await {
+        Ok(JoinGroupResult::Joined(jid)) => {
+            let group_chat = ChatId::new(jid.to_non_ad_string());
+            if core.lacks_chat(&group_chat) {
+                core.add_joined_group(&group_chat, None, now());
+            }
+            core.emit(BackendEvent::ChatStarted(group_chat.clone()));
+            group_info(core.clone(), Some(client), group_chat).await;
+            core.emit(BackendEvent::Toast {
+                message: "Joined the group".to_owned(),
+                is_error: false,
+            });
+        }
+        Ok(JoinGroupResult::PendingApproval(_)) => core.emit(BackendEvent::Toast {
+            message: "Join request sent".to_owned(),
+            is_error: false,
+        }),
+        Err(error) => core.error(None, format!("Could not join the group: {error}")),
+    }
+}
+
+pub async fn set_group_settings(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    announce: Option<bool>,
+    locked: Option<bool>,
+    approval: Option<bool>,
+    member_add_all: Option<bool>,
+) {
+    if announce.is_none()
+        && locked.is_none()
+        && approval.is_none()
+        && member_add_all.is_none()
+    {
+        return;
+    }
+    let Some(client) = client else {
+        offline(&core, &chat, "change group settings");
+        return;
+    };
+    let address = match jid_of(chat.as_str()) {
+        Ok(address) => address,
+        Err(error) => {
+            core.error(Some(chat), error);
+            return;
+        }
+    };
+    let mut error = None;
+    if let Some(announce) = announce {
+        match client.groups().set_announce(address.clone(), announce).await {
+            Ok(()) => {
+                update_group_cache(&core, &chat, |group| group.admins_only = announce);
+            }
+            Err(e) => {
+                error.get_or_insert_with(|| {
+                    format!("Could not change who can send messages: {e}")
+                });
+            }
+        }
+    }
+    if let Some(locked) = locked {
+        match client.groups().set_locked(address.clone(), locked).await {
+            Ok(()) => {
+                update_group_cache(&core, &chat, |group| group.locked = locked);
+            }
+            Err(e) => {
+                error.get_or_insert_with(|| {
+                    format!("Could not change who can edit group info: {e}")
+                });
+            }
+        }
+    }
+    if let Some(approval) = approval {
+        let mode = if approval {
+            MembershipApprovalMode::On
+        } else {
+            MembershipApprovalMode::Off
+        };
+        match client
+            .groups()
+            .set_membership_approval(address.clone(), mode)
+            .await
+        {
+            Ok(()) => {
+                update_group_cache(&core, &chat, |group| group.membership_approval = approval);
+            }
+            Err(e) => {
+                error.get_or_insert_with(|| format!("Could not change member approval: {e}"));
+            }
+        }
+    }
+    if let Some(member_add_all) = member_add_all {
+        let mode = if member_add_all {
+            MemberAddMode::AllMemberAdd
+        } else {
+            MemberAddMode::AdminAdd
+        };
+        match client
+            .groups()
+            .set_member_add_mode(address.clone(), mode)
+            .await
+        {
+            Ok(()) => {
+                update_group_cache(&core, &chat, |group| {
+                    group.member_add_mode_all = member_add_all;
+                });
+            }
+            Err(e) => {
+                error.get_or_insert_with(|| {
+                    format!("Could not change who can add members: {e}")
+                });
+            }
+        }
+    }
+    if let Some(message) = error {
+        core.error(Some(chat), message);
+    }
+}
+
+pub async fn fetch_group_join_requests(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+) {
+    let Some(client) = client else {
+        offline(&core, &chat, "load join requests");
+        return;
+    };
+    let address = match jid_of(chat.as_str()) {
+        Ok(address) => address,
+        Err(error) => {
+            core.error(Some(chat), error);
+            return;
+        }
+    };
+    match client.groups().get_membership_requests(address).await {
+        Ok(requests) => {
+            let requests = requests
+                .into_iter()
+                .map(|request| {
+                    let id = core.canonical(&request.jid, None);
+                    let name = core
+                        .contact(&id)
+                        .and_then(|contact| contact.name.or(contact.push_name))
+                        .or_else(|| jid::phone_of(&id).map(|phone| format!("+{phone}")));
+                    GroupJoinRequest {
+                        user_id: UserId::new(id),
+                        name,
+                        requested_at: request
+                            .request_time
+                            .unwrap_or(0)
+                            .min(i64::MAX as u64) as i64,
+                    }
+                })
+                .collect();
+            core.emit(BackendEvent::GroupJoinRequestsLoaded { chat, requests });
+        }
+        Err(error) => core.error(Some(chat), format!("Could not load join requests: {error}")),
+    }
+}
+
+pub async fn handle_group_join_request(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    user: UserId,
+    approve: bool,
+) {
+    let action = if approve { "approve" } else { "reject" };
+    let Some(client) = client else {
+        offline(&core, &chat, if approve { "approve the join request" } else { "reject the join request" });
+        return;
+    };
+    let address = match jid_of(chat.as_str()) {
+        Ok(address) => address,
+        Err(error) => {
+            core.error(Some(chat), error);
+            return;
+        }
+    };
+    let user_jid = match jid_of(user.as_str()) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(Some(chat), error);
+            return;
+        }
+    };
+    let participants = [user_jid];
+    let result = if approve {
+        client
+            .groups()
+            .approve_membership_requests(address, &participants)
+            .await
+    } else {
+        client
+            .groups()
+            .reject_membership_requests(address, &participants)
+            .await
+    };
+    match result {
+        Ok(responses) => {
+            let failures = participant_errors(&responses);
+            if failures.is_empty() {
+                if approve {
+                    update_group_cache(&core, &chat, |group| {
+                        if !group.participants.iter().any(|p| p.id == user) {
+                            group.participants.push(GroupParticipant {
+                                name: Some(core.name_of(user.as_str())),
+                                id: user.clone(),
+                                is_admin: false,
+                                is_super_admin: false,
+                                wire: None,
+                            });
+                        }
+                    });
+                }
+                fetch_group_join_requests(core.clone(), Some(client), chat.clone()).await;
+                core.emit(BackendEvent::Toast {
+                    message: if approve {
+                        "Join request approved".to_owned()
+                    } else {
+                        "Join request rejected".to_owned()
+                    },
+                    is_error: false,
+                });
+            } else {
+                core.error(
+                    Some(chat),
+                    format!("Could not {action} the join request for {}", failures.join(", ")),
+                );
+            }
+        }
+        Err(error) => {
+            core.error(
+                Some(chat),
+                format!("Could not {action} the join request: {error}"),
+            );
+        }
+    }
 }
 
 pub async fn resolve_group_lids(core: Arc<Core>, client: Arc<Client>, chat: ChatId) -> bool {
@@ -2990,5 +3726,129 @@ mod recovery_tests {
         let mut events = Vec::new();
         app.drain_events(&mut events);
         assert!(events.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod group_admin_tests {
+    use super::*;
+    use crate::storage::SqliteChatStore;
+    use whatsapp_rust::{GroupMetadata, MemberAddMode, ParticipantType};
+
+    fn core() -> (Arc<Core>, AppBridgeForTest) {
+        let (app, worker) = crate::bridge::channel(None);
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let core = Arc::new(Core::new(
+            store,
+            worker.sink(),
+            std::env::temp_dir(),
+        ));
+        (core, app)
+    }
+
+    type AppBridgeForTest = crate::bridge::AppBridge;
+
+    #[test]
+    fn invite_codes_parse_from_links_queries_and_raw_codes() {
+        for (input, expected) in [
+            ("https://chat.whatsapp.com/AbCdEfGh", "AbCdEfGh"),
+            ("http://chat.whatsapp.com/AbCdEfGh", "AbCdEfGh"),
+            ("chat.whatsapp.com/AbCdEfGh?mode=join", "AbCdEfGh"),
+            ("https://chat.whatsapp.com/AbCdEfGh?mode=...&utm_source=x", "AbCdEfGh"),
+            ("https://chat.whatsapp.com/AbCdEfGh/", "AbCdEfGh"),
+            ("https://chat.whatsapp.com/invite/AbCdEfGh", "AbCdEfGh"),
+            ("https://www.chat.whatsapp.com/invite/AbCdEfGh?x=1", "AbCdEfGh"),
+            ("https://web.whatsapp.com/accept?code=AbCdEfGh&other=1", "AbCdEfGh"),
+            ("whatsapp://chat/?code=AbCdEfGh", "AbCdEfGh"),
+            ("whatsapp://chat?code=AbCdEfGh&extra=y", "AbCdEfGh"),
+            ("  AbCdEfGh  ", "AbCdEfGh"),
+            ("AbCdEfGh/", "AbCdEfGh"),
+            ("AbCd1234", "AbCd1234"),
+        ] {
+            assert_eq!(
+                parse_group_invite_code(input).as_deref(),
+                Some(expected),
+                "{input}"
+            );
+        }
+        for input in [
+            "",
+            "   ",
+            "https://chat.whatsapp.com/",
+            "https://chat.whatsapp.com/invite/",
+            "https://www.chat.whatsapp.com/",
+            "https://example.com/AbCdEfGh",
+            "https://web.whatsapp.com/accept?code=",
+            "whatsapp://chat/?code=&other=1",
+            "not a code",
+            "AbCd-EfGh",
+            "AbCd/EfGh",
+            "AbCd?mode=x",
+        ] {
+            assert_eq!(parse_group_invite_code(input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn metadata_projects_admin_flags_canonical_lids_and_preserves_invite_link() {
+        let (core, _app) = core();
+        let chat = ChatId::new("1203630001@g.us");
+        let group_jid = jid_of(chat.as_str()).unwrap();
+        let lid: Jid = "999000111@lid".parse().unwrap();
+        let phone: Jid = "15551234567@s.whatsapp.net".parse().unwrap();
+        let mut metadata = GroupMetadata::new(group_jid.clone());
+        metadata.subject = Some("Design Team".into());
+        metadata.description = Some("Planning".into());
+        metadata.is_locked = true;
+        metadata.is_announcement = true;
+        metadata.membership_approval = true;
+        metadata.member_add_mode = Some(MemberAddMode::AllMemberAdd);
+        metadata.creator = Some(lid.clone());
+        metadata.creator_pn = Some(phone.clone());
+        metadata.creation_time = Some(1_700_000_000);
+        let mut member = whatsapp_rust::GroupParticipant::new(lid);
+        member.phone_number = Some(phone);
+        member.participant_type = ParticipantType::Admin;
+        metadata.participants = vec![member];
+        core.store
+            .upsert_group(&GroupInfo {
+                id: chat.clone(),
+                subject: "Old".into(),
+                description: None,
+                owner: None,
+                created_at: None,
+                participants: Vec::new(),
+                admins_only: false,
+                ephemeral_expiration: 0,
+                locked: false,
+                membership_approval: false,
+                member_add_mode_all: false,
+                invite_link: Some("https://chat.whatsapp.com/AbCdEfGh".into()),
+            })
+            .unwrap();
+
+        let group = group_info_from_metadata(&core, &chat, &metadata);
+        assert_eq!(group.subject, "Design Team");
+        assert_eq!(group.description.as_deref(), Some("Planning"));
+        assert!(group.locked);
+        assert!(group.membership_approval);
+        assert!(group.member_add_mode_all);
+        assert!(group.admins_only);
+        assert_eq!(
+            group.invite_link.as_deref(),
+            Some("https://chat.whatsapp.com/AbCdEfGh")
+        );
+        assert_eq!(
+            group.owner.as_ref().map(UserId::as_str),
+            Some("15551234567@s.whatsapp.net")
+        );
+        assert_eq!(group.participants.len(), 1);
+        assert_eq!(
+            group.participants[0].id.as_str(),
+            "15551234567@s.whatsapp.net"
+        );
+        assert!(group.participants[0].is_admin);
+        assert_eq!(group.participants[0].wire.as_deref(), Some("999000111@lid"));
+        assert_eq!(group.created_at, Some(1_700_000_000));
     }
 }

@@ -721,6 +721,14 @@ fn group_update(core: &Core, update: &GroupUpdate) -> Option<Signal> {
         Action::Description { description, .. } => group.description = description.clone(),
         Action::Announce => group.admins_only = true,
         Action::NotAnnounce => group.admins_only = false,
+        Action::Locked { .. } => group.locked = true,
+        Action::Unlocked => group.locked = false,
+        Action::MembershipApprovalMode { enabled, .. } => {
+            group.membership_approval = *enabled;
+        }
+        Action::MemberAddMode { mode, .. } => {
+            group.member_add_mode_all = mode == "all_member_add";
+        }
         Action::Add { participants, .. } => {
             for id in ids(participants) {
                 if !group.participants.iter().any(|p| p.id == id) {

@@ -498,6 +498,10 @@ pub fn workspace(s: &mut AppUiState) {
             ],
             admins_only: false,
             ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: true,
+            invite_link: None,
         },
     );
     s.contacts.insert(

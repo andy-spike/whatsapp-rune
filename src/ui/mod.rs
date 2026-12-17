@@ -2,6 +2,7 @@ pub mod chat;
 pub mod composer;
 pub mod contacts;
 pub mod format;
+pub mod group_admin;
 pub mod info_drawer;
 pub mod linking;
 pub mod media;

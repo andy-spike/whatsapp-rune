@@ -1504,6 +1504,10 @@ fn group_ticks_turn_blue_only_when_everyone_read() {
             participants: vec![member("me"), member(ANA), member(BOB)],
             admins_only: false,
             ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
         })
         .unwrap();
     let ids = [MessageId::new("M1")];
@@ -3007,4 +3011,193 @@ async fn set_favorite_sticker_and_sent_sticker_update_catalog() {
     let imported = StickerCatalog::import_webp(&cache, &source, 1_700_000_100).unwrap();
     assert!(imported.path.starts_with(cache.join("stickers")));
     assert!(imported.favorite && imported.recent);
+}
+
+#[test]
+fn group_settings_and_participant_notifications_update_cached_metadata() {
+    use whatsapp_rust::types::events::GroupUpdate;
+    use whatsapp_rust::wacore::stanza::groups::{GroupNotificationAction, GroupParticipantInfo};
+    let rig = Rig::new();
+    let chat = ChatId::new(GROUP);
+    let admin = GroupParticipant {
+        id: UserId::new(ANA),
+        name: Some("Ana".into()),
+        is_admin: true,
+        is_super_admin: false,
+        wire: Some(ANA.into()),
+    };
+    let bob = GroupParticipant {
+        id: UserId::new(BOB),
+        name: None,
+        is_admin: false,
+        is_super_admin: false,
+        wire: None,
+    };
+    rig.store
+        .upsert_chat(&rig.core.blank_chat(&chat))
+        .unwrap();
+    rig.store
+        .upsert_group(&GroupInfo {
+            id: chat.clone(),
+            subject: "G".into(),
+            description: None,
+            owner: Some(UserId::new(ANA)),
+            created_at: None,
+            participants: vec![admin, bob],
+            admins_only: false,
+            ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
+        })
+        .unwrap();
+    let update = |action: GroupNotificationAction| {
+        Event::GroupUpdate(
+            GroupUpdate::builder()
+                .group_jid(jid::parse(GROUP).unwrap())
+                .timestamp(whatsapp_rust::Timestamp::from_secs(1_700_000_000).unwrap())
+                .is_lid_addressing_mode(false)
+                .action(Box::new(action))
+                .build(),
+        )
+    };
+    let group = || rig.store.get_group(&chat).unwrap().unwrap();
+    let last_loaded = |rig: &Rig| {
+        rig.events().into_iter().rev().find_map(|event| match event {
+            BackendEvent::GroupInfoLoaded(group) => Some(group),
+            _ => None,
+        })
+    };
+
+    ingest::handle(&rig.core, &update(GroupNotificationAction::locked().build()));
+    assert!(group().locked);
+    let loaded = last_loaded(&rig).expect("locked update emitted");
+    assert!(loaded.locked);
+
+    ingest::handle(&rig.core, &update(GroupNotificationAction::Unlocked));
+    assert!(!group().locked);
+
+    ingest::handle(
+        &rig.core,
+        &update(
+            GroupNotificationAction::membership_approval_mode()
+                .enabled(true)
+                .build(),
+        ),
+    );
+    assert!(group().membership_approval);
+    assert!(last_loaded(&rig).unwrap().membership_approval);
+
+    ingest::handle(
+        &rig.core,
+        &update(
+            GroupNotificationAction::member_add_mode()
+                .mode("all_member_add".into())
+                .build(),
+        ),
+    );
+    assert!(group().member_add_mode_all);
+    assert!(last_loaded(&rig).unwrap().member_add_mode_all);
+
+    ingest::handle(
+        &rig.core,
+        &update(
+            GroupNotificationAction::member_add_mode()
+                .mode("admin_add".into())
+                .build(),
+        ),
+    );
+    assert!(!group().member_add_mode_all);
+
+    let lid = jid::parse("999000111@lid").unwrap();
+    let lid_pn = jid::parse("15550004444@s.whatsapp.net").unwrap();
+    let added = GroupParticipantInfo::builder()
+        .jid(lid)
+        .phone_number(lid_pn.clone())
+        .build();
+    ingest::handle(
+        &rig.core,
+        &update(
+            GroupNotificationAction::add()
+                .participants(vec![added.clone()])
+                .build(),
+        ),
+    );
+    let added_user = UserId::new(lid_pn.to_non_ad_string());
+    let stored = group();
+    assert!(
+        stored
+            .participants
+            .iter()
+            .any(|p| p.id == added_user && !p.is_admin)
+    );
+
+    ingest::handle(
+        &rig.core,
+        &update(
+            GroupNotificationAction::promote()
+                .participants(vec![added])
+                .build(),
+        ),
+    );
+    assert!(
+        group()
+            .participants
+            .iter()
+            .any(|p| p.id == added_user && p.is_admin)
+    );
+
+    let bob_info = GroupParticipantInfo::builder()
+        .jid(jid::parse(BOB).unwrap())
+        .build();
+    ingest::handle(
+        &rig.core,
+        &update(
+            GroupNotificationAction::demote()
+                .participants(vec![bob_info.clone()])
+                .build(),
+        ),
+    );
+    assert!(
+        group()
+            .participants
+            .iter()
+            .any(|p| p.id == UserId::new(BOB) && !p.is_admin)
+    );
+
+    ingest::handle(
+        &rig.core,
+        &update(
+            GroupNotificationAction::remove()
+                .participants(vec![bob_info])
+                .build(),
+        ),
+    );
+    assert!(
+        !group()
+            .participants
+            .iter()
+            .any(|p| p.id == UserId::new(BOB))
+    );
+
+    ingest::handle(
+        &rig.core,
+        &update(
+            GroupNotificationAction::subject()
+                .subject("Renamed".into())
+                .build(),
+        ),
+    );
+    assert_eq!(group().subject, "Renamed");
+    ingest::handle(
+        &rig.core,
+        &update(
+            GroupNotificationAction::description()
+                .id("d1".into())
+                .description("Notes".into())
+                .build(),
+        ),
+    );
+    assert_eq!(group().description.as_deref(), Some("Notes"));
 }

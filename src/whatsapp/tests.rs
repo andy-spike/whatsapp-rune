@@ -31,6 +31,8 @@ struct Data {
     groups: HashMap<ChatId, GroupInfo>,
     pending_mutations: Vec<PendingMutation>,
     settings: AppSettings,
+    labels: BTreeMap<String, ChatLabel>,
+    chat_labels: HashMap<ChatId, Vec<String>>,
 }
 
 #[derive(Default)]
@@ -58,22 +60,35 @@ impl MemStore {
 
 impl ChatStore for MemStore {
     fn upsert_chat(&self, chat: &ChatSummary) -> Result<()> {
-        self.data().chats.insert(chat.id.clone(), chat.clone());
+        let mut data = self.data();
+        if !chat.label_ids.is_empty() {
+            data.chat_labels
+                .insert(chat.id.clone(), chat.label_ids.clone());
+        }
+        data.chats.insert(chat.id.clone(), chat.clone());
         Ok(())
     }
     fn list_chats(&self, filter: ChatFilter) -> Result<Vec<ChatSummary>> {
-        let mut chats: Vec<_> = self
-            .data()
+        let data = self.data();
+        let labels = data.chat_labels.clone();
+        let mut chats: Vec<_> = data
             .chats
             .values()
-            .filter(|c| filter.matches(c))
-            .cloned()
+            .filter_map(|c| {
+                let mut chat = c.clone();
+                chat.label_ids = labels.get(&chat.id).cloned().unwrap_or_default();
+                filter.matches(&chat).then_some(chat)
+            })
             .collect();
         chats.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
         Ok(chats)
     }
     fn get_chat(&self, chat: &ChatId) -> Result<Option<ChatSummary>> {
-        Ok(self.data().chats.get(chat).cloned())
+        let data = self.data();
+        Ok(data.chats.get(chat).cloned().map(|mut summary| {
+            summary.label_ids = data.chat_labels.get(chat).cloned().unwrap_or_default();
+            summary
+        }))
     }
     fn delete_chat(&self, chat: &ChatId) -> Result<bool> {
         let mut data = self.data();
@@ -82,6 +97,7 @@ impl ChatStore for MemStore {
         data.receipts.retain(|k, _| &k.0 != chat);
         data.wire_senders.retain(|k, _| &k.0 != chat);
         data.pending_mutations.retain(|m| &m.chat_id != chat);
+        data.chat_labels.remove(chat);
         Ok(data.chats.remove(chat).is_some())
     }
     fn merge_chat_atomic(
@@ -101,6 +117,14 @@ impl ChatStore for MemStore {
                 mutation.author_id = UserId::new(into.as_str());
             }
         }
+        let moved_labels = data.chat_labels.remove(from).unwrap_or_default();
+        let target_labels = data.chat_labels.entry(into.clone()).or_default();
+        for label in moved_labels {
+            if !target_labels.contains(&label) {
+                target_labels.push(label);
+            }
+        }
+        target_labels.sort();
         let moved_secrets: Vec<(MessageId, Vec<u8>)> = data
             .message_secrets
             .iter()
@@ -217,6 +241,8 @@ impl ChatStore for MemStore {
                     chat.pinned_message_id = old.pinned_message_id.clone();
                     chat.pinned_until = old.pinned_until;
                 }
+                chat.favorite |= old.favorite;
+                chat.locked |= old.locked;
                 chat.unread_count = chat
                     .unread_count
                     .saturating_add(old.unread_count.saturating_sub(dup_unread));
@@ -227,6 +253,8 @@ impl ChatStore for MemStore {
                 ..old
             },
         };
+        let mut merged = merged;
+        merged.label_ids = data.chat_labels.get(into).cloned().unwrap_or_default();
         data.chats.insert(into.clone(), merged.clone());
         Ok(Some((merged, moved_any)))
     }
@@ -258,6 +286,80 @@ impl ChatStore for MemStore {
     }
     fn set_archived(&self, chat: &ChatId, archived: bool) -> Result<bool> {
         self.chat(chat, |c| c.archived = archived)
+    }
+    fn set_chat_favorite(&self, chat: &ChatId, favorite: bool) -> Result<bool> {
+        self.chat(chat, |c| c.favorite = favorite)
+    }
+    fn replace_favorite_chats(&self, chats: &[ChatId]) -> Result<()> {
+        let mut data = self.data();
+        for chat in data.chats.values_mut() {
+            chat.favorite = false;
+        }
+        for id in chats {
+            if let Some(chat) = data.chats.get_mut(id) {
+                chat.favorite = true;
+            }
+        }
+        Ok(())
+    }
+    fn set_chat_locked(&self, chat: &ChatId, locked: bool) -> Result<bool> {
+        self.chat(chat, |c| c.locked = locked)
+    }
+    fn list_labels(&self) -> Result<Vec<ChatLabel>> {
+        let mut labels: Vec<ChatLabel> = self.data().labels.values().cloned().collect();
+        labels.sort_by(|a, b| {
+            a.order_index
+                .cmp(&b.order_index)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(labels)
+    }
+    fn upsert_label(&self, label: &ChatLabel) -> Result<()> {
+        self.data().labels.insert(label.id.clone(), label.clone());
+        Ok(())
+    }
+    fn delete_label(&self, label_id: &str) -> Result<()> {
+        let mut data = self.data();
+        data.labels.remove(label_id);
+        for labels in data.chat_labels.values_mut() {
+            labels.retain(|id| id != label_id);
+        }
+        Ok(())
+    }
+    fn set_chat_label(&self, chat: &ChatId, label_id: &str, labeled: bool) -> Result<()> {
+        let mut data = self.data();
+        let labels = data.chat_labels.entry(chat.clone()).or_default();
+        if labeled {
+            if !labels.iter().any(|id| id == label_id) {
+                labels.push(label_id.to_owned());
+            }
+        } else {
+            labels.retain(|id| id != label_id);
+        }
+        labels.sort();
+        Ok(())
+    }
+    fn replace_labels_snapshot(
+        &self,
+        labels: &[ChatLabel],
+        memberships: &[(ChatId, String)],
+    ) -> Result<()> {
+        let mut data = self.data();
+        data.labels.clear();
+        for label in labels {
+            data.labels.insert(label.id.clone(), label.clone());
+        }
+        data.chat_labels.clear();
+        for (chat, label_id) in memberships {
+            let list = data.chat_labels.entry(chat.clone()).or_default();
+            if !list.contains(label_id) {
+                list.push(label_id.clone());
+            }
+        }
+        for list in data.chat_labels.values_mut() {
+            list.sort();
+        }
+        Ok(())
     }
     fn set_unread_count(&self, chat: &ChatId, count: u32) -> Result<bool> {
         self.chat(chat, |c| c.unread_count = count)
@@ -1818,6 +1920,11 @@ async fn worker_hydrates_offline_then_shuts_down() {
                 filter: ChatFilter::Archived,
                 chats: Vec::new()
             },
+            BackendEvent::ChatsLoaded {
+                filter: ChatFilter::Locked,
+                chats: Vec::new()
+            },
+            BackendEvent::LabelsLoaded(Vec::new()),
             BackendEvent::SettingsLoaded(settings.clone()),
         ]
     );
@@ -1849,6 +1956,9 @@ fn worker_serves_message_loads_and_search_asynchronously() {
             ephemeral_expiration: 0,
             pinned_message_id: None,
             pinned_until: None,
+            favorite: false,
+            locked: false,
+            label_ids: Vec::new(),
         })
         .unwrap();
     store
@@ -3602,4 +3712,226 @@ fn group_settings_and_participant_notifications_update_cached_metadata() {
         ),
     );
     assert_eq!(group().description.as_deref(), Some("Notes"));
+}
+
+#[test]
+fn favorites_labels_and_lock_events_ingest_into_the_store_and_refresh_ui() {
+    use whatsapp_rust::types::events::{
+        FavoritesUpdate, LabelAssociationUpdate, LabelEditUpdate, LockChatUpdate,
+    };
+    let rig = Rig::new();
+    let ana = ChatId::new(ANA);
+    let bob = ChatId::new(BOB);
+    let group = ChatId::new(GROUP);
+    for chat in [&ana, &bob, &group] {
+        rig.store.upsert_chat(&rig.core.blank_chat(chat)).unwrap();
+    }
+    let ts = whatsapp_rust::time::from_secs_or_now(1_700_000_000);
+
+    let mut favorites = wa::sync_action_value::FavoritesAction::default();
+    for raw in [ANA, GROUP, "not a jid"] {
+        let mut entry = wa::sync_action_value::favorites_action::Favorite::default();
+        entry.id = Some(raw.to_owned());
+        favorites.favorites.push(entry);
+    }
+    rig.events();
+    ingest::handle(
+        &rig.core,
+        &Event::FavoritesUpdate(
+            FavoritesUpdate::builder()
+                .timestamp(ts)
+                .action(Box::new(favorites))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+    assert!(rig.chat(ANA).favorite);
+    assert!(rig.chat(GROUP).favorite);
+    assert!(!rig.chat(BOB).favorite);
+    assert!(rig.events().iter().any(|event| matches!(
+        event,
+        BackendEvent::ChatUpserted(chat) if chat.id == ana && chat.favorite
+    )));
+
+    ingest::handle(
+        &rig.core,
+        &Event::FavoritesUpdate(
+            FavoritesUpdate::builder()
+                .timestamp(ts)
+                .action(Box::new(wa::sync_action_value::FavoritesAction::default()))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+    assert!(!rig.chat(ANA).favorite);
+    assert!(!rig.chat(GROUP).favorite);
+
+    let mut action = wa::sync_action_value::LabelEditAction::default();
+    action.name = Some("Work".into());
+    action.color = Some(3);
+    action.order_index = Some(1);
+    action.deleted = Some(false);
+    action.r#type = Some(wa::sync_action_value::label_edit_action::ListType::CUSTOM);
+    rig.events();
+    ingest::handle(
+        &rig.core,
+        &Event::LabelEditUpdate(
+            LabelEditUpdate::builder()
+                .label_id("work".into())
+                .timestamp(ts)
+                .action(Box::new(action))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+    let labels = rig.store.list_labels().unwrap();
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[0].id, "work");
+    assert_eq!(labels[0].name, "Work");
+    assert_eq!(labels[0].color, 3);
+    assert_eq!(labels[0].order_index, 1);
+    assert!(matches!(
+        rig.events().as_slice(),
+        [BackendEvent::LabelsLoaded(labels)] if labels.len() == 1
+    ));
+
+    let mut legacy = wa::sync_action_value::LabelEditAction::default();
+    legacy.name = Some("Legacy".into());
+    ingest::handle(
+        &rig.core,
+        &Event::LabelEditUpdate(
+            LabelEditUpdate::builder()
+                .label_id("legacy".into())
+                .timestamp(ts)
+                .action(Box::new(legacy))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+    assert_eq!(rig.store.list_labels().unwrap().len(), 2);
+
+    let mut predefined = wa::sync_action_value::LabelEditAction::default();
+    predefined.name = Some("Unread".into());
+    predefined.predefined_id = Some(1);
+    predefined.r#type = Some(wa::sync_action_value::label_edit_action::ListType::UNREAD);
+    ingest::handle(
+        &rig.core,
+        &Event::LabelEditUpdate(
+            LabelEditUpdate::builder()
+                .label_id("1".into())
+                .timestamp(ts)
+                .action(Box::new(predefined))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+    assert_eq!(rig.store.list_labels().unwrap().len(), 2);
+
+    let mut association = wa::sync_action_value::LabelAssociationAction::default();
+    association.labeled = Some(true);
+    rig.events();
+    ingest::handle(
+        &rig.core,
+        &Event::LabelAssociationUpdate(
+            LabelAssociationUpdate::builder()
+                .label_id("work".into())
+                .chat_jid(jid::parse(ANA).unwrap())
+                .timestamp(ts)
+                .action(Box::new(association.clone()))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+    assert_eq!(rig.chat(ANA).label_ids, vec!["work".to_owned()]);
+    assert!(rig.events().iter().any(|event| matches!(
+        event,
+        BackendEvent::ChatUpserted(chat) if chat.id == ana && chat.label_ids == ["work"]
+    )));
+
+    rig.core.learn(
+        jid::parse(BOB).as_ref().unwrap(),
+        jid::parse("888888@lid").as_ref().unwrap(),
+    );
+    ingest::handle(
+        &rig.core,
+        &Event::LabelAssociationUpdate(
+            LabelAssociationUpdate::builder()
+                .label_id("work".into())
+                .chat_jid(jid::parse("888888@lid").unwrap())
+                .timestamp(ts)
+                .action(Box::new(association.clone()))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+    assert_eq!(rig.chat(BOB).label_ids, vec!["work".to_owned()]);
+
+    association.labeled = Some(false);
+    ingest::handle(
+        &rig.core,
+        &Event::LabelAssociationUpdate(
+            LabelAssociationUpdate::builder()
+                .label_id("work".into())
+                .chat_jid(jid::parse(ANA).unwrap())
+                .timestamp(ts)
+                .action(Box::new(association))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+    assert!(rig.chat(ANA).label_ids.is_empty());
+
+    let mut lock = wa::sync_action_value::LockChatAction::default();
+    lock.locked = Some(true);
+    rig.events();
+    ingest::handle(
+        &rig.core,
+        &Event::LockChatUpdate(
+            LockChatUpdate::builder()
+                .jid(jid::parse(ANA).unwrap())
+                .timestamp(ts)
+                .action(Box::new(lock.clone()))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+    assert!(rig.chat(ANA).locked);
+    assert!(rig.events().iter().any(|event| matches!(
+        event,
+        BackendEvent::ChatUpserted(chat) if chat.id == ana && chat.locked
+    )));
+    lock.locked = Some(false);
+    ingest::handle(
+        &rig.core,
+        &Event::LockChatUpdate(
+            LockChatUpdate::builder()
+                .jid(jid::parse(ANA).unwrap())
+                .timestamp(ts)
+                .action(Box::new(lock))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+    assert!(!rig.chat(ANA).locked);
+
+    let mut deleted = wa::sync_action_value::LabelEditAction::default();
+    deleted.deleted = Some(true);
+    rig.events();
+    ingest::handle(
+        &rig.core,
+        &Event::LabelEditUpdate(
+            LabelEditUpdate::builder()
+                .label_id("work".into())
+                .timestamp(ts)
+                .action(Box::new(deleted))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+    assert!(rig.store.list_labels().unwrap().iter().all(|l| l.id != "work"));
+    assert!(rig.chat(BOB).label_ids.is_empty());
+    assert!(rig.events().iter().any(|event| matches!(
+        event,
+        BackendEvent::ChatUpserted(chat) if chat.id == bob && chat.label_ids.is_empty()
+    )));
 }

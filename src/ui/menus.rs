@@ -18,7 +18,7 @@ use crate::ui::format::{
     phone_display,
 };
 use crate::ui::media::TRASH_ICON;
-use crate::ui::sidebar::{MUTED, PIN};
+use crate::ui::sidebar::{LABELS, LOCK, MUTED, PIN};
 use crate::ui::state::{AppUiState, ContextMenuTarget, ForwardDialogState};
 use crate::ui::typo;
 use crate::ui::widgets::{chat_avatar, icon_disc, initials_of, photo_avatar, row_surface};
@@ -98,6 +98,28 @@ pub fn set_archived(s: &mut AppUiState, chat: &ChatId, archived: bool) {
     s.dispatch(UiCommand::SetArchived {
         chat: chat.clone(),
         archived,
+    });
+}
+
+pub fn set_favorite(s: &mut AppUiState, chat: &ChatId, favorite: bool) {
+    if let Some(c) = s.chat_mut(chat) {
+        c.favorite = favorite;
+    }
+    s.bump_chats_version();
+    s.dispatch(UiCommand::SetFavorite {
+        chat: chat.clone(),
+        favorite,
+    });
+}
+
+pub fn set_locked(s: &mut AppUiState, chat: &ChatId, locked: bool) {
+    if let Some(c) = s.chat_mut(chat) {
+        c.locked = locked;
+    }
+    s.bump_chats_version();
+    s.dispatch(UiCommand::SetChatLocked {
+        chat: chat.clone(),
+        locked,
     });
 }
 
@@ -214,6 +236,44 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
                 move |s| set_archived(s, &id, !archived),
             )
             .icon(&ARCHIVE_ICON),
+        ));
+
+        let id = chat.clone();
+        let favorite = c.favorite;
+        items.push(Some(
+            menu_action(
+                if favorite {
+                    "Remove from favorites"
+                } else {
+                    "Add to favorites"
+                },
+                "ctx-favorite",
+                move |s| set_favorite(s, &id, !favorite),
+            )
+            .icon(if favorite {
+                &glyphs::STAR_FILLED
+            } else {
+                &glyphs::STAR
+            }),
+        ));
+
+        let id = chat.clone();
+        items.push(Some(
+            menu_action("Labels…", "ctx-labels", move |s| {
+                crate::ui::labels::open_chat_labels(s, id.clone());
+            })
+            .icon(&LABELS),
+        ));
+
+        let id = chat.clone();
+        let locked = c.locked;
+        items.push(Some(
+            menu_action(
+                if locked { "Unlock chat" } else { "Lock chat" },
+                "ctx-lock",
+                move |s| set_locked(s, &id, !locked),
+            )
+            .icon(&LOCK),
         ));
 
         let id = chat.clone();
@@ -897,7 +957,7 @@ pub fn forward_candidates<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ChatSum
     let mut list: Vec<&ChatSummary> = s
         .chats
         .iter()
-        .filter(|c| !c.archived)
+        .filter(|c| !c.archived && !c.locked)
         .filter(|c| q.is_empty() || c.title.to_lowercase().contains(&q))
         .collect();
     list.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::domain::{
-    AppSettings, ChatFilter, ChatId, ChatSummary, ContactInfo, GroupInfo, MediaStatus,
+    AppSettings, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, GroupInfo, MediaStatus,
     MessageCursor, MessageId, MessageItem, MessageReceiptEntry, Reaction, ReceiptState, SearchHit,
     SearchMediaFilter,
     UserId,
@@ -127,6 +127,18 @@ pub trait ChatStore: Send + Sync {
     fn set_pinned(&self, chat: &ChatId, pinned: bool) -> Result<bool>;
     fn set_muted_until(&self, chat: &ChatId, until: Option<i64>) -> Result<bool>;
     fn set_archived(&self, chat: &ChatId, archived: bool) -> Result<bool>;
+    fn set_chat_favorite(&self, chat: &ChatId, favorite: bool) -> Result<bool>;
+    fn replace_favorite_chats(&self, chats: &[ChatId]) -> Result<()>;
+    fn set_chat_locked(&self, chat: &ChatId, locked: bool) -> Result<bool>;
+    fn list_labels(&self) -> Result<Vec<ChatLabel>>;
+    fn upsert_label(&self, label: &ChatLabel) -> Result<()>;
+    fn delete_label(&self, label_id: &str) -> Result<()>;
+    fn set_chat_label(&self, chat: &ChatId, label_id: &str, labeled: bool) -> Result<()>;
+    fn replace_labels_snapshot(
+        &self,
+        labels: &[ChatLabel],
+        memberships: &[(ChatId, String)],
+    ) -> Result<()>;
     fn set_unread_count(&self, chat: &ChatId, count: u32) -> Result<bool>;
     fn set_chat_ephemeral(&self, chat: &ChatId, secs: u32) -> Result<bool>;
     fn set_chat_pinned_message(

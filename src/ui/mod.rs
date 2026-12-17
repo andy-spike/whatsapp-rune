@@ -5,6 +5,7 @@ pub mod format;
 pub mod gallery;
 pub mod group_admin;
 pub mod info_drawer;
+pub mod labels;
 pub mod linking;
 pub mod media;
 pub mod menus;

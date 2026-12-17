@@ -1,9 +1,11 @@
 use std::cmp::Reverse;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use linkify::{LinkFinder, LinkKind};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 macro_rules! string_id {
     ($(#[$doc:meta])* $name:ident) => {
@@ -122,24 +124,52 @@ impl SearchMediaFilter {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChatFilter {
     #[default]
     All,
     Unread,
     Groups,
     Archived,
+    Favorites,
+    Locked,
+    Label(String),
 }
 
 impl ChatFilter {
-    pub fn matches(self, chat: &ChatSummary) -> bool {
+    pub fn matches(&self, chat: &ChatSummary) -> bool {
         match self {
-            Self::All => !chat.archived,
-            Self::Unread => !chat.archived && chat.unread_count > 0,
-            Self::Groups => !chat.archived && chat.kind == ChatKind::Group,
-            Self::Archived => chat.archived,
+            Self::All => !chat.archived && !chat.locked,
+            Self::Unread => !chat.archived && !chat.locked && chat.unread_count > 0,
+            Self::Groups => !chat.archived && !chat.locked && chat.kind == ChatKind::Group,
+            Self::Archived => chat.archived && !chat.locked,
+            Self::Favorites => chat.favorite && !chat.archived && !chat.locked,
+            Self::Locked => chat.locked,
+            Self::Label(id) => {
+                !chat.archived && !chat.locked && chat.label_ids.iter().any(|label| label == id)
+            }
         }
     }
+
+    pub fn discriminant(&self) -> u8 {
+        match self {
+            Self::All => 0,
+            Self::Unread => 1,
+            Self::Groups => 2,
+            Self::Archived => 3,
+            Self::Favorites => 4,
+            Self::Locked => 5,
+            Self::Label(_) => 6,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatLabel {
+    pub id: String,
+    pub name: String,
+    pub color: i32,
+    pub order_index: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -168,6 +198,12 @@ pub struct ChatSummary {
     pub pinned_message_id: Option<MessageId>,
     #[serde(default)]
     pub pinned_until: Option<i64>,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub label_ids: Vec<String>,
 }
 
 impl ChatSummary {
@@ -1103,6 +1139,10 @@ pub struct AppSettings {
     pub drawer_width: Option<u32>,
     #[serde(default)]
     pub disable_link_previews: bool,
+    #[serde(default)]
+    pub chat_lock_passcode_hash: Option<String>,
+    #[serde(default)]
+    pub chat_lock_passcode_salt: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -1117,8 +1157,64 @@ impl Default for AppSettings {
             sidebar_width: None,
             drawer_width: None,
             disable_link_previews: false,
+            chat_lock_passcode_hash: None,
+            chat_lock_passcode_salt: None,
         }
     }
+}
+
+static PASSCODE_SALT_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+pub fn new_chat_lock_salt() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let counter = PASSCODE_SALT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut hasher = Sha256::new();
+    hasher.update(b"chat-lock-salt:");
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    hasher.update(counter.to_le_bytes());
+    hex_encode(&hasher.finalize())
+}
+
+pub fn hash_chat_lock_passcode(passcode: &str, salt: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"chat-lock-passcode:");
+    hasher.update((salt.len() as u64).to_le_bytes());
+    hasher.update(salt.as_bytes());
+    hasher.update((passcode.len() as u64).to_le_bytes());
+    hasher.update(passcode.as_bytes());
+    hex_encode(&hasher.finalize())
+}
+
+pub fn make_chat_lock_passcode(passcode: &str) -> (String, String) {
+    let salt = new_chat_lock_salt();
+    let hash = hash_chat_lock_passcode(passcode, &salt);
+    (hash, salt)
+}
+
+pub fn verify_chat_lock_passcode(passcode: &str, hash: &str, salt: &str) -> bool {
+    let candidate = hash_chat_lock_passcode(passcode, salt);
+    let (a, b) = (candidate.as_bytes(), hash.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 #[cfg(test)]
@@ -1455,5 +1551,83 @@ mod tests {
         group.invite_link = Some("https://chat.whatsapp.com/AbCdEfGh".into());
         let json = serde_json::to_string(&group).unwrap();
         assert_eq!(serde_json::from_str::<super::GroupInfo>(&json).unwrap(), group);
+    }
+
+    #[test]
+    fn chat_lock_passcodes_are_salted_sha256_and_never_plaintext() {
+        let (hash, salt) = super::make_chat_lock_passcode("correct horse");
+        let (other_hash, other_salt) = super::make_chat_lock_passcode("correct horse");
+        assert_eq!(hash.len(), 64);
+        assert_eq!(salt.len(), 64);
+        assert_ne!(salt, other_salt);
+        assert_ne!(hash, other_hash);
+        assert!(!hash.contains("correct horse"));
+        assert!(!salt.contains("correct horse"));
+        assert!(super::verify_chat_lock_passcode(
+            "correct horse",
+            &hash,
+            &salt
+        ));
+        assert!(!super::verify_chat_lock_passcode("wrong", &hash, &salt));
+        assert!(super::verify_chat_lock_passcode(
+            "correct horse",
+            &super::hash_chat_lock_passcode("correct horse", "fixed"),
+            "fixed"
+        ));
+        assert!(!super::verify_chat_lock_passcode(
+            "correct horse",
+            &super::hash_chat_lock_passcode("correct horse", "fixed-a"),
+            "fixed-b"
+        ));
+    }
+
+    #[test]
+    fn chat_filters_respect_favorites_labels_and_locked_visibility() {
+        use super::{ChatFilter, ChatId, ChatKind, ChatSummary};
+        let mut chat = ChatSummary {
+            id: ChatId::new("1@s.whatsapp.net"),
+            kind: ChatKind::Direct,
+            title: "Ada".into(),
+            avatar_path: None,
+            initials: "A".into(),
+            last_message_preview: String::new(),
+            last_sender: None,
+            last_media: None,
+            last_message_ts: 1,
+            last_message_outgoing: false,
+            last_receipt: None,
+            unread_count: 2,
+            pinned: false,
+            muted_until: None,
+            archived: false,
+            typing_users: Vec::new(),
+            ephemeral_expiration: 0,
+            pinned_message_id: None,
+            pinned_until: None,
+            favorite: true,
+            locked: false,
+            label_ids: vec!["work".into()],
+        };
+        assert!(ChatFilter::All.matches(&chat));
+        assert!(ChatFilter::Unread.matches(&chat));
+        assert!(ChatFilter::Favorites.matches(&chat));
+        assert!(ChatFilter::Label("work".into()).matches(&chat));
+        assert!(!ChatFilter::Label("family".into()).matches(&chat));
+        assert!(!ChatFilter::Locked.matches(&chat));
+
+        chat.locked = true;
+        assert!(!ChatFilter::All.matches(&chat));
+        assert!(!ChatFilter::Unread.matches(&chat));
+        assert!(!ChatFilter::Favorites.matches(&chat));
+        assert!(!ChatFilter::Label("work".into()).matches(&chat));
+        assert!(ChatFilter::Locked.matches(&chat));
+        assert!(!ChatFilter::Archived.matches(&chat));
+
+        chat.locked = false;
+        chat.archived = true;
+        assert!(ChatFilter::Archived.matches(&chat));
+        assert!(!ChatFilter::All.matches(&chat));
+        assert!(!ChatFilter::Favorites.matches(&chat));
+        assert!(!ChatFilter::Label("work".into()).matches(&chat));
     }
 }

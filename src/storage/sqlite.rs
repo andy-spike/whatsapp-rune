@@ -13,13 +13,13 @@ use super::{
     StorageError, fts5_query,
 };
 use crate::domain::{
-    AppSettings, ChatFilter, ChatId, ChatSummary, ContactInfo, GroupInfo, LinkPreview,
+    AppSettings, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, GroupInfo, LinkPreview,
     MediaPreview, MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind,
     MessageReceiptEntry, Reaction, ReceiptState, SearchHit, SearchMediaFilter, UserId,
     message_urls,
 };
 
-const SCHEMA_VERSION: u32 = 14;
+const SCHEMA_VERSION: u32 = 15;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -40,9 +40,25 @@ CREATE TABLE chats (
     last_media            TEXT,
     ephemeral_expiration  INTEGER NOT NULL DEFAULT 0,
     pinned_message_id     TEXT,
-    pinned_until          INTEGER
+    pinned_until          INTEGER,
+    is_favorite           INTEGER NOT NULL DEFAULT 0,
+    is_locked             INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX chats_order ON chats (archived, pinned DESC, last_message_ts DESC, id);
+
+CREATE TABLE labels (
+    id          TEXT PRIMARY KEY NOT NULL,
+    name        TEXT NOT NULL,
+    color       INTEGER NOT NULL DEFAULT 0,
+    order_index INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE chat_labels (
+    chat_id  TEXT NOT NULL,
+    label_id TEXT NOT NULL,
+    PRIMARY KEY (chat_id, label_id)
+);
+CREATE INDEX chat_labels_by_label ON chat_labels (label_id);
 
 CREATE TABLE messages (
     row_id               INTEGER PRIMARY KEY,
@@ -164,7 +180,8 @@ CREATE INDEX history_sync_staging_hash
 
 const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \
      last_message_ts, last_message_outgoing, last_receipt, unread_count, pinned, muted_until, \
-     archived, last_sender, last_media, ephemeral_expiration, pinned_message_id, pinned_until";
+     archived, last_sender, last_media, ephemeral_expiration, pinned_message_id, pinned_until, \
+     is_favorite, is_locked";
 
 const MESSAGE_COLUMNS: &str = "chat_id, id, timestamp, sender_id, sender_name, outgoing, \
      kind_json, reply_json, receipt, edited, deleted, starred, media_local_path, \
@@ -248,6 +265,9 @@ impl SqliteChatStore {
             }
             if version < 14 {
                 migrate_v13_to_v14_message_receipts(&tx)?;
+            }
+            if version < 15 {
+                migrate_v14_to_v15_favorites_labels_lock(&tx)?;
             }
             if version < SCHEMA_VERSION {
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -353,22 +373,73 @@ impl ChatStore for SqliteChatStore {
     }
 
     fn list_chats(&self, filter: ChatFilter) -> Result<Vec<ChatSummary>> {
-        let condition = match filter {
-            ChatFilter::All => "archived = 0",
-            ChatFilter::Unread => "archived = 0 AND unread_count > 0",
-            ChatFilter::Groups => "archived = 0 AND kind = '\"Group\"'",
-            ChatFilter::Archived => "archived = 1",
+        let conn = self.conn();
+        let mut chats = match &filter {
+            ChatFilter::All => {
+                let sql = format!(
+                    "SELECT {CHAT_COLUMNS} FROM chats WHERE archived = 0 AND is_locked = 0
+                     ORDER BY pinned DESC, last_message_ts DESC, id"
+                );
+                query_rows(&conn, &sql, [], chat_from_row)?
+            }
+            ChatFilter::Unread => {
+                let sql = format!(
+                    "SELECT {CHAT_COLUMNS} FROM chats
+                     WHERE archived = 0 AND is_locked = 0 AND unread_count > 0
+                     ORDER BY pinned DESC, last_message_ts DESC, id"
+                );
+                query_rows(&conn, &sql, [], chat_from_row)?
+            }
+            ChatFilter::Groups => {
+                let sql = format!(
+                    "SELECT {CHAT_COLUMNS} FROM chats
+                     WHERE archived = 0 AND is_locked = 0 AND kind = '\"Group\"'
+                     ORDER BY pinned DESC, last_message_ts DESC, id"
+                );
+                query_rows(&conn, &sql, [], chat_from_row)?
+            }
+            ChatFilter::Archived => {
+                let sql = format!(
+                    "SELECT {CHAT_COLUMNS} FROM chats WHERE archived = 1 AND is_locked = 0
+                     ORDER BY pinned DESC, last_message_ts DESC, id"
+                );
+                query_rows(&conn, &sql, [], chat_from_row)?
+            }
+            ChatFilter::Favorites => {
+                let sql = format!(
+                    "SELECT {CHAT_COLUMNS} FROM chats
+                     WHERE is_favorite = 1 AND archived = 0 AND is_locked = 0
+                     ORDER BY pinned DESC, last_message_ts DESC, id"
+                );
+                query_rows(&conn, &sql, [], chat_from_row)?
+            }
+            ChatFilter::Locked => {
+                let sql = format!(
+                    "SELECT {CHAT_COLUMNS} FROM chats WHERE is_locked = 1
+                     ORDER BY pinned DESC, last_message_ts DESC, id"
+                );
+                query_rows(&conn, &sql, [], chat_from_row)?
+            }
+            ChatFilter::Label(label_id) => {
+                let sql = format!(
+                    "SELECT {CHAT_COLUMNS} FROM chats
+                     WHERE id IN (SELECT chat_id FROM chat_labels WHERE label_id = ?1)
+                       AND archived = 0 AND is_locked = 0
+                     ORDER BY pinned DESC, last_message_ts DESC, id"
+                );
+                query_rows(&conn, &sql, [label_id.as_str()], chat_from_row)?
+            }
         };
-        let sql = format!(
-            "SELECT {CHAT_COLUMNS} FROM chats WHERE {condition}
-             ORDER BY pinned DESC, last_message_ts DESC, id"
-        );
-        query_rows(&self.conn(), &sql, [], chat_from_row)
+        attach_label_ids(&conn, &mut chats)?;
+        Ok(chats)
     }
 
     fn get_chat(&self, chat: &ChatId) -> Result<Option<ChatSummary>> {
+        let conn = self.conn();
         let sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE id = ?1");
-        Ok(query_rows(&self.conn(), &sql, [&chat.0], chat_from_row)?.pop())
+        let mut chats = query_rows(&conn, &sql, [&chat.0], chat_from_row)?;
+        attach_label_ids(&conn, &mut chats)?;
+        Ok(chats.pop())
     }
 
     fn delete_chat(&self, chat: &ChatId) -> Result<bool> {
@@ -380,6 +451,7 @@ impl ChatStore for SqliteChatStore {
             tx.execute("DELETE FROM message_secrets WHERE chat_id = ?1", [&chat.0])?;
             tx.execute("DELETE FROM message_reactions WHERE chat_id = ?1", [&chat.0])?;
             tx.execute("DELETE FROM message_receipts WHERE chat_id = ?1", [&chat.0])?;
+            tx.execute("DELETE FROM chat_labels WHERE chat_id = ?1", [&chat.0])?;
             tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&chat.0])?;
             Ok(tx.execute("DELETE FROM chats WHERE id = ?1", [&chat.0])? > 0)
         })
@@ -395,17 +467,27 @@ impl ChatStore for SqliteChatStore {
         }
         self.with_tx(|tx| {
             let chat_sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE id = ?1");
-            let Some(old) = tx
+            let Some(mut old) = tx
                 .query_row(&chat_sql, [&from.0], |row| Ok(chat_from_row(row)))
                 .optional()?
                 .transpose()?
             else {
                 return Ok(None);
             };
-            let existing_target = tx
+            let mut existing_target = tx
                 .query_row(&chat_sql, [&into.0], |row| Ok(chat_from_row(row)))
                 .optional()?
                 .transpose()?;
+            old.label_ids = label_ids_for_chat(tx, &from.0)?;
+            if let Some(chat) = existing_target.as_mut() {
+                chat.label_ids = label_ids_for_chat(tx, &into.0)?;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO chat_labels (chat_id, label_id)
+                 SELECT ?2, label_id FROM chat_labels WHERE chat_id = ?1",
+                params![&from.0, &into.0],
+            )?;
+            tx.execute("DELETE FROM chat_labels WHERE chat_id = ?1", [&from.0])?;
             let msgs_sql = format!(
                 "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 ORDER BY timestamp, id"
             );
@@ -548,6 +630,112 @@ impl ChatStore for SqliteChatStore {
 
     fn set_archived(&self, chat: &ChatId, archived: bool) -> Result<bool> {
         self.update_chat_column("archived", chat, archived)
+    }
+
+    fn set_chat_favorite(&self, chat: &ChatId, favorite: bool) -> Result<bool> {
+        self.update_chat_column("is_favorite", chat, favorite)
+    }
+
+    fn replace_favorite_chats(&self, chats: &[ChatId]) -> Result<()> {
+        self.with_tx(|tx| {
+            tx.execute("UPDATE chats SET is_favorite = 0", [])?;
+            let mut stmt =
+                tx.prepare_cached("UPDATE chats SET is_favorite = 1 WHERE id = ?1")?;
+            for chat in chats {
+                stmt.execute([&chat.0])?;
+            }
+            Ok(())
+        })
+    }
+
+    fn set_chat_locked(&self, chat: &ChatId, locked: bool) -> Result<bool> {
+        self.update_chat_column("is_locked", chat, locked)
+    }
+
+    fn list_labels(&self) -> Result<Vec<ChatLabel>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, name, color, order_index FROM labels
+             ORDER BY order_index ASC, id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ChatLabel {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                color: row.get(2)?,
+                order_index: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn upsert_label(&self, label: &ChatLabel) -> Result<()> {
+        self.conn()
+            .prepare_cached(
+                "INSERT OR REPLACE INTO labels (id, name, color, order_index)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?
+            .execute(params![label.id, label.name, label.color, label.order_index])?;
+        Ok(())
+    }
+
+    fn delete_label(&self, label_id: &str) -> Result<()> {
+        self.with_tx(|tx| {
+            tx.execute("DELETE FROM chat_labels WHERE label_id = ?1", [label_id])?;
+            tx.execute("DELETE FROM labels WHERE id = ?1", [label_id])?;
+            Ok(())
+        })
+    }
+
+    fn set_chat_label(&self, chat: &ChatId, label_id: &str, labeled: bool) -> Result<()> {
+        if labeled {
+            self.conn()
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO chat_labels (chat_id, label_id) VALUES (?1, ?2)",
+                )?
+                .execute(params![&chat.0, label_id])?;
+        } else {
+            self.conn()
+                .prepare_cached(
+                    "DELETE FROM chat_labels WHERE chat_id = ?1 AND label_id = ?2",
+                )?
+                .execute(params![&chat.0, label_id])?;
+        }
+        Ok(())
+    }
+
+    fn replace_labels_snapshot(
+        &self,
+        labels: &[ChatLabel],
+        memberships: &[(ChatId, String)],
+    ) -> Result<()> {
+        self.with_tx(|tx| {
+            tx.execute("DELETE FROM chat_labels", [])?;
+            tx.execute("DELETE FROM labels", [])?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT OR REPLACE INTO labels (id, name, color, order_index)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )?;
+                for label in labels {
+                    stmt.execute(params![
+                        label.id,
+                        label.name,
+                        label.color,
+                        label.order_index
+                    ])?;
+                }
+            }
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT OR IGNORE INTO chat_labels (chat_id, label_id) VALUES (?1, ?2)",
+                )?;
+                for (chat, label_id) in memberships {
+                    stmt.execute(params![&chat.0, label_id])?;
+                }
+            }
+            Ok(())
+        })
     }
 
     fn set_unread_count(&self, chat: &ChatId, count: u32) -> Result<bool> {
@@ -1700,7 +1888,9 @@ impl ChatStore for SqliteChatStore {
                  DELETE FROM message_secrets;
                  DELETE FROM messages;
                  DELETE FROM messages_fts;
+                 DELETE FROM chat_labels;
                  DELETE FROM chats;
+                 DELETE FROM labels;
                  DELETE FROM contacts;
                  DELETE FROM groups;
                  DELETE FROM lid_pn_map;
@@ -1876,6 +2066,14 @@ fn merge_chat_summaries(
                 chat.pinned_message_id = old.pinned_message_id.clone();
                 chat.pinned_until = old.pinned_until;
             }
+            chat.favorite |= old.favorite;
+            chat.locked |= old.locked;
+            for label in old.label_ids {
+                if !chat.label_ids.contains(&label) {
+                    chat.label_ids.push(label);
+                }
+            }
+            chat.label_ids.sort();
             let added_unread = old.unread_count.saturating_sub(dup_unread);
             chat.unread_count = chat.unread_count.saturating_add(added_unread);
             chat
@@ -1941,6 +2139,39 @@ fn migrate_v13_to_v14_message_receipts(tx: &Transaction<'_>) -> Result<()> {
              PRIMARY KEY (chat_id, message_id, user_id),
              FOREIGN KEY (chat_id, message_id) REFERENCES messages (chat_id, id) ON DELETE CASCADE
          );",
+    )?;
+    Ok(())
+}
+
+fn migrate_v14_to_v15_favorites_labels_lock(tx: &Transaction<'_>) -> Result<()> {
+    let has_chat_column = |name: &str| -> Result<bool> {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name = ?1)",
+            [name],
+            |row| row.get(0),
+        )?)
+    };
+    if !has_chat_column("is_favorite")? {
+        tx.execute_batch(
+            "ALTER TABLE chats ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if !has_chat_column("is_locked")? {
+        tx.execute_batch("ALTER TABLE chats ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS labels (
+             id          TEXT PRIMARY KEY NOT NULL,
+             name        TEXT NOT NULL,
+             color       INTEGER NOT NULL DEFAULT 0,
+             order_index INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS chat_labels (
+             chat_id  TEXT NOT NULL,
+             label_id TEXT NOT NULL,
+             PRIMARY KEY (chat_id, label_id)
+         );
+         CREATE INDEX IF NOT EXISTS chat_labels_by_label ON chat_labels (label_id);",
     )?;
     Ok(())
 }
@@ -2364,7 +2595,33 @@ fn chat_from_row(row: &Row<'_>) -> Result<ChatSummary> {
         ephemeral_expiration: row.get(15)?,
         pinned_message_id: row.get::<_, Option<String>>(16)?.map(MessageId),
         pinned_until: row.get(17)?,
+        favorite: row.get(18)?,
+        locked: row.get(19)?,
+        label_ids: Vec::new(),
     })
+}
+
+fn label_ids_for_chat(conn: &Connection, chat_id: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT label_id FROM chat_labels WHERE chat_id = ?1 ORDER BY label_id ASC",
+    )?;
+    let rows = stmt.query_map([chat_id], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn attach_label_ids(conn: &Connection, chats: &mut [ChatSummary]) -> Result<()> {
+    if chats.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT label_id FROM chat_labels WHERE chat_id = ?1 ORDER BY label_id ASC",
+    )?;
+    for chat in chats {
+        chat.label_ids = stmt
+            .query_map([&chat.id.0], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    Ok(())
 }
 
 fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
@@ -2701,7 +2958,7 @@ const REPLACE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, send
 fn write_chat(conn: &Connection, chat: &ChatSummary) -> Result<()> {
     let sql = format!(
         "INSERT OR REPLACE INTO chats ({CHAT_COLUMNS})
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
     );
     conn.prepare_cached(&sql)?.execute(params![
         chat.id.0,
@@ -2722,6 +2979,8 @@ fn write_chat(conn: &Connection, chat: &ChatSummary) -> Result<()> {
         chat.ephemeral_expiration,
         chat.pinned_message_id.as_ref().map(MessageId::as_str),
         chat.pinned_until,
+        chat.favorite,
+        chat.locked,
     ])?;
     Ok(())
 }
@@ -2899,6 +3158,9 @@ mod tests {
             ephemeral_expiration: 0,
             pinned_message_id: None,
             pinned_until: None,
+            favorite: false,
+            locked: false,
+            label_ids: Vec::new(),
         }
     }
 
@@ -3321,7 +3583,7 @@ mod tests {
         ] {
             let mut expected: Vec<_> = all.iter().filter(|c| filter.matches(c)).cloned().collect();
             expected.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-            assert_eq!(store.list_chats(filter).unwrap(), expected, "{filter:?}");
+            assert_eq!(store.list_chats(filter.clone()).unwrap(), expected, "{filter:?}");
         }
         assert_eq!(store.get_chat(&pinned.id).unwrap(), Some(pinned));
         assert_eq!(store.get_chat(&ChatId::new("none")).unwrap(), None);
@@ -5439,5 +5701,316 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn migrate_v14_to_v15_adds_favorites_labels_and_lock() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v15-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            store.upsert_chat(&chat("c", 9)).unwrap();
+            store.upsert_message(&text("old", 9, "hello")).unwrap();
+            store
+                .conn()
+                .execute_batch(
+                    "DROP TABLE chat_labels;
+                     DROP TABLE labels;
+                     CREATE TABLE chats_v14 (
+                         id                    TEXT PRIMARY KEY NOT NULL,
+                         kind                  TEXT NOT NULL,
+                         title                 TEXT NOT NULL,
+                         avatar_path           TEXT,
+                         initials              TEXT NOT NULL,
+                         last_message_preview  TEXT NOT NULL,
+                         last_message_ts       INTEGER NOT NULL,
+                         last_message_outgoing INTEGER NOT NULL,
+                         last_receipt          TEXT,
+                         unread_count          INTEGER NOT NULL,
+                         pinned                INTEGER NOT NULL,
+                         muted_until           INTEGER,
+                         archived              INTEGER NOT NULL,
+                         last_sender           TEXT,
+                         last_media            TEXT,
+                         ephemeral_expiration  INTEGER NOT NULL DEFAULT 0,
+                         pinned_message_id     TEXT,
+                         pinned_until          INTEGER
+                     );
+                     INSERT INTO chats_v14
+                         (id, kind, title, avatar_path, initials, last_message_preview,
+                          last_message_ts, last_message_outgoing, last_receipt, unread_count,
+                          pinned, muted_until, archived, last_sender, last_media,
+                          ephemeral_expiration, pinned_message_id, pinned_until)
+                     SELECT id, kind, title, avatar_path, initials, last_message_preview,
+                            last_message_ts, last_message_outgoing, last_receipt, unread_count,
+                            pinned, muted_until, archived, last_sender, last_media,
+                            ephemeral_expiration, pinned_message_id, pinned_until
+                     FROM chats;
+                     DROP TABLE chats;
+                     ALTER TABLE chats_v14 RENAME TO chats;
+                     CREATE INDEX chats_order ON chats (archived, pinned DESC, last_message_ts DESC, id);
+                     PRAGMA user_version = 14;",
+                )
+                .unwrap();
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        {
+            let conn = reopened.conn();
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            for column in ["is_favorite", "is_locked"] {
+                let exists: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name = ?1)",
+                        [column],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(exists, "{column}");
+            }
+            for table in ["labels", "chat_labels"] {
+                let exists: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                         WHERE type = 'table' AND name = ?1)",
+                        [table],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert!(exists, "{table}");
+            }
+            let index: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                     WHERE type = 'index' AND name = 'chat_labels_by_label')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(index);
+        }
+        let saved = reopened.get_chat(&c()).unwrap().unwrap();
+        assert!(!saved.favorite);
+        assert!(!saved.locked);
+        assert!(saved.label_ids.is_empty());
+        assert_eq!(
+            reopened.get_message(&c(), &m("old")).unwrap().unwrap().kind,
+            MessageKind::Text("hello".into())
+        );
+        assert!(reopened.set_chat_favorite(&c(), true).unwrap());
+        assert!(reopened.set_chat_locked(&c(), true).unwrap());
+        reopened
+            .upsert_label(&ChatLabel {
+                id: "work".into(),
+                name: "Work".into(),
+                color: 3,
+                order_index: 1,
+            })
+            .unwrap();
+        reopened.set_chat_label(&c(), "work", true).unwrap();
+        let saved = reopened.get_chat(&c()).unwrap().unwrap();
+        assert!(saved.favorite && saved.locked);
+        assert_eq!(saved.label_ids, vec!["work".to_owned()]);
+        drop(reopened);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn favorites_labels_and_locked_chat_filters_and_crud() {
+        let store = store();
+        let mut summary_a = chat("a", 60);
+        summary_a.favorite = true;
+        let mut summary_b = chat("b", 50);
+        summary_b.locked = true;
+        summary_b.favorite = true;
+        let mut summary_c = chat("c", 40);
+        summary_c.archived = true;
+        let mut summary_d = chat("d", 30);
+        summary_d.label_ids = vec!["work".into()];
+        let mut summary_e = chat("e", 20);
+        summary_e.kind = ChatKind::Group;
+        let mut summary_f = chat("f", 10);
+        summary_f.locked = true;
+        summary_f.label_ids = vec!["work".into()];
+        let mut summary_g = chat("g", 5);
+        summary_g.archived = true;
+        summary_g.label_ids = vec!["work".into()];
+        for item in [
+            &summary_a,
+            &summary_b,
+            &summary_c,
+            &summary_d,
+            &summary_e,
+            &summary_f,
+            &summary_g,
+        ] {
+            store.upsert_chat(item).unwrap();
+        }
+        let a = summary_a.id;
+        let b = summary_b.id;
+        let d = summary_d.id;
+        let f = summary_f.id;
+        let g = summary_g.id;
+        store
+            .upsert_label(&ChatLabel {
+                id: "work".into(),
+                name: "Work".into(),
+                color: 2,
+                order_index: 1,
+            })
+            .unwrap();
+        store
+            .upsert_label(&ChatLabel {
+                id: "family".into(),
+                name: "Family".into(),
+                color: 5,
+                order_index: 0,
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .list_labels()
+                .unwrap()
+                .iter()
+                .map(|l| l.id.as_str())
+                .collect::<Vec<_>>(),
+            ["family", "work"]
+        );
+        store.set_chat_label(&d, "work", true).unwrap();
+        store.set_chat_label(&f, "work", true).unwrap();
+        store.set_chat_label(&g, "work", true).unwrap();
+
+        let ids_for = |filter: ChatFilter| -> Vec<String> {
+            store
+                .list_chats(filter)
+                .unwrap()
+                .into_iter()
+                .map(|chat| chat.id.0)
+                .collect()
+        };
+        assert_eq!(
+            ids_for(ChatFilter::All),
+            ["a".to_owned(), "d".to_owned(), "e".to_owned()]
+        );
+        assert_eq!(ids_for(ChatFilter::Favorites), ["a".to_owned()]);
+        assert_eq!(
+            ids_for(ChatFilter::Locked),
+            ["b".to_owned(), "f".to_owned()]
+        );
+        assert_eq!(
+            ids_for(ChatFilter::Archived),
+            ["c".to_owned(), "g".to_owned()]
+        );
+        assert_eq!(
+            ids_for(ChatFilter::Label("work".into())),
+            ["d".to_owned()]
+        );
+        assert_eq!(ids_for(ChatFilter::Groups), ["e".to_owned()]);
+        assert_eq!(ids_for(ChatFilter::Unread), Vec::<String>::new());
+        let saved = store.get_chat(&b).unwrap().unwrap();
+        assert!(saved.locked && saved.favorite);
+        let saved = store.get_chat(&g).unwrap().unwrap();
+        assert_eq!(saved.label_ids, vec!["work".to_owned()]);
+
+        store
+            .replace_favorite_chats(&[ChatId::new("b"), ChatId::new("d")])
+            .unwrap();
+        assert!(!store.get_chat(&a).unwrap().unwrap().favorite);
+        assert!(store.get_chat(&b).unwrap().unwrap().favorite);
+        assert!(store.get_chat(&d).unwrap().unwrap().favorite);
+        assert_eq!(ids_for(ChatFilter::Favorites), ["d".to_owned()]);
+
+        store.set_chat_label(&d, "work", false).unwrap();
+        assert!(store.get_chat(&d).unwrap().unwrap().label_ids.is_empty());
+        store.delete_label("work").unwrap();
+        assert!(store.list_labels().unwrap().iter().all(|l| l.id != "work"));
+        assert!(store.get_chat(&f).unwrap().unwrap().label_ids.is_empty());
+        assert!(store.get_chat(&g).unwrap().unwrap().label_ids.is_empty());
+
+        store.set_chat_label(&d, "family", true).unwrap();
+        assert_eq!(
+            store.get_chat(&d).unwrap().unwrap().label_ids,
+            vec!["family".to_owned()]
+        );
+        assert!(store.delete_chat(&d).unwrap());
+        let left: i64 = store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM chat_labels WHERE chat_id = 'd'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn merge_transfers_favorites_lock_and_labels_and_wipe_clears_labels() {
+        let store = store();
+        let from = ChatId::new("from");
+        let into = ChatId::new("into");
+        let mut from_chat = chat("from", 20);
+        from_chat.favorite = true;
+        from_chat.locked = true;
+        from_chat.label_ids = vec!["work".into(), "family".into()];
+        let mut into_chat = chat("into", 10);
+        into_chat.label_ids = vec!["work".into()];
+        store.upsert_chat(&from_chat).unwrap();
+        store.upsert_chat(&into_chat).unwrap();
+        store
+            .upsert_label(&ChatLabel {
+                id: "work".into(),
+                name: "Work".into(),
+                color: 1,
+                order_index: 0,
+            })
+            .unwrap();
+        store
+            .upsert_label(&ChatLabel {
+                id: "family".into(),
+                name: "Family".into(),
+                color: 2,
+                order_index: 1,
+            })
+            .unwrap();
+        store.set_chat_label(&from, "work", true).unwrap();
+        store.set_chat_label(&from, "family", true).unwrap();
+        store.set_chat_label(&into, "work", true).unwrap();
+
+        let (merged, _) = store.merge_chat_atomic(&from, &into).unwrap().unwrap();
+        assert!(merged.favorite && merged.locked);
+        assert_eq!(merged.label_ids, vec!["family".to_owned(), "work".to_owned()]);
+        assert_eq!(
+            store.get_chat(&into).unwrap().unwrap().label_ids,
+            vec!["family".to_owned(), "work".to_owned()]
+        );
+        let moved: i64 = store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM chat_labels WHERE chat_id = 'into'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(moved, 2);
+        let leftover: i64 = store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM chat_labels WHERE chat_id = 'from'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(leftover, 0);
+        assert!(!store.list_chats(ChatFilter::All).unwrap().iter().any(|c| c.id == into));
+        assert!(store.list_chats(ChatFilter::Locked).unwrap().iter().any(|c| c.id == into));
+
+        store.clear_account_data().unwrap();
+        assert!(store.list_labels().unwrap().is_empty());
+        assert_eq!(count(&store, "chat_labels"), 0);
+        assert_eq!(count(&store, "labels"), 0);
     }
 }

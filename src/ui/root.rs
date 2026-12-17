@@ -5,8 +5,8 @@ use crate::domain::{AppSettings, AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::state::AppUiState;
 use crate::ui::{
-    chat, composer, contacts, gallery, group_admin, info_drawer, linking, media, menus, rich_cards,
-    search,
+    chat, composer, contacts, gallery, group_admin, info_drawer, labels, linking, media, menus,
+    rich_cards, search,
     settings, sidebar, starred,
 };
 
@@ -156,6 +156,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     media::lightbox_overlay(s, t, [win_w, win_h], &mut layer);
     rich_cards::overlays(s, t, &mut layer);
     group_admin::overlays(s, t, &mut layer);
+    labels::overlays(s, t, &mut layer);
 
     col()
         .key("root")
@@ -288,7 +289,13 @@ fn toggle_switcher(s: &mut AppUiState) {
 }
 
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
-    if s.create_poll_dialog.is_some() {
+    if s.passcode_dialog.is_some() {
+        labels::close_passcode_dialog(s);
+    } else if s.chat_labels_dialog.is_some() {
+        labels::close_chat_labels(s);
+    } else if s.manage_labels_open {
+        labels::close_manage_labels(s);
+    } else if s.create_poll_dialog.is_some() {
         rich_cards::close_poll_dialog(s);
     } else if s.create_event_dialog.is_some() {
         rich_cards::close_event_dialog(s);
@@ -356,6 +363,8 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         info_drawer::close_info_drawer(s);
     } else if s.selected_messages.is_some() {
         s.cancel_message_selection();
+    } else if s.filter == crate::domain::ChatFilter::Locked && !s.locked_chats_accessible() {
+        sidebar::set_filter(s, crate::domain::ChatFilter::All);
     } else {
         return composer::cancel_banner(s);
     }
@@ -586,6 +595,9 @@ mod tests {
             ephemeral_expiration: 0,
             pinned_message_id: None,
             pinned_until: None,
+            favorite: false,
+            locked: false,
+            label_ids: Vec::new(),
         }
     }
 

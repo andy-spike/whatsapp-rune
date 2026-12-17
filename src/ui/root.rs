@@ -5,8 +5,8 @@ use crate::domain::{AppSettings, AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::state::AppUiState;
 use crate::ui::{
-    chat, composer, contacts, info_drawer, linking, media, menus, rich_cards, search, settings,
-    sidebar, starred,
+    chat, composer, contacts, gallery, info_drawer, linking, media, menus, rich_cards, search,
+    settings, sidebar, starred,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -148,6 +148,9 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     menus::overlays_view(s, t, cx, &mut layer);
     contacts::new_chat_overlay(s, t, &mut layer);
     starred::starred_overlay(s, t, &mut layer);
+    gallery::gallery_overlay(s, t, &mut layer);
+    info_drawer::overlays(s, t, &mut layer);
+    gallery::security_code_overlay(s, t, &mut layer);
     let (win_w, win_h) = cx.window_size();
     media::lightbox_overlay(s, t, [win_w, win_h], &mut layer);
     rich_cards::overlays(s, t, &mut layer);
@@ -289,8 +292,16 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         rich_cards::close_event_dialog(s);
     } else if s.create_contact_dialog.is_some() {
         rich_cards::close_contact_dialog(s);
+    } else if s.security_code.is_some() {
+        gallery::close_security_code(s);
+    } else if s.report_dialog.is_some() {
+        s.close_report_dialog();
+    } else if s.confirm_block_user.is_some() {
+        s.cancel_block_contact();
     } else if s.lightbox.is_some() {
         media::close_lightbox(s);
+    } else if s.gallery.is_some() {
+        gallery::close_gallery(s);
     } else if s.attach_menu_open {
         s.attach_menu_open = false;
     } else if s.new_chat_open {

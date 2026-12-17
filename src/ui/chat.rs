@@ -20,7 +20,8 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::composer::composer_view;
 use crate::ui::format::{
     EMOJI_ICON, INFO_ICON, MESSAGE_TEXT, RETRY_ICON, TICK_DOUBLE, TICK_SINGLE, format_date_divider,
-    format_last_seen, format_time, now_ts, open_link, phone_display, same_local_day,
+    format_last_seen, format_time, local_day_start, now_ts, open_link, parse_date_input,
+    phone_display, same_local_day,
 };
 use crate::ui::sidebar::PIN;
 use crate::ui::info_drawer::drawer_commit_motion;
@@ -427,6 +428,118 @@ pub fn step_chat_search(s: &mut AppUiState, delta: isize, tx: &mut Tx) {
     jump_to_message(s, tx, &hit.chat_id, &hit.message_id);
 }
 
+fn submit_date_jump(s: &mut AppUiState) {
+    let Some(timestamp) = parse_date_input(&s.chat_search.date_input.text) else {
+        s.push_toast("Enter a date as YYYY-MM-DD", true);
+        return;
+    };
+    jump_to_date(s, timestamp);
+}
+
+fn jump_to_date(s: &mut AppUiState, timestamp: i64) {
+    let Some(chat) = s.active_chat.clone() else {
+        return;
+    };
+    s.request_jump_to_date(chat, timestamp);
+}
+
+fn date_preset_timestamp(days: i64) -> Option<i64> {
+    local_day_start(now_ts().saturating_sub(days.saturating_mul(86_400)))
+}
+
+fn date_jump_popover(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let k = &t.kit;
+    let input = TextInput::new(&s.chat_search.date_input)
+        .placeholder("YYYY-MM-DD")
+        .label("Jump to date")
+        .plain()
+        .height(32.0)
+        .width(None)
+        .on_edit(|s: &mut AppUiState| &mut s.chat_search.date_input)
+        .on_submit(|s: &mut AppUiState, _tx| submit_date_jump(s))
+        .on_key(|s: &mut AppUiState, key, _tx| match key.key {
+            Key::Escape => {
+                s.chat_search.date_popover_open = false;
+                true
+            }
+            _ => false,
+        })
+        .build(k)
+        .key("chat/search-date-input");
+    let go = el()
+        .key("chat/search-date-go")
+        .role("button")
+        .label("Jump to date")
+        .focusable(true)
+        .press_on_return()
+        .press_on_down()
+        .cursor(rune::Cursor::Pointer)
+        .h(32.0)
+        .px(12.0)
+        .center_y()
+        .radius(16.0)
+        .fill(t.accent)
+        .hover(t.accent.alpha(0.86))
+        .press(t.tok.press)
+        .on_press(|s: &mut AppUiState| submit_date_jump(s))
+        .child(text("Go").font(typo::LABEL).color(t.on_accent));
+    let mut top = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(el().w(138.0).child(input))
+        .child(go);
+    for (label, key, days) in [
+        ("Yesterday", "chat/search-date-yesterday", 1i64),
+        ("1 week ago", "chat/search-date-week", 7),
+        ("1 month ago", "chat/search-date-month", 30),
+    ] {
+        top = top.child(el().grow(1.0));
+        top = top.child(
+            el()
+                .key(key)
+                .role("button")
+                .label(label)
+                .focusable(true)
+                .press_on_return()
+                .press_on_down()
+                .cursor(rune::Cursor::Pointer)
+                .h(28.0)
+                .px(9.0)
+                .center_y()
+                .radius(14.0)
+                .fill(t.text.alpha(0.06))
+                .hover(t.tok.hover)
+                .press(t.tok.press)
+                .on_press(move |s: &mut AppUiState| {
+                    if let Some(timestamp) = date_preset_timestamp(days) {
+                        jump_to_date(s, timestamp);
+                    } else {
+                        s.push_toast("Could not resolve that date", true);
+                    }
+                })
+                .child(text(label).font(typo::META_STRONG).color(t.text_secondary)),
+        );
+    }
+    col()
+        .key("chat/search-date-popover")
+        .w_full()
+        .px(16.0)
+        .py(8.0)
+        .gap(6.0)
+        .fill(t.header)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.separator)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(text("Jump to date").font(SUBTITLE).color(t.text_secondary))
+                .child(el().grow(1.0)),
+        )
+        .child(top)
+}
+
 fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let k = &t.kit;
     let total = s.chat_search.hits.len();
@@ -465,6 +578,24 @@ fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         })
         .build(k)
         .key(CHAT_SEARCH_INPUT_KEY);
+    let date_toggle = IconButton::new(&glyphs::CALENDAR)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Jump to date")
+        .help("Jump to date")
+        .pressed(s.chat_search.date_popover_open)
+        .on_press(|s: &mut AppUiState| {
+            let open = !s.chat_search.date_popover_open;
+            s.chat_search.date_popover_open = open;
+            s.chat_search.date_input = if open {
+                let mut edit = rune::TextEdit::default();
+                edit.focused = true;
+                edit
+            } else {
+                rune::TextEdit::default()
+            };
+        })
+        .build(k)
+        .key("chat/search-date-toggle");
     let prev = IconButton::new(&glyphs::CHEVRON_UP)
         .variant(IconButtonVariant::GhostMuted)
         .label("Previous match")
@@ -506,7 +637,18 @@ fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .color(t.text_secondary),
         );
     }
-    bar.child(prev).child(next).child(close)
+    bar = bar
+        .child(date_toggle)
+        .child(prev)
+        .child(next)
+        .child(close);
+    if !s.chat_search.date_popover_open {
+        return bar;
+    }
+    col()
+        .w_full()
+        .child(bar)
+        .child(date_jump_popover(s, t))
 }
 
 pub fn toggle_info_drawer(s: &mut AppUiState, is_group: bool) {

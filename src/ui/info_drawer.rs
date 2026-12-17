@@ -1,7 +1,7 @@
 use rune::{Cursor, El, ScrollSpec, TextStyle, col, el, icon, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, IconButton, IconButtonVariant, ScrollBar, Spinner,
-    TextInput, glyphs,
+    Badge, BadgeVariant, Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, ScrollBar,
+    Spinner, TextInput, glyphs,
 };
 
 use crate::bridge::UiCommand;
@@ -11,6 +11,7 @@ use crate::domain::{
 };
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{format_date_divider, format_file_size, now_ts, phone_display};
+use crate::ui::gallery;
 use crate::ui::menus::{set_archived, set_muted, set_pinned};
 use crate::ui::state::{AppUiState, LightboxState};
 use crate::ui::typo;
@@ -78,8 +79,13 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
         );
     }
 
-    if let Some(media) = shared_media(t, s.active_messages(), width) {
+    if let Some(media) = shared_media(s, t, chat_id, width) {
         body = body.child(media);
+    }
+    if !is_group
+        && let Some(groups) = common_groups(s, t, chat_id)
+    {
+        body = body.child(groups);
     }
     body = body.child(quick_actions(s, t, chat_id));
     body = body.child(disappearing(s, t, chat_id));
@@ -529,6 +535,7 @@ fn contact_actions(
     }
 
     let current = current_contact_name(s, chat_id, contact);
+    let edit_name = current.clone();
     card = card.child(action_row(
         t,
         "info-contact-edit",
@@ -537,7 +544,7 @@ fn contact_actions(
         false,
         move |s| {
             s.contact_editing = true;
-            s.contact_name_input = rune::TextEdit::new(current.clone());
+            s.contact_name_input = rune::TextEdit::new(edit_name.clone());
             s.contact_name_input.focused = true;
         },
     ));
@@ -558,6 +565,80 @@ fn contact_actions(
             },
         ));
     }
+    let verify_user = UserId::new(chat_id.0.clone());
+    let verify_name = current.clone();
+    card = card.child(
+        row()
+            .key("info-verify-security")
+            .role("button")
+            .label("Encryption: Verify security code")
+            .focusable(true)
+            .press_on_return()
+            .press_on_down()
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .py(8.0)
+            .px(6.0)
+            .gap(12.0)
+            .center_y()
+            .radius(8.0)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .on_press(move |s: &mut AppUiState| {
+                gallery::open_security_code(s, verify_user.clone(), verify_name.clone());
+            })
+            .child(icon(&glyphs::LOCK, 18.0).color(t.text_secondary))
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(text("Encryption").font(BODY).color(t.text))
+                    .child(
+                        text("Verify security code")
+                            .font(META)
+                            .color(t.text_secondary),
+                    ),
+            ),
+    );
+    let user = UserId::new(chat_id.0.clone());
+    let blocked = s.blocklist.contains(&user);
+    let block_user = user.clone();
+    card = card.child(action_row(
+        t,
+        "info-block",
+        &crate::ui::media::TRASH_ICON,
+        if blocked {
+            "Unblock contact"
+        } else {
+            "Block contact"
+        },
+        !blocked,
+        move |s| {
+            if blocked {
+                s.unblock_contact(block_user.clone());
+            } else {
+                s.request_block_contact(block_user.clone());
+            }
+        },
+    ));
+    let report_chat = chat_id.clone();
+    let report_name = current;
+    card = card.child(action_row(
+        t,
+        "info-report",
+        &glyphs::WARNING,
+        "Report spam",
+        true,
+        move |s| {
+            s.open_report_dialog(
+                report_chat.clone(),
+                None,
+                report_name.clone(),
+            );
+        },
+    ));
     card
 }
 
@@ -569,7 +650,100 @@ fn ready_path(msg: &MessageItem) -> Option<std::path::PathBuf> {
     }
 }
 
-fn shared_media(t: &WhatsAppTheme, messages: &[MessageItem], width: f32) -> Option<El> {
+fn common_groups(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> Option<El> {
+    let user = UserId::new(chat_id.as_str());
+    let groups = s.common_groups.get(&user)?;
+    let mut card = section(t, "info-common-groups").child(
+        row()
+            .w_full()
+            .center_y()
+            .child(
+                text("Groups in common")
+                    .font(LABEL)
+                    .color(t.text_secondary)
+                    .grow(1.0),
+            )
+            .child(
+                text(groups.len().to_string())
+                    .key("info-common-groups-count")
+                    .font(LABEL)
+                    .color(t.text_secondary),
+            ),
+    );
+    if groups.is_empty() {
+        return Some(card.child(
+            text("No groups in common")
+                .font(META)
+                .color(t.text_secondary),
+        ));
+    }
+    for group in groups {
+        let summary = s.chats.iter().find(|chat| chat.id == group.id);
+        let title = summary
+            .map(|chat| chat.title.clone())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| group.subject.clone());
+        let display = phone_display(&title);
+        let initials = summary
+            .map(|chat| chat.initials.clone())
+            .filter(|initials| !initials.trim().is_empty())
+            .unwrap_or_else(|| initials_of(&display));
+        let avatar_path = summary.and_then(|chat| chat.avatar_path.as_deref());
+        let target = group.id.clone();
+        card = card.child(
+            row()
+                .key(format!("info-common-group-{}", group.id))
+                .role("button")
+                .label(display.clone())
+                .focusable(true)
+                .press_on_return()
+                .press_on_down()
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .py(6.0)
+                .px(4.0)
+                .gap(10.0)
+                .center_y()
+                .radius(8.0)
+                .hover(t.tok.hover)
+                .press(t.tok.press)
+                .on_press(move |s: &mut AppUiState| {
+                    s.select_chat(target.clone());
+                })
+                .child(photo_avatar(
+                    s,
+                    t,
+                    group.id.as_str(),
+                    &initials,
+                    avatar_path,
+                    32.0,
+                    2.0,
+                ))
+                .child(
+                    text(display)
+                        .font(BODY)
+                        .color(t.text)
+                        .truncate()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                ),
+        );
+    }
+    Some(card)
+}
+
+fn shared_media(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    chat_id: &ChatId,
+    width: f32,
+) -> Option<El> {
+    let messages = s
+        .gallery_cache
+        .get(chat_id)
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| s.active_messages());
     let visual: Vec<&MessageItem> = messages
         .iter()
         .rev()
@@ -587,14 +761,30 @@ fn shared_media(t: &WhatsAppTheme, messages: &[MessageItem], width: f32) -> Opti
         .filter(|m| !m.deleted && matches!(m.kind, MessageKind::Document { .. }))
         .collect();
     let total = visual.len() + docs.len();
-    if total == 0 {
+    if total == 0 && !s.gallery_cache.contains_key(chat_id) {
         return None;
     }
+    let open_chat = chat_id.clone();
+    let see_all = row()
+        .key("info-media-see-all")
+        .role("button")
+        .label("See all media, links and docs")
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .px(6.0)
+        .py(2.0)
+        .radius(6.0)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .on_press(move |s: &mut AppUiState| gallery::open_gallery(s, open_chat.clone()))
+        .child(text("See all").font(LABEL).color(t.accent));
 
     let mut card = section(t, "info-media").child(
         row()
             .w_full()
             .center_y()
+            .gap(4.0)
             .child(
                 text("Media and docs")
                     .font(LABEL)
@@ -606,7 +796,8 @@ fn shared_media(t: &WhatsAppTheme, messages: &[MessageItem], width: f32) -> Opti
                     .key("info-media-count")
                     .font(LABEL)
                     .color(t.text_secondary),
-            ),
+            )
+            .child(see_all),
     );
 
     if !visual.is_empty() {
@@ -621,7 +812,7 @@ fn shared_media(t: &WhatsAppTheme, messages: &[MessageItem], width: f32) -> Opti
         {
             let mut line = row().gap(gap);
             for msg in chunk {
-                line = line.child(media_tile(t, msg, tile));
+                line = line.child(media_tile(s, t, msg, tile));
             }
             grid = grid.child(line);
         }
@@ -631,10 +822,17 @@ fn shared_media(t: &WhatsAppTheme, messages: &[MessageItem], width: f32) -> Opti
     for msg in docs.iter().take(DOC_ROWS) {
         card = card.child(doc_row(t, msg));
     }
+    if total == 0 {
+        card = card.child(
+            text("No media in this chat yet")
+                .font(META)
+                .color(t.text_secondary),
+        );
+    }
     Some(card)
 }
 
-fn media_tile(t: &WhatsAppTheme, msg: &MessageItem, size: f32) -> El {
+fn media_tile(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem, size: f32) -> El {
     let video = matches!(msg.kind, MessageKind::Video { .. });
     let glyph = if video {
         &glyphs::TRIANGLE_RIGHT
@@ -645,9 +843,28 @@ fn media_tile(t: &WhatsAppTheme, msg: &MessageItem, size: f32) -> El {
         .key(format!("info-media-{}", msg.id))
         .size(size, size)
         .radius(6.0)
+        .clip_rounded(6.0)
         .center()
-        .fill(t.text.alpha(0.07))
-        .child(icon(glyph, 22.0).color(t.text_secondary.alpha(0.7)));
+        .fill(t.text.alpha(0.07));
+    let thumbnail = msg
+        .kind
+        .media()
+        .and_then(|media| gallery::thumbnail_layer(s, media, size, 2.0));
+    let has_image = thumbnail.is_some();
+    match thumbnail {
+        Some(layer) => tile = tile.child(layer),
+        None => tile = tile.child(icon(glyph, 22.0).color(t.text_secondary.alpha(0.7))),
+    }
+    if video && has_image {
+        tile = tile.child(
+            el().absolute((size - 24.0) / 2.0, (size - 24.0) / 2.0)
+                .size(24.0, 24.0)
+                .radius(12.0)
+                .center()
+                .fill(rune::Color::BLACK.alpha(0.5))
+                .child(icon(&glyphs::TRIANGLE_RIGHT, 12.0).color(rune::Color::WHITE)),
+        );
+    }
     if let Some(path) = ready_path(msg) {
         let caption = match &msg.kind {
             MessageKind::Image { caption, .. } | MessageKind::Video { caption, .. } => {
@@ -659,6 +876,8 @@ fn media_tile(t: &WhatsAppTheme, msg: &MessageItem, size: f32) -> El {
         tile = tile
             .role("button")
             .label(if video { "Play video" } else { "View photo" })
+            .focusable(true)
+            .press_on_return()
             .cursor(Cursor::Pointer)
             .hover(t.text.alpha(0.12))
             .on_press(move |s: &mut AppUiState| {
@@ -714,6 +933,8 @@ fn doc_row(t: &WhatsAppTheme, msg: &MessageItem) -> El {
         line = line
             .role("button")
             .label(format!("Open {file_name}"))
+            .focusable(true)
+            .press_on_return()
             .cursor(Cursor::Pointer)
             .hover(t.tok.hover)
             .on_press(move |s: &mut AppUiState| open_external(s, &path));
@@ -844,4 +1065,135 @@ fn participants(s: &AppUiState, t: &WhatsAppTheme, group: Option<&GroupInfo>) ->
         card = card.child(line);
     }
     card
+}
+
+pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    block_confirm_overlay(s, t, layer);
+    report_dialog_overlay(s, t, layer);
+}
+
+fn contact_name_for(s: &AppUiState, user: &UserId) -> String {
+    let chat_id = ChatId::new(user.0.clone());
+    s.contacts
+        .get(user)
+        .map(ContactInfo::display_name)
+        .or_else(|| {
+            s.chats
+                .iter()
+                .find(|chat| chat.id == chat_id)
+                .map(|chat| chat.title.clone())
+        })
+        .unwrap_or_else(|| user.to_string())
+}
+
+fn block_confirm_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(user) = s.confirm_block_user.as_ref() else {
+        return;
+    };
+    let k = &t.kit;
+    let name = contact_name_for(s, user);
+    let body = col()
+        .key("confirm-block-body")
+        .w_full()
+        .gap(12.0)
+        .child(
+            text(format!(
+                "Block {name}? They won't be able to send you messages or call you.",
+            ))
+            .font(BODY)
+            .color(t.text)
+            .wrap()
+            .w_full(),
+        );
+    let footer = row()
+        .w_full()
+        .gap(8.0)
+        .child(el().grow(1.0))
+        .child(
+            el().key("confirm-block-cancel").child(
+                Button::new("Cancel")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut AppUiState| s.cancel_block_contact())
+                    .build(k),
+            ),
+        )
+        .child(
+            el().key("confirm-block-confirm").child(
+                Button::new("Block")
+                    .variant(ButtonVariant::Danger)
+                    .on_press(|s: &mut AppUiState| s.confirm_block_contact())
+                    .build(k),
+            ),
+        );
+    Dialog::new("confirm-block", "Block contact?")
+        .open(true)
+        .width(400.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(|s: &mut AppUiState| s.cancel_block_contact())
+        .build(k, layer);
+}
+
+fn report_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(dialog) = s.report_dialog.as_ref() else {
+        return;
+    };
+    let k = &t.kit;
+    let body = col()
+        .key("report-spam-body")
+        .w_full()
+        .gap(12.0)
+        .child(
+            text(format!(
+                "Report {} to WhatsApp as spam? WhatsApp may review recent messages from this chat.",
+                dialog.name,
+            ))
+            .font(BODY)
+            .color(t.text)
+            .wrap()
+            .w_full(),
+        )
+        .child(setting_row(
+            t,
+            "report-block-toggle",
+            "Also block contact",
+            Some("Block them from sending new messages"),
+            Toggle::new(dialog.block_after)
+                .on_toggle(|s: &mut AppUiState| s.toggle_report_block()),
+        ));
+    let footer = row()
+        .w_full()
+        .gap(8.0)
+        .child(el().grow(1.0))
+        .child(
+            el().key("report-spam-cancel").child(
+                Button::new("Cancel")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut AppUiState| s.close_report_dialog())
+                    .build(k),
+            ),
+        )
+        .child(
+            el().key("report-spam-submit").child(
+                Button::new(if dialog.block_after {
+                    "Report and block"
+                } else {
+                    "Report"
+                })
+                .variant(ButtonVariant::Danger)
+                .on_press(|s: &mut AppUiState| s.submit_report_dialog())
+                .build(k),
+            ),
+        );
+    Dialog::new("report-spam", "Report to WhatsApp")
+        .open(true)
+        .width(420.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(|s: &mut AppUiState| s.close_report_dialog())
+        .build(k, layer);
 }

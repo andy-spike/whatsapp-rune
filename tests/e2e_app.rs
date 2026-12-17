@@ -12,7 +12,7 @@ use whatsapp_rune::desktop::classify_dropped_files;
 use whatsapp_rune::domain::{
     AppSettings, AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
     GroupParticipant, MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
-    Reaction, ReceiptState, ThemePreference, UserId,
+    Reaction, ReceiptState, SearchMediaFilter, ThemePreference, UserId,
 };
 use whatsapp_rune::media::{MediaError, open_externally};
 use whatsapp_rune::storage::{ChatStore, SqliteChatStore};
@@ -1093,4 +1093,149 @@ fn runnable_attachments_are_never_opened() {
     click(&mut rt, "document/doc");
     let toast = rt.state.toasts.last().expect("refusal is shown");
     assert!(toast.is_error && toast.message.contains("could run as a program"));
+}
+
+#[test]
+fn gallery_search_filter_and_jump_to_date_round_trip_worker() {
+    let mut s = AppUiState::default();
+    let mut backend = Backend::start(&mut s);
+    pump_until(&mut s, "chats", |s| s.chats.len() == 2);
+    let ada = ChatId::new(ADA);
+    let photo = message(
+        ADA,
+        "g-photo",
+        1_700_000_300,
+        MessageKind::Image {
+            media: MediaMeta::default(),
+            caption: None,
+        },
+    );
+    let doc = message(
+        ADA,
+        "g-doc",
+        1_700_000_400,
+        MessageKind::Document {
+            media: MediaMeta::default(),
+            file_name: "notes.pdf".into(),
+            caption: None,
+        },
+    );
+    let link = text(ADA, "g-link", 1_700_000_500, "read https://example.com/x");
+    backend
+        .store
+        .upsert_messages(&[photo.clone(), doc.clone(), link.clone()])
+        .unwrap();
+
+    s.dispatch(UiCommand::LoadChatGallery {
+        chat: ada.clone(),
+        limit: 200,
+    });
+    pump_until(&mut s, "gallery loaded", |s| {
+        s.gallery_cache.get(&ada).is_some_and(|messages| messages.len() == 3)
+    });
+    assert_eq!(
+        s.gallery_cache
+            .get(&ada)
+            .unwrap()
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["g-link", "g-doc", "g-photo"]
+    );
+
+    s.select_chat(ada.clone());
+    pump_until(&mut s, "timeline", |s| s.active_messages().len() >= 5);
+    s.toggle_search_filter(SearchMediaFilter::Photos);
+    pump_until(&mut s, "filtered search", |s| {
+        s.search_hits.len() == 1 && s.search_hits[0].message_id == MessageId::new("g-photo")
+    });
+    assert_eq!(s.search_hits[0].chat_id, ada);
+    s.toggle_search_filter(SearchMediaFilter::Photos);
+    assert!(!s.search_active);
+
+    s.request_jump_to_date(ada.clone(), 1_700_000_350);
+    pump_until(&mut s, "jump to date", |s| {
+        s.highlighted_message == Some(MessageId::new("g-doc"))
+    });
+    assert_eq!(s.pending_reveal, Some((ada.clone(), MessageId::new("g-doc"))));
+
+    s.request_jump_to_date(ada.clone(), 9_999_999_999);
+    pump_until(&mut s, "jump to latest", |s| {
+        s.highlighted_message == Some(MessageId::new("g-link"))
+    });
+
+    s.request_jump_to_date(ChatId::new("empty@s.whatsapp.net"), 1_700_000_000);
+    pump_until(&mut s, "date toast", |s| {
+        s.toasts
+            .iter()
+            .any(|toast| toast.message.contains("No messages on or after that date"))
+    });
+
+    s.dispatch(UiCommand::Shutdown);
+    backend.join();
+}
+
+#[test]
+fn gallery_security_and_contact_modals_render_through_root() {
+    let mut s = linked(vec![text(
+        ADA,
+        "link-msg",
+        1_700_000_150,
+        "see https://example.com/post",
+    )]);
+    let ada = ChatId::new(ADA);
+    s.select_chat(ada.clone());
+    s.apply_event(BackendEvent::ChatGalleryLoaded {
+        chat: ada.clone(),
+        messages: vec![text(
+            ADA,
+            "link-msg",
+            1_700_000_150,
+            "see https://example.com/post",
+        )],
+    });
+    s.open_gallery(ada.clone());
+    let mut rt = runtime(s);
+    assert!(has(&rt, "gallery-dialog"));
+    assert!(has(&rt, "gallery-tab-media"));
+    click(&mut rt, "gallery-tab-links");
+    assert!(has(&rt, "gallery-link-link-msg-0"));
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.gallery.is_none());
+
+    rt.update(|s, _| {
+        s.open_security_code(UserId::new(ADA), "Ada".into());
+        s.apply_event(BackendEvent::SecurityCodeLoaded {
+            user: UserId::new(ADA),
+            digits: "123456789012345678901234567890123456789012345678901234567890".into(),
+            qr_data: None,
+        });
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "verify-security-code-dialog"));
+    assert!(has(&rt, "security-group-11"));
+    click(&mut rt, "security-close");
+    assert!(rt.state.security_code.is_none());
+
+    rt.update(|s, _| {
+        s.open_report_dialog(ada.clone(), None, "Ada".into());
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "report-spam-dialog"));
+    assert!(has(&rt, "report-block-toggle"));
+    click(&mut rt, "report-spam-submit");
+    assert!(rt.state.report_dialog.is_none());
+    assert!(commands(&mut rt).contains(&UiCommand::ReportSpam {
+        chat: ada.clone(),
+        message_id: None,
+        block_after: false,
+    }));
+
+    rt.update(|s, _| {
+        s.request_block_contact(UserId::new(ADA));
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "confirm-block-dialog"));
+    click(&mut rt, "confirm-block-cancel");
+    assert!(rt.state.confirm_block_user.is_none());
 }

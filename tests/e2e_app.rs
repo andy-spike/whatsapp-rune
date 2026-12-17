@@ -19,7 +19,9 @@ use whatsapp_rune::domain::{
     PrivacySettings, Reaction, ReceiptState, SearchMediaFilter, StatusAuthorGroup, StatusContent,
     StatusItem, TextStatusDuration, ThemePreference, UserId,
 };
-use whatsapp_rune::media::{MediaError, open_externally};
+use whatsapp_rune::media::{
+    DecodedAnimation, DecodedFrame, MediaError, open_externally,
+};
 use whatsapp_rune::storage::{ChatStore, SqliteChatStore};
 use whatsapp_rune::theme::WhatsAppTheme;
 use whatsapp_rune::ui::composer::COMPOSER_INPUT_KEY;
@@ -1170,6 +1172,167 @@ fn lightbox_gallery_navigates_saves_and_copies_photos() {
             .iter()
             .any(|toast| !toast.is_error && toast.message.contains("copied"))
     );
+}
+
+#[test]
+fn gif_and_video_bubbles_play_toggle_lightbox_and_escape_stops_playback() {
+    let dir = TempDir::new();
+    let gif_path = dir.0.join("clip.gif");
+    let video_path = dir.0.join("clip.mp4");
+    let poster_path = dir.file("poster.png", PNG_2X2);
+    let gif = message(
+        ADA,
+        "gif",
+        1_700_000_150,
+        MessageKind::Video {
+            media: MediaMeta {
+                mime_type: "image/gif".into(),
+                width: Some(4),
+                height: Some(4),
+                local_path: Some(gif_path.clone()),
+                status: MediaStatus::Ready,
+                ..MediaMeta::default()
+            },
+            caption: None,
+            duration_secs: Some(1),
+            gif_playback: true,
+        },
+    );
+    let video = message(
+        ADA,
+        "vid",
+        1_700_000_170,
+        MessageKind::Video {
+            media: MediaMeta {
+                mime_type: "video/mp4".into(),
+                width: Some(640),
+                height: Some(360),
+                local_path: Some(video_path.clone()),
+                thumbnail_path: Some(poster_path),
+                status: MediaStatus::Ready,
+                ..MediaMeta::default()
+            },
+            caption: Some("Demo clip".into()),
+            duration_secs: Some(18),
+            gif_playback: false,
+        },
+    );
+    let mut s = linked(vec![gif, video]);
+    s.select_chat(ChatId::new(ADA));
+    let gif_frames = vec![
+        DecodedFrame {
+            width: 2,
+            height: 2,
+            rgba: [255, 0, 0, 255].repeat(4),
+            delay_secs: 0.5,
+        },
+        DecodedFrame {
+            width: 2,
+            height: 2,
+            rgba: [0, 0, 255, 255].repeat(4),
+            delay_secs: 0.5,
+        },
+    ];
+    let animation = DecodedAnimation {
+        width: 2,
+        height: 2,
+        frames: gif_frames,
+        total_duration_secs: 1.0,
+    };
+    let first = s.video_playback.image_for_frame(&animation.frames[0]);
+    s.inline_gif_cache
+        .insert(ChatId::new(ADA), MessageId::new("gif"), animation, first);
+    let mut rt = runtime(s);
+    assert!(has(&rt, "media/gif"));
+    assert!(has(&rt, "media/vid"));
+    assert!(has(&rt, "gif-badge/gif"));
+    assert!(has(&rt, "video-play-gif"));
+    assert!(has(&rt, "video-expand-gif"));
+    assert!(has(&rt, "video-external-gif"));
+    assert!(has(&rt, "video-play-vid"));
+    assert!(has(&rt, "video-expand-vid"));
+    assert!(has(&rt, "video-external-vid"));
+
+    click(&mut rt, "video-play-gif");
+    assert!(
+        rt.state
+            .video_playback
+            .is_active_for(&ChatId::new(ADA), &MessageId::new("gif"))
+    );
+    assert!(rt.state.video_playback.is_playing());
+    assert!(rt.state.video_playback.muted());
+    click(&mut rt, "video-play-gif");
+    assert!(!rt.state.video_playback.is_playing());
+
+    let video_frames = vec![
+        DecodedFrame {
+            width: 2,
+            height: 2,
+            rgba: [10, 120, 240, 255].repeat(4),
+            delay_secs: 0.5,
+        },
+        DecodedFrame {
+            width: 2,
+            height: 2,
+            rgba: [240, 120, 10, 255].repeat(4),
+            delay_secs: 0.5,
+        },
+    ];
+    rt.update(|s, _| {
+        s.video_playback
+            .load_decoded(
+                ChatId::new(ADA),
+                MessageId::new("vid"),
+                video_path.clone(),
+                false,
+                video_frames.clone(),
+                None,
+            )
+            .unwrap();
+        s.video_playback.set_muted(false);
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "video-mute-vid"));
+    click(&mut rt, "video-play-vid");
+    assert!(
+        rt.state
+            .video_playback
+            .is_active_for(&ChatId::new(ADA), &MessageId::new("vid"))
+    );
+    assert!(rt.state.video_playback.is_playing());
+    click(&mut rt, "video-mute-vid");
+    assert!(rt.state.video_playback.muted());
+    click(&mut rt, "video-mute-vid");
+    assert!(!rt.state.video_playback.muted());
+
+    click(&mut rt, "video-expand-vid");
+    assert!(rt.state.video_lightbox.is_some());
+    assert!(rt.state.video_playback.is_playing());
+    for key in [
+        "video-lightbox",
+        "video-lb-toggle",
+        "video-lb-seek",
+        "video-lb-mute",
+        "video-lb-save",
+        "video-lb-open",
+        "video-lb-close",
+    ] {
+        assert!(has(&rt, key), "missing {key}");
+    }
+    click(&mut rt, "video-lb-toggle");
+    assert!(!rt.state.video_playback.is_playing());
+    click(&mut rt, "video-lb-toggle");
+    assert!(rt.state.video_playback.is_playing());
+    let muted_before = rt.state.video_playback.muted();
+    click(&mut rt, "video-lb-mute");
+    assert_eq!(rt.state.video_playback.muted(), !muted_before);
+    let playing_before = rt.state.video_playback.is_playing();
+    press(&mut rt, Key::Text(" ".into()), Mods::default());
+    assert_eq!(rt.state.video_playback.is_playing(), !playing_before);
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.video_lightbox.is_none());
+    assert!(!has(&rt, "video-lightbox"));
+    assert_eq!(rt.state.video_playback.status(), None);
 }
 
 #[test]

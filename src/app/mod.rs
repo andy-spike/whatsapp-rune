@@ -43,6 +43,8 @@ pub struct DesktopRuntime {
     tray_rx: Option<Receiver<TrayAction>>,
     playback: AudioPlayback,
     preview: AudioPlayback,
+    video_audio: AudioPlayback,
+    video_audio_track: Option<(ChatId, MessageId, PathBuf)>,
     preview_file: Option<PathBuf>,
     preview_playing: bool,
     audio_speed: f32,
@@ -155,6 +157,8 @@ pub fn start(handle: AppHandle<AppUiState>) {
     playback.set_waker(wake.clone());
     let mut preview = AudioPlayback::new();
     preview.set_waker(wake.clone());
+    let mut video_audio = AudioPlayback::new();
+    video_audio.set_waker(wake.clone());
     let image_wake_handle = handle.clone();
     let image_wake: rune::Waker = Arc::new(move || {
         image_wake_handle.wake();
@@ -170,6 +174,8 @@ pub fn start(handle: AppHandle<AppUiState>) {
             tray_rx,
             playback,
             preview,
+            video_audio,
+            video_audio_track: None,
             preview_file: None,
             preview_playing: false,
             audio_speed: 1.0,
@@ -187,9 +193,12 @@ pub fn start(handle: AppHandle<AppUiState>) {
         });
     });
 
+    let video_wake = wake.clone();
     handle.update(move |s: &mut AppUiState, _tx| {
         s.image_cache = Some(rune::ImageCache::new(image_wake));
         s.media_cache_dir = Some(ui_cache_dir.clone());
+        s.video_waker = Some(video_wake.clone());
+        s.video_playback.set_waker(video_wake.clone());
         if let Some(app_bridge) = app_bridge {
             s.bridge = Some(app_bridge);
             s.dispatch(UiCommand::Connect);
@@ -237,6 +246,7 @@ pub fn poll(s: &mut AppUiState, t: f64, tx: &mut Tx) -> bool {
     changed |= s.expire_highlight(t, tx);
     changed |= s.poll_status_viewer(t, tx);
     changed |= s.poll_active_call(t, tx);
+    changed |= s.poll_video_playback(t, tx);
     changed |= s.lightbox_waiting.get();
     changed |= with_runtime(|rt| rt.poll(s, tx)).unwrap_or(false);
     apply_view_requests(s, tx);
@@ -341,6 +351,8 @@ fn shutdown(s: &mut AppUiState) {
         rt.shut_down = true;
         rt.playback.stop();
         rt.preview.stop();
+        rt.video_audio.stop();
+        rt.video_audio_track = None;
         if let Some(path) = rt.preview_file.take() {
             let _ = std::fs::remove_file(path);
         }
@@ -363,6 +375,7 @@ impl DesktopRuntime {
         changed |= self.drain_notifications(s);
         changed |= self.drain_tray(s, tx);
         changed |= self.sync_playback(s, tx);
+        changed |= self.sync_video_audio(s, tx);
         changed |= self.sync_recording(s, tx);
         self.sync_typing(s, tx);
 
@@ -692,6 +705,85 @@ impl DesktopRuntime {
         }
     }
 
+    fn stop_video_audio(&mut self) -> bool {
+        let had_track = self.video_audio_track.take().is_some();
+        if had_track {
+            self.video_audio.stop();
+        }
+        had_track
+    }
+
+    fn sync_video_audio(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
+        if s.recording_voice {
+            return self.stop_video_audio();
+        }
+        let Some(status) = s.video_playback.status() else {
+            return self.stop_video_audio();
+        };
+        if !status.playing || status.muted || !status.has_audio {
+            return self.stop_video_audio();
+        }
+        let Some(audio_path) = s.video_playback.audio_path().map(PathBuf::from) else {
+            return self.stop_video_audio();
+        };
+        let matches = self.video_audio_track.as_ref().is_some_and(|(c, m, p)| {
+            c == &status.chat_id && m == &status.message_id && p == &audio_path
+        });
+        if !matches {
+            self.video_audio.stop();
+            if let Err(error) =
+                self.video_audio
+                    .play(status.chat_id.clone(), status.message_id.clone(), &audio_path)
+            {
+                tracing::warn!(%error, "video audio playback failed");
+                self.video_audio_track = None;
+                s.video_playback.set_muted(true);
+                return true;
+            }
+            self.video_audio_track = Some((
+                status.chat_id.clone(),
+                status.message_id.clone(),
+                audio_path,
+            ));
+            if status.duration_secs > 0.0 && status.position_secs > 0.0 {
+                let progress = (status.position_secs / status.duration_secs).clamp(0.0, 1.0) as f32;
+                self.video_audio.seek(progress);
+            }
+            tx.wake_after(PLAYBACK_TICK);
+            return true;
+        }
+        if self.video_audio.is_ended()
+            && status.position_secs + 0.25 < status.duration_secs
+            && status.duration_secs > 0.0
+        {
+            let progress = (status.position_secs / status.duration_secs).clamp(0.0, 1.0) as f32;
+            self.video_audio.stop();
+            if let Err(error) =
+                self.video_audio
+                    .play(status.chat_id.clone(), status.message_id.clone(), &audio_path)
+            {
+                tracing::warn!(%error, "video audio playback failed");
+                self.video_audio_track = None;
+                s.video_playback.set_muted(true);
+                return true;
+            }
+            self.video_audio.seek(progress);
+        } else if let Some(audio) = self.video_audio.status()
+            && status.duration_secs > 0.0
+        {
+            let drift = (f64::from(audio.position_secs) - status.position_secs).abs();
+            if drift > 0.45 {
+                let progress =
+                    (status.position_secs / status.duration_secs).clamp(0.0, 1.0) as f32;
+                self.video_audio.seek(progress);
+            }
+        }
+        if status.playing {
+            tx.wake_after(PLAYBACK_TICK);
+        }
+        false
+    }
+
     fn sync_recording(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
         if self.recorder.is_recording()
             && (!s.window_visible || s.active_chat != self.recording_chat)
@@ -848,6 +940,7 @@ impl DesktopRuntime {
 
     fn start_recording(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
         self.clear_playing(s);
+        s.stop_video_playback();
         self.clear_recording_preview(s);
         s.reset_recording_state();
         let Some(chat) = s.active_chat.clone() else {

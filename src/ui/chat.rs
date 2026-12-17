@@ -1216,6 +1216,24 @@ fn message_row_version(
         (s.audio_position_secs as u32).hash(&mut h);
         ((s.audio_progress * 40.0) as u32).hash(&mut h);
     }
+    let video_active = s
+        .video_playback
+        .is_active_for(&msg.chat_id, &msg.id);
+    video_active.hash(&mut h);
+    if video_active && let Some(status) = s.video_playback.status() {
+        status.playing.hash(&mut h);
+        status.muted.hash(&mut h);
+        status.frame_index.hash(&mut h);
+        ((status.progress.clamp(0.0, 1.0) * 100.0) as u32).hash(&mut h);
+    }
+    s.video_is_loading(&msg.chat_id, &msg.id).hash(&mut h);
+    match s.inline_gif_cache.preview_image(&msg.chat_id, &msg.id) {
+        Some(image) => {
+            true.hash(&mut h);
+            image.id().hash(&mut h);
+        }
+        None => false.hash(&mut h),
+    }
     ctx.theme.dark.hash(&mut h);
     ctx.scale.to_bits().hash(&mut h);
     (ctx.pane_px.round() as i32).hash(&mut h);

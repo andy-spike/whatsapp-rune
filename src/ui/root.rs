@@ -9,7 +9,7 @@ pub use crate::ui::nav_rail::NAV_RAIL_WIDTH;
 use crate::ui::{
     active_call, calls, channels, chat, communities, composer, contacts, gallery, group_admin,
     info_drawer, labels, linking, media, menus, profile, rich_cards, search, settings, sidebar,
-    starred, status,
+    starred, status, video_player,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -168,6 +168,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     gallery::security_code_overlay(s, t, &mut layer);
     let (win_w, win_h) = cx.window_size();
     media::lightbox_overlay(s, t, [win_w, win_h], &mut layer);
+    video_player::video_lightbox_overlay(s, t, [win_w, win_h], &mut layer);
     rich_cards::overlays(s, t, &mut layer);
     group_admin::overlays(s, t, &mut layer);
     channels::overlays(s, t, &mut layer);
@@ -389,6 +390,8 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         channels::close_delete_channel(s);
     } else if s.participant_menu.is_some() {
         s.participant_menu = None;
+    } else if s.video_lightbox.is_some() {
+        video_player::close_video_lightbox(s);
     } else if s.lightbox.is_some() {
         media::close_lightbox(s);
     } else if s.gallery.is_some() {
@@ -518,6 +521,16 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             Key::Right => {
                 let _ = media::step_lightbox(s, 1);
+                return true;
+            }
+            _ => {}
+        }
+    }
+
+    if s.video_lightbox.is_some() && !primary && !m.alt {
+        match &ev.key {
+            Key::Text(value) if value == " " => {
+                s.toggle_video_lightbox_playback();
                 return true;
             }
             _ => {}
@@ -1437,5 +1450,88 @@ mod tests {
         assert!(close_topmost_overlay(&mut s));
         assert!(s.confirm_delete_channel.is_none());
         assert!(!s.has_blocking_modal());
+    }
+
+    #[test]
+    fn video_lightbox_space_toggles_and_escape_stops_playback() {
+        use crate::domain::{
+            MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind, ReceiptState, UserId,
+        };
+        use crate::media::DecodedFrame;
+        use crate::ui::state::VideoLightboxState;
+        let mut s = linked();
+        let chat_id = ChatId::new("1@s.whatsapp.net");
+        s.active_chat = Some(chat_id.clone());
+        s.has_more.insert(chat_id.clone(), false);
+        let path = std::path::PathBuf::from("clip.mp4");
+        let msg = MessageItem {
+            id: MessageId::new("vid"),
+            chat_id: chat_id.clone(),
+            sender_id: UserId::new(chat_id.as_str()),
+            sender_name: "Ada".into(),
+            outgoing: false,
+            timestamp: 1_000,
+            kind: MessageKind::Video {
+                media: MediaMeta {
+                    mime_type: "video/mp4".into(),
+                    local_path: Some(path.clone()),
+                    status: MediaStatus::Ready,
+                    ..MediaMeta::default()
+                },
+                caption: Some("Clip".into()),
+                duration_secs: Some(2),
+                gif_playback: false,
+            },
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Read,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+            mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            link_preview: None,
+        };
+        s.messages.insert(chat_id.clone(), vec![msg.clone()]);
+        let frame = DecodedFrame {
+            width: 2,
+            height: 2,
+            rgba: vec![200; 16],
+            delay_secs: 0.5,
+        };
+        s.video_playback
+            .load_decoded(
+                chat_id.clone(),
+                msg.id.clone(),
+                path.clone(),
+                false,
+                vec![frame.clone(), frame],
+                None,
+            )
+            .unwrap();
+        s.video_playback.set_muted(false);
+        s.video_playback.play();
+        s.open_video_lightbox(VideoLightboxState::for_message(&msg, path));
+        let mut rt = runtime(s);
+        assert!(has(&rt, "video-lightbox"));
+        assert!(has(&rt, "video-lb-toggle"));
+        assert!(has(&rt, "video-lb-seek"));
+        assert!(has(&rt, "video-lb-mute"));
+        assert!(has(&rt, "video-lb-save"));
+        assert!(has(&rt, "video-lb-open"));
+        assert!(has(&rt, "video-lb-close"));
+        assert!(rt.state.video_playback.is_playing());
+        key(&mut rt, Key::Text(" ".into()), Mods::default());
+        assert!(!rt.state.video_playback.is_playing());
+        key(&mut rt, Key::Text(" ".into()), Mods::default());
+        assert!(rt.state.video_playback.is_playing());
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(rt.state.video_lightbox.is_none());
+        assert!(!has(&rt, "video-lightbox"));
+        assert_eq!(rt.state.video_playback.status(), None);
     }
 }

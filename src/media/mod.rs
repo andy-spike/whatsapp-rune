@@ -5,6 +5,7 @@ pub mod cache;
 pub(crate) mod ogg;
 pub mod recorder;
 pub mod stickers;
+pub mod video;
 pub mod voip_audio;
 
 pub use audio::{AudioPlayback, PlaybackStatus};
@@ -18,6 +19,15 @@ pub use recorder::{
 pub use stickers::{
     StickerCatalog, base64_encode, is_webp, sticker_dimensions, sticker_filehash,
     sticker_filehash_of_path,
+};
+pub use video::{
+    DecodedAnimation, DecodedFrame, DecodedMedia, DecodedVideo, GIF_DEFAULT_DELAY_MS,
+    GIF_MAX_DELAY_MS, GIF_MAX_DIM, GIF_MAX_FRAMES, GIF_MIN_DELAY_MS, VIDEO_POSTER_DIR,
+    VIDEO_PREVIEW_FPS, VIDEO_PREVIEW_MAX_DIM, VIDEO_PREVIEW_MAX_FPS, VIDEO_PREVIEW_MAX_FRAMES,
+    VIDEO_PREVIEW_MAX_SECS, VideoAdvance, VideoDecodeJob, VideoDecodeOutcome, VideoPlayback,
+    VideoPlaybackStatus, VideoProbeInfo, decode_gif_frames, decode_video_preview,
+    extract_video_poster, normalize_gif_delay_ms, probe_video, scaled_dimensions,
+    spawn_video_decode, video_poster_cache_path,
 };
 pub use voip_audio::{
     VOIP_FRAME_MILLIS, VOIP_FRAME_SAMPLES, VOIP_SAMPLE_RATE, VoipAudioBridge, VoipAudioError,
@@ -42,6 +52,10 @@ pub enum MediaError {
     TooShort,
     #[error("couldn't encode audio: {0}")]
     Encode(String),
+    #[error("couldn't decode video: {0}")]
+    Video(String),
+    #[error("{0} is not available")]
+    VideoTool(String),
     #[error("this file type could run as a program, so its folder was opened instead")]
     UnsafeToOpen,
 }

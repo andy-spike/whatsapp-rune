@@ -110,6 +110,7 @@ pub(crate) fn previewable_avatar(
             }
             s.open_lightbox(LightboxState {
                 chat_id: chat.clone(),
+                message_id: None,
                 path: full,
                 fallback: Some(preview.clone()),
                 title: Some(name.clone()),

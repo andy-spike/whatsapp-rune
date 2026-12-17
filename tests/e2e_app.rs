@@ -12,7 +12,7 @@ use whatsapp_rune::desktop::classify_dropped_files;
 use whatsapp_rune::domain::{
     AppSettings, AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
     GroupParticipant, MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
-    ReceiptState, ThemePreference, UserId,
+    Reaction, ReceiptState, ThemePreference, UserId,
 };
 use whatsapp_rune::media::{MediaError, open_externally};
 use whatsapp_rune::storage::{ChatStore, SqliteChatStore};
@@ -26,6 +26,13 @@ use whatsapp_rune::whatsapp::{WorkerConfig, spawn_worker};
 const ADA: &str = "15551230001@s.whatsapp.net";
 const TEAM: &str = "120363025@g.us";
 const TIMEOUT: Duration = Duration::from_secs(10);
+const PNG_2X2: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x72, 0xB6, 0x0D,
+    0x24, 0x00, 0x00, 0x00, 0x10, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0,
+    0x1F, 0x0A, 0x21, 0x14, 0x00, 0x45, 0xCC, 0x07, 0xF9, 0x66, 0xCB, 0xFF, 0x39, 0x00, 0x00, 0x00,
+    0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
 
 struct TempDir(PathBuf);
 
@@ -758,6 +765,7 @@ fn escape_closes_one_layer_at_a_time() {
         });
         s.lightbox = Some(LightboxState {
             chat_id: ChatId::new(ADA),
+            message_id: None,
             path: photo.clone(),
             fallback: None,
             title: None,
@@ -785,6 +793,231 @@ fn escape_closes_one_layer_at_a_time() {
         assert_eq!(open(&rt.state), expected, "after {closed} Escape presses");
     }
     assert_eq!(rt.state.active_chat, Some(ChatId::new(ADA)));
+}
+
+#[test]
+fn reaction_details_filter_and_remove_own_and_full_picker_reacts() {
+    const BOB: &str = "15551230002@s.whatsapp.net";
+    const ME: &str = "15550000000@s.whatsapp.net";
+    let mut item = message(
+        ADA,
+        "react-msg",
+        1_700_000_150,
+        MessageKind::Text("nice".into()),
+    );
+    item.reactions = vec![
+        Reaction {
+            emoji: "👍".into(),
+            sender_id: UserId::new(ADA),
+            sender_name: Some("Ada".into()),
+        },
+        Reaction {
+            emoji: "👍".into(),
+            sender_id: UserId::new(BOB),
+            sender_name: Some("Bob".into()),
+        },
+        Reaction {
+            emoji: "❤️".into(),
+            sender_id: UserId::new(ME),
+            sender_name: Some("You".into()),
+        },
+    ];
+    let mut s = linked(vec![item]);
+    s.own_user_id = Some(UserId::new(ME));
+    s.select_chat(ChatId::new(ADA));
+    let mut rt = runtime(s);
+    commands(&mut rt);
+
+    click(&mut rt, "reaction/react-msg/👍");
+    assert_eq!(
+        rt.state.reaction_details_for,
+        Some((
+            ChatId::new(ADA),
+            MessageId::new("react-msg"),
+            Some("👍".into())
+        ))
+    );
+    assert!(has(&rt, "reaction-details"));
+    assert!(has(&rt, "reaction-filter/all"));
+    let visible_rows = |rt: &Runtime<AppUiState>| {
+        rt.elements()
+            .iter()
+            .filter(|e| !e.exiting)
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("reaction-detail/"))
+            })
+            .count()
+    };
+    assert_eq!(visible_rows(&rt), 2);
+
+    click(&mut rt, "reaction-filter/all");
+    assert_eq!(
+        rt.state.reaction_details_for.as_ref().map(|(_, _, emoji)| emoji.clone()),
+        Some(None)
+    );
+    assert_eq!(visible_rows(&rt), 3);
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.reaction_details_for.is_none());
+    click(&mut rt, "reaction/react-msg/👍");
+    click(&mut rt, "reaction-filter/all");
+    click(
+        &mut rt,
+        &format!("reaction-detail/react-msg/{ME}/❤️"),
+    );
+    assert_eq!(
+        commands(&mut rt),
+        [UiCommand::React {
+            chat: ChatId::new(ADA),
+            message_id: MessageId::new("react-msg"),
+            emoji: String::new(),
+        }]
+    );
+    assert!(rt.state.reaction_details_for.is_none());
+
+    rt.update(|s, _| s.open_reaction_picker(ChatId::new(ADA), MessageId::new("react-msg")));
+    settle(&mut rt);
+    click(&mut rt, "react-more");
+    assert!(rt.state.reaction_picker_expanded);
+    assert!(has(&rt, "reaction/emoji-grid"));
+    assert!(has(&rt, "reaction/emoji-search"));
+    let emoji_key = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key)
+        .find(|k| k.starts_with("reaction/emoji/"))
+        .expect("emoji grid cell");
+    click(&mut rt, &emoji_key);
+    assert!(rt.state.reaction_picker_for.is_none());
+    let picked = commands(&mut rt);
+    assert!(matches!(
+        picked.as_slice(),
+        [UiCommand::React { emoji, .. }] if !emoji.is_empty()
+    ));
+}
+
+#[test]
+fn lightbox_gallery_navigates_saves_and_copies_photos() {
+    let dir = TempDir::new();
+    let first_path = dir.file("first.png", PNG_2X2);
+    let second_path = dir.file("second.png", PNG_2X2);
+    let first = message(
+        ADA,
+        "img-1",
+        1_700_000_150,
+        MessageKind::Image {
+            media: ready_media(&first_path),
+            caption: Some("First".into()),
+        },
+    );
+    let second = message(
+        ADA,
+        "img-2",
+        1_700_000_170,
+        MessageKind::Image {
+            media: ready_media(&second_path),
+            caption: Some("Second".into()),
+        },
+    );
+    let between = text(ADA, "mid", 1_700_000_160, "between");
+    let mut s = linked(vec![first, between, second]);
+    s.select_chat(ChatId::new(ADA));
+    let cache = rune::ImageCache::new(Arc::new(|| {}));
+    let first_image = cache.file_scaled(&first_path, 1600.0, 2.0);
+    assert!(first_image.wait().is_ok());
+    s.pin_image(&first_image);
+    let second_image = cache.file_scaled(&second_path, 1600.0, 2.0);
+    assert!(second_image.wait().is_ok());
+    s.pin_image(&second_image);
+    s.image_cache = Some(cache);
+    let mut rt = runtime(s);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+
+    click(&mut rt, "media/img-1");
+    assert_eq!(
+        rt.state
+            .lightbox
+            .as_ref()
+            .and_then(|lb| lb.message_id.clone()),
+        Some(MessageId::new("img-1"))
+    );
+    assert!(has(&rt, "lightbox-counter"));
+    assert!(has(&rt, "lightbox-prev") && has(&rt, "lightbox-next"));
+
+    click(&mut rt, "lightbox-next");
+    assert_eq!(
+        rt.state
+            .lightbox
+            .as_ref()
+            .and_then(|lb| lb.message_id.clone()),
+        Some(MessageId::new("img-2"))
+    );
+    assert_eq!(
+        rt.state.lightbox.as_ref().map(|lb| lb.path.clone()),
+        Some(second_path.clone())
+    );
+    assert_eq!(
+        rt.state.lightbox.as_ref().and_then(|lb| lb.caption.clone()),
+        Some("Second".into())
+    );
+
+    rt.key(KeyEvent {
+        key: Key::Left,
+        mods: Mods::default(),
+    });
+    settle(&mut rt);
+    assert_eq!(
+        rt.state
+            .lightbox
+            .as_ref()
+            .and_then(|lb| lb.message_id.clone()),
+        Some(MessageId::new("img-1"))
+    );
+    rt.key(KeyEvent {
+        key: Key::Right,
+        mods: Mods::default(),
+    });
+    settle(&mut rt);
+    assert_eq!(
+        rt.state
+            .lightbox
+            .as_ref()
+            .and_then(|lb| lb.message_id.clone()),
+        Some(MessageId::new("img-2"))
+    );
+
+    let save_dest = dir.0.join("saved-copy.png");
+    click(&mut rt, "lightbox-save");
+    assert_eq!(
+        rt.file_dialog().map(|(kind, _)| kind),
+        Some(rune::FileDialogKind::Save)
+    );
+    rt.resolve_file_dialog(Some(save_dest.clone())).unwrap();
+    settle(&mut rt);
+    assert_eq!(std::fs::read(&save_dest).unwrap(), PNG_2X2);
+    assert!(
+        rt.state
+            .toasts
+            .iter()
+            .any(|toast| !toast.is_error && toast.message.contains("saved"))
+    );
+
+    rt.state.toasts.clear();
+    click(&mut rt, "lightbox-copy");
+    settle(&mut rt);
+    let copied = clipboard
+        .content()
+        .and_then(|content| content.image().map(|image| image.png().to_vec()));
+    assert!(copied.is_some_and(|png| !png.is_empty()));
+    assert!(
+        rt.state
+            .toasts
+            .iter()
+            .any(|toast| !toast.is_error && toast.message.contains("copied"))
+    );
 }
 
 #[test]

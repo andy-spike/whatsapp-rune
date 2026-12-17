@@ -296,8 +296,10 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         s.confirm_delete_for_everyone = None;
     } else if s.context_menu.is_some() {
         s.context_menu = None;
+    } else if s.reaction_details_for.is_some() {
+        s.close_reaction_details();
     } else if s.reaction_picker_for.is_some() {
-        s.reaction_picker_for = None;
+        s.close_reaction_picker();
     } else if s.forward_dialog.is_some() {
         s.forward_dialog = None;
     } else if s.quick_switcher_open {
@@ -369,6 +371,20 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+
+    if s.lightbox.is_some() && !primary && !m.alt {
+        match ev.key {
+            Key::Left => {
+                let _ = media::step_lightbox(s, -1);
+                return true;
+            }
+            Key::Right => {
+                let _ = media::step_lightbox(s, 1);
+                return true;
+            }
+            _ => {}
+        }
     }
 
     if s.has_blocking_modal() {

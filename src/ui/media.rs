@@ -1,10 +1,16 @@
 use std::path::{Path, PathBuf};
 
 use rune::tok::TextStyle;
-use rune::{Color, El, Icon, Image, LoopSpec, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Spinner, Stage, glyphs};
+use rune::{
+    Color, Cursor, El, FileDialogOptions, Icon, Image, Key, KeyEvent, LoopSpec, ScrollSpec,
+    SurfaceFit, Tx, col, el, icon, row, text,
+};
+use rune_kit::{
+    Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Spinner, Stage, glyphs,
+};
 
-use crate::domain::{MediaMeta, MediaStatus, MessageItem, MessageKind};
+use crate::bridge::UiCommand;
+use crate::domain::{ChatId, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{
     DOCUMENT_ICON, DOWNLOAD_ICON, IMAGE_ICON, MESSAGE_TEXT, MentionLabel, PAUSE_ICON, PLAY_ICON, RETRY_ICON,
@@ -28,6 +34,10 @@ const TIMER: TextStyle = TextStyle::new(15.0, 500.0);
 
 pub const LIGHTBOX_KEY: &str = "lightbox";
 pub const LIGHTBOX_OPEN_KEY: &str = "lightbox-open";
+pub const LIGHTBOX_SAVE_KEY: &str = "lightbox-save";
+pub const LIGHTBOX_COPY_KEY: &str = "lightbox-copy";
+pub const LIGHTBOX_PREV_KEY: &str = "lightbox-prev";
+pub const LIGHTBOX_NEXT_KEY: &str = "lightbox-next";
 pub const VOICE_BAR_KEY: &str = "voice-bar";
 pub const VOICE_CANCEL_KEY: &str = "voice-cancel";
 pub const VOICE_SEND_KEY: &str = "voice-send";
@@ -108,17 +118,42 @@ pub fn rich_media_body_scaled(
         MessageKind::Text(body) | MessageKind::System(body) => {
             formatted_body(t, body, &mention_labels(s, msg))
         }
-        MessageKind::Unavailable => row()
-            .key(format!("unavailable/{}", msg.id))
-            .gap(6.0)
-            .center_y()
-            .child(icon(&rune_kit::glyphs::CLOCK, 14.0).color(t.text_secondary))
-            .child(
-                text(crate::domain::UNAVAILABLE_TEXT)
-                    .font(typo::BODY.italic())
-                    .color(t.text_secondary)
-                    .wrap(),
-            ),
+        MessageKind::Unavailable => {
+            let chat = msg.chat_id.clone();
+            let message_id = msg.id.clone();
+            row()
+                .key(format!("unavailable/{}", msg.id))
+                .gap(6.0)
+                .center_y()
+                .child(icon(&rune_kit::glyphs::CLOCK, 14.0).color(t.text_secondary))
+                .child(
+                    text(crate::domain::UNAVAILABLE_TEXT)
+                        .font(typo::BODY.italic())
+                        .color(t.text_secondary)
+                        .wrap(),
+                )
+                .child(
+                    el().key(format!("unavailable-retry/{}", msg.id))
+                        .px(6.0)
+                        .py(2.0)
+                        .radius(6.0)
+                        .role("button")
+                        .label("Retry")
+                        .help("Ask your phone for this message again")
+                        .focusable(true)
+                        .press_on_return()
+                        .cursor(Cursor::Pointer)
+                        .hover(t.tok.hover)
+                        .press(t.tok.press)
+                        .child(text("Retry").font(typo::CAPTION_STRONG).color(t.accent))
+                        .on_press(move |s: &mut AppUiState| {
+                            s.dispatch(UiCommand::RetryPlaceholder {
+                                chat: chat.clone(),
+                                message_id: message_id.clone(),
+                            });
+                        }),
+                )
+        }
     }
 }
 
@@ -1001,22 +1036,194 @@ fn lightbox_status(t: &WhatsAppTheme, size: [f32; 2], label: &str, busy: bool) -
     )
 }
 
-fn lightbox_footer(t: &WhatsAppTheme, path: &Path) -> El {
+fn gallery_entry(
+    s: &AppUiState,
+    msg: &MessageItem,
+) -> Option<(MessageId, PathBuf, Option<String>)> {
+    if msg.deleted {
+        return None;
+    }
+    let MessageKind::Image { media, caption } = &msg.kind else {
+        return None;
+    };
+    let path = ready_path(s, media)?.clone();
+    Some((msg.id.clone(), path, caption.clone()))
+}
+
+fn gallery_entries(s: &AppUiState, chat_id: &ChatId) -> Vec<(MessageId, PathBuf, Option<String>)> {
+    s.messages
+        .get(chat_id)
+        .map(|list| list.iter().filter_map(|msg| gallery_entry(s, msg)).collect())
+        .unwrap_or_default()
+}
+
+pub(crate) fn lightbox_gallery_position(
+    s: &AppUiState,
+    lb: &LightboxState,
+) -> Option<(usize, usize)> {
+    let id = lb.message_id.as_ref()?;
+    let entries = gallery_entries(s, &lb.chat_id);
+    let index = entries.iter().position(|(message_id, _, _)| message_id == id)?;
+    Some((index + 1, entries.len()))
+}
+
+pub(crate) fn step_lightbox(s: &mut AppUiState, delta: isize) -> bool {
+    let Some((chat_id, current_id)) = s.lightbox.as_ref().and_then(|lb| {
+        let message_id = lb.message_id.clone()?;
+        Some((lb.chat_id.clone(), message_id))
+    }) else {
+        return false;
+    };
+    let entries = gallery_entries(s, &chat_id);
+    if entries.len() < 2 {
+        return false;
+    }
+    let Some(index) = entries
+        .iter()
+        .position(|(message_id, _, _)| message_id == &current_id)
+    else {
+        return false;
+    };
+    let target = (index as isize + delta).rem_euclid(entries.len() as isize) as usize;
+    let Some((next_id, path, caption)) = entries.into_iter().nth(target) else {
+        return false;
+    };
+    let Some(msg) = s.message(&chat_id, &next_id).cloned() else {
+        return false;
+    };
+    let mut state = LightboxState::for_message(&msg, path, caption);
+    if let Some(size) = displayed_dimensions(&state.path) {
+        state.natural = Some(size);
+    }
+    s.open_lightbox(state);
+    true
+}
+
+fn lightbox_key_nav(s: &mut AppUiState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    let m = ev.mods;
+    if m.cmd || m.ctrl || m.alt {
+        return false;
+    }
+    match ev.key {
+        Key::Left => {
+            let _ = step_lightbox(s, -1);
+            true
+        }
+        Key::Right => {
+            let _ = step_lightbox(s, 1);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn lightbox_footer(
+    t: &WhatsAppTheme,
+    path: &Path,
+    copy_image: Option<Image>,
+    position: Option<(usize, usize)>,
+) -> El {
     let open_path = path.to_path_buf();
-    row()
+    let copy_button = Button::new("Copy image")
+        .variant(ButtonVariant::Ghost)
+        .on_press_tx(move |s: &mut AppUiState, tx: &mut Tx| {
+            let Some(image) = copy_image.clone() else {
+                s.push_toast("This photo isn't ready to copy yet", true);
+                return;
+            };
+            tx.copy_image_then(&image, |s: &mut AppUiState, result, _tx| match result {
+                Ok(()) => s.push_toast("Image copied", false),
+                Err(error) => s.push_toast(format!("Couldn't copy image: {error}"), true),
+            });
+        })
+        .build(&t.kit);
+    let save_source = path.to_path_buf();
+    let save_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "photo".to_owned());
+    let save_button = Button::new("Save as…")
+        .variant(ButtonVariant::Ghost)
+        .on_press_tx(move |_s: &mut AppUiState, tx: &mut Tx| {
+            let source = save_source.clone();
+            let options = FileDialogOptions {
+                title: "Save image".into(),
+                file_name: Some(save_name.clone()),
+                ..FileDialogOptions::default()
+            }
+            .filter("Images", &["png", "jpg", "jpeg", "webp", "gif"]);
+            tx.save_file(options, move |s: &mut AppUiState, result, _tx| match result {
+                Ok(Some(dest)) => {
+                    if dest == source {
+                        s.push_toast("Choose a different file name or folder", true);
+                        return;
+                    }
+                    match std::fs::copy(&source, &dest) {
+                        Ok(_) => s.push_toast("Image saved", false),
+                        Err(error) => {
+                            s.push_toast(format!("Couldn't save image: {error}"), true);
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => s.push_toast(format!("Couldn't save image: {error}"), true),
+            });
+        })
+        .build(&t.kit);
+    let open_button = Button::new("Open in app")
+        .variant(ButtonVariant::Ghost)
+        .icon(&OPEN_EXTERNAL_ICON)
+        .on_press(move |s: &mut AppUiState| open_external(s, &open_path))
+        .build(&t.kit);
+
+    let mut footer = row()
         .key("lightbox-footer")
         .w_full()
         .center_y()
-        .child(el().grow(1.0))
-        .child(
-            el().key(LIGHTBOX_OPEN_KEY).child(
-                Button::new("Open in app")
-                    .variant(ButtonVariant::Ghost)
-                    .icon(&OPEN_EXTERNAL_ICON)
-                    .on_press(move |s: &mut AppUiState| open_external(s, &open_path))
-                    .build(&t.kit),
-            ),
-        )
+        .gap(6.0);
+    if let Some((index, total)) = position.filter(|(_, total)| *total > 1) {
+        footer = footer
+            .child(
+                el().key("lightbox-counter").px(8.0).child(
+                    text(format!("{index} / {total}"))
+                        .font(META)
+                        .color(t.text_secondary),
+                ),
+            )
+            .child(el().grow(1.0))
+            .child(
+                el().key(LIGHTBOX_PREV_KEY).child(
+                    IconButton::new(&glyphs::CHEVRON_LEFT)
+                        .variant(IconButtonVariant::GhostMuted)
+                        .label("Previous photo")
+                        .help("Previous photo")
+                        .on_press(|s: &mut AppUiState| {
+                            let _ = step_lightbox(s, -1);
+                        })
+                        .build(&t.kit),
+                ),
+            )
+            .child(
+                el().key(LIGHTBOX_NEXT_KEY).child(
+                    IconButton::new(&glyphs::CHEVRON_RIGHT)
+                        .variant(IconButtonVariant::GhostMuted)
+                        .label("Next photo")
+                        .help("Next photo")
+                        .on_press(|s: &mut AppUiState| {
+                            let _ = step_lightbox(s, 1);
+                        })
+                        .build(&t.kit),
+                ),
+            );
+    } else {
+        footer = footer.child(el().grow(1.0));
+    }
+    footer
+        .child(el().key(LIGHTBOX_COPY_KEY).child(copy_button))
+        .child(el().key(LIGHTBOX_SAVE_KEY).child(save_button))
+        .child(el().key(LIGHTBOX_OPEN_KEY).child(open_button))
+        .on_key_preview(lightbox_key_nav)
 }
 
 pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], layer: &mut Vec<El>) {
@@ -1057,6 +1264,11 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], lay
         (None, _) => [640.0, 480.0],
     };
     let size = lightbox_stage_size(natural, window, caption);
+    let copy_image = match &image {
+        LightboxImage::Ready(image) | LightboxImage::Placeholder(image) => Some(image.clone()),
+        LightboxImage::Loading | LightboxImage::Failed => None,
+    };
+    let position = lightbox_gallery_position(s, lb);
     let body = match image {
         LightboxImage::Ready(image) | LightboxImage::Placeholder(image) => Stage::new(
             |s: &mut AppUiState| &mut s.lightbox_zoom,
@@ -1078,8 +1290,15 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], lay
         .width(size[0])
         .fit()
         .layer_margin(32.0)
-        .child(el().key("lightbox-body").size(size[0], size[1]).child(body))
-        .footer(lightbox_footer(t, shown_path))
+        .child(
+            el().key("lightbox-body")
+                .size(size[0], size[1])
+                .focusable(true)
+                .autofocus()
+                .on_key_preview(lightbox_key_nav)
+                .child(body),
+        )
+        .footer(lightbox_footer(t, shown_path, copy_image, position))
         .on_close(close_lightbox);
     if let Some(caption) = caption {
         dialog = dialog.child(lightbox_caption_section(t, caption, size[0]));

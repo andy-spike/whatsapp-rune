@@ -3,13 +3,15 @@ use std::io::{Seek, SeekFrom, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use whatsapp_rust::download::{DownloadLimits, DownloadWriter, Downloadable};
+use whatsapp_rust::download::{DownloadLimits, DownloadParams, DownloadWriter, Downloadable};
 use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
+use whatsapp_rust::types::message::{MessageInfo, MessageSource};
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::{
-    ClearChatOptions, EditRequest, GroupHierarchy, Jid, MessageRef, ProfilePictureLookup,
-    ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType, StarredMessages,
+    ClearChatOptions, EditRequest, GroupHierarchy, Jid, MediaRetryResult, MediaReuploadRequest,
+    MessageRef, ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget,
+    ProfilePictureType, StarredMessages,
     SubgroupKind,
 };
 
@@ -548,6 +550,77 @@ pub async fn react(
     };
     if core.checked(core.store.set_reaction(&chat, &id, &reaction)) == Some(true) {
         core.emit_message(&chat, &id);
+    }
+}
+
+fn placeholder_message_info(
+    core: &Core,
+    chat: &ChatId,
+    message: &MessageItem,
+) -> Result<MessageInfo, String> {
+    let chat_jid = jid_of(chat.as_str())?;
+    let is_group = chat_jid.is_group();
+    let sender_jid = if message.outgoing {
+        let own = core.own();
+        own.pn
+            .as_deref()
+            .or(own.lid.as_deref())
+            .and_then(jid::parse)
+            .or_else(|| jid::parse(message.sender_id.as_str()))
+            .unwrap_or_else(|| chat_jid.clone())
+    } else {
+        jid::parse(&core.wire_sender(message))
+            .or_else(|| jid::parse(message.sender_id.as_str()))
+            .unwrap_or_else(|| chat_jid.clone())
+    };
+    Ok(MessageInfo {
+        source: MessageSource {
+            chat: chat_jid,
+            sender: sender_jid,
+            is_from_me: message.outgoing,
+            is_group,
+            ..MessageSource::default()
+        },
+        id: message.id.as_str().to_owned().into(),
+        push_name: message.sender_name.clone().into(),
+        timestamp: whatsapp_rust::time::from_secs_or_now(message.timestamp),
+        ..MessageInfo::default()
+    })
+}
+
+pub async fn retry_placeholder(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    id: MessageId,
+) {
+    let chat = core.resolve_merged(&chat);
+    let Some(message) = core
+        .get_message(&chat, &id)
+        .filter(|m| m.kind == MessageKind::Unavailable)
+    else {
+        return;
+    };
+    let Some(client) = client else {
+        return offline(&core, &chat, "request this message again");
+    };
+    if !client.is_socket_connected() {
+        return offline(&core, &chat, "request this message again");
+    }
+    let info = match placeholder_message_info(&core, &chat, &message) {
+        Ok(info) => Arc::new(info),
+        Err(error) => {
+            return core.error(
+                Some(chat),
+                format!("Could not request this message again: {error}"),
+            );
+        }
+    };
+    if let Err(error) = client.retry_pdo_placeholder_resend_request(&info).await {
+        core.error(
+            Some(chat),
+            format!("Could not request this message again: {error}"),
+        );
     }
 }
 
@@ -1300,6 +1373,115 @@ pub fn mark_downloading(core: &Core, chat: &ChatId, id: &MessageId, auto: bool) 
     media_status(core, &chat, id, MediaStatus::Downloading(0.0), None);
 }
 
+fn patch_media_direct_path(message: &mut wa::Message, direct_path: &str) -> bool {
+    if let Some(image) = message.image_message.as_option_mut() {
+        image.direct_path = Some(direct_path.to_owned());
+        image.url = None;
+        image.static_url = None;
+        return true;
+    }
+    if let Some(video) = message.video_message.as_option_mut() {
+        video.direct_path = Some(direct_path.to_owned());
+        video.url = None;
+        video.static_url = None;
+        return true;
+    }
+    if let Some(video) = message.ptv_message.as_option_mut() {
+        video.direct_path = Some(direct_path.to_owned());
+        video.url = None;
+        video.static_url = None;
+        return true;
+    }
+    if let Some(audio) = message.audio_message.as_option_mut() {
+        audio.direct_path = Some(direct_path.to_owned());
+        audio.url = None;
+        return true;
+    }
+    if let Some(document) = message.document_message.as_option_mut() {
+        document.direct_path = Some(direct_path.to_owned());
+        document.url = None;
+        return true;
+    }
+    if let Some(sticker) = message.sticker_message.as_option_mut() {
+        sticker.direct_path = Some(direct_path.to_owned());
+        sticker.url = None;
+        return true;
+    }
+    false
+}
+
+fn reupload_download_params(
+    source: &dyn Downloadable,
+    direct_path: String,
+    media_key: &[u8; 32],
+) -> Result<DownloadParams, String> {
+    let file_sha256 = source.file_sha256().ok_or("The file hash is missing")?;
+    let file_length = source.file_length().unwrap_or(0);
+    DownloadParams::reupload(
+        direct_path,
+        media_key,
+        file_sha256,
+        file_length,
+        source.app_info(),
+    )
+    .map_err(|error| error.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn recover_media_once(
+    core: &Arc<Core>,
+    client: &Client,
+    chat: &ChatId,
+    message: &MessageItem,
+    raw: &mut wa::Message,
+    path: &std::path::Path,
+    media: &MediaMeta,
+    cap: u64,
+    timeout: Duration,
+) -> Result<(), String> {
+    let media_key = {
+        let source = downloadable(raw).ok_or("The file is no longer available")?;
+        let key = source.media_key().ok_or("The media key is missing")?;
+        let key: [u8; 32] = key.try_into().map_err(|_| "The media key is invalid")?;
+        key
+    };
+    let target = Target::of(core, message)?;
+    let target = target.as_ref()?;
+    let request = MediaReuploadRequest {
+        target,
+        media_key: &media_key,
+    };
+    let result = client
+        .media_reupload()
+        .request(&request)
+        .await
+        .map_err(|error| format!("Media reupload failed: {error}"))?;
+    let direct_path = match result {
+        MediaRetryResult::Success { direct_path, .. } => direct_path,
+        MediaRetryResult::NotFound => return Err("Media is no longer available".to_owned()),
+        MediaRetryResult::DecryptionError => {
+            return Err("The re-uploaded media could not be decrypted".to_owned());
+        }
+        MediaRetryResult::GeneralError => {
+            return Err("The phone could not re-upload the media".to_owned());
+        }
+    };
+    if direct_path.is_empty() {
+        return Err("The phone returned no media path".to_owned());
+    }
+    let params = {
+        let source = downloadable(raw).ok_or("The file is no longer available")?;
+        reupload_download_params(source, direct_path.clone(), &media_key)?
+    };
+    if !patch_media_direct_path(raw, &direct_path) {
+        return Err("The message has no downloadable media".to_owned());
+    }
+    let encoded = whatsapp_rust::waproto::protobuf::Message::encode_to_vec(&*raw);
+    let _ = core.checked(core.store.set_raw_message(chat, &message.id, &encoded));
+    let writer = ProgressWriter::new(core, chat, &message.id, media, path)?;
+    fetch_to(client, &params, writer, path, cap, timeout).await
+}
+
 pub async fn download(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
@@ -1344,14 +1526,28 @@ pub async fn download(
     };
     let result = async {
         let client = client.ok_or(NOT_CONNECTED)?;
-        let raw = raw_message(&core, &chat, &id).ok_or("The file is no longer available")?;
+        let mut raw = raw_message(&core, &chat, &id)
+            .ok_or("The file is no longer available")?
+            .into_base_message();
         tokio::fs::create_dir_all(&core.media_dir)
             .await
             .map_err(|e| e.to_string())?;
         if !path.is_file() {
             let source = downloadable(&raw).ok_or("The file is no longer available")?;
             let writer = ProgressWriter::new(&core, &chat, &id, media, &path)?;
-            fetch_to(&client, source, writer, &path, cap, timeout).await?;
+            if let Err(error) = fetch_to(&client, source, writer, &path, cap, timeout).await {
+                match recover_media_once(
+                    &core, &client, &chat, &message, &mut raw, &path, media, cap, timeout,
+                )
+                .await
+                {
+                    Ok(()) => {}
+                    Err(recovery) => {
+                        tracing::debug!(%recovery, "media reupload recovery failed");
+                        return Err(error);
+                    }
+                }
+            }
         }
         if let Some(sound_path) = sound_path.as_ref().filter(|p| !p.is_file()) {
             let source = sticker_sound(&raw).ok_or("The sound is no longer available")?;
@@ -1799,5 +1995,221 @@ mod progress_tests {
         assert!((progress[0] - 0.03).abs() < 1e-6);
         assert!((progress[1] - 0.06).abs() < 1e-6);
         assert!(progress.windows(2).all(|pair| pair[1] > pair[0]));
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use crate::bridge;
+    use crate::storage::{ChatStore, SqliteChatStore};
+    use whatsapp_rust::waproto::protobuf::MessageField;
+
+    #[test]
+    fn patch_media_direct_path_updates_every_downloadable_message_kind() {
+        let mut image = wa::message::ImageMessage::default();
+        image.direct_path = Some("/old".into());
+        image.url = Some("https://old".into());
+        image.static_url = Some("https://static".into());
+        image.media_key = Some(vec![7; 32]);
+        image.file_sha256 = Some(vec![3; 32]);
+        image.file_length = Some(42);
+        let mut message = wa::Message::default();
+        message.image_message = MessageField::some(image);
+        assert!(patch_media_direct_path(&mut message, "/fresh"));
+        let image = message.image_message.as_option().unwrap();
+        assert_eq!(image.direct_path.as_deref(), Some("/fresh"));
+        assert_eq!(image.url, None);
+        assert_eq!(image.static_url, None);
+        assert_eq!(image.media_key.as_deref(), Some(&[7u8; 32][..]));
+        assert_eq!(image.file_length, Some(42));
+
+        let mut video = wa::message::VideoMessage::default();
+        video.direct_path = Some("/old".into());
+        video.url = Some("https://old".into());
+        video.static_url = Some("https://static".into());
+        let mut message = wa::Message::default();
+        message.video_message = MessageField::some(video);
+        assert!(patch_media_direct_path(&mut message, "/fresh"));
+        let video = message.video_message.as_option().unwrap();
+        assert_eq!(video.direct_path.as_deref(), Some("/fresh"));
+        assert_eq!(video.url, None);
+        assert_eq!(video.static_url, None);
+
+        let mut ptv = wa::message::VideoMessage::default();
+        ptv.direct_path = Some("/old".into());
+        ptv.url = Some("https://old".into());
+        ptv.static_url = Some("https://static".into());
+        let mut message = wa::Message::default();
+        message.ptv_message = MessageField::some(ptv);
+        assert!(patch_media_direct_path(&mut message, "/fresh"));
+        let ptv = message.ptv_message.as_option().unwrap();
+        assert_eq!(ptv.direct_path.as_deref(), Some("/fresh"));
+        assert_eq!(ptv.url, None);
+        assert_eq!(ptv.static_url, None);
+
+        let mut audio = wa::message::AudioMessage::default();
+        audio.direct_path = Some("/old".into());
+        audio.url = Some("https://old".into());
+        let mut message = wa::Message::default();
+        message.audio_message = MessageField::some(audio);
+        assert!(patch_media_direct_path(&mut message, "/fresh"));
+        let audio = message.audio_message.as_option().unwrap();
+        assert_eq!(audio.direct_path.as_deref(), Some("/fresh"));
+        assert_eq!(audio.url, None);
+
+        let mut document = wa::message::DocumentMessage::default();
+        document.direct_path = Some("/old".into());
+        document.url = Some("https://old".into());
+        let mut message = wa::Message::default();
+        message.document_message = MessageField::some(document);
+        assert!(patch_media_direct_path(&mut message, "/fresh"));
+        let document = message.document_message.as_option().unwrap();
+        assert_eq!(document.direct_path.as_deref(), Some("/fresh"));
+        assert_eq!(document.url, None);
+
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.direct_path = Some("/old".into());
+        sticker.url = Some("https://old".into());
+        let mut message = wa::Message::default();
+        message.sticker_message = MessageField::some(sticker);
+        assert!(patch_media_direct_path(&mut message, "/fresh"));
+        let sticker = message.sticker_message.as_option().unwrap();
+        assert_eq!(sticker.direct_path.as_deref(), Some("/fresh"));
+        assert_eq!(sticker.url, None);
+
+        let mut text = wa::Message::text("no media");
+        assert!(!patch_media_direct_path(&mut text, "/fresh"));
+    }
+
+    #[test]
+    fn reupload_params_skip_stale_ciphertext_hash_and_keep_plaintext_integrity() {
+        let mut image = wa::message::ImageMessage::default();
+        image.direct_path = Some("/old".into());
+        image.media_key = Some(vec![9; 32]);
+        image.file_sha256 = Some(vec![4; 32]);
+        image.file_enc_sha256 = Some(vec![8; 32]);
+        image.file_length = Some(123);
+        let mut message = wa::Message::default();
+        message.image_message = MessageField::some(image);
+        let source = downloadable(&message).unwrap();
+        let params =
+            reupload_download_params(source, "/fresh".into(), &[9; 32]).unwrap();
+        assert_eq!(params.direct_path(), Some("/fresh"));
+        assert_eq!(params.media_key(), Some(&[9u8; 32][..]));
+        assert_eq!(params.file_sha256(), Some(&[4u8; 32][..]));
+        assert_eq!(params.file_length(), Some(123));
+        assert!(!params.requires_encrypted_hash());
+
+        let mut incomplete = wa::message::ImageMessage::default();
+        incomplete.media_key = Some(vec![9; 32]);
+        incomplete.file_length = Some(123);
+        let mut message = wa::Message::default();
+        message.image_message = MessageField::some(incomplete);
+        let source = downloadable(&message).unwrap();
+        assert!(reupload_download_params(source, "/fresh".into(), &[9; 32]).is_err());
+    }
+
+    fn placeholder(chat: &ChatId, id: &str) -> MessageItem {
+        MessageItem {
+            id: MessageId::new(id),
+            chat_id: chat.clone(),
+            sender_id: UserId::new("15551230001@s.whatsapp.net"),
+            sender_name: "Ana".into(),
+            outgoing: false,
+            timestamp: 1_700_000_123,
+            kind: MessageKind::Unavailable,
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Pending,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+            mentions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn placeholder_info_preserves_route_sender_and_timestamp() {
+        let (_app, worker) = bridge::channel(None);
+        let core = Core::new(
+            Arc::new(SqliteChatStore::open_in_memory().unwrap()),
+            worker.sink(),
+            std::env::temp_dir(),
+        );
+        let group = ChatId::new("120363000000000001@g.us");
+        let wire = "203040904720543@lid";
+        let id = MessageId::new("placeholder-1");
+        let message = placeholder(&group, "placeholder-1");
+        core.remember_wire_sender(&group, &id, &jid::parse(wire).unwrap());
+
+        let info = placeholder_message_info(&core, &group, &message).unwrap();
+        assert_eq!(info.id.as_str(), "placeholder-1");
+        assert_eq!(info.source.chat.to_non_ad_string(), group.as_str());
+        assert_eq!(info.source.sender.to_non_ad_string(), wire);
+        assert!(info.source.is_group);
+        assert!(!info.source.is_from_me);
+        assert_eq!(info.timestamp.as_secs(), 1_700_000_123);
+        assert_eq!(info.push_name.as_str(), "Ana");
+
+        let direct_chat = ChatId::new("15550001111@s.whatsapp.net");
+        let mut direct_message = placeholder(&direct_chat, "placeholder-2");
+        direct_message.outgoing = true;
+        let info = placeholder_message_info(&core, &direct_chat, &direct_message).unwrap();
+        assert!(!info.source.is_group);
+        assert!(info.source.is_from_me);
+        assert_eq!(
+            info.source.chat.to_non_ad_string(),
+            "15550001111@s.whatsapp.net"
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_placeholder_reports_offline_only_for_placeholders() {
+        let (app, worker) = bridge::channel(None);
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let core = Arc::new(Core::new(
+            store.clone(),
+            worker.sink(),
+            std::env::temp_dir(),
+        ));
+        let chat = ChatId::new("15551230001@s.whatsapp.net");
+        store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+        let mut text_message = placeholder(&chat, "text-1");
+        text_message.kind = MessageKind::Text("hi".into());
+        store
+            .upsert_messages(&[
+                placeholder(&chat, "placeholder-1"),
+                text_message,
+            ])
+            .unwrap();
+
+        retry_placeholder(
+            core.clone(),
+            None,
+            chat.clone(),
+            MessageId::new("placeholder-1"),
+        )
+        .await;
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Error { message, .. }
+                if message.contains("Could not request this message again")
+                    && message.contains("Not connected to WhatsApp")
+        )));
+
+        retry_placeholder(
+            core.clone(),
+            None,
+            chat.clone(),
+            MessageId::new("text-1"),
+        )
+        .await;
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        assert!(events.is_empty());
     }
 }

@@ -82,6 +82,7 @@ pub struct LightboxPreview {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LightboxState {
     pub chat_id: ChatId,
+    pub message_id: Option<MessageId>,
     pub path: PathBuf,
     pub fallback: Option<PathBuf>,
     pub title: Option<String>,
@@ -110,6 +111,7 @@ impl LightboxState {
         });
         Self {
             chat_id: msg.chat_id.clone(),
+            message_id: Some(msg.id.clone()),
             path,
             fallback: None,
             title,
@@ -210,6 +212,10 @@ pub struct AppUiState {
     pub emoji_search: TextEdit,
     pub emoji_category: usize,
     pub reaction_picker_for: Option<(ChatId, MessageId)>,
+    pub reaction_picker_expanded: bool,
+    pub reaction_emoji_search: TextEdit,
+    pub reaction_emoji_category: usize,
+    pub reaction_details_for: Option<(ChatId, MessageId, Option<String>)>,
     pub typing_sent_for: Option<ChatId>,
     pub typing_last_edit: Option<std::time::Instant>,
     pub typing_last_sent: Option<std::time::Instant>,
@@ -325,6 +331,10 @@ impl Default for AppUiState {
             emoji_search: TextEdit::default(),
             emoji_category: 0,
             reaction_picker_for: None,
+            reaction_picker_expanded: false,
+            reaction_emoji_search: TextEdit::default(),
+            reaction_emoji_category: 0,
+            reaction_details_for: None,
             typing_sent_for: None,
             typing_last_edit: None,
             typing_last_sent: None,
@@ -556,6 +566,35 @@ impl AppUiState {
         true
     }
 
+    pub fn open_reaction_picker(&mut self, chat: ChatId, message_id: MessageId) {
+        self.reaction_details_for = None;
+        self.reaction_picker_expanded = false;
+        self.reaction_emoji_search = TextEdit::default();
+        self.reaction_emoji_category = 0;
+        self.reaction_picker_for = Some((chat, message_id));
+    }
+
+    pub fn close_reaction_picker(&mut self) {
+        self.reaction_picker_for = None;
+        self.reaction_picker_expanded = false;
+        self.reaction_emoji_search = TextEdit::default();
+        self.reaction_emoji_category = 0;
+    }
+
+    pub fn open_reaction_details(
+        &mut self,
+        chat: ChatId,
+        message_id: MessageId,
+        emoji: Option<String>,
+    ) {
+        self.close_reaction_picker();
+        self.reaction_details_for = Some((chat, message_id, emoji));
+    }
+
+    pub fn close_reaction_details(&mut self) {
+        self.reaction_details_for = None;
+    }
+
     pub fn prepare_for_send(&mut self, chat: &ChatId) {
         self.manually_marked_unread.remove(chat);
         if let Some(summary) = self.chats.iter_mut().find(|c| &c.id == chat)
@@ -596,6 +635,22 @@ impl AppUiState {
     }
 
     pub fn invalidate_message_targets(&mut self, chat: &ChatId, id: Option<&MessageId>) {
+        if let Some(id) = id {
+            if self
+                .reaction_picker_for
+                .as_ref()
+                .is_some_and(|(c, m)| c == chat && m == id)
+            {
+                self.close_reaction_picker();
+            }
+            if self
+                .reaction_details_for
+                .as_ref()
+                .is_some_and(|(c, m, _)| c == chat && m == id)
+            {
+                self.close_reaction_details();
+            }
+        }
         let edit_matches = self
             .editing_message
             .as_ref()
@@ -764,7 +819,8 @@ impl AppUiState {
         self.composer_mentions.clear();
         self.mention_index = 0;
         self.mention_dismissed = None;
-        self.reaction_picker_for = None;
+        self.close_reaction_picker();
+        self.close_reaction_details();
         self.context_menu = None;
         self.highlighted_message = None;
         self.pending_reveal = None;
@@ -1503,6 +1559,11 @@ impl AppUiState {
                 fwd.selected.insert(into_id.clone());
             }
         }
+        if let Some((c, _, _)) = self.reaction_details_for.as_mut()
+            && c == &from
+        {
+            *c = into_id.clone();
+        }
         if let Some(lb) = self.lightbox.as_mut()
             && lb.chat_id == from
         {
@@ -1579,6 +1640,20 @@ impl AppUiState {
         self.fetching_remote_history.remove(&chat_id);
         self.remote_history_exhausted.remove(&chat_id);
         self.drafts.remove(&chat_id);
+        if self
+            .reaction_picker_for
+            .as_ref()
+            .is_some_and(|(c, _)| c == &chat_id)
+        {
+            self.close_reaction_picker();
+        }
+        if self
+            .reaction_details_for
+            .as_ref()
+            .is_some_and(|(c, _, _)| c == &chat_id)
+        {
+            self.close_reaction_details();
+        }
         if self
             .playing_audio
             .as_ref()

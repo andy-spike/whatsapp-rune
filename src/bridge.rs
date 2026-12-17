@@ -166,6 +166,10 @@ pub enum UiCommand {
         chat: ChatId,
         message_id: MessageId,
     },
+    RetryPlaceholder {
+        chat: ChatId,
+        message_id: MessageId,
+    },
     FetchGroupInfo {
         chat: ChatId,
     },

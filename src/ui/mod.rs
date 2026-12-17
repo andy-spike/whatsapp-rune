@@ -1,3 +1,4 @@
+pub mod active_call;
 pub mod channels;
 pub mod chat;
 pub mod communities;

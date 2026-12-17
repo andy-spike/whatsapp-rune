@@ -10,13 +10,14 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 use whatsapp_rune::bridge::{self, BackendEvent, OutgoingMediaKind, UiCommand};
 use whatsapp_rune::desktop::classify_dropped_files;
 use whatsapp_rune::domain::{
-    AppSettings, AuthPrompt, ChannelPollOption, ChannelPost, ChannelPostKind, ChannelReactionCount,
-    ChannelRole, ChannelSummary, ChatFilter, ChatId, ChatKind, ChatLabel, ChatSummary, CommentItem,
-    CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest,
-    GroupParticipant, GroupParticipantAction, MediaMeta, MediaStatus, Mention, MessageId,
-    MessageItem, MessageKind, OwnProfile, PrivacyScope, PrivacySettingKind, PrivacySettings,
-    Reaction, ReceiptState, SearchMediaFilter, StatusAuthorGroup, StatusContent, StatusItem,
-    TextStatusDuration, ThemePreference, UserId,
+    ActiveCallState, AppSettings, AuthPrompt, CallPhaseUi, ChannelPollOption, ChannelPost,
+    ChannelPostKind, ChannelReactionCount, ChannelRole, ChannelSummary, ChatFilter, ChatId,
+    ChatKind, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary,
+    ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, GroupParticipant,
+    GroupParticipantAction, MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
+    OwnProfile, PrivacyScope, PrivacySettingKind, PrivacySettings, Reaction, ReceiptState,
+    SearchMediaFilter, StatusAuthorGroup, StatusContent, StatusItem, TextStatusDuration,
+    ThemePreference, UserId,
 };
 use whatsapp_rune::media::{MediaError, open_externally};
 use whatsapp_rune::storage::{ChatStore, SqliteChatStore};
@@ -2596,4 +2597,135 @@ fn channel_subscriber_has_unfollow_but_no_composer() {
         commands(&mut rt).last(),
         Some(&UiCommand::LeaveChannel { channel })
     );
+}
+
+#[test]
+fn voice_call_and_call_link_flows_work_end_to_end() {
+    let mut s = linked(vec![text(ADA, "a1", 1_700_000_150, "Lunch tomorrow?")]);
+    s.select_chat(ChatId::new(ADA));
+    let mut rt = runtime(s);
+    commands(&mut rt);
+
+    assert!(has(&rt, "chat-voice-call"));
+    click(&mut rt, "chat-voice-call");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::StartVoiceCall {
+            chat: ChatId::new(ADA),
+        })
+    );
+
+    let call = ActiveCallState {
+        call_id: "CALL1".into(),
+        peer_chat: Some(ChatId::new(ADA)),
+        title: "Ada".into(),
+        is_group: false,
+        is_video: false,
+        phase: CallPhaseUi::Dialing,
+        connected_at: None,
+        muted: false,
+        speaker_muted: false,
+        participants: Vec::new(),
+        call_link_url: None,
+    };
+    rt.update(|s, _| {
+        assert!(s.apply_event(BackendEvent::ActiveCallUpdated(Some(call.clone()))));
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "active-call-overlay"));
+    assert!(has(&rt, "active-call-expanded"));
+    assert!(has(&rt, "call-status"));
+    assert!(has(&rt, "call-toggle-mute"));
+    assert!(has(&rt, "call-toggle-speaker"));
+    assert!(has(&rt, "call-hangup"));
+
+    click(&mut rt, "call-toggle-mute");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::SetCallMuted(true))
+    );
+    let mut muted = call.clone();
+    muted.muted = true;
+    rt.update(|s, _| {
+        assert!(s.apply_event(BackendEvent::ActiveCallUpdated(Some(muted.clone()))));
+    });
+    settle(&mut rt);
+    click(&mut rt, "call-toggle-speaker");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::SetCallSpeakerMuted(true))
+    );
+    let mut connected = muted.clone();
+    connected.speaker_muted = true;
+    connected.phase = CallPhaseUi::Connected;
+    connected.connected_at = Some(1_700_000_000);
+    rt.update(|s, _| {
+        assert!(s.apply_event(BackendEvent::ActiveCallUpdated(Some(connected.clone()))));
+    });
+    settle(&mut rt);
+    click(&mut rt, "call-toggle-expand");
+    assert!(!rt.state.call_expanded);
+    assert!(has(&rt, "active-call-compact"));
+    assert!(has(&rt, "call-toggle-mute"));
+    click(&mut rt, "call-toggle-expand");
+    assert!(rt.state.call_expanded);
+    assert!(has(&rt, "active-call-expanded"));
+
+    press(&mut rt, Key::Text("n".into()), ctrl());
+    assert!(has(&rt, "new-chat-dialog"));
+    assert!(has(&rt, "new-chat-call-link"));
+    click(&mut rt, "new-chat-call-link");
+    assert!(has(&rt, "call-link-dialog"));
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!has(&rt, "call-link-dialog"));
+    assert!(rt.state.active_call.is_some());
+    assert!(has(&rt, "active-call-overlay"));
+
+    assert!(has(&rt, "active-call-link"));
+    click(&mut rt, "active-call-link");
+    assert!(has(&rt, "call-link-dialog"));
+    click(&mut rt, "call-link-create-voice");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::CreateCallLink { is_video: false })
+    );
+    let url = "https://call.whatsapp.com/voice/Token123".to_owned();
+    rt.update(|s, _| {
+        assert!(s.apply_event(BackendEvent::CallLinkCreated {
+            url: url.clone(),
+            is_video: false,
+        }));
+    });
+    settle(&mut rt);
+    assert!(has(&rt, "call-link-created-url"));
+    rt.update(|s, _| {
+        s.call_link_dialog.as_mut().unwrap().input = TextEdit::new(url.clone());
+    });
+    settle(&mut rt);
+    click(&mut rt, "call-link-join");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::JoinCallLink {
+            url_or_token: url,
+        })
+    );
+    assert!(!has(&rt, "call-link-dialog"));
+
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.call_expanded);
+    assert!(rt.state.active_call.is_some());
+    assert!(has(&rt, "active-call-compact"));
+    assert!(!commands(&mut rt).contains(&UiCommand::HangUpCall));
+
+    click(&mut rt, "call-hangup");
+    assert_eq!(
+        commands(&mut rt).last(),
+        Some(&UiCommand::HangUpCall)
+    );
+    rt.update(|s, _| {
+        assert!(s.apply_event(BackendEvent::ActiveCallUpdated(None)));
+    });
+    settle(&mut rt);
+    assert!(rt.state.active_call.is_none());
+    assert!(!has(&rt, "active-call-overlay"));
 }

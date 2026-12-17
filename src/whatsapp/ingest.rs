@@ -143,6 +143,9 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
         }
         Event::Receipt(update) => return receipt(core, update).into_iter().collect(),
         Event::GroupUpdate(update) => return group_update(core, update).into_iter().collect(),
+        Event::IncomingCall(incoming) => {
+            core.store_voip_incoming_call((**incoming).clone());
+        }
         Event::ServerAck(ack) => server_ack(core, ack),
         Event::ChatPresence(update) => chat_presence(core, update),
         Event::Presence(update) => user_presence(core, update),

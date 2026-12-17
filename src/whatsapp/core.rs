@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 use whatsapp_rust::Jid;
+use whatsapp_rust::types::call::{CallAction, IncomingCall};
 
 use super::jid::{self, LidMap};
 use crate::bridge::{BackendEvent, EventSink};
@@ -217,6 +218,7 @@ pub struct Core {
     linking: Mutex<Linking>,
     channels: Mutex<Vec<ChannelSummary>>,
     channel_posts: Mutex<HashMap<ChatId, Vec<ChannelPost>>>,
+    voip_incoming: Mutex<HashMap<String, IncomingCall>>,
 }
 
 #[derive(Default)]
@@ -275,7 +277,36 @@ impl Core {
             linking: Mutex::default(),
             channels: Mutex::default(),
             channel_posts: Mutex::default(),
+            voip_incoming: Mutex::default(),
         }
+    }
+
+    pub fn store_voip_incoming_call(&self, incoming: IncomingCall) {
+        let call_id = incoming.action.call_id().to_owned();
+        if call_id.is_empty() {
+            return;
+        }
+        if !matches!(&incoming.action, CallAction::Offer { .. }) {
+            if matches!(
+                &incoming.action,
+                CallAction::Reject { .. } | CallAction::Terminate { .. }
+            ) {
+                lock(&self.voip_incoming).remove(&call_id);
+            }
+            return;
+        }
+        let mut pending = lock(&self.voip_incoming);
+        if pending.len() >= 16
+            && !pending.contains_key(&call_id)
+            && let Some(oldest) = pending.keys().next().cloned()
+        {
+            pending.remove(&oldest);
+        }
+        pending.insert(call_id, incoming);
+    }
+
+    pub fn take_voip_incoming_call(&self, call_id: &str) -> Option<IncomingCall> {
+        lock(&self.voip_incoming).remove(call_id)
     }
 
     pub fn emit(&self, event: BackendEvent) {
@@ -1407,6 +1438,7 @@ impl Core {
         *lock(&self.privacy) = PrivacySettings::default();
         lock(&self.channels).clear();
         lock(&self.channel_posts).clear();
+        lock(&self.voip_incoming).clear();
         self.reset_linking();
     }
 }

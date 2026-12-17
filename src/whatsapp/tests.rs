@@ -4459,3 +4459,53 @@ fn newsletter_messages_never_enter_regular_chats() {
     assert!(rig.store.data().chats.is_empty());
     assert!(rig.events().is_empty());
 }
+
+#[test]
+fn voip_manager_emits_offline_toasts_and_ignores_controls_without_active_call() {
+    let rig = Rig::new();
+    rig.events();
+    let manager = super::voip::VoipManager::new();
+    manager.start_voice_call(&rig.core, None, ChatId::new(ANA));
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Toast { message, is_error: true }
+            if message == "Connect to WhatsApp before starting a call"
+    )));
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, BackendEvent::ActiveCallUpdated(_))));
+
+    manager.create_call_link(&rig.core, None, false);
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Toast { message, is_error: true }
+            if message == "Connect to WhatsApp before starting a call"
+    )));
+
+    manager.join_call_link(
+        &rig.core,
+        None,
+        "https://call.whatsapp.com/voice/Token123".into(),
+    );
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Toast { message, is_error: true }
+            if message == "Connect to WhatsApp before starting a call"
+    )));
+
+    manager.join_call_link(&rig.core, None, "not a valid link".into());
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Toast { message, is_error: true }
+            if message == "Enter a valid WhatsApp call link"
+    )));
+
+    manager.set_call_muted(&rig.core, true);
+    manager.set_call_speaker_muted(&rig.core, true);
+    manager.hang_up(&rig.core);
+    assert!(rig.events().is_empty());
+}

@@ -4,12 +4,12 @@ use std::sync::mpsc as std_mpsc;
 use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::domain::{
-    AppSettings, AuthPrompt, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel,
-    ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo,
-    EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipantAction, MediaMeta, Mention,
-    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, OwnProfile,
-    PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings, ReceiptState, SearchHit,
-    SearchMediaFilter, StatusAuthorGroup, StickerEntry, UserId,
+    ActiveCallState, AppSettings, AuthPrompt, ChannelPost, ChannelSummary, ChatFilter, ChatId,
+    ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState,
+    ContactInfo, EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipantAction, MediaMeta,
+    Mention, MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload,
+    OwnProfile, PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings, ReceiptState,
+    SearchHit, SearchMediaFilter, StatusAuthorGroup, StickerEntry, UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -509,6 +509,22 @@ pub enum UiCommand {
         channel: ChatId,
         server_id: u64,
     },
+
+    StartVoiceCall {
+        chat: ChatId,
+    },
+    AcceptCall {
+        call_id: String,
+    },
+    HangUpCall,
+    SetCallMuted(bool),
+    SetCallSpeakerMuted(bool),
+    CreateCallLink {
+        is_video: bool,
+    },
+    JoinCallLink {
+        url_or_token: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -635,6 +651,11 @@ pub enum BackendEvent {
     ChannelLiveUpdated {
         channel: ChatId,
         posts: Vec<ChannelPost>,
+    },
+    ActiveCallUpdated(Option<ActiveCallState>),
+    CallLinkCreated {
+        url: String,
+        is_video: bool,
     },
     Notify(NotificationPayload),
     Toast {

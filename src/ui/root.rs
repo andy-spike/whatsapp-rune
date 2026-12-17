@@ -303,6 +303,10 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         s.confirm_delete_chat = None;
     } else if s.confirm_delete_for_everyone.is_some() {
         s.confirm_delete_for_everyone = None;
+    } else if s.confirm_bulk_delete_for_everyone.is_some() {
+        s.confirm_bulk_delete_for_everyone = None;
+    } else if s.message_info.is_some() {
+        s.close_message_info();
     } else if s.pin_picker_for.is_some() {
         s.pin_picker_for = None;
     } else if s.context_menu.is_some() {
@@ -327,6 +331,8 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         chat::close_chat_search(s);
     } else if s.info_drawer_open {
         info_drawer::close_info_drawer(s);
+    } else if s.selected_messages.is_some() {
+        s.cancel_message_selection();
     } else {
         return composer::cancel_banner(s);
     }

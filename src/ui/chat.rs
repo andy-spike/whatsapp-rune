@@ -27,6 +27,7 @@ use crate::ui::info_drawer::drawer_commit_motion;
 use crate::ui::root::{drawer_width, is_drawer_inline, sidebar_width};
 use crate::ui::state::{
     AppUiState, ChatSearchState, ContextMenuState, ContextMenuTarget, DEFAULT_MESSAGE_PAGE_SIZE,
+    message_selectable,
 };
 use crate::ui::typo;
 use crate::ui::widgets::{
@@ -109,6 +110,11 @@ pub fn chat_pane_view(
     if s.chat_search.open {
         pane = pane.child(chat_search_bar(s, t));
     }
+    let bottom = if s.selection_active_for(&chat_id) {
+        bulk_action_bar(s, t, &chat_id)
+    } else {
+        composer_view(s, t, cx, layer)
+    };
     pane.child(timeline(
         s,
         t,
@@ -118,7 +124,7 @@ pub fn chat_pane_view(
         bubble_max_w,
         media_max_w,
     ))
-    .child(composer_view(s, t, cx, layer))
+    .child(bottom)
 }
 
 fn empty_state(t: &WhatsAppTheme) -> El {
@@ -660,7 +666,12 @@ fn timeline(
     if msgs.is_empty() {
         scroll = scroll.child(col().key("chat/messages").w_full().pb(16.0));
     } else {
-        let rows = Rc::new(group_timeline_rows(msgs));
+        let selecting = s.selection_active_for(chat_id);
+        let rows = Rc::new(if selecting {
+            (0..msgs.len()).map(TimelineRowModel::Single).collect()
+        } else {
+            group_timeline_rows(msgs)
+        });
         let mut version_hasher = std::collections::hash_map::DefaultHasher::new();
         chat_id.hash(&mut version_hasher);
         s.messages_version
@@ -670,6 +681,7 @@ fn timeline(
             .hash(&mut version_hasher);
         msgs.len().hash(&mut version_hasher);
         rows.len().hash(&mut version_hasher);
+        selecting.hash(&mut version_hasher);
         let version = version_hasher.finish();
 
         let row_count = rows.len();
@@ -1019,6 +1031,8 @@ fn message_row_version(
         .as_ref()
         .is_some_and(|(c, i, _)| c == &msg.chat_id && i == &msg.id)
         .hash(&mut h);
+    s.selection_active_for(&msg.chat_id).hash(&mut h);
+    s.is_message_selected(&msg.chat_id, &msg.id).hash(&mut h);
     let playing_this = s
         .playing_audio
         .as_ref()
@@ -1324,6 +1338,9 @@ fn message_row(
                 ),
         )
     } else {
+        let selecting = s.selection_active_for(&msg.chat_id);
+        let selectable = message_selectable(msg);
+        let selected = s.is_message_selected(&msg.chat_id, &msg.id);
         let mut stack = col().max_w(ctx.bubble_max_w).min_w(0.0).shrink();
         stack = if msg.outgoing {
             stack.items_end()
@@ -1345,7 +1362,7 @@ fn message_row(
             .reaction_picker_for
             .as_ref()
             .is_some_and(|(c, i)| c == &msg.chat_id && i == &msg.id);
-        let actions = (!msg.deleted).then(|| {
+        let actions = (!msg.deleted && !selecting).then(|| {
             let bar = hover_actions(t, msg);
             if reacting {
                 bar
@@ -1361,6 +1378,43 @@ fn message_row(
             .gap(6.0)
             .center_y()
             .hover_group();
+        if selecting && selectable {
+            let (select_chat, select_id) = (msg.chat_id.clone(), msg.id.clone());
+            let mut mark = el()
+                .key(format!("select/{}", msg.id))
+                .size(22.0, 22.0)
+                .radius(11.0)
+                .center()
+                .role("checkbox")
+                .label("Select message")
+                .checked(selected)
+                .focusable(true)
+                .press_on_return()
+                .cursor(rune::Cursor::Pointer)
+                .on_press({
+                    let (chat, id) = (select_chat.clone(), select_id.clone());
+                    move |s: &mut AppUiState| {
+                        s.toggle_message_selection(&chat, &id);
+                    }
+                });
+            if selected {
+                mark = mark
+                    .fill(t.accent)
+                    .child(icon(&glyphs::CHECK_SMALL, 14.0).color(t.on_accent));
+            } else {
+                mark = mark
+                    .border(1.5, t.text_secondary.alpha(0.75))
+                    .fill(t.header.alpha(0.35));
+            }
+            line = line
+                .focusable(true)
+                .press_on_return()
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut AppUiState| {
+                    s.toggle_message_selection(&select_chat, &select_id);
+                })
+                .child(mark);
+        }
         if msg.outgoing {
             line = line.justify_end();
             if let Some(bar) = actions {
@@ -1385,6 +1439,94 @@ fn message_row(
     } else {
         inner.key(key)
     }
+}
+
+fn bulk_action_bar(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
+    let ids = s.selected_message_ids_in_order(chat_id);
+    let count = ids.len();
+    let should_star = s.selected_should_star(chat_id);
+    let can_delete_everyone = s.selected_can_delete_for_everyone(chat_id);
+    let forward_chat = chat_id.clone();
+    let forward_ids = ids.clone();
+    let forward = el().key("bulk-forward").child(
+        Button::new("Forward")
+            .variant(ButtonVariant::Ghost)
+            .disabled(count == 0)
+            .on_press(move |s: &mut AppUiState| {
+                if forward_ids.is_empty() {
+                    return;
+                }
+                crate::ui::menus::open_forward_dialog(
+                    s,
+                    forward_chat.clone(),
+                    forward_ids.clone(),
+                );
+            })
+            .build(&t.kit),
+    );
+    let star_chat = chat_id.clone();
+    let star = el().key("bulk-star").child(
+        Button::new(if should_star { "Star" } else { "Unstar" })
+            .variant(ButtonVariant::Ghost)
+            .disabled(count == 0)
+            .on_press(move |s: &mut AppUiState| {
+                s.toggle_selected_stars(&star_chat);
+            })
+            .build(&t.kit),
+    );
+    let delete_chat = chat_id.clone();
+    let delete_mine = el().key("bulk-delete-me").child(
+        Button::new("Delete for me")
+            .variant(ButtonVariant::Ghost)
+            .disabled(count == 0)
+            .on_press(move |s: &mut AppUiState| {
+                s.delete_selected_for_me(&delete_chat);
+            })
+            .build(&t.kit),
+    );
+    let mut bar = row()
+        .key("bulk-actions")
+        .w_full()
+        .min_h(64.0)
+        .fill(t.header)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.separator)
+        .px(16.0)
+        .py(8.0)
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .child(
+            text(format!("{count} selected"))
+                .key("bulk-count")
+                .font(typo::HEADING)
+                .color(t.text),
+        )
+        .child(el().grow(1.0))
+        .child(forward)
+        .child(star)
+        .child(delete_mine);
+    if can_delete_everyone {
+        let delete_all_chat = chat_id.clone();
+        bar = bar.child(
+            el().key("bulk-delete-everyone").child(
+                Button::new("Delete for everyone")
+                    .variant(ButtonVariant::Danger)
+                    .on_press(move |s: &mut AppUiState| {
+                        s.request_delete_selected_for_everyone(&delete_all_chat);
+                    })
+                    .build(&t.kit),
+            ),
+        );
+    }
+    bar.child(
+        IconButton::new(&glyphs::CLOSE)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Cancel selection")
+            .help("Cancel")
+            .on_press(|s: &mut AppUiState| s.cancel_message_selection())
+            .build(&t.kit)
+            .key("bulk-cancel"),
+    )
 }
 
 fn album_row_version(

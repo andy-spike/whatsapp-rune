@@ -727,6 +727,8 @@ pub struct QuotedMessage {
     pub preview: String,
     #[serde(default)]
     pub thumbnail_path: Option<PathBuf>,
+    #[serde(default)]
+    pub remote_jid: Option<ChatId>,
 }
 
 impl QuotedMessage {
@@ -736,8 +738,18 @@ impl QuotedMessage {
             sender_name: sender_name.into(),
             preview: msg.kind.preview(),
             thumbnail_path: msg.kind.quote_thumbnail(),
+            remote_jid: None,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageReceiptEntry {
+    pub user_id: UserId,
+    pub user_name: Option<String>,
+    pub delivered_at: Option<i64>,
+    pub read_at: Option<i64>,
+    pub played_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1015,6 +1027,26 @@ mod tests {
         assert_eq!(Sent.advance(Failed), Sent);
         assert_eq!(Pending.advance(Failed), Failed);
         assert_eq!(Failed.advance(Pending), Pending);
+    }
+
+    #[test]
+    fn quoted_messages_stored_before_remote_jid_still_load() {
+        let json = r#"{"message_id":"m1","sender_name":"Ana","preview":"hi","thumbnail_path":null}"#;
+        let quoted: super::QuotedMessage = serde_json::from_str(json).unwrap();
+        assert_eq!(quoted.message_id, super::MessageId::new("m1"));
+        assert_eq!(quoted.sender_name, "Ana");
+        assert_eq!(quoted.preview, "hi");
+        assert_eq!(quoted.remote_jid, None);
+        let round_trip = serde_json::to_string(&super::QuotedMessage {
+            remote_jid: Some(super::ChatId::new("1203630000@g.us")),
+            ..quoted
+        })
+        .unwrap();
+        let restored: super::QuotedMessage = serde_json::from_str(&round_trip).unwrap();
+        assert_eq!(
+            restored.remote_jid,
+            Some(super::ChatId::new("1203630000@g.us"))
+        );
     }
 
     #[test]

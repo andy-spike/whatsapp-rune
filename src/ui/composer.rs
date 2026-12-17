@@ -287,7 +287,10 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
         }
         let attachments = std::mem::take(&mut s.pending_attachments);
         s.selected_attachment = None;
-        let mut reply_to = s.reply_to.take().map(|q| q.message_id);
+        let (mut reply_to, mut reply_chat) = s
+            .reply_to
+            .take()
+            .map_or((None, None), |q| (Some(q.message_id), q.remote_jid));
         s.prepare_for_send(&chat);
         for attachment in attachments {
             let kind = if attachment.send_as_document {
@@ -303,6 +306,7 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
                 kind,
                 caption,
                 reply_to: reply_to.take(),
+                reply_chat: reply_chat.take(),
                 view_once: attachment.view_once,
                 hd: attachment.hd,
                 gif_playback: attachment.gif_playback,
@@ -313,13 +317,17 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
         let Some(chat) = s.active_chat.clone() else {
             return false;
         };
-        let reply_to = s.reply_to.take().map(|q| q.message_id);
+        let (reply_to, reply_chat) = s
+            .reply_to
+            .take()
+            .map_or((None, None), |q| (Some(q.message_id), q.remote_jid));
         let (text, mentions) = encode_mentions(&body, &s.composer_mentions);
         s.prepare_for_send(&chat);
         s.dispatch(UiCommand::SendText {
             chat,
             text,
             reply_to,
+            reply_chat,
             mentions,
         });
         false
@@ -1182,7 +1190,10 @@ pub fn send_sticker(s: &mut AppUiState, entry: &StickerEntry) -> bool {
         stored.recent = true;
         stored.last_used = now;
     }
-    let reply_to = s.reply_to.take().map(|q| q.message_id);
+    let (reply_to, reply_chat) = s
+        .reply_to
+        .take()
+        .map_or((None, None), |q| (Some(q.message_id), q.remote_jid));
     s.prepare_for_send(&chat);
     s.dispatch(UiCommand::SendMedia {
         chat,
@@ -1190,6 +1201,7 @@ pub fn send_sticker(s: &mut AppUiState, entry: &StickerEntry) -> bool {
         kind: OutgoingMediaKind::Sticker,
         caption: None,
         reply_to,
+        reply_chat,
         view_once: false,
         hd: false,
         gif_playback: false,

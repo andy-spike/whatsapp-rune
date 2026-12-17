@@ -6,7 +6,8 @@ use tokio::sync::mpsc as tokio_mpsc;
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
     EventRsvpStatus, GroupInfo, MediaMeta, Mention, MessageCursor, MessageId, MessageItem,
-    NotificationPayload, PresenceState, ReceiptState, SearchHit, StickerEntry, UserId,
+    MessageReceiptEntry, NotificationPayload, PresenceState, ReceiptState, SearchHit,
+    StickerEntry, UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -45,6 +46,10 @@ pub enum UiCommand {
         chat: ChatId,
         message_id: MessageId,
         limit: usize,
+    },
+    LoadMessageInfo {
+        chat: ChatId,
+        message_id: MessageId,
     },
     FetchRemoteHistory {
         chat: ChatId,
@@ -89,6 +94,7 @@ pub enum UiCommand {
         chat: ChatId,
         text: String,
         reply_to: Option<MessageId>,
+        reply_chat: Option<ChatId>,
         mentions: Vec<Mention>,
     },
     SendMedia {
@@ -97,6 +103,7 @@ pub enum UiCommand {
         kind: OutgoingMediaKind,
         caption: Option<String>,
         reply_to: Option<MessageId>,
+        reply_chat: Option<ChatId>,
         view_once: bool,
         hd: bool,
         gif_playback: bool,
@@ -107,6 +114,7 @@ pub enum UiCommand {
         duration_secs: u32,
         waveform: Vec<u8>,
         reply_to: Option<MessageId>,
+        reply_chat: Option<ChatId>,
     },
     CreatePoll {
         chat: ChatId,
@@ -290,6 +298,11 @@ pub enum BackendEvent {
     RemoteHistoryFetched {
         chat: ChatId,
         added: usize,
+    },
+    MessageInfoLoaded {
+        chat: ChatId,
+        message_id: MessageId,
+        receipts: Vec<MessageReceiptEntry>,
     },
     MessageUpserted(MessageItem),
     MessageRemoved {

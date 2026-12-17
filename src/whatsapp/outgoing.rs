@@ -52,9 +52,11 @@ fn pending(
     chat: &ChatId,
     kind: MessageKind,
     reply_to: Option<&MessageId>,
+    reply_chat: Option<&ChatId>,
 ) -> MessageItem {
     let reply_to = reply_to.and_then(|id| {
-        let original = core.get_message(chat, id)?;
+        let source_chat = reply_chat.unwrap_or(chat);
+        let original = core.get_message(source_chat, id)?;
         let preview = original.kind.preview();
         let thumbnail_path = original.kind.quote_thumbnail();
         Some(QuotedMessage {
@@ -62,6 +64,7 @@ fn pending(
             sender_name: original.sender_name,
             preview,
             thumbnail_path,
+            remote_jid: (source_chat != chat).then(|| source_chat.clone()),
         })
     });
     let resolved = core.resolve_merged(chat);
@@ -102,9 +105,11 @@ fn reply_context(
     core: &Core,
     chat: &ChatId,
     reply_to: Option<&MessageId>,
+    reply_chat: Option<&ChatId>,
 ) -> Option<wa::ContextInfo> {
-    let original = core.get_message(chat, reply_to?)?;
-    let quoted = match raw_message(core, chat, &original.id) {
+    let source_chat = reply_chat.unwrap_or(chat);
+    let original = core.get_message(source_chat, reply_to?)?;
+    let quoted = match raw_message(core, source_chat, &original.id) {
         Some(raw) => *raw.prepare_for_quote(),
         None => wa::Message::text(original.kind.preview()),
     };
@@ -115,6 +120,13 @@ fn reply_context(
     } else {
         core.wire_sender(&original)
     });
+    if source_chat != chat {
+        context.remote_jid = Some(
+            super::jid::parse(source_chat.as_str())
+                .map(|jid| jid.to_non_ad_string())
+                .unwrap_or_else(|| source_chat.0.clone()),
+        );
+    }
     context.quoted_message = MessageField::some(quoted);
     Some(context)
 }
@@ -152,19 +164,20 @@ fn build_text(
     chat: &ChatId,
     body: String,
     reply_to: Option<&MessageId>,
+    reply_chat: Option<&ChatId>,
     mentions: Vec<Mention>,
     link_preview: Option<LinkPreview>,
 ) -> Option<Delivery> {
     if body.trim().is_empty() {
         return None;
     }
-    let mut context = reply_context(core, chat, reply_to);
+    let mut context = reply_context(core, chat, reply_to, reply_chat);
     let wires: Vec<String> = mentions.iter().filter_map(|m| m.wire.clone()).collect();
     if !wires.is_empty() {
         context.get_or_insert_with(wa::ContextInfo::default).mentioned_jid = wires;
     }
     let message = text_message_with_preview(&body, context, link_preview.as_ref());
-    let mut item = pending(core, chat, MessageKind::Text(body), reply_to);
+    let mut item = pending(core, chat, MessageKind::Text(body), reply_to, reply_chat);
     item.mentions = mentions;
     item.link_preview = link_preview;
     let saved_chat = record(core, &item, Some(&message))?;
@@ -243,6 +256,7 @@ pub fn contact_card(
             }],
         },
         None,
+        None,
     );
     let saved_chat = record(core, &item, Some(&message))?;
     Some(Delivery {
@@ -260,7 +274,19 @@ pub fn text(
     reply_to: Option<&MessageId>,
     mentions: Vec<Mention>,
 ) -> Option<Delivery> {
-    build_text(core, chat, body, reply_to, mentions, None)
+    build_text(core, chat, body, reply_to, None, mentions, None)
+}
+
+#[cfg(test)]
+pub fn text_replying(
+    core: &Core,
+    chat: &ChatId,
+    body: String,
+    reply_to: Option<&MessageId>,
+    reply_chat: Option<&ChatId>,
+    mentions: Vec<Mention>,
+) -> Option<Delivery> {
+    build_text(core, chat, body, reply_to, reply_chat, mentions, None)
 }
 
 pub async fn text_with_preview(
@@ -268,6 +294,7 @@ pub async fn text_with_preview(
     chat: ChatId,
     body: String,
     reply_to: Option<MessageId>,
+    reply_chat: Option<ChatId>,
     mentions: Vec<Mention>,
 ) -> Option<Delivery> {
     if body.trim().is_empty() {
@@ -288,7 +315,15 @@ pub async fn text_with_preview(
     } else {
         None
     };
-    build_text(&core, &chat, body, reply_to.as_ref(), mentions, preview)
+    build_text(
+        &core,
+        &chat,
+        body,
+        reply_to.as_ref(),
+        reply_chat.as_ref(),
+        mentions,
+        preview,
+    )
 }
 
 const PREVIEW_TIMEOUT: Duration = Duration::from_millis(2500);
@@ -734,6 +769,7 @@ pub struct Attachment {
     pub kind: OutgoingMediaKind,
     pub caption: Option<String>,
     pub reply_to: Option<MessageId>,
+    pub reply_chat: Option<ChatId>,
     pub voice: Option<(u32, Vec<u8>)>,
     pub view_once: bool,
     pub hd: bool,
@@ -802,6 +838,7 @@ pub async fn attachment(
         kind,
         caption,
         reply_to,
+        reply_chat,
         voice,
         view_once,
         hd,
@@ -823,6 +860,7 @@ pub async fn attachment(
         &chat,
         MessageKind::System(String::new()),
         reply_to.as_ref(),
+        reply_chat.as_ref(),
     );
     let prepared = if kind == OutgoingMediaKind::Image {
         process_outgoing_image(&path, hd)
@@ -964,6 +1002,9 @@ async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) -> Opt
             core,
             &chat,
             item.reply_to.as_ref().map(|q| &q.message_id),
+            item.reply_to
+                .as_ref()
+                .and_then(|q| q.remote_jid.as_ref()),
         );
         media_message(&item.kind, uploaded, context)
             .ok_or_else(|| "Nothing to upload".to_owned())
@@ -1182,7 +1223,7 @@ pub fn forward(
         }
         let message = raw.get_base_message().prepare_for_forward();
         for chat in to {
-            let mut item = pending(core, chat, original.kind.clone(), None);
+            let mut item = pending(core, chat, original.kind.clone(), None, None);
             item.forwarded = true;
             if let Some(saved_chat) = record(core, &item, Some(&message)) {
                 deliveries.push(Delivery {
@@ -1199,6 +1240,83 @@ pub fn forward(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cross_chat_reply_sets_remote_jid_and_stages_origin_chat() {
+        use crate::storage::{ChatStore, SqliteChatStore};
+        use crate::whatsapp::{core::Core, jid};
+        let (_app, worker) = crate::bridge::channel(None);
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let core = Core::new(store.clone(), worker.sink(), std::env::temp_dir());
+        let own = jid::parse("15559999999@s.whatsapp.net").unwrap();
+        core.set_own(Some(&own), None);
+        let ana = "15550001111@s.whatsapp.net";
+        let sender = jid::parse(ana).unwrap();
+        let group = ChatId::new("1203630000@g.us");
+        let dm = ChatId::new(ana);
+        store.upsert_chat(&core.blank_chat(&group)).unwrap();
+        store.upsert_chat(&core.blank_chat(&dm)).unwrap();
+        let original_id = MessageId::new("G1");
+        let original = MessageItem {
+            id: original_id.clone(),
+            chat_id: group.clone(),
+            sender_id: UserId::new(ana),
+            sender_name: "Ana".into(),
+            outgoing: false,
+            timestamp: 1_700_000_000,
+            kind: MessageKind::Text("hello group".into()),
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Read,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+            mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            link_preview: None,
+        };
+        store.upsert_message(&original).unwrap();
+        core.remember_wire_sender(&group, &original_id, &sender);
+
+        let delivery = super::text_replying(
+            &core,
+            &dm,
+            "private reply".into(),
+            Some(&original_id),
+            Some(&group),
+            Vec::new(),
+        )
+        .unwrap();
+        let context = delivery.message.context_info().unwrap();
+        assert_eq!(context.remote_jid.as_deref(), Some(group.as_str()));
+        assert_eq!(context.stanza_id.as_deref(), Some(original_id.as_str()));
+        assert_eq!(context.participant.as_deref(), Some(ana));
+        assert!(context.quoted_message.as_option().is_some());
+        let stored = store.get_message(&dm, &delivery.id).unwrap().unwrap();
+        let quoted = stored.reply_to.unwrap();
+        assert_eq!(quoted.message_id, original_id);
+        assert_eq!(quoted.remote_jid, Some(group.clone()));
+        assert_eq!(quoted.preview, "hello group");
+
+        let same_chat = super::text_replying(
+            &core,
+            &group,
+            "same chat".into(),
+            Some(&original_id),
+            Some(&group),
+            Vec::new(),
+        )
+        .unwrap();
+        let context = same_chat.message.context_info().unwrap();
+        assert_eq!(context.remote_jid, None);
+        assert_eq!(context.stanza_id.as_deref(), Some(original_id.as_str()));
+        let stored = store.get_message(&group, &same_chat.id).unwrap().unwrap();
+        assert_eq!(stored.reply_to.unwrap().remote_jid, None);
+    }
 
     #[test]
     fn contact_vcards_round_trip_through_phone_extraction() {

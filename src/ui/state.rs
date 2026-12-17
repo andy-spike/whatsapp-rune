@@ -7,8 +7,8 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
-    GroupInfo, MediaStatus, Mention, MessageId, MessageItem, MessageKind, PresenceState,
-    QuotedMessage, SearchHit, StickerEntry, UserId,
+    GroupInfo, MediaStatus, Mention, MessageId, MessageItem, MessageKind, MessageReceiptEntry,
+    PresenceState, QuotedMessage, SearchHit, StickerEntry, UserId,
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
@@ -151,6 +151,18 @@ pub struct ForwardDialogState {
     pub selected: HashSet<ChatId>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct MessageInfoState {
+    pub chat: ChatId,
+    pub message_id: MessageId,
+    pub receipts: Vec<MessageReceiptEntry>,
+    pub loaded: bool,
+}
+
+pub fn message_selectable(msg: &MessageItem) -> bool {
+    !msg.deleted && !matches!(msg.kind, MessageKind::System(_))
+}
+
 pub struct PollDialogState {
     pub question: TextEdit,
     pub options: Vec<TextEdit>,
@@ -244,6 +256,7 @@ pub struct AppUiState {
     pub last_send_clock: Option<f64>,
     pub drafts: HashMap<ChatId, String>,
     pub reply_to: Option<QuotedMessage>,
+    pub selected_messages: Option<(ChatId, HashSet<MessageId>)>,
     pub editing_message: Option<(ChatId, MessageId)>,
     pub emoji_picker_open: bool,
     pub composer_picker_tab: ComposerPickerTab,
@@ -278,12 +291,14 @@ pub struct AppUiState {
     pub confirm_clear_chat: Option<ChatId>,
     pub clear_chat_delete_starred: bool,
     pub confirm_delete_for_everyone: Option<(ChatId, MessageId)>,
+    pub confirm_bulk_delete_for_everyone: Option<(ChatId, Vec<MessageId>)>,
     pub pin_picker_for: Option<(ChatId, MessageId)>,
     pub pending_view_once_open: Option<(ChatId, MessageId)>,
     pub settings: AppSettings,
 
     pub context_menu: Option<ContextMenuState>,
     pub forward_dialog: Option<ForwardDialogState>,
+    pub message_info: Option<MessageInfoState>,
     pub lightbox: Option<LightboxState>,
     pub lightbox_zoom: rune_kit::StageZoom,
     pub lightbox_waiting: std::cell::Cell<bool>,
@@ -375,6 +390,7 @@ impl Default for AppUiState {
             last_send_clock: None,
             drafts: HashMap::new(),
             reply_to: None,
+            selected_messages: None,
             editing_message: None,
             emoji_picker_open: false,
             composer_picker_tab: ComposerPickerTab::Emoji,
@@ -408,11 +424,13 @@ impl Default for AppUiState {
             confirm_clear_chat: None,
             clear_chat_delete_starred: false,
             confirm_delete_for_everyone: None,
+            confirm_bulk_delete_for_everyone: None,
             pin_picker_for: None,
             pending_view_once_open: None,
             settings: AppSettings::default(),
             context_menu: None,
             forward_dialog: None,
+            message_info: None,
             lightbox: None,
             lightbox_zoom: rune_kit::StageZoom::default(),
             lightbox_waiting: std::cell::Cell::new(false),
@@ -871,6 +889,283 @@ impl AppUiState {
         }
     }
 
+    pub fn selection_active_for(&self, chat: &ChatId) -> bool {
+        self.selected_messages
+            .as_ref()
+            .is_some_and(|(selected_chat, _)| selected_chat == chat)
+    }
+
+    pub fn is_message_selected(&self, chat: &ChatId, id: &MessageId) -> bool {
+        self.selected_messages
+            .as_ref()
+            .is_some_and(|(selected_chat, selected)| {
+                selected_chat == chat && selected.contains(id)
+            })
+    }
+
+    pub fn begin_message_selection(&mut self, chat: &ChatId, id: &MessageId) -> bool {
+        if !self
+            .message(chat, id)
+            .is_some_and(message_selectable)
+        {
+            return false;
+        }
+        self.selected_messages = Some((chat.clone(), HashSet::from([id.clone()])));
+        true
+    }
+
+    pub fn toggle_message_selection(&mut self, chat: &ChatId, id: &MessageId) {
+        if !self.message(chat, id).is_some_and(message_selectable) {
+            return;
+        }
+        if !self.selection_active_for(chat) {
+            self.selected_messages = Some((chat.clone(), HashSet::new()));
+        }
+        if let Some((_, selected)) = self.selected_messages.as_mut()
+            && !selected.remove(id)
+        {
+            selected.insert(id.clone());
+        }
+    }
+
+    pub fn cancel_message_selection(&mut self) {
+        self.selected_messages = None;
+    }
+
+    pub fn selected_message_ids_in_order(&self, chat: &ChatId) -> Vec<MessageId> {
+        let Some((selected_chat, selected)) = self.selected_messages.as_ref() else {
+            return Vec::new();
+        };
+        if selected_chat != chat || selected.is_empty() {
+            return Vec::new();
+        }
+        let mut ids: Vec<MessageId> = self
+            .messages
+            .get(chat)
+            .map(|list| {
+                list.iter()
+                    .filter(|msg| selected.contains(&msg.id) && !msg.deleted)
+                    .map(|msg| msg.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if ids.len() < selected.len() {
+            let mut remaining: Vec<MessageId> = selected
+                .iter()
+                .filter(|id| !ids.contains(id))
+                .filter(|id| {
+                    self.message(chat, id)
+                        .is_some_and(|msg| !msg.deleted)
+                })
+                .cloned()
+                .collect();
+            remaining.sort();
+            ids.extend(remaining);
+        }
+        ids
+    }
+
+    pub fn selected_should_star(&self, chat: &ChatId) -> bool {
+        self.selected_message_ids_in_order(chat)
+            .iter()
+            .any(|id| self.message(chat, id).is_some_and(|msg| !msg.starred))
+    }
+
+    pub fn toggle_selected_stars(&mut self, chat: &ChatId) -> bool {
+        let ids = self.selected_message_ids_in_order(chat);
+        if ids.is_empty() {
+            return false;
+        }
+        let starred = ids
+            .iter()
+            .any(|id| self.message(chat, id).is_some_and(|msg| !msg.starred));
+        for id in &ids {
+            if let Some(msg) = self.message_mut(chat, id) {
+                msg.starred = starred;
+            }
+            self.dispatch(UiCommand::SetStarred {
+                chat: chat.clone(),
+                message_id: id.clone(),
+                starred,
+            });
+        }
+        true
+    }
+
+    pub fn selected_can_delete_for_everyone(&self, chat: &ChatId) -> bool {
+        let Some((selected_chat, selected)) = self.selected_messages.as_ref() else {
+            return false;
+        };
+        if selected_chat != chat || selected.is_empty() {
+            return false;
+        }
+        let admin = self.is_own_user_group_admin(chat);
+        selected.iter().all(|id| {
+            self.message(chat, id).is_some_and(|msg| {
+                !msg.deleted && (msg.outgoing || admin)
+            })
+        })
+    }
+
+    pub fn request_delete_selected_for_everyone(&mut self, chat: &ChatId) -> bool {
+        if !self.selected_can_delete_for_everyone(chat) {
+            return false;
+        }
+        let ids = self.selected_message_ids_in_order(chat);
+        if ids.is_empty() {
+            return false;
+        }
+        self.confirm_bulk_delete_for_everyone = Some((chat.clone(), ids));
+        true
+    }
+
+    pub fn confirm_delete_selected_for_everyone(&mut self) -> bool {
+        let Some((chat, ids)) = self.confirm_bulk_delete_for_everyone.take() else {
+            return false;
+        };
+        for message_id in ids {
+            self.dispatch(UiCommand::DeleteMessage {
+                chat: chat.clone(),
+                message_id,
+                for_everyone: true,
+            });
+        }
+        if self.selection_active_for(&chat) {
+            self.selected_messages = None;
+        }
+        true
+    }
+
+    pub fn delete_selected_for_me(&mut self, chat: &ChatId) -> bool {
+        let ids = self.selected_message_ids_in_order(chat);
+        if ids.is_empty() {
+            return false;
+        }
+        for message_id in ids {
+            self.dispatch(UiCommand::DeleteMessage {
+                chat: chat.clone(),
+                message_id,
+                for_everyone: false,
+            });
+        }
+        self.cancel_message_selection();
+        true
+    }
+
+    pub fn is_group_chat(&self, chat: &ChatId) -> bool {
+        self.chats
+            .iter()
+            .find(|summary| &summary.id == chat)
+            .map_or_else(
+                || chat.as_str().ends_with("@g.us"),
+                |summary| summary.kind == crate::domain::ChatKind::Group,
+            )
+    }
+
+    pub fn is_own_user_group_admin(&self, chat: &ChatId) -> bool {
+        let Some(own) = self.own_user_id.as_ref() else {
+            return false;
+        };
+        self.group_info.get(chat).is_some_and(|group| {
+            group.participants.iter().any(|participant| {
+                &participant.id == own
+                    && (participant.is_admin || participant.is_super_admin)
+            })
+        })
+    }
+
+    pub fn start_private_reply(&mut self, chat: &ChatId, id: &MessageId) -> bool {
+        let Some(msg) = self
+            .message(chat, id)
+            .filter(|msg| !msg.deleted && !msg.outgoing)
+            .cloned()
+        else {
+            return false;
+        };
+        let target_chat = ChatId::new(msg.sender_id.0.clone());
+        if &target_chat == chat {
+            return false;
+        }
+        let mut quote = QuotedMessage::from_message(&msg, msg.sender_name.clone());
+        quote.remote_jid = Some(chat.clone());
+        if !self.chats.iter().any(|summary| summary.id == target_chat) {
+            let contact = self.contacts.get(&msg.sender_id).cloned();
+            let participant_name = self
+                .group_info
+                .get(chat)
+                .and_then(|group| {
+                    group
+                        .participants
+                        .iter()
+                        .find(|participant| participant.id == msg.sender_id)
+                        .and_then(|participant| participant.name.clone())
+                })
+                .filter(|name| !name.trim().is_empty());
+            let title = contact
+                .as_ref()
+                .map(ContactInfo::display_name)
+                .filter(|name| !name.trim().is_empty())
+                .or(participant_name)
+                .or_else(|| {
+                    (!msg.sender_name.trim().is_empty()).then(|| msg.sender_name.clone())
+                })
+                .unwrap_or_else(|| {
+                    target_chat
+                        .as_str()
+                        .split('@')
+                        .next()
+                        .unwrap_or("")
+                        .to_owned()
+                });
+            let initials = crate::ui::widgets::initials_of(&title);
+            let avatar_path = contact.and_then(|contact| contact.avatar_path);
+            self.chats.push(ChatSummary {
+                id: target_chat.clone(),
+                kind: crate::domain::ChatKind::Direct,
+                title,
+                avatar_path,
+                initials,
+                last_message_preview: String::new(),
+                last_sender: None,
+                last_media: None,
+                last_message_ts: 0,
+                last_message_outgoing: false,
+                last_receipt: None,
+                unread_count: 0,
+                pinned: false,
+                muted_until: None,
+                archived: false,
+                typing_users: Vec::new(),
+                ephemeral_expiration: 0,
+                pinned_message_id: None,
+                pinned_until: None,
+            });
+            self.sort_chats();
+        }
+        self.select_chat(target_chat);
+        self.reply_to = Some(quote);
+        self.composer_draft.focused = true;
+        self.pending_focus_composer = true;
+        true
+    }
+
+    pub fn open_message_info(&mut self, chat: &ChatId, message_id: &MessageId) {
+        self.message_info = Some(MessageInfoState {
+            chat: chat.clone(),
+            message_id: message_id.clone(),
+            receipts: Vec::new(),
+            loaded: false,
+        });
+        self.dispatch(UiCommand::LoadMessageInfo {
+            chat: chat.clone(),
+            message_id: message_id.clone(),
+        });
+    }
+
+    pub fn close_message_info(&mut self) {
+        self.message_info = None;
+    }
+
     pub fn clear_pending_attachments(&mut self) -> bool {
         if self.pending_attachments.is_empty() {
             return false;
@@ -968,6 +1263,8 @@ impl AppUiState {
             || self.confirm_delete_chat.is_some()
             || self.confirm_clear_chat.is_some()
             || self.confirm_delete_for_everyone.is_some()
+            || self.confirm_bulk_delete_for_everyone.is_some()
+            || self.message_info.is_some()
             || self.pin_picker_for.is_some()
             || self.forward_dialog.is_some()
             || self.lightbox.is_some()
@@ -1069,6 +1366,9 @@ impl AppUiState {
         self.stashed_reply_for_edit = None;
         self.clear_pending_attachments();
         self.reply_to = None;
+        self.selected_messages = None;
+        self.confirm_bulk_delete_for_everyone = None;
+        self.message_info = None;
         self.editing_message = None;
         self.emoji_picker_open = false;
         self.attach_menu_open = false;
@@ -1576,6 +1876,23 @@ impl AppUiState {
                 }
                 self.active_chat.as_ref() == Some(&chat)
             }
+            BackendEvent::MessageInfoLoaded {
+                chat,
+                message_id,
+                receipts,
+            } => {
+                let Some(info) = self
+                    .message_info
+                    .as_mut()
+                    .filter(|info| info.chat == chat && info.message_id == message_id)
+                else {
+                    return false;
+                };
+                let changed = !info.loaded || info.receipts != receipts;
+                info.receipts = receipts;
+                info.loaded = true;
+                changed
+            }
             BackendEvent::MessageUpserted(msg) => self.on_message_upserted(msg),
             BackendEvent::MessageRemoved { chat, message_id } => {
                 let visible = self.active_chat.as_ref() == Some(&chat);
@@ -1587,6 +1904,16 @@ impl AppUiState {
                     self.stop_audio_playback();
                 }
                 self.invalidate_message_targets(&chat, Some(&message_id));
+                if let Some((selected_chat, selected)) = self.selected_messages.as_mut()
+                    && selected_chat == &chat
+                {
+                    selected.remove(&message_id);
+                }
+                if self.message_info.as_ref().is_some_and(|info| {
+                    info.chat == chat && info.message_id == message_id
+                }) {
+                    self.message_info = None;
+                }
                 let mut removed = false;
                 if let Some(list) = self.messages.get_mut(&chat) {
                     let before = list.len();
@@ -1863,6 +2190,21 @@ impl AppUiState {
                 fwd.selected.insert(into_id.clone());
             }
         }
+        if let Some((selected_chat, _)) = self.selected_messages.as_mut()
+            && selected_chat == &from
+        {
+            *selected_chat = into_id.clone();
+        }
+        if let Some((confirm_chat, _)) = self.confirm_bulk_delete_for_everyone.as_mut()
+            && confirm_chat == &from
+        {
+            *confirm_chat = into_id.clone();
+        }
+        if let Some(info) = self.message_info.as_mut()
+            && info.chat == from
+        {
+            info.chat = into_id.clone();
+        }
         if let Some((c, _, _)) = self.reaction_details_for.as_mut()
             && c == &from
         {
@@ -1975,6 +2317,23 @@ impl AppUiState {
         }
         if self.confirm_clear_chat.as_ref() == Some(&chat_id) {
             self.cancel_clear_chat();
+        }
+        if self.selection_active_for(&chat_id) {
+            self.selected_messages = None;
+        }
+        if self
+            .confirm_bulk_delete_for_everyone
+            .as_ref()
+            .is_some_and(|(chat, _)| chat == &chat_id)
+        {
+            self.confirm_bulk_delete_for_everyone = None;
+        }
+        if self
+            .message_info
+            .as_ref()
+            .is_some_and(|info| info.chat == chat_id)
+        {
+            self.close_message_info();
         }
         if self.starred_open && self.starred_chat.as_ref() == Some(&chat_id) {
             self.close_starred();
@@ -2124,6 +2483,11 @@ impl AppUiState {
                 .is_some_and(|(c, m)| c == &chat_id && m == &msg.id)
             {
                 self.stop_audio_playback();
+            }
+            if let Some((selected_chat, selected)) = self.selected_messages.as_mut()
+                && selected_chat == &chat_id
+            {
+                selected.remove(&msg.id);
             }
             self.invalidate_message_targets(&chat_id, Some(&msg.id));
         }
@@ -2932,6 +3296,7 @@ mod tests {
                 sender_name: "Ana".into(),
                 preview: "hi".into(),
                 thumbnail_path: None,
+                remote_jid: None,
             }),
             ..Default::default()
         };
@@ -2994,6 +3359,7 @@ mod tests {
             sender_name: "Ana".into(),
             preview: "old".into(),
             thumbnail_path: None,
+            remote_jid: None,
         });
         s.apply_event(BackendEvent::MessagesLoaded {
             chat: a.clone(),
@@ -3036,6 +3402,7 @@ mod tests {
             sender_name: "Ana".into(),
             preview: "original".into(),
             thumbnail_path: None,
+            remote_jid: None,
         };
         s.editing_message = Some((ChatId::new("a@s.whatsapp.net"), MessageId::new("m1")));
         s.stashed_draft_for_edit = Some("draft".into());
@@ -3321,5 +3688,231 @@ mod tests {
         assert!(s.stickers_loaded);
         assert_eq!(s.stickers, vec![entry]);
         assert!(!s.apply_event(BackendEvent::StickersLoaded(s.stickers.clone())));
+    }
+
+    #[test]
+    fn multi_select_orders_bulk_actions_and_clears_on_switch_and_escape() {
+        let a = ChatId::new("a@s.whatsapp.net");
+        let b = ChatId::new("b@s.whatsapp.net");
+        let mut s = AppUiState {
+            chats: vec![chat("a@s.whatsapp.net", 0, false), chat("b@s.whatsapp.net", 0, false)],
+            active_chat: Some(a.clone()),
+            ..Default::default()
+        };
+        s.messages.insert(
+            a.clone(),
+            vec![
+                incoming_msg("a@s.whatsapp.net", "m1", 100),
+                incoming_msg("a@s.whatsapp.net", "m2", 200),
+                incoming_msg("a@s.whatsapp.net", "m3", 300),
+            ],
+        );
+        assert!(s.begin_message_selection(&a, &MessageId::new("m3")));
+        s.toggle_message_selection(&a, &MessageId::new("m1"));
+        assert_eq!(
+            s.selected_message_ids_in_order(&a),
+            vec![MessageId::new("m1"), MessageId::new("m3")]
+        );
+        assert!(s.selected_should_star(&a));
+        assert!(s.toggle_selected_stars(&a));
+        assert!(s.message(&a, &MessageId::new("m1")).unwrap().starred);
+        assert!(s.message(&a, &MessageId::new("m3")).unwrap().starred);
+        assert_eq!(
+            s.dispatched_commands
+                .iter()
+                .filter(|command| matches!(
+                    command,
+                    UiCommand::SetStarred { starred: true, .. }
+                ))
+                .count(),
+            2
+        );
+        assert!(!s.selected_should_star(&a));
+        assert!(s.toggle_selected_stars(&a));
+        assert!(!s.message(&a, &MessageId::new("m1")).unwrap().starred);
+        assert!(!s.message(&a, &MessageId::new("m3")).unwrap().starred);
+
+        s.dispatched_commands.clear();
+        assert!(s.delete_selected_for_me(&a));
+        assert!(s.selected_messages.is_none());
+        assert_eq!(
+            s.dispatched_commands
+                .iter()
+                .filter(|command| matches!(
+                    command,
+                    UiCommand::DeleteMessage {
+                        for_everyone: false,
+                        ..
+                    }
+                ))
+                .count(),
+            2
+        );
+
+        s.begin_message_selection(&a, &MessageId::new("m2"));
+        s.select_chat(b);
+        assert!(s.selected_messages.is_none());
+
+        s.active_chat = Some(a.clone());
+        s.begin_message_selection(&a, &MessageId::new("m1"));
+        assert!(s.selection_active_for(&a));
+        assert!(crate::ui::root::close_topmost_overlay(&mut s));
+        assert!(s.selected_messages.is_none());
+    }
+
+    #[test]
+    fn admin_delete_eligibility_and_bulk_confirm_workflow() {
+        use crate::domain::GroupParticipant;
+        let group = ChatId::new("1203630000@g.us");
+        let own = UserId::new("15559999999@s.whatsapp.net");
+        let member = |id: &str, admin: bool| GroupParticipant {
+            id: UserId::new(id),
+            name: Some(id.into()),
+            is_admin: admin,
+            is_super_admin: false,
+            wire: None,
+        };
+        let mut group_chat = chat("1203630000@g.us", 0, false);
+        group_chat.kind = ChatKind::Group;
+        let mut s = AppUiState {
+            chats: vec![group_chat],
+            own_user_id: Some(own.clone()),
+            active_chat: Some(group.clone()),
+            ..Default::default()
+        };
+        s.group_info.insert(
+            group.clone(),
+            GroupInfo {
+                id: group.clone(),
+                subject: "Team".into(),
+                description: None,
+                owner: None,
+                created_at: None,
+                participants: vec![
+                    member("15559999999@s.whatsapp.net", true),
+                    member("15550001111@s.whatsapp.net", false),
+                ],
+                admins_only: false,
+                ephemeral_expiration: 0,
+            },
+        );
+        let incoming = incoming_msg("1203630000@g.us", "incoming", 100);
+        let mut outgoing = incoming.clone();
+        outgoing.id = MessageId::new("own");
+        outgoing.outgoing = true;
+        s.messages
+            .insert(group.clone(), vec![incoming, outgoing]);
+        assert!(s.is_own_user_group_admin(&group));
+        assert!(s.begin_message_selection(&group, &MessageId::new("incoming")));
+        assert!(s.selected_can_delete_for_everyone(&group));
+        s.toggle_message_selection(&group, &MessageId::new("own"));
+        assert!(s.selected_can_delete_for_everyone(&group));
+        assert!(s.request_delete_selected_for_everyone(&group));
+        assert!(s.confirm_bulk_delete_for_everyone.is_some());
+        s.dispatched_commands.clear();
+        assert!(s.confirm_delete_selected_for_everyone());
+        assert!(s.confirm_bulk_delete_for_everyone.is_none());
+        assert!(s.selected_messages.is_none());
+        let deleted: Vec<_> = s
+            .dispatched_commands
+            .iter()
+            .filter_map(|command| match command {
+                UiCommand::DeleteMessage {
+                    message_id,
+                    for_everyone: true,
+                    ..
+                } => Some(message_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deleted.len(), 2);
+
+        let mut demoted = s.group_info.get(&group).unwrap().clone();
+        demoted.participants[0].is_admin = false;
+        s.group_info.insert(group.clone(), demoted);
+        assert!(!s.is_own_user_group_admin(&group));
+        s.begin_message_selection(&group, &MessageId::new("incoming"));
+        assert!(!s.selected_can_delete_for_everyone(&group));
+        s.begin_message_selection(&group, &MessageId::new("own"));
+        assert!(s.selected_can_delete_for_everyone(&group));
+    }
+
+    #[test]
+    fn reply_privately_and_message_info_state_workflow() {
+        let group = ChatId::new("1203630000@g.us");
+        let bob = ChatId::new("15550002222@s.whatsapp.net");
+        let mut group_chat = chat("1203630000@g.us", 0, false);
+        group_chat.kind = ChatKind::Group;
+        let mut s = AppUiState {
+            chats: vec![group_chat],
+            active_chat: Some(group.clone()),
+            ..Default::default()
+        };
+        s.contacts.insert(
+            UserId::new(bob.as_str()),
+            ContactInfo {
+                id: UserId::new(bob.as_str()),
+                name: Some("Bob".into()),
+                push_name: None,
+                phone: None,
+                about: None,
+                avatar_path: None,
+            },
+        );
+        let mut msg = incoming_msg("1203630000@g.us", "g1", 100);
+        msg.sender_id = UserId::new(bob.as_str());
+        msg.sender_name = "Bob".into();
+        msg.kind = MessageKind::Text("hello group".into());
+        s.messages.insert(group.clone(), vec![msg.clone()]);
+
+        assert!(s.start_private_reply(&group, &msg.id));
+        assert_eq!(s.active_chat, Some(bob.clone()));
+        let quote = s.reply_to.as_ref().expect("private reply staged");
+        assert_eq!(quote.message_id, msg.id);
+        assert_eq!(quote.remote_jid, Some(group.clone()));
+        assert!(s.chats.iter().any(|chat| chat.id == bob && chat.title == "Bob"));
+        s.composer_draft = TextEdit::new("private reply");
+        assert!(crate::ui::composer::submit_composer(&mut s));
+        assert!(s.dispatched_commands.iter().any(|command| matches!(
+            command,
+            UiCommand::SendText {
+                chat,
+                text,
+                reply_to,
+                reply_chat,
+                ..
+            } if chat == &bob
+                && text == "private reply"
+                && reply_to.as_ref() == Some(&msg.id)
+                && reply_chat.as_ref() == Some(&group)
+        )));
+
+        s.dispatched_commands.clear();
+        s.open_message_info(&group, &msg.id);
+        assert!(s.message_info.is_some());
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::LoadMessageInfo {
+                chat: group.clone(),
+                message_id: msg.id.clone(),
+            })
+        );
+        let receipts = vec![MessageReceiptEntry {
+            user_id: UserId::new(bob.as_str()),
+            user_name: Some("Bob".into()),
+            delivered_at: Some(10),
+            read_at: Some(11),
+            played_at: None,
+        }];
+        assert!(s.apply_event(BackendEvent::MessageInfoLoaded {
+            chat: group.clone(),
+            message_id: msg.id.clone(),
+            receipts: receipts.clone(),
+        }));
+        let info = s.message_info.as_ref().unwrap();
+        assert!(info.loaded);
+        assert_eq!(info.receipts, receipts);
+        assert!(crate::ui::root::close_topmost_overlay(&mut s));
+        assert!(s.message_info.is_none());
     }
 }

@@ -630,6 +630,7 @@ fn open_chat_send_reply_insert_emoji_and_switch() {
         chat: ChatId::new(ADA),
         text: "On my way".into(),
         reply_to: None,
+        reply_chat: None,
         mentions: Vec::new(),
     }));
     assert!(rt.state.composer_draft.text.is_empty());
@@ -654,6 +655,7 @@ fn open_chat_send_reply_insert_emoji_and_switch() {
         chat: ChatId::new(ADA),
         text: first.into(),
         reply_to: Some(MessageId::new("a1")),
+        reply_chat: None,
         mentions: Vec::new(),
     }));
     assert!(!has(&rt, "composer/banner"));
@@ -719,6 +721,7 @@ fn mention_picker_inserts_names_and_sends_wire_tokens() {
         chat: ChatId::new(TEAM),
         text: "@99887766 hi".into(),
         reply_to: None,
+        reply_chat: None,
         mentions: vec![Mention {
             token: "99887766".into(),
             user: Some(UserId::new(BOB)),
@@ -1063,6 +1066,53 @@ fn dropped_files_are_classified_and_sent() {
         })
         .collect();
     assert_eq!(sent, [Image, Video, Document]);
+}
+
+#[test]
+fn multi_select_forward_and_message_info_workflows() {
+    let mut outgoing = text(ADA, "a3", 1_700_000_250, "mine");
+    outgoing.outgoing = true;
+    outgoing.receipt = ReceiptState::Read;
+    let mut rt = runtime(linked(vec![
+        text(ADA, "a1", 1_700_000_100, "first"),
+        text(ADA, "a2", 1_700_000_200, "second"),
+        outgoing,
+    ]));
+    click(&mut rt, &format!("chat-{ADA}"));
+    assert!(has(&rt, "bubble/a1"));
+
+    right_click(&mut rt, "bubble/a1");
+    click_suffix(&mut rt, "ctx-select");
+    assert!(rt.state.selected_messages.is_some());
+    assert!(has(&rt, "bulk-actions"));
+    assert!(!has(&rt, "composer"));
+    assert!(has(&rt, "select/a1"));
+    assert!(!has(&rt, "composer/input"));
+
+    click(&mut rt, "select/a2");
+    assert_eq!(rt.state.selected_messages.as_ref().unwrap().1.len(), 2);
+    click(&mut rt, "bulk-forward");
+    assert!(has(&rt, "forward-dialog-dialog"));
+    let fd = rt.state.forward_dialog.as_ref().expect("forward dialog");
+    assert_eq!(
+        fd.message_ids,
+        vec![MessageId::new("a1"), MessageId::new("a2")]
+    );
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!has(&rt, "forward-dialog-dialog"));
+    assert!(rt.state.selected_messages.is_some());
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.selected_messages.is_none());
+    assert!(has(&rt, "composer"));
+
+    right_click(&mut rt, "bubble/a3");
+    click_suffix(&mut rt, "ctx-message-info");
+    assert!(has(&rt, "message-info-dialog"));
+    let info = rt.state.message_info.as_ref().expect("message info");
+    assert!(!info.loaded);
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.message_info.is_none());
+    assert!(!has(&rt, "message-info-dialog"));
 }
 
 #[test]

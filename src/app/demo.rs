@@ -30,6 +30,8 @@ pub const SCENES: &[Scene] = &[
     ("starred", starred),
     ("clear-chat", clear_chat),
     ("settings", settings),
+    ("multi-select", multi_select),
+    ("message-info", message_info),
 ];
 
 pub fn linking_qr(s: &mut AppUiState) {
@@ -153,6 +155,48 @@ pub fn settings(s: &mut AppUiState) {
     chat_dark(s);
     s.settings_open = true;
     s.settings.auto_download_images = true;
+}
+
+pub fn multi_select(s: &mut AppUiState) {
+    chat_dark(s);
+    let team = ChatId::new(TEAM);
+    s.begin_message_selection(&team, &MessageId::new("m1"));
+    s.toggle_message_selection(&team, &MessageId::new("m3"));
+    s.toggle_message_selection(&team, &MessageId::new("m6"));
+}
+
+pub fn message_info(s: &mut AppUiState) {
+    chat_dark(s);
+    s.own_user_id = Some(UserId::new(ME));
+    let team = ChatId::new(TEAM);
+    let id = MessageId::new("m6");
+    s.open_message_info(&team, &id);
+    if let Some(info) = s.message_info.as_mut() {
+        info.loaded = true;
+        info.receipts = vec![
+            crate::domain::MessageReceiptEntry {
+                user_id: UserId::new(ADA),
+                user_name: Some("Ada Lovelace".into()),
+                delivered_at: Some(now_ts() - 570),
+                read_at: Some(now_ts() - 500),
+                played_at: None,
+            },
+            crate::domain::MessageReceiptEntry {
+                user_id: UserId::new(BOB),
+                user_name: Some("Bob Martínez".into()),
+                delivered_at: Some(now_ts() - 540),
+                read_at: Some(now_ts() - 460),
+                played_at: None,
+            },
+            crate::domain::MessageReceiptEntry {
+                user_id: UserId::new(MIA),
+                user_name: Some("Mia Chen".into()),
+                delivered_at: Some(now_ts() - 500),
+                read_at: None,
+                played_at: None,
+            },
+        ];
+    }
 }
 
 fn chat(id: &str, kind: ChatKind, title: &str, preview: &str, ago: i64) -> ChatSummary {
@@ -380,6 +424,7 @@ pub fn workspace(s: &mut AppUiState) {
         sender_name: "Mia".into(),
         preview: "Latest mockups from the workshop".into(),
         thumbnail_path: None,
+        remote_jid: None,
     });
     let mut m4 = msg(Msg {
         id: "m4",

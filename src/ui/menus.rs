@@ -43,6 +43,7 @@ pub fn overlays_view(
     forward_dialog_overlay(s, t, layer);
     pin_picker_overlay(s, t, layer);
     delete_confirm_overlays(s, t, layer);
+    crate::ui::message_info::overlay(s, t, layer);
     toast_overlay(s, t, layer);
 }
 
@@ -283,12 +284,30 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
             .icon(&REPLY_ICON),
         ));
 
+        if !m.outgoing && s.is_group_chat(chat) {
+            let (c, i) = (chat.clone(), id.clone());
+            items.push(Some(
+                menu_action("Reply privately", "ctx-reply-privately", move |s| {
+                    s.start_private_reply(&c, &i);
+                })
+                .icon(&REPLY_ICON),
+            ));
+        }
+
         let (c, i) = (chat.clone(), id.clone());
         items.push(Some(
             menu_action("React", "ctx-react", move |s| {
                 s.open_reaction_picker(c.clone(), i.clone());
             })
             .icon(&EMOJI_ICON),
+        ));
+
+        let (c, i) = (chat.clone(), id.clone());
+        items.push(Some(
+            menu_action("Select messages", "ctx-select", move |s| {
+                s.begin_message_selection(&c, &i);
+            })
+            .icon(&glyphs::CHECK_SMALL),
         ));
     }
 
@@ -444,6 +463,16 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         ));
     }
 
+    if outgoing && !deleted {
+        let (c, i) = (chat.clone(), id.clone());
+        items.push(Some(
+            menu_action("Message info", "ctx-message-info", move |s| {
+                s.open_message_info(&c, &i);
+            })
+            .icon(&glyphs::INFO),
+        ));
+    }
+
     if !items.is_empty() {
         items.push(None);
     }
@@ -459,7 +488,7 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         .icon(&TRASH_ICON)
         .danger(true),
     ));
-    if outgoing && !deleted {
+    if !deleted && (outgoing || s.is_own_user_group_admin(chat)) {
         let (c, i) = (chat.clone(), id.clone());
         items.push(Some(
             menu_action("Delete for everyone", "ctx-delete-all", move |s| {
@@ -895,11 +924,15 @@ fn submit_forward(s: &mut AppUiState) {
         }
     }
     let n = to.len();
+    let from = fd.from_chat.clone();
     s.dispatch(UiCommand::ForwardMessages {
         from: fd.from_chat,
         message_ids: fd.message_ids,
         to,
     });
+    if s.selection_active_for(&from) {
+        s.cancel_message_selection();
+    }
     s.push_toast(
         if n == 1 {
             "Message forwarded".to_owned()
@@ -1344,6 +1377,32 @@ fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                     message_id: msg_id.clone(),
                     for_everyone: true,
                 });
+            },
+        );
+    }
+
+    if let Some((chat_id, msg_ids)) = s.confirm_bulk_delete_for_everyone.clone() {
+        confirm_dialog(
+            t,
+            layer,
+            Confirm {
+                key: "delete-bulk",
+                title: "Delete for everyone?",
+                body: format!(
+                    "{} selected {} removed for everyone in this chat.",
+                    msg_ids.len(),
+                    if msg_ids.len() == 1 {
+                        "message will be"
+                    } else {
+                        "messages will be"
+                    }
+                ),
+                action: "Delete for everyone",
+            },
+            |s: &mut AppUiState| s.confirm_bulk_delete_for_everyone = None,
+            move |s: &mut AppUiState| {
+                s.confirm_bulk_delete_for_everyone = Some((chat_id.clone(), msg_ids.clone()));
+                s.confirm_delete_selected_for_everyone();
             },
         );
     }

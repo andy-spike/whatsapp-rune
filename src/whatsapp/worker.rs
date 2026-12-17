@@ -1142,6 +1142,11 @@ impl Worker {
             } => self.spawn_blocking_read(move || {
                 actions::load_around(&core, chat, message_id, limit);
             }),
+            UiCommand::LoadMessageInfo { chat, message_id } => {
+                self.spawn_blocking_read(move || {
+                    actions::load_message_info(&core, chat, message_id);
+                });
+            }
             UiCommand::FetchRemoteHistory {
                 chat,
                 oldest_id,
@@ -1213,10 +1218,11 @@ impl Worker {
                 chat,
                 text,
                 reply_to,
+                reply_chat,
                 mentions,
             } => {
                 self.prepare_then_send(outgoing::text_with_preview(
-                    core, chat, text, reply_to, mentions,
+                    core, chat, text, reply_to, reply_chat, mentions,
                 ));
             }
             UiCommand::SendMedia {
@@ -1225,6 +1231,7 @@ impl Worker {
                 kind,
                 caption,
                 reply_to,
+                reply_chat,
                 view_once,
                 hd,
                 gif_playback,
@@ -1237,6 +1244,7 @@ impl Worker {
                     kind,
                     caption,
                     reply_to,
+                    reply_chat,
                     voice: None,
                     view_once,
                     hd,
@@ -1249,6 +1257,7 @@ impl Worker {
                 duration_secs,
                 waveform,
                 reply_to,
+                reply_chat,
             } => self.prepare_then_send(outgoing::attachment(
                 core,
                 client,
@@ -1258,6 +1267,7 @@ impl Worker {
                     kind: OutgoingMediaKind::Audio,
                     caption: None,
                     reply_to,
+                    reply_chat,
                     voice: Some((duration_secs, waveform)),
                     view_once: false,
                     hd: false,

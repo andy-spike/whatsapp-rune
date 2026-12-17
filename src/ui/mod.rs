@@ -6,6 +6,7 @@ pub mod info_drawer;
 pub mod linking;
 pub mod media;
 pub mod menus;
+pub mod message_info;
 pub mod rich_cards;
 pub mod root;
 pub mod search;

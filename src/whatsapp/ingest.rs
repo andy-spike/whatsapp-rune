@@ -773,18 +773,30 @@ fn receipt(core: &Core, update: &Receipt) -> Option<Signal> {
         .iter()
         .map(|id| MessageId::new(id.as_str()))
         .collect();
+    let at = update.timestamp.as_secs();
+    let actor = || UserId::new(core.canonical(&source.sender, source.sender_alt.as_ref()));
     match update.r#type {
         ReceiptType::ReadSelf | ReceiptType::PlayedSelf => read_elsewhere(core, &chat, &ids),
         ReceiptType::Read | ReceiptType::Played if source.is_from_me => {
             read_elsewhere(core, &chat, &ids);
         }
         ReceiptType::Delivered if !source.is_from_me => {
+            record_receipts(
+                core,
+                &chat,
+                &ids,
+                &actor(),
+                ReceiptState::Delivered,
+                false,
+                at,
+            );
             core.receipts(&chat, &ids, ReceiptState::Delivered);
         }
         ReceiptType::Read | ReceiptType::Played => {
+            let played = update.r#type == ReceiptType::Played;
+            let reader = actor();
+            record_receipts(core, &chat, &ids, &reader, ReceiptState::Read, played, at);
             if source.chat.is_group() {
-                let reader =
-                    UserId::new(core.canonical(&source.sender, source.sender_alt.as_ref()));
                 let (read, need_group_info) = core.group_reads(&chat, &ids, &reader);
                 core.receipts(&chat, &ids, ReceiptState::Delivered);
                 core.receipts(&chat, &read, ReceiptState::Read);
@@ -798,6 +810,30 @@ fn receipt(core: &Core, update: &Receipt) -> Option<Signal> {
         _ => {}
     }
     None
+}
+
+fn record_receipts(
+    core: &Core,
+    chat: &ChatId,
+    ids: &[MessageId],
+    user: &UserId,
+    receipt: ReceiptState,
+    played: bool,
+    at: i64,
+) {
+    if user.0.is_empty() || (chat.as_str().ends_with("@g.us") && user.0 == chat.0) {
+        return;
+    }
+    for id in ids {
+        if core
+            .get_message(chat, id)
+            .is_some_and(|message| message.outgoing)
+        {
+            let _ = core.checked(core.store.record_message_receipt(
+                chat, id, user, receipt, played, at,
+            ));
+        }
+    }
 }
 
 fn read_elsewhere(core: &Core, chat: &ChatId, ids: &[MessageId]) {
@@ -857,6 +893,7 @@ fn quoted(core: &Core, chat: &ChatId, message: &wa::Message) -> Option<QuotedMes
         sender_name,
         preview,
         thumbnail_path,
+        remote_jid: None,
     })
 }
 

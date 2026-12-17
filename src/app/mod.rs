@@ -467,6 +467,7 @@ impl DesktopRuntime {
                         chat: chat.clone(),
                         text,
                         reply_to: None,
+                        reply_chat: None,
                         mentions: Vec::new(),
                     });
                     s.dispatch(UiCommand::MarkRead { chat });
@@ -897,7 +898,10 @@ impl DesktopRuntime {
                 }
                 match self.recorder.finish() {
                     Ok(note) => {
-                        let reply_to = s.reply_to.take().map(|q| q.message_id);
+                        let (reply_to, reply_chat) =
+                            s.reply_to.take().map_or((None, None), |q| {
+                                (Some(q.message_id), q.remote_jid)
+                            });
                         s.prepare_for_send(&chat);
                         s.dispatch(UiCommand::SendVoiceNote {
                             chat,
@@ -905,6 +909,7 @@ impl DesktopRuntime {
                             duration_secs: note.duration_secs,
                             waveform: note.waveform,
                             reply_to,
+                            reply_chat,
                         });
                     }
                     Err(crate::media::MediaError::TooShort) => {

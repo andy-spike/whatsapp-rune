@@ -176,6 +176,44 @@ pub fn load_starred(core: &Core, chat: Option<ChatId>, limit: usize) {
     }
 }
 
+pub fn load_message_info(core: &Core, chat: ChatId, message_id: MessageId) {
+    let chat = core.resolve_merged(&chat);
+    let mut receipts = match core
+        .checked(core.store.list_message_receipts(&chat, &message_id))
+    {
+        Some(receipts) => receipts,
+        None => return,
+    };
+    let group = core.get_group(&chat);
+    for entry in &mut receipts {
+        let id = entry.user_id.as_str();
+        let canonical = core.canonical_str(id);
+        let group_name = group.as_ref().and_then(|group| {
+            group
+                .participants
+                .iter()
+                .find(|participant| {
+                    participant.id.as_str() == id
+                        || participant.id.as_str() == canonical.as_str()
+                        || participant.wire.as_deref() == Some(id)
+                })
+                .and_then(|participant| participant.name.clone())
+                .filter(|name| !name.trim().is_empty())
+        });
+        let contact_name = core
+            .contact(id)
+            .map(|contact| contact.display_name())
+            .filter(|name| !name.trim().is_empty());
+        let name = group_name.or(contact_name).unwrap_or_else(|| core.name_of(id));
+        entry.user_name = (!name.trim().is_empty()).then_some(name);
+    }
+    core.emit(BackendEvent::MessageInfoLoaded {
+        chat,
+        message_id,
+        receipts,
+    });
+}
+
 pub fn load_stickers(core: &Core) {
     core.emit(BackendEvent::StickersLoaded(core.sticker_entries()));
 }
@@ -1493,6 +1531,7 @@ async fn delete_remote(
 ) {
     let chat = core.resolve_merged(&chat);
     if for_everyone
+        && message.outgoing
         && message.timestamp > 0
         && now().saturating_sub(message.timestamp) > REVOKE_WINDOW_SECS
     {
@@ -2990,5 +3029,46 @@ mod recovery_tests {
         let mut events = Vec::new();
         app.drain_events(&mut events);
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn admin_revoke_target_uses_original_wire_sender_and_not_from_me() {
+        let (_app, worker) = bridge::channel(None);
+        let core = Core::new(
+            Arc::new(SqliteChatStore::open_in_memory().unwrap()),
+            worker.sink(),
+            std::env::temp_dir(),
+        );
+        let group = ChatId::new("120363000000000001@g.us");
+        let id = MessageId::new("m1");
+        let wire = "203040904720543:4@lid";
+        let incoming = placeholder(&group, "m1");
+        core.remember_wire_sender(&group, &id, &jid::parse(wire).unwrap());
+        let target = Target::of(&core, &incoming).unwrap();
+        assert!(!target.from_me);
+        assert_eq!(target.chat.to_non_ad_string(), group.as_str());
+        assert_eq!(
+            target.sender.as_ref().map(|sender| sender.to_non_ad_string()),
+            Some("203040904720543@lid".to_owned())
+        );
+        let reference = target.as_ref().unwrap();
+        assert!(!reference.from_me());
+        assert!(reference.chat().is_group());
+        assert_eq!(
+            reference
+                .sender()
+                .map(|sender| sender.to_non_ad_string()),
+            Some("203040904720543@lid".to_owned())
+        );
+        assert_eq!(reference.id().as_str(), "m1");
+
+        let mut outgoing = placeholder(&group, "m2");
+        outgoing.outgoing = true;
+        let target = Target::of(&core, &outgoing).unwrap();
+        assert!(target.from_me);
+        assert!(target.sender.is_none());
+        let reference = target.as_ref().unwrap();
+        assert!(reference.from_me());
+        assert!(reference.sender().is_none());
     }
 }

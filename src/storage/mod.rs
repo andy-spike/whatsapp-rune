@@ -8,7 +8,8 @@ use sha2::{Digest, Sha256};
 
 use crate::domain::{
     AppSettings, ChatFilter, ChatId, ChatSummary, ContactInfo, GroupInfo, MediaStatus,
-    MessageCursor, MessageId, MessageItem, Reaction, ReceiptState, SearchHit, UserId,
+    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, Reaction, ReceiptState, SearchHit,
+    UserId,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -234,6 +235,20 @@ pub trait ChatStore: Send + Sync {
     ) -> Result<bool>;
     fn set_message_timestamp(&self, chat: &ChatId, id: &MessageId, timestamp: i64) -> Result<bool>;
     fn update_receipt(&self, chat: &ChatId, id: &MessageId, receipt: ReceiptState) -> Result<bool>;
+    fn record_message_receipt(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        user: &UserId,
+        receipt: ReceiptState,
+        played: bool,
+        at: i64,
+    ) -> Result<bool>;
+    fn list_message_receipts(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+    ) -> Result<Vec<MessageReceiptEntry>>;
     fn set_receipt_failed(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn mark_incoming_read(&self, chat: &ChatId) -> Result<usize>;
     fn fail_all_pending_outgoing(&self) -> Result<usize>;

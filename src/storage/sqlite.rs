@@ -14,11 +14,11 @@ use super::{
 };
 use crate::domain::{
     AppSettings, ChatFilter, ChatId, ChatSummary, ContactInfo, GroupInfo, MediaPreview,
-    MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind, Reaction, ReceiptState,
-    SearchHit, UserId,
+    MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind, MessageReceiptEntry, Reaction,
+    ReceiptState, SearchHit, UserId,
 };
 
-const SCHEMA_VERSION: u32 = 13;
+const SCHEMA_VERSION: u32 = 14;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -96,6 +96,17 @@ CREATE TABLE message_reactions (
     emoji       TEXT NOT NULL,
     sender_name TEXT,
     PRIMARY KEY (chat_id, message_id, sender_id),
+    FOREIGN KEY (chat_id, message_id) REFERENCES messages (chat_id, id) ON DELETE CASCADE
+);
+
+CREATE TABLE message_receipts (
+    chat_id      TEXT NOT NULL,
+    message_id   TEXT NOT NULL,
+    user_id      TEXT NOT NULL,
+    delivered_at INTEGER,
+    read_at      INTEGER,
+    played_at    INTEGER,
+    PRIMARY KEY (chat_id, message_id, user_id),
     FOREIGN KEY (chat_id, message_id) REFERENCES messages (chat_id, id) ON DELETE CASCADE
 );
 
@@ -234,6 +245,9 @@ impl SqliteChatStore {
             if version < 13 {
                 migrate_v11_to_v12_chat_and_message_meta(&tx)?;
             }
+            if version < 14 {
+                migrate_v13_to_v14_message_receipts(&tx)?;
+            }
             if version < SCHEMA_VERSION {
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
@@ -363,6 +377,8 @@ impl ChatStore for SqliteChatStore {
                 [&chat.0],
             )?;
             tx.execute("DELETE FROM message_secrets WHERE chat_id = ?1", [&chat.0])?;
+            tx.execute("DELETE FROM message_reactions WHERE chat_id = ?1", [&chat.0])?;
+            tx.execute("DELETE FROM message_receipts WHERE chat_id = ?1", [&chat.0])?;
             tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&chat.0])?;
             Ok(tx.execute("DELETE FROM chats WHERE id = ?1", [&chat.0])? > 0)
         })
@@ -449,10 +465,34 @@ impl ChatStore for SqliteChatStore {
                  SELECT ?2, message_id, secret FROM message_secrets WHERE chat_id = ?1",
                 params![&from.0, &into.0],
             )?;
+            tx.execute(
+                "INSERT INTO message_receipts
+                     (chat_id, message_id, user_id, delivered_at, read_at, played_at)
+                 SELECT ?2, message_id, user_id, delivered_at, read_at, played_at
+                 FROM message_receipts WHERE chat_id = ?1
+                 ON CONFLICT (chat_id, message_id, user_id) DO UPDATE SET
+                     delivered_at = CASE
+                         WHEN message_receipts.delivered_at IS NULL THEN excluded.delivered_at
+                         WHEN excluded.delivered_at IS NULL THEN message_receipts.delivered_at
+                         ELSE MIN(message_receipts.delivered_at, excluded.delivered_at)
+                     END,
+                     read_at = CASE
+                         WHEN message_receipts.read_at IS NULL THEN excluded.read_at
+                         WHEN excluded.read_at IS NULL THEN message_receipts.read_at
+                         ELSE MIN(message_receipts.read_at, excluded.read_at)
+                     END,
+                     played_at = CASE
+                         WHEN message_receipts.played_at IS NULL THEN excluded.played_at
+                         WHEN excluded.played_at IS NULL THEN message_receipts.played_at
+                         ELSE MIN(message_receipts.played_at, excluded.played_at)
+                     END",
+                params![&from.0, &into.0],
+            )?;
             let merged = merge_chat_summaries(old, existing_target, into, dup_unread);
             write_chat(tx, &merged)?;
             tx.execute("DELETE FROM message_secrets WHERE chat_id = ?1", [&from.0])?;
             tx.execute("DELETE FROM message_reactions WHERE chat_id = ?1", [&from.0])?;
+            tx.execute("DELETE FROM message_receipts WHERE chat_id = ?1", [&from.0])?;
             tx.execute("DELETE FROM messages_fts WHERE chat_id = ?1", [&from.0])?;
             tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&from.0])?;
             tx.execute("DELETE FROM chats WHERE id = ?1", [&from.0])?;
@@ -484,6 +524,10 @@ impl ChatStore for SqliteChatStore {
                 )?;
                 tx.execute(
                     "DELETE FROM message_secrets WHERE chat_id = ?1 AND message_id = ?2",
+                    [&chat.0, msg_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM message_receipts WHERE chat_id = ?1 AND message_id = ?2",
                     [&chat.0, msg_id],
                 )?;
                 tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
@@ -687,6 +731,14 @@ impl ChatStore for SqliteChatStore {
                 "DELETE FROM message_secrets WHERE chat_id = ?1 AND message_id = ?2",
                 [&chat.0, &id.0],
             )?;
+            tx.execute(
+                "DELETE FROM message_reactions WHERE chat_id = ?1 AND message_id = ?2",
+                [&chat.0, &id.0],
+            )?;
+            tx.execute(
+                "DELETE FROM message_receipts WHERE chat_id = ?1 AND message_id = ?2",
+                [&chat.0, &id.0],
+            )?;
             let changed = tx.execute(
                 "DELETE FROM messages WHERE chat_id = ?1 AND id = ?2",
                 [&chat.0, &id.0],
@@ -768,6 +820,94 @@ impl ChatStore for SqliteChatStore {
 
     fn update_receipt(&self, chat: &ChatId, id: &MessageId, receipt: ReceiptState) -> Result<bool> {
         self.with_tx(|tx| update_receipt_in_tx(tx, chat, id, receipt))
+    }
+
+    fn record_message_receipt(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        user: &UserId,
+        receipt: ReceiptState,
+        played: bool,
+        at: i64,
+    ) -> Result<bool> {
+        self.with_tx(|tx| {
+            let exists = tx
+                .prepare_cached("SELECT 1 FROM messages WHERE chat_id = ?1 AND id = ?2")?
+                .exists([&chat.0, &id.0])?;
+            if !exists {
+                return Ok(false);
+            }
+            let existing: Option<(Option<i64>, Option<i64>, Option<i64>)> = tx
+                .query_row(
+                    "SELECT delivered_at, read_at, played_at FROM message_receipts
+                     WHERE chat_id = ?1 AND message_id = ?2 AND user_id = ?3",
+                    [&chat.0, &id.0, &user.0],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            let (mut delivered_at, mut read_at, mut played_at) =
+                existing.unwrap_or((None, None, None));
+            match receipt {
+                ReceiptState::Delivered => {
+                    delivered_at = earlier_receipt(delivered_at, at);
+                }
+                ReceiptState::Read => {
+                    read_at = earlier_receipt(read_at, at);
+                }
+                _ => {}
+            }
+            if played {
+                played_at = earlier_receipt(played_at, at);
+            }
+            let next = (delivered_at, read_at, played_at);
+            if next == (None, None, None) {
+                return Ok(false);
+            }
+            if existing == Some(next) {
+                return Ok(true);
+            }
+            tx.execute(
+                "INSERT INTO message_receipts
+                     (chat_id, message_id, user_id, delivered_at, read_at, played_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (chat_id, message_id, user_id) DO UPDATE SET
+                     delivered_at = excluded.delivered_at,
+                     read_at = excluded.read_at,
+                     played_at = excluded.played_at",
+                params![
+                    &chat.0,
+                    &id.0,
+                    &user.0,
+                    delivered_at,
+                    read_at,
+                    played_at
+                ],
+            )?;
+            Ok(true)
+        })
+    }
+
+    fn list_message_receipts(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+    ) -> Result<Vec<MessageReceiptEntry>> {
+        query_rows(
+            &self.conn(),
+            "SELECT user_id, delivered_at, read_at, played_at FROM message_receipts
+             WHERE chat_id = ?1 AND message_id = ?2 ORDER BY user_id",
+            [&chat.0, &id.0],
+            |row| {
+                Ok(MessageReceiptEntry {
+                    user_id: UserId(row.get(0)?),
+                    user_name: None,
+                    delivered_at: row.get(1)?,
+                    read_at: row.get(2)?,
+                    played_at: row.get(3)?,
+                })
+            },
+        )
     }
 
     fn set_receipt_failed(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
@@ -1369,6 +1509,7 @@ impl ChatStore for SqliteChatStore {
         self.with_tx(|tx| {
             tx.execute_batch(
                 "DELETE FROM message_reactions;
+                 DELETE FROM message_receipts;
                  DELETE FROM message_secrets;
                  DELETE FROM messages;
                  DELETE FROM messages_fts;
@@ -1594,6 +1735,26 @@ fn migrate_v9_to_v10(tx: &Transaction<'_>) -> Result<()> {
     if !has_column {
         tx.execute_batch("ALTER TABLE messages ADD COLUMN mentions_json TEXT;")?;
     }
+    Ok(())
+}
+
+fn earlier_receipt(existing: Option<i64>, at: i64) -> Option<i64> {
+    Some(existing.map_or(at, |previous| previous.min(at)))
+}
+
+fn migrate_v13_to_v14_message_receipts(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS message_receipts (
+             chat_id      TEXT NOT NULL,
+             message_id   TEXT NOT NULL,
+             user_id      TEXT NOT NULL,
+             delivered_at INTEGER,
+             read_at      INTEGER,
+             played_at    INTEGER,
+             PRIMARY KEY (chat_id, message_id, user_id),
+             FOREIGN KEY (chat_id, message_id) REFERENCES messages (chat_id, id) ON DELETE CASCADE
+         );",
+    )?;
     Ok(())
 }
 
@@ -2675,6 +2836,7 @@ mod tests {
                 sender_name: "Ana".into(),
                 preview: "pdo original".into(),
                 thumbnail_path: None,
+                remote_jid: None,
             });
             store.upsert_message(&reply).unwrap();
 
@@ -3043,6 +3205,7 @@ mod tests {
             sender_name: "Bo".into(),
             preview: "yo".into(),
             thumbnail_path: None,
+            remote_jid: None,
         });
         item.reactions = vec![reaction("a", "👍"), reaction("b", "🎉")];
         let media = item.kind.media_mut().unwrap();
@@ -3471,6 +3634,191 @@ mod tests {
     }
 
     #[test]
+    fn migrate_v13_to_v14_adds_message_receipts_and_preserves_messages() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v14-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            store.upsert_chat(&chat("c", 9)).unwrap();
+            store.upsert_message(&text("old", 9, "hello")).unwrap();
+            store
+                .conn()
+                .execute_batch(
+                    "DROP TABLE message_receipts;
+                     PRAGMA user_version = 13;",
+                )
+                .unwrap();
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        {
+            let conn = reopened.conn();
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                     WHERE type = 'table' AND name = 'message_receipts')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(exists);
+        }
+        let message = reopened
+            .get_message(&c(), &m("old"))
+            .unwrap()
+            .expect("existing message preserved");
+        assert_eq!(message.kind, MessageKind::Text("hello".into()));
+        let user = UserId::new("ana@s.whatsapp.net");
+        assert!(
+            reopened
+                .record_message_receipt(
+                    &c(),
+                    &m("old"),
+                    &user,
+                    ReceiptState::Delivered,
+                    false,
+                    123,
+                )
+                .unwrap()
+        );
+        let receipts = reopened.list_message_receipts(&c(), &m("old")).unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].user_id, user);
+        assert_eq!(receipts[0].delivered_at, Some(123));
+        assert_eq!(receipts[0].read_at, None);
+        assert_eq!(receipts[0].played_at, None);
+        drop(reopened);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn message_receipts_preserve_earliest_timestamps_and_require_message() {
+        let store = store();
+        store.upsert_chat(&chat("c", 9)).unwrap();
+        store.upsert_message(&text("m1", 9, "hello")).unwrap();
+        let user = UserId::new("bob@s.whatsapp.net");
+        assert!(store
+            .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Delivered, false, 200)
+            .unwrap());
+        assert!(store
+            .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Delivered, false, 150)
+            .unwrap());
+        assert!(store
+            .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Delivered, false, 180)
+            .unwrap());
+        assert!(store
+            .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Read, false, 220)
+            .unwrap());
+        assert!(store
+            .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Read, true, 205)
+            .unwrap());
+        let receipts = store.list_message_receipts(&c(), &m("m1")).unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].delivered_at, Some(150));
+        assert_eq!(receipts[0].read_at, Some(205));
+        assert_eq!(receipts[0].played_at, Some(205));
+
+        assert!(!store
+            .record_message_receipt(
+                &c(),
+                &m("missing"),
+                &user,
+                ReceiptState::Delivered,
+                false,
+                100,
+            )
+            .unwrap());
+        assert!(store.list_message_receipts(&c(), &m("missing")).unwrap().is_empty());
+        assert_eq!(count(&store, "message_receipts"), 1);
+    }
+
+    #[test]
+    fn merge_chat_moves_and_merges_message_receipts_and_delete_clears_them() {
+        let store = store();
+        let lid = ChatId::new("100@lid");
+        let pn = ChatId::new("15550001111@s.whatsapp.net");
+        store.upsert_chat(&chat("100@lid", 10)).unwrap();
+        store.upsert_chat(&chat("15550001111@s.whatsapp.net", 5)).unwrap();
+        let mut target_msg = text("m1", 9, "hello");
+        target_msg.chat_id = pn.clone();
+        let mut source_msg = target_msg.clone();
+        source_msg.chat_id = lid.clone();
+        let mut unique_msg = text("m2", 10, "unique");
+        unique_msg.chat_id = lid.clone();
+        store.upsert_messages(&[target_msg, source_msg, unique_msg]).unwrap();
+
+        let bob = UserId::new("bob@s.whatsapp.net");
+        let carol = UserId::new("carol@s.whatsapp.net");
+        store
+            .record_message_receipt(&pn, &m("m1"), &bob, ReceiptState::Delivered, false, 250)
+            .unwrap();
+        store
+            .record_message_receipt(&lid, &m("m1"), &bob, ReceiptState::Delivered, false, 300)
+            .unwrap();
+        store
+            .record_message_receipt(&lid, &m("m1"), &bob, ReceiptState::Read, true, 280)
+            .unwrap();
+        store
+            .record_message_receipt(&lid, &m("m2"), &carol, ReceiptState::Delivered, false, 150)
+            .unwrap();
+
+        let (_, moved) = store.merge_chat_atomic(&lid, &pn).unwrap().unwrap();
+        assert!(moved);
+        let merged = store.list_message_receipts(&pn, &m("m1")).unwrap();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].delivered_at, Some(250));
+        assert_eq!(merged[0].read_at, Some(280));
+        assert_eq!(merged[0].played_at, Some(280));
+        let unique = store.list_message_receipts(&pn, &m("m2")).unwrap();
+        assert_eq!(unique.len(), 1);
+        assert_eq!(unique[0].user_id, carol);
+        assert_eq!(unique[0].delivered_at, Some(150));
+        assert!(store.list_message_receipts(&lid, &m("m1")).unwrap().is_empty());
+        let source_count = store
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM message_receipts WHERE chat_id = ?1",
+                [&lid.0],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert_eq!(source_count, 0);
+
+        assert!(store.delete_chat(&pn).unwrap());
+        assert_eq!(count(&store, "message_receipts"), 0);
+    }
+
+    #[test]
+    fn clearing_and_deleting_messages_removes_their_receipts() {
+        let store = store();
+        store.upsert_chat(&chat("c", 9)).unwrap();
+        store
+            .upsert_messages(&[text("old", 10, "old"), text("new", 20, "new")])
+            .unwrap();
+        let user = UserId::new("ana@s.whatsapp.net");
+        for id in ["old", "new"] {
+            store
+                .record_message_receipt(
+                    &c(),
+                    &m(id),
+                    &user,
+                    ReceiptState::Delivered,
+                    false,
+                    100,
+                )
+                .unwrap();
+        }
+        assert_eq!(store.clear_messages_before(&c(), 10, true).unwrap(), 1);
+        assert_eq!(count(&store, "message_receipts"), 1);
+        assert!(store.delete_message(&c(), &m("new")).unwrap());
+        assert_eq!(count(&store, "message_receipts"), 0);
+    }
+
+    #[test]
     fn migrate_v12_to_v13_adds_chat_and_message_meta() {
         let dir = std::env::temp_dir().join(format!("wr-mig-v13-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3629,12 +3977,23 @@ mod tests {
         let mut item = text("1", 1, "secret");
         item.reactions = vec![reaction("a", "👍")];
         store.upsert_message(&item).unwrap();
+        store
+            .record_message_receipt(
+                &c(),
+                &m("1"),
+                &UserId::new("u1"),
+                ReceiptState::Delivered,
+                false,
+                50,
+            )
+            .unwrap();
         store.clear_account_data().unwrap();
 
         for table in [
             "chats",
             "messages",
             "message_reactions",
+            "message_receipts",
             "messages_fts",
             "contacts",
             "groups",
@@ -4338,6 +4697,7 @@ mod tests {
             sender_name: "Ana".into(),
             preview: "original".into(),
             thumbnail_path: None,
+            remote_jid: None,
         });
         store.upsert_message(&reply).unwrap();
         store

@@ -24,6 +24,7 @@ struct Data {
     messages: BTreeMap<Key, MessageItem>,
     raw: HashMap<Key, Vec<u8>>,
     message_secrets: HashMap<Key, Vec<u8>>,
+    receipts: HashMap<(ChatId, MessageId, UserId), MessageReceiptEntry>,
     lid_pn: HashMap<String, String>,
     wire_senders: HashMap<Key, String>,
     contacts: HashMap<UserId, ContactInfo>,
@@ -78,6 +79,7 @@ impl ChatStore for MemStore {
         let mut data = self.data();
         data.messages.retain(|k, _| &k.0 != chat);
         data.message_secrets.retain(|k, _| &k.0 != chat);
+        data.receipts.retain(|k, _| &k.0 != chat);
         data.wire_senders.retain(|k, _| &k.0 != chat);
         data.pending_mutations.retain(|m| &m.chat_id != chat);
         Ok(data.chats.remove(chat).is_some())
@@ -173,6 +175,25 @@ impl ChatStore for MemStore {
                 }
             }
         }
+        let receipt_keys: Vec<_> = data
+            .receipts
+            .keys()
+            .filter(|(chat, _, _)| chat == from)
+            .cloned()
+            .collect();
+        for key in receipt_keys {
+            let Some(entry) = data.receipts.remove(&key) else {
+                continue;
+            };
+            let target_key = (into.clone(), key.1.clone(), key.2.clone());
+            if let Some(existing) = data.receipts.get_mut(&target_key) {
+                existing.delivered_at = earliest_opt(existing.delivered_at, entry.delivered_at);
+                existing.read_at = earliest_opt(existing.read_at, entry.read_at);
+                existing.played_at = earliest_opt(existing.played_at, entry.played_at);
+            } else {
+                data.receipts.insert(target_key, entry);
+            }
+        }
         let merged = match data.chats.get(into).cloned() {
             Some(mut chat) => {
                 if old.last_message_ts > chat.last_message_ts {
@@ -217,9 +238,16 @@ impl ChatStore for MemStore {
     ) -> Result<usize> {
         let mut data = self.data();
         let before = data.messages.len();
-        data.messages.retain(|(c, _), m| {
-            !(c == chat && m.timestamp <= up_to_ts && (delete_starred || !m.starred))
+        let mut removed_ids = Vec::new();
+        data.messages.retain(|(c, id), m| {
+            let remove = c == chat && m.timestamp <= up_to_ts && (delete_starred || !m.starred);
+            if remove {
+                removed_ids.push(id.clone());
+            }
+            !remove
         });
+        data.receipts
+            .retain(|(c, id, _), _| !(c == chat && removed_ids.contains(id)));
         Ok(before - data.messages.len())
     }
     fn set_pinned(&self, chat: &ChatId, pinned: bool) -> Result<bool> {
@@ -309,7 +337,10 @@ impl ChatStore for MemStore {
     }
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         let key = (chat.clone(), id.clone());
-        Ok(self.data().messages.remove(&key).is_some())
+        let mut data = self.data();
+        data.receipts
+            .retain(|(c, m, _), _| !(c == chat && m == id));
+        Ok(data.messages.remove(&key).is_some())
     }
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         self.message(chat, id, |m| m.deleted = true)
@@ -333,6 +364,60 @@ impl ChatStore for MemStore {
     }
     fn update_receipt(&self, chat: &ChatId, id: &MessageId, receipt: ReceiptState) -> Result<bool> {
         self.message(chat, id, |m| m.receipt = m.receipt.advance(receipt))
+    }
+    fn record_message_receipt(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        user: &UserId,
+        receipt: ReceiptState,
+        played: bool,
+        at: i64,
+    ) -> Result<bool> {
+        let mut data = self.data();
+        if !data.messages.contains_key(&(chat.clone(), id.clone())) {
+            return Ok(false);
+        }
+        let wrote = matches!(receipt, ReceiptState::Delivered | ReceiptState::Read) || played;
+        if !wrote {
+            return Ok(false);
+        }
+        let key = (chat.clone(), id.clone(), user.clone());
+        let entry = data.receipts.entry(key).or_insert_with(|| MessageReceiptEntry {
+            user_id: user.clone(),
+            user_name: None,
+            delivered_at: None,
+            read_at: None,
+            played_at: None,
+        });
+        match receipt {
+            ReceiptState::Delivered => {
+                entry.delivered_at = earliest_opt(entry.delivered_at, Some(at));
+            }
+            ReceiptState::Read => {
+                entry.read_at = earliest_opt(entry.read_at, Some(at));
+            }
+            _ => {}
+        }
+        if played {
+            entry.played_at = earliest_opt(entry.played_at, Some(at));
+        }
+        Ok(true)
+    }
+    fn list_message_receipts(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+    ) -> Result<Vec<MessageReceiptEntry>> {
+        let mut list: Vec<_> = self
+            .data()
+            .receipts
+            .iter()
+            .filter(|((c, m, _), _)| c == chat && m == id)
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        list.sort_by(|a, b| a.user_id.cmp(&b.user_id));
+        Ok(list)
     }
     fn set_receipt_failed(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         let mut data = self.data();
@@ -575,6 +660,13 @@ impl ChatStore for MemStore {
     }
 }
 
+fn earliest_opt(existing: Option<i64>, next: Option<i64>) -> Option<i64> {
+    match (existing, next) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 const ANA: &str = "15550001111@s.whatsapp.net";
 const BOB: &str = "15550002222@s.whatsapp.net";
 const GROUP: &str = "1203630000@g.us";
@@ -706,6 +798,36 @@ fn from<'a>(id: &'a str, chat: &'a str, sender: &'a str) -> Incoming<'a> {
         sender_alt: None,
         from_me: false,
     }
+}
+
+fn receipt_event(
+    chat: &str,
+    sender: &str,
+    sender_alt: Option<&str>,
+    from_me: bool,
+    kind: whatsapp_rust::types::presence::ReceiptType,
+    ids: &[&str],
+    ts: i64,
+) -> Event {
+    let source = MessageSource {
+        chat: jid::parse(chat).unwrap(),
+        sender: jid::parse(sender).unwrap(),
+        sender_alt: sender_alt.and_then(jid::parse),
+        is_from_me: from_me,
+        is_group: chat.ends_with("@g.us"),
+        ..MessageSource::default()
+    };
+    let message_ids: Vec<whatsapp_rust::wacore_binary::MessageId> =
+        ids.iter().map(|id| (*id).into()).collect();
+    Event::Receipt(
+        whatsapp_rust::types::events::Receipt::builder()
+            .source(source)
+            .message_ids(message_ids)
+            .timestamp(whatsapp_rust::Timestamp::from_secs(ts).unwrap())
+            .r#type(kind)
+            .offline(false)
+            .build(),
+    )
 }
 
 fn poll_message(secret: &[u8; 32]) -> wa::Message {
@@ -2980,6 +3102,7 @@ async fn set_favorite_sticker_and_sent_sticker_update_catalog() {
             kind: crate::bridge::OutgoingMediaKind::Sticker,
             caption: None,
             reply_to: None,
+            reply_chat: None,
             voice: None,
             view_once: false,
             hd: false,
@@ -3007,4 +3130,174 @@ async fn set_favorite_sticker_and_sent_sticker_update_catalog() {
     let imported = StickerCatalog::import_webp(&cache, &source, 1_700_000_100).unwrap();
     assert!(imported.path.starts_with(cache.join("stickers")));
     assert!(imported.favorite && imported.recent);
+}
+
+#[test]
+fn outgoing_receipts_record_per_recipient_timestamps_for_dm_and_group() {
+    use whatsapp_rust::types::presence::ReceiptType;
+    let rig = Rig::new();
+    let dm = ChatId::new(ANA);
+    let direct = outgoing::text(&rig.core, &dm, "hello".into(), None, Vec::new()).unwrap();
+    let lid = "999000111@lid";
+    for (kind, ts) in [
+        (ReceiptType::Delivered, 1_000),
+        (ReceiptType::Read, 1_100),
+        (ReceiptType::Played, 1_200),
+        (ReceiptType::Delivered, 900),
+    ] {
+        ingest::handle(
+            &rig.core,
+            &receipt_event(ANA, lid, Some(ANA), false, kind, &[direct.id.as_str()], ts),
+        );
+    }
+    let direct_receipts = rig
+        .store
+        .list_message_receipts(&dm, &direct.id)
+        .unwrap();
+    assert_eq!(direct_receipts.len(), 1);
+    assert_eq!(direct_receipts[0].user_id, UserId::new(ANA));
+    assert_eq!(direct_receipts[0].delivered_at, Some(900));
+    assert_eq!(direct_receipts[0].read_at, Some(1_100));
+    assert_eq!(direct_receipts[0].played_at, Some(1_200));
+    assert_eq!(
+        rig.stored(ANA, direct.id.as_str()).unwrap().receipt,
+        ReceiptState::Read
+    );
+
+    let group = ChatId::new(GROUP);
+    let grouped = outgoing::text(&rig.core, &group, "hi team".into(), None, Vec::new()).unwrap();
+    let bob_lid = "203040904720543:2@lid";
+    for (kind, ts) in [
+        (ReceiptType::Delivered, 2_000),
+        (ReceiptType::Read, 2_100),
+        (ReceiptType::Played, 2_200),
+    ] {
+        ingest::handle(
+            &rig.core,
+            &receipt_event(
+                GROUP,
+                bob_lid,
+                Some(BOB),
+                false,
+                kind,
+                &[grouped.id.as_str()],
+                ts,
+            ),
+        );
+    }
+    ingest::handle(
+        &rig.core,
+        &receipt_event(
+            GROUP,
+            "15550003333:5@s.whatsapp.net",
+            None,
+            false,
+            ReceiptType::Delivered,
+            &[grouped.id.as_str()],
+            2_300,
+        ),
+    );
+    let group_receipts = rig
+        .store
+        .list_message_receipts(&group, &grouped.id)
+        .unwrap();
+    assert_eq!(group_receipts.len(), 2);
+    let bob = group_receipts
+        .iter()
+        .find(|entry| entry.user_id == UserId::new(BOB))
+        .unwrap();
+    assert_eq!(bob.delivered_at, Some(2_000));
+    assert_eq!(bob.read_at, Some(2_100));
+    assert_eq!(bob.played_at, Some(2_200));
+    let carol = group_receipts
+        .iter()
+        .find(|entry| entry.user_id == UserId::new("15550003333@s.whatsapp.net"))
+        .unwrap();
+    assert_eq!(carol.delivered_at, Some(2_300));
+    assert_eq!(carol.read_at, None);
+    assert_eq!(carol.played_at, None);
+}
+
+#[test]
+fn load_message_info_resolves_group_participant_and_contact_names() {
+    let rig = Rig::new();
+    let group = ChatId::new(GROUP);
+    rig.store
+        .upsert_group(&GroupInfo {
+            id: group.clone(),
+            subject: "Team".into(),
+            description: None,
+            owner: None,
+            created_at: None,
+            participants: vec![GroupParticipant {
+                id: UserId::new(BOB),
+                name: Some("Bob Group".into()),
+                is_admin: false,
+                is_super_admin: false,
+                wire: None,
+            }],
+            admins_only: false,
+            ephemeral_expiration: 0,
+        })
+        .unwrap();
+    let grouped = outgoing::text(&rig.core, &group, "hi team".into(), None, Vec::new()).unwrap();
+    let dm = ChatId::new(ANA);
+    let direct = outgoing::text(&rig.core, &dm, "hello".into(), None, Vec::new()).unwrap();
+    rig.store
+        .record_message_receipt(
+            &group,
+            &grouped.id,
+            &UserId::new(BOB),
+            ReceiptState::Read,
+            true,
+            2_100,
+        )
+        .unwrap();
+    rig.store
+        .record_message_receipt(
+            &dm,
+            &direct.id,
+            &UserId::new(ANA),
+            ReceiptState::Delivered,
+            false,
+            1_000,
+        )
+        .unwrap();
+    rig.core.update_contact(ANA, Some("Ada Contact"), None);
+    let _ = rig.events();
+
+    actions::load_message_info(&rig.core, group.clone(), grouped.id.clone());
+    let events = rig.events();
+    let loaded = events
+        .iter()
+        .find_map(|event| match event {
+            BackendEvent::MessageInfoLoaded {
+                chat,
+                message_id,
+                receipts,
+            } if chat == &group && message_id == &grouped.id => Some(receipts.clone()),
+            _ => None,
+        })
+        .expect("group message info event");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].user_name.as_deref(), Some("Bob Group"));
+    assert_eq!(loaded[0].read_at, Some(2_100));
+    assert_eq!(loaded[0].played_at, Some(2_100));
+
+    actions::load_message_info(&rig.core, dm.clone(), direct.id.clone());
+    let events = rig.events();
+    let loaded = events
+        .iter()
+        .find_map(|event| match event {
+            BackendEvent::MessageInfoLoaded {
+                chat,
+                message_id,
+                receipts,
+            } if chat == &dm && message_id == &direct.id => Some(receipts.clone()),
+            _ => None,
+        })
+        .expect("direct message info event");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].user_name.as_deref(), Some("Ada Contact"));
+    assert_eq!(loaded[0].delivered_at, Some(1_000));
 }

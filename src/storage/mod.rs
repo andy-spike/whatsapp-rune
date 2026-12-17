@@ -116,6 +116,13 @@ pub trait ChatStore: Send + Sync {
     fn set_muted_until(&self, chat: &ChatId, until: Option<i64>) -> Result<bool>;
     fn set_archived(&self, chat: &ChatId, archived: bool) -> Result<bool>;
     fn set_unread_count(&self, chat: &ChatId, count: u32) -> Result<bool>;
+    fn set_chat_ephemeral(&self, chat: &ChatId, secs: u32) -> Result<bool>;
+    fn set_chat_pinned_message(
+        &self,
+        chat: &ChatId,
+        id: Option<&MessageId>,
+        until: Option<i64>,
+    ) -> Result<bool>;
 
     fn upsert_message(&self, message: &MessageItem) -> Result<()>;
     fn upsert_messages(&self, messages: &[MessageItem]) -> Result<()>;
@@ -232,6 +239,8 @@ pub trait ChatStore: Send + Sync {
     }
     fn set_reaction(&self, chat: &ChatId, id: &MessageId, reaction: &Reaction) -> Result<bool>;
     fn set_starred(&self, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool>;
+    fn set_message_kept(&self, chat: &ChatId, id: &MessageId, kept: bool) -> Result<bool>;
+    fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool>;
     fn get_raw_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>>;
     fn upsert_lid_pn(&self, lid: &str, pn: &str) -> Result<()> {

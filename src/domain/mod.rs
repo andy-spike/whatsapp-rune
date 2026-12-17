@@ -81,6 +81,12 @@ pub struct ChatSummary {
     pub muted_until: Option<i64>,
     pub archived: bool,
     pub typing_users: Vec<String>,
+    #[serde(default)]
+    pub ephemeral_expiration: u32,
+    #[serde(default)]
+    pub pinned_message_id: Option<MessageId>,
+    #[serde(default)]
+    pub pinned_until: Option<i64>,
 }
 
 impl ChatSummary {
@@ -116,6 +122,25 @@ pub struct MessageItem {
     pub forwarded: bool,
     #[serde(default)]
     pub mentions: Vec<Mention>,
+    #[serde(default)]
+    pub view_once: bool,
+    #[serde(default)]
+    pub view_once_opened: bool,
+    #[serde(default)]
+    pub kept: bool,
+    #[serde(default)]
+    pub ephemeral_expiration: u32,
+    #[serde(default)]
+    pub link_preview: Option<LinkPreview>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LinkPreview {
+    pub url: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub canonical_url: Option<String>,
+    pub thumbnail_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -505,6 +530,8 @@ pub struct GroupInfo {
     pub created_at: Option<i64>,
     pub participants: Vec<GroupParticipant>,
     pub admins_only: bool,
+    #[serde(default)]
+    pub ephemeral_expiration: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -546,6 +573,8 @@ pub struct AppSettings {
     pub auto_download_images: bool,
     pub sidebar_width: Option<u32>,
     pub drawer_width: Option<u32>,
+    #[serde(default)]
+    pub disable_link_previews: bool,
 }
 
 impl Default for AppSettings {
@@ -559,6 +588,7 @@ impl Default for AppSettings {
             auto_download_images: true,
             sidebar_width: None,
             drawer_width: None,
+            disable_link_previews: false,
         }
     }
 }

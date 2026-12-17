@@ -523,6 +523,13 @@ fn handle_app_state_event(core: &Core, event: &Event) {
                 );
             }
         }
+        Event::DisableLinkPreviewsUpdate(update) => {
+            let mut settings = core.settings();
+            if settings.disable_link_previews != update.previews_disabled {
+                settings.disable_link_previews = update.previews_disabled;
+                core.set_settings(settings);
+            }
+        }
         _ => {}
     }
 }
@@ -616,6 +623,18 @@ fn group_update(core: &Core, update: &GroupUpdate) -> Option<Signal> {
     }
     if let Action::Subject { subject, .. } = &*update.action {
         core.rename_chat(&chat, subject);
+    }
+    if let Action::Ephemeral { expiration, .. } = &*update.action {
+        core.set_chat_ephemeral(&chat, *expiration);
+        if let Some(mut group) = core.get_group(&chat)
+            && group.ephemeral_expiration != *expiration
+        {
+            group.ephemeral_expiration = *expiration;
+            if core.checked(core.store.upsert_group(&group)).is_some() {
+                core.emit(BackendEvent::GroupInfoLoaded(group));
+            }
+        }
+        return None;
     }
     let mut group = core.get_group(&chat)?;
     let ids =
@@ -830,9 +849,22 @@ fn item(
         starred: false,
         forwarded: message.is_some_and(convert::is_forwarded),
         mentions,
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: message
+            .and_then(|m| m.get_ephemeral_expiration())
+            .unwrap_or(0),
+        link_preview: None,
     };
     if let Some(bytes) = message.and_then(convert::thumbnail) {
         core.save_thumbnail(&mut item, bytes);
+    }
+    if let Some(parsed) = message.and_then(convert::link_preview) {
+        item.link_preview = Some(parsed.preview);
+        if let Some(bytes) = parsed.thumbnail {
+            core.save_link_preview_thumbnail(&mut item, &bytes);
+        }
     }
     item
 }
@@ -871,6 +903,7 @@ fn ingest_new_message(
     id: MessageId,
     author: &Author,
     kind: MessageKind,
+    view_once: bool,
     ts: i64,
     recovered: bool,
     recent_recovered: bool,
@@ -898,7 +931,7 @@ fn ingest_new_message(
     }
 
     let name = sender_name(core, &author.id, from_me, info.push_name.as_str());
-    let new = item(
+    let mut new = item(
         core,
         chat,
         id,
@@ -908,6 +941,10 @@ fn ingest_new_message(
         kind,
         Some(&inbound.message),
     );
+    new.view_once = view_once;
+    if new.ephemeral_expiration == 0 {
+        new.ephemeral_expiration = inbound.ephemeral_expiration.unwrap_or(0);
+    }
     let raw_bytes = inbound.message.get_base_message().encode_to_vec();
     let (new, summary) =
         core.insert_message_with_chat(new, Some(&raw_bytes), false, |summary, saved| {
@@ -955,12 +992,13 @@ fn announce_new(
             avatar_path: summary.avatar_path.clone(),
         }));
     }
-    let auto = matches!(
-        new.kind,
-        MessageKind::Image { .. }
-            | MessageKind::Sticker { .. }
-            | MessageKind::Audio { ptt: true, .. }
-    );
+    let auto = !new.view_once
+        && matches!(
+            new.kind,
+            MessageKind::Image { .. }
+                | MessageKind::Sticker { .. }
+                | MessageKind::Audio { ptt: true, .. }
+        );
     (auto && settings.auto_download_images)
         .then(|| Signal::AutoDownload(new.chat_id.clone(), new.id.clone()))
 }
@@ -975,7 +1013,10 @@ pub fn announce_committed(core: &Core, batch: &[InboundMessage]) -> Vec<Signal> 
     let mut signals = Vec::new();
     for inbound in batch {
         if inbound.info.source.is_from_me
-            || !matches!(convert::classify(&inbound.message), Content::Message(_))
+            || !matches!(
+                convert::classify(&inbound.message),
+                Content::Message { .. }
+            )
         {
             continue;
         }
@@ -1102,13 +1143,14 @@ fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> 
     let effective_live = live && (!recovered || recent_recovered);
 
     match convert::classify(&inbound.message) {
-        Content::Message(kind) => ingest_new_message(
+        Content::Message { kind, view_once } => ingest_new_message(
             core,
             inbound,
             &chat,
             id,
             &author,
             kind,
+            view_once,
             ts,
             recovered,
             recent_recovered,
@@ -1125,6 +1167,22 @@ fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> 
         }
         Content::Reaction { target, emoji } => {
             react(core, &chat, &MessageId::new(target), &author, emoji, ts);
+            None
+        }
+        Content::Pin {
+            target,
+            pin,
+            duration_secs,
+        } => {
+            pin_changed(core, &chat, &MessageId::new(target), pin, duration_secs);
+            None
+        }
+        Content::Keep { target, keep } => {
+            keep_changed(core, &chat, &MessageId::new(target), keep);
+            None
+        }
+        Content::EphemeralSetting { duration_secs } => {
+            core.set_chat_ephemeral(&chat, duration_secs);
             None
         }
         Content::Ignore => None,
@@ -1239,6 +1297,32 @@ fn revoke(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, admin
     }
     if core.checked(core.store.mark_deleted(chat, target)) == Some(true) {
         core.emit_message_and_preview(chat, target);
+    }
+}
+
+fn pin_changed(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    pin: bool,
+    duration_secs: u32,
+) {
+    if pin {
+        let secs = if duration_secs == 0 {
+            convert::DEFAULT_PIN_DURATION_SECS
+        } else {
+            duration_secs
+        };
+        let until = now().saturating_add(i64::from(secs));
+        core.set_chat_pinned_message(chat, Some(target), Some(until));
+    } else {
+        core.set_chat_pinned_message(chat, None, None);
+    }
+}
+
+fn keep_changed(core: &Core, chat: &ChatId, target: &MessageId, keep: bool) {
+    if core.checked(core.store.set_message_kept(chat, target, keep)) == Some(true) {
+        core.emit_message(chat, target);
     }
 }
 
@@ -1403,7 +1487,20 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) -> Option<
             Content::Reaction { target, emoji } => {
                 react(core, &chat, &MessageId::new(target), &author, emoji, ts);
             }
-            Content::Message(_) | Content::Ignore => {}
+            Content::Pin {
+                target,
+                pin,
+                duration_secs,
+            } => {
+                pin_changed(core, &chat, &MessageId::new(target), pin, duration_secs);
+            }
+            Content::Keep { target, keep } => {
+                keep_changed(core, &chat, &MessageId::new(target), keep);
+            }
+            Content::EphemeralSetting { duration_secs } => {
+                core.set_chat_ephemeral(&chat, duration_secs);
+            }
+            Content::Message { .. } | Content::Ignore => {}
         }
     }
     Some((chat, added))
@@ -1485,14 +1582,20 @@ fn prepare_history_entries(
             && entry.message_stub_type == Some(wa::web_message_info::StubType::REVOKE);
         let content = match message {
             Some(message) => convert::classify(message),
-            None if revoked => Content::Message(MessageKind::System(String::new())),
+            None if revoked => Content::Message {
+                kind: MessageKind::System(String::new()),
+                view_once: false,
+            },
             None if entry.message_stub_type == Some(wa::web_message_info::StubType::CIPHERTEXT) => {
-                Content::Message(MessageKind::Unavailable)
+                Content::Message {
+                    kind: MessageKind::Unavailable,
+                    view_once: false,
+                }
             }
             None => Content::Ignore,
         };
         match content {
-            Content::Message(kind) => {
+            Content::Message { kind, view_once } => {
                 let entry_ts = entry
                     .message_timestamp
                     .and_then(normalize_secs)
@@ -1542,6 +1645,10 @@ fn prepare_history_entries(
                     kind,
                     message,
                 );
+                new_item.view_once = view_once;
+                if new_item.ephemeral_expiration == 0 {
+                    new_item.ephemeral_expiration = entry.ephemeral_duration.unwrap_or(0);
+                }
                 new_item.receipt = match carried_receipt {
                     Some(receipt) if from_me => receipt.advance(history_receipt(entry.status)),
                     Some(receipt) => receipt,
@@ -1588,6 +1695,10 @@ fn prepare_history_entries(
                     message,
                 );
                 new_item.edited = true;
+                new_item.view_once = message.is_some_and(|m| m.is_view_once());
+                if new_item.ephemeral_expiration == 0 {
+                    new_item.ephemeral_expiration = entry.ephemeral_duration.unwrap_or(0);
+                }
                 new_item.receipt = if from_me {
                     history_receipt(entry.status)
                 } else {
@@ -1700,7 +1811,8 @@ fn write_history_summary_locked(
         || conversation.archived == Some(true)
         || conversation.mute_end_time.is_some()
         || conversation.unread_count.is_some_and(|u| u > 0)
-        || conversation.marked_as_unread == Some(true);
+        || conversation.marked_as_unread == Some(true)
+        || conversation.ephemeral_expiration.is_some_and(|e| e > 0);
     let existing = core.checked(core.store.get_chat(chat))?;
     if existing.is_none() && newest.is_none() && !has_state {
         return None;
@@ -1741,6 +1853,9 @@ fn write_history_summary_locked(
     }
     if conversation.mute_end_time.is_some() {
         summary.muted_until = convert::history_muted_until(conversation.mute_end_time);
+    }
+    if let Some(expiration) = conversation.ephemeral_expiration {
+        summary.ephemeral_expiration = expiration;
     }
     core.checked(core.store.upsert_chat(&summary))?;
     Some(summary)

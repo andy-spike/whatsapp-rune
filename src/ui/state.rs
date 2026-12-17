@@ -55,6 +55,7 @@ pub struct PendingAttachment {
     pub kind: OutgoingMediaKind,
     pub file_name: String,
     pub temp_file: bool,
+    pub view_once: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,6 +234,8 @@ pub struct AppUiState {
     pub confirm_clear_chat: Option<ChatId>,
     pub clear_chat_delete_starred: bool,
     pub confirm_delete_for_everyone: Option<(ChatId, MessageId)>,
+    pub pin_picker_for: Option<(ChatId, MessageId)>,
+    pub pending_view_once_open: Option<(ChatId, MessageId)>,
     pub settings: AppSettings,
 
     pub context_menu: Option<ContextMenuState>,
@@ -351,6 +354,8 @@ impl Default for AppUiState {
             confirm_clear_chat: None,
             clear_chat_delete_starred: false,
             confirm_delete_for_everyone: None,
+            pin_picker_for: None,
+            pending_view_once_open: None,
             settings: AppSettings::default(),
             context_menu: None,
             forward_dialog: None,
@@ -399,6 +404,11 @@ impl AppUiState {
 
     pub fn start_playback(&mut self, target: (ChatId, MessageId)) {
         let (chat, id) = (target.0.clone(), target.1.clone());
+        if let Some((prev_chat, prev_id)) = self.playing_audio.take()
+            && (&prev_chat, &prev_id) != (&chat, &id)
+        {
+            self.finish_view_once_media(&prev_chat, &prev_id);
+        }
         self.playing_audio = Some(target);
         self.audio_paused = false;
         self.audio_position_secs = 0.0;
@@ -523,6 +533,7 @@ impl AppUiState {
                     .iter()
                     .filter(|m| {
                         !m.deleted
+                            && !m.view_once
                             && matches!(
                                 m.kind,
                                 MessageKind::Image { .. }
@@ -542,6 +553,103 @@ impl AppUiState {
             started |= self.request_media_download(chat.clone(), id);
         }
         started
+    }
+
+    pub fn request_view_once_open(&mut self, chat: ChatId, message_id: MessageId) {
+        let Some(msg) = self.message(&chat, &message_id).cloned() else {
+            return;
+        };
+        if !msg.view_once || msg.outgoing || msg.view_once_opened || msg.deleted {
+            return;
+        }
+        let ready = msg.kind.media().is_some_and(|media| {
+            media.status == MediaStatus::Ready
+                && media
+                    .local_path
+                    .as_ref()
+                    .is_some_and(|path| self.bridge.is_none() || path.is_file())
+        });
+        if ready {
+            self.open_view_once_now(&chat, &message_id);
+            return;
+        }
+        if msg
+            .kind
+            .media()
+            .is_some_and(|media| matches!(media.status, MediaStatus::Downloading(_)))
+        {
+            self.pending_view_once_open = Some((chat, message_id));
+            return;
+        }
+        self.pending_view_once_open = Some((chat.clone(), message_id.clone()));
+        self.request_media_download(chat, message_id);
+    }
+
+    pub fn open_view_once_now(&mut self, chat: &ChatId, message_id: &MessageId) {
+        let Some(msg) = self.message(chat, message_id).cloned() else {
+            return;
+        };
+        if !msg.view_once || msg.outgoing || msg.deleted || msg.view_once_opened {
+            return;
+        }
+        let Some(media) = msg.kind.media() else {
+            return;
+        };
+        let Some(path) = media
+            .local_path
+            .clone()
+            .filter(|path| self.bridge.is_none() || path.is_file())
+        else {
+            return;
+        };
+        if let Some(target) = self.message_mut(chat, message_id) {
+            target.view_once_opened = true;
+        }
+        self.bump_messages_version(chat);
+        self.dispatch(UiCommand::MarkViewOnceOpened {
+            chat: chat.clone(),
+            message_id: message_id.clone(),
+        });
+        match &msg.kind {
+            MessageKind::Image { caption, .. } => {
+                let mut state = LightboxState::for_message(&msg, path.clone(), caption.clone());
+                if let Some(size) = crate::ui::media::displayed_dimensions(&state.path) {
+                    state.natural = Some(size);
+                }
+                self.open_lightbox(state);
+            }
+            MessageKind::Video { .. } => {
+                crate::ui::widgets::open_external(self, &path);
+                self.finish_view_once_media(chat, message_id);
+            }
+            MessageKind::Audio { .. } => {
+                self.start_playback((chat.clone(), message_id.clone()));
+            }
+            _ => {
+                crate::ui::widgets::open_external(self, &path);
+                self.finish_view_once_media(chat, message_id);
+            }
+        }
+    }
+
+    pub fn finish_view_once_media(&mut self, chat: &ChatId, message_id: &MessageId) {
+        let removed = self.messages.get_mut(chat).and_then(|list| {
+            let msg = list.iter_mut().find(|m| &m.id == message_id)?;
+            if !msg.view_once || !msg.view_once_opened {
+                return None;
+            }
+            let media = msg.kind.media_mut()?;
+            let paths = [media.local_path.take(), media.thumbnail_path.take()];
+            media.status = MediaStatus::NotDownloaded;
+            Some(paths)
+        });
+        let Some(paths) = removed else {
+            return;
+        };
+        for path in paths.into_iter().flatten() {
+            let _ = std::fs::remove_file(path);
+        }
+        self.bump_messages_version(chat);
     }
 
     pub fn request_media_download(&mut self, chat: ChatId, message_id: MessageId) -> bool {
@@ -727,6 +835,7 @@ impl AppUiState {
             || self.confirm_delete_chat.is_some()
             || self.confirm_clear_chat.is_some()
             || self.confirm_delete_for_everyone.is_some()
+            || self.pin_picker_for.is_some()
             || self.forward_dialog.is_some()
             || self.lightbox.is_some()
     }
@@ -782,11 +891,14 @@ impl AppUiState {
     }
 
     pub fn stop_audio_playback(&mut self) {
-        self.playing_audio = None;
+        let previous = self.playing_audio.take();
         self.audio_paused = false;
         self.audio_position_secs = 0.0;
         self.audio_progress = 0.0;
         self.audio_seek = None;
+        if let Some((chat, id)) = previous {
+            self.finish_view_once_media(&chat, &id);
+        }
     }
 
     pub fn reset_recording_state(&mut self) {
@@ -822,6 +934,8 @@ impl AppUiState {
         self.close_reaction_picker();
         self.close_reaction_details();
         self.context_menu = None;
+        self.pin_picker_for = None;
+        self.pending_view_once_open = None;
         self.highlighted_message = None;
         self.pending_reveal = None;
         self.pending_around = None;
@@ -995,12 +1109,21 @@ impl AppUiState {
     }
 
     pub fn open_lightbox(&mut self, state: LightboxState) {
+        if let Some(previous) = self.lightbox.take()
+            && let Some(id) = previous.message_id.as_ref()
+        {
+            self.finish_view_once_media(&previous.chat_id, id);
+        }
         self.lightbox = Some(state);
         self.lightbox_zoom = rune_kit::StageZoom::default();
     }
 
     pub fn close_lightbox(&mut self) {
-        self.lightbox = None;
+        if let Some(previous) = self.lightbox.take()
+            && let Some(id) = previous.message_id.as_ref()
+        {
+            self.finish_view_once_media(&previous.chat_id, id);
+        }
         self.lightbox_zoom = rune_kit::StageZoom::default();
     }
 
@@ -1362,7 +1485,14 @@ impl AppUiState {
                     *slot = media;
                     updated = true;
                 }
-                let target = (chat.clone(), message_id);
+                let target = (chat.clone(), message_id.clone());
+                if status == MediaStatus::Ready
+                    && self.pending_view_once_open.as_ref() == Some(&target)
+                {
+                    self.pending_view_once_open = None;
+                    self.open_view_once_now(&chat, &message_id);
+                    updated = true;
+                }
                 if self.play_when_ready.as_ref() == Some(&target) {
                     match status {
                         MediaStatus::Ready => {
@@ -1534,6 +1664,8 @@ impl AppUiState {
             &mut self.pending_reveal,
             &mut self.reaction_picker_for,
             &mut self.confirm_delete_for_everyone,
+            &mut self.pin_picker_for,
+            &mut self.pending_view_once_open,
         ] {
             if let Some((c, _)) = pair.as_mut()
                 && c == &from
@@ -2039,6 +2171,9 @@ mod tests {
             muted_until: muted.then_some(MUTED_FOREVER),
             archived: false,
             typing_users: Vec::new(),
+            ephemeral_expiration: 0,
+            pinned_message_id: None,
+            pinned_until: None,
         }
     }
 
@@ -2059,6 +2194,11 @@ mod tests {
             starred: false,
             forwarded: false,
             mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            link_preview: None,
         }
     }
 
@@ -2934,5 +3074,57 @@ mod tests {
             },
         )));
         assert!(s.fetching_remote_history.is_empty());
+    }
+
+    #[test]
+    fn view_once_media_downloads_opens_once_and_cleans_up_on_close() {
+        let mut s = AppUiState::default();
+        let chat_id = ChatId::new("ana@s.whatsapp.net");
+        let path = std::env::temp_dir().join(format!(
+            "whatsapp-rune-view-once-{}.jpg",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"view").unwrap();
+        let mut msg = incoming_msg("ana@s.whatsapp.net", "vo1", 1_000);
+        msg.view_once = true;
+        msg.kind = MessageKind::Image {
+            media: crate::domain::MediaMeta {
+                mime_type: "image/jpeg".into(),
+                local_path: Some(path.clone()),
+                status: MediaStatus::NotDownloaded,
+                ..crate::domain::MediaMeta::default()
+            },
+            caption: None,
+        };
+        s.active_chat = Some(chat_id.clone());
+        s.messages.insert(chat_id.clone(), vec![msg.clone()]);
+        s.request_view_once_open(chat_id.clone(), msg.id.clone());
+        assert_eq!(s.pending_view_once_open, Some((chat_id.clone(), msg.id.clone())));
+        assert!(s.dispatched_commands.contains(&UiCommand::DownloadMedia {
+            chat: chat_id.clone(),
+            message_id: msg.id.clone(),
+        }));
+        assert!(s.apply_event(BackendEvent::MediaUpdated {
+            chat: chat_id.clone(),
+            message_id: msg.id.clone(),
+            media: crate::domain::MediaMeta {
+                mime_type: "image/jpeg".into(),
+                local_path: Some(path.clone()),
+                status: MediaStatus::Ready,
+                ..crate::domain::MediaMeta::default()
+            },
+        }));
+        assert!(s.pending_view_once_open.is_none());
+        assert!(s.lightbox.is_some());
+        assert!(s.message(&chat_id, &msg.id).unwrap().view_once_opened);
+        assert!(s.dispatched_commands.contains(&UiCommand::MarkViewOnceOpened {
+            chat: chat_id.clone(),
+            message_id: msg.id.clone(),
+        }));
+        s.close_lightbox();
+        assert!(!path.exists());
+        let stored = s.message(&chat_id, &msg.id).unwrap();
+        assert_eq!(stored.kind.media().unwrap().status, MediaStatus::NotDownloaded);
+        assert!(stored.kind.media().unwrap().local_path.is_none());
     }
 }

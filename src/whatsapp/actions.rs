@@ -10,7 +10,7 @@ use whatsapp_rust::types::message::{MessageInfo, MessageSource};
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::{
     ClearChatOptions, EditRequest, GroupHierarchy, Jid, MediaRetryResult, MediaReuploadRequest,
-    MessageRef, ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget,
+    MessageRef, PinDuration, ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget,
     ProfilePictureType, StarredMessages,
     SubgroupKind,
 };
@@ -498,6 +498,214 @@ impl Target {
 
 const EDIT_WINDOW_SECS: i64 = 15 * 60;
 const REVOKE_WINDOW_SECS: i64 = 48 * 60 * 60;
+const SETTING_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn pin_duration(secs: u32) -> Option<PinDuration> {
+    match secs {
+        86_400 => Some(PinDuration::Hours24),
+        604_800 => Some(PinDuration::Days7),
+        2_592_000 => Some(PinDuration::Days30),
+        _ => None,
+    }
+}
+
+fn target_for_id(core: &Core, chat: &ChatId, id: &MessageId) -> Result<Target, String> {
+    if let Some(message) = core.get_message(chat, id) {
+        return Target::of(core, &message);
+    }
+    let address = jid_of(chat.as_str())?;
+    let message_id = whatsapp_rust::MessageId::new(id.as_str()).map_err(|e| e.to_string())?;
+    if address.is_group() {
+        return Err("The message is no longer available".to_owned());
+    }
+    Ok(Target {
+        chat: address,
+        id: message_id,
+        sender: None,
+        from_me: false,
+    })
+}
+
+pub async fn pin_message(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    id: MessageId,
+    duration_secs: u32,
+) {
+    let chat = core.resolve_merged(&chat);
+    let Some(duration) = pin_duration(duration_secs) else {
+        return core.error(Some(chat), "Unsupported pin duration");
+    };
+    let target = match target_for_id(&core, &chat, &id) {
+        Ok(target) => target,
+        Err(error) => return core.error(Some(chat), error),
+    };
+    let until = now().saturating_add(i64::from(duration_secs));
+    core.set_chat_pinned_message(&chat, Some(&id), Some(until));
+    let Some(client) = client else {
+        return offline(&core, &chat, "pin the message");
+    };
+    let sent = async {
+        let reference = target.as_ref()?;
+        client
+            .pin_message(&reference, duration)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    if let Err(error) = sent {
+        core.error(Some(chat), format!("Could not pin the message: {error}"));
+    }
+}
+
+pub async fn unpin_message(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    id: MessageId,
+) {
+    let chat = core.resolve_merged(&chat);
+    let target = target_for_id(&core, &chat, &id);
+    core.set_chat_pinned_message(&chat, None, None);
+    let target = match target {
+        Ok(target) => target,
+        Err(error) => return core.error(Some(chat), error),
+    };
+    let Some(client) = client else {
+        return offline(&core, &chat, "unpin the message");
+    };
+    let sent = async {
+        let reference = target.as_ref()?;
+        client
+            .unpin_message(&reference)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    if let Err(error) = sent {
+        core.error(Some(chat), format!("Could not unpin the message: {error}"));
+    }
+}
+
+pub async fn set_disappearing_timer(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    duration_secs: u32,
+) {
+    let chat = core.resolve_merged(&chat);
+    let is_group = chat.as_str().ends_with("@g.us")
+        || core
+            .get_chat(&chat)
+            .is_some_and(|summary| summary.kind == ChatKind::Group);
+    core.set_chat_ephemeral(&chat, duration_secs);
+    if is_group
+        && let Some(mut group) = core.get_group(&chat)
+    {
+        group.ephemeral_expiration = duration_secs;
+        if core.checked(core.store.upsert_group(&group)).is_some() {
+            core.emit(BackendEvent::GroupInfoLoaded(group));
+        }
+    }
+    let Some(client) = client else {
+        return offline(&core, &chat, "change disappearing messages");
+    };
+    let result = async {
+        let address = jid_of(chat.as_str())?;
+        let call = async {
+            if is_group {
+                client
+                    .groups()
+                    .set_ephemeral(address, duration_secs)
+                    .await
+                    .map_err(|e| e.to_string())
+            } else {
+                client
+                    .set_chat_disappearing_timer(address, duration_secs)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
+        };
+        tokio::time::timeout(SETTING_TIMEOUT, call)
+            .await
+            .map_err(|_| "timed out".to_owned())?
+    }
+    .await;
+    if let Err(error) = result {
+        core.error(
+            Some(chat),
+            format!("Could not change disappearing messages: {error}"),
+        );
+    }
+}
+
+pub async fn keep_message(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    id: MessageId,
+    keep: bool,
+) {
+    let chat = core.resolve_merged(&chat);
+    let Some(message) = core.get_message(&chat, &id) else {
+        return;
+    };
+    if core.checked(core.store.set_message_kept(&chat, &id, keep)) == Some(true) {
+        core.emit_message(&chat, &id);
+    }
+    let Some(client) = client else {
+        return offline(
+            &core,
+            &chat,
+            if keep {
+                "keep the message"
+            } else {
+                "unkeep the message"
+            },
+        );
+    };
+    let sent = async {
+        let target = Target::of(&core, &message)?;
+        let reference = target.as_ref()?;
+        client
+            .keep_message(&reference, keep)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    if let Err(error) = sent {
+        core.error(
+            Some(chat),
+            if keep {
+                format!("Could not keep the message: {error}")
+            } else {
+                format!("Could not unkeep the message: {error}")
+            },
+        );
+    }
+}
+
+pub async fn mark_view_once_opened(core: Arc<Core>, chat: ChatId, id: MessageId) {
+    let chat = core.resolve_merged(&chat);
+    if core.checked(core.store.mark_view_once_opened(&chat, &id)) == Some(true) {
+        core.emit_message(&chat, &id);
+    }
+}
+
+pub async fn sync_link_previews(client: Arc<Client>, disabled: bool) {
+    if let Err(error) = client
+        .app_state_settings()
+        .set_link_previews_disabled(disabled)
+        .await
+    {
+        tracing::warn!(%error, "could not sync the link preview setting");
+    }
+}
 
 pub async fn react(
     core: Arc<Core>,
@@ -1663,11 +1871,17 @@ pub async fn group_info(core: Arc<Core>, client: Option<Arc<Client>>, chat: Chat
             created_at: meta.creation_time.map(|t| t as i64),
             participants,
             admins_only: meta.is_announcement,
+            ephemeral_expiration: meta
+                .ephemeral
+                .as_ref()
+                .and_then(|ephemeral| ephemeral.expiration)
+                .unwrap_or(0),
         }
     };
     let group = build();
     core.checked(core.store.upsert_group(&group));
     core.rename_chat(&chat, &group.subject);
+    core.set_chat_ephemeral(&chat, group.ephemeral_expiration);
     core.emit(BackendEvent::GroupInfoLoaded(group));
     core.evaluate_group_reads(&chat);
 }
@@ -2127,6 +2341,11 @@ mod recovery_tests {
             starred: false,
             forwarded: false,
             mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            link_preview: None,
         }
     }
 

@@ -294,6 +294,8 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         s.confirm_delete_chat = None;
     } else if s.confirm_delete_for_everyone.is_some() {
         s.confirm_delete_for_everyone = None;
+    } else if s.pin_picker_for.is_some() {
+        s.pin_picker_for = None;
     } else if s.context_menu.is_some() {
         s.context_menu = None;
     } else if s.reaction_details_for.is_some() {
@@ -543,6 +545,9 @@ mod tests {
             muted_until: None,
             archived: false,
             typing_users: Vec::new(),
+            ephemeral_expiration: 0,
+            pinned_message_id: None,
+            pinned_until: None,
         }
     }
 
@@ -580,6 +585,119 @@ mod tests {
 
     fn has(rt: &Runtime<AppUiState>, k: &str) -> bool {
         rt.elements().iter().any(|e| e.key.as_deref() == Some(k))
+    }
+
+    #[test]
+    fn message_pin_keep_and_disappearing_controls_dispatch_commands() {
+        use crate::bridge::UiCommand;
+        use crate::domain::{MessageId, MessageItem, MessageKind, ReceiptState, UserId};
+        let mut s = linked();
+        let chat_id = ChatId::new("1@s.whatsapp.net");
+        s.active_chat = Some(chat_id.clone());
+        s.has_more.insert(chat_id.clone(), false);
+        s.messages.insert(
+            chat_id.clone(),
+            vec![MessageItem {
+                id: MessageId::new("m1"),
+                chat_id: chat_id.clone(),
+                sender_id: UserId::new(chat_id.as_str()),
+                sender_name: "Ada".into(),
+                outgoing: false,
+                timestamp: 1_000,
+                kind: MessageKind::Text("hello".into()),
+                reply_to: None,
+                reactions: Vec::new(),
+                receipt: ReceiptState::Read,
+                edited: false,
+                deleted: false,
+                starred: false,
+                forwarded: false,
+                mentions: Vec::new(),
+                view_once: false,
+                view_once_opened: false,
+                kept: false,
+                ephemeral_expiration: 86_400,
+                link_preview: None,
+            }],
+        );
+        s.context_menu = Some(crate::ui::state::ContextMenuState {
+            target: crate::ui::state::ContextMenuTarget::Message {
+                chat_id: chat_id.clone(),
+                message_id: MessageId::new("m1"),
+            },
+            at: rune::PointerPress { x: 100.0, y: 100.0 },
+        });
+        let mut rt = runtime(s);
+        click_suffix(&mut rt, "ctx-pin-message");
+        assert!(has(&rt, "pin-message-dialog-dialog"));
+        click(&mut rt, "pin-duration-24h");
+        assert!(rt.state.dispatched_commands.contains(&UiCommand::PinMessage {
+            chat: chat_id.clone(),
+            message_id: MessageId::new("m1"),
+            duration_secs: 86_400,
+        }));
+        assert_eq!(
+            rt.state.chats[0].pinned_message_id,
+            Some(MessageId::new("m1"))
+        );
+        assert!(has(&rt, "chat/pinned"));
+
+        rt.update(|s, _| {
+            s.context_menu = Some(crate::ui::state::ContextMenuState {
+                target: crate::ui::state::ContextMenuTarget::Message {
+                    chat_id: ChatId::new("1@s.whatsapp.net"),
+                    message_id: MessageId::new("m1"),
+                },
+                at: rune::PointerPress { x: 100.0, y: 100.0 },
+            });
+        });
+        settle(&mut rt);
+        click_suffix(&mut rt, "ctx-keep");
+        assert!(rt.state.dispatched_commands.contains(&UiCommand::KeepMessage {
+            chat: chat_id.clone(),
+            message_id: MessageId::new("m1"),
+            keep: true,
+        }));
+        assert!(rt.state.message(&chat_id, &MessageId::new("m1")).unwrap().kept);
+
+        rt.update(|s, _| {
+            s.info_drawer_open = true;
+        });
+        settle(&mut rt);
+        assert!(has(&rt, "info-disappearing"));
+        click(&mut rt, "info-ephemeral-7d");
+        assert!(rt.state.dispatched_commands.contains(
+            &UiCommand::SetDisappearingTimer {
+                chat: chat_id.clone(),
+                duration_secs: 604_800,
+            }
+        ));
+        assert_eq!(
+            rt.state.chats[0].ephemeral_expiration,
+            604_800
+        );
+    }
+
+    fn settle(rt: &mut Runtime<AppUiState>) {
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn click(rt: &mut Runtime<AppUiState>, key: &str) {
+        rt.click(key);
+        settle(rt);
+    }
+
+    fn click_suffix(rt: &mut Runtime<AppUiState>, suffix: &str) {
+        let key = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key)
+            .find(|k| k.ends_with(suffix))
+            .unwrap_or_else(|| panic!("no element ending in {suffix}"));
+        click(rt, &key);
     }
 
     #[test]

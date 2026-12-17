@@ -82,6 +82,7 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
         body = body.child(media);
     }
     body = body.child(quick_actions(s, t, chat_id));
+    body = body.child(disappearing(s, t, chat_id));
     body = body.child(chat_actions(t, chat_id));
     if !is_group {
         body = body.child(contact_actions(s, t, chat_id, contact));
@@ -317,6 +318,70 @@ fn quick_actions(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
             Toggle::new(archived)
                 .on_toggle(move |s: &mut AppUiState| set_archived(s, &c, !archived)),
         ))
+}
+
+const EPHEMERAL_OPTIONS: [(&str, &str, u32); 4] = [
+    ("Off", "info-ephemeral-off", 0),
+    ("24 hours", "info-ephemeral-24h", 86_400),
+    ("7 days", "info-ephemeral-7d", 604_800),
+    ("90 days", "info-ephemeral-90d", 7_776_000),
+];
+
+fn disappearing(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
+    let current = s
+        .active_chat_summary()
+        .map_or(0, |summary| summary.ephemeral_expiration);
+    let mut options = row().w_full().gap(6.0).flex_wrap();
+    for (label, key, secs) in EPHEMERAL_OPTIONS {
+        let selected = current == secs;
+        let chat = chat_id.clone();
+        let ink = if selected { t.accent } else { t.text_secondary };
+        let button = el()
+            .key(key)
+            .h(28.0)
+            .px(10.0)
+            .center_y()
+            .radius(14.0)
+            .fill(if selected {
+                t.accent.alpha(0.14)
+            } else {
+                t.text.alpha(0.05)
+            })
+            .role("radio")
+            .label(label)
+            .a11y_selected(selected)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .child(text(label).font(LABEL).color(ink))
+            .on_press(move |s: &mut AppUiState| {
+                if let Some(summary) = s.chat_mut(&chat) {
+                    summary.ephemeral_expiration = secs;
+                }
+                s.dispatch(UiCommand::SetDisappearingTimer {
+                    chat: chat.clone(),
+                    duration_secs: secs,
+                });
+            });
+        options = options.child(button);
+    }
+    section(t, "info-disappearing")
+        .gap(10.0)
+        .child(
+            text("Disappearing messages")
+                .font(BODY)
+                .color(t.text),
+        )
+        .child(
+            text("New messages disappear after the selected time")
+                .font(META)
+                .color(t.text_secondary)
+                .wrap()
+                .w_full(),
+        )
+        .child(options)
 }
 
 fn action_row(

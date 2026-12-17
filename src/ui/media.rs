@@ -70,6 +70,14 @@ pub fn rich_media_body_scaled(
     let media_w = max_width.max(140.0);
     let img_max = IMAGE_MAX.0.min(media_w);
     let card_w = CARD_W.min(media_w);
+    if msg.view_once && !msg.deleted {
+        let card = view_once_card(msg, t, card_w);
+        let caption = match &msg.kind {
+            MessageKind::Image { caption, .. } | MessageKind::Video { caption, .. } => caption,
+            _ => &None,
+        };
+        return with_caption(t, card, caption, &mention_labels(s, msg), card_w);
+    }
     match &msg.kind {
         MessageKind::Image { media, caption } => with_caption(
             t,
@@ -154,6 +162,86 @@ pub fn rich_media_body_scaled(
                         }),
                 )
         }
+    }
+}
+
+fn view_once_card(msg: &MessageItem, t: &WhatsAppTheme, card_w: f32) -> El {
+    let kind_label = match &msg.kind {
+        MessageKind::Image { .. } => "Photo",
+        MessageKind::Video { .. } => "Video",
+        MessageKind::Audio { ptt: true, .. } => "Voice message",
+        MessageKind::Audio { .. } => "Audio",
+        MessageKind::Document { .. } => "Document",
+        _ => "Message",
+    };
+    let opened = msg.view_once_opened && !msg.outgoing;
+    let label = if opened {
+        "Opened".to_owned()
+    } else if msg.outgoing {
+        "Sent · View once".to_owned()
+    } else {
+        format!("{kind_label} · View once")
+    };
+    let subtitle = if opened {
+        "This media can no longer be viewed".to_owned()
+    } else if msg.outgoing {
+        "Only visible once".to_owned()
+    } else {
+        match msg.kind.media().map(|media| &media.status) {
+            Some(MediaStatus::Downloading(_)) => "Downloading…".to_owned(),
+            Some(MediaStatus::Failed(_)) => "Tap to retry".to_owned(),
+            _ => "Tap to view once".to_owned(),
+        }
+    };
+    let ink = if opened || msg.outgoing {
+        t.text_secondary
+    } else {
+        t.accent
+    };
+    let glyph = if opened { &glyphs::EYE_OFF } else { &glyphs::EYE };
+    let card = row()
+        .key(format!("view-once/{}", msg.id))
+        .w(card_w)
+        .gap(10.0)
+        .center_y()
+        .padding(9.0)
+        .radius(FRAME_RADIUS)
+        .fill(t.text.alpha(if t.dark { 0.07 } else { 0.05 }))
+        .border(1.0, t.bubble_border)
+        .child(
+            el().size(38.0, 38.0)
+                .radius(19.0)
+                .center()
+                .fill(t.accent.alpha(if opened || msg.outgoing { 0.08 } else { 0.15 }))
+                .child(icon(glyph, 18.0).color(ink)),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text(label.clone()).font(FILE_NAME).color(t.text).truncate())
+                .child(
+                    text(subtitle)
+                        .font(META)
+                        .color(t.bubble_meta)
+                        .truncate(),
+                ),
+        );
+    if opened || msg.outgoing {
+        card
+    } else {
+        let chat = msg.chat_id.clone();
+        let message_id = msg.id.clone();
+        card.role("button")
+            .label("View once media")
+            .cursor(Cursor::Pointer)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .on_press(move |s: &mut AppUiState| {
+                s.request_view_once_open(chat.clone(), message_id.clone());
+            })
     }
 }
 
@@ -1040,7 +1128,7 @@ fn gallery_entry(
     s: &AppUiState,
     msg: &MessageItem,
 ) -> Option<(MessageId, PathBuf, Option<String>)> {
-    if msg.deleted {
+    if msg.deleted || msg.view_once {
         return None;
     }
     let MessageKind::Image { media, caption } = &msg.kind else {

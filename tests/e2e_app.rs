@@ -80,6 +80,9 @@ fn chat(id: &str, kind: ChatKind, title: &str, ts: i64, unread: u32) -> ChatSumm
         muted_until: None,
         archived: false,
         typing_users: Vec::new(),
+        ephemeral_expiration: 0,
+        pinned_message_id: None,
+        pinned_until: None,
     }
 }
 
@@ -100,6 +103,11 @@ fn message(chat: &str, id: &str, ts: i64, kind: MessageKind) -> MessageItem {
         starred: false,
         forwarded: false,
         mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        link_preview: None,
     }
 }
 
@@ -686,6 +694,7 @@ fn mention_picker_inserts_names_and_sends_wire_tokens() {
                 member("15550000000@s.whatsapp.net", "You", None),
             ],
             admins_only: false,
+            ephemeral_expiration: 0,
         },
     );
     let mut rt = runtime(s);

@@ -274,6 +274,7 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
                 kind: attachment.kind,
                 caption: caption.take(),
                 reply_to: reply_to.take(),
+                view_once: attachment.view_once,
             });
         }
         false
@@ -385,11 +386,17 @@ pub fn stage_attachment(s: &mut AppUiState, path: PathBuf, temp_file: bool) -> b
         .filter(|n| !n.is_empty())
         .unwrap_or("attachment")
         .to_owned();
+    if !s.pending_attachments.is_empty() {
+        for existing in &mut s.pending_attachments {
+            existing.view_once = false;
+        }
+    }
     s.pending_attachments.push(PendingAttachment {
         path,
         kind,
         file_name,
         temp_file,
+        view_once: false,
     });
     s.pending_focus_composer = true;
     true
@@ -565,9 +572,10 @@ fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> Option<El
         })
         .build(&t.kit)
         .key(ATTACHMENTS_CLEAR_KEY);
-    let header = row()
+    let mut header = row()
         .w_full()
         .center_y()
+        .gap(8.0)
         .child(
             text(if count == 1 {
                 "1 attachment".to_owned()
@@ -577,8 +585,44 @@ fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> Option<El
             .font(typo::CAPTION_STRONG)
             .color(t.text_secondary)
             .grow(1.0),
-        )
-        .child(clear);
+        );
+    let view_once_allowed = count == 1
+        && s.pending_attachments.first().is_some_and(|item| {
+            matches!(item.kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video)
+        });
+    if view_once_allowed {
+        let view_once = s.pending_attachments[0].view_once;
+        let ink = if view_once { t.accent } else { t.text_secondary };
+        header = header.child(
+            el().key("composer/view-once")
+                .h(26.0)
+                .px(10.0)
+                .gap(6.0)
+                .center_y()
+                .radius(13.0)
+                .fill(if view_once {
+                    t.accent.alpha(0.14)
+                } else {
+                    rune::Color::default()
+                })
+                .role("checkbox")
+                .label("View once")
+                .checked(view_once)
+                .focusable(true)
+                .press_on_return()
+                .cursor(rune::Cursor::Pointer)
+                .hover(t.tok.hover)
+                .press(t.tok.press)
+                .on_press(|s: &mut AppUiState| {
+                    if let Some(item) = s.pending_attachments.first_mut() {
+                        item.view_once = !item.view_once;
+                    }
+                })
+                .child(icon(&glyphs::EYE, 14.0).color(ink))
+                .child(text("View once").font(SMALL_STRONG).color(ink)),
+        );
+    }
+    let header = header.child(clear);
     Some(
         col()
             .key(ATTACHMENTS_BAR_KEY)
@@ -1120,6 +1164,30 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.state.pending_attachments.is_empty());
         assert!(!has_key(&rt, ATTACHMENTS_BAR_KEY));
+    }
+
+    #[test]
+    fn view_once_toggle_only_applies_to_single_photo_or_video_and_reaches_send() {
+        let mut s = state();
+        assert!(stage_attachment(&mut s, PathBuf::from("photo.png"), false));
+        let mut rt = runtime(s);
+        assert!(has_key(&rt, "composer/view-once"));
+        rt.click("composer/view-once");
+        rt.frame(0.0);
+        assert!(rt.state.pending_attachments[0].view_once);
+        rt.click(SEND_BUTTON_KEY);
+        rt.frame(0.0);
+        assert!(rt.state.dispatched_commands.iter().any(|command| matches!(
+            command,
+            UiCommand::SendMedia { view_once: true, .. }
+        )));
+
+        let mut s = state();
+        assert!(stage_attachment(&mut s, PathBuf::from("photo.png"), false));
+        assert!(stage_attachment(&mut s, PathBuf::from("clip.mp4"), false));
+        let rt = runtime(s);
+        assert!(!has_key(&rt, "composer/view-once"));
+        assert!(rt.state.pending_attachments.iter().all(|item| !item.view_once));
     }
 
     #[test]

@@ -362,6 +362,7 @@ pub fn workspace(s: &mut AppUiState) {
         message_id: MessageId::new("m2"),
         sender_name: "Mia".into(),
         preview: "Latest mockups from the workshop".into(),
+        thumbnail_path: None,
     });
     let m4 = msg(Msg {
         id: "m4",

@@ -1191,6 +1191,23 @@ impl Worker {
                     actions::load_starred(&core, chat, limit);
                 });
             }
+            UiCommand::LoadStickers => {
+                self.spawn_blocking_read(move || actions::load_stickers(&core));
+            }
+            UiCommand::ImportSticker { path } => {
+                self.spawn_blocking_read(move || actions::import_sticker(&core, &path));
+            }
+            UiCommand::SetFavoriteSticker {
+                chat,
+                message_id,
+                favorite,
+            } => self.enqueue(actions::set_sticker_favorite(
+                core,
+                client,
+                chat,
+                message_id,
+                favorite,
+            )),
 
             UiCommand::SendText {
                 chat,
@@ -1207,6 +1224,8 @@ impl Worker {
                 kind,
                 caption,
                 reply_to,
+                hd,
+                gif_playback,
             } => self.prepare_then_send(outgoing::attachment(
                 core,
                 client,
@@ -1217,6 +1236,8 @@ impl Worker {
                     caption,
                     reply_to,
                     voice: None,
+                    hd,
+                    gif_playback,
                 },
             )),
             UiCommand::SendVoiceNote {
@@ -1235,6 +1256,8 @@ impl Worker {
                     caption: None,
                     reply_to,
                     voice: Some((duration_secs, waveform)),
+                    hd: false,
+                    gif_playback: false,
                 },
             )),
             UiCommand::RetrySend { chat, message_id } => {

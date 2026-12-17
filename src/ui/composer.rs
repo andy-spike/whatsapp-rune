@@ -2,18 +2,23 @@ use std::path::{Path, PathBuf};
 
 use rune::tok::TextStyle;
 use rune::{
-    ClipboardContent, Cx, El, FileDialogOptions, Key, TextEdit, Tx, col, el, icon, row, text,
+    ClipboardContent, Color, Cx, El, FileDialogOptions, Key, TextEdit, Tx, col, el, icon, row,
+    text,
 };
-use rune_kit::{IconButton, IconButtonVariant, Placement, Popover, TextArea, TextInput, glyphs};
+use rune_kit::{
+    Button, ButtonVariant, IconButton, IconButtonVariant, Placement, Popover, TextArea, TextInput,
+    glyphs,
+};
 
 use crate::bridge::{OutgoingMediaKind, UiCommand};
-use crate::domain::{GroupParticipant, Mention, PresenceState, UserId};
+use crate::domain::{GroupParticipant, Mention, PresenceState, StickerEntry, UserId};
 use crate::theme::WhatsAppTheme;
 use crate::ui::chat::TIMELINE_KEY;
 use crate::ui::format::{
-    ATTACH_ICON, EMOJI_ICON, SEND_ICON, encode_mentions, mention_query, phone_display,
+    ATTACH_ICON, EMOJI_ICON, SEND_ICON, STICKER_ICON, VIDEO_ICON, encode_mentions, mention_query,
+    phone_display,
 };
-use crate::ui::state::{AppUiState, PendingAttachment};
+use crate::ui::state::{AppUiState, ComposerPickerTab, PendingAttachment};
 use crate::ui::typo;
 use crate::ui::widgets::{icon_disc, initials_of, photo_avatar};
 
@@ -25,6 +30,13 @@ pub const ATTACH_BUTTON_KEY: &str = "composer/attach";
 pub const BANNER_CLOSE_KEY: &str = "composer/banner-close";
 pub const ATTACHMENTS_BAR_KEY: &str = "composer/attachments";
 pub const ATTACHMENTS_CLEAR_KEY: &str = "composer/attachments-clear";
+pub const ATTACHMENT_HD_KEY: &str = "composer/attachment-hd";
+pub const ATTACHMENT_DOCUMENT_KEY: &str = "composer/attachment-document";
+pub const STICKER_IMPORT_KEY: &str = "composer/sticker-import";
+pub const GIF_ATTACH_KEY: &str = "composer/gif-attach";
+pub const PICKER_TAB_EMOJI_KEY: &str = "composer/picker-tab/emoji";
+pub const PICKER_TAB_STICKERS_KEY: &str = "composer/picker-tab/stickers";
+pub const PICKER_TAB_GIFS_KEY: &str = "composer/picker-tab/gifs";
 const SEND_TO_MIC_COOLDOWN_SECS: f64 = 0.65;
 const EMOJI_REOPEN_COOLDOWN_SECS: f64 = 0.25;
 
@@ -263,17 +275,33 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
         let Some(chat) = s.active_chat.clone() else {
             return false;
         };
+        let had_selected = s.selected_attachment.is_some();
+        if s.selected_attachment.is_none() {
+            s.selected_attachment = Some(0);
+        }
+        if had_selected || !s.composer_draft.text.is_empty() {
+            s.sync_selected_attachment_caption();
+        }
         let attachments = std::mem::take(&mut s.pending_attachments);
-        let mut caption = (!body.is_empty()).then_some(body);
+        s.selected_attachment = None;
         let mut reply_to = s.reply_to.take().map(|q| q.message_id);
         s.prepare_for_send(&chat);
         for attachment in attachments {
+            let kind = if attachment.send_as_document {
+                OutgoingMediaKind::Document
+            } else {
+                attachment.kind
+            };
+            let caption = attachment.caption.trim();
+            let caption = (!caption.is_empty()).then(|| caption.to_owned());
             s.dispatch(UiCommand::SendMedia {
                 chat: chat.clone(),
                 path: attachment.path,
-                kind: attachment.kind,
-                caption: caption.take(),
+                kind,
+                caption,
                 reply_to: reply_to.take(),
+                hd: attachment.hd,
+                gif_playback: attachment.gif_playback,
             });
         }
         false
@@ -371,28 +399,63 @@ pub fn infer_media_kind(path: &Path) -> OutgoingMediaKind {
     crate::media::infer_outgoing_kind(path)
 }
 
-pub fn stage_attachment(s: &mut AppUiState, path: PathBuf, temp_file: bool) -> bool {
+fn stage_attachment_with(
+    s: &mut AppUiState,
+    path: PathBuf,
+    temp_file: bool,
+    kind: OutgoingMediaKind,
+    gif_playback: bool,
+) -> bool {
     if s.active_chat.is_none() {
         if temp_file {
             let _ = std::fs::remove_file(&path);
         }
         return false;
     }
-    let kind = infer_media_kind(&path);
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .filter(|n| !n.is_empty())
         .unwrap_or("attachment")
         .to_owned();
+    let caption = if s.pending_attachments.is_empty() && s.editing_message.is_none() {
+        s.composer_draft.text.clone()
+    } else {
+        String::new()
+    };
     s.pending_attachments.push(PendingAttachment {
         path,
         kind,
         file_name,
         temp_file,
+        caption,
+        hd: false,
+        send_as_document: false,
+        gif_playback,
     });
+    if s.pending_attachments.len() == 1 {
+        s.selected_attachment = Some(0);
+    }
     s.pending_focus_composer = true;
     true
+}
+
+pub fn stage_attachment(s: &mut AppUiState, path: PathBuf, temp_file: bool) -> bool {
+    let kind = infer_media_kind(&path);
+    stage_attachment_with(s, path, temp_file, kind, false)
+}
+
+pub fn stage_gif_attachment(s: &mut AppUiState, path: PathBuf, temp_file: bool) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let kind = if extension.as_deref() == Some("gif") {
+        OutgoingMediaKind::Image
+    } else {
+        infer_media_kind(&path)
+    };
+    stage_attachment_with(s, path, temp_file, kind, true)
 }
 
 fn handle_composer_paste(s: &mut AppUiState, content: &ClipboardContent, tx: &mut Tx) -> bool {
@@ -514,10 +577,63 @@ fn attachment_preview(s: &AppUiState, item: &PendingAttachment, t: &WhatsAppThem
     )
 }
 
+fn attachment_badge(label: &str, t: &WhatsAppTheme) -> El {
+    el().pin(Some(4.0), Some(4.0), None, None)
+        .h(16.0)
+        .px(5.0)
+        .radius(4.0)
+        .center()
+        .fill(t.accent)
+        .child(text(label).font(typo::BADGE).color(t.on_accent))
+}
+
+fn attachment_chip(
+    key: &'static str,
+    label: String,
+    selected: bool,
+    t: &WhatsAppTheme,
+    action: impl Fn(&mut AppUiState) + 'static,
+) -> El {
+    el().key(key)
+        .h(26.0)
+        .px(10.0)
+        .center_y()
+        .radius(13.0)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .press_on_return()
+        .cursor(rune::Cursor::Pointer)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .fill(if selected {
+            t.accent.alpha(0.16)
+        } else {
+            t.tok.card
+        })
+        .border(
+            1.0,
+            if selected {
+                t.accent.alpha(0.5)
+            } else {
+                t.separator
+            },
+        )
+        .on_press(move |s: &mut AppUiState| action(s))
+        .child(
+            text(label)
+                .font(typo::CAPTION_STRONG)
+                .color(if selected { t.accent } else { t.text_secondary }),
+        )
+}
+
 fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> Option<El> {
     if s.pending_attachments.is_empty() {
         return None;
     }
+    let selected = s
+        .selected_attachment
+        .filter(|index| *index < s.pending_attachments.len());
     let mut tiles = row().grow(1.0).shrink().min_w(0.0).gap(10.0).flex_wrap();
     for (index, item) in s.pending_attachments.iter().enumerate() {
         let remove = el()
@@ -534,24 +650,46 @@ fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> Option<El
             .hover(t.tok.hover)
             .on_press(move |s: &mut AppUiState| s.remove_pending_attachment(index))
             .child(icon(&glyphs::CLOSE, 12.0).color(t.text_secondary));
+        let is_selected = selected == Some(index);
+        let mut preview = el()
+            .size(ATTACHMENT_TILE, ATTACHMENT_TILE)
+            .radius(10.0)
+            .clip_rounded(10.0)
+            .child(attachment_preview(s, item, t, scale))
+            .child(remove);
+        if item.gif_playback {
+            preview = preview.child(attachment_badge("GIF", t));
+        } else if item.send_as_document {
+            preview = preview.child(attachment_badge("DOC", t));
+        } else if item.hd
+            && matches!(item.kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video)
+        {
+            preview = preview.child(attachment_badge("HD", t));
+        }
+        if is_selected {
+            preview = preview.outline(2.0, 2.0, t.accent);
+        }
         let tile = col()
             .key(format!("composer/attachment/{index}"))
             .w(ATTACHMENT_TILE + 8.0)
             .gap(4.0)
             .items_center()
-            .child(
-                el().size(ATTACHMENT_TILE, ATTACHMENT_TILE)
-                    .child(attachment_preview(s, item, t, scale))
-                    .child(remove),
-            )
+            .child(preview)
             .child(
                 text(item.file_name.clone())
                     .font(typo::META)
-                    .color(t.text_secondary)
+                    .color(if is_selected {
+                        t.text
+                    } else {
+                        t.text_secondary
+                    })
                     .w_full()
                     .truncate()
                     .align(rune::Align::Center),
-            );
+            )
+            .on_press(move |s: &mut AppUiState| {
+                s.select_attachment(index);
+            });
         tiles = tiles.child(tile);
     }
     let count = s.pending_attachments.len();
@@ -579,20 +717,53 @@ fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> Option<El
             .grow(1.0),
         )
         .child(clear);
-    Some(
-        col()
-            .key(ATTACHMENTS_BAR_KEY)
-            .w_full()
-            .radius(12.0)
-            .fill(t.chat_bg)
-            .pl(12.0)
-            .pr(6.0)
-            .pt(4.0)
-            .pb(10.0)
-            .gap(6.0)
-            .child(header)
-            .child(tiles),
-    )
+    let mut bar = col()
+        .key(ATTACHMENTS_BAR_KEY)
+        .w_full()
+        .radius(12.0)
+        .fill(t.chat_bg)
+        .pl(12.0)
+        .pr(6.0)
+        .pt(4.0)
+        .pb(10.0)
+        .gap(6.0)
+        .child(header)
+        .child(tiles);
+    if let Some(index) = selected {
+        let item = &s.pending_attachments[index];
+        let mut options = row().w_full().gap(8.0).center_y().child(
+            text(item.file_name.clone())
+                .font(typo::CAPTION)
+                .color(t.text_secondary)
+                .grow(1.0)
+                .shrink()
+                .truncate(),
+        );
+        if matches!(item.kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video) {
+            let hd = item.hd;
+            options = options.child(attachment_chip(
+                ATTACHMENT_HD_KEY,
+                if hd { "HD".to_owned() } else { "Standard".to_owned() },
+                hd,
+                t,
+                move |s| s.toggle_attachment_hd(index),
+            ));
+            let as_document = item.send_as_document;
+            options = options.child(attachment_chip(
+                ATTACHMENT_DOCUMENT_KEY,
+                if as_document {
+                    "Sent as document".to_owned()
+                } else {
+                    "Send as document".to_owned()
+                },
+                as_document,
+                t,
+                move |s| s.toggle_attachment_document(index),
+            ));
+        }
+        bar = bar.child(options);
+    }
+    Some(bar)
 }
 
 fn banner(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
@@ -690,6 +861,9 @@ fn emoji_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
                 .is_none_or(|at| (tx.clock() - at).abs() >= EMOJI_REOPEN_COOLDOWN_SECS)
             {
                 s.emoji_picker_open = true;
+                if !s.stickers_loaded {
+                    s.dispatch(UiCommand::LoadStickers);
+                }
             }
         })
         .build(k)
@@ -701,14 +875,14 @@ fn emoji_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
         .gutter(10.0)
         .padding(0.0)
         .width(352.0)
-        .label("Emoji picker")
+        .label("Emoji, stickers and GIFs")
         .non_blocking_dismiss(true)
         .on_close_tx(|s: &mut AppUiState, tx| {
             s.emoji_picker_open = false;
             s.emoji_closed_clock = Some(tx.clock());
         });
     let popover = if s.emoji_picker_open {
-        popover.child(emoji_picker(s, t))
+        popover.child(composer_picker(s, t))
     } else {
         popover
     };
@@ -727,6 +901,9 @@ fn composer_input(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .auto_grow(1, 6)
         .on_edit(|s: &mut AppUiState| &mut s.composer_draft)
         .on_change(|s: &mut AppUiState, _tx| {
+            if !s.pending_attachments.is_empty() {
+                s.sync_selected_attachment_caption();
+            }
             s.mention_index = 0;
             if s.mention_dismissed.is_some()
                 && mention_query(&s.composer_draft.text, s.composer_draft.focus).map(|(at, _)| at)
@@ -739,17 +916,22 @@ fn composer_input(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .on_key_preview(|s: &mut AppUiState, key, _tx| mention_key(s, key))
         .on_input_paste(handle_composer_paste)
         .on_submit(submit_and_focus)
-        .on_key(|s: &mut AppUiState, key, tx| match key.key {
-            Key::Escape => cancel_banner(s),
-            Key::PageUp => {
-                tx.scroll_page(TIMELINE_KEY, -1);
-                true
+        .on_key(|s: &mut AppUiState, key, tx| {
+            if composer_format_shortcut(s, key) {
+                return true;
             }
-            Key::PageDown => {
-                tx.scroll_page(TIMELINE_KEY, 1);
-                true
+            match key.key {
+                Key::Escape => cancel_banner(s),
+                Key::PageUp => {
+                    tx.scroll_page(TIMELINE_KEY, -1);
+                    true
+                }
+                Key::PageDown => {
+                    tx.scroll_page(TIMELINE_KEY, 1);
+                    true
+                }
+                _ => false,
             }
-            _ => false,
         })
         .build(&t.kit)
         .key(COMPOSER_INPUT_KEY);
@@ -763,6 +945,178 @@ fn composer_input(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .fill(t.tok.card)
         .border(1.0, t.separator)
         .child(field.grow(1.0).shrink())
+}
+
+fn composer_format_shortcut(s: &mut AppUiState, ev: &rune::KeyEvent) -> bool {
+    let m = ev.mods;
+    if !(m.cmd || m.ctrl) || m.alt {
+        return false;
+    }
+    let c = match &ev.key {
+        Key::Command(c) => c.to_ascii_lowercase(),
+        Key::Text(text) if !text.is_empty() => {
+            let mut chars = text.chars();
+            let Some(first) = chars.next() else {
+                return false;
+            };
+            if chars.next().is_some() {
+                return false;
+            }
+            first.to_ascii_lowercase()
+        }
+        _ => return false,
+    };
+    let marker = match (c, m.shift) {
+        ('b', false) => '*',
+        ('i', false) => '_',
+        ('e', false) => '`',
+        ('x', true) => '~',
+        _ => return false,
+    };
+    wrap_composer_selection(s, marker)
+}
+
+pub fn wrap_composer_selection(s: &mut AppUiState, marker: char) -> bool {
+    let edit = &mut s.composer_draft;
+    let (start, end) = edit.range();
+    let selected = edit.selected().to_owned();
+    let marker_len = marker.len_utf8();
+    if selected.is_empty() {
+        edit.set_selection(start, start);
+        edit.insert(&format!("{marker}{marker}"));
+        edit.set_selection(start + marker_len, start + marker_len);
+    } else if selected.len() >= marker_len * 2
+        && selected.starts_with(marker)
+        && selected.ends_with(marker)
+    {
+        let inner = selected[marker_len..selected.len() - marker_len].to_owned();
+        edit.set_selection(start, end);
+        edit.insert(&inner);
+        edit.set_selection(start, start + inner.len());
+    } else {
+        edit.set_selection(start, end);
+        edit.insert(&format!("{marker}{selected}{marker}"));
+        edit.set_selection(start + marker_len, start + marker_len + selected.len());
+    }
+    if !s.pending_attachments.is_empty() {
+        s.sync_selected_attachment_caption();
+    }
+    note_draft_changed(s);
+    true
+}
+
+pub fn send_sticker(s: &mut AppUiState, entry: &StickerEntry) -> bool {
+    let Some(chat) = s.active_chat.clone() else {
+        return false;
+    };
+    if entry.path.as_os_str().is_empty() {
+        return false;
+    }
+    let now = crate::ui::format::now_ts();
+    if let Some(stored) = s
+        .stickers
+        .iter_mut()
+        .find(|item| item.filehash == entry.filehash)
+    {
+        stored.recent = true;
+        stored.last_used = now;
+    }
+    let reply_to = s.reply_to.take().map(|q| q.message_id);
+    s.prepare_for_send(&chat);
+    s.dispatch(UiCommand::SendMedia {
+        chat,
+        path: entry.path.clone(),
+        kind: OutgoingMediaKind::Sticker,
+        caption: None,
+        reply_to,
+        hd: false,
+        gif_playback: false,
+    });
+    s.emoji_picker_open = false;
+    s.pending_focus_composer = true;
+    true
+}
+
+pub fn recent_gif_paths(s: &AppUiState) -> Vec<PathBuf> {
+    let mut found: Vec<(i64, PathBuf)> = Vec::new();
+    for list in s.messages.values() {
+        for msg in list {
+            if msg.deleted || !msg.kind.is_gif() {
+                continue;
+            }
+            let Some(media) = msg.kind.media() else {
+                continue;
+            };
+            let Some(path) = media.local_path.clone() else {
+                continue;
+            };
+            if !(s.bridge.is_none() || path.is_file()) {
+                continue;
+            }
+            if found.iter().any(|(_, existing)| existing == &path) {
+                continue;
+            }
+            found.push((msg.timestamp, path));
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut paths: Vec<PathBuf> = found.into_iter().take(12).map(|(_, path)| path).collect();
+    if let Some(cache_dir) = &s.media_cache_dir {
+        for dir in [cache_dir.clone(), cache_dir.join("wa")] {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut extra: Vec<(std::time::SystemTime, PathBuf)> = entries
+                .flatten()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    let is_gif = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+                    if !is_gif || paths.contains(&path) {
+                        return None;
+                    }
+                    Some((entry.metadata().ok()?.modified().ok()?, path))
+                })
+                .collect();
+            extra.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+            for (_, path) in extra {
+                if paths.len() >= 12 {
+                    break;
+                }
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+    paths
+}
+
+fn open_gif_dialog(_s: &AppUiState, tx: &mut Tx) {
+    let mut options = FileDialogOptions::new()
+        .filter("GIFs", &["gif", "mp4"])
+        .filter("All files", &["*"]);
+    options.title = "Attach GIF".into();
+    tx.open_file(options, |s: &mut AppUiState, result, _tx| {
+        if let Ok(Some(path)) = result
+            && stage_gif_attachment(s, path, false)
+        {
+            s.emoji_picker_open = false;
+            s.pending_focus_composer = true;
+        }
+    });
+}
+
+fn open_sticker_dialog(_s: &AppUiState, tx: &mut Tx) {
+    let mut options = FileDialogOptions::new().filter("WebP stickers", &["webp"]);
+    options.title = "Import sticker".into();
+    tx.open_file(options, |s: &mut AppUiState, result, _tx| {
+        if let Ok(Some(path)) = result {
+            s.dispatch(UiCommand::ImportSticker { path });
+        }
+    });
 }
 
 fn send_or_mic_action(s: &AppUiState, t: &WhatsAppTheme) -> El {
@@ -867,11 +1221,302 @@ pub(crate) fn reaction_emoji_picker(s: &AppUiState, t: &WhatsAppTheme) -> El {
     emoji_picker_panel(s, t, EmojiPickerTarget::Reaction)
 }
 
-fn emoji_picker(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    emoji_picker_panel(s, t, EmojiPickerTarget::Composer)
+fn composer_picker(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let body = match s.composer_picker_tab {
+        ComposerPickerTab::Emoji => emoji_picker_content(s, t, EmojiPickerTarget::Composer),
+        ComposerPickerTab::Stickers => stickers_picker_body(s, t),
+        ComposerPickerTab::Gifs => gifs_picker_body(s, t),
+    };
+    col()
+        .key("composer/emoji-body")
+        .instant_changes()
+        .w_full()
+        .h(380.0)
+        .gap(6.0)
+        .child(composer_picker_tabs(s, t))
+        .child(body)
+}
+
+fn composer_picker_tab(
+    key: &'static str,
+    label: &'static str,
+    selected: bool,
+    tab: ComposerPickerTab,
+    t: &WhatsAppTheme,
+) -> El {
+    let mut chip = el().key(key)
+        .h(32.0)
+        .px(12.0)
+        .center_y()
+        .radius(8.0)
+        .role("tab")
+        .a11y_selected(selected)
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(rune::Cursor::Pointer)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .on_press(move |s: &mut AppUiState| s.select_composer_picker_tab(tab));
+    if selected {
+        chip = chip.fill(t.accent.alpha(0.14));
+    }
+    chip.child(
+        text(label)
+            .font(SMALL_STRONG)
+            .color(if selected { t.accent } else { t.text_secondary }),
+    )
+}
+
+fn composer_picker_tabs(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    row()
+        .w_full()
+        .px(8.0)
+        .pt(8.0)
+        .gap(4.0)
+        .child(composer_picker_tab(
+            PICKER_TAB_EMOJI_KEY,
+            "Emoji",
+            s.composer_picker_tab == ComposerPickerTab::Emoji,
+            ComposerPickerTab::Emoji,
+            t,
+        ))
+        .child(composer_picker_tab(
+            PICKER_TAB_STICKERS_KEY,
+            "Stickers",
+            s.composer_picker_tab == ComposerPickerTab::Stickers,
+            ComposerPickerTab::Stickers,
+            t,
+        ))
+        .child(composer_picker_tab(
+            PICKER_TAB_GIFS_KEY,
+            "GIFs",
+            s.composer_picker_tab == ComposerPickerTab::Gifs,
+            ComposerPickerTab::Gifs,
+            t,
+        ))
+}
+
+fn picker_heading(label: &str, t: &WhatsAppTheme) -> El {
+    text(label.to_owned())
+        .font(SMALL_STRONG)
+        .color(t.text_secondary)
+        .px(6.0)
+        .pt(4.0)
+}
+
+fn stickers_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let mut favorites: Vec<&StickerEntry> = s
+        .stickers
+        .iter()
+        .filter(|entry| entry.favorite && !entry.path.as_os_str().is_empty())
+        .collect();
+    let mut recents: Vec<&StickerEntry> = s
+        .stickers
+        .iter()
+        .filter(|entry| entry.recent && !entry.favorite && !entry.path.as_os_str().is_empty())
+        .collect();
+    favorites.sort_by(|a, b| b.last_used.cmp(&a.last_used).then_with(|| a.filehash.cmp(&b.filehash)));
+    recents.sort_by(|a, b| b.last_used.cmp(&a.last_used).then_with(|| a.filehash.cmp(&b.filehash)));
+    let mut content = col().w_full().gap(4.0).px(6.0).pb(8.0);
+    if favorites.is_empty() && recents.is_empty() {
+        content = content
+            .child(
+                text(if s.stickers_loaded {
+                    "No stickers yet"
+                } else {
+                    "Loading stickers…"
+                })
+                .font(SMALL_STRONG)
+                .color(t.text)
+                .w_full()
+                .center()
+                .pt(28.0),
+            )
+            .child(
+                text("Favorite a sticker or import a .webp file")
+                    .font(SMALL)
+                    .color(t.text_secondary)
+                    .w_full()
+                    .center(),
+            );
+    } else {
+        if !favorites.is_empty() {
+            content = content
+                .child(picker_heading("Favorites", t))
+                .child(sticker_grid(s, &favorites, t));
+        }
+        if !recents.is_empty() {
+            content = content
+                .child(picker_heading("Recent", t))
+                .child(sticker_grid(s, &recents, t));
+        }
+    }
+    let import = el().key(STICKER_IMPORT_KEY).child(
+        Button::new("Import sticker (.webp)")
+            .variant(ButtonVariant::Ghost)
+            .on_press_tx(|s, tx| open_sticker_dialog(s, tx))
+            .build(&t.kit),
+    );
+    col().key("composer/stickers-panel")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .gap(6.0)
+        .child(
+            col().key("composer/stickers-scroll")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec::default())
+                .child(content),
+        )
+        .child(row().w_full().px(10.0).pb(8.0).child(import))
+}
+
+fn sticker_grid(s: &AppUiState, entries: &[&StickerEntry], t: &WhatsAppTheme) -> El {
+    let mut grid = row().w_full().flex_wrap().gap(6.0).px(4.0);
+    for entry in entries {
+        let preview = crate::ui::media::load_image_scaled(s, &entry.path, 70.0, 2.0)
+            .filter(|image| image.size().is_some());
+        let mut tile = el().key(format!("sticker-tile/{}", entry.filehash))
+            .size(74.0, 74.0)
+            .radius(10.0)
+            .clip_rounded(10.0)
+            .center()
+            .fill(t.tok.card)
+            .border(1.0, t.separator)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .cursor(rune::Cursor::Pointer)
+            .role("button")
+            .label("Send sticker");
+        tile = match preview {
+            Some(image) => tile.child(
+                el().absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
+            ),
+            None => tile.child(
+                icon(&STICKER_ICON, 28.0).color(t.text_secondary),
+            ),
+        };
+        let owned = (*entry).clone();
+        grid = grid.child(tile.on_press(move |s: &mut AppUiState| {
+            send_sticker(s, &owned);
+        }));
+    }
+    grid
+}
+
+fn gifs_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let gifs = recent_gif_paths(s);
+    let mut content = col().w_full().gap(6.0).px(6.0).pb(8.0);
+    if gifs.is_empty() {
+        content = content
+            .child(
+                text("No GIFs yet")
+                    .font(SMALL_STRONG)
+                    .color(t.text)
+                    .w_full()
+                    .center()
+                    .pt(28.0),
+            )
+            .child(
+                text("Attach a .gif or .mp4 to send it as a GIF")
+                    .font(SMALL)
+                    .color(t.text_secondary)
+                    .w_full()
+                    .center(),
+            );
+    } else {
+        let mut grid = row().w_full().flex_wrap().gap(6.0).px(4.0);
+        for path in gifs.iter().take(12) {
+            let preview = crate::ui::media::load_image_scaled(s, path, 150.0, 2.0)
+                .filter(|image| image.size().is_some());
+            let mut tile = el().key(format!("gif-tile/{}", path.display()))
+                .size(150.0, 96.0)
+                .radius(8.0)
+                .clip_rounded(8.0)
+                .center()
+                .fill(Color::BLACK.alpha(if t.dark { 0.35 } else { 0.12 }))
+                .border(1.0, t.separator)
+                .hover(t.tok.hover)
+                .press(t.tok.press)
+                .cursor(rune::Cursor::Pointer)
+                .role("button")
+                .label("Attach GIF");
+            tile = match preview {
+                Some(image) => tile.child(
+                    el().absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
+                ),
+                None => tile.child(
+                    col()
+                        .gap(4.0)
+                        .items_center()
+                        .child(icon(&VIDEO_ICON, 24.0).color(t.text_secondary))
+                        .child(
+                            text("GIF")
+                                .font(typo::BADGE)
+                                .color(t.text_secondary),
+                        ),
+                ),
+            };
+            let chosen = path.clone();
+            grid = grid.child(tile.on_press(move |s: &mut AppUiState| {
+                if stage_gif_attachment(s, chosen.clone(), false) {
+                    s.emoji_picker_open = false;
+                    s.pending_focus_composer = true;
+                }
+            }));
+        }
+        content = content.child(picker_heading("Recent GIFs", t)).child(grid);
+    }
+    let attach = el().key(GIF_ATTACH_KEY).child(
+        Button::new("Attach GIF (.gif / .mp4)")
+            .variant(ButtonVariant::Ghost)
+            .on_press_tx(|s, tx| open_gif_dialog(s, tx))
+            .build(&t.kit),
+    );
+    col().key("composer/gifs-panel")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .gap(6.0)
+        .child(
+            col().key("composer/gifs-scroll")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec::default())
+                .child(content),
+        )
+        .child(row().w_full().px(10.0).pb(8.0).child(attach))
 }
 
 fn emoji_picker_panel(s: &AppUiState, t: &WhatsAppTheme, target: EmojiPickerTarget) -> El {
+    let prefix = emoji_prefix(target);
+    col()
+        .key(format!("{prefix}/emoji-body"))
+        .instant_changes()
+        .w_full()
+        .h(380.0)
+        .gap(6.0)
+        .pt(10.0)
+        .child(emoji_picker_content(s, t, target))
+}
+
+fn emoji_picker_content(s: &AppUiState, t: &WhatsAppTheme, target: EmojiPickerTarget) -> El {
     let prefix = emoji_prefix(target);
     let search = TextInput::new(emoji_search_field(s, target))
         .placeholder("Search emoji")
@@ -912,12 +1557,13 @@ fn emoji_picker_panel(s: &AppUiState, t: &WhatsAppTheme, target: EmojiPickerTarg
     let grid_content_key = format!("{prefix}/emoji-grid-content");
 
     col()
-        .key(format!("{prefix}/emoji-body"))
+        .key(format!("{prefix}/emoji-content"))
         .instant_changes()
         .w_full()
-        .h(380.0)
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
         .gap(6.0)
-        .pt(10.0)
         .child(row().px(10.0).child(search.grow(1.0)))
         .child(emoji_tabs(query.is_empty(), category, t, target))
         .child(rune::rule(1.0, t.separator))
@@ -1135,5 +1781,209 @@ mod tests {
         rt.click(EMOJI_BUTTON_KEY);
         rt.frame(0.0);
         assert!(rt.state.emoji_picker_open);
+    }
+
+    fn command_key(c: char, shift: bool) -> rune::KeyEvent {
+        rune::KeyEvent {
+            key: Key::Command(c),
+            mods: rune::Mods {
+                cmd: true,
+                ctrl: true,
+                shift,
+                ..rune::Mods::default()
+            },
+        }
+    }
+
+    #[test]
+    fn formatting_shortcuts_wrap_toggle_and_keep_selection() {
+        let mut s = state();
+        s.composer_draft = TextEdit::new("hello world");
+        s.composer_draft.set_selection(0, 5);
+        assert!(composer_format_shortcut(&mut s, &command_key('b', false)));
+        assert_eq!(s.composer_draft.text, "*hello* world");
+        assert_eq!(s.composer_draft.selected(), "hello");
+        assert!(composer_format_shortcut(&mut s, &command_key('i', false)));
+        assert_eq!(s.composer_draft.text, "*_hello_* world");
+        assert_eq!(s.composer_draft.selected(), "hello");
+        assert!(!composer_format_shortcut(&mut s, &command_key('u', false)));
+
+        s.composer_draft = TextEdit::new("~gone~");
+        s.composer_draft.set_selection(0, 6);
+        assert!(composer_format_shortcut(&mut s, &command_key('x', true)));
+        assert_eq!(s.composer_draft.text, "gone");
+        assert_eq!(s.composer_draft.selected(), "gone");
+
+        s.composer_draft = TextEdit::new("abc");
+        s.composer_draft.set_caret(1);
+        assert!(composer_format_shortcut(&mut s, &command_key('e', false)));
+        assert_eq!(s.composer_draft.text, "a``bc");
+        assert_eq!(s.composer_draft.focus, 2);
+        s.composer_draft = TextEdit::new("abc");
+        s.composer_draft.set_caret(1);
+        let text_key = rune::KeyEvent {
+            key: Key::Text("b".into()),
+            mods: command_key('b', false).mods,
+        };
+        assert!(composer_format_shortcut(&mut s, &text_key));
+        assert_eq!(s.composer_draft.text, "a**bc");
+    }
+
+    #[test]
+    fn attachments_keep_individual_captions_and_send_options() {
+        let mut s = state();
+        s.composer_draft = TextEdit::new("first");
+        assert!(stage_attachment(&mut s, PathBuf::from("a.png"), false));
+        assert_eq!(s.selected_attachment, Some(0));
+        assert_eq!(s.pending_attachments[0].caption, "first");
+        assert!(stage_attachment(&mut s, PathBuf::from("b.png"), false));
+        s.composer_draft = TextEdit::new("first updated");
+        s.sync_selected_attachment_caption();
+        assert!(s.select_attachment(1));
+        assert_eq!(s.composer_draft.text, "");
+        s.composer_draft = TextEdit::new("second");
+        s.sync_selected_attachment_caption();
+        s.toggle_attachment_hd(1);
+        s.toggle_attachment_document(1);
+        assert!(submit_composer(&mut s));
+        let sent: Vec<(PathBuf, OutgoingMediaKind, Option<String>, bool, bool)> = s
+            .dispatched_commands
+            .iter()
+            .filter_map(|command| match command {
+                UiCommand::SendMedia {
+                    path,
+                    kind,
+                    caption,
+                    hd,
+                    gif_playback,
+                    ..
+                } => Some((path.clone(), *kind, caption.clone(), *hd, *gif_playback)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            vec![
+                (
+                    PathBuf::from("a.png"),
+                    OutgoingMediaKind::Image,
+                    Some("first updated".into()),
+                    false,
+                    false,
+                ),
+                (
+                    PathBuf::from("b.png"),
+                    OutgoingMediaKind::Document,
+                    Some("second".into()),
+                    true,
+                    false,
+                ),
+            ]
+        );
+        assert!(s.pending_attachments.is_empty());
+        assert_eq!(s.selected_attachment, None);
+    }
+
+    #[test]
+    fn gif_attachments_stage_with_gif_playback_and_submit_it() {
+        let mut s = state();
+        assert!(stage_gif_attachment(&mut s, PathBuf::from("loop.gif"), false));
+        assert_eq!(s.pending_attachments[0].kind, OutgoingMediaKind::Image);
+        assert!(s.pending_attachments[0].gif_playback);
+        s.composer_draft = TextEdit::new("funny");
+        s.sync_selected_attachment_caption();
+        assert!(submit_composer(&mut s));
+        assert!(matches!(
+            s.dispatched_commands.last(),
+            Some(UiCommand::SendMedia {
+                gif_playback: true,
+                caption: Some(caption),
+                ..
+            }) if caption == "funny"
+        ));
+
+        let mut s = state();
+        assert!(stage_gif_attachment(&mut s, PathBuf::from("clip.mp4"), false));
+        assert_eq!(s.pending_attachments[0].kind, OutgoingMediaKind::Video);
+        assert!(s.pending_attachments[0].gif_playback);
+    }
+
+    #[test]
+    fn sticker_tile_sends_immediately_and_tab_requests_catalog() {
+        let mut s = state();
+        let entry = StickerEntry {
+            filehash: "hash".into(),
+            path: PathBuf::from("x.webp"),
+            favorite: true,
+            recent: false,
+            last_used: 10,
+            width: Some(512),
+            height: Some(512),
+        };
+        s.stickers = vec![entry.clone()];
+        assert!(send_sticker(&mut s, &entry));
+        assert!(matches!(
+            s.dispatched_commands.last(),
+            Some(UiCommand::SendMedia {
+                kind: OutgoingMediaKind::Sticker,
+                path,
+                ..
+            }) if path == Path::new("x.webp")
+        ));
+        assert!(s.stickers[0].recent);
+        assert!(!s.emoji_picker_open);
+
+        let mut s = state();
+        s.select_composer_picker_tab(ComposerPickerTab::Stickers);
+        assert_eq!(s.composer_picker_tab, ComposerPickerTab::Stickers);
+        assert!(
+            s.dispatched_commands
+                .contains(&UiCommand::LoadStickers)
+        );
+    }
+
+    #[test]
+    fn recent_gif_paths_collect_gif_messages_newest_first() {
+        use crate::domain::{MediaMeta, MessageId, MessageItem, MessageKind, ReceiptState, UserId};
+        let mut s = state();
+        let chat_id = ChatId::new("1@s.whatsapp.net");
+        let gif = |id: &str, timestamp: i64, path: &str, gif: bool| MessageItem {
+            id: MessageId::new(id),
+            chat_id: chat_id.clone(),
+            sender_id: UserId::new("1@s.whatsapp.net"),
+            sender_name: "Ana".into(),
+            outgoing: false,
+            timestamp,
+            kind: MessageKind::Video {
+                media: MediaMeta {
+                    local_path: Some(PathBuf::from(path)),
+                    ..MediaMeta::default()
+                },
+                caption: None,
+                duration_secs: None,
+                gif_playback: gif,
+            },
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Read,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+            mentions: Vec::new(),
+        };
+        s.messages.insert(
+            chat_id.clone(),
+            vec![
+                gif("old", 10, "old.mp4", true),
+                gif("movie", 20, "movie.mp4", false),
+                gif("new", 30, "new.mp4", true),
+                gif("dup", 40, "new.mp4", true),
+            ],
+        );
+        assert_eq!(
+            recent_gif_paths(&s),
+            vec![PathBuf::from("new.mp4"), PathBuf::from("old.mp4")]
+        );
     }
 }

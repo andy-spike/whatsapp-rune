@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use whatsapp_rust::Jid;
 use whatsapp_rust::prelude::{MessageBuilderExt, MessageExt, wa};
@@ -523,8 +524,68 @@ fn handle_app_state_event(core: &Core, event: &Event) {
                 );
             }
         }
+        Event::FavoriteStickerUpdate(update) => {
+            let favorite = update.action.is_favorite.unwrap_or(false);
+            let timestamp = update.timestamp.as_secs();
+            let filehash = update.filehash.clone();
+            let width = update.action.width;
+            let height = update.action.height;
+            let has_path = core
+                .sticker_entries()
+                .iter()
+                .any(|entry| entry.filehash == filehash && !entry.path.as_os_str().is_empty());
+            let path = if favorite && !has_path {
+                find_local_sticker(core, &filehash)
+            } else {
+                None
+            };
+            core.update_sticker_catalog(|catalog| {
+                catalog.set_favorite(&filehash, favorite, timestamp, path, width, height)
+            });
+        }
+        Event::RemoveRecentStickerUpdate(update) => {
+            let cutoff = update.action.last_sticker_sent_ts.map(sync_ts_to_secs);
+            let filehash = update.filehash.clone();
+            core.update_sticker_catalog(|catalog| catalog.remove_recent(&filehash, cutoff));
+        }
         _ => {}
     }
+}
+
+fn sync_ts_to_secs(raw: i64) -> i64 {
+    if raw >= 100_000_000_000 {
+        raw / 1000
+    } else {
+        raw
+    }
+}
+
+fn find_local_sticker(core: &Core, filehash: &str) -> Option<PathBuf> {
+    fn scan(dir: &Path, filehash: &str) -> Option<PathBuf> {
+        let entries = std::fs::read_dir(dir).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(found) = scan(&path, filehash) {
+                    return Some(found);
+                }
+            } else if path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("webp"))
+                && crate::media::sticker_filehash_of_path(&path).as_deref() == Some(filehash)
+            {
+                return Some(path);
+            }
+        }
+        None
+    }
+    scan(&core.media_dir, filehash).or_else(|| {
+        scan(
+            &core.cache_dir.join(crate::media::stickers::STICKERS_DIR),
+            filehash,
+        )
+    })
 }
 
 fn chat_id(core: &Core, jid: &Jid) -> ChatId {
@@ -760,14 +821,19 @@ fn quoted(core: &Core, chat: &ChatId, message: &wa::Message) -> Option<QuotedMes
         (None, None) => String::new(),
     };
     let preview = if preview.is_empty() {
-        original.map(|o| o.kind.preview()).unwrap_or_default()
+        original
+            .as_ref()
+            .map(|o| o.kind.preview())
+            .unwrap_or_default()
     } else {
         preview
     };
+    let thumbnail_path = original.and_then(|o| o.kind.quote_thumbnail());
     Some(QuotedMessage {
         message_id: id,
         sender_name,
         preview,
+        thumbnail_path,
     })
 }
 

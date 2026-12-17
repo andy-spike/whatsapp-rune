@@ -161,6 +161,8 @@ pub enum MessageKind {
         media: MediaMeta,
         caption: Option<String>,
         duration_secs: Option<u32>,
+        #[serde(default)]
+        gif_playback: bool,
     },
     Audio {
         media: MediaMeta,
@@ -331,6 +333,31 @@ impl MessageKind {
         path.is_file() && self.sound_path().is_none_or(|sound| sound.is_file())
     }
 
+    pub fn quote_thumbnail(&self) -> Option<PathBuf> {
+        match self {
+            Self::Image { media, .. }
+            | Self::Video { media, .. }
+            | Self::Sticker { media, .. } => media
+                .thumbnail_path
+                .clone()
+                .or_else(|| media.local_path.clone()),
+            Self::Document { media, .. } => media.thumbnail_path.clone(),
+            _ => None,
+        }
+    }
+
+    pub fn is_gif(&self) -> bool {
+        match self {
+            Self::Video {
+                media,
+                gif_playback,
+                ..
+            } => *gif_playback || media.mime_type == "image/gif",
+            Self::Image { media, .. } => media.mime_type == "image/gif",
+            _ => false,
+        }
+    }
+
     pub fn searchable_text(&self) -> Option<String> {
         match self {
             Self::Text(body) => Some(body.clone()),
@@ -390,6 +417,35 @@ pub struct QuotedMessage {
     pub message_id: MessageId,
     pub sender_name: String,
     pub preview: String,
+    #[serde(default)]
+    pub thumbnail_path: Option<PathBuf>,
+}
+
+impl QuotedMessage {
+    pub fn from_message(msg: &MessageItem, sender_name: impl Into<String>) -> Self {
+        Self {
+            message_id: msg.id.clone(),
+            sender_name: sender_name.into(),
+            preview: msg.kind.preview(),
+            thumbnail_path: msg.kind.quote_thumbnail(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerEntry {
+    pub filehash: String,
+    pub path: PathBuf,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub recent: bool,
+    #[serde(default)]
+    pub last_used: i64,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -624,6 +680,19 @@ mod tests {
         };
         assert_eq!(kind.sound_path(), Some(PathBuf::from("/m/abc.sound.ogg")));
         assert!(!kind.files_present());
+    }
+
+    #[test]
+    fn videos_stored_before_gif_playback_still_load() {
+        let json = r#"{"Video":{"media":{"mime_type":"video/mp4","size_bytes":null,"width":null,"height":null,"local_path":null,"thumbnail_path":null,"status":"NotDownloaded","remote_ref":null},"caption":null,"duration_secs":3}}"#;
+        let kind: MessageKind = serde_json::from_str(json).unwrap();
+        assert!(matches!(
+            kind,
+            MessageKind::Video {
+                gif_playback: false,
+                ..
+            }
+        ));
     }
 
     #[test]

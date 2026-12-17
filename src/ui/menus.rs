@@ -238,15 +238,14 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
     let mut items = Vec::new();
 
     if let Some(m) = msg.filter(|m| !m.deleted) {
-        let quote = QuotedMessage {
-            message_id: m.id.clone(),
-            sender_name: if m.outgoing {
-                "You".into()
+        let quote = QuotedMessage::from_message(
+            m,
+            if m.outgoing {
+                "You"
             } else {
-                m.sender_name.clone()
+                m.sender_name.as_str()
             },
-            preview: m.kind.preview(),
-        };
+        );
         items.push(Some(
             menu_action("Reply", "ctx-reply", move |s| {
                 s.cancel_edit_preserving_draft();
@@ -311,6 +310,38 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
                 &glyphs::STAR
             }),
         ));
+
+        if matches!(m.kind, MessageKind::Sticker { .. }) {
+            let local_path = m.kind.media().and_then(|media| media.local_path.as_deref());
+            let favorite = local_path.is_some_and(|path| {
+                s.stickers
+                    .iter()
+                    .any(|entry| entry.favorite && entry.path == path)
+            });
+            let (c, i) = (chat.clone(), id.clone());
+            items.push(Some(
+                menu_action(
+                    if favorite {
+                        "Remove from favorites"
+                    } else {
+                        "Add to favorites"
+                    },
+                    "ctx-sticker-favorite",
+                    move |s| {
+                        s.dispatch(UiCommand::SetFavoriteSticker {
+                            chat: c.clone(),
+                            message_id: i.clone(),
+                            favorite: !favorite,
+                        });
+                    },
+                )
+                .icon(if favorite {
+                    &glyphs::STAR_FILLED
+                } else {
+                    &glyphs::STAR
+                }),
+            ));
+        }
     }
 
     let can_edit_kind = msg.is_some_and(|m| {

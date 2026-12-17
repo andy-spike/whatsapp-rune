@@ -82,9 +82,19 @@ pub fn rich_media_body_scaled(
             media,
             caption,
             duration_secs,
+            gif_playback,
         } => with_caption(
             t,
-            video_frame(msg, s, t, media, *duration_secs, scale, img_max),
+            video_frame(
+                msg,
+                s,
+                t,
+                media,
+                *duration_secs,
+                *gif_playback || media.mime_type == "image/gif",
+                scale,
+                img_max,
+            ),
             caption,
             &mention_labels(s, msg),
             img_max,
@@ -359,6 +369,95 @@ fn open_lightbox(
     }
 }
 
+fn gif_badge(msg_id: &MessageId) -> El {
+    row()
+        .key(format!("gif-badge/{msg_id}"))
+        .pin(None, Some(8.0), Some(8.0), None)
+        .h(20.0)
+        .px(7.0)
+        .center_y()
+        .radius(6.0)
+        .fill(Color::BLACK.alpha(0.62))
+        .child(text("GIF").font(typo::BADGE).color(Color::WHITE))
+}
+
+pub(crate) fn album_tile(
+    msg: &MessageItem,
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    scale: f32,
+    size: f32,
+) -> El {
+    let MessageKind::Image { media, caption } = &msg.kind else {
+        return el().size(size, size);
+    };
+    let ready = ready_path(s, media).cloned();
+    let source = ready.as_ref().or(media.thumbnail_path.as_ref());
+    let image = source.and_then(|p| load_image_scaled(s, p, size, scale));
+    let mut tile = el()
+        .key(format!("album-photo/{}", msg.id))
+        .size(size, size)
+        .radius(FRAME_RADIUS)
+        .clip_rounded(FRAME_RADIUS)
+        .center()
+        .fill(t.text.alpha(if t.dark { 0.08 } else { 0.06 }))
+        .border(1.0, t.bubble_border);
+    let overlay = status_overlay(s, msg, t, media, image.is_some());
+    match &image {
+        Some(img) if ready.is_none() => tile = tile.child(blurred_layer(img, SurfaceFit::Fill)),
+        Some(img) => tile = tile.child(photo_layer(img, SurfaceFit::Fill)),
+        None if overlay.is_none() => {
+            tile = tile.child(icon(&IMAGE_ICON, 28.0).color(t.text_secondary.alpha(0.55)));
+        }
+        None => {}
+    }
+    if let Some(overlay) = overlay {
+        if image.is_some() {
+            tile = tile.child(
+                el().absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .fill(Color::BLACK.alpha(0.28)),
+            );
+        }
+        tile = tile.child(overlay);
+    }
+    if s.highlighted_message.as_ref() == Some(&msg.id) {
+        tile = tile.outline(2.0, 2.0, t.accent);
+    } else if s.highlight_fading.as_ref() == Some(&msg.id) {
+        tile = tile.outline(2.0, 2.0, t.accent.alpha(0.0));
+    }
+    if media.mime_type == "image/gif" {
+        tile = tile.child(gif_badge(&msg.id));
+    }
+    if let Some(path) = ready {
+        tile = tile
+            .role("button")
+            .label("View photo")
+            .cursor(rune::Cursor::Pointer)
+            .on_press(open_lightbox(
+                msg,
+                path.clone(),
+                caption.clone(),
+                LightboxPreview {
+                    path,
+                    size_pt: size,
+                    scale,
+                },
+            ));
+    } else if matches!(
+        media.status,
+        MediaStatus::NotDownloaded | MediaStatus::Failed(_)
+    ) {
+        tile = tile
+            .role("button")
+            .label("Download photo")
+            .cursor(rune::Cursor::Pointer)
+            .on_press(download(msg));
+    }
+    tile
+}
+
 fn image_frame(
     msg: &MessageItem,
     s: &AppUiState,
@@ -398,6 +497,9 @@ fn image_frame(
             );
         }
         tile = tile.child(overlay);
+    }
+    if media.mime_type == "image/gif" {
+        tile = tile.child(gif_badge(&msg.id));
     }
     if let Some(path) = ready {
         tile = tile
@@ -500,12 +602,14 @@ fn sticker_frame(
     tile
 }
 
+#[allow(clippy::too_many_arguments)]
 fn video_frame(
     msg: &MessageItem,
     s: &AppUiState,
     t: &WhatsAppTheme,
     media: &MediaMeta,
     duration: Option<u32>,
+    gif: bool,
     scale: f32,
     max_w: f32,
 ) -> El {
@@ -554,7 +658,7 @@ fn video_frame(
                 .child(icon(&PLAY_ICON, 24.0).color(Color::WHITE).ml(3.0)),
         ),
     };
-    if let Some(secs) = duration {
+    if let Some(secs) = duration.filter(|_| !gif) {
         tile = tile.child(
             row()
                 .pin(Some(8.0), None, None, Some(8.0))
@@ -567,6 +671,9 @@ fn video_frame(
                 .child(icon(&PLAY_ICON, 9.0).color(Color::WHITE))
                 .child(text(format_duration(secs)).font(META).color(Color::WHITE)),
         );
+    }
+    if gif {
+        tile = tile.child(gif_badge(&msg.id));
     }
     match ready {
         Some(path) => tile

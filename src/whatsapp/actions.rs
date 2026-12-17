@@ -15,9 +15,12 @@ use whatsapp_rust::{
     SubgroupKind,
 };
 
+use whatsapp_rust::waproto::protobuf::MessageField;
+
 use super::core::{ChatFlags, Core, PendingAction, PendingReadBatches, jid_of, lock, now};
 use super::jid;
 use super::outgoing::{NOT_CONNECTED, raw_message};
+use crate::media::StickerCatalog;
 use crate::bridge::BackendEvent;
 use crate::domain::{
     ChatId, ChatKind, ContactInfo, GroupInfo, GroupParticipant, MUTED_FOREVER, MediaMeta,
@@ -167,6 +170,128 @@ pub fn load_starred(core: &Core, chat: Option<ChatId>, limit: usize) {
     let limit = limit.min(500);
     if let Some(messages) = core.checked(core.store.list_starred_messages(chat.as_ref(), limit)) {
         core.emit(BackendEvent::StarredMessagesLoaded { chat, messages });
+    }
+}
+
+pub fn load_stickers(core: &Core) {
+    core.emit(BackendEvent::StickersLoaded(core.sticker_entries()));
+}
+
+pub fn import_sticker(core: &Core, path: &std::path::Path) {
+    match StickerCatalog::import_webp(&core.cache_dir, path, now()) {
+        Ok(entry) => {
+            core.update_sticker_catalog(|catalog| catalog.add_imported(entry));
+        }
+        Err(error) => {
+            let message = if error.kind() == std::io::ErrorKind::InvalidData {
+                "Only WebP stickers can be imported".to_owned()
+            } else {
+                format!("Could not import the sticker: {error}")
+            };
+            core.error(None, message);
+        }
+    }
+}
+
+pub fn set_sticker_favorite(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    id: MessageId,
+    favorite: bool,
+) -> impl Future<Output = ()> + Send + 'static {
+    let chat = core.resolve_merged(&chat);
+    let message = core
+        .get_message(&chat, &id)
+        .filter(|m| !m.deleted && matches!(m.kind, MessageKind::Sticker { .. }));
+    let path = message
+        .as_ref()
+        .and_then(|m| m.kind.media())
+        .and_then(|m| m.local_path.clone())
+        .filter(|p| p.is_file());
+    let mut filehash = String::new();
+    if let (Some(message), Some(path)) = (&message, path) {
+        match crate::media::sticker_filehash_of_path(&path) {
+            Some(hash) => {
+                filehash = hash;
+                let width = message.kind.media().and_then(|m| m.width);
+                let height = message.kind.media().and_then(|m| m.height);
+                let timestamp = now();
+                core.update_sticker_catalog(|catalog| {
+                    catalog.set_favorite(
+                        &filehash,
+                        favorite,
+                        timestamp,
+                        Some(path.clone()),
+                        width,
+                        height,
+                    )
+                });
+            }
+            None => core.error(Some(chat.clone()), "Could not read the sticker file"),
+        }
+    } else if message.is_some() {
+        core.error(
+            Some(chat.clone()),
+            "Download the sticker before saving it to favorites",
+        );
+    }
+    async move {
+        if filehash.is_empty() {
+            return;
+        }
+        let Some(message) = message else {
+            return;
+        };
+        let Some(client) = client else {
+            offline(&core, &chat, "sync the sticker favorite");
+            return;
+        };
+        let mut sticker = wa::sync_action_value::StickerAction::default();
+        sticker.is_favorite = Some(favorite);
+        if let Some(media) = message.kind.media() {
+            if !media.mime_type.is_empty() {
+                sticker.mimetype = Some(media.mime_type.clone());
+            }
+            sticker.width = media.width;
+            sticker.height = media.height;
+            sticker.file_length = media.size_bytes;
+        }
+        if let Some(raw) = raw_message(&core, &chat, &id)
+            && let Some(m) = raw.get_base_message().sticker_message.as_option()
+        {
+            sticker.direct_path = m.direct_path.clone();
+            sticker.media_key = m.media_key.clone();
+            sticker.file_enc_sha256 = m.file_enc_sha256.clone();
+            if sticker.mimetype.is_none() {
+                sticker.mimetype = m.mimetype.clone();
+            }
+            if sticker.width.is_none() {
+                sticker.width = m.width;
+            }
+            if sticker.height.is_none() {
+                sticker.height = m.height;
+            }
+            if sticker.file_length.is_none() {
+                sticker.file_length = m.file_length;
+            }
+        }
+        let mut value = wa::SyncActionValue::default();
+        value.sticker_action = MessageField::some(sticker);
+        value.timestamp = Some(now().saturating_mul(1000));
+        let result = client
+            .send_app_state_action(
+                &whatsapp_rust::schemas::FAVORITE_STICKER,
+                &[filehash.as_str()],
+                &value,
+            )
+            .await;
+        if let Err(error) = result {
+            core.error(
+                Some(chat),
+                format!("Could not sync the sticker favorite: {error}"),
+            );
+        }
     }
 }
 
@@ -1561,7 +1686,19 @@ pub async fn download(
     let outcome = result.await;
     let chat = core.resolve_merged(&chat);
     match outcome {
-        Ok(()) => media_status(&core, &chat, &id, MediaStatus::Ready, Some(&path)),
+        Ok(()) => {
+            media_status(&core, &chat, &id, MediaStatus::Ready, Some(&path));
+            if matches!(message.kind, MessageKind::Sticker { .. })
+                && let Ok(bytes) = tokio::fs::read(&path).await
+            {
+                let hash = crate::media::sticker_filehash(&bytes);
+                let width = media.width;
+                let height = media.height;
+                core.update_sticker_catalog(|catalog| {
+                    catalog.attach_path(&hash, &path, width, height)
+                });
+            }
+        }
         Err(error) => media_status(&core, &chat, &id, MediaStatus::Failed(error), None),
     }
 }

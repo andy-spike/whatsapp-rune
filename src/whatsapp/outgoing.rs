@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use image::GenericImageView;
+
 use whatsapp_rust::download::MediaType;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::upload::{UploadOptions, UploadResponse};
@@ -51,10 +53,13 @@ fn pending(
 ) -> MessageItem {
     let reply_to = reply_to.and_then(|id| {
         let original = core.get_message(chat, id)?;
+        let preview = original.kind.preview();
+        let thumbnail_path = original.kind.quote_thumbnail();
         Some(QuotedMessage {
             message_id: original.id,
             sender_name: original.sender_name,
-            preview: original.kind.preview(),
+            preview,
+            thumbnail_path,
         })
     });
     MessageItem {
@@ -228,6 +233,115 @@ pub fn mime_for(path: &Path, kind: OutgoingMediaKind) -> &'static str {
     }
 }
 
+pub const THUMBNAIL_MAX_SIDE: u32 = 320;
+pub const STANDARD_IMAGE_MAX_SIDE: u32 = 1600;
+pub const HD_IMAGE_MAX_SIDE: u32 = 4096;
+const THUMBNAIL_JPEG_QUALITY: u8 = 78;
+const STANDARD_JPEG_QUALITY: u8 = 84;
+const HD_JPEG_QUALITY: u8 = 90;
+
+pub struct OutgoingImage {
+    pub width: u32,
+    pub height: u32,
+    pub thumbnail: Vec<u8>,
+    pub encoded: Option<Vec<u8>>,
+}
+
+fn decode_image(path: &Path) -> Option<image::DynamicImage> {
+    image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()
+}
+
+fn fit_within(image: &image::DynamicImage, max_side: u32) -> image::DynamicImage {
+    let (w, h) = (image.width(), image.height());
+    let longest = w.max(h);
+    if longest <= max_side || longest == 0 {
+        return image.clone();
+    }
+    let scale = max_side as f32 / longest as f32;
+    let new_w = ((w as f32 * scale).round() as u32).max(1);
+    let new_h = ((h as f32 * scale).round() as u32).max(1);
+    image.resize_exact(new_w, new_h, image::imageops::FilterType::Triangle)
+}
+
+fn encode_jpeg(image: &image::DynamicImage, quality: u8) -> Option<Vec<u8>> {
+    let rgb = image.to_rgb8();
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+    encoder.encode_image(&rgb).ok()?;
+    Some(out)
+}
+
+pub fn encode_jpeg_thumbnail(image: &image::DynamicImage, max_side: u32) -> Option<Vec<u8>> {
+    let resized = fit_within(image, max_side);
+    encode_jpeg(&resized, THUMBNAIL_JPEG_QUALITY)
+}
+
+pub fn generate_jpeg_thumbnail(path: &Path, max_side: u32) -> Option<Vec<u8>> {
+    let decoded = decode_image(path)?;
+    encode_jpeg_thumbnail(&decoded, max_side)
+}
+
+pub fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    use image::ImageDecoder;
+    use image::metadata::Orientation;
+    let mut decoder = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let (w, h) = decoder.dimensions();
+    let turned = matches!(
+        decoder.orientation().unwrap_or(Orientation::NoTransforms),
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    );
+    (w > 0 && h > 0).then_some(if turned { (h, w) } else { (w, h) })
+}
+
+pub fn process_outgoing_image(path: &Path, hd: bool) -> Option<OutgoingImage> {
+    let decoded = decode_image(path)?;
+    let (width, height) = (decoded.width(), decoded.height());
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let thumbnail = encode_jpeg_thumbnail(&decoded, THUMBNAIL_MAX_SIDE)?;
+    let max_side = if hd {
+        HD_IMAGE_MAX_SIDE
+    } else {
+        STANDARD_IMAGE_MAX_SIDE
+    };
+    if hd && width.max(height) <= max_side {
+        return Some(OutgoingImage {
+            width,
+            height,
+            thumbnail,
+            encoded: None,
+        });
+    }
+    let resized = fit_within(&decoded, max_side);
+    let quality = if hd {
+        HD_JPEG_QUALITY
+    } else {
+        STANDARD_JPEG_QUALITY
+    };
+    let encoded = encode_jpeg(&resized, quality)?;
+    let (out_w, out_h) = resized.dimensions();
+    Some(OutgoingImage {
+        width: out_w,
+        height: out_h,
+        thumbnail,
+        encoded: Some(encoded),
+    })
+}
+
 pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let be16 = |i: usize| {
         Some(u32::from(u16::from_be_bytes(
@@ -269,6 +383,8 @@ pub struct Attachment {
     pub caption: Option<String>,
     pub reply_to: Option<MessageId>,
     pub voice: Option<(u32, Vec<u8>)>,
+    pub hd: bool,
+    pub gif_playback: bool,
 }
 
 async fn validate_attachment(path: &Path, kind: OutgoingMediaKind) -> Result<(u64, &'static str), &'static str> {
@@ -292,6 +408,7 @@ fn build_attachment_kind(
     file_name: String,
     caption: Option<String>,
     voice: Option<(u32, Vec<u8>)>,
+    gif_playback: bool,
 ) -> MessageKind {
     let caption = caption.filter(|c| !c.trim().is_empty());
     match kind {
@@ -300,6 +417,7 @@ fn build_attachment_kind(
             media,
             caption,
             duration_secs: None,
+            gif_playback,
         },
         OutgoingMediaKind::Audio => {
             let ptt = voice.is_some();
@@ -332,8 +450,10 @@ pub async fn attachment(
         caption,
         reply_to,
         voice,
+        hd,
+        gif_playback,
     } = attachment;
-    let (size, mime) = match validate_attachment(&path, kind).await {
+    let (mut size, mut mime) = match validate_attachment(&path, kind).await {
         Ok(info) => info,
         Err(message) => {
             core.error(Some(chat), message);
@@ -350,16 +470,51 @@ pub async fn attachment(
         MessageKind::System(String::new()),
         reply_to.as_ref(),
     );
-    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let cached = core.media_path(&chat, &item.id, extension);
-    let copied = tokio::fs::create_dir_all(&core.media_dir)
-        .await
-        .is_ok()
-        && tokio::fs::copy(&path, &cached).await.is_ok();
-    let dimensions = match kind {
-        OutgoingMediaKind::Image => read_head(&path).await.and_then(|bytes| image_size(&bytes)),
-        _ => None,
+    let prepared = if kind == OutgoingMediaKind::Image {
+        process_outgoing_image(&path, hd)
+    } else {
+        None
     };
+    let mut extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_owned();
+    if prepared.as_ref().is_some_and(|image| image.encoded.is_some()) {
+        extension = "jpg".to_owned();
+        mime = "image/jpeg";
+    }
+    let cached = core.media_path(&chat, &item.id, &extension);
+    let copied = tokio::fs::create_dir_all(&core.media_dir).await.is_ok()
+        && match prepared.as_ref().and_then(|image| image.encoded.as_ref()) {
+            Some(bytes) => tokio::fs::write(&cached, bytes).await.is_ok(),
+            None => tokio::fs::copy(&path, &cached).await.is_ok(),
+        };
+    if let Some(prepared) = &prepared
+        && prepared.encoded.is_some()
+        && copied
+        && let Ok(metadata) = tokio::fs::metadata(&cached).await
+    {
+        size = metadata.len();
+    }
+    let mut dimensions = prepared.as_ref().map(|image| (image.width, image.height));
+    if dimensions.is_none()
+        && matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Sticker)
+    {
+        dimensions = image_dimensions(&path);
+    }
+    if dimensions.is_none() && matches!(kind, OutgoingMediaKind::Image) {
+        dimensions = read_head(&path).await.and_then(|bytes| image_size(&bytes));
+    }
+    let mut thumbnail_path = None;
+    if copied
+        && let Some(thumbnail) = prepared.as_ref().map(|image| image.thumbnail.as_slice())
+    {
+        let thumb_path = cached.with_extension("thumb.jpg");
+        if tokio::fs::write(&thumb_path, thumbnail).await.is_ok() {
+            thumbnail_path = Some(thumb_path);
+        }
+    }
     if copied && is_app_temp_file(&core, &path) {
         let _ = tokio::fs::remove_file(&path).await;
     }
@@ -369,13 +524,43 @@ pub async fn attachment(
         width: dimensions.map(|d| d.0),
         height: dimensions.map(|d| d.1),
         local_path: Some(if copied { cached } else { path }),
+        thumbnail_path,
         status: MediaStatus::Ready,
         ..MediaMeta::default()
     };
-    item.kind = build_attachment_kind(kind, media, file_name, caption, voice);
+    item.kind = build_attachment_kind(kind, media, file_name, caption, voice, gif_playback);
     let saved_chat = record(&core, &item, None)?;
     item.chat_id = saved_chat;
+    if matches!(item.kind, MessageKind::Sticker { .. }) {
+        record_sent_sticker(&core, &item);
+    }
     upload(&core, client.as_deref(), &item).await
+}
+
+fn record_sent_sticker(core: &Core, item: &MessageItem) {
+    let MessageKind::Sticker { media, .. } = &item.kind else {
+        return;
+    };
+    let Some(path) = media.local_path.as_deref() else {
+        return;
+    };
+    let timestamp = item.timestamp;
+    let (width, height) = (media.width, media.height);
+    let path = path.to_path_buf();
+    core.update_sticker_catalog(|catalog| {
+        catalog.record_sent_file(&path, timestamp, width, height)
+    });
+}
+
+fn image_thumbnail(media: &MediaMeta) -> Option<Vec<u8>> {
+    if let Some(path) = media.thumbnail_path.as_deref()
+        && let Ok(bytes) = std::fs::read(path)
+        && !bytes.is_empty()
+    {
+        return Some(bytes);
+    }
+    let path = media.local_path.as_deref()?;
+    generate_jpeg_thumbnail(path, THUMBNAIL_MAX_SIDE)
 }
 
 async fn read_head(path: &std::path::Path) -> Option<Vec<u8>> {
@@ -448,9 +633,43 @@ async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) -> Opt
     }
 }
 
+struct UploadFields {
+    url: String,
+    direct_path: String,
+    media_key: [u8; 32],
+    file_enc_sha256: [u8; 32],
+    file_sha256: [u8; 32],
+    file_length: u64,
+    media_key_timestamp: i64,
+    streaming_sidecar: Option<Vec<u8>>,
+}
+
+impl From<UploadResponse> for UploadFields {
+    fn from(up: UploadResponse) -> Self {
+        Self {
+            url: up.url,
+            direct_path: up.direct_path,
+            media_key: up.media_key,
+            file_enc_sha256: up.file_enc_sha256,
+            file_sha256: up.file_sha256,
+            file_length: up.file_length,
+            media_key_timestamp: up.media_key_timestamp,
+            streaming_sidecar: up.streaming_sidecar,
+        }
+    }
+}
+
 fn media_message(
     kind: &MessageKind,
     up: UploadResponse,
+    context: Option<wa::ContextInfo>,
+) -> Option<wa::Message> {
+    media_message_fields(kind, up.into(), context)
+}
+
+fn media_message_fields(
+    kind: &MessageKind,
+    up: UploadFields,
     context: Option<wa::ContextInfo>,
 ) -> Option<wa::Message> {
     let context = context.map_or_else(MessageField::none, MessageField::some);
@@ -475,18 +694,21 @@ fn media_message(
             image.caption = caption.clone();
             image.width = media.width;
             image.height = media.height;
+            image.jpeg_thumbnail = image_thumbnail(media);
             message.image_message = MessageField::some(image);
         }
         MessageKind::Video {
             media,
             caption,
             duration_secs,
+            gif_playback,
         } => {
             let mut video = wa::message::VideoMessage::default();
             upload_fields!(video);
             video.mimetype = Some(media.mime_type.clone());
             video.caption = caption.clone();
             video.seconds = *duration_secs;
+            video.gif_playback = gif_playback.then_some(true);
             video.streaming_sidecar = up.streaming_sidecar;
             message.video_message = MessageField::some(video);
         }
@@ -524,6 +746,8 @@ fn media_message(
             let mut sticker = wa::message::StickerMessage::default();
             upload_fields!(sticker);
             sticker.mimetype = Some(media.mime_type.clone());
+            sticker.width = media.width;
+            sticker.height = media.height;
             message.sticker_message = MessageField::some(sticker);
         }
         MessageKind::Text(_) | MessageKind::System(_) | MessageKind::Unavailable => return None,
@@ -603,6 +827,129 @@ mod tests {
         assert_eq!(
             mime_for(Path::new("note.ogg"), OutgoingMediaKind::Document),
             "audio/ogg; codecs=opus"
+        );
+    }
+
+    #[test]
+    fn image_processing_generates_thumbnails_and_scales_standard_quality() {
+        use crate::media::test_dir::TestDir;
+        let dir = TestDir::new();
+        let big = dir.path().join("big.png");
+        image::RgbaImage::from_pixel(2000, 1000, image::Rgba([20, 140, 90, 255]))
+            .save(&big)
+            .unwrap();
+        assert_eq!(image_dimensions(&big), Some((2000, 1000)));
+        let thumbnail = generate_jpeg_thumbnail(&big, THUMBNAIL_MAX_SIDE).unwrap();
+        assert!(thumbnail.starts_with(&[0xff, 0xd8]));
+        let decoded = image::load_from_memory(&thumbnail).unwrap();
+        assert_eq!(decoded.dimensions(), (320, 160));
+
+        let standard = process_outgoing_image(&big, false).unwrap();
+        assert_eq!((standard.width, standard.height), (1600, 800));
+        assert!(standard.thumbnail.starts_with(&[0xff, 0xd8]));
+        let encoded = standard.encoded.unwrap();
+        let decoded = image::load_from_memory(&encoded).unwrap();
+        assert_eq!(decoded.dimensions(), (1600, 800));
+
+        let hd = process_outgoing_image(&big, true).unwrap();
+        assert_eq!((hd.width, hd.height), (2000, 1000));
+        assert!(hd.encoded.is_none());
+        assert!(hd.thumbnail.starts_with(&[0xff, 0xd8]));
+
+        let huge = dir.path().join("huge.png");
+        image::RgbaImage::from_pixel(5000, 100, image::Rgba([1, 2, 3, 255]))
+            .save(&huge)
+            .unwrap();
+        let hd = process_outgoing_image(&huge, true).unwrap();
+        assert_eq!((hd.width, hd.height), (4096, 82));
+        assert!(hd.encoded.is_some());
+    }
+
+    #[test]
+    fn image_dimensions_read_webp_png_and_jpeg() {
+        use crate::media::test_dir::TestDir;
+        let dir = TestDir::new();
+        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            32,
+            18,
+            image::Rgba([7, 8, 9, 255]),
+        ));
+        let png = dir.path().join("a.png");
+        image.save(&png).unwrap();
+        assert_eq!(image_dimensions(&png), Some((32, 18)));
+        let jpeg = dir.path().join("a.jpg");
+        image.save(&jpeg).unwrap();
+        assert_eq!(image_dimensions(&jpeg), Some((32, 18)));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        image
+            .write_to(&mut cursor, image::ImageFormat::WebP)
+            .unwrap();
+        let webp = dir.path().join("a.webp");
+        std::fs::write(&webp, cursor.into_inner()).unwrap();
+        assert_eq!(image_dimensions(&webp), Some((32, 18)));
+        assert_eq!(image_dimensions(&dir.path().join("missing.png")), None);
+    }
+
+    #[test]
+    fn outgoing_media_wire_sets_gif_playback_and_image_thumbnail() {
+        use crate::media::test_dir::TestDir;
+        let dir = TestDir::new();
+        let photo = dir.path().join("photo.png");
+        image::RgbaImage::from_pixel(20, 10, image::Rgba([5, 20, 30, 255]))
+            .save(&photo)
+            .unwrap();
+        let thumbnail_bytes = generate_jpeg_thumbnail(&photo, THUMBNAIL_MAX_SIDE).unwrap();
+        let thumbnail = dir.path().join("photo.thumb.jpg");
+        std::fs::write(&thumbnail, &thumbnail_bytes).unwrap();
+        let upload = || UploadFields {
+            url: "https://example.invalid/upload".into(),
+            direct_path: "/v/upload".into(),
+            media_key: [1; 32],
+            file_enc_sha256: [2; 32],
+            file_sha256: [3; 32],
+            file_length: 10,
+            media_key_timestamp: 0,
+            streaming_sidecar: None,
+        };
+        let image_kind = MessageKind::Image {
+            media: MediaMeta {
+                mime_type: "image/png".into(),
+                width: Some(20),
+                height: Some(10),
+                local_path: Some(photo),
+                thumbnail_path: Some(thumbnail),
+                status: MediaStatus::Ready,
+                ..MediaMeta::default()
+            },
+            caption: None,
+        };
+        let wire = media_message_fields(&image_kind, upload(), None).unwrap();
+        let image = wire.image_message.as_option().unwrap();
+        assert_eq!(image.jpeg_thumbnail.as_deref(), Some(thumbnail_bytes.as_slice()));
+        assert_eq!((image.width, image.height), (Some(20), Some(10)));
+
+        let video_kind = build_attachment_kind(
+            OutgoingMediaKind::Video,
+            MediaMeta {
+                mime_type: "video/mp4".into(),
+                ..MediaMeta::default()
+            },
+            "clip.mp4".into(),
+            None,
+            None,
+            true,
+        );
+        assert!(matches!(
+            video_kind,
+            MessageKind::Video {
+                gif_playback: true,
+                ..
+            }
+        ));
+        let wire = media_message_fields(&video_kind, upload(), None).unwrap();
+        assert_eq!(
+            wire.video_message.as_option().unwrap().gif_playback,
+            Some(true)
         );
     }
 

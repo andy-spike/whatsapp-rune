@@ -4,6 +4,7 @@ pub mod audio;
 pub mod cache;
 pub(crate) mod ogg;
 pub mod recorder;
+pub mod stickers;
 
 pub use audio::{AudioPlayback, PlaybackStatus};
 pub use cache::{
@@ -12,6 +13,10 @@ pub use cache::{
 };
 pub use recorder::{
     RecordedVoiceNote, RecordingPhase, RecordingPreview, RecordingStatus, VoiceRecorder,
+};
+pub use stickers::{
+    StickerCatalog, base64_encode, is_webp, sticker_dimensions, sticker_filehash,
+    sticker_filehash_of_path,
 };
 
 #[derive(Debug, thiserror::Error)]

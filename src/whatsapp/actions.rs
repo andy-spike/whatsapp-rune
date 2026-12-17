@@ -551,6 +551,50 @@ pub fn mark_read(
     }
 }
 
+pub async fn mark_audio_played(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    id: MessageId,
+) {
+    let chat = core.resolve_merged(&chat);
+    let Some(message) = core
+        .get_message(&chat, &id)
+        .filter(|m| {
+            !m.outgoing
+                && !m.deleted
+                && matches!(m.kind, MessageKind::Audio { ptt: true, .. })
+        })
+    else {
+        return;
+    };
+    let Some(client) = client else {
+        return;
+    };
+    let Ok(address) = jid_of(chat.as_str()) else {
+        return;
+    };
+    let group = chat.as_str().ends_with("@g.us")
+        || chat.as_str().ends_with("@broadcast")
+        || core
+            .get_chat(&chat)
+            .is_some_and(|c| c.kind == ChatKind::Group);
+    let sender = if group {
+        let Some(sender) = jid::parse(&core.wire_sender(&message)) else {
+            return;
+        };
+        Some(sender)
+    } else {
+        None
+    };
+    if let Err(error) = client
+        .mark_as_played(&address, sender.as_ref(), &[id.as_str()])
+        .await
+    {
+        tracing::debug!(%error, "could not send played receipt");
+    }
+}
+
 pub fn mark_unread(
     core: Arc<Core>,
     client: Option<Arc<Client>>,

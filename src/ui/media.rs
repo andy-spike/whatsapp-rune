@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use rune::tok::TextStyle;
-use rune::{Color, El, Icon, Image, LoopSpec, ScrollSpec, SurfaceFit, col, el, icon, row, text};
+use rune::{Color, El, Icon, Image, LoopSpec, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Spinner, Stage, glyphs};
 
 use crate::domain::{MediaMeta, MediaStatus, MessageItem, MessageKind};
@@ -31,6 +31,9 @@ pub const LIGHTBOX_OPEN_KEY: &str = "lightbox-open";
 pub const VOICE_BAR_KEY: &str = "voice-bar";
 pub const VOICE_CANCEL_KEY: &str = "voice-cancel";
 pub const VOICE_SEND_KEY: &str = "voice-send";
+pub const VOICE_PAUSE_KEY: &str = "voice-pause";
+pub const VOICE_RESUME_KEY: &str = "voice-resume";
+pub const VOICE_PREVIEW_KEY: &str = "voice-preview";
 
 pub static OPEN_EXTERNAL_ICON: Icon = Icon {
     name: "wa-open-external",
@@ -677,6 +680,34 @@ fn audio_card(
         };
         wave = wave.child(el().w(2.5).h(3.0 + 23.0 * amp).radius(1.25).fill(bar_fill));
     }
+    if ready {
+        let wave_chat = msg.chat_id.clone();
+        let wave_id = msg.id.clone();
+        wave = wave
+            .role("slider")
+            .label("Seek audio")
+            .cursor(rune::Cursor::Pointer)
+            .on_drag(move |s: &mut AppUiState, d: &mut rune::Drag, _tx: &mut Tx| {
+                if d.w <= 0.0 || matches!(d.phase, rune::Phase::Up) {
+                    return;
+                }
+                let fraction = (d.x / d.w).clamp(0.0, 1.0);
+                let target = (wave_chat.clone(), wave_id.clone());
+                if s.playing_audio.as_ref() == Some(&target) {
+                    s.seek_audio(fraction);
+                } else if s
+                    .message(&target.0, &target.1)
+                    .is_some_and(|m| {
+                        m.kind
+                            .media()
+                            .is_some_and(|media| media.status == MediaStatus::Ready)
+                    })
+                {
+                    s.start_playback(target);
+                    s.seek_audio(fraction);
+                }
+            });
+    }
 
     let length = if is_active {
         let elapsed = format_duration(s.audio_position_secs as u32);
@@ -699,7 +730,26 @@ fn audio_card(
     if ptt {
         meta_row = meta_row.child(icon(&glyphs::MIC, 12.0).color(t.accent));
     }
-    let meta_row = meta_row.child(meta);
+    let mut meta_row = meta_row.child(meta);
+    if is_active {
+        meta_row = meta_row.child(
+            el().key(format!("audio-speed/{}", msg.id))
+                .role("button")
+                .label("Playback speed")
+                .cursor(rune::Cursor::Pointer)
+                .h(18.0)
+                .px(6.0)
+                .radius(9.0)
+                .center()
+                .fill(t.accent.alpha(0.14))
+                .on_press(|s: &mut AppUiState| s.cycle_audio_speed())
+                .child(
+                    text(format!("{}x", s.audio_speed))
+                        .font(META)
+                        .color(t.accent),
+                ),
+        );
+    }
 
     row()
         .key(format!("audio/{}", msg.id))
@@ -1045,9 +1095,11 @@ fn end_recording(s: &mut AppUiState, action: VoiceRecordingAction) {
     s.recording_voice = false;
     s.recording_elapsed_secs = 0.0;
     s.recording_level.set(0.0);
+    s.reset_recording_state();
 }
 
 pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let paused = s.recording_paused;
     let cancel = icon_disc(
         VOICE_CANCEL_KEY,
         40.0,
@@ -1058,43 +1110,10 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     )
     .on_press(|s: &mut AppUiState| end_recording(s, VoiceRecordingAction::Cancel));
 
-    let dot = el()
-        .size(22.0, 22.0)
-        .center()
-        .child(
-            el().absolute(0.0, 0.0)
-                .size(22.0, 22.0)
-                .radius(11.0)
-                .fill(t.danger.alpha(0.28))
-                .live_scale(&s.recording_level),
-        )
-        .child(
-            el().key("voice-dot")
-                .size(10.0, 10.0)
-                .radius(5.0)
-                .fill(t.danger)
-                .looping(LoopSpec::opacity(1.2, 0.0, 0.3, 1.0)),
-        );
     let timer = text(format_duration(s.recording_elapsed_secs.max(0.0) as u32))
         .key("voice-time")
         .font(TIMER)
         .color(t.text);
-
-    let meter = el()
-        .key("voice-level")
-        .grow(1.0)
-        .shrink()
-        .h(6.0)
-        .radius(3.0)
-        .fill(t.text.alpha(0.10))
-        .child(
-            el().w_full()
-                .h_full()
-                .radius(3.0)
-                .fill(t.accent)
-                .origin(0.0, 0.5)
-                .live_w_frac(&s.recording_level),
-        );
 
     let send = icon_disc(
         VOICE_SEND_KEY,
@@ -1107,7 +1126,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     .fill(t.accent)
     .on_press(|s: &mut AppUiState| end_recording(s, VoiceRecordingAction::Send));
 
-    row()
+    let mut bar = row()
         .key(VOICE_BAR_KEY)
         .w_full()
         .h(62.0)
@@ -1115,10 +1134,124 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .gap(14.0)
         .center_y()
         .fill(t.header)
-        .child(cancel)
-        .child(row().gap(8.0).center_y().child(dot).child(timer))
-        .child(meter)
-        .child(send)
+        .child(cancel);
+    if paused {
+        let preview_playing = s.recording_preview_playing;
+        let preview = icon_disc(
+            VOICE_PREVIEW_KEY,
+            40.0,
+            if preview_playing {
+                "Pause preview"
+            } else {
+                "Play preview"
+            },
+            if preview_playing {
+                &PAUSE_ICON
+            } else {
+                &PLAY_ICON
+            },
+            18.0,
+            t.accent,
+        )
+        .fill(t.accent.alpha(0.16))
+        .on_press(|s: &mut AppUiState| {
+            if s.recording_preview_playing {
+                s.recording_preview_playing = false;
+            } else {
+                if s.recording_preview_progress >= 0.999 {
+                    s.recording_preview_progress = 0.0;
+                    s.recording_preview_position_secs = 0.0;
+                }
+                s.recording_preview_playing = true;
+            }
+        });
+        let progress = el()
+            .key("voice-preview-progress")
+            .grow(1.0)
+            .shrink()
+            .h(6.0)
+            .radius(3.0)
+            .fill(t.text.alpha(0.10))
+            .child(
+                el().w_frac(s.recording_preview_progress.clamp(0.0, 1.0))
+                    .h_full()
+                    .radius(3.0)
+                    .fill(t.accent),
+            );
+        let resume = icon_disc(
+            VOICE_RESUME_KEY,
+            40.0,
+            "Resume recording",
+            &glyphs::MIC,
+            18.0,
+            t.accent,
+        )
+        .fill(t.accent.alpha(0.16))
+        .on_press(|s: &mut AppUiState| {
+            s.recording_paused = false;
+            s.recording_preview_playing = false;
+        });
+        bar = bar
+            .child(preview)
+            .child(row().gap(8.0).center_y().child(timer))
+            .child(progress)
+            .child(resume)
+            .child(send);
+    } else {
+        let dot = el()
+            .size(22.0, 22.0)
+            .center()
+            .child(
+                el().absolute(0.0, 0.0)
+                    .size(22.0, 22.0)
+                    .radius(11.0)
+                    .fill(t.danger.alpha(0.28))
+                    .live_scale(&s.recording_level),
+            )
+            .child(
+                el().key("voice-dot")
+                    .size(10.0, 10.0)
+                    .radius(5.0)
+                    .fill(t.danger)
+                    .looping(LoopSpec::opacity(1.2, 0.0, 0.3, 1.0)),
+            );
+        let meter = el()
+            .key("voice-level")
+            .grow(1.0)
+            .shrink()
+            .h(6.0)
+            .radius(3.0)
+            .fill(t.text.alpha(0.10))
+            .child(
+                el().w_full()
+                    .h_full()
+                    .radius(3.0)
+                    .fill(t.accent)
+                    .origin(0.0, 0.5)
+                    .live_w_frac(&s.recording_level),
+            );
+        let pause = icon_disc(
+            VOICE_PAUSE_KEY,
+            40.0,
+            "Pause recording",
+            &PAUSE_ICON,
+            18.0,
+            t.text_secondary,
+        )
+        .fill(t.text.alpha(0.10))
+        .on_press(|s: &mut AppUiState| {
+            s.recording_paused = true;
+            s.recording_preview_playing = false;
+            s.recording_preview_position_secs = 0.0;
+            s.recording_preview_progress = 0.0;
+        });
+        bar = bar
+            .child(row().gap(8.0).center_y().child(dot).child(timer))
+            .child(meter)
+            .child(pause)
+            .child(send);
+    }
+    bar
 }
 
 #[cfg(test)]

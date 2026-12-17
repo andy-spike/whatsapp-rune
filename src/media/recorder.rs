@@ -8,6 +8,7 @@ use rune::{
 };
 
 use super::cache::{WAVEFORM_BINS, compute_waveform, save_temp_attachment, unique_path};
+use super::ogg::encode_ogg_opus;
 use super::{MediaError, Result};
 
 const SAMPLE_RATE: u32 = 16_000;
@@ -22,10 +23,17 @@ pub struct RecordedVoiceNote {
     pub waveform: Vec<u8>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordingPreview {
+    pub path: PathBuf,
+    pub duration_secs: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordingPhase {
     Starting,
     Recording,
+    Paused,
     Interrupted(String),
 }
 
@@ -41,10 +49,14 @@ pub struct RecordingStatus {
 struct Capture {
     samples: Vec<f32>,
     blocks: Vec<f32>,
+    paused: bool,
 }
 
 impl Capture {
     fn push(&mut self, chunk: &[f32]) {
+        if self.paused {
+            return;
+        }
         let room = MAX_SAMPLES - self.samples.len();
         self.samples
             .extend_from_slice(&chunk[..chunk.len().min(room)]);
@@ -105,6 +117,49 @@ impl VoiceRecorder {
         self.active.is_some()
     }
 
+    pub fn is_paused(&self) -> bool {
+        match &self.active {
+            Some(Source::Rune { recorder, .. }) => {
+                matches!(recorder.state(), RecorderState::Paused)
+            }
+            Some(Source::Stream { capture, .. }) => lock(capture).paused,
+            None => false,
+        }
+    }
+
+    pub fn pause(&mut self) -> Result<()> {
+        match self.active.as_mut().ok_or(MediaError::NotRecording)? {
+            Source::Rune { recorder, .. } => recorder.pause(),
+            Source::Stream { capture, .. } => lock(capture).paused = true,
+        }
+        Ok(())
+    }
+
+    pub fn resume(&mut self) -> Result<()> {
+        match self.active.as_mut().ok_or(MediaError::NotRecording)? {
+            Source::Rune { recorder, .. } => recorder.resume(),
+            Source::Stream { capture, .. } => lock(capture).paused = false,
+        }
+        Ok(())
+    }
+
+    pub fn preview(&self) -> Result<Option<RecordingPreview>> {
+        let Source::Stream { capture, .. } = self.active.as_ref().ok_or(MediaError::NotRecording)?
+        else {
+            return Ok(None);
+        };
+        let samples = lock(capture).samples.clone();
+        if samples.is_empty() {
+            return Ok(None);
+        }
+        let bytes = encode_ogg_opus(&samples, SAMPLE_RATE)?;
+        let path = save_temp_attachment(&self.cache_dir, &bytes, "ogg")?;
+        Ok(Some(RecordingPreview {
+            path,
+            duration_secs: samples.len() as f32 / SAMPLE_RATE as f32,
+        }))
+    }
+
     pub fn start(&mut self) -> Result<()> {
         if self.active.is_some() {
             return Err(MediaError::AlreadyRecording);
@@ -151,7 +206,8 @@ impl VoiceRecorder {
             Source::Rune { recorder, levels } => {
                 let phase = match recorder.state() {
                     RecorderState::Starting => RecordingPhase::Starting,
-                    RecorderState::Recording | RecorderState::Paused => RecordingPhase::Recording,
+                    RecorderState::Recording => RecordingPhase::Recording,
+                    RecorderState::Paused => RecordingPhase::Paused,
                     RecorderState::Interrupted(reason) | RecorderState::Failed(reason) => {
                         RecordingPhase::Interrupted(reason)
                     }
@@ -162,17 +218,23 @@ impl VoiceRecorder {
                     levels.push(10_f32.powf(level.rms_db() / 20.0));
                 }
                 RecordingStatus {
-                    phase,
-                    level: level.meter(),
+                    phase: phase.clone(),
+                    level: if phase == RecordingPhase::Paused {
+                        0.0
+                    } else {
+                        level.meter()
+                    },
                     elapsed_secs: recorder.elapsed() as f32,
                     waveform: compute_waveform(levels, WAVEFORM_BINS),
                 }
             }
             Source::Stream { stream, capture } => {
-                let level = stream.level().meter();
                 let state = stream.state();
+                let stream_level = stream.level().meter();
                 let capture = lock(capture);
-                let phase = if capture.samples.len() >= MAX_SAMPLES {
+                let phase = if capture.paused {
+                    RecordingPhase::Paused
+                } else if capture.samples.len() >= MAX_SAMPLES {
                     RecordingPhase::Interrupted("reached the 15 minute limit".into())
                 } else {
                     match state {
@@ -182,8 +244,12 @@ impl VoiceRecorder {
                     }
                 };
                 RecordingStatus {
-                    phase,
-                    level,
+                    phase: phase.clone(),
+                    level: if phase == RecordingPhase::Recording {
+                        stream_level
+                    } else {
+                        0.0
+                    },
                     elapsed_secs: capture.samples.len() as f32 / SAMPLE_RATE as f32,
                     waveform: compute_waveform(&capture.blocks, WAVEFORM_BINS),
                 }
@@ -217,9 +283,9 @@ impl VoiceRecorder {
                 if seconds < MIN_SECS {
                     return Err(MediaError::TooShort);
                 }
-                let wav = wav_bytes(&samples, SAMPLE_RATE);
+                let ogg = encode_ogg_opus(&samples, SAMPLE_RATE)?;
                 Ok(RecordedVoiceNote {
-                    path: save_temp_attachment(&self.cache_dir, &wav, "wav")?,
+                    path: save_temp_attachment(&self.cache_dir, &ogg, "ogg")?,
                     duration_secs: whole_secs(seconds),
                     waveform: compute_waveform(&samples, WAVEFORM_BINS),
                 })
@@ -266,6 +332,7 @@ fn whole_secs(seconds: f64) -> u32 {
     (seconds.round() as u32).max(1)
 }
 
+#[cfg(test)]
 pub(crate) fn wav_bytes(samples: &[f32], rate: u32) -> Vec<u8> {
     let data = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + samples.len() * 2);
@@ -335,9 +402,50 @@ mod tests {
         assert!(!recorder.is_recording());
         assert_eq!(note.duration_secs, 2);
         assert_eq!(note.waveform.len(), WAVEFORM_BINS);
+        assert_eq!(note.path.extension().and_then(|e| e.to_str()), Some("ogg"));
+        let bytes = fs::read(&note.path).unwrap();
+        assert!(bytes.starts_with(b"OggS"));
         let clip = AudioClip::from_file(&note.path).unwrap();
-        assert_eq!(clip.sample_rate(), SAMPLE_RATE);
-        assert_eq!(clip.total_frames(), u64::from(SAMPLE_RATE) * 2);
+        assert_eq!(clip.sample_rate(), 48_000);
+        assert_eq!(clip.total_frames(), u64::from(SAMPLE_RATE) * 3 * 2);
+    }
+
+    #[test]
+    fn pause_preserves_samples_and_previews_cleanly() {
+        let dir = TestDir::new();
+        let (mut recorder, slot) = synthetic(&dir);
+        recorder.start().unwrap();
+        feeder(&slot).push_sine(440.0, 0.5, SAMPLE_RATE as usize);
+        recorder.pause().unwrap();
+        assert!(recorder.is_paused());
+        feeder(&slot).push_sine(880.0, 0.5, SAMPLE_RATE as usize);
+        let status = recorder.poll().unwrap();
+        assert_eq!(status.phase, RecordingPhase::Paused);
+        assert_eq!(status.elapsed_secs, 1.0);
+        assert_eq!(status.level, 0.0);
+
+        let preview = recorder.preview().unwrap().unwrap();
+        assert!((preview.duration_secs - 1.0).abs() < 0.001);
+        let clip = AudioClip::from_file(&preview.path).unwrap();
+        assert_eq!(clip.total_frames(), u64::from(SAMPLE_RATE) * 3);
+        fs::remove_file(&preview.path).unwrap();
+
+        recorder.resume().unwrap();
+        assert!(!recorder.is_paused());
+        feeder(&slot).push_sine(660.0, 0.5, SAMPLE_RATE as usize);
+        let note = recorder.finish().unwrap();
+        assert_eq!(note.duration_secs, 2);
+        let clip = AudioClip::from_file(&note.path).unwrap();
+        assert_eq!(clip.total_frames(), u64::from(SAMPLE_RATE) * 3 * 2);
+    }
+
+    #[test]
+    fn pause_and_preview_require_an_active_recording() {
+        let dir = TestDir::new();
+        let mut recorder = VoiceRecorder::new(dir.path());
+        assert!(matches!(recorder.pause(), Err(MediaError::NotRecording)));
+        assert!(matches!(recorder.resume(), Err(MediaError::NotRecording)));
+        assert!(matches!(recorder.preview(), Err(MediaError::NotRecording)));
     }
 
     #[test]
@@ -373,6 +481,12 @@ mod tests {
         let dir = TestDir::new();
         let mut recorder = VoiceRecorder::fake(dir.path(), FakeMicrophone::sine(440.0, 0.5));
         recorder.start().unwrap();
+        assert_eq!(recorder.poll().unwrap().phase, RecordingPhase::Recording);
+        recorder.pause().unwrap();
+        assert!(recorder.is_paused());
+        assert_eq!(recorder.poll().unwrap().phase, RecordingPhase::Paused);
+        recorder.resume().unwrap();
+        assert!(!recorder.is_paused());
         assert_eq!(recorder.poll().unwrap().phase, RecordingPhase::Recording);
         recorder.cancel();
         assert_eq!(files(&dir), 0);

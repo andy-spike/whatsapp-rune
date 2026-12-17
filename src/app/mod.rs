@@ -42,6 +42,10 @@ pub struct DesktopRuntime {
     tray: Option<Tray>,
     tray_rx: Option<Receiver<TrayAction>>,
     playback: AudioPlayback,
+    preview: AudioPlayback,
+    preview_file: Option<PathBuf>,
+    preview_playing: bool,
+    audio_speed: f32,
     recorder: VoiceRecorder,
     events: Vec<BackendEvent>,
     tray_state: Option<(u32, bool, bool)>,
@@ -144,6 +148,8 @@ pub fn start(handle: AppHandle<AppUiState>) {
     };
     let mut playback = AudioPlayback::new();
     playback.set_waker(wake.clone());
+    let mut preview = AudioPlayback::new();
+    preview.set_waker(wake.clone());
     let image_wake_handle = handle.clone();
     let image_wake: rune::Waker = Arc::new(move || {
         image_wake_handle.wake();
@@ -157,6 +163,10 @@ pub fn start(handle: AppHandle<AppUiState>) {
             tray,
             tray_rx,
             playback,
+            preview,
+            preview_file: None,
+            preview_playing: false,
+            audio_speed: 1.0,
             recorder: VoiceRecorder::new(media_cache_dir),
             events: Vec::new(),
             tray_state: None,
@@ -302,6 +312,10 @@ fn shutdown(s: &mut AppUiState) {
         let first = !rt.shut_down;
         rt.shut_down = true;
         rt.playback.stop();
+        rt.preview.stop();
+        if let Some(path) = rt.preview_file.take() {
+            let _ = std::fs::remove_file(path);
+        }
         rt.recorder.cancel();
         rt.tray = None;
         first
@@ -506,6 +520,7 @@ impl DesktopRuntime {
         s.audio_paused = false;
         s.audio_position_secs = 0.0;
         s.audio_progress = 0.0;
+        s.audio_seek = None;
     }
 
     fn sync_playback(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
@@ -516,6 +531,14 @@ impl DesktopRuntime {
             }
             return false;
         }
+        let mut changed = false;
+        if (self.audio_speed - s.audio_speed).abs() > 1e-3 {
+            self.audio_speed = s.audio_speed;
+            if let Err(error) = self.playback.set_speed(self.audio_speed) {
+                tracing::warn!(%error, "could not change playback speed");
+            }
+            changed = true;
+        }
         if s.playing_audio != self.playing {
             self.playback.stop();
             self.playing = s.playing_audio.clone();
@@ -525,18 +548,32 @@ impl DesktopRuntime {
             s.audio_progress = 0.0;
         }
         let Some((chat, id)) = self.playing.clone() else {
-            return false;
+            return changed;
         };
         let still_valid = s.message(&chat, &id).is_some_and(|m| !m.deleted);
         if !still_valid {
             self.clear_playing(s);
             return true;
         }
+        if self.playback.status().is_some()
+            && let Some(fraction) = s.audio_seek.take()
+        {
+            self.playback.seek(fraction);
+            changed = true;
+        }
         if let Some(status) = self.playback.status() {
             if status.message_id != id || status.chat_id != chat {
-                return false;
+                return changed;
             }
             if self.playback.is_ended() {
+                if s.autoplay_next_voice(&chat, &id) {
+                    self.playback.stop();
+                    self.playing = None;
+                    self.audio_paused = false;
+                    self.download_requested = None;
+                    tx.wake_after(PLAYBACK_TICK);
+                    return true;
+                }
                 self.clear_playing(s);
                 return true;
             }
@@ -571,7 +608,7 @@ impl DesktopRuntime {
             if !self.audio_paused {
                 tx.wake_after(PLAYBACK_TICK);
             }
-            return ui_changed;
+            return changed || ui_changed;
         }
         let source = s.message(&chat, &id).and_then(|m| match &m.kind {
             MessageKind::Audio { media, .. } => {
@@ -598,22 +635,26 @@ impl DesktopRuntime {
                     s.push_toast(format!("Couldn't play audio: {error}"), true);
                     return true;
                 }
+                if let Some(fraction) = s.audio_seek.take() {
+                    self.playback.seek(fraction);
+                    changed = true;
+                }
                 self.audio_paused = s.audio_paused;
                 if self.audio_paused {
                     self.playback.set_paused(true);
                 } else {
                     tx.wake_after(PLAYBACK_TICK);
                 }
-                false
+                changed
             }
-            (MediaStatus::Downloading(_), _) => false,
+            (MediaStatus::Downloading(_), _) => changed,
             _ => {
                 let target = (chat.clone(), id.clone());
                 if self.download_requested.as_ref() != Some(&target) {
                     self.download_requested = Some(target);
-                    s.request_media_download(chat, id)
+                    s.request_media_download(chat, id) || changed
                 } else {
-                    false
+                    changed
                 }
             }
         }
@@ -629,14 +670,154 @@ impl DesktopRuntime {
         }
         match (s.recording_voice, self.recorder.is_recording()) {
             (true, false) => self.start_recording(s, tx),
-            (true, true) => self.poll_recording(s, tx),
+            (true, true) => {
+                let mut changed = self.sync_recording_pause(s);
+                changed |= self.poll_recording(s, tx);
+                if s.recording_voice && self.recorder.is_recording() {
+                    changed |= self.sync_recording_preview(s, tx);
+                }
+                changed
+            }
             (false, true) => self.finish_recording(s),
             (false, false) => false,
         }
     }
 
+    fn sync_recording_pause(&mut self, s: &mut AppUiState) -> bool {
+        let desired = s.recording_paused;
+        if desired == self.recorder.is_paused() {
+            return false;
+        }
+        if desired {
+            if let Err(error) = self.recorder.pause() {
+                s.recording_paused = false;
+                s.push_toast(format!("Couldn't pause recording: {error}"), true);
+                return true;
+            }
+            self.clear_recording_preview(s);
+            if let Some(chat) = self.recording_chat.clone() {
+                s.dispatch(UiCommand::SetTyping {
+                    chat,
+                    state: PresenceState::Available,
+                });
+            }
+        } else {
+            self.clear_recording_preview(s);
+            if let Err(error) = self.recorder.resume() {
+                s.recording_paused = true;
+                s.push_toast(format!("Couldn't resume recording: {error}"), true);
+                return true;
+            }
+            if let Some(chat) = self.recording_chat.clone() {
+                s.dispatch(UiCommand::SetTyping {
+                    chat,
+                    state: PresenceState::Recording,
+                });
+            }
+        }
+        true
+    }
+
+    fn clear_recording_preview(&mut self, s: &mut AppUiState) -> bool {
+        let had = self.preview.status().is_some()
+            || self.preview_file.is_some()
+            || self.preview_playing
+            || s.recording_preview_playing
+            || s.recording_preview_progress > 0.0
+            || s.recording_preview_position_secs > 0.0;
+        self.preview.stop();
+        self.preview_playing = false;
+        if let Some(path) = self.preview_file.take() {
+            let _ = std::fs::remove_file(path);
+        }
+        s.recording_preview_playing = false;
+        s.recording_preview_position_secs = 0.0;
+        s.recording_preview_progress = 0.0;
+        had
+    }
+
+    fn sync_recording_preview(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
+        if !s.recording_paused {
+            return self.clear_recording_preview(s);
+        }
+        let mut changed = false;
+        if !s.recording_preview_playing {
+            if self.preview_playing {
+                self.preview.set_paused(true);
+                self.preview_playing = false;
+                if let Some(status) = self.preview.status() {
+                    s.recording_preview_progress = status.progress.clamp(0.0, 1.0);
+                    s.recording_preview_position_secs = status.position_secs;
+                }
+                changed = true;
+            }
+            return changed;
+        }
+        if self.preview_file.is_none() {
+            match self.recorder.preview() {
+                Ok(Some(preview)) => self.preview_file = Some(preview.path),
+                Ok(None) => {
+                    s.recording_preview_playing = false;
+                    s.recording_preview_progress = 0.0;
+                    s.recording_preview_position_secs = 0.0;
+                    return true;
+                }
+                Err(error) => {
+                    s.recording_preview_playing = false;
+                    s.push_toast(format!("Couldn't preview recording: {error}"), true);
+                    return true;
+                }
+            }
+        }
+        let Some(path) = self.preview_file.clone() else {
+            return changed;
+        };
+        if !self.preview_playing {
+            let chat = ChatId::new("__voice_preview__");
+            let id = MessageId::new("preview");
+            match self.preview.play(chat, id, &path) {
+                Ok(()) => {
+                    self.preview_playing = true;
+                    changed = true;
+                }
+                Err(error) => {
+                    s.recording_preview_playing = false;
+                    s.push_toast(format!("Couldn't play the preview: {error}"), true);
+                    return true;
+                }
+            }
+        }
+        if self.preview.is_ended() {
+            let duration = self
+                .preview
+                .status()
+                .map_or(0.0, |status| status.duration_secs);
+            self.preview_playing = false;
+            s.recording_preview_playing = false;
+            s.recording_preview_position_secs = duration;
+            s.recording_preview_progress = 1.0;
+            return true;
+        }
+        if let Some(status) = self.preview.status() {
+            let progress = status.progress.clamp(0.0, 1.0);
+            if (progress - s.recording_preview_progress).abs() > 0.0001
+                || (status.position_secs - s.recording_preview_position_secs).abs() > 0.01
+            {
+                s.recording_preview_progress = progress;
+                s.recording_preview_position_secs = status.position_secs;
+                changed = true;
+            }
+        }
+        if self.preview_playing {
+            tx.wake_after(PLAYBACK_TICK);
+        }
+        changed
+    }
+
     fn start_recording(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
         self.clear_playing(s);
+        self.clear_recording_preview(s);
+        s.reset_recording_state();
         let Some(chat) = s.active_chat.clone() else {
             s.recording_voice = false;
             return true;
@@ -654,13 +835,14 @@ impl DesktopRuntime {
         self.recording_chat = Some(chat);
         self.recording_secs = 0;
         tx.wake_after(RECORDING_TICK);
-        false
+        true
     }
 
     fn poll_recording(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
         let mut changed = false;
         if let Some(status) = self.recorder.poll() {
-            s.recording_level.set(status.level);
+            let paused = status.phase == RecordingPhase::Paused;
+            s.recording_level.set(if paused { 0.0 } else { status.level });
             s.recording_elapsed_secs = status.elapsed_secs;
             let secs = status.elapsed_secs as u32;
             if secs != self.recording_secs {
@@ -675,11 +857,15 @@ impl DesktopRuntime {
                 return true;
             }
         }
-        tx.wake_after(RECORDING_TICK);
+        if !s.recording_paused {
+            tx.wake_after(RECORDING_TICK);
+        }
         changed
     }
 
     fn finish_recording(&mut self, s: &mut AppUiState) -> bool {
+        self.clear_recording_preview(s);
+        s.reset_recording_state();
         let action = std::mem::take(&mut s.voice_recording_action);
         let chat = self.recording_chat.take();
         s.recording_level.set(0.0);
@@ -691,23 +877,30 @@ impl DesktopRuntime {
             });
         }
         match (action, chat) {
-            (VoiceRecordingAction::Send, Some(chat)) => match self.recorder.finish() {
-                Ok(note) => {
-                    let reply_to = s.reply_to.take().map(|q| q.message_id);
-                    s.prepare_for_send(&chat);
-                    s.dispatch(UiCommand::SendVoiceNote {
-                        chat,
-                        path: note.path,
-                        duration_secs: note.duration_secs,
-                        waveform: note.waveform,
-                        reply_to,
-                    });
+            (VoiceRecordingAction::Send, Some(chat)) => {
+                if self.recorder.is_paused() {
+                    let _ = self.recorder.resume();
                 }
-                Err(crate::media::MediaError::TooShort) => {
-                    s.push_toast("Hold on a little longer to record a voice message", false);
+                match self.recorder.finish() {
+                    Ok(note) => {
+                        let reply_to = s.reply_to.take().map(|q| q.message_id);
+                        s.prepare_for_send(&chat);
+                        s.dispatch(UiCommand::SendVoiceNote {
+                            chat,
+                            path: note.path,
+                            duration_secs: note.duration_secs,
+                            waveform: note.waveform,
+                            reply_to,
+                        });
+                    }
+                    Err(crate::media::MediaError::TooShort) => {
+                        s.push_toast("Hold on a little longer to record a voice message", false);
+                    }
+                    Err(error) => {
+                        s.push_toast(format!("Couldn't save the recording: {error}"), true)
+                    }
                 }
-                Err(error) => s.push_toast(format!("Couldn't save the recording: {error}"), true),
-            },
+            }
             _ => self.recorder.cancel(),
         }
         true

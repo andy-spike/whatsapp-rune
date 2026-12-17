@@ -758,6 +758,7 @@ fn message_row_version(
     playing_this.hash(&mut h);
     if playing_this {
         s.audio_paused.hash(&mut h);
+        s.audio_speed.to_bits().hash(&mut h);
         (s.audio_position_secs as u32).hash(&mut h);
         ((s.audio_progress * 40.0) as u32).hash(&mut h);
     }

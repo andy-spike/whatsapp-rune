@@ -1257,6 +1257,9 @@ impl Worker {
             UiCommand::MarkRead { chat } => {
                 self.enqueue(actions::mark_read(core, client, chat));
             }
+            UiCommand::MarkAudioPlayed { chat, message_id } => {
+                self.enqueue(actions::mark_audio_played(core, client, chat, message_id));
+            }
             UiCommand::MarkUnread { chat } => {
                 self.enqueue(actions::mark_unread(core, client, chat));
             }

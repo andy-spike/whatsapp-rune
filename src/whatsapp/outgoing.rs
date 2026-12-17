@@ -595,6 +595,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ogg_voice_notes_advertise_ogg_opus_mime() {
+        assert_eq!(
+            mime_for(Path::new("note.ogg"), OutgoingMediaKind::Audio),
+            "audio/ogg; codecs=opus"
+        );
+        assert_eq!(
+            mime_for(Path::new("note.ogg"), OutgoingMediaKind::Document),
+            "audio/ogg; codecs=opus"
+        );
+    }
+
+    #[test]
     fn reads_image_sizes() {
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
         png.extend_from_slice(&640u32.to_be_bytes());

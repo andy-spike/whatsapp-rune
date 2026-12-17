@@ -226,14 +226,20 @@ pub struct AppUiState {
     pub toasts: Vec<ToastEntry>,
     pub next_toast_id: u64,
     pub recording_voice: bool,
+    pub recording_paused: bool,
     pub recording_elapsed_secs: f32,
     pub recording_level: Live<f32>,
+    pub recording_preview_playing: bool,
+    pub recording_preview_position_secs: f32,
+    pub recording_preview_progress: f32,
     pub voice_recording_action: VoiceRecordingAction,
     pub playing_audio: Option<(ChatId, MessageId)>,
     pub play_when_ready: Option<(ChatId, MessageId)>,
     pub audio_paused: bool,
+    pub audio_speed: f32,
     pub audio_position_secs: f32,
     pub audio_progress: f32,
+    pub audio_seek: Option<f32>,
     pub image_cache: Option<ImageCache>,
     pub pinned_images: RefCell<ImagePinCache>,
 
@@ -322,14 +328,20 @@ impl Default for AppUiState {
             toasts: Vec::new(),
             next_toast_id: 1,
             recording_voice: false,
+            recording_paused: false,
             recording_elapsed_secs: 0.0,
             recording_level: Live::new(0.0),
+            recording_preview_playing: false,
+            recording_preview_position_secs: 0.0,
+            recording_preview_progress: 0.0,
             voice_recording_action: VoiceRecordingAction::None,
             playing_audio: None,
             play_when_ready: None,
             audio_paused: false,
+            audio_speed: 1.0,
             audio_position_secs: 0.0,
             audio_progress: 0.0,
+            audio_seek: None,
             image_cache: None,
             pinned_images: RefCell::new(ImagePinCache::default()),
             window_focused: true,
@@ -354,10 +366,111 @@ impl AppUiState {
     }
 
     pub fn start_playback(&mut self, target: (ChatId, MessageId)) {
+        let (chat, id) = (target.0.clone(), target.1.clone());
         self.playing_audio = Some(target);
         self.audio_paused = false;
         self.audio_position_secs = 0.0;
         self.audio_progress = 0.0;
+        self.audio_seek = None;
+        let notify_played = self.message(&chat, &id).is_some_and(|msg| {
+            !msg.outgoing
+                && !msg.deleted
+                && matches!(msg.kind, MessageKind::Audio { ptt: true, .. })
+        });
+        if notify_played {
+            self.dispatch(UiCommand::MarkAudioPlayed {
+                chat,
+                message_id: id,
+            });
+        }
+    }
+
+    pub fn seek_audio(&mut self, fraction: f32) {
+        if !fraction.is_finite() || self.playing_audio.is_none() {
+            return;
+        }
+        let fraction = fraction.clamp(0.0, 1.0);
+        let duration = self
+            .playing_audio
+            .as_ref()
+            .and_then(|(chat, id)| {
+                self.message(chat, id).map(|msg| match &msg.kind {
+                    MessageKind::Audio { duration_secs, .. } => duration_secs.map(|s| s as f32),
+                    MessageKind::Sticker {
+                        sound: Some(sound), ..
+                    } => sound.duration_secs.map(|s| s as f32),
+                    _ => None,
+                })
+            })
+            .flatten();
+        self.audio_progress = fraction;
+        self.audio_position_secs = fraction * duration.unwrap_or(0.0);
+        self.audio_seek = Some(fraction);
+    }
+
+    pub fn cycle_audio_speed(&mut self) {
+        self.audio_speed = next_audio_speed(self.audio_speed);
+    }
+
+    pub fn autoplay_next_voice(&mut self, chat: &ChatId, current: &MessageId) -> bool {
+        if self.active_chat.as_ref() != Some(chat) {
+            return false;
+        }
+        let Some(messages) = self.messages.get(chat) else {
+            return false;
+        };
+        let Some(index) = messages.iter().position(|msg| &msg.id == current) else {
+            return false;
+        };
+        let Some(current_msg) = messages.get(index) else {
+            return false;
+        };
+        if current_msg.deleted
+            || !matches!(current_msg.kind, MessageKind::Audio { ptt: true, .. })
+        {
+            return false;
+        }
+        let Some(next) = messages.get(index + 1) else {
+            return false;
+        };
+        if next.deleted
+            || next.sender_id != current_msg.sender_id
+            || next.outgoing != current_msg.outgoing
+        {
+            return false;
+        }
+        let MessageKind::Audio {
+            media,
+            ptt: true,
+            ..
+        } = &next.kind
+        else {
+            return false;
+        };
+        let next_id = next.id.clone();
+        let status = media.status.clone();
+        let playable = status == MediaStatus::Ready
+            && (self.bridge.is_none()
+                || media.local_path.as_ref().is_some_and(|path| path.is_file()));
+        let auto_download = match status {
+            MediaStatus::NotDownloaded => self.settings.auto_download_images,
+            MediaStatus::Downloading(_) => true,
+            _ => false,
+        };
+        if !playable && !auto_download {
+            return false;
+        }
+        self.playing_audio = None;
+        self.audio_paused = false;
+        self.audio_position_secs = 0.0;
+        self.audio_progress = 0.0;
+        self.audio_seek = None;
+        if playable {
+            self.start_playback((chat.clone(), next_id));
+        } else {
+            self.download_and_play(chat.clone(), next_id);
+        }
+        true
     }
 
     pub fn download_and_play(&mut self, chat: ChatId, message_id: MessageId) {
@@ -553,6 +666,14 @@ impl AppUiState {
         self.audio_paused = false;
         self.audio_position_secs = 0.0;
         self.audio_progress = 0.0;
+        self.audio_seek = None;
+    }
+
+    pub fn reset_recording_state(&mut self) {
+        self.recording_paused = false;
+        self.recording_preview_playing = false;
+        self.recording_preview_position_secs = 0.0;
+        self.recording_preview_progress = 0.0;
     }
 
     pub fn cancel_voice_recording(&mut self, notify: bool) -> bool {
@@ -561,6 +682,7 @@ impl AppUiState {
         }
         self.recording_voice = false;
         self.voice_recording_action = VoiceRecordingAction::Cancel;
+        self.reset_recording_state();
         if notify {
             self.push_toast("Voice recording cancelled", false);
         }
@@ -1595,6 +1717,16 @@ impl AppUiState {
     }
 }
 
+pub const AUDIO_SPEEDS: [f32; 3] = [1.0, 1.5, 2.0];
+
+pub fn next_audio_speed(current: f32) -> f32 {
+    let index = AUDIO_SPEEDS
+        .iter()
+        .position(|speed| (speed - current).abs() < 0.01)
+        .unwrap_or(0);
+    AUDIO_SPEEDS[(index + 1) % AUDIO_SPEEDS.len()]
+}
+
 fn merge_draft_strings(a: String, b: String) -> String {
     match (a.is_empty(), b.is_empty()) {
         (true, _) => b,
@@ -1732,6 +1864,170 @@ mod tests {
         });
         assert!(s.playing_audio.is_none());
         assert!(s.play_when_ready.is_none());
+    }
+
+    fn voice_msg(chat: &str, id: &str, ptt: bool, status: MediaStatus) -> MessageItem {
+        let mut msg = incoming_msg(chat, id, 1_000);
+        msg.kind = MessageKind::Audio {
+            media: crate::domain::MediaMeta {
+                status,
+                local_path: Some(format!("/tmp/{id}.ogg").into()),
+                ..crate::domain::MediaMeta::default()
+            },
+            duration_secs: Some(10),
+            ptt,
+            waveform: Vec::new(),
+        };
+        msg
+    }
+
+    #[test]
+    fn autoplay_advances_only_to_next_same_sender_voice_note() {
+        let chat_id = ChatId::new("ana@s.whatsapp.net");
+        let ready = || MediaStatus::Ready;
+        let mut current = voice_msg("ana@s.whatsapp.net", "v1", true, ready());
+        let mut next = voice_msg("ana@s.whatsapp.net", "v2", true, ready());
+        next.timestamp = 2_000;
+        let mut third = voice_msg("ana@s.whatsapp.net", "v3", true, ready());
+        third.timestamp = 3_000;
+
+        let mut s = AppUiState {
+            active_chat: Some(chat_id.clone()),
+            ..Default::default()
+        };
+        s.messages
+            .insert(chat_id.clone(), vec![current.clone(), next.clone(), third.clone()]);
+        assert!(s.autoplay_next_voice(&chat_id, &MessageId::new("v1")));
+        assert_eq!(
+            s.playing_audio,
+            Some((chat_id.clone(), MessageId::new("v2")))
+        );
+        assert!(s.dispatched_commands.contains(&UiCommand::MarkAudioPlayed {
+            chat: chat_id.clone(),
+            message_id: MessageId::new("v2"),
+        }));
+
+        current.kind = MessageKind::Audio {
+            media: crate::domain::MediaMeta::default(),
+            duration_secs: Some(1),
+            ptt: false,
+            waveform: Vec::new(),
+        };
+        s.playing_audio = None;
+        s.messages
+            .insert(chat_id.clone(), vec![current.clone(), next.clone()]);
+        assert!(!s.autoplay_next_voice(&chat_id, &MessageId::new("v1")));
+
+        let mut deleted = next.clone();
+        deleted.deleted = true;
+        current = voice_msg("ana@s.whatsapp.net", "v1", true, ready());
+        s.messages
+            .insert(chat_id.clone(), vec![current.clone(), deleted]);
+        assert!(!s.autoplay_next_voice(&chat_id, &MessageId::new("v1")));
+
+        let mut other_sender = next.clone();
+        other_sender.sender_id = UserId::new("bob@s.whatsapp.net");
+        s.messages
+            .insert(chat_id.clone(), vec![current.clone(), other_sender]);
+        assert!(!s.autoplay_next_voice(&chat_id, &MessageId::new("v1")));
+
+        let text_next = incoming_msg("ana@s.whatsapp.net", "t2", 2_000);
+        s.messages
+            .insert(chat_id.clone(), vec![current.clone(), text_next]);
+        assert!(!s.autoplay_next_voice(&chat_id, &MessageId::new("v1")));
+
+        let pending = voice_msg(
+            "ana@s.whatsapp.net",
+            "v2",
+            true,
+            MediaStatus::NotDownloaded,
+        );
+        s.messages
+            .insert(chat_id.clone(), vec![current.clone(), pending]);
+        s.settings.auto_download_images = false;
+        assert!(!s.autoplay_next_voice(&chat_id, &MessageId::new("v1")));
+        s.settings.auto_download_images = true;
+        s.dispatched_commands.clear();
+        assert!(s.autoplay_next_voice(&chat_id, &MessageId::new("v1")));
+        assert_eq!(
+            s.play_when_ready,
+            Some((chat_id.clone(), MessageId::new("v2")))
+        );
+        assert!(s.dispatched_commands.contains(&UiCommand::DownloadMedia {
+            chat: chat_id.clone(),
+            message_id: MessageId::new("v2"),
+        }));
+
+        s.active_chat = None;
+        s.messages.insert(chat_id.clone(), vec![current, next]);
+        assert!(!s.autoplay_next_voice(&chat_id, &MessageId::new("v1")));
+    }
+
+    #[test]
+    fn audio_speed_seek_and_played_receipt_rules() {
+        assert_eq!(next_audio_speed(1.0), 1.5);
+        assert_eq!(next_audio_speed(1.5), 2.0);
+        assert_eq!(next_audio_speed(2.0), 1.0);
+        let chat_id = ChatId::new("ana@s.whatsapp.net");
+        let mut s = AppUiState::default();
+        let mut voice = voice_msg("ana@s.whatsapp.net", "v1", true, MediaStatus::Ready);
+        s.messages.insert(chat_id.clone(), vec![voice.clone()]);
+        s.start_playback((chat_id.clone(), MessageId::new("v1")));
+        assert!(s.dispatched_commands.contains(&UiCommand::MarkAudioPlayed {
+            chat: chat_id.clone(),
+            message_id: MessageId::new("v1"),
+        }));
+        s.seek_audio(0.25);
+        assert_eq!(s.audio_seek, Some(0.25));
+        assert_eq!(s.audio_progress, 0.25);
+        assert_eq!(s.audio_position_secs, 2.5);
+        s.seek_audio(f32::NAN);
+        assert_eq!(s.audio_seek, Some(0.25));
+        s.cycle_audio_speed();
+        assert_eq!(s.audio_speed, 1.5);
+
+        s.dispatched_commands.clear();
+        voice.outgoing = true;
+        s.messages.insert(chat_id.clone(), vec![voice.clone()]);
+        s.start_playback((chat_id.clone(), MessageId::new("v1")));
+        assert!(
+            !s.dispatched_commands
+                .iter()
+                .any(|c| matches!(c, UiCommand::MarkAudioPlayed { .. }))
+        );
+
+        voice.outgoing = false;
+        voice.kind = MessageKind::Audio {
+            media: crate::domain::MediaMeta::default(),
+            duration_secs: Some(10),
+            ptt: false,
+            waveform: Vec::new(),
+        };
+        s.messages.insert(chat_id.clone(), vec![voice.clone()]);
+        s.start_playback((chat_id.clone(), MessageId::new("v1")));
+        assert!(
+            !s.dispatched_commands
+                .iter()
+                .any(|c| matches!(c, UiCommand::MarkAudioPlayed { .. }))
+        );
+
+        voice.kind = MessageKind::Audio {
+            media: crate::domain::MediaMeta::default(),
+            duration_secs: Some(10),
+            ptt: true,
+            waveform: Vec::new(),
+        };
+        voice.deleted = true;
+        s.messages.insert(chat_id, vec![voice]);
+        s.start_playback((
+            ChatId::new("ana@s.whatsapp.net"),
+            MessageId::new("v1"),
+        ));
+        assert!(
+            !s.dispatched_commands
+                .iter()
+                .any(|c| matches!(c, UiCommand::MarkAudioPlayed { .. }))
+        );
     }
 
     #[test]

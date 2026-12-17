@@ -142,6 +142,10 @@ pub enum UiCommand {
         chat: ChatId,
         message_id: MessageId,
     },
+    MarkAudioPlayed {
+        chat: ChatId,
+        message_id: MessageId,
+    },
     FetchGroupInfo {
         chat: ChatId,
     },

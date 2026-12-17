@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod cache;
+pub(crate) mod ogg;
 pub mod recorder;
 
 pub use audio::{AudioPlayback, PlaybackStatus};
@@ -9,7 +10,9 @@ pub use cache::{
     WAVEFORM_BINS, compute_waveform, infer_outgoing_kind, open_externally, prune_cache,
     prune_cache_paths, save_temp_attachment, touch,
 };
-pub use recorder::{RecordedVoiceNote, RecordingPhase, RecordingStatus, VoiceRecorder};
+pub use recorder::{
+    RecordedVoiceNote, RecordingPhase, RecordingPreview, RecordingStatus, VoiceRecorder,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
@@ -27,6 +30,8 @@ pub enum MediaError {
     NotRecording,
     #[error("recording is too short")]
     TooShort,
+    #[error("couldn't encode audio: {0}")]
+    Encode(String),
     #[error("this file type could run as a program, so its folder was opened instead")]
     UnsafeToOpen,
 }

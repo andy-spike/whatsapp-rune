@@ -21,9 +21,10 @@ use super::core::{ChatFlags, Core, PendingAction, now, set_last};
 use super::jid;
 use crate::bridge::BackendEvent;
 use crate::domain::{
-    AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, EventRsvp, EventRsvpStatus,
-    GroupParticipant, MessageId, Mention, MessageItem, MessageKind, NotificationPayload,
-    PollOption, PollVote, PresenceState, QuotedMessage, Reaction, ReceiptState, UserId,
+    AuthPrompt, ChatId, ChatKind, ChatLabel, ChatSummary, ConnectionState, EventRsvp,
+    EventRsvpStatus, GroupParticipant, MessageId, Mention, MessageItem, MessageKind,
+    NotificationPayload, PollOption, PollVote, PresenceState, QuotedMessage, Reaction,
+    ReceiptState, UserId,
 };
 use crate::storage::{HistoryExistingUpdate, PendingMutation, PendingMutationKind};
 
@@ -419,6 +420,87 @@ fn handle_app_state_event(core: &Core, event: &Event) {
             &chat_id(core, &update.jid),
             ChatFlags::archived(update.action.archived.unwrap_or(false)),
         ),
+        Event::LockChatUpdate(update) => core.set_chat_locked(
+            &chat_id(core, &update.jid),
+            update.action.locked.unwrap_or(false),
+        ),
+        Event::FavoritesUpdate(update) => {
+            let mut ids: Vec<ChatId> = Vec::new();
+            for favorite in &update.action.favorites {
+                let Some(raw) = favorite.id.as_deref() else {
+                    continue;
+                };
+                if let Some(chat) = jid::canonical_chat(core, raw)
+                    && !ids.contains(&chat)
+                {
+                    ids.push(chat);
+                }
+            }
+            if core
+                .checked(core.store.replace_favorite_chats(&ids))
+                .is_some()
+            {
+                core.refresh_all_chats();
+            }
+        }
+        Event::LabelEditUpdate(update) => {
+            let action = &update.action;
+            let deleted = action.deleted.unwrap_or(false);
+            if deleted {
+                if core
+                    .checked(core.store.delete_label(&update.label_id))
+                    .is_some()
+                {
+                    core.emit_labels();
+                    core.refresh_all_chats();
+                }
+            } else if is_custom_label_action(action) {
+                let existing = core
+                    .labels()
+                    .into_iter()
+                    .find(|label| label.id == update.label_id);
+                let label = ChatLabel {
+                    id: update.label_id.clone(),
+                    name: action
+                        .name
+                        .clone()
+                        .filter(|name| !name.trim().is_empty())
+                        .or_else(|| existing.as_ref().map(|label| label.name.clone()))
+                        .unwrap_or_else(|| "List".to_owned()),
+                    color: action
+                        .color
+                        .or_else(|| existing.as_ref().map(|label| label.color))
+                        .unwrap_or(0),
+                    order_index: action
+                        .order_index
+                        .or_else(|| existing.as_ref().map(|label| label.order_index))
+                        .unwrap_or_else(|| {
+                            core.labels()
+                                .iter()
+                                .map(|label| label.order_index)
+                                .max()
+                                .unwrap_or(-1)
+                                .saturating_add(1)
+                        }),
+                };
+                if core.checked(core.store.upsert_label(&label)).is_some() {
+                    core.emit_labels();
+                }
+            }
+        }
+        Event::LabelAssociationUpdate(update) => {
+            let chat = chat_id(core, &update.chat_jid);
+            if core
+                .checked(core.store.set_chat_label(
+                    &chat,
+                    &update.label_id,
+                    update.action.labeled.unwrap_or(false),
+                ))
+                .is_some()
+            {
+                core.refresh_chat(&chat);
+            }
+        }
         Event::MarkChatAsReadUpdate(update) => {
             let read = update.action.read.unwrap_or(true);
             core.update_chat(&chat_id(core, &update.jid), |chat| {
@@ -568,6 +650,21 @@ fn handle_app_state_event(core: &Core, event: &Event) {
             core.update_sticker_catalog(|catalog| catalog.remove_recent(&filehash, cutoff));
         }
         _ => {}
+    }
+}
+
+fn is_custom_label_action(
+    action: &whatsapp_rust::prelude::wa::sync_action_value::LabelEditAction,
+) -> bool {
+    match action.r#type {
+        Some(whatsapp_rust::prelude::wa::sync_action_value::label_edit_action::ListType::CUSTOM) => {
+            true
+        }
+        Some(whatsapp_rust::prelude::wa::sync_action_value::label_edit_action::ListType::NONE) => {
+            action.predefined_id.is_none()
+        }
+        Some(_) => false,
+        None => action.predefined_id.is_none(),
     }
 }
 

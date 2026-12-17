@@ -1428,6 +1428,9 @@ mod tests {
             ephemeral_expiration: 0,
             pinned_message_id: None,
             pinned_until: None,
+            favorite: false,
+            locked: false,
+            label_ids: Vec::new(),
         }
     }
 

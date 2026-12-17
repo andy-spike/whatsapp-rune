@@ -242,6 +242,9 @@ fn chat(id: &str, kind: ChatKind, title: &str, preview: &str, ago: i64) -> ChatS
         ephemeral_expiration: 0,
         pinned_message_id: None,
         pinned_until: None,
+        favorite: false,
+        locked: false,
+        label_ids: Vec::new(),
     }
 }
 

@@ -195,9 +195,12 @@ pub fn start(handle: AppHandle<AppUiState>) {
             s.dispatch(UiCommand::Connect);
             s.dispatch(UiCommand::LoadStickers);
             s.dispatch(UiCommand::LoadOwnProfile);
+            s.dispatch(UiCommand::LoadLabels);
             s.dispatch(UiCommand::SetOnline(s.window_focused));
             if s.filter != ChatFilter::All {
-                s.dispatch(UiCommand::LoadChats { filter: s.filter });
+                s.dispatch(UiCommand::LoadChats {
+                    filter: s.filter.clone(),
+                });
             }
             if let Some(chat) = s.active_chat.clone() {
                 s.dispatch(UiCommand::OpenChat { chat: chat.clone() });
@@ -959,7 +962,7 @@ pub fn save_dev_state(s: &AppUiState) -> Vec<u8> {
     }
     let snapshot = DevStateSnapshot {
         active_chat: s.active_chat.as_ref().map(|id| id.as_str().to_owned()),
-        filter: s.filter,
+        filter: s.filter.clone(),
         drafts,
         composer_draft: s.composer_draft.text.clone(),
         info_drawer_open: s.info_drawer_open,

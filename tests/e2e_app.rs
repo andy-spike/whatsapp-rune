@@ -10,11 +10,11 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 use whatsapp_rune::bridge::{self, BackendEvent, OutgoingMediaKind, UiCommand};
 use whatsapp_rune::desktop::classify_dropped_files;
 use whatsapp_rune::domain::{
-    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatKind, ChatSummary, ConnectionState,
-    ContactInfo, GroupInfo, GroupJoinRequest, GroupParticipant, GroupParticipantAction, MediaMeta,
-    MediaStatus, Mention, MessageId, MessageItem, MessageKind, OwnProfile, PrivacyScope,
-    PrivacySettingKind, PrivacySettings, Reaction, ReceiptState, SearchMediaFilter,
-    TextStatusDuration, ThemePreference, UserId,
+    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatKind, ChatLabel, ChatSummary,
+    ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, GroupParticipant,
+    GroupParticipantAction, MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
+    OwnProfile, PrivacyScope, PrivacySettingKind, PrivacySettings, Reaction, ReceiptState,
+    SearchMediaFilter, TextStatusDuration, ThemePreference, UserId,
 };
 use whatsapp_rune::media::{MediaError, open_externally};
 use whatsapp_rune::storage::{ChatStore, SqliteChatStore};
@@ -87,6 +87,9 @@ fn chat(id: &str, kind: ChatKind, title: &str, ts: i64, unread: u32) -> ChatSumm
         ephemeral_expiration: 0,
         pinned_message_id: None,
         pinned_until: None,
+        favorite: false,
+        locked: false,
+        label_ids: Vec::new(),
     }
 }
 
@@ -151,9 +154,14 @@ struct Backend {
 
 impl Backend {
     fn start(s: &mut AppUiState) -> Self {
+        Self::start_with(s, |_| {})
+    }
+
+    fn start_with(s: &mut AppUiState, extra: impl FnOnce(&SqliteChatStore)) -> Self {
         let dir = TempDir::new();
         let store = Arc::new(SqliteChatStore::open(dir.0.join("app.db")).unwrap());
         seed(&store);
+        extra(&store);
         let (app, worker_end) = bridge::channel(None);
         let worker = spawn_worker(
             WorkerConfig {
@@ -721,7 +729,7 @@ fn linking_by_phone_number_lands_in_the_shell() {
     rt.update(|s, _| {
         s.apply_event(BackendEvent::ConnectionChanged(ConnectionState::Connected));
         s.apply_event(BackendEvent::ChatsLoaded {
-            filter: s.filter,
+            filter: s.filter.clone(),
             chats: vec![chat(ADA, ChatKind::Direct, "Ada", 1_700_000_200, 0)],
         });
     });
@@ -1707,4 +1715,192 @@ fn nav_rail_and_own_profile_editor_work_end_to_end() {
     press(&mut rt, Key::Escape, Mods::default());
     assert!(!rt.state.own_profile_open && !has(&rt, "profile-dialog"));
     assert!(!rt.state.has_blocking_modal());
+}
+
+#[test]
+fn favorites_labels_and_locked_chats_work_end_to_end() {
+    let mut s = AppUiState::default();
+    let mut backend = Backend::start_with(&mut s, |store| {
+        store
+            .upsert_label(&ChatLabel {
+                id: "work".into(),
+                name: "Work".into(),
+                color: 2,
+                order_index: 0,
+            })
+            .unwrap();
+        store
+            .set_chat_label(&ChatId::new(ADA), "work", true)
+            .unwrap();
+    });
+    let ada = ChatId::new(ADA);
+    let team = ChatId::new(TEAM);
+    pump_until(&mut s, "seeded chats labels and memberships", |s| {
+        s.labels.len() == 1
+            && s.chats.len() == 2
+            && s.chats
+                .iter()
+                .find(|c| c.id == ada)
+                .is_some_and(|c| c.label_ids == ["work"])
+    });
+    assert!(s.labels_loaded);
+    assert_eq!(s.labels[0].name, "Work");
+    s.filter = ChatFilter::Label("work".into());
+    assert_eq!(
+        s.filtered_chats()
+            .into_iter()
+            .map(|c| c.id.clone())
+            .collect::<Vec<_>>(),
+        vec![ada.clone()]
+    );
+    s.filter = ChatFilter::All;
+
+    s.dispatch(UiCommand::SetFavorite {
+        chat: ada.clone(),
+        favorite: true,
+    });
+    pump_until(&mut s, "favorite chat", |s| {
+        s.chats
+            .iter()
+            .find(|c| c.id == ada)
+            .is_some_and(|c| c.favorite)
+    });
+    assert_eq!(s.filtered_chats().len(), 2);
+
+    s.dispatch(UiCommand::SetChatLocked {
+        chat: team.clone(),
+        locked: true,
+    });
+    pump_until(&mut s, "locked chat", |s| {
+        s.chats
+            .iter()
+            .find(|c| c.id == team)
+            .is_some_and(|c| c.locked)
+    });
+    assert!(ChatFilter::Locked.matches(
+        s.chats.iter().find(|c| c.id == team).unwrap()
+    ));
+    assert!(!ChatFilter::All.matches(
+        s.chats.iter().find(|c| c.id == team).unwrap()
+    ));
+
+    s.dispatch(UiCommand::Shutdown);
+    backend.join();
+
+    let reopened = SqliteChatStore::open(backend.dir.0.join("app.db")).unwrap();
+    assert!(reopened.get_chat(&ada).unwrap().unwrap().favorite);
+    assert_eq!(
+        reopened.get_chat(&ada).unwrap().unwrap().label_ids,
+        vec!["work".to_owned()]
+    );
+    assert!(reopened.get_chat(&team).unwrap().unwrap().locked);
+    assert_eq!(reopened.list_labels().unwrap().len(), 1);
+    assert!(reopened.list_chats(ChatFilter::Favorites).unwrap().iter().any(|c| c.id == ada));
+    assert!(reopened.list_chats(ChatFilter::Locked).unwrap().iter().any(|c| c.id == team));
+    assert!(reopened.list_chats(ChatFilter::Label("work".into())).unwrap().iter().any(|c| c.id == ada));
+    assert!(
+        reopened
+            .list_chats(ChatFilter::Label("work".into()))
+            .unwrap()
+            .iter()
+            .all(|c| c.id != team)
+    );
+}
+
+#[test]
+fn chat_lock_passcode_gate_and_label_dialogs_work_in_the_ui() {
+    let mut s = linked(vec![text(ADA, "a1", 1_700_000_150, "Lunch tomorrow?")]);
+    s.labels = vec![ChatLabel {
+        id: "work".into(),
+        name: "Work".into(),
+        color: 2,
+        order_index: 0,
+    }];
+    s.labels_loaded = true;
+    let ada = ChatId::new(ADA);
+    let team = ChatId::new(TEAM);
+    s.chats[0].label_ids = vec!["work".into()];
+    s.chats[1].locked = true;
+    let mut rt = runtime(s);
+    commands(&mut rt);
+
+    assert!(has(&rt, "locked-entry"));
+    assert_eq!(rt.state.chats.iter().filter(|c| c.locked).count(), 1);
+    click(&mut rt, "locked-entry");
+    assert_eq!(rt.state.filter, ChatFilter::Locked);
+    assert!(has(&rt, "locked-header"));
+    assert!(has(&rt, &format!("chat-{TEAM}")));
+    assert!(!has(&rt, "locked-lock-again"));
+    click(&mut rt, "locked-passcode");
+    assert!(has(&rt, "passcode-dialog"));
+    rt.update(|s, _| {
+        let dialog = s.passcode_dialog.as_mut().unwrap();
+        dialog.next = TextEdit::new("4321");
+        dialog.confirm = TextEdit::new("4321");
+    });
+    settle(&mut rt);
+    click(&mut rt, "passcode-save");
+    assert!(!has(&rt, "passcode-dialog"));
+    assert!(rt.state.has_chat_lock_passcode());
+    assert!(rt.state.locked_chats_unlocked);
+    assert!(has(&rt, "locked-lock-again"));
+
+    click(&mut rt, "locked-lock-again");
+    assert!(!rt.state.locked_chats_unlocked);
+    assert!(has(&rt, "locked-gate"));
+    assert!(!has(&rt, &format!("chat-{TEAM}")));
+    rt.update(|s, _| s.lock_gate_input = TextEdit::new("0000"));
+    settle(&mut rt);
+    click(&mut rt, "locked-gate-unlock");
+    assert!(has(&rt, "locked-gate"));
+    assert!(has(&rt, "locked-gate-error"));
+    assert!(!has(&rt, &format!("chat-{TEAM}")));
+    rt.update(|s, _| s.lock_gate_input = TextEdit::new("4321"));
+    settle(&mut rt);
+    click(&mut rt, "locked-gate-unlock");
+    assert!(!has(&rt, "locked-gate"));
+    assert!(has(&rt, &format!("chat-{TEAM}")));
+
+    click(&mut rt, "locked-back");
+    assert_eq!(rt.state.filter, ChatFilter::All);
+    assert!(!has(&rt, &format!("chat-{TEAM}")));
+    assert!(!rt.state.filtered_chats().iter().any(|c| c.id == team));
+    click(&mut rt, "filter-favorites");
+    assert!(has(&rt, "chat-list-empty"));
+    click(&mut rt, "filter-label-work");
+    assert_eq!(rt.state.filter, ChatFilter::Label("work".into()));
+    assert!(has(&rt, &format!("chat-{ADA}")));
+    assert!(!has(&rt, &format!("chat-{TEAM}")));
+
+    click(&mut rt, "manage-labels");
+    assert!(has(&rt, "manage-labels-dialog"));
+    assert!(has(&rt, "label-row-work"));
+    rt.update(|s, _| {
+        s.label_name_input = TextEdit::new("Family");
+        s.label_editor_color = 4;
+    });
+    settle(&mut rt);
+    click(&mut rt, "label-save");
+    assert!(commands(&mut rt).contains(&UiCommand::SaveLabel {
+        id: None,
+        name: "Family".into(),
+        color: 4,
+    }));
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!has(&rt, "manage-labels-dialog"));
+
+    click(&mut rt, "filter-all");
+    right_click(&mut rt, &format!("chat-{ADA}"));
+    click(&mut rt, "ctx-favorite");
+    assert!(commands(&mut rt).contains(&UiCommand::SetFavorite {
+        chat: ada.clone(),
+        favorite: true,
+    }));
+    right_click(&mut rt, &format!("chat-{ADA}"));
+    click(&mut rt, "ctx-labels");
+    assert!(has(&rt, "chat-labels-dialog"));
+    assert!(has(&rt, "chat-label-row-work"));
+    assert!(has(&rt, "chat-label-new-input"));
+    click(&mut rt, "chat-labels-close");
+    assert!(!has(&rt, "chat-labels-dialog"));
 }

@@ -13,7 +13,9 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::format::{format_date_divider, format_file_size, now_ts, phone_display};
 use crate::ui::gallery;
 use crate::ui::group_admin;
-use crate::ui::menus::{set_archived, set_muted, set_pinned};
+use crate::ui::labels::open_chat_labels;
+use crate::ui::menus::{set_archived, set_favorite, set_locked, set_muted, set_pinned};
+use crate::ui::sidebar::LABELS;
 use crate::ui::state::{AppUiState, LightboxState};
 use crate::ui::typo;
 use crate::ui::widgets::{
@@ -314,8 +316,16 @@ fn quick_actions(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
     let muted = summary.is_some_and(|c| c.is_muted(now_ts()));
     let pinned = summary.is_some_and(|c| c.pinned);
     let archived = summary.is_some_and(|c| c.archived);
+    let favorite = summary.is_some_and(|c| c.favorite);
+    let locked = summary.is_some_and(|c| c.locked);
 
-    let (a, b, c) = (chat_id.clone(), chat_id.clone(), chat_id.clone());
+    let (a, b, c, d, e) = (
+        chat_id.clone(),
+        chat_id.clone(),
+        chat_id.clone(),
+        chat_id.clone(),
+        chat_id.clone(),
+    );
     section(t, "info-actions")
         .gap(14.0)
         .child(setting_row(
@@ -341,6 +351,22 @@ fn quick_actions(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
             None,
             Toggle::new(archived)
                 .on_toggle(move |s: &mut AppUiState| set_archived(s, &c, !archived)),
+        ))
+        .child(setting_row(
+            t,
+            "info-favorite",
+            "Favorite chat",
+            None,
+            Toggle::new(favorite)
+                .on_toggle(move |s: &mut AppUiState| set_favorite(s, &d, !favorite)),
+        ))
+        .child(setting_row(
+            t,
+            "info-lock",
+            "Lock chat",
+            None,
+            Toggle::new(locked)
+                .on_toggle(move |s: &mut AppUiState| set_locked(s, &e, !locked)),
         ))
 }
 
@@ -447,6 +473,7 @@ fn action_row(
 
 fn chat_actions(t: &WhatsAppTheme, chat_id: &ChatId) -> El {
     let starred_chat = chat_id.clone();
+    let labels_chat = chat_id.clone();
     let clear_chat = chat_id.clone();
     section(t, "info-chat-actions")
         .gap(2.0)
@@ -458,6 +485,16 @@ fn chat_actions(t: &WhatsAppTheme, chat_id: &ChatId) -> El {
             false,
             move |s| {
                 crate::ui::starred::open_starred(s, Some(starred_chat.clone()));
+            },
+        ))
+        .child(action_row(
+            t,
+            "info-labels",
+            &LABELS,
+            "Labels…",
+            false,
+            move |s| {
+                open_chat_labels(s, labels_chat.clone());
             },
         ))
         .child(action_row(

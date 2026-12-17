@@ -11,8 +11,8 @@ use whatsapp_rust::Jid;
 use super::jid::{self, LidMap};
 use crate::bridge::{BackendEvent, EventSink};
 use crate::domain::{
-    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ContactInfo, MessageId, MessageItem,
-    PresenceState, PrivacySettings, ReceiptState, StickerEntry, UserId,
+    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, MessageId,
+    MessageItem, PresenceState, PrivacySettings, ReceiptState, StickerEntry, UserId,
 };
 use crate::media::StickerCatalog;
 use crate::storage::{ChatStore, StorageError};
@@ -93,6 +93,8 @@ pub struct ChatFlags {
     pub pinned: Option<bool>,
     pub muted_until: Option<Option<i64>>,
     pub archived: Option<bool>,
+    pub favorite: Option<bool>,
+    pub locked: Option<bool>,
 }
 
 impl ChatFlags {
@@ -126,6 +128,12 @@ impl ChatFlags {
         }
         if let Some(archived) = self.archived {
             chat.archived = archived;
+        }
+        if let Some(favorite) = self.favorite {
+            chat.favorite = favorite;
+        }
+        if let Some(locked) = self.locked {
+            chat.locked = locked;
         }
     }
 }
@@ -500,6 +508,12 @@ impl Core {
                 if entry.archived.is_none() {
                     entry.archived = old_flags.archived;
                 }
+                if entry.favorite.is_none() {
+                    entry.favorite = old_flags.favorite;
+                }
+                if entry.locked.is_none() {
+                    entry.locked = old_flags.locked;
+                }
             }
         }
         let outcome = self
@@ -678,6 +692,9 @@ impl Core {
             ephemeral_expiration: 0,
             pinned_message_id: None,
             pinned_until: None,
+            favorite: false,
+            locked: false,
+            label_ids: Vec::new(),
         };
         if let Some(flags) = lock(&self.deferred).remove(id) {
             flags.apply(&mut chat);
@@ -811,6 +828,8 @@ impl Core {
                 entry.pinned = flags.pinned.or(entry.pinned);
                 entry.muted_until = flags.muted_until.or(entry.muted_until);
                 entry.archived = flags.archived.or(entry.archived);
+                entry.favorite = flags.favorite.or(entry.favorite);
+                entry.locked = flags.locked.or(entry.locked);
                 return;
             }
         }
@@ -818,6 +837,92 @@ impl Core {
             flags.apply(chat);
             true
         });
+    }
+
+    pub fn set_chat_favorite(&self, id: &ChatId, favorite: bool) {
+        let mut updated = None;
+        {
+            let _guard = lock(&self.writes);
+            match self.checked(self.store.get_chat(id)) {
+                Some(Some(mut chat)) => {
+                    if chat.favorite != favorite
+                        && self.checked(self.store.set_chat_favorite(id, favorite)) == Some(true)
+                    {
+                        chat.favorite = favorite;
+                        updated = Some(chat);
+                    }
+                }
+                Some(None) => {
+                    let mut deferred = lock(&self.deferred);
+                    deferred.entry(id.clone()).or_default().favorite = Some(favorite);
+                }
+                None => {}
+            }
+        }
+        if let Some(chat) = updated {
+            self.emit_chat(chat);
+        }
+    }
+
+    pub fn set_chat_locked(&self, id: &ChatId, locked: bool) {
+        let mut updated = None;
+        {
+            let _guard = lock(&self.writes);
+            match self.checked(self.store.get_chat(id)) {
+                Some(Some(mut chat)) => {
+                    if chat.locked != locked
+                        && self.checked(self.store.set_chat_locked(id, locked)) == Some(true)
+                    {
+                        chat.locked = locked;
+                        updated = Some(chat);
+                    }
+                }
+                Some(None) => {
+                    let mut deferred = lock(&self.deferred);
+                    deferred.entry(id.clone()).or_default().locked = Some(locked);
+                }
+                None => {}
+            }
+        }
+        if let Some(chat) = updated {
+            self.emit_chat(chat);
+        }
+    }
+
+    pub fn refresh_chat(&self, id: &ChatId) {
+        if let Some(chat) = self.get_chat(id) {
+            self.emit_chat(chat);
+        }
+    }
+
+    pub fn refresh_all_chats(&self) {
+        let mut seen = HashSet::new();
+        let mut chats = Vec::new();
+        for filter in [
+            ChatFilter::All,
+            ChatFilter::Archived,
+            ChatFilter::Locked,
+        ] {
+            if let Some(list) = self.checked(self.store.list_chats(filter)) {
+                for chat in list {
+                    if seen.insert(chat.id.clone()) {
+                        chats.push(chat);
+                    }
+                }
+            }
+        }
+        for chat in chats {
+            self.emit_chat(chat);
+        }
+    }
+
+    pub fn labels(&self) -> Vec<ChatLabel> {
+        self.checked(self.store.list_labels())
+            .unwrap_or_default()
+    }
+
+    pub fn emit_labels(&self) {
+        self.emit(BackendEvent::LabelsLoaded(self.labels()));
     }
 
     fn typing_names(&self, chat: &ChatId) -> Vec<String> {
@@ -835,7 +940,7 @@ impl Core {
     }
 
     pub fn load_chats(&self, filter: ChatFilter) {
-        if let Some(mut chats) = self.checked(self.store.list_chats(filter)) {
+        if let Some(mut chats) = self.checked(self.store.list_chats(filter.clone())) {
             for chat in &mut chats {
                 chat.typing_users = self.typing_names(&chat.id);
             }

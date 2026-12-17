@@ -6,10 +6,10 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
-    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
-    GroupInfo, GroupJoinRequest, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
-    MessageReceiptEntry, OwnProfile, PresenceState, PrivacySettings, QuotedMessage, SearchHit,
-    SearchMediaFilter, StickerEntry, TextStatusDuration, UserId,
+    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatLabel, ChatSummary, ConnectionState,
+    ContactInfo, GroupInfo, GroupJoinRequest, MediaStatus, Mention, MessageId, MessageItem,
+    MessageKind, MessageReceiptEntry, OwnProfile, PresenceState, PrivacySettings, QuotedMessage,
+    SearchHit, SearchMediaFilter, StickerEntry, TextStatusDuration, UserId,
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
@@ -265,6 +265,27 @@ pub struct AddParticipantsDialogState {
     pub selected: HashSet<UserId>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasscodeDialogMode {
+    Set,
+    Change,
+    Remove,
+}
+
+pub struct PasscodeDialogState {
+    pub mode: PasscodeDialogMode,
+    pub current: TextEdit,
+    pub next: TextEdit,
+    pub confirm: TextEdit,
+    pub error: Option<String>,
+}
+
+pub struct ChatLabelsDialogState {
+    pub chat: ChatId,
+    pub new_name: TextEdit,
+    pub new_color: i32,
+}
+
 #[derive(Default)]
 pub struct ChatSearchState {
     pub open: bool,
@@ -388,6 +409,17 @@ pub struct AppUiState {
     pub composer_picker_tab: ComposerPickerTab,
     pub stickers: Vec<StickerEntry>,
     pub stickers_loaded: bool,
+    pub labels: Vec<ChatLabel>,
+    pub labels_loaded: bool,
+    pub manage_labels_open: bool,
+    pub label_name_input: TextEdit,
+    pub label_editor_id: Option<String>,
+    pub label_editor_color: i32,
+    pub chat_labels_dialog: Option<ChatLabelsDialogState>,
+    pub locked_chats_unlocked: bool,
+    pub lock_gate_input: TextEdit,
+    pub lock_gate_error: Option<String>,
+    pub passcode_dialog: Option<PasscodeDialogState>,
     pub media_cache_dir: Option<PathBuf>,
     pub composer_mentions: Vec<(String, String, Mention)>,
     pub mention_index: usize,
@@ -557,6 +589,17 @@ impl Default for AppUiState {
             composer_picker_tab: ComposerPickerTab::Emoji,
             stickers: Vec::new(),
             stickers_loaded: false,
+            labels: Vec::new(),
+            labels_loaded: false,
+            manage_labels_open: false,
+            label_name_input: TextEdit::default(),
+            label_editor_id: None,
+            label_editor_color: 0,
+            chat_labels_dialog: None,
+            locked_chats_unlocked: false,
+            lock_gate_input: TextEdit::default(),
+            lock_gate_error: None,
+            passcode_dialog: None,
             media_cache_dir: None,
             composer_mentions: Vec::new(),
             mention_index: 0,
@@ -1361,6 +1404,9 @@ impl AppUiState {
                 ephemeral_expiration: 0,
                 pinned_message_id: None,
                 pinned_until: None,
+                favorite: false,
+                locked: false,
+                label_ids: Vec::new(),
             });
             self.sort_chats();
         }
@@ -1478,8 +1524,42 @@ impl AppUiState {
         }
     }
 
+    pub fn has_chat_lock_passcode(&self) -> bool {
+        self.settings.chat_lock_passcode_hash.is_some()
+            && self.settings.chat_lock_passcode_salt.is_some()
+    }
+
+    pub fn locked_chats_accessible(&self) -> bool {
+        !self.has_chat_lock_passcode() || self.locked_chats_unlocked
+    }
+
+    pub fn try_unlock_locked_chats(&mut self, passcode: &str) -> bool {
+        let verified = match (
+            self.settings.chat_lock_passcode_hash.as_deref(),
+            self.settings.chat_lock_passcode_salt.as_deref(),
+        ) {
+            (Some(hash), Some(salt)) => {
+                crate::domain::verify_chat_lock_passcode(passcode, hash, salt)
+            }
+            _ => true,
+        };
+        if verified {
+            self.locked_chats_unlocked = true;
+            self.lock_gate_error = None;
+            self.lock_gate_input = TextEdit::default();
+        } else {
+            self.locked_chats_unlocked = false;
+            self.lock_gate_error = Some("Incorrect passcode".into());
+            self.lock_gate_input = TextEdit::default();
+        }
+        verified
+    }
+
     pub fn has_blocking_modal(&self) -> bool {
-        self.settings_open
+        self.manage_labels_open
+            || self.chat_labels_dialog.is_some()
+            || self.passcode_dialog.is_some()
+            || self.settings_open
             || self.own_profile_open
             || self.new_chat_open
             || self.starred_open
@@ -1682,7 +1762,8 @@ impl AppUiState {
 
     pub fn go_to_chats(&mut self) {
         self.nav_section = NavSection::Chats;
-        if self.filter == ChatFilter::Archived {
+        if matches!(self.filter, ChatFilter::Archived | ChatFilter::Locked) {
+            self.locked_chats_unlocked = false;
             self.filter = ChatFilter::All;
             self.dispatch(UiCommand::LoadChats {
                 filter: ChatFilter::All,
@@ -1692,12 +1773,13 @@ impl AppUiState {
 
     pub fn toggle_archived_chats(&mut self) {
         self.nav_section = NavSection::Chats;
+        self.locked_chats_unlocked = false;
         let filter = if self.filter == ChatFilter::Archived {
             ChatFilter::All
         } else {
             ChatFilter::Archived
         };
-        self.filter = filter;
+        self.filter = filter.clone();
         self.dispatch(UiCommand::LoadChats { filter });
     }
 
@@ -2031,7 +2113,7 @@ impl AppUiState {
         }
     }
 
-    fn bump_chats_version(&mut self) {
+    pub(crate) fn bump_chats_version(&mut self) {
         self.chats_version = self.chats_version.wrapping_add(1);
     }
 
@@ -2092,7 +2174,7 @@ impl AppUiState {
         let now = crate::ui::format::now_ts();
         self.chats
             .iter()
-            .filter(|c| !c.archived && !c.is_muted(now))
+            .filter(|c| !c.archived && !c.locked && !c.is_muted(now))
             .map(|c| c.unread_count)
             .sum()
     }
@@ -2345,7 +2427,9 @@ impl AppUiState {
                     let archived_keep: Vec<ChatSummary> = self
                         .chats
                         .iter()
-                        .filter(|c| c.archived && !chats.iter().any(|n| n.id == c.id))
+                        .filter(|c| {
+                            (c.archived || c.locked) && !chats.iter().any(|n| n.id == c.id)
+                        })
                         .cloned()
                         .collect();
                     self.chats = chats;
@@ -2600,6 +2684,19 @@ impl AppUiState {
                 let changed = self.stickers != stickers;
                 self.stickers = stickers;
                 changed
+            }
+            BackendEvent::LabelsLoaded(labels) => {
+                let changed = self.labels != labels;
+                self.labels = labels;
+                self.labels_loaded = true;
+                let mut filter_reset = false;
+                if let ChatFilter::Label(id) = &self.filter
+                    && !self.labels.iter().any(|label| &label.id == id)
+                {
+                    self.filter = ChatFilter::All;
+                    filter_reset = true;
+                }
+                changed || filter_reset
             }
             BackendEvent::ContactsLoaded(contacts) => {
                 for contact in &contacts {
@@ -3413,6 +3510,9 @@ mod tests {
             ephemeral_expiration: 0,
             pinned_message_id: None,
             pinned_until: None,
+            favorite: false,
+            locked: false,
+            label_ids: Vec::new(),
         }
     }
 
@@ -5395,4 +5495,113 @@ fn visible_media_auto_download_respects_granular_flags_and_view_once() {
     );
     assert!(!s.download_visible_media(&chat_id, 0..1));
     assert!(s.dispatched_commands.is_empty());
+}
+
+#[cfg(test)]
+mod label_lock_state_tests {
+    use super::*;
+
+    fn chat(id: &str) -> ChatSummary {
+        ChatSummary {
+            id: ChatId::new(id),
+            kind: crate::domain::ChatKind::Direct,
+            title: id.into(),
+            avatar_path: None,
+            initials: "A".into(),
+            last_message_preview: String::new(),
+            last_sender: None,
+            last_media: None,
+            last_message_ts: 1_000,
+            last_message_outgoing: false,
+            last_receipt: None,
+            unread_count: 0,
+            pinned: false,
+            muted_until: None,
+            archived: false,
+            typing_users: Vec::new(),
+            ephemeral_expiration: 0,
+            pinned_message_id: None,
+            pinned_until: None,
+            favorite: false,
+            locked: false,
+            label_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn labels_loaded_updates_labels_filter_and_resets_removed_label_filter() {
+        let mut s = AppUiState::default();
+        let mut a = chat("a@s.whatsapp.net");
+        a.label_ids = vec!["work".into()];
+        a.favorite = true;
+        let mut b = chat("b@s.whatsapp.net");
+        b.locked = true;
+        b.label_ids = vec!["work".into()];
+        let mut c = chat("c@s.whatsapp.net");
+        c.label_ids = vec!["family".into()];
+        s.chats = vec![a, b, c];
+        s.filter = ChatFilter::Label("work".into());
+        let labels = vec![
+            ChatLabel {
+                id: "work".into(),
+                name: "Work".into(),
+                color: 2,
+                order_index: 0,
+            },
+            ChatLabel {
+                id: "family".into(),
+                name: "Family".into(),
+                color: 5,
+                order_index: 1,
+            },
+        ];
+        assert!(s.apply_event(BackendEvent::LabelsLoaded(labels.clone())));
+        assert_eq!(s.labels, labels);
+        assert!(s.labels_loaded);
+        assert_eq!(s.filtered_chats().len(), 1);
+        assert_eq!(s.filtered_chats()[0].id.as_str(), "a@s.whatsapp.net");
+        assert!(!s.apply_event(BackendEvent::LabelsLoaded(labels)));
+        assert!(!s.labels.is_empty());
+
+        s.apply_event(BackendEvent::LabelsLoaded(Vec::new()));
+        assert!(s.labels.is_empty());
+        assert_eq!(s.filter, ChatFilter::All);
+        assert_eq!(s.filtered_chats().len(), 2);
+        assert_eq!(s.filtered_chats()[0].id.as_str(), "a@s.whatsapp.net");
+        assert_eq!(s.filtered_chats()[1].id.as_str(), "c@s.whatsapp.net");
+    }
+
+    #[test]
+    fn locked_chat_passcode_gate_unlocks_and_resets_when_leaving_locked_filter() {
+        let mut s = AppUiState::default();
+        let mut a = chat("a@s.whatsapp.net");
+        a.locked = true;
+        let mut b = chat("b@s.whatsapp.net");
+        b.favorite = true;
+        s.chats = vec![a, b];
+        crate::ui::sidebar::set_filter(&mut s, ChatFilter::Locked);
+        assert_eq!(s.filtered_chats().len(), 1);
+        assert!(s.locked_chats_accessible());
+        let (hash, salt) = crate::domain::make_chat_lock_passcode("1234");
+        s.settings.chat_lock_passcode_hash = Some(hash);
+        s.settings.chat_lock_passcode_salt = Some(salt);
+        assert!(!s.locked_chats_accessible());
+        assert!(!s.try_unlock_locked_chats("0000"));
+        assert!(!s.locked_chats_accessible());
+        assert_eq!(s.lock_gate_error.as_deref(), Some("Incorrect passcode"));
+        assert!(s.try_unlock_locked_chats("1234"));
+        assert!(s.locked_chats_accessible());
+        assert_eq!(s.filtered_chats().len(), 1);
+
+        crate::ui::sidebar::set_filter(&mut s, ChatFilter::All);
+        assert!(!s.locked_chats_unlocked);
+        assert_eq!(s.filtered_chats().len(), 1);
+        assert_eq!(s.filtered_chats()[0].id.as_str(), "b@s.whatsapp.net");
+        crate::ui::sidebar::set_filter(&mut s, ChatFilter::Favorites);
+        assert_eq!(s.filtered_chats().len(), 1);
+        assert_eq!(s.filtered_chats()[0].id.as_str(), "b@s.whatsapp.net");
+        crate::ui::sidebar::set_filter(&mut s, ChatFilter::Locked);
+        assert!(!s.locked_chats_accessible());
+        assert_eq!(s.filtered_chats().len(), 1);
+    }
 }

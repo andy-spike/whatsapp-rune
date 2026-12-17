@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use whatsapp_rust::Jid;
 use whatsapp_rust::wacore_binary::JidExt;
 
-use crate::domain::ChatKind;
+use crate::domain::{ChatId, ChatKind};
 
 #[derive(Default)]
 pub struct LidMap {
@@ -81,6 +81,10 @@ pub fn parse(jid: &str) -> Option<Jid> {
 
 pub fn is_chat(jid: &Jid) -> bool {
     !(jid.is_status_broadcast() || jid.is_broadcast_list() || jid.is_newsletter())
+}
+
+pub fn canonical_chat(core: &super::core::Core, raw: &str) -> Option<ChatId> {
+    parse(raw).map(|jid| ChatId::new(core.canonical(&jid, None)))
 }
 
 pub fn kind_of(chat: &str) -> ChatKind {

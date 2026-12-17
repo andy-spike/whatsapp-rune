@@ -7,8 +7,8 @@ use crate::ui::nav_rail;
 use crate::ui::state::{AppUiState, NavSection};
 pub use crate::ui::nav_rail::NAV_RAIL_WIDTH;
 use crate::ui::{
-    chat, composer, contacts, gallery, group_admin, info_drawer, linking, media, menus, profile,
-    rich_cards, search, settings, sidebar, starred,
+    chat, composer, contacts, gallery, group_admin, info_drawer, labels, linking, media, menus,
+    profile, rich_cards, search, settings, sidebar, starred,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -170,6 +170,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     rich_cards::overlays(s, t, &mut layer);
     group_admin::overlays(s, t, &mut layer);
     profile::own_profile_overlay(s, t, &mut layer);
+    labels::overlays(s, t, &mut layer);
 
     col()
         .key("root")
@@ -315,6 +316,12 @@ fn toggle_switcher(s: &mut AppUiState) {
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
     if s.own_profile_open {
         profile::close(s);
+    } else if s.passcode_dialog.is_some() {
+        labels::close_passcode_dialog(s);
+    } else if s.chat_labels_dialog.is_some() {
+        labels::close_chat_labels(s);
+    } else if s.manage_labels_open {
+        labels::close_manage_labels(s);
     } else if s.create_poll_dialog.is_some() {
         rich_cards::close_poll_dialog(s);
     } else if s.create_event_dialog.is_some() {
@@ -383,6 +390,8 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         info_drawer::close_info_drawer(s);
     } else if s.selected_messages.is_some() {
         s.cancel_message_selection();
+    } else if s.filter == crate::domain::ChatFilter::Locked && !s.locked_chats_accessible() {
+        sidebar::set_filter(s, crate::domain::ChatFilter::All);
     } else {
         return composer::cancel_banner(s);
     }
@@ -802,6 +811,9 @@ mod tests {
             ephemeral_expiration: 0,
             pinned_message_id: None,
             pinned_until: None,
+            favorite: false,
+            locked: false,
+            label_ids: Vec::new(),
         }
     }
 

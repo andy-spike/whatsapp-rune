@@ -239,6 +239,8 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     recover_staged_chunks(&core);
     core.load_chats(ChatFilter::All);
     core.load_chats(ChatFilter::Archived);
+    core.load_chats(ChatFilter::Locked);
+    core.emit_labels();
 
     let (signals, mut signal_rx) = mpsc::unbounded_channel();
     let mut worker = Worker {
@@ -374,6 +376,8 @@ fn event_addresses(event: &Event) -> Vec<&whatsapp_rust::Jid> {
         Event::PinUpdate(u) => addresses.push(&u.jid),
         Event::MuteUpdate(u) => addresses.push(&u.jid),
         Event::ArchiveUpdate(u) => addresses.push(&u.jid),
+        Event::LockChatUpdate(u) => addresses.push(&u.jid),
+        Event::LabelAssociationUpdate(u) => addresses.push(&u.chat_jid),
         Event::MarkChatAsReadUpdate(u) => addresses.push(&u.jid),
         Event::DeleteChatUpdate(u) => addresses.push(&u.jid),
         Event::ClearChatUpdate(u) => addresses.push(&u.jid),
@@ -887,6 +891,10 @@ impl Worker {
                     self.queue_avatar(chat, true, false);
                 }
                 self.queue_missing_avatars(ChatFilter::All);
+                self.tasks.spawn(actions::load_labels(
+                    self.core.clone(),
+                    Some(client.clone()),
+                ));
                 self.tasks
                     .spawn(actions::sync_groups(self.core.clone(), client.clone()));
                 if let Some(session) = &mut self.session
@@ -1095,8 +1103,9 @@ impl Worker {
             UiCommand::Shutdown => {}
 
             UiCommand::LoadChats { filter } => {
+                let queued_filter = filter.clone();
                 self.spawn_blocking_read(move || core.load_chats(filter));
-                self.queue_missing_avatars(filter);
+                self.queue_missing_avatars(queued_filter);
             }
             UiCommand::OpenChat { chat } => {
                 let chat = core.resolve_merged(&chat);
@@ -1504,6 +1513,33 @@ impl Worker {
                     client,
                     chat,
                     ChatFlags::archived(archived),
+                ));
+            }
+            UiCommand::SetFavorite { chat, favorite } => {
+                self.enqueue(actions::set_favorite(core, client, chat, favorite));
+            }
+            UiCommand::SetChatLocked { chat, locked } => {
+                self.enqueue(actions::set_chat_locked(core, client, chat, locked));
+            }
+            UiCommand::LoadLabels => {
+                self.tasks
+                    .spawn(actions::load_labels(core, client));
+            }
+            UiCommand::SaveLabel { id, name, color } => {
+                self.tasks
+                    .spawn(actions::save_label(core, client, id, name, color));
+            }
+            UiCommand::DeleteLabel { id } => {
+                self.tasks
+                    .spawn(actions::delete_label(core, client, id));
+            }
+            UiCommand::SetChatLabel {
+                chat,
+                label_id,
+                labeled,
+            } => {
+                self.tasks.spawn(actions::set_chat_label(
+                    core, client, chat, label_id, labeled,
                 ));
             }
             UiCommand::DeleteChat { chat } => {

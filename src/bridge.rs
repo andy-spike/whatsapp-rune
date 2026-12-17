@@ -4,11 +4,11 @@ use std::sync::mpsc as std_mpsc;
 use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::domain::{
-    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
-    EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipantAction, MediaMeta, Mention,
-    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, OwnProfile,
-    PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings, ReceiptState, SearchHit,
-    SearchMediaFilter, StickerEntry, UserId,
+    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatLabel, ChatSummary, ConnectionState,
+    ContactInfo, EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipantAction, MediaMeta,
+    Mention, MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload,
+    OwnProfile, PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings, ReceiptState,
+    SearchHit, SearchMediaFilter, StickerEntry, UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -250,6 +250,28 @@ pub enum UiCommand {
         chat: ChatId,
         archived: bool,
     },
+    SetFavorite {
+        chat: ChatId,
+        favorite: bool,
+    },
+    SetChatLocked {
+        chat: ChatId,
+        locked: bool,
+    },
+    LoadLabels,
+    SaveLabel {
+        id: Option<String>,
+        name: String,
+        color: i32,
+    },
+    DeleteLabel {
+        id: String,
+    },
+    SetChatLabel {
+        chat: ChatId,
+        label_id: String,
+        labeled: bool,
+    },
     DeleteChat {
         chat: ChatId,
     },
@@ -440,6 +462,7 @@ pub enum BackendEvent {
         messages: Vec<MessageItem>,
     },
     StickersLoaded(Vec<StickerEntry>),
+    LabelsLoaded(Vec<ChatLabel>),
     ContactsLoaded(Vec<ContactInfo>),
     PresenceChanged {
         chat: ChatId,

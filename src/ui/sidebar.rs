@@ -6,7 +6,9 @@ use rune::{
     Color, Cx, El, GrowthSpec, Icon, PointerPress, ScrollSpec, TextEdit, col, el, icon, memo,
     oklch, row, text,
 };
-use rune_kit::{IconButton, IconButtonVariant, Progress, ScrollBar, TextInput, glyphs};
+use rune_kit::{
+    Button, ButtonVariant, IconButton, IconButtonVariant, Progress, ScrollBar, TextInput, glyphs,
+};
 
 use crate::bridge::UiCommand;
 use crate::domain::{
@@ -17,6 +19,9 @@ use crate::ui::format::{
     ARCHIVE_ICON, BACK_ICON, DOCUMENT_ICON, IMAGE_ICON, MUSIC_ICON, STICKER_ICON, VIDEO_ICON,
 };
 use crate::ui::format::{TICK_DOUBLE, TICK_SINGLE, format_chat_timestamp, now_ts, phone_display};
+use crate::ui::labels::{
+    label_color, open_manage_labels, open_passcode_dialog, unlock_locked_chats,
+};
 use crate::ui::state::{AppUiState, ContextMenuState, ContextMenuTarget};
 use crate::ui::typo;
 use crate::ui::widgets::{chat_avatar, row_surface};
@@ -49,10 +54,21 @@ pub(crate) static NEW_CHAT: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M8.5 2.5H4.5C3.4 2.5 2.5 3.4 2.5 4.5V11.5C2.5 12.6 3.4 13.5 4.5 13.5H11.5C12.6 13.5 13.5 12.6 13.5 11.5V7.5M12.2 2.8C12.7 2.3 13.5 2.3 14 2.8C14.5 3.3 14.5 4.1 14 4.6L8.2 10.4L6 11L6.6 8.8L12.2 2.8Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+pub(crate) static LABELS: Icon = Icon {
+    name: "wa-labels",
+    view: 16.0,
+    body: r#"<path d="M2.5 4.5H13.5M2.5 8H13.5M2.5 11.5H9.5" stroke="currentColor" stroke-linecap="round"/>"#,
+};
+pub(crate) static LOCK: Icon = Icon {
+    name: "wa-lock",
+    view: 16.0,
+    body: r#"<rect x="3.5" y="7" width="9" height="6.5" rx="1.5" stroke="currentColor"/><path d="M5.5 7V5.5C5.5 4.12 6.62 3 8 3C9.38 3 10.5 4.12 10.5 5.5V7" stroke="currentColor" stroke-linecap="round"/>"#,
+};
 
-const FILTERS: [(ChatFilter, &str, &str); 3] = [
+const FILTERS: [(ChatFilter, &str, &str); 4] = [
     (ChatFilter::All, "All", "filter-all"),
     (ChatFilter::Unread, "Unread", "filter-unread"),
+    (ChatFilter::Favorites, "Favorites", "filter-favorites"),
     (ChatFilter::Groups, "Groups", "filter-groups"),
 ];
 
@@ -83,6 +99,15 @@ pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) 
     if s.filter == ChatFilter::Archived && !s.search_active {
         return sidebar
             .child(archived_header(t))
+            .child(el().w_full().h(1.0).fill(t.separator))
+            .child(body);
+    }
+    if s.filter == ChatFilter::Locked && !s.search_active {
+        if !s.locked_chats_accessible() {
+            return sidebar.child(locked_gate(s, t));
+        }
+        return sidebar
+            .child(locked_header(s, t))
             .child(el().w_full().h(1.0).fill(t.separator))
             .child(body);
     }
@@ -332,8 +357,13 @@ pub fn set_filter(s: &mut AppUiState, filter: ChatFilter) {
     if s.filter == filter {
         return;
     }
+    if filter != ChatFilter::Locked {
+        s.locked_chats_unlocked = false;
+        s.lock_gate_input = TextEdit::default();
+        s.lock_gate_error = None;
+    }
     s.filter = filter;
-    s.dispatch(UiCommand::LoadChats { filter });
+    s.dispatch(UiCommand::LoadChats { filter: s.filter.clone() });
 }
 
 fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
@@ -349,7 +379,8 @@ fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .w_full()
         .px(12.0)
         .pb(12.0)
-        .gap(6.0);
+        .gap(6.0)
+        .flex_wrap();
     for (filter, label, key) in FILTERS {
         let selected = s.filter == filter;
         let count = match filter {
@@ -382,7 +413,7 @@ fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .hover(if selected { fill } else { t.tok.hover })
             .press(t.tok.press)
             .press_on_down()
-            .on_press(move |s: &mut AppUiState| set_filter(s, filter))
+            .on_press(move |s: &mut AppUiState| set_filter(s, filter.clone()))
             .child(text(label).font(typo::LABEL).color(ink));
         if let Some(n) = count {
             let badge_fill = if selected { ink } else { t.accent };
@@ -406,7 +437,164 @@ fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
         }
         strip = strip.child(pill);
     }
+    for label in &s.labels {
+        let filter = ChatFilter::Label(label.id.clone());
+        let selected = s.filter == filter;
+        let (fill, ink, edge) = if selected {
+            let fill = pill_selected_fill(t);
+            (fill, pill_selected_ink(t), fill)
+        } else {
+            (t.sidebar, t.text_secondary, t.separator)
+        };
+        let id = label.id.clone();
+        let pill = row()
+            .key(format!("filter-label-{}", label.id))
+            .role("tab")
+            .label(label.name.clone())
+            .focusable(true)
+            .h(30.0)
+            .px(10.0)
+            .gap(6.0)
+            .center_y()
+            .radius(15.0)
+            .fill(fill)
+            .border(1.0, edge)
+            .cursor(rune::Cursor::Pointer)
+            .hover(if selected { fill } else { t.tok.hover })
+            .press(t.tok.press)
+            .press_on_down()
+            .on_press(move |s: &mut AppUiState| set_filter(s, ChatFilter::Label(id.clone())))
+            .child(
+                el().size(8.0, 8.0)
+                    .radius(4.0)
+                    .fill(label_color(t, label.color)),
+            )
+            .child(text(label.name.clone()).font(typo::LABEL).color(ink));
+        strip = strip.child(pill);
+    }
+    let manage = IconButton::new(&LABELS)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Manage labels")
+        .help("Manage labels")
+        .on_press(|s: &mut AppUiState| open_manage_labels(s))
+        .build(&t.kit);
+    strip = strip.child(el().key("manage-labels").child(manage));
     strip
+}
+
+fn locked_header(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let k = &t.kit;
+    let back = IconButton::new(&BACK_ICON)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Back to chats")
+        .help("Back to chats")
+        .on_press_tx(|s: &mut AppUiState, tx| {
+            tx.instant();
+            set_filter(s, ChatFilter::All);
+        })
+        .build(k);
+    let mut header = row()
+        .key("locked-header")
+        .w_full()
+        .h(52.0)
+        .pl(12.0)
+        .pr(12.0)
+        .gap(8.0)
+        .center_y()
+        .child(el().key("locked-back").child(back))
+        .child(
+            text("Locked chats")
+                .font(typo::HEADING)
+                .color(t.text)
+                .grow(1.0),
+        )
+        .child(
+            el().key("locked-passcode").child(
+                Button::new("Passcode…")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(open_passcode_dialog)
+                    .build(k),
+            ),
+        );
+    if s.has_chat_lock_passcode() {
+        header = header.child(
+            el().key("locked-lock-again").child(
+                Button::new("Lock again")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(|s: &mut AppUiState| {
+                        s.locked_chats_unlocked = false;
+                        s.lock_gate_input = TextEdit::default();
+                        s.lock_gate_error = None;
+                    })
+                    .build(k),
+            ),
+        );
+    }
+    header
+}
+
+fn locked_gate(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let k = &t.kit;
+    let input = TextInput::new(&s.lock_gate_input)
+        .placeholder("Passcode")
+        .label("Locked chats passcode")
+        .secure()
+        .plain()
+        .text_style(typo::UI)
+        .width(None)
+        .on_edit(|s: &mut AppUiState| &mut s.lock_gate_input)
+        .on_submit(|s: &mut AppUiState, _tx| unlock_locked_chats(s))
+        .build(k);
+    let mut content = col()
+        .key("locked-gate")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(24.0)
+        .py(32.0)
+        .gap(12.0)
+        .items_center()
+        .child(
+            el().size(52.0, 52.0)
+                .radius(26.0)
+                .center()
+                .fill(t.accent.alpha(0.14))
+                .child(icon(&LOCK, 24.0).color(t.accent)),
+        )
+        .child(text("Locked chats").font(typo::HEADING).color(t.text))
+        .child(
+            text("Enter your passcode to view locked chats on this computer.")
+                .font(typo::UI)
+                .color(t.text_secondary)
+                .wrap()
+                .align(rune::Align::Center),
+        )
+        .child(el().key("locked-gate-input").w_full().child(input));
+    if let Some(error) = &s.lock_gate_error {
+        content = content.child(
+            text(error.clone())
+                .key("locked-gate-error")
+                .font(typo::CAPTION)
+                .color(t.danger),
+        );
+    }
+    content
+        .child(
+            el().key("locked-gate-unlock").child(
+                Button::new("Unlock")
+                    .variant(ButtonVariant::Submit)
+                    .on_press(unlock_locked_chats)
+                    .build(k),
+            ),
+        )
+        .child(
+            el().key("locked-gate-back").child(
+                Button::new("Back to chats")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut AppUiState| set_filter(s, ChatFilter::All))
+                    .build(k),
+            ),
+        )
 }
 
 fn archived_header(t: &WhatsAppTheme) -> El {
@@ -431,18 +619,68 @@ fn archived_header(t: &WhatsAppTheme) -> El {
         .child(text("Archived").font(typo::HEADING).color(t.text))
 }
 
+fn locked_entry(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
+    if s.filter != ChatFilter::All {
+        return None;
+    }
+    let locked = s.chats.iter().filter(|c| c.locked).count();
+    if locked == 0 {
+        return None;
+    }
+    let line = row()
+        .w_full()
+        .h(50.0)
+        .px(8.0)
+        .gap(12.0)
+        .center_y()
+        .radius(10.0)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .child(
+            el().size(AVATAR, 26.0)
+                .center()
+                .child(icon(&LOCK, 22.0).color(t.accent)),
+        )
+        .child(
+            text(format!("Locked chats ({locked})"))
+                .font(typo::ROW_TITLE)
+                .color(t.text)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        );
+    Some(
+        el().key("locked-entry")
+            .role("button")
+            .label(format!("Locked chats, {locked} locked"))
+            .focusable(true)
+            .press_on_return()
+            .press_on_down()
+            .cursor(rune::Cursor::Pointer)
+            .w_full()
+            .h(56.0)
+            .px(10.0)
+            .center_y()
+            .child(line)
+            .on_press_tx(|s: &mut AppUiState, tx| {
+                tx.instant();
+                set_filter(s, ChatFilter::Locked);
+            }),
+    )
+}
+
 fn archived_entry(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
     if s.filter != ChatFilter::All {
         return None;
     }
-    let archived = s.chats.iter().filter(|c| c.archived).count();
+    let archived = s.chats.iter().filter(|c| c.archived && !c.locked).count();
     if archived == 0 {
         return None;
     }
     let unread = s
         .chats
         .iter()
-        .filter(|c| c.archived && c.unread_count > 0)
+        .filter(|c| c.archived && !c.locked && c.unread_count > 0)
         .count();
     let mut line = row()
         .w_full()
@@ -522,6 +760,7 @@ pub fn visible_chat_indices(s: &AppUiState) -> Vec<usize> {
             s.filter.matches(chat)
                 || (s.filter == ChatFilter::Unread
                     && !chat.archived
+                    && !chat.locked
                     && s.active_chat.as_ref() == Some(&chat.id))
         })
         .collect();
@@ -534,13 +773,22 @@ pub fn visible_chat_indices(s: &AppUiState) -> Vec<usize> {
 fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
     let order = visible_chat_indices(s);
     let archived = archived_entry(s, t);
-    if order.is_empty() && archived.is_none() {
+    let locked = locked_entry(s, t);
+    if order.is_empty() && archived.is_none() && locked.is_none() {
         return empty_state(s, t);
     }
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     s.chats_version.hash(&mut hasher);
-    (s.filter as u8).hash(&mut hasher);
+    s.filter.discriminant().hash(&mut hasher);
+    if let ChatFilter::Label(id) = &s.filter {
+        id.hash(&mut hasher);
+    }
+    for label in &s.labels {
+        label.id.hash(&mut hasher);
+        label.name.hash(&mut hasher);
+        label.color.hash(&mut hasher);
+    }
     if s.filter == ChatFilter::Unread {
         s.active_chat.hash(&mut hasher);
     }
@@ -559,6 +807,7 @@ fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        .children(locked)
         .children(archived)
         .child(
             col()
@@ -612,6 +861,14 @@ fn chat_row_version(
     chat.unread_count.hash(&mut h);
     chat.pinned.hash(&mut h);
     chat.is_muted(now).hash(&mut h);
+    chat.favorite.hash(&mut h);
+    chat.locked.hash(&mut h);
+    chat.label_ids.hash(&mut h);
+    for label in &s.labels {
+        label.id.hash(&mut h);
+        label.name.hash(&mut h);
+        label.color.hash(&mut h);
+    }
     chat.typing_users.hash(&mut h);
     let is_active = s.active_chat.as_ref() == Some(&chat.id);
     is_active.hash(&mut h);
@@ -632,7 +889,7 @@ pub(crate) fn chat_row_key(chat: &ChatSummary) -> String {
 }
 
 fn empty_state(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let (title, detail) = match (&s.connection, s.filter) {
+    let (title, detail) = match (&s.connection, &s.filter) {
         (ConnectionState::Syncing { .. } | ConnectionState::Connecting, ChatFilter::All) => (
             "Loading your chats",
             "Messages appear here as your phone syncs.",
@@ -643,6 +900,15 @@ fn empty_state(s: &AppUiState, t: &WhatsAppTheme) -> El {
         (_, ChatFilter::Archived) => (
             "No archived chats",
             "Archive a chat to keep it out of the way.",
+        ),
+        (_, ChatFilter::Favorites) => (
+            "No favorite chats",
+            "Add a chat to favorites from its menu.",
+        ),
+        (_, ChatFilter::Locked) => ("No locked chats", "Lock a chat to hide it here."),
+        (_, ChatFilter::Label(_)) => (
+            "No chats in this list",
+            "Assign this label from a chat's menu.",
         ),
     };
     col()
@@ -673,7 +939,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
     } else {
         t.text_secondary
     };
-    let top = row()
+    let mut top = row()
         .w_full()
         .min_w(0.0)
         .gap(8.0)
@@ -690,16 +956,36 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
                 .shrink()
                 .min_w(0.0)
                 .truncate(),
-        )
-        .child(
-            text(short_timestamp(chat.last_message_ts, now))
-                .font(if unread {
-                    typo::META_STRONG
-                } else {
-                    typo::META
-                })
-                .color(time_color),
         );
+    for label in s
+        .labels
+        .iter()
+        .filter(|label| chat.label_ids.contains(&label.id))
+        .take(3)
+    {
+        top = top.child(
+            el().size(7.0, 7.0)
+                .radius(3.5)
+                .fill(label_color(t, label.color))
+                .help(label.name.clone()),
+        );
+    }
+    if chat.favorite {
+        top = top.child(
+            icon(&glyphs::STAR_FILLED, 13.0)
+                .color(t.accent)
+                .help("Favorite"),
+        );
+    }
+    top = top.child(
+        text(short_timestamp(chat.last_message_ts, now))
+            .font(if unread {
+                typo::META_STRONG
+            } else {
+                typo::META
+            })
+            .color(time_color),
+    );
 
     let draft = if selected {
         (s.editing_message.is_none() && !s.composer_draft.text.trim().is_empty())
@@ -924,6 +1210,9 @@ mod tests {
             ephemeral_expiration: 0,
             pinned_message_id: None,
             pinned_until: None,
+            favorite: false,
+            locked: false,
+            label_ids: Vec::new(),
         }
     }
 

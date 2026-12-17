@@ -375,6 +375,9 @@ mod tests {
                 membership_approval: false,
                 member_add_mode_all: false,
                 invite_link: None,
+                is_community: false,
+                is_announcement_group: false,
+                linked_parent_id: None,
             },
         );
         let receipts = vec![MessageReceiptEntry {

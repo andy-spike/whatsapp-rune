@@ -4432,6 +4432,9 @@ mod tests {
             membership_approval: false,
             member_add_mode_all: false,
             invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
         };
         store.upsert_contact(&contact).unwrap();
         store.upsert_group(&group).unwrap();
@@ -5472,6 +5475,9 @@ mod tests {
             membership_approval: false,
             member_add_mode_all: false,
             invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
         };
         store
             .upsert_group(&group("g1", "Zebra", &["u", "other"]))

@@ -7,8 +7,8 @@ use crate::ui::nav_rail;
 use crate::ui::state::{AppUiState, NavSection};
 pub use crate::ui::nav_rail::NAV_RAIL_WIDTH;
 use crate::ui::{
-    chat, composer, contacts, gallery, group_admin, info_drawer, labels, linking, media, menus,
-    profile, rich_cards, search, settings, sidebar, starred,
+    chat, communities, composer, contacts, gallery, group_admin, info_drawer, labels, linking,
+    media, menus, profile, rich_cards, search, settings, sidebar, starred,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -171,6 +171,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     group_admin::overlays(s, t, &mut layer);
     profile::own_profile_overlay(s, t, &mut layer);
     labels::overlays(s, t, &mut layer);
+    communities::overlays(s, t, &mut layer);
 
     col()
         .key("root")
@@ -211,6 +212,10 @@ fn linking_screen(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) ->
 }
 
 fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut Vec<El>) -> El {
+    let center_content = match s.nav_section {
+        NavSection::Communities => communities::community_detail_view(s, t, cx),
+        _ => chat::chat_pane_view(s, t, cx, layer),
+    };
     let mut center = col()
         .key(DROP_ZONE_KEY)
         .grow(1.0)
@@ -218,8 +223,8 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
         .min_w(0.0)
         .h_full()
         .min_h(0.0)
-        .child(chat::chat_pane_view(s, t, cx, layer));
-    if s.active_chat.is_some() {
+        .child(center_content);
+    if s.active_chat.is_some() && s.nav_section != NavSection::Communities {
         center =
             center.on_drop_files(|s: &mut AppUiState, paths, _tx| send_dropped_files(s, paths));
     }
@@ -229,6 +234,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
     let side_w = sidebar_width(preferred, win_w);
     let sidebar_content = match s.nav_section {
         NavSection::Chats => sidebar::sidebar_view(s, t, cx),
+        NavSection::Communities => communities::communities_sidebar_view(s, t, cx),
         _ => nav_rail::section_view(s, t),
     };
     let mut shell = row()
@@ -314,6 +320,9 @@ fn toggle_switcher(s: &mut AppUiState) {
 }
 
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
+    if communities::close_topmost_overlay(s) {
+        return true;
+    }
     if s.own_profile_open {
         profile::close(s);
     } else if s.passcode_dialog.is_some() {
@@ -690,8 +699,14 @@ mod tests {
         click(&mut rt, "nav-status");
         assert!(has(&rt, "nav-section-status"));
         click(&mut rt, "nav-communities");
-        assert!(has(&rt, "nav-section-communities"));
-        click(&mut rt, "nav-section-back");
+        assert_eq!(rt.state.nav_section, NavSection::Communities);
+        assert!(has(&rt, "communities-sidebar"));
+        assert!(has(&rt, "community-empty"));
+        assert!(
+            rt.state
+                .dispatched_commands
+                .contains(&UiCommand::LoadCommunities)
+        );
         click(&mut rt, "nav-starred");
         assert!(rt.state.starred_open && has(&rt, "starred-dialog"));
         key(&mut rt, Key::Escape, Mods::default());

@@ -1105,6 +1105,40 @@ impl ContactInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunitySubgroup {
+    pub id: ChatId,
+    pub subject: String,
+    pub description: Option<String>,
+    pub is_announcement: bool,
+    pub is_general: bool,
+    pub is_member: bool,
+    pub participant_count: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunitySummary {
+    pub id: ChatId,
+    pub subject: String,
+    pub description: Option<String>,
+    pub avatar_path: Option<PathBuf>,
+    pub announcement_chat_id: Option<ChatId>,
+    pub is_admin: bool,
+    pub subgroups: Vec<CommunitySubgroup>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentItem {
+    pub id: MessageId,
+    pub chat_id: ChatId,
+    pub parent_message_id: MessageId,
+    pub sender_id: UserId,
+    pub sender_name: String,
+    pub outgoing: bool,
+    pub timestamp: i64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupParticipant {
     pub id: UserId,
     pub name: Option<String>,
@@ -1133,6 +1167,12 @@ pub struct GroupInfo {
     pub member_add_mode_all: bool,
     #[serde(default)]
     pub invite_link: Option<String>,
+    #[serde(default)]
+    pub is_community: bool,
+    #[serde(default)]
+    pub is_announcement_group: bool,
+    #[serde(default)]
+    pub linked_parent_id: Option<ChatId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1532,6 +1572,25 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn group_info_stored_before_community_flags_still_loads() {
+        let json = r#"{"id":"1203630000@g.us","subject":"Book club","description":"Reading together","owner":null,"created_at":null,"participants":[],"admins_only":false,"ephemeral_expiration":0,"locked":false,"membership_approval":false,"member_add_mode_all":false,"invite_link":null}"#;
+        let group: super::GroupInfo = serde_json::from_str(json).unwrap();
+        assert!(!group.is_community);
+        assert!(!group.is_announcement_group);
+        assert_eq!(group.linked_parent_id, None);
+        let parent = super::ChatId::new("1203630001@g.us");
+        let updated = super::GroupInfo {
+            is_announcement_group: true,
+            linked_parent_id: Some(parent.clone()),
+            ..group
+        };
+        let encoded = serde_json::to_string(&updated).unwrap();
+        let restored: super::GroupInfo = serde_json::from_str(&encoded).unwrap();
+        assert!(restored.is_announcement_group);
+        assert_eq!(restored.linked_parent_id, Some(parent));
     }
 
     #[test]

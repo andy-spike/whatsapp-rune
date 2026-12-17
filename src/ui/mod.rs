@@ -1,4 +1,5 @@
 pub mod chat;
+pub mod communities;
 pub mod composer;
 pub mod contacts;
 pub mod format;

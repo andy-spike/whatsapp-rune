@@ -21,7 +21,7 @@ use super::core::{ChatFlags, Core, PendingAction, now, set_last};
 use super::jid;
 use crate::bridge::BackendEvent;
 use crate::domain::{
-    AuthPrompt, ChatId, ChatKind, ChatLabel, ChatSummary, ConnectionState, EventRsvp,
+    AuthPrompt, ChatId, ChatKind, ChatLabel, ChatSummary, CommentItem, ConnectionState, EventRsvp,
     EventRsvpStatus, GroupParticipant, MessageId, Mention, MessageItem, MessageKind,
     NotificationPayload, PollOption, PollVote, PresenceState, QuotedMessage, Reaction,
     ReceiptState, UserId,
@@ -1363,6 +1363,12 @@ fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> 
     let (ts, recovered, recent_recovered) = resolve_inbound_timestamp(inbound);
     let effective_live = live && (!recovered || recent_recovered);
     let wire = source.sender.to_non_ad_string();
+    if let Some(target) = inbound.comment_target.as_deref()
+        && let Some(parent) = target.id.as_deref().filter(|id| !id.is_empty())
+    {
+        ingest_comment(core, inbound, &chat, &author, parent, ts);
+        return None;
+    }
     if let Some(secret) = convert::message_secret(&inbound.message) {
         let _ = core.checked(core.store.set_message_secret(&chat, &id, &secret));
     }
@@ -1445,6 +1451,54 @@ fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> 
             None
         }
         Content::Ignore => None,
+    }
+}
+
+fn ingest_comment(
+    core: &Core,
+    inbound: &InboundMessage,
+    chat: &ChatId,
+    author: &Author,
+    parent: &str,
+    ts: i64,
+) {
+    let Content::Message { kind, .. } = convert::classify(&inbound.message) else {
+        return;
+    };
+    let text = match &kind {
+        MessageKind::Text(body) => body.trim().to_owned(),
+        _ => kind.searchable_text().unwrap_or_else(|| kind.preview()),
+    };
+    if text.trim().is_empty() {
+        return;
+    }
+    let parent_message_id = MessageId::new(parent);
+    let name = sender_name(
+        core,
+        &author.id,
+        author.from_me,
+        inbound.info.push_name.as_str(),
+    );
+    let comment = CommentItem {
+        id: MessageId::new(inbound.info.id.as_str()),
+        chat_id: chat.clone(),
+        parent_message_id: parent_message_id.clone(),
+        sender_id: UserId::new(author.id.as_str()),
+        sender_name: name,
+        outgoing: author.from_me,
+        timestamp: ts,
+        text,
+    };
+    if core.upsert_comment(comment) {
+        core.emit(BackendEvent::MessageCommentsLoaded {
+            chat: chat.clone(),
+            parent_message_id: parent_message_id.clone(),
+            comments: core.comments(chat, &parent_message_id),
+        });
+        core.emit(BackendEvent::CommentCountsUpdated {
+            chat: chat.clone(),
+            counts: core.comment_counts(chat),
+        });
     }
 }
 

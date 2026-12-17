@@ -897,6 +897,10 @@ impl Worker {
                 ));
                 self.tasks
                     .spawn(actions::sync_groups(self.core.clone(), client.clone()));
+                self.tasks.spawn(actions::load_communities(
+                    self.core.clone(),
+                    Some(client.clone()),
+                ));
                 if let Some(session) = &mut self.session
                     && !session.replayed_staged_notifications
                 {
@@ -1110,6 +1114,7 @@ impl Worker {
             UiCommand::OpenChat { chat } => {
                 let chat = core.resolve_merged(&chat);
                 self.open_chat = Some(chat.clone());
+                actions::load_comment_counts(&core, chat.clone());
                 if let Some(summary) = core.get_chat(&chat) {
                     core.emit_chat(summary);
                 }
@@ -1671,6 +1676,79 @@ impl Worker {
                     core, client, chat, user, approve,
                 ));
             }
+            UiCommand::LoadCommunities => {
+                self.tasks
+                    .spawn(actions::load_communities(core, client));
+            }
+            UiCommand::LoadCommunitySubgroups { community } => {
+                self.tasks.spawn(actions::load_community_subgroups(
+                    core, client, community,
+                ));
+            }
+            UiCommand::CreateCommunity {
+                name,
+                description,
+                create_general_chat,
+            } => {
+                self.tasks.spawn(actions::create_community(
+                    core,
+                    client,
+                    name,
+                    description,
+                    create_general_chat,
+                ));
+            }
+            UiCommand::DeactivateCommunity { community } => {
+                self.tasks
+                    .spawn(actions::deactivate_community(core, client, community));
+            }
+            UiCommand::CreateCommunitySubgroup {
+                community,
+                name,
+                participants,
+            } => {
+                self.tasks.spawn(actions::create_community_subgroup(
+                    core,
+                    client,
+                    community,
+                    name,
+                    participants,
+                ));
+            }
+            UiCommand::LinkCommunitySubgroup { community, subgroup } => {
+                self.tasks.spawn(actions::link_community_subgroup(
+                    core, client, community, subgroup,
+                ));
+            }
+            UiCommand::UnlinkCommunitySubgroup { community, subgroup } => {
+                self.tasks.spawn(actions::unlink_community_subgroup(
+                    core, client, community, subgroup,
+                ));
+            }
+            UiCommand::JoinCommunitySubgroup { community, subgroup } => {
+                self.tasks.spawn(actions::join_community_subgroup(
+                    core, client, community, subgroup,
+                ));
+            }
+            UiCommand::LoadMessageComments {
+                chat,
+                parent_message_id,
+            } => {
+                self.spawn_blocking_read(move || {
+                    actions::load_message_comments(&core, chat, parent_message_id);
+                });
+            }
+            UiCommand::SendMessageComment {
+                chat,
+                parent_message_id,
+                text,
+            } => self.enqueue(actions::send_message_comment(
+                core,
+                client,
+                chat,
+                parent_message_id,
+                text,
+            )),
             UiCommand::FetchFullAvatar { chat } => self.queue_avatar(chat, true, true),
             UiCommand::FetchContactInfo { user } => {
                 self.queue_avatar(ChatId::new(user.0.clone()), true, false);

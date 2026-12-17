@@ -1,4 +1,6 @@
+pub mod comments;
 pub mod sqlite;
+pub use comments::CommentCatalog;
 pub use sqlite::SqliteChatStore;
 
 use std::collections::HashMap;

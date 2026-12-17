@@ -11,11 +11,11 @@ use whatsapp_rust::Jid;
 use super::jid::{self, LidMap};
 use crate::bridge::{BackendEvent, EventSink};
 use crate::domain::{
-    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, MessageId,
-    MessageItem, PresenceState, PrivacySettings, ReceiptState, StickerEntry, UserId,
+    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatLabel, ChatSummary, CommentItem, ContactInfo,
+    MessageId, MessageItem, PresenceState, PrivacySettings, ReceiptState, StickerEntry, UserId,
 };
 use crate::media::StickerCatalog;
-use crate::storage::{ChatStore, StorageError};
+use crate::storage::{ChatStore, CommentCatalog, StorageError};
 
 const RECENT_JOIN_LIMIT: usize = 3;
 
@@ -195,6 +195,7 @@ pub struct Core {
     pub media_dir: PathBuf,
     pub cache_dir: PathBuf,
     sticker_catalog: Mutex<StickerCatalog>,
+    comment_catalog: Mutex<CommentCatalog>,
     storage_failures: std::sync::atomic::AtomicU64,
     settings: Mutex<AppSettings>,
     privacy: Mutex<PrivacySettings>,
@@ -243,12 +244,14 @@ impl Core {
             }
         };
         let sticker_catalog = StickerCatalog::load(&media_cache_dir);
+        let comment_catalog = CommentCatalog::load(&media_cache_dir);
         Self {
             store,
             sink,
             media_dir: media_cache_dir.join("wa"),
             cache_dir: media_cache_dir,
             sticker_catalog: Mutex::new(sticker_catalog),
+            comment_catalog: Mutex::new(comment_catalog),
             storage_failures: std::sync::atomic::AtomicU64::new(0),
             settings: Mutex::new(settings),
             privacy: Mutex::default(),
@@ -301,6 +304,40 @@ impl Core {
         };
         self.emit(BackendEvent::StickersLoaded(entries));
         true
+    }
+
+    pub fn upsert_comment(&self, comment: CommentItem) -> bool {
+        let mut catalog = lock(&self.comment_catalog);
+        let changed = catalog.upsert_comment(comment);
+        if changed && let Err(error) = catalog.save(&self.cache_dir) {
+            tracing::warn!(%error, "could not save the comment catalog");
+        }
+        changed
+    }
+
+    pub fn comments(&self, chat: &ChatId, parent: &MessageId) -> Vec<CommentItem> {
+        lock(&self.comment_catalog).comments(chat, parent)
+    }
+
+    pub fn comment_counts(&self, chat: &ChatId) -> Vec<(MessageId, usize)> {
+        lock(&self.comment_catalog).counts(chat)
+    }
+
+    pub fn remove_chat_comments(&self, chat: &ChatId) {
+        let changed = {
+            let mut catalog = lock(&self.comment_catalog);
+            let changed = catalog.remove_chat(chat);
+            if changed && let Err(error) = catalog.save(&self.cache_dir) {
+                tracing::warn!(%error, "could not save the comment catalog");
+            }
+            changed
+        };
+        if changed {
+            self.emit(BackendEvent::CommentCountsUpdated {
+                chat: chat.clone(),
+                counts: Vec::new(),
+            });
+        }
     }
 
     pub fn storage_failures(&self) -> u64 {
@@ -433,6 +470,9 @@ impl Core {
         lock(&self.ephemeral).remove_chat(chat);
         lock(&self.pending_reads).remove(chat);
         lock(&self.pending_unreads).remove(chat);
+        if removed {
+            self.remove_chat_comments(chat);
+        }
         removed
     }
 
@@ -1313,6 +1353,9 @@ impl Core {
         lock(&self.pending_reads).clear();
         lock(&self.pending_unreads).clear();
         lock(&self.ephemeral).clear();
+        lock(&self.community_parents).clear();
+        lock(&self.comment_catalog).threads.clear();
+        CommentCatalog::wipe(&self.cache_dir);
         *lock(&self.privacy) = PrivacySettings::default();
         self.reset_linking();
     }

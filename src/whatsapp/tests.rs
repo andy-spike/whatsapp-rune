@@ -886,7 +886,13 @@ impl Rig {
     fn new() -> Self {
         let store = Arc::new(MemStore::default());
         let (app, worker) = bridge::channel(None);
-        let dir = std::env::temp_dir().join("whatsapp-rune-test-media");
+        static NEXT_DIR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "whatsapp-rune-test-media-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
         let core = Arc::new(Core::new(store.clone(), worker.sink(), dir));
         core.set_own(jid::parse("15559999999@s.whatsapp.net").as_ref(), None);
         Self { core, store, app }
@@ -1835,6 +1841,9 @@ fn group_ticks_turn_blue_only_when_everyone_read() {
             membership_approval: false,
             member_add_mode_all: false,
             invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
         })
         .unwrap();
     let ids = [MessageId::new("M1")];
@@ -2239,6 +2248,102 @@ fn durability_hook_persists_once_and_announces_on_live_batch() {
             .iter()
             .any(|e| matches!(e, BackendEvent::Notify(n) if n.message_id.as_str() == "d1"))
     );
+}
+
+#[test]
+fn announcement_comments_attach_to_parent_and_stay_out_of_main_timeline() {
+    use whatsapp_rust::types::events::{BatchOrigin, InboundMessage, MessageBatch};
+
+    let rig = Rig::new();
+    rig.receive(from("POST1", GROUP, ANA), wa::Message::text("Community post"));
+    let _ = rig.events();
+    let source = MessageSource {
+        chat: jid::parse(GROUP).unwrap(),
+        sender: jid::parse(BOB).unwrap(),
+        is_group: true,
+        ..MessageSource::default()
+    };
+    let info = MessageInfo {
+        source,
+        id: "C1".into(),
+        push_name: "Bob".into(),
+        ..MessageInfo::default()
+    };
+    let mut parent_key = wa::MessageKey::default();
+    parent_key.id = Some("POST1".into());
+    let inbound = InboundMessage::builder()
+        .message(Arc::new(wa::Message::text("Nice post!")))
+        .info(Arc::new(info))
+        .comment_target(Box::new(parent_key))
+        .build();
+    let event = Event::Messages(
+        MessageBatch::builder()
+            .messages(Arc::from(vec![inbound.clone()]))
+            .origin(BatchOrigin::Live)
+            .build(),
+    );
+    ingest::handle(&rig.core, &event);
+    let chat = ChatId::new(GROUP);
+    let parent = MessageId::new("POST1");
+    assert!(rig.stored(GROUP, "C1").is_none());
+    assert_eq!(rig.store.list_messages(&chat, None, 10).unwrap().len(), 1);
+    let comments = rig.core.comments(&chat, &parent);
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].text, "Nice post!");
+    assert_eq!(comments[0].sender_name, "Bob");
+    assert!(!comments[0].outgoing);
+    assert_eq!(comments[0].parent_message_id, parent);
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::MessageCommentsLoaded {
+            chat: event_chat,
+            parent_message_id,
+            comments,
+        } if event_chat == &chat && parent_message_id == &parent && comments.len() == 1
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::CommentCountsUpdated { chat: event_chat, counts }
+            if event_chat == &chat && counts == &vec![(parent.clone(), 1)]
+    )));
+    assert_eq!(rig.chat(GROUP).unread_count, 1);
+    assert_eq!(rig.chat(GROUP).last_message_preview, "Community post");
+
+    let duplicate = Event::Messages(
+        MessageBatch::builder()
+            .messages(Arc::from(vec![inbound]))
+            .origin(BatchOrigin::Live)
+            .build(),
+    );
+    ingest::handle(&rig.core, &duplicate);
+    assert_eq!(rig.core.comments(&chat, &parent).len(), 1);
+    assert!(!rig.events().iter().any(|event| matches!(
+        event,
+        BackendEvent::MessageCommentsLoaded { .. }
+    )));
+}
+
+#[tokio::test]
+async fn offline_comment_send_reports_clean_error_and_persists_nothing() {
+    let rig = Rig::new();
+    rig.receive(from("POST1", GROUP, ANA), wa::Message::text("Community post"));
+    let _ = rig.events();
+    let chat = ChatId::new(GROUP);
+    let parent = MessageId::new("POST1");
+    actions::send_message_comment(
+        rig.core.clone(),
+        None,
+        chat.clone(),
+        parent.clone(),
+        "Nice post!".into(),
+    )
+    .await;
+    assert!(rig.events().iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("Not connected")
+    )));
+    assert!(rig.core.comments(&chat, &parent).is_empty());
 }
 
 #[test]
@@ -3488,6 +3593,9 @@ fn load_message_info_resolves_group_participant_and_contact_names() {
             membership_approval: false,
             member_add_mode_all: false,
             invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
         })
         .unwrap();
     let grouped = outgoing::text(&rig.core, &group, "hi team".into(), None, Vec::new()).unwrap();
@@ -3589,6 +3697,9 @@ fn group_settings_and_participant_notifications_update_cached_metadata() {
             membership_approval: false,
             member_add_mode_all: false,
             invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
         })
         .unwrap();
     let update = |action: GroupNotificationAction| {

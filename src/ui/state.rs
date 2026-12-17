@@ -6,10 +6,11 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
-    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatLabel, ChatSummary, ConnectionState,
-    ContactInfo, GroupInfo, GroupJoinRequest, MediaStatus, Mention, MessageId, MessageItem,
-    MessageKind, MessageReceiptEntry, OwnProfile, PresenceState, PrivacySettings, QuotedMessage,
-    SearchHit, SearchMediaFilter, StickerEntry, TextStatusDuration, UserId,
+    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatLabel, ChatSummary, CommentItem,
+    CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, GroupInfo,
+    GroupJoinRequest, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
+    MessageReceiptEntry, OwnProfile, PresenceState, PrivacySettings, QuotedMessage, SearchHit,
+    SearchMediaFilter, StickerEntry, TextStatusDuration, UserId,
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
@@ -265,6 +266,32 @@ pub struct AddParticipantsDialogState {
     pub selected: HashSet<UserId>,
 }
 
+pub struct CreateCommunityDialogState {
+    pub name: TextEdit,
+    pub description: TextEdit,
+    pub create_general_chat: bool,
+}
+
+pub struct CreateSubgroupDialogState {
+    pub community: ChatId,
+    pub name: TextEdit,
+    pub query: TextEdit,
+    pub selected: HashSet<UserId>,
+}
+
+pub struct LinkSubgroupDialogState {
+    pub community: ChatId,
+}
+
+pub struct CommentsDialogState {
+    pub chat: ChatId,
+    pub parent_message_id: MessageId,
+    pub parent_preview: String,
+    pub comments: Vec<CommentItem>,
+    pub input: TextEdit,
+    pub loading: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasscodeDialogMode {
     Set,
@@ -364,6 +391,16 @@ pub struct AppUiState {
     pub new_chat_query: TextEdit,
     pub create_group_dialog: Option<CreateGroupDialogState>,
     pub join_group_dialog: Option<JoinGroupDialogState>,
+    pub communities: Vec<CommunitySummary>,
+    pub communities_loaded: bool,
+    pub selected_community: Option<ChatId>,
+    pub community_subgroups: HashMap<ChatId, Vec<CommunitySubgroup>>,
+    pub create_community_dialog: Option<CreateCommunityDialogState>,
+    pub confirm_deactivate_community: Option<ChatId>,
+    pub create_subgroup_dialog: Option<CreateSubgroupDialogState>,
+    pub link_subgroup_dialog: Option<LinkSubgroupDialogState>,
+    pub comments_dialog: Option<CommentsDialogState>,
+    pub comment_counts: HashMap<(ChatId, MessageId), usize>,
     pub starred_open: bool,
     pub starred_chat: Option<ChatId>,
     pub starred_messages: Vec<MessageItem>,
@@ -545,6 +582,16 @@ impl Default for AppUiState {
             new_chat_query: TextEdit::default(),
             create_group_dialog: None,
             join_group_dialog: None,
+            communities: Vec::new(),
+            communities_loaded: false,
+            selected_community: None,
+            community_subgroups: HashMap::new(),
+            create_community_dialog: None,
+            confirm_deactivate_community: None,
+            create_subgroup_dialog: None,
+            link_subgroup_dialog: None,
+            comments_dialog: None,
+            comment_counts: HashMap::new(),
             starred_open: false,
             starred_chat: None,
             starred_messages: Vec::new(),
@@ -1580,6 +1627,11 @@ impl AppUiState {
             || self.create_contact_dialog.is_some()
             || self.create_group_dialog.is_some()
             || self.join_group_dialog.is_some()
+            || self.create_community_dialog.is_some()
+            || self.confirm_deactivate_community.is_some()
+            || self.create_subgroup_dialog.is_some()
+            || self.link_subgroup_dialog.is_some()
+            || self.comments_dialog.is_some()
             || self.add_participants_dialog.is_some()
             || self.confirm_leave_group.is_some()
             || self.participant_menu.is_some()
@@ -1758,6 +1810,9 @@ impl AppUiState {
 
     pub fn nav_to(&mut self, section: NavSection) {
         self.nav_section = section;
+        if section == NavSection::Communities {
+            self.dispatch(UiCommand::LoadCommunities);
+        }
     }
 
     pub fn go_to_chats(&mut self) {
@@ -1781,6 +1836,201 @@ impl AppUiState {
         };
         self.filter = filter.clone();
         self.dispatch(UiCommand::LoadChats { filter });
+    }
+
+    pub fn select_community(&mut self, community: ChatId) {
+        self.selected_community = Some(community.clone());
+        self.dispatch(UiCommand::LoadCommunitySubgroups { community });
+    }
+
+    pub fn open_community_chat(&mut self, chat: ChatId) {
+        self.nav_section = NavSection::Chats;
+        self.select_chat(chat);
+    }
+
+    pub fn open_create_community(&mut self) {
+        let mut name = TextEdit::default();
+        name.focused = true;
+        self.create_community_dialog = Some(CreateCommunityDialogState {
+            name,
+            description: TextEdit::default(),
+            create_general_chat: true,
+        });
+    }
+
+    pub fn close_create_community(&mut self) {
+        self.create_community_dialog = None;
+    }
+
+    pub fn submit_create_community(&mut self) {
+        let Some(dialog) = self.create_community_dialog.as_ref() else {
+            return;
+        };
+        let name = dialog.name.text.trim().to_owned();
+        if name.is_empty() {
+            self.push_toast("Enter a community name", true);
+            return;
+        }
+        let description = {
+            let trimmed = dialog.description.text.trim().to_owned();
+            (!trimmed.is_empty()).then_some(trimmed)
+        };
+        let create_general_chat = dialog.create_general_chat;
+        self.create_community_dialog = None;
+        self.dispatch(UiCommand::CreateCommunity {
+            name,
+            description,
+            create_general_chat,
+        });
+    }
+
+    pub fn request_deactivate_community(&mut self, community: ChatId) {
+        self.confirm_deactivate_community = Some(community);
+    }
+
+    pub fn cancel_deactivate_community(&mut self) {
+        self.confirm_deactivate_community = None;
+    }
+
+    pub fn confirm_deactivate_community(&mut self) {
+        let Some(community) = self.confirm_deactivate_community.take() else {
+            return;
+        };
+        if self.selected_community.as_ref() == Some(&community) {
+            self.selected_community = None;
+        }
+        self.community_subgroups.remove(&community);
+        self.dispatch(UiCommand::DeactivateCommunity { community });
+    }
+
+    pub fn open_create_subgroup(&mut self, community: ChatId) {
+        let mut name = TextEdit::default();
+        name.focused = true;
+        self.create_subgroup_dialog = Some(CreateSubgroupDialogState {
+            community,
+            name,
+            query: TextEdit::default(),
+            selected: HashSet::new(),
+        });
+        self.dispatch(UiCommand::LoadContacts);
+    }
+
+    pub fn close_create_subgroup(&mut self) {
+        self.create_subgroup_dialog = None;
+    }
+
+    pub fn submit_create_subgroup(&mut self) {
+        let Some(dialog) = self.create_subgroup_dialog.as_ref() else {
+            return;
+        };
+        let name = dialog.name.text.trim().to_owned();
+        if name.is_empty() {
+            self.push_toast("Enter a group name", true);
+            return;
+        }
+        let community = dialog.community.clone();
+        let mut participants: Vec<UserId> = self
+            .contact_directory
+            .iter()
+            .filter(|contact| dialog.selected.contains(&contact.id))
+            .map(|contact| contact.id.clone())
+            .collect();
+        let mut rest: Vec<UserId> = dialog
+            .selected
+            .iter()
+            .filter(|id| !participants.contains(id))
+            .cloned()
+            .collect();
+        rest.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        participants.extend(rest);
+        self.create_subgroup_dialog = None;
+        self.dispatch(UiCommand::CreateCommunitySubgroup {
+            community,
+            name,
+            participants,
+        });
+    }
+
+    pub fn open_link_subgroup(&mut self, community: ChatId) {
+        self.link_subgroup_dialog = Some(LinkSubgroupDialogState { community });
+    }
+
+    pub fn close_link_subgroup(&mut self) {
+        self.link_subgroup_dialog = None;
+    }
+
+    pub fn link_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
+        self.link_subgroup_dialog = None;
+        self.dispatch(UiCommand::LinkCommunitySubgroup { community, subgroup });
+    }
+
+    pub fn unlink_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
+        self.dispatch(UiCommand::UnlinkCommunitySubgroup { community, subgroup });
+    }
+
+    pub fn join_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
+        self.dispatch(UiCommand::JoinCommunitySubgroup { community, subgroup });
+    }
+
+    pub fn open_comments(&mut self, chat: ChatId, parent_message_id: MessageId) {
+        let parent_preview = self
+            .message(&chat, &parent_message_id)
+            .map(|message| message.kind.preview())
+            .unwrap_or_default();
+        let mut input = TextEdit::default();
+        input.focused = true;
+        self.comments_dialog = Some(CommentsDialogState {
+            chat: chat.clone(),
+            parent_message_id: parent_message_id.clone(),
+            parent_preview,
+            comments: Vec::new(),
+            input,
+            loading: true,
+        });
+        self.dispatch(UiCommand::LoadMessageComments {
+            chat,
+            parent_message_id,
+        });
+    }
+
+    pub fn close_comments_dialog(&mut self) {
+        self.comments_dialog = None;
+    }
+
+    pub fn submit_comment_dialog(&mut self) {
+        let Some(dialog) = self.comments_dialog.as_mut() else {
+            return;
+        };
+        let text = dialog.input.text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let chat = dialog.chat.clone();
+        let parent_message_id = dialog.parent_message_id.clone();
+        dialog.input = TextEdit::default();
+        dialog.input.focused = true;
+        self.dispatch(UiCommand::SendMessageComment {
+            chat,
+            parent_message_id,
+            text,
+        });
+    }
+
+    pub fn comment_count(&self, chat: &ChatId, message_id: &MessageId) -> usize {
+        self.comment_counts
+            .get(&(chat.clone(), message_id.clone()))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn is_announcement_chat(&self, chat: &ChatId) -> bool {
+        self.group_info
+            .get(chat)
+            .is_some_and(|group| group.is_announcement_group)
+            || self
+                .communities
+                .iter()
+                .any(|community| community.announcement_chat_id.as_ref() == Some(chat))
     }
 
     fn sync_own_profile_inputs(&mut self) {
@@ -1966,6 +2216,7 @@ impl AppUiState {
         self.add_participants_dialog = None;
         self.participant_menu = None;
         self.confirm_leave_group = None;
+        self.comments_dialog = None;
         self.timeline_at_bottom = true;
         self.timeline_far_from_bottom = false;
         self.unseen_below = 0;
@@ -2451,12 +2702,17 @@ impl AppUiState {
             BackendEvent::ChatUpserted(chat) => self.on_chat_upserted(chat),
             BackendEvent::ChatRemoved(chat_id) => self.on_chat_removed(chat_id),
             BackendEvent::ChatStarted(chat_id) => {
+                self.nav_section = NavSection::Chats;
                 self.close_new_chat();
                 self.create_group_dialog = None;
                 self.join_group_dialog = None;
                 self.add_participants_dialog = None;
                 self.participant_menu = None;
                 self.confirm_leave_group = None;
+                self.create_community_dialog = None;
+                self.create_subgroup_dialog = None;
+                self.link_subgroup_dialog = None;
+                self.confirm_deactivate_community = None;
                 self.select_chat(chat_id);
                 true
             }
@@ -2780,6 +3036,87 @@ impl AppUiState {
                 self.group_join_requests.insert(chat.clone(), requests);
                 changed && self.active_chat.as_ref() == Some(&chat)
             }
+            BackendEvent::CommunitiesLoaded(communities) => {
+                let changed = self.communities != communities;
+                self.communities = communities;
+                self.communities_loaded = true;
+                if let Some(selected) = self.selected_community.clone()
+                    && !self
+                        .communities
+                        .iter()
+                        .any(|community| community.id == selected)
+                {
+                    self.selected_community = None;
+                    self.community_subgroups.remove(&selected);
+                }
+                changed
+            }
+            BackendEvent::CommunitySubgroupsLoaded {
+                community,
+                subgroups,
+            } => {
+                let changed = self.community_subgroups.get(&community) != Some(&subgroups);
+                self.community_subgroups
+                    .insert(community.clone(), subgroups.clone());
+                let mut summary_changed = false;
+                if let Some(community_summary) = self
+                    .communities
+                    .iter_mut()
+                    .find(|summary| summary.id == community)
+                    && community_summary.subgroups != subgroups
+                {
+                    community_summary.subgroups = subgroups;
+                    summary_changed = true;
+                }
+                changed || summary_changed
+            }
+            BackendEvent::MessageCommentsLoaded {
+                chat,
+                parent_message_id,
+                comments,
+            } => {
+                let count = comments.len();
+                let key = (chat.clone(), parent_message_id.clone());
+                let previous_count = self.comment_counts.get(&key).copied().unwrap_or(0);
+                if count == 0 {
+                    self.comment_counts.remove(&key);
+                } else {
+                    self.comment_counts.insert(key, count);
+                }
+                let mut changed = previous_count != count;
+                if let Some(dialog) = self.comments_dialog.as_mut()
+                    && dialog.chat == chat
+                    && dialog.parent_message_id == parent_message_id
+                {
+                    changed |= dialog.comments != comments || dialog.loading;
+                    dialog.comments = comments;
+                    dialog.loading = false;
+                }
+                if changed && self.active_chat.as_ref() == Some(&chat) {
+                    self.bump_messages_version(&chat);
+                }
+                changed
+            }
+            BackendEvent::CommentCountsUpdated { chat, counts } => {
+                let next: HashMap<(ChatId, MessageId), usize> = counts
+                    .into_iter()
+                    .filter(|(_, count)| *count > 0)
+                    .map(|(id, count)| ((chat.clone(), id), count))
+                    .collect();
+                let before: HashMap<(ChatId, MessageId), usize> = self
+                    .comment_counts
+                    .iter()
+                    .filter(|((c, _), _)| c == &chat)
+                    .map(|(key, count)| (key.clone(), *count))
+                    .collect();
+                self.comment_counts.retain(|(c, _), _| c != &chat);
+                self.comment_counts.extend(next.clone());
+                let changed = before != next;
+                if changed && self.active_chat.as_ref() == Some(&chat) {
+                    self.bump_messages_version(&chat);
+                }
+                changed
+            }
             BackendEvent::SettingsLoaded(settings) => {
                 if self.settings == settings {
                     return false;
@@ -3058,6 +3395,14 @@ impl AppUiState {
         self.group_invite_links.remove(&chat_id);
         self.group_join_requests.remove(&chat_id);
         self.group_join_requests_loaded.remove(&chat_id);
+        self.comment_counts.retain(|(c, _), _| c != &chat_id);
+        if self
+            .comments_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.chat == chat_id)
+        {
+            self.comments_dialog = None;
+        }
         if self.confirm_leave_group.as_ref() == Some(&chat_id) {
             self.confirm_leave_group = None;
         }
@@ -4600,6 +4945,9 @@ mod tests {
                 membership_approval: false,
                 member_add_mode_all: false,
                 invite_link: None,
+                is_community: false,
+                is_announcement_group: false,
+                linked_parent_id: None,
             },
         );
         let incoming = incoming_msg("1203630000@g.us", "incoming", 100);
@@ -4950,6 +5298,9 @@ mod tests {
             membership_approval: false,
             member_add_mode_all: false,
             invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
         };
         assert!(s.apply_event(BackendEvent::CommonGroupsLoaded {
             user: user.clone(),
@@ -5204,6 +5555,9 @@ fn group_admin_events_update_invite_link_and_join_requests() {
         membership_approval: true,
         member_add_mode_all: true,
         invite_link: Some("https://chat.whatsapp.com/AbCdEfGh".into()),
+        is_community: false,
+        is_announcement_group: false,
+        linked_parent_id: None,
     };
     assert!(s.apply_event(BackendEvent::GroupInfoLoaded(info.clone())));
     assert_eq!(
@@ -5603,5 +5957,248 @@ mod label_lock_state_tests {
         crate::ui::sidebar::set_filter(&mut s, ChatFilter::Locked);
         assert!(!s.locked_chats_accessible());
         assert_eq!(s.filtered_chats().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod community_comment_state_tests {
+    use super::*;
+    use crate::domain::ReceiptState;
+
+    fn comment_message(chat: &str, id: &str, body: &str) -> MessageItem {
+        MessageItem {
+            id: MessageId::new(id),
+            chat_id: ChatId::new(chat),
+            sender_id: UserId::new("ana@s.whatsapp.net"),
+            sender_name: "Ana".into(),
+            outgoing: false,
+            timestamp: 1_000,
+            kind: MessageKind::Text(body.into()),
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Read,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+            mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            link_preview: None,
+        }
+    }
+
+    #[test]
+    fn community_selection_subgroup_actions_and_deactivation_workflow() {
+        let mut s = AppUiState::default();
+        s.nav_to(NavSection::Communities);
+        assert!(s
+            .dispatched_commands
+            .contains(&UiCommand::LoadCommunities));
+        let community = ChatId::new("1203630001@g.us");
+        let announcement = ChatId::new("1203630002@g.us");
+        let joinable = ChatId::new("1203630003@g.us");
+        let subgroups = vec![
+            CommunitySubgroup {
+                id: announcement.clone(),
+                subject: "Announcements".into(),
+                description: None,
+                is_announcement: true,
+                is_general: false,
+                is_member: true,
+                participant_count: Some(10),
+            },
+            CommunitySubgroup {
+                id: joinable.clone(),
+                subject: "Meetups".into(),
+                description: None,
+                is_announcement: false,
+                is_general: false,
+                is_member: false,
+                participant_count: Some(4),
+            },
+        ];
+        let summary = CommunitySummary {
+            id: community.clone(),
+            subject: "Design Community".into(),
+            description: Some("Crits and meetups".into()),
+            avatar_path: None,
+            announcement_chat_id: Some(announcement.clone()),
+            is_admin: true,
+            subgroups: subgroups.clone(),
+        };
+        assert!(s.apply_event(BackendEvent::CommunitiesLoaded(vec![summary.clone()])));
+        assert!(!s.apply_event(BackendEvent::CommunitiesLoaded(vec![summary])));
+        assert!(s.is_announcement_chat(&announcement));
+        assert!(!s.is_announcement_chat(&joinable));
+
+        s.dispatched_commands.clear();
+        s.select_community(community.clone());
+        assert_eq!(s.selected_community, Some(community.clone()));
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::LoadCommunitySubgroups {
+                community: community.clone(),
+            })
+        );
+        let mut joined = subgroups.clone();
+        joined[1].is_member = true;
+        assert!(s.apply_event(BackendEvent::CommunitySubgroupsLoaded {
+            community: community.clone(),
+            subgroups: joined.clone(),
+        }));
+        assert_eq!(s.community_subgroups[&community], joined);
+        assert!(s.communities[0].subgroups[1].is_member);
+        assert!(!s.apply_event(BackendEvent::CommunitySubgroupsLoaded {
+            community: community.clone(),
+            subgroups: joined,
+        }));
+
+        s.dispatched_commands.clear();
+        s.join_subgroup(community.clone(), joinable.clone());
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::JoinCommunitySubgroup {
+                community: community.clone(),
+                subgroup: joinable.clone(),
+            })
+        );
+
+        s.dispatched_commands.clear();
+        s.open_create_subgroup(community.clone());
+        assert!(s.create_subgroup_dialog.is_some());
+        assert!(s.dispatched_commands.contains(&UiCommand::LoadContacts));
+        let user = UserId::new("bob@s.whatsapp.net");
+        s.contact_directory.push(ContactInfo {
+            id: user.clone(),
+            name: Some("Bob".into()),
+            push_name: None,
+            phone: None,
+            about: None,
+            avatar_path: None,
+        });
+        if let Some(dialog) = s.create_subgroup_dialog.as_mut() {
+            dialog.name = TextEdit::new("Portfolio reviews");
+            dialog.selected.insert(user.clone());
+        }
+        s.submit_create_subgroup();
+        assert!(s.create_subgroup_dialog.is_none());
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::CreateCommunitySubgroup {
+                community: community.clone(),
+                name: "Portfolio reviews".into(),
+                participants: vec![user],
+            })
+        );
+
+        s.open_link_subgroup(community.clone());
+        assert!(s.link_subgroup_dialog.is_some());
+        s.link_subgroup(community.clone(), joinable.clone());
+        assert!(s.link_subgroup_dialog.is_none());
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::LinkCommunitySubgroup {
+                community: community.clone(),
+                subgroup: joinable,
+            })
+        );
+
+        s.request_deactivate_community(community.clone());
+        assert!(s.confirm_deactivate_community.is_some());
+        assert!(s.has_blocking_modal());
+        assert!(crate::ui::root::close_topmost_overlay(&mut s));
+        assert!(s.confirm_deactivate_community.is_none());
+        s.request_deactivate_community(community.clone());
+        s.confirm_deactivate_community();
+        assert!(s.confirm_deactivate_community.is_none());
+        assert_eq!(s.selected_community, None);
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::DeactivateCommunity {
+                community: community.clone(),
+            })
+        );
+    }
+
+    #[test]
+    fn comment_thread_modal_loads_counts_sends_and_closes_on_escape() {
+        let mut s = AppUiState::default();
+        let chat = ChatId::new("1203630002@g.us");
+        let parent = MessageId::new("post-1");
+        s.messages.insert(
+            chat.clone(),
+            vec![comment_message(chat.as_str(), "post-1", "Welcome")],
+        );
+        s.open_comments(chat.clone(), parent.clone());
+        assert!(s.comments_dialog.is_some());
+        assert!(s.has_blocking_modal());
+        assert!(s.comments_dialog.as_ref().is_some_and(|dialog| dialog.loading));
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::LoadMessageComments {
+                chat: chat.clone(),
+                parent_message_id: parent.clone(),
+            })
+        );
+
+        let comment = CommentItem {
+            id: MessageId::new("c1"),
+            chat_id: chat.clone(),
+            parent_message_id: parent.clone(),
+            sender_id: UserId::new("bob@s.whatsapp.net"),
+            sender_name: "Bob".into(),
+            outgoing: false,
+            timestamp: 1_100,
+            text: "Nice post".into(),
+        };
+        assert!(s.apply_event(BackendEvent::MessageCommentsLoaded {
+            chat: chat.clone(),
+            parent_message_id: parent.clone(),
+            comments: vec![comment],
+        }));
+        let dialog = s.comments_dialog.as_ref().unwrap();
+        assert!(!dialog.loading);
+        assert_eq!(dialog.comments.len(), 1);
+        assert_eq!(s.comment_count(&chat, &parent), 1);
+        assert!(!s.apply_event(BackendEvent::MessageCommentsLoaded {
+            chat: chat.clone(),
+            parent_message_id: parent.clone(),
+            comments: s.comments_dialog.as_ref().unwrap().comments.clone(),
+        }));
+
+        assert!(s.apply_event(BackendEvent::CommentCountsUpdated {
+            chat: chat.clone(),
+            counts: vec![(parent.clone(), 3)],
+        }));
+        assert_eq!(s.comment_count(&chat, &parent), 3);
+        assert!(!s.apply_event(BackendEvent::CommentCountsUpdated {
+            chat: chat.clone(),
+            counts: vec![(parent.clone(), 3)],
+        }));
+
+        s.dispatched_commands.clear();
+        if let Some(dialog) = s.comments_dialog.as_mut() {
+            dialog.input = TextEdit::new("  Thanks!  ");
+        }
+        s.submit_comment_dialog();
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::SendMessageComment {
+                chat: chat.clone(),
+                parent_message_id: parent.clone(),
+                text: "Thanks!".into(),
+            })
+        );
+        assert!(s
+            .comments_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.input.text.is_empty()));
+
+        assert!(crate::ui::root::close_topmost_overlay(&mut s));
+        assert!(s.comments_dialog.is_none());
+        assert!(!s.has_blocking_modal());
     }
 }

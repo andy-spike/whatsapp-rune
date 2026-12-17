@@ -1,11 +1,13 @@
 use crate::domain::{
-    AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
-    GroupParticipant, LinkPreview, MediaMeta, MediaPreview, MediaStatus, Mention, MessageId,
-    MessageItem, MessageKind, OwnProfile, PresenceState, QuotedMessage, Reaction, ReceiptState,
-    StickerSound, TextStatusDuration, ThemePreference, UserId,
+    AuthPrompt, ChatId, ChatKind, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary,
+    ConnectionState, ContactInfo, GroupInfo, GroupParticipant, LinkPreview, MediaMeta,
+    MediaPreview, MediaStatus, Mention, MessageId, MessageItem, MessageKind, OwnProfile,
+    PresenceState, QuotedMessage, Reaction, ReceiptState, StickerSound, TextStatusDuration,
+    ThemePreference, UserId,
 };
 use crate::ui::AppUiState;
 use crate::ui::format::now_ts;
+use crate::ui::state::NavSection;
 
 pub const ME: &str = "15550000000@s.whatsapp.net";
 pub const TEAM: &str = "120363025@g.us";
@@ -33,6 +35,8 @@ pub const SCENES: &[Scene] = &[
     ("profile", profile),
     ("multi-select", multi_select),
     ("message-info", message_info),
+    ("communities", communities),
+    ("comments", comments),
 ];
 
 pub fn linking_qr(s: &mut AppUiState) {
@@ -216,6 +220,171 @@ pub fn message_info(s: &mut AppUiState) {
                 delivered_at: Some(now_ts() - 500),
                 read_at: None,
                 played_at: None,
+            },
+        ];
+    }
+}
+
+pub const COMMUNITY: &str = "120363200000000001@g.us";
+pub const ANNOUNCEMENT: &str = "120363200000000002@g.us";
+pub const COMMUNITY_GENERAL: &str = "120363200000000003@g.us";
+pub const COMMUNITY_GUILD: &str = "120363200000000004@g.us";
+pub const COMMUNITY_EVENTS: &str = "120363200000000005@g.us";
+
+pub fn communities(s: &mut AppUiState) {
+    chat_dark(s);
+    s.own_user_id = Some(UserId::new(ME));
+    s.nav_section = NavSection::Communities;
+    s.communities_loaded = true;
+    s.communities = vec![CommunitySummary {
+        id: ChatId::new(COMMUNITY),
+        subject: "Design Community".into(),
+        description: Some("Crits, announcements and events for the design team.".into()),
+        avatar_path: None,
+        announcement_chat_id: Some(ChatId::new(ANNOUNCEMENT)),
+        is_admin: true,
+        subgroups: vec![
+            CommunitySubgroup {
+                id: ChatId::new(ANNOUNCEMENT),
+                subject: "Announcements".into(),
+                description: Some("Community news".into()),
+                is_announcement: true,
+                is_general: false,
+                is_member: true,
+                participant_count: Some(128),
+            },
+            CommunitySubgroup {
+                id: ChatId::new(COMMUNITY_GENERAL),
+                subject: "General".into(),
+                description: None,
+                is_announcement: false,
+                is_general: true,
+                is_member: true,
+                participant_count: Some(96),
+            },
+            CommunitySubgroup {
+                id: ChatId::new(COMMUNITY_GUILD),
+                subject: "Portfolio reviews".into(),
+                description: None,
+                is_announcement: false,
+                is_general: false,
+                is_member: true,
+                participant_count: Some(42),
+            },
+            CommunitySubgroup {
+                id: ChatId::new(COMMUNITY_EVENTS),
+                subject: "Meetups".into(),
+                description: None,
+                is_announcement: false,
+                is_general: false,
+                is_member: false,
+                participant_count: Some(64),
+            },
+        ],
+    }];
+    s.selected_community = Some(ChatId::new(COMMUNITY));
+    s.community_subgroups.insert(
+        ChatId::new(COMMUNITY),
+        s.communities[0].subgroups.clone(),
+    );
+    s.group_info.insert(
+        ChatId::new(ANNOUNCEMENT),
+        GroupInfo {
+            id: ChatId::new(ANNOUNCEMENT),
+            subject: "Announcements".into(),
+            description: Some("Community news".into()),
+            owner: Some(UserId::new(ME)),
+            created_at: Some(now_ts() - 90 * 86_400),
+            participants: vec![participant(ME, "You", true)],
+            admins_only: true,
+            ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
+            is_community: false,
+            is_announcement_group: true,
+            linked_parent_id: Some(ChatId::new(COMMUNITY)),
+        },
+    );
+    s.chats.push(chat(
+        ANNOUNCEMENT,
+        ChatKind::Group,
+        "Announcements",
+        "Welcome to the Design Community",
+        15 * 60,
+    ));
+    s.chats.push(chat(
+        COMMUNITY_GENERAL,
+        ChatKind::Group,
+        "General",
+        "Morning everyone!",
+        3 * 3_600,
+    ));
+    s.chats.push(chat(
+        COMMUNITY_GUILD,
+        ChatKind::Group,
+        "Portfolio reviews",
+        "Sharing my case study",
+        2 * 86_400,
+    ));
+    s.sort_chats();
+}
+
+pub fn comments(s: &mut AppUiState) {
+    communities(s);
+    let chat_id = ChatId::new(ANNOUNCEMENT);
+    let post = MessageItem {
+        id: MessageId::new("post-1"),
+        chat_id: chat_id.clone(),
+        sender_id: UserId::new(ME),
+        sender_name: "You".into(),
+        outgoing: true,
+        timestamp: now_ts() - 600,
+        kind: text("Welcome to the community! Share your work in the groups below."),
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Read,
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        link_preview: None,
+    };
+    s.messages.insert(chat_id.clone(), vec![post]);
+    s.has_more.insert(chat_id.clone(), false);
+    s.nav_section = NavSection::Chats;
+    s.active_chat = Some(chat_id.clone());
+    s.comment_counts
+        .insert((chat_id.clone(), MessageId::new("post-1")), 2);
+    s.open_comments(chat_id.clone(), MessageId::new("post-1"));
+    if let Some(dialog) = s.comments_dialog.as_mut() {
+        dialog.loading = false;
+        dialog.comments = vec![
+            CommentItem {
+                id: MessageId::new("comment-1"),
+                chat_id: chat_id.clone(),
+                parent_message_id: MessageId::new("post-1"),
+                sender_id: UserId::new(ADA),
+                sender_name: "Ada".into(),
+                outgoing: false,
+                timestamp: now_ts() - 500,
+                text: "So glad to be here!".into(),
+            },
+            CommentItem {
+                id: MessageId::new("comment-2"),
+                chat_id: chat_id.clone(),
+                parent_message_id: MessageId::new("post-1"),
+                sender_id: UserId::new(BOB),
+                sender_name: "Bob".into(),
+                outgoing: false,
+                timestamp: now_ts() - 320,
+                text: "I'll post my portfolio in the reviews group.".into(),
             },
         ];
     }
@@ -572,6 +741,9 @@ pub fn workspace(s: &mut AppUiState) {
             membership_approval: false,
             member_add_mode_all: true,
             invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
         },
     );
     s.contacts.insert(

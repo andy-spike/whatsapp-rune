@@ -4,11 +4,12 @@ use std::sync::mpsc as std_mpsc;
 use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::domain::{
-    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatLabel, ChatSummary, ConnectionState,
-    ContactInfo, EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipantAction, MediaMeta,
-    Mention, MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload,
-    OwnProfile, PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings, ReceiptState,
-    SearchHit, SearchMediaFilter, StickerEntry, UserId,
+    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatLabel, ChatSummary, CommentItem,
+    CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, EventRsvpStatus, GroupInfo,
+    GroupJoinRequest, GroupParticipantAction, MediaMeta, Mention, MessageCursor, MessageId,
+    MessageItem, MessageReceiptEntry, NotificationPayload, OwnProfile, PresenceState,
+    PrivacyScope, PrivacySettingKind, PrivacySettings, ReceiptState, SearchHit, SearchMediaFilter,
+    StickerEntry, UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -348,6 +349,44 @@ pub enum UiCommand {
         user: UserId,
         approve: bool,
     },
+    LoadCommunities,
+    LoadCommunitySubgroups {
+        community: ChatId,
+    },
+    CreateCommunity {
+        name: String,
+        description: Option<String>,
+        create_general_chat: bool,
+    },
+    DeactivateCommunity {
+        community: ChatId,
+    },
+    CreateCommunitySubgroup {
+        community: ChatId,
+        name: String,
+        participants: Vec<UserId>,
+    },
+    LinkCommunitySubgroup {
+        community: ChatId,
+        subgroup: ChatId,
+    },
+    UnlinkCommunitySubgroup {
+        community: ChatId,
+        subgroup: ChatId,
+    },
+    JoinCommunitySubgroup {
+        community: ChatId,
+        subgroup: ChatId,
+    },
+    LoadMessageComments {
+        chat: ChatId,
+        parent_message_id: MessageId,
+    },
+    SendMessageComment {
+        chat: ChatId,
+        parent_message_id: MessageId,
+        text: String,
+    },
     FetchContactInfo {
         user: UserId,
     },
@@ -479,6 +518,20 @@ pub enum BackendEvent {
     GroupJoinRequestsLoaded {
         chat: ChatId,
         requests: Vec<GroupJoinRequest>,
+    },
+    CommunitiesLoaded(Vec<CommunitySummary>),
+    CommunitySubgroupsLoaded {
+        community: ChatId,
+        subgroups: Vec<CommunitySubgroup>,
+    },
+    MessageCommentsLoaded {
+        chat: ChatId,
+        parent_message_id: MessageId,
+        comments: Vec<CommentItem>,
+    },
+    CommentCountsUpdated {
+        chat: ChatId,
+        counts: Vec<(MessageId, usize)>,
     },
     SettingsLoaded(AppSettings),
     PrivacySettingsLoaded(PrivacySettings),

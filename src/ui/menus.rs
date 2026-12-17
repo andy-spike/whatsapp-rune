@@ -344,6 +344,16 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
             .icon(&REPLY_ICON),
         ));
 
+        if s.is_announcement_chat(chat) {
+            let (c, i) = (chat.clone(), id.clone());
+            items.push(Some(
+                menu_action("Comment", "ctx-comment", move |s| {
+                    s.open_comments(c.clone(), i.clone());
+                })
+                .icon(&REPLY_ICON),
+            ));
+        }
+
         if !m.outgoing && s.is_group_chat(chat) {
             let (c, i) = (chat.clone(), id.clone());
             items.push(Some(

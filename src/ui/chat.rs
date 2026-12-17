@@ -1199,6 +1199,8 @@ fn message_row_version(
     if new_day {
         (ctx.now / 3600).hash(&mut h);
     }
+    s.comment_count(&msg.chat_id, &msg.id).hash(&mut h);
+    s.is_announcement_chat(&msg.chat_id).hash(&mut h);
     h.finish()
 }
 
@@ -1798,7 +1800,7 @@ fn album_row_content(
         grid = grid.child(line);
     }
     let last = msgs.last().copied().unwrap_or(first);
-    card = card.child(grid).child(footer(t, last).self_end());
+    card = card.child(grid).child(footer(s, t, last).self_end());
     stack = stack.child(card);
     let mut line = row()
         .w_full()
@@ -2005,7 +2007,7 @@ fn bubble(
         b = b.child(quote_card(s, t, &msg.chat_id, &msg.id, quote, ctx.scale));
     }
 
-    let footer = footer(t, msg);
+    let footer = footer(s, t, msg);
     if msg.deleted {
         let label = if msg.outgoing {
             "You deleted this message"
@@ -2290,7 +2292,7 @@ pub fn jump_to_message(s: &mut AppUiState, tx: &mut Tx, chat: &ChatId, message_i
     }
 }
 
-fn footer(t: &WhatsAppTheme, msg: &MessageItem) -> El {
+fn footer(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem) -> El {
     let mut f = row().gap(3.0).center_y().h(15.0);
     if msg.edited && !msg.deleted {
         f = f.child(
@@ -2308,6 +2310,46 @@ fn footer(t: &WhatsAppTheme, msg: &MessageItem) -> El {
             text("kept")
                 .font(META.italic())
                 .color(t.bubble_meta),
+        );
+    }
+    let count = s.comment_count(&msg.chat_id, &msg.id);
+    let announcement = s.is_announcement_chat(&msg.chat_id);
+    if !msg.deleted
+        && !matches!(msg.kind, MessageKind::System(_))
+        && (announcement || count > 0)
+    {
+        let label = match count {
+            0 => "Comment".to_owned(),
+            1 => "1 comment".to_owned(),
+            count => format!("{count} comments"),
+        };
+        let chat = msg.chat_id.clone();
+        let id = msg.id.clone();
+        f = f.child(
+            row()
+                .key(format!("comments-open/{}", msg.id))
+                .h(15.0)
+                .px(5.0)
+                .gap(3.0)
+                .center_y()
+                .radius(7.5)
+                .fill(t.bubble_meta.alpha(0.12))
+                .hover(t.row_selected)
+                .press(t.tok.press)
+                .role("button")
+                .label(format!("{label} on this post"))
+                .focusable(true)
+                .press_on_return()
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut AppUiState| {
+                    s.open_comments(chat.clone(), id.clone());
+                })
+                .child(icon(&REPLY_ICON, 10.0).color(t.link))
+                .child(
+                    text(label)
+                        .font(typo::META_STRONG)
+                        .color(t.link),
+                ),
         );
     }
     f = f.child(

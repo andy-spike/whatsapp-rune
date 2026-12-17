@@ -281,6 +281,10 @@ impl Core {
         }
     }
 
+    pub fn take_voip_incoming_call(&self, call_id: &str) -> Option<IncomingCall> {
+        lock(&self.incoming_calls).remove(call_id)
+    }
+
     pub fn emit(&self, event: BackendEvent) {
         self.sink.emit(event);
     }
@@ -408,7 +412,14 @@ impl Core {
     }
 
     pub fn remember_incoming_call(&self, call_id: String, incoming: IncomingCall) {
-        lock(&self.incoming_calls).insert(call_id, incoming);
+        let mut pending = lock(&self.incoming_calls);
+        if pending.len() >= 16
+            && !pending.contains_key(&call_id)
+            && let Some(oldest) = pending.keys().next().cloned()
+        {
+            pending.remove(&oldest);
+        }
+        pending.insert(call_id, incoming);
     }
 
     #[allow(dead_code)]

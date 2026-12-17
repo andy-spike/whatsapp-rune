@@ -1032,6 +1032,64 @@ pub enum AuthPrompt {
     Error(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallPhaseUi {
+    Dialing,
+    Ringing,
+    Connecting,
+    Connected,
+    Reconnecting,
+    Ended,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveCallParticipant {
+    pub user_id: UserId,
+    pub name: String,
+    pub muted: bool,
+    pub connected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveCallState {
+    pub call_id: String,
+    pub peer_chat: Option<ChatId>,
+    pub title: String,
+    pub is_group: bool,
+    pub is_video: bool,
+    pub phase: CallPhaseUi,
+    pub connected_at: Option<i64>,
+    pub muted: bool,
+    pub speaker_muted: bool,
+    pub participants: Vec<ActiveCallParticipant>,
+    pub call_link_url: Option<String>,
+}
+
+pub fn parse_call_link_token(input: &str) -> Option<String> {
+    let value = input.trim();
+    if value.is_empty() {
+        return None;
+    }
+    const PREFIX: &str = "https://call.whatsapp.com/";
+    if let Some(path) = value.strip_prefix(PREFIX) {
+        let path = path.split_once(['?', '#']).map_or(path, |(path, _)| path);
+        let mut parts = path.split('/');
+        let media = parts.next()?;
+        if media != "voice" && media != "video" {
+            return None;
+        }
+        let token = parts.next().filter(|token| !token.is_empty())?;
+        if parts.next().is_some() || token.chars().any(char::is_whitespace) {
+            return None;
+        }
+        return Some(token.to_owned());
+    }
+    if value.contains("://") || value.contains('/') || value.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnProfile {
     pub user_id: Option<UserId>,
@@ -2347,6 +2405,28 @@ mod tests {
             &super::hash_chat_lock_passcode("correct horse", "fixed-a"),
             "fixed-b"
         ));
+    }
+
+    #[test]
+    fn call_link_token_accepts_voice_video_urls_and_raw_tokens() {
+        use super::parse_call_link_token;
+        assert_eq!(
+            parse_call_link_token("https://call.whatsapp.com/voice/AbC123-_xyz").as_deref(),
+            Some("AbC123-_xyz")
+        );
+        assert_eq!(
+            parse_call_link_token("  https://call.whatsapp.com/video/VideoTok?source=copy#x  ").as_deref(),
+            Some("VideoTok")
+        );
+        assert_eq!(parse_call_link_token("RawToken_123").as_deref(), Some("RawToken_123"));
+        assert_eq!(parse_call_link_token(""), None);
+        assert_eq!(parse_call_link_token("   "), None);
+        assert_eq!(parse_call_link_token("https://call.whatsapp.com/voice/"), None);
+        assert_eq!(parse_call_link_token("https://call.whatsapp.com/voice/a/b"), None);
+        assert_eq!(parse_call_link_token("https://call.whatsapp.com/audio/token"), None);
+        assert_eq!(parse_call_link_token("https://example.com/voice/token"), None);
+        assert_eq!(parse_call_link_token("voice/token"), None);
+        assert_eq!(parse_call_link_token("two words"), None);
     }
 
     #[test]

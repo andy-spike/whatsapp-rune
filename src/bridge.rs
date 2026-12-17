@@ -4,13 +4,13 @@ use std::sync::mpsc as std_mpsc;
 use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::domain::{
-    AppSettings, AuthPrompt, CallRecord, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel,
-    ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo,
-    EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipantAction, IncomingCallAlert,
-    MediaMeta, Mention, MessageCursor, MessageId, MessageItem, MessageReceiptEntry,
-    NotificationPayload, OwnProfile, PresenceState, PrivacyScope, PrivacySettingKind,
-    PrivacySettings, ReceiptState, SearchHit, SearchMediaFilter, StatusAuthorGroup, StickerEntry,
-    UserId,
+    ActiveCallState, AppSettings, AuthPrompt, CallRecord, ChannelPost, ChannelSummary, ChatFilter,
+    ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary,
+    ConnectionState, ContactInfo, EventRsvpStatus, GroupInfo, GroupJoinRequest,
+    GroupParticipantAction, IncomingCallAlert, MediaMeta, Mention, MessageCursor, MessageId,
+    MessageItem, MessageReceiptEntry, NotificationPayload, OwnProfile, PresenceState,
+    PrivacyScope, PrivacySettingKind, PrivacySettings, ReceiptState, SearchHit, SearchMediaFilter,
+    StatusAuthorGroup, StickerEntry, UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -522,6 +522,21 @@ pub enum UiCommand {
         call_id: String,
     },
     ClearCallLogs,
+    StartVoiceCall {
+        chat: ChatId,
+    },
+    AcceptCall {
+        call_id: String,
+    },
+    HangUpCall,
+    SetCallMuted(bool),
+    SetCallSpeakerMuted(bool),
+    CreateCallLink {
+        is_video: bool,
+    },
+    JoinCallLink {
+        url_or_token: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -654,6 +669,11 @@ pub enum BackendEvent {
     IncomingCallEnded {
         call_id: String,
         reason: String,
+    },
+    ActiveCallUpdated(Option<ActiveCallState>),
+    CallLinkCreated {
+        url: String,
+        is_video: bool,
     },
     Notify(NotificationPayload),
     Toast {

@@ -566,13 +566,26 @@ fn call_detail(
         }
         details = details.child(participants);
     }
+    let call_back_chat = chat_id.clone();
     details = details.child(
         row()
             .gap(8.0)
             .center_y()
             .child(
-                Button::new("Message")
+                Button::new("Voice call")
                     .variant(ButtonVariant::Submit)
+                    .disabled(s.active_call.is_some())
+                    .on_press(move |s: &mut AppUiState| {
+                        s.dispatch(UiCommand::StartVoiceCall {
+                            chat: call_back_chat.clone(),
+                        });
+                    })
+                    .build(&t.kit)
+                    .key("call-back-voice"),
+            )
+            .child(
+                Button::new("Message")
+                    .variant(ButtonVariant::Outline)
                     .on_press(move |s: &mut AppUiState| s.message_call_peer(chat_id.clone()))
                     .build(&t.kit)
                     .key("call-message"),
@@ -762,10 +775,24 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
                 .truncate(),
         );
     }
+    let accept_call_id = alert.call_id.clone();
     let actions = row()
         .w_full()
         .justify_end()
         .gap(8.0)
+        .child(
+            Button::new("Accept")
+                .variant(ButtonVariant::Submit)
+                .disabled(s.active_call.is_some())
+                .on_press(move |s: &mut AppUiState| {
+                    s.incoming_call = None;
+                    s.dispatch(UiCommand::AcceptCall {
+                        call_id: accept_call_id.clone(),
+                    });
+                })
+                .build(&t.kit)
+                .key("incoming-call-accept"),
+        )
         .child(
             Button::new("Silence")
                 .variant(ButtonVariant::Outline)

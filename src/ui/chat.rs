@@ -250,6 +250,32 @@ fn header(
         ))
         .child(info);
 
+    let call_disabled = s.active_call.is_some()
+        || !matches!(
+            s.connection,
+            ConnectionState::Connected | ConnectionState::Syncing { .. }
+        );
+    let voice_call_chat = chat_id.clone();
+    let voice_call = IconButton::new(&crate::ui::active_call::VOICE_CALL_ICON)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Voice call")
+        .help("Voice call")
+        .disabled(call_disabled)
+        .on_press(move |s: &mut AppUiState| {
+            if s.active_call.is_some()
+                || !matches!(
+                    s.connection,
+                    ConnectionState::Connected | ConnectionState::Syncing { .. }
+                )
+            {
+                return;
+            }
+            s.dispatch(UiCommand::StartVoiceCall {
+                chat: voice_call_chat.clone(),
+            });
+        })
+        .build(k)
+        .key("chat-voice-call");
     let search = IconButton::new(&glyphs::SEARCH)
         .variant(IconButtonVariant::GhostMuted)
         .label("Search in chat")
@@ -303,7 +329,7 @@ fn header(
             .child(text(ephemeral_label(secs)).font(PILL).color(t.text_secondary));
         bar = bar.child(indicator);
     }
-    bar.child(search).child(info_button)
+    bar.child(voice_call).child(search).child(info_button)
 }
 
 pub fn ephemeral_label(secs: u32) -> String {

@@ -430,6 +430,14 @@ pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
             crate::ui::group_admin::link_icon(),
             t,
             crate::ui::group_admin::open_join_group_dialog,
+        ))
+        .child(group_action_row(
+            "new-chat-call-link",
+            "Create / Join call link",
+            "Start or join a call with a link",
+            crate::ui::active_call::call_link_icon(),
+            t,
+            crate::ui::active_call::open_call_link_dialog,
         ));
     if show_self {
         list = list.child(self_row(s, t));

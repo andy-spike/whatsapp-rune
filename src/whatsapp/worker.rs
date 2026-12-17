@@ -20,6 +20,7 @@ use whatsapp_rust::{HistorySyncDurabilityHook, HistorySyncKey, HistorySyncMetada
 use super::WorkerConfig;
 use super::core::{ChatFlags, Core, lock};
 use super::ingest::{self, Signal};
+use super::voip::VoipManager;
 use super::{actions, outgoing};
 use crate::bridge::{BackendEvent, OutgoingMediaKind, UiCommand, WorkerBridge};
 use crate::domain::{
@@ -227,6 +228,7 @@ struct Worker {
     priority_download_permits: Arc<Semaphore>,
     online: bool,
     open_chat: Option<ChatId>,
+    voip: VoipManager,
 }
 
 pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bridge: WorkerBridge) {
@@ -267,6 +269,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         priority_download_permits: Arc::new(Semaphore::new(PRIORITY_CONCURRENCY)),
         online: false,
         open_chat: None,
+        voip: VoipManager::new(),
     };
     loop {
         tokio::select! {
@@ -801,6 +804,7 @@ impl Worker {
     }
 
     async fn end_session(&mut self, drain: bool) {
+        self.voip.shutdown(&self.core).await;
         self.pairing_in_flight.store(false, Ordering::SeqCst);
         let Some(session) = self.session.take() else {
             self.tasks.shutdown().await;
@@ -2027,6 +2031,23 @@ impl Worker {
             }
             UiCommand::ClearCallLogs => {
                 self.spawn_blocking_read(move || actions::clear_call_logs(&core));
+            }
+            UiCommand::StartVoiceCall { chat } => {
+                self.voip.start_voice_call(&core, client, chat);
+            }
+            UiCommand::AcceptCall { call_id } => {
+                self.voip.accept_call(&core, client, call_id);
+            }
+            UiCommand::HangUpCall => self.voip.hang_up(&core),
+            UiCommand::SetCallMuted(muted) => self.voip.set_call_muted(&core, muted),
+            UiCommand::SetCallSpeakerMuted(muted) => {
+                self.voip.set_call_speaker_muted(&core, muted);
+            }
+            UiCommand::CreateCallLink { is_video } => {
+                self.voip.create_call_link(&core, client, is_video);
+            }
+            UiCommand::JoinCallLink { url_or_token } => {
+                self.voip.join_call_link(&core, client, url_or_token);
             }
         }
     }

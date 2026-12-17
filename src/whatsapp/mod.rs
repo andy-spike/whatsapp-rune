@@ -4,6 +4,7 @@ mod core;
 mod ingest;
 mod jid;
 mod outgoing;
+mod voip;
 mod worker;
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ pub mod cache;
 pub(crate) mod ogg;
 pub mod recorder;
 pub mod stickers;
+pub mod voip_audio;
 
 pub use audio::{AudioPlayback, PlaybackStatus};
 pub use cache::{
@@ -17,6 +18,10 @@ pub use recorder::{
 pub use stickers::{
     StickerCatalog, base64_encode, is_webp, sticker_dimensions, sticker_filehash,
     sticker_filehash_of_path,
+};
+pub use voip_audio::{
+    VOIP_FRAME_MILLIS, VOIP_FRAME_SAMPLES, VOIP_SAMPLE_RATE, VoipAudioBridge, VoipAudioError,
+    VoipAudioSink, VoipAudioSource,
 };
 
 #[derive(Debug, thiserror::Error)]

@@ -6,12 +6,13 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
-    AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallOutcome, CallRecord, ChannelPost,
-    ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId, ChatLabel,
-    ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo,
-    GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaStatus, Mention, MessageId, MessageItem,
-    MessageKind, MessageReceiptEntry, OwnProfile, PresenceState, PrivacySettings, QuotedMessage,
-    SearchHit, SearchMediaFilter, StatusAuthorGroup, StatusContent, StatusItem, StickerEntry,
+    ActiveCallState, AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallOutcome, CallRecord,
+    ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId,
+    ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState,
+    ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaStatus, Mention, MessageId,
+    MessageItem, MessageKind, MessageReceiptEntry, OwnProfile, PresenceState, PrivacySettings,
+    QuotedMessage, SearchHit, SearchMediaFilter, StatusAuthorGroup, StatusContent, StatusItem,
+    StickerEntry,
     TextStatusDuration, UserId,
 };
 
@@ -23,6 +24,7 @@ pub const HIGHLIGHT_HOLD_SECS: f64 = 1.6;
 const HIGHLIGHT_WAKE_KEY: WakeKey = WakeKey::new(0x4161_1E01);
 const PINNED_IMAGE_CAPACITY: usize = 256;
 const STATUS_VIEWER_WAKE_KEY: WakeKey = WakeKey::new(0x57A7_0501);
+const CALL_TIMER_WAKE_KEY: WakeKey = WakeKey::new(0xCA11_0001);
 pub const STATUS_DEFAULT_BACKGROUND: u32 = 0xFF1E6E4F;
 pub const STATUS_VIEWER_TEXT_SECS: f64 = 5.0;
 pub const STATUS_VIEWER_IMAGE_SECS: f64 = 5.0;
@@ -313,6 +315,13 @@ pub struct JoinGroupDialogState {
     pub input: TextEdit,
 }
 
+#[derive(Default)]
+pub struct CallLinkDialogState {
+    pub input: TextEdit,
+    pub created_url: Option<String>,
+    pub created_is_video: bool,
+}
+
 pub struct AddParticipantsDialogState {
     pub chat: ChatId,
     pub query: TextEdit,
@@ -460,6 +469,10 @@ pub struct AppUiState {
     pub new_chat_query: TextEdit,
     pub create_group_dialog: Option<CreateGroupDialogState>,
     pub join_group_dialog: Option<JoinGroupDialogState>,
+    pub active_call: Option<ActiveCallState>,
+    pub call_elapsed_secs: u64,
+    pub call_expanded: bool,
+    pub call_link_dialog: Option<CallLinkDialogState>,
     pub communities: Vec<CommunitySummary>,
     pub communities_loaded: bool,
     pub selected_community: Option<ChatId>,
@@ -681,6 +694,10 @@ impl Default for AppUiState {
             new_chat_query: TextEdit::default(),
             create_group_dialog: None,
             join_group_dialog: None,
+            active_call: None,
+            call_elapsed_secs: 0,
+            call_expanded: true,
+            call_link_dialog: None,
             communities: Vec::new(),
             communities_loaded: false,
             selected_community: None,
@@ -1772,6 +1789,7 @@ impl AppUiState {
             || self.confirm_leave_channel.is_some()
             || self.confirm_delete_channel.is_some()
             || self.confirm_clear_calls
+            || self.call_link_dialog.is_some()
     }
 
     pub fn open_gallery(&mut self, chat: ChatId) {
@@ -2912,6 +2930,27 @@ impl AppUiState {
         removed
     }
 
+    pub fn poll_active_call(&mut self, now: f64, tx: &mut Tx) -> bool {
+        if let Some(connected_at) = self
+            .active_call
+            .as_ref()
+            .and_then(|call| call.connected_at)
+        {
+            let elapsed = crate::ui::format::now_ts()
+                .saturating_sub(connected_at)
+                .max(0) as u64;
+            let changed = self.call_elapsed_secs != elapsed;
+            self.call_elapsed_secs = elapsed;
+            tx.wake_at_key(CALL_TIMER_WAKE_KEY, now + 0.5);
+            changed
+        } else {
+            let had_elapsed = self.call_elapsed_secs != 0;
+            self.call_elapsed_secs = 0;
+            tx.cancel_wake(CALL_TIMER_WAKE_KEY);
+            had_elapsed
+        }
+    }
+
     pub fn expire_highlight(&mut self, now: f64, tx: &mut Tx) -> bool {
         let Some(id) = self
             .highlighted_message
@@ -3738,6 +3777,41 @@ impl AppUiState {
                     changed = true;
                 }
                 changed
+            }
+            BackendEvent::ActiveCallUpdated(call) => {
+                let changed = self.active_call != call;
+                if let Some(active) = &call {
+                    if self.active_call.is_none() {
+                        self.call_expanded = true;
+                        self.call_elapsed_secs = 0;
+                    }
+                    if active.connected_at.is_none() {
+                        self.call_elapsed_secs = 0;
+                    }
+                    if self
+                        .incoming_call
+                        .as_ref()
+                        .is_some_and(|alert| alert.call_id == active.call_id)
+                    {
+                        self.incoming_call = None;
+                    }
+                } else {
+                    self.call_elapsed_secs = 0;
+                    self.call_expanded = true;
+                }
+                self.active_call = call;
+                changed
+            }
+            BackendEvent::CallLinkCreated { url, is_video } => {
+                if let Some(dialog) = self.call_link_dialog.as_mut() {
+                    let changed = dialog.created_url.as_deref() != Some(url.as_str())
+                        || dialog.created_is_video != is_video;
+                    dialog.created_url = Some(url);
+                    dialog.created_is_video = is_video;
+                    changed
+                } else {
+                    false
+                }
             }
             BackendEvent::Notify(_) => false,
             BackendEvent::Toast { message, is_error } => {
@@ -6991,6 +7065,101 @@ mod community_comment_state_tests {
         assert!(crate::ui::root::close_topmost_overlay(&mut s));
         assert!(s.comments_dialog.is_none());
         assert!(!s.has_blocking_modal());
+    }
+
+    #[test]
+    fn active_call_events_timer_call_link_dialog_and_escape_workflow() {
+        use crate::domain::{ActiveCallState, CallPhaseUi};
+        let mut s = AppUiState::default();
+        let call = ActiveCallState {
+            call_id: "C1".into(),
+            peer_chat: Some(ChatId::new("a@s.whatsapp.net")),
+            title: "Ada".into(),
+            is_group: false,
+            is_video: false,
+            phase: CallPhaseUi::Dialing,
+            connected_at: None,
+            muted: false,
+            speaker_muted: false,
+            participants: Vec::new(),
+            call_link_url: None,
+        };
+        assert!(s.apply_event(BackendEvent::ActiveCallUpdated(Some(call.clone()))));
+        assert_eq!(s.active_call.as_ref(), Some(&call));
+        assert!(s.call_expanded);
+        assert!(!s.apply_event(BackendEvent::ActiveCallUpdated(Some(call.clone()))));
+        let mut muted = call.clone();
+        muted.muted = true;
+        assert!(s.apply_event(BackendEvent::ActiveCallUpdated(Some(muted.clone()))));
+        assert!(s.active_call.as_ref().unwrap().muted);
+        let mut speaker = muted.clone();
+        speaker.speaker_muted = true;
+        assert!(s.apply_event(BackendEvent::ActiveCallUpdated(Some(speaker.clone()))));
+        assert!(s.active_call.as_ref().unwrap().speaker_muted);
+        assert!(!s.apply_event(BackendEvent::ActiveCallUpdated(Some(speaker))));
+
+        crate::ui::active_call::open_call_link_dialog(&mut s);
+        assert!(s.call_link_dialog.is_some());
+        assert!(s.has_blocking_modal());
+        assert!(s.apply_event(BackendEvent::CallLinkCreated {
+            url: "https://call.whatsapp.com/voice/Token".into(),
+            is_video: false,
+        }));
+        assert_eq!(
+            s.call_link_dialog.as_ref().unwrap().created_url.as_deref(),
+            Some("https://call.whatsapp.com/voice/Token")
+        );
+        assert!(!s.apply_event(BackendEvent::CallLinkCreated {
+            url: "https://call.whatsapp.com/voice/Token".into(),
+            is_video: false,
+        }));
+        s.dispatched_commands.clear();
+        s.call_link_dialog.as_mut().unwrap().input = TextEdit::new("not a link with spaces");
+        crate::ui::active_call::submit_join_call_link(&mut s);
+        assert!(s.call_link_dialog.is_some());
+        assert!(s.dispatched_commands.is_empty());
+        assert!(s.toasts.iter().any(|toast| toast.is_error));
+        assert!(crate::ui::root::close_topmost_overlay(&mut s));
+        assert!(s.call_link_dialog.is_none());
+        assert!(s.active_call.is_some());
+        let mut disconnected = s.active_call.clone().unwrap();
+        disconnected.phase = CallPhaseUi::Connected;
+        disconnected.connected_at = Some(crate::ui::format::now_ts() - 65);
+        assert!(s.apply_event(BackendEvent::ActiveCallUpdated(Some(disconnected.clone()))));
+        let view = |_: &AppUiState, _: &mut rune::Cx<AppUiState>| rune::el();
+        let mut rt = rune::Runtime::new(
+            AppUiState::default(),
+            view,
+            (100.0, 100.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.update(|state, tx| {
+            state.active_call = Some(disconnected);
+            assert!(state.poll_active_call(10.0, tx));
+            assert!((65..=66).contains(&state.call_elapsed_secs));
+            state.active_call = None;
+            assert!(state.poll_active_call(10.5, tx));
+            assert_eq!(state.call_elapsed_secs, 0);
+        });
+        assert!(s.call_expanded);
+        assert!(crate::ui::root::close_topmost_overlay(&mut s));
+        assert!(!s.call_expanded);
+        assert!(s.active_call.is_some());
+        assert!(!s
+            .dispatched_commands
+            .iter()
+            .any(|command| matches!(command, UiCommand::HangUpCall)));
+        crate::ui::active_call::open_call_link_dialog(&mut s);
+        s.call_link_dialog.as_mut().unwrap().input =
+            TextEdit::new("https://call.whatsapp.com/voice/JoinTok");
+        crate::ui::active_call::submit_join_call_link(&mut s);
+        assert_eq!(
+            s.dispatched_commands.last(),
+            Some(&UiCommand::JoinCallLink {
+                url_or_token: "https://call.whatsapp.com/voice/JoinTok".into(),
+            })
+        );
+        assert!(s.call_link_dialog.is_none());
     }
 }
 

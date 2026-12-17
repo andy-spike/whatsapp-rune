@@ -236,6 +236,7 @@ pub fn poll(s: &mut AppUiState, t: f64, tx: &mut Tx) -> bool {
     changed |= s.expire_toasts(t, tx);
     changed |= s.expire_highlight(t, tx);
     changed |= s.poll_status_viewer(t, tx);
+    changed |= s.poll_active_call(t, tx);
     changed |= s.lightbox_waiting.get();
     changed |= with_runtime(|rt| rt.poll(s, tx)).unwrap_or(false);
     apply_view_requests(s, tx);
@@ -271,6 +272,7 @@ fn apply_view_requests(s: &mut AppUiState, tx: &mut Tx) {
             && s.confirm_delete_for_everyone.is_none()
             && s.status_viewer.is_none()
             && s.status_post_dialog.is_none()
+            && s.call_link_dialog.is_none()
             && !s.chat_search.open
         {
             tx.focus(COMPOSER_INPUT_KEY, false);

@@ -7,8 +7,9 @@ use crate::ui::nav_rail;
 use crate::ui::state::{AppUiState, NavSection};
 pub use crate::ui::nav_rail::NAV_RAIL_WIDTH;
 use crate::ui::{
-    calls, channels, chat, communities, composer, contacts, gallery, group_admin, info_drawer,
-    labels, linking, media, menus, profile, rich_cards, search, settings, sidebar, starred, status,
+    active_call, calls, channels, chat, communities, composer, contacts, gallery, group_admin,
+    info_drawer, labels, linking, media, menus, profile, rich_cards, search, settings, sidebar,
+    starred, status,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -176,6 +177,8 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     communities::overlays(s, t, &mut layer);
     status::post_status_dialog(s, t, &mut layer);
     status::status_viewer_overlay(s, t, cx, &mut layer);
+    active_call::active_call_overlay(s, t, &mut layer);
+    active_call::overlays(s, t, &mut layer);
 
     col()
         .key("root")
@@ -342,6 +345,8 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         s.silence_incoming_call();
     } else if s.confirm_clear_calls {
         s.cancel_clear_call_logs();
+    } else if s.call_link_dialog.is_some() {
+        active_call::close_call_link_dialog(s);
     } else if communities::close_topmost_overlay(s) {
         return true;
     } else if s.own_profile_open {
@@ -432,6 +437,8 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         s.cancel_message_selection();
     } else if s.filter == crate::domain::ChatFilter::Locked && !s.locked_chats_accessible() {
         sidebar::set_filter(s, crate::domain::ChatFilter::All);
+    } else if s.active_call.is_some() && s.call_expanded {
+        s.call_expanded = false;
     } else {
         return composer::cancel_banner(s);
     }

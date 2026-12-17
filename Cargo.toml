@@ -13,7 +13,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e0853
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781", default-features = false }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
 
-whatsapp-rust = "0.8"
+whatsapp-rust = { version = "0.8", features = ["voip-libopus", "voip-relay-native"] }
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 rusqlite = { version = "0.43", features = ["bundled"] }

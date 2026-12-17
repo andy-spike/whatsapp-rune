@@ -1,13 +1,13 @@
 use whatsapp_rust::prelude::{MessageExt, wa};
 
 use crate::domain::{
-    AppSettings, ChatSummary, EventRsvp, MUTED_FOREVER, MediaMeta, MessageKind, PollOption,
-    PollVote, SharedContact, StickerSound, extract_vcard_phones,
+    AppSettings, ChatSummary, EventRsvp, LinkPreview, MUTED_FOREVER, MediaMeta, MessageKind,
+    PollOption, PollVote, SharedContact, StickerSound, extract_vcard_phones,
 };
 
 #[derive(Debug, PartialEq)]
 pub enum Content {
-    Message(MessageKind),
+    Message { kind: MessageKind, view_once: bool },
     Edit { target: String, body: String },
     Revoke { target: String },
     Reaction { target: String, emoji: String },
@@ -21,12 +21,27 @@ pub enum Content {
         enc_payload: Vec<u8>,
         enc_iv: Vec<u8>,
     },
+    Pin {
+        target: String,
+        pin: bool,
+        duration_secs: u32,
+    },
+    Keep {
+        target: String,
+        keep: bool,
+    },
+    EphemeralSetting {
+        duration_secs: u32,
+    },
     Ignore,
 }
+
+pub const DEFAULT_PIN_DURATION_SECS: u32 = 7 * 86_400;
 
 pub fn classify(message: &wa::Message) -> Content {
     use wa::message::protocol_message::Type;
 
+    let view_once = message.is_view_once();
     let base = message.get_base_message();
     if let Some(protocol) = base.protocol_message.as_option() {
         let target = protocol.key.as_option().and_then(|key| key.id.clone());
@@ -37,6 +52,9 @@ pub fn classify(message: &wa::Message) -> Content {
                 .as_option()
                 .and_then(edited_body)
                 .map_or(Content::Ignore, |body| Content::Edit { target, body }),
+            (Some(Type::EPHEMERAL_SETTING), _) => Content::EphemeralSetting {
+                duration_secs: protocol.ephemeral_expiration.unwrap_or(0),
+            },
             _ => Content::Ignore,
         };
     }
@@ -89,7 +107,42 @@ pub fn classify(message: &wa::Message) -> Content {
             enc_iv: response.enc_iv.clone().unwrap_or_default(),
         };
     }
-    kind_of(base).map_or(Content::Ignore, Content::Message)
+    if let Some(pin) = base.pin_in_chat_message.as_option() {
+        let target = pin.key.as_option().and_then(|key| key.id.clone());
+        let pin = match pin.r#type {
+            Some(wa::message::pin_in_chat_message::Type::PinForAll) => Some(true),
+            Some(wa::message::pin_in_chat_message::Type::UnpinForAll) => Some(false),
+            _ => None,
+        };
+        if let (Some(target), Some(pin)) = (target, pin) {
+            let duration_secs = message
+                .message_context_info
+                .as_option()
+                .or_else(|| base.message_context_info.as_option())
+                .and_then(|info| info.message_add_on_duration_in_secs)
+                .filter(|secs| *secs > 0)
+                .unwrap_or(DEFAULT_PIN_DURATION_SECS);
+            return Content::Pin {
+                target,
+                pin,
+                duration_secs,
+            };
+        }
+        return Content::Ignore;
+    }
+    if let Some(keep) = base.keep_in_chat_message.as_option() {
+        let target = keep.key.as_option().and_then(|key| key.id.clone());
+        let keep = match keep.keep_type {
+            Some(wa::KeepType::KeepForAll) => Some(true),
+            Some(wa::KeepType::UndoKeepForAll) => Some(false),
+            _ => None,
+        };
+        if let (Some(target), Some(keep)) = (target, keep) {
+            return Content::Keep { target, keep };
+        }
+        return Content::Ignore;
+    }
+    kind_of(base).map_or(Content::Ignore, |kind| Content::Message { kind, view_once })
 }
 
 fn edited_body(message: &wa::Message) -> Option<String> {
@@ -443,6 +496,70 @@ pub fn message_secret(message: &wa::Message) -> Option<Vec<u8>> {
     })
 }
 
+#[derive(Debug, PartialEq)]
+pub struct ParsedLinkPreview {
+    pub preview: LinkPreview,
+    pub thumbnail: Option<Vec<u8>>,
+}
+
+pub fn first_url(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let (start, scheme_len) = if let Some(at) = lower.find("https://") {
+        (at, "https://".len())
+    } else {
+        let at = lower.find("http://")?;
+        (at, "http://".len())
+    };
+    let tail = &text[start..];
+    let end = tail
+        .char_indices()
+        .find(|(_, c)| {
+            c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | ')' | ']' | '}')
+        })
+        .map_or(tail.len(), |(at, _)| at);
+    let mut url = &tail[..end];
+    while url.ends_with(['.', ',', ';', ':', '!', '?']) {
+        url = &url[..url.len() - 1];
+    }
+    (url.len() > scheme_len).then(|| url.to_owned())
+}
+
+pub fn first_https_url(text: &str) -> Option<String> {
+    first_url(text).filter(|url| url.to_ascii_lowercase().starts_with("https://"))
+}
+
+pub fn link_preview(message: &wa::Message) -> Option<ParsedLinkPreview> {
+    let base = message.get_base_message();
+    let ext = base.extended_text_message.as_option()?;
+    let matched = non_empty(&ext.matched_text)
+        .or_else(|| first_url(base.text_content().unwrap_or_default()));
+    let title = non_empty(&ext.title)
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    let description = non_empty(&ext.description)
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    let thumbnail = ext
+        .jpeg_thumbnail
+        .as_deref()
+        .filter(|bytes| !bytes.is_empty())
+        .map(<[u8]>::to_vec);
+    let url = matched?;
+    if title.is_none() && description.is_none() && thumbnail.is_none() {
+        return None;
+    }
+    Some(ParsedLinkPreview {
+        preview: LinkPreview {
+            url,
+            title,
+            description,
+            canonical_url: None,
+            thumbnail_path: None,
+        },
+        thumbnail,
+    })
+}
+
 pub fn muted_until(muted: Option<bool>, end_ms: Option<i64>) -> Option<i64> {
     if !muted.unwrap_or(false) {
         return None;
@@ -498,7 +615,10 @@ mod tests {
         let inner = wa::Message::text("hello");
         assert_eq!(
             classify(&inner),
-            Content::Message(MessageKind::Text("hello".into()))
+            Content::Message {
+                kind: MessageKind::Text("hello".into()),
+                view_once: false
+            }
         );
         let mut wrapper = wa::message::FutureProofMessage::default();
         wrapper.message = MessageField::some(inner);
@@ -506,7 +626,10 @@ mod tests {
         outer.ephemeral_message = MessageField::some(wrapper);
         assert_eq!(
             classify(&outer),
-            Content::Message(MessageKind::Text("hello".into()))
+            Content::Message {
+                kind: MessageKind::Text("hello".into()),
+                view_once: false
+            }
         );
         assert_eq!(classify(&wa::Message::default()), Content::Ignore);
     }
@@ -524,7 +647,11 @@ mod tests {
         let mut message = wa::Message::default();
         message.image_message = MessageField::some(image);
 
-        let Content::Message(MessageKind::Image { media, caption }) = classify(&message) else {
+        let Content::Message {
+            kind: MessageKind::Image { media, caption },
+            ..
+        } = classify(&message)
+        else {
             panic!("expected image");
         };
         assert_eq!(caption.as_deref(), Some("sunset"));
@@ -552,7 +679,11 @@ mod tests {
         let mut outer = wa::Message::default();
         outer.audio_sticker_message = MessageField::some(wrapper);
 
-        let Content::Message(MessageKind::Sticker { media, sound }) = classify(&outer) else {
+        let Content::Message {
+            kind: MessageKind::Sticker { media, sound },
+            ..
+        } = classify(&outer)
+        else {
             panic!("expected sticker");
         };
         assert_eq!(media.mime_type, "image/webp");
@@ -568,7 +699,10 @@ mod tests {
         silent.sticker_message = MessageField::some(wa::message::StickerMessage::default());
         assert!(matches!(
             classify(&silent),
-            Content::Message(MessageKind::Sticker { sound: None, .. })
+            Content::Message {
+                kind: MessageKind::Sticker { sound: None, .. },
+                ..
+            }
         ));
     }
 
@@ -580,12 +714,16 @@ mod tests {
         audio.waveform = Some(vec![0, 50, 200]);
         let mut message = wa::Message::default();
         message.audio_message = MessageField::some(audio);
-        let Content::Message(MessageKind::Audio {
-            ptt,
-            duration_secs,
-            waveform,
+        let Content::Message {
+            kind:
+                MessageKind::Audio {
+                    ptt,
+                    duration_secs,
+                    waveform,
+                    ..
+                },
             ..
-        }) = classify(&message)
+        } = classify(&message)
         else {
             panic!("expected audio");
         };
@@ -598,14 +736,135 @@ mod tests {
         document.caption = Some("the report".into());
         let mut message = wa::Message::default();
         message.document_message = MessageField::some(document);
-        let Content::Message(MessageKind::Document {
-            file_name, caption, ..
-        }) = classify(&message)
+        let Content::Message {
+            kind: MessageKind::Document {
+                file_name, caption, ..
+            },
+            ..
+        } = classify(&message)
         else {
             panic!("expected document");
         };
         assert_eq!(file_name, "a.pdf");
         assert_eq!(caption.as_deref(), Some("the report"));
+    }
+
+    #[test]
+    fn detects_view_once_before_unwrapping() {
+        let mut image = wa::message::ImageMessage::default();
+        image.mimetype = Some("image/jpeg".into());
+        image.view_once = Some(true);
+        let mut inner = wa::Message::default();
+        inner.image_message = MessageField::some(image);
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some(inner);
+        let mut outer = wa::Message::default();
+        outer.view_once_message_v2 = MessageField::some(wrapper);
+        assert!(matches!(
+            classify(&outer),
+            Content::Message {
+                kind: MessageKind::Image { .. },
+                view_once: true
+            }
+        ));
+        let plain = wa::Message::text("hi");
+        assert!(matches!(
+            classify(&plain),
+            Content::Message {
+                view_once: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn classifies_pin_keep_and_ephemeral_setting() {
+        let mut pin = wa::message::PinInChatMessage::default();
+        pin.key = key("T1");
+        pin.r#type = Some(wa::message::pin_in_chat_message::Type::PinForAll);
+        let mut message = wa::Message::default();
+        message.pin_in_chat_message = MessageField::some(pin);
+        let mut info = wa::MessageContextInfo::default();
+        info.message_add_on_duration_in_secs = Some(86_400);
+        message.message_context_info = MessageField::some(info);
+        assert_eq!(
+            classify(&message),
+            Content::Pin {
+                target: "T1".into(),
+                pin: true,
+                duration_secs: 86_400
+            }
+        );
+
+        let mut unpin = wa::message::PinInChatMessage::default();
+        unpin.key = key("T1");
+        unpin.r#type = Some(wa::message::pin_in_chat_message::Type::UnpinForAll);
+        let mut message = wa::Message::default();
+        message.pin_in_chat_message = MessageField::some(unpin);
+        assert_eq!(
+            classify(&message),
+            Content::Pin {
+                target: "T1".into(),
+                pin: false,
+                duration_secs: DEFAULT_PIN_DURATION_SECS
+            }
+        );
+
+        let mut keep = wa::message::KeepInChatMessage::default();
+        keep.key = key("T1");
+        keep.keep_type = Some(wa::KeepType::KeepForAll);
+        let mut message = wa::Message::default();
+        message.keep_in_chat_message = MessageField::some(keep);
+        assert_eq!(
+            classify(&message),
+            Content::Keep {
+                target: "T1".into(),
+                keep: true
+            }
+        );
+
+        let mut undo = wa::message::KeepInChatMessage::default();
+        undo.key = key("T1");
+        undo.keep_type = Some(wa::KeepType::UndoKeepForAll);
+        let mut message = wa::Message::default();
+        message.keep_in_chat_message = MessageField::some(undo);
+        assert_eq!(
+            classify(&message),
+            Content::Keep {
+                target: "T1".into(),
+                keep: false
+            }
+        );
+
+        let mut protocol = wa::message::ProtocolMessage::default();
+        protocol.r#type = Some(wa::message::protocol_message::Type::EPHEMERAL_SETTING);
+        protocol.ephemeral_expiration = Some(604_800);
+        let mut message = wa::Message::default();
+        message.protocol_message = MessageField::some(protocol);
+        assert_eq!(
+            classify(&message),
+            Content::EphemeralSetting {
+                duration_secs: 604_800
+            }
+        );
+    }
+
+    #[test]
+    fn parses_extended_text_link_previews() {
+        let mut extended = wa::message::ExtendedTextMessage::default();
+        extended.text = Some("see https://example.com".into());
+        extended.matched_text = Some("https://example.com".into());
+        extended.title = Some("Example".into());
+        extended.description = Some("An example page".into());
+        extended.jpeg_thumbnail = Some(vec![9, 8, 7]);
+        let mut message = wa::Message::default();
+        message.extended_text_message = MessageField::some(extended);
+        let parsed = link_preview(&message).unwrap();
+        assert_eq!(parsed.preview.url, "https://example.com");
+        assert_eq!(parsed.preview.title.as_deref(), Some("Example"));
+        assert_eq!(parsed.preview.description.as_deref(), Some("An example page"));
+        assert_eq!(parsed.thumbnail, Some(vec![9, 8, 7]));
+        assert_eq!(link_preview(&wa::Message::text("plain")), None);
     }
 
     #[test]
@@ -709,6 +968,9 @@ mod tests {
             muted_until: None,
             archived: false,
             typing_users: Vec::new(),
+            ephemeral_expiration: 0,
+            pinned_message_id: None,
+            pinned_until: None,
         };
         let kind = MessageKind::Text("secret".into());
         let mut settings = AppSettings::default();
@@ -744,14 +1006,18 @@ mod tests {
         poll.selectable_options_count = Some(2);
         let mut message = wa::Message::default();
         message.poll_creation_message = MessageField::some(poll.clone());
-        let Content::Message(MessageKind::Poll {
-            question,
-            options,
-            selectable_count,
-            is_quiz,
-            correct_option,
-            votes,
-        }) = classify(&message)
+        let Content::Message {
+            kind:
+                MessageKind::Poll {
+                    question,
+                    options,
+                    selectable_count,
+                    is_quiz,
+                    correct_option,
+                    votes,
+                },
+            ..
+        } = classify(&message)
         else {
             panic!("expected poll");
         };
@@ -773,12 +1039,16 @@ mod tests {
         poll.selectable_options_count = Some(1);
         let mut v3 = wa::Message::default();
         v3.poll_creation_message_v3 = MessageField::some(poll.clone());
-        let Content::Message(MessageKind::Poll {
-            is_quiz,
-            correct_option,
-            selectable_count,
+        let Content::Message {
+            kind:
+                MessageKind::Poll {
+                    is_quiz,
+                    correct_option,
+                    selectable_count,
+                    ..
+                },
             ..
-        }) = classify(&v3)
+        } = classify(&v3)
         else {
             panic!("expected quiz");
         };
@@ -794,13 +1064,19 @@ mod tests {
         v4.poll_creation_message_v4 = MessageField::some(wrapper);
         assert!(matches!(
             classify(&v4),
-            Content::Message(MessageKind::Poll { is_quiz: true, .. })
+            Content::Message {
+                kind: MessageKind::Poll { is_quiz: true, .. },
+                ..
+            }
         ));
         let mut v6 = wa::Message::default();
         v6.poll_creation_message_v6 = MessageField::some(poll);
         assert!(matches!(
             classify(&v6),
-            Content::Message(MessageKind::Poll { is_quiz: true, .. })
+            Content::Message {
+                kind: MessageKind::Poll { is_quiz: true, .. },
+                ..
+            }
         ));
     }
 
@@ -854,15 +1130,19 @@ mod tests {
         event.location = MessageField::some(location.clone());
         let mut message = wa::Message::default();
         message.event_message = MessageField::some(event);
-        let Content::Message(MessageKind::Event {
-            name,
-            description,
-            start_time,
-            end_time,
-            location_name,
-            extra_guests_allowed,
+        let Content::Message {
+            kind:
+                MessageKind::Event {
+                    name,
+                    description,
+                    start_time,
+                    end_time,
+                    location_name,
+                    extra_guests_allowed,
+                    ..
+                },
             ..
-        }) = classify(&message)
+        } = classify(&message)
         else {
             panic!("expected event");
         };
@@ -881,13 +1161,17 @@ mod tests {
         invite.call_link = Some("https://meet.example/picnic".into());
         let mut message = wa::Message::default();
         message.event_invite_message = MessageField::some(invite);
-        let Content::Message(MessageKind::Event {
-            name,
-            description,
-            location_name,
-            join_link,
+        let Content::Message {
+            kind:
+                MessageKind::Event {
+                    name,
+                    description,
+                    location_name,
+                    join_link,
+                    ..
+                },
             ..
-        }) = classify(&message)
+        } = classify(&message)
         else {
             panic!("expected event invite");
         };
@@ -900,13 +1184,16 @@ mod tests {
         message.location_message = MessageField::some(location);
         assert!(matches!(
             classify(&message),
-            Content::Message(MessageKind::Location {
-                latitude,
-                longitude,
-                name: Some(name),
-                live: false,
+            Content::Message {
+                kind: MessageKind::Location {
+                    latitude,
+                    longitude,
+                    name: Some(name),
+                    live: false,
+                    ..
+                },
                 ..
-            }) if (latitude - 4.711).abs() < 1e-9
+            } if (latitude - 4.711).abs() < 1e-9
                 && (longitude + 74.0721).abs() < 1e-9
                 && name == "Bogotá"
         ));
@@ -917,7 +1204,10 @@ mod tests {
         message.live_location_message = MessageField::some(live);
         assert!(matches!(
             classify(&message),
-            Content::Message(MessageKind::Location { live: true, .. })
+            Content::Message {
+                kind: MessageKind::Location { live: true, .. },
+                ..
+            }
         ));
 
         let mut contact = wa::message::ContactMessage::default();
@@ -928,7 +1218,11 @@ mod tests {
         );
         let mut message = wa::Message::default();
         message.contact_message = MessageField::some(contact.clone());
-        let Content::Message(MessageKind::ContactCard { contacts }) = classify(&message) else {
+        let Content::Message {
+            kind: MessageKind::ContactCard { contacts },
+            ..
+        } = classify(&message)
+        else {
             panic!("expected contact");
         };
         assert_eq!(contacts.len(), 1);
@@ -942,7 +1236,10 @@ mod tests {
         message.contacts_array_message = MessageField::some(array);
         assert!(matches!(
             classify(&message),
-            Content::Message(MessageKind::ContactCard { contacts }) if contacts.len() == 1
+            Content::Message {
+                kind: MessageKind::ContactCard { contacts },
+                ..
+            } if contacts.len() == 1
         ));
 
         let mut group = wa::message::GroupInviteMessage::default();
@@ -955,13 +1252,16 @@ mod tests {
         message.group_invite_message = MessageField::some(group);
         assert_eq!(
             classify(&message),
-            Content::Message(MessageKind::GroupInvite {
-                group_jid: "123@g.us".into(),
-                group_name: "Team".into(),
-                invite_code: "CODE".into(),
-                expiration: Some(1_700_000_000),
-                caption: Some("Join us".into()),
-            })
+            Content::Message {
+                kind: MessageKind::GroupInvite {
+                    group_jid: "123@g.us".into(),
+                    group_name: "Team".into(),
+                    invite_code: "CODE".into(),
+                    expiration: Some(1_700_000_000),
+                    caption: Some("Join us".into()),
+                },
+                view_once: false,
+            }
         );
     }
 

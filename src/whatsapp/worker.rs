@@ -1198,8 +1198,9 @@ impl Worker {
                 reply_to,
                 mentions,
             } => {
-                let delivery = outgoing::text(&core, &chat, text, reply_to.as_ref(), mentions);
-                self.send(delivery);
+                self.prepare_then_send(outgoing::text_with_preview(
+                    core, chat, text, reply_to, mentions,
+                ));
             }
             UiCommand::SendMedia {
                 chat,
@@ -1207,6 +1208,7 @@ impl Worker {
                 kind,
                 caption,
                 reply_to,
+                view_once,
             } => self.prepare_then_send(outgoing::attachment(
                 core,
                 client,
@@ -1217,6 +1219,7 @@ impl Worker {
                     caption,
                     reply_to,
                     voice: None,
+                    view_once,
                 },
             )),
             UiCommand::SendVoiceNote {
@@ -1235,6 +1238,7 @@ impl Worker {
                     caption: None,
                     reply_to,
                     voice: Some((duration_secs, waveform)),
+                    view_once: false,
                 },
             )),
             UiCommand::RetrySend { chat, message_id } => {
@@ -1362,6 +1366,38 @@ impl Worker {
             } => self.enqueue(actions::set_starred(
                 core, client, chat, message_id, starred,
             )),
+            UiCommand::PinMessage {
+                chat,
+                message_id,
+                duration_secs,
+            } => self.enqueue(actions::pin_message(
+                core,
+                client,
+                chat,
+                message_id,
+                duration_secs,
+            )),
+            UiCommand::UnpinMessage { chat, message_id } => {
+                self.enqueue(actions::unpin_message(core, client, chat, message_id));
+            }
+            UiCommand::SetDisappearingTimer { chat, duration_secs } => {
+                self.enqueue(actions::set_disappearing_timer(
+                    core,
+                    client,
+                    chat,
+                    duration_secs,
+                ));
+            }
+            UiCommand::KeepMessage {
+                chat,
+                message_id,
+                keep,
+            } => self.enqueue(actions::keep_message(
+                core, client, chat, message_id, keep,
+            )),
+            UiCommand::MarkViewOnceOpened { chat, message_id } => {
+                self.enqueue(actions::mark_view_once_opened(core, chat, message_id));
+            }
 
             UiCommand::MarkRead { chat } => {
                 self.enqueue(actions::mark_read(core, client, chat));
@@ -1462,7 +1498,15 @@ impl Worker {
             UiCommand::LoadSettings => {
                 core.emit(BackendEvent::SettingsLoaded(core.settings()));
             }
-            UiCommand::UpdateSettings(settings) => core.set_settings(settings),
+            UiCommand::UpdateSettings(settings) => {
+                let disabled = settings.disable_link_previews;
+                let changed = core.settings().disable_link_previews != disabled;
+                core.set_settings(settings);
+                if changed && let Some(client) = client {
+                    self.tasks
+                        .spawn(actions::sync_link_previews(client, disabled));
+                }
+            }
         }
     }
 }

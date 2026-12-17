@@ -18,7 +18,7 @@ use crate::domain::{
     SearchHit, UserId,
 };
 
-const SCHEMA_VERSION: u32 = 12;
+const SCHEMA_VERSION: u32 = 13;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -36,7 +36,10 @@ CREATE TABLE chats (
     muted_until           INTEGER,
     archived              INTEGER NOT NULL,
     last_sender           TEXT,
-    last_media            TEXT
+    last_media            TEXT,
+    ephemeral_expiration  INTEGER NOT NULL DEFAULT 0,
+    pinned_message_id     TEXT,
+    pinned_until          INTEGER
 );
 CREATE INDEX chats_order ON chats (archived, pinned DESC, last_message_ts DESC, id);
 
@@ -61,6 +64,11 @@ CREATE TABLE messages (
     raw_proto            BLOB,
     wire_sender          TEXT,
     mentions_json        TEXT,
+    view_once            INTEGER NOT NULL DEFAULT 0,
+    view_once_opened     INTEGER NOT NULL DEFAULT 0,
+    kept                 INTEGER NOT NULL DEFAULT 0,
+    ephemeral_expiration INTEGER NOT NULL DEFAULT 0,
+    link_preview_json    TEXT,
     UNIQUE (chat_id, id)
 );
 CREATE INDEX messages_page ON messages (chat_id, timestamp, id);
@@ -144,11 +152,12 @@ CREATE INDEX history_sync_staging_hash
 
 const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \
      last_message_ts, last_message_outgoing, last_receipt, unread_count, pinned, muted_until, \
-     archived, last_sender, last_media";
+     archived, last_sender, last_media, ephemeral_expiration, pinned_message_id, pinned_until";
 
 const MESSAGE_COLUMNS: &str = "chat_id, id, timestamp, sender_id, sender_name, outgoing, \
      kind_json, reply_json, receipt, edited, deleted, starred, media_local_path, \
-     media_thumbnail_path, media_status_json, forwarded, mentions_json";
+     media_thumbnail_path, media_status_json, forwarded, mentions_json, view_once, \
+     view_once_opened, kept, ephemeral_expiration, link_preview_json";
 
 const MARK_START: char = '\u{1}';
 const MARK_END: char = '\u{2}';
@@ -221,6 +230,9 @@ impl SqliteChatStore {
             }
             if version < 12 {
                 migrate_v11_to_v12(&tx)?;
+            }
+            if version < 13 {
+                migrate_v11_to_v12_chat_and_message_meta(&tx)?;
             }
             if version < SCHEMA_VERSION {
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -438,30 +450,7 @@ impl ChatStore for SqliteChatStore {
                 params![&from.0, &into.0],
             )?;
             let merged = merge_chat_summaries(old, existing_target, into, dup_unread);
-            let upsert_sql = format!(
-                "INSERT OR REPLACE INTO chats ({CHAT_COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
-            );
-            tx.execute(
-                &upsert_sql,
-                params![
-                    merged.id.0,
-                    to_json(&merged.kind)?,
-                    merged.title,
-                    path_text(merged.avatar_path.as_deref())?,
-                    merged.initials,
-                    merged.last_message_preview,
-                    merged.last_message_ts,
-                    merged.last_message_outgoing,
-                    merged.last_receipt.as_ref().map(to_json).transpose()?,
-                    merged.unread_count,
-                    merged.pinned,
-                    merged.muted_until,
-                    merged.archived,
-                    merged.last_sender,
-                    merged.last_media.map(MediaPreview::as_str),
-                ],
-            )?;
+            write_chat(tx, &merged)?;
             tx.execute("DELETE FROM message_secrets WHERE chat_id = ?1", [&from.0])?;
             tx.execute("DELETE FROM message_reactions WHERE chat_id = ?1", [&from.0])?;
             tx.execute("DELETE FROM messages_fts WHERE chat_id = ?1", [&from.0])?;
@@ -518,6 +507,23 @@ impl ChatStore for SqliteChatStore {
 
     fn set_unread_count(&self, chat: &ChatId, count: u32) -> Result<bool> {
         self.update_chat_column("unread_count", chat, count)
+    }
+
+    fn set_chat_ephemeral(&self, chat: &ChatId, secs: u32) -> Result<bool> {
+        self.update_chat_column("ephemeral_expiration", chat, secs)
+    }
+
+    fn set_chat_pinned_message(
+        &self,
+        chat: &ChatId,
+        id: Option<&MessageId>,
+        until: Option<i64>,
+    ) -> Result<bool> {
+        let updated = self.conn().prepare_cached(
+            "UPDATE chats SET pinned_message_id = ?2, pinned_until = ?3 WHERE id = ?1",
+        )?
+        .execute(params![chat.0, id.map(MessageId::as_str), until])?;
+        Ok(updated > 0)
     }
 
     fn upsert_message(&self, message: &MessageItem) -> Result<()> {
@@ -910,6 +916,14 @@ impl ChatStore for SqliteChatStore {
 
     fn set_starred(&self, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool> {
         self.update_message_column("starred", chat, id, starred)
+    }
+
+    fn set_message_kept(&self, chat: &ChatId, id: &MessageId, kept: bool) -> Result<bool> {
+        self.update_message_column("kept", chat, id, kept)
+    }
+
+    fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        self.update_message_column("view_once_opened", chat, id, true)
     }
 
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool> {
@@ -1389,6 +1403,40 @@ fn reconcile_duplicate_message(
             [&into.0, &message.id.0],
         )?;
     }
+    if message.view_once && !existing.view_once {
+        tx.execute(
+            "UPDATE messages SET view_once = 1 WHERE chat_id = ?1 AND id = ?2",
+            [&into.0, &message.id.0],
+        )?;
+    }
+    if message.view_once_opened && !existing.view_once_opened {
+        tx.execute(
+            "UPDATE messages SET view_once_opened = 1 WHERE chat_id = ?1 AND id = ?2",
+            [&into.0, &message.id.0],
+        )?;
+    }
+    if message.kept && !existing.kept {
+        tx.execute(
+            "UPDATE messages SET kept = 1 WHERE chat_id = ?1 AND id = ?2",
+            [&into.0, &message.id.0],
+        )?;
+    }
+    if message.ephemeral_expiration > existing.ephemeral_expiration {
+        tx.execute(
+            "UPDATE messages SET ephemeral_expiration = ?3 WHERE chat_id = ?1 AND id = ?2",
+            params![&into.0, &message.id.0, message.ephemeral_expiration],
+        )?;
+    }
+    if existing.link_preview.is_none() && message.link_preview.is_some() {
+        tx.execute(
+            "UPDATE messages SET link_preview_json = ?3 WHERE chat_id = ?1 AND id = ?2",
+            params![
+                &into.0,
+                &message.id.0,
+                message.link_preview.as_ref().map(to_json).transpose()?,
+            ],
+        )?;
+    }
     let row_id: Option<i64> = tx
         .query_row(
             "SELECT row_id FROM messages WHERE chat_id = ?1 AND id = ?2",
@@ -1493,6 +1541,13 @@ fn merge_chat_summaries(
             if chat.avatar_path.is_none() {
                 chat.avatar_path = old.avatar_path.clone();
             }
+            if chat.ephemeral_expiration == 0 {
+                chat.ephemeral_expiration = old.ephemeral_expiration;
+            }
+            if chat.pinned_message_id.is_none() {
+                chat.pinned_message_id = old.pinned_message_id.clone();
+                chat.pinned_until = old.pinned_until;
+            }
             let added_unread = old.unread_count.saturating_sub(dup_unread);
             chat.unread_count = chat.unread_count.saturating_add(added_unread);
             chat
@@ -1560,6 +1615,56 @@ fn migrate_v10_to_v11(tx: &Transaction<'_>) -> Result<()> {
              ON messages (starred, timestamp DESC)
              WHERE starred = 1;",
     )?;
+    Ok(())
+}
+
+fn migrate_v11_to_v12_chat_and_message_meta(tx: &Transaction<'_>) -> Result<()> {
+    let has_chat_column = |name: &str| -> Result<bool> {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name = ?1)",
+            [name],
+            |row| row.get(0),
+        )?)
+    };
+    if !has_chat_column("ephemeral_expiration")? {
+        tx.execute_batch(
+            "ALTER TABLE chats ADD COLUMN ephemeral_expiration INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if !has_chat_column("pinned_message_id")? {
+        tx.execute_batch("ALTER TABLE chats ADD COLUMN pinned_message_id TEXT;")?;
+    }
+    if !has_chat_column("pinned_until")? {
+        tx.execute_batch("ALTER TABLE chats ADD COLUMN pinned_until INTEGER;")?;
+    }
+    let has_message_column = |name: &str| -> Result<bool> {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = ?1)",
+            [name],
+            |row| row.get(0),
+        )?)
+    };
+    if !has_message_column("view_once")? {
+        tx.execute_batch(
+            "ALTER TABLE messages ADD COLUMN view_once INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if !has_message_column("view_once_opened")? {
+        tx.execute_batch(
+            "ALTER TABLE messages ADD COLUMN view_once_opened INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if !has_message_column("kept")? {
+        tx.execute_batch("ALTER TABLE messages ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !has_message_column("ephemeral_expiration")? {
+        tx.execute_batch(
+            "ALTER TABLE messages ADD COLUMN ephemeral_expiration INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if !has_message_column("link_preview_json")? {
+        tx.execute_batch("ALTER TABLE messages ADD COLUMN link_preview_json TEXT;")?;
+    }
     Ok(())
 }
 
@@ -1883,6 +1988,9 @@ fn chat_from_row(row: &Row<'_>) -> Result<ChatSummary> {
         muted_until: row.get(11)?,
         archived: row.get(12)?,
         typing_users: Vec::new(),
+        ephemeral_expiration: row.get(15)?,
+        pinned_message_id: row.get::<_, Option<String>>(16)?.map(MessageId),
+        pinned_until: row.get(17)?,
     })
 }
 
@@ -1909,6 +2017,11 @@ fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
         starred: row.get(11)?,
         forwarded: row.get(15)?,
         mentions: from_json_opt(row.get(16)?)?.unwrap_or_default(),
+        view_once: row.get(17)?,
+        view_once_opened: row.get(18)?,
+        kept: row.get(19)?,
+        ephemeral_expiration: row.get(20)?,
+        link_preview: from_json_opt(row.get(21)?)?,
     })
 }
 
@@ -2154,8 +2267,9 @@ enum WriteMode {
 
 const MERGE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name,
          outgoing, kind_json, reply_json, receipt, edited, deleted, starred, media_local_path,
-         media_thumbnail_path, media_status_json, forwarded, mentions_json)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+         media_thumbnail_path, media_status_json, forwarded, mentions_json, view_once,
+         view_once_opened, kept, ephemeral_expiration, link_preview_json)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
      ON CONFLICT (chat_id, id) DO UPDATE SET
          timestamp = excluded.timestamp,
          sender_id = excluded.sender_id,
@@ -2175,13 +2289,19 @@ const MERGE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender
          media_thumbnail_path = COALESCE(excluded.media_thumbnail_path, media_thumbnail_path),
          media_status_json = excluded.media_status_json,
          forwarded = MAX(forwarded, excluded.forwarded),
-         mentions_json = COALESCE(excluded.mentions_json, messages.mentions_json)
+         mentions_json = COALESCE(excluded.mentions_json, messages.mentions_json),
+         view_once = MAX(messages.view_once, excluded.view_once),
+         view_once_opened = MAX(messages.view_once_opened, excluded.view_once_opened),
+         kept = MAX(messages.kept, excluded.kept),
+         ephemeral_expiration = MAX(messages.ephemeral_expiration, excluded.ephemeral_expiration),
+         link_preview_json = COALESCE(excluded.link_preview_json, messages.link_preview_json)
      RETURNING row_id, kind_json, deleted";
 
 const REPLACE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name,
          outgoing, kind_json, reply_json, receipt, edited, deleted, starred, media_local_path,
-         media_thumbnail_path, media_status_json, forwarded, mentions_json)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+         media_thumbnail_path, media_status_json, forwarded, mentions_json, view_once,
+         view_once_opened, kept, ephemeral_expiration, link_preview_json)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
      ON CONFLICT (chat_id, id) DO UPDATE SET
          timestamp = excluded.timestamp,
          sender_id = excluded.sender_id,
@@ -2197,13 +2317,18 @@ const REPLACE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, send
          media_thumbnail_path = COALESCE(excluded.media_thumbnail_path, media_thumbnail_path),
          media_status_json = excluded.media_status_json,
          forwarded = MAX(forwarded, excluded.forwarded),
-         mentions_json = excluded.mentions_json
+         mentions_json = excluded.mentions_json,
+         view_once = excluded.view_once,
+         view_once_opened = excluded.view_once_opened,
+         kept = excluded.kept,
+         ephemeral_expiration = excluded.ephemeral_expiration,
+         link_preview_json = excluded.link_preview_json
      RETURNING row_id, kind_json, deleted";
 
 fn write_chat(conn: &Connection, chat: &ChatSummary) -> Result<()> {
     let sql = format!(
         "INSERT OR REPLACE INTO chats ({CHAT_COLUMNS})
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
     );
     conn.prepare_cached(&sql)?.execute(params![
         chat.id.0,
@@ -2221,6 +2346,9 @@ fn write_chat(conn: &Connection, chat: &ChatSummary) -> Result<()> {
         chat.archived,
         chat.last_sender,
         chat.last_media.map(MediaPreview::as_str),
+        chat.ephemeral_expiration,
+        chat.pinned_message_id.as_ref().map(MessageId::as_str),
+        chat.pinned_until,
     ])?;
     Ok(())
 }
@@ -2260,6 +2388,11 @@ fn write_message_as(conn: &Connection, message: &MessageItem, mode: WriteMode) -
                 (!message.mentions.is_empty())
                     .then(|| to_json(&message.mentions))
                     .transpose()?,
+                message.view_once,
+                message.view_once_opened,
+                message.kept,
+                message.ephemeral_expiration,
+                message.link_preview.as_ref().map(to_json).transpose()?,
             ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
@@ -2364,7 +2497,8 @@ mod tests {
 
     use super::*;
     use crate::domain::{
-        ChatKind, GroupParticipant, MUTED_FOREVER, MediaMeta, Mention, QuotedMessage, ThemePreference,
+        ChatKind, GroupParticipant, LinkPreview, MUTED_FOREVER, MediaMeta, Mention, QuotedMessage,
+        ThemePreference,
     };
 
     fn store() -> SqliteChatStore {
@@ -2389,6 +2523,9 @@ mod tests {
             muted_until: None,
             archived: false,
             typing_users: Vec::new(),
+            ephemeral_expiration: 0,
+            pinned_message_id: None,
+            pinned_until: None,
         }
     }
 
@@ -2409,6 +2546,11 @@ mod tests {
             starred: false,
             forwarded: false,
             mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            link_preview: None,
         }
     }
 
@@ -3327,6 +3469,116 @@ mod tests {
     }
 
     #[test]
+    fn migrate_v12_to_v13_adds_chat_and_message_meta() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v13-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            store.upsert_chat(&chat("c", 9)).unwrap();
+            store.upsert_message(&text("old", 9, "hello")).unwrap();
+            store
+                .conn()
+                .execute_batch(
+                    "ALTER TABLE chats DROP COLUMN ephemeral_expiration;
+                     ALTER TABLE chats DROP COLUMN pinned_message_id;
+                     ALTER TABLE chats DROP COLUMN pinned_until;
+                     ALTER TABLE messages DROP COLUMN view_once;
+                     ALTER TABLE messages DROP COLUMN view_once_opened;
+                     ALTER TABLE messages DROP COLUMN kept;
+                     ALTER TABLE messages DROP COLUMN ephemeral_expiration;
+                     ALTER TABLE messages DROP COLUMN link_preview_json;
+                     PRAGMA user_version = 12;",
+                )
+                .unwrap();
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        {
+            let conn = reopened.conn();
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+        }
+        let cid = ChatId::new("c");
+        let summary = reopened.get_chat(&cid).unwrap().unwrap();
+        assert_eq!(summary.ephemeral_expiration, 0);
+        assert_eq!(summary.pinned_message_id, None);
+        assert_eq!(summary.pinned_until, None);
+        let old = reopened
+            .get_message(&cid, &MessageId::new("old"))
+            .unwrap()
+            .unwrap();
+        assert!(!old.view_once);
+        assert!(!old.view_once_opened);
+        assert!(!old.kept);
+        assert_eq!(old.ephemeral_expiration, 0);
+        assert_eq!(old.link_preview, None);
+
+        assert!(reopened.set_chat_ephemeral(&cid, 86_400).unwrap());
+        assert!(reopened
+            .set_chat_pinned_message(&cid, Some(&MessageId::new("old")), Some(500))
+            .unwrap());
+        assert!(reopened.set_message_kept(&cid, &MessageId::new("old"), true).unwrap());
+        assert!(reopened
+            .mark_view_once_opened(&cid, &MessageId::new("old"))
+            .unwrap());
+        let updated = reopened.get_chat(&cid).unwrap().unwrap();
+        assert_eq!(updated.ephemeral_expiration, 86_400);
+        assert_eq!(updated.pinned_message_id, Some(MessageId::new("old")));
+        assert_eq!(updated.pinned_until, Some(500));
+        let updated_message = reopened
+            .get_message(&cid, &MessageId::new("old"))
+            .unwrap()
+            .unwrap();
+        assert!(updated_message.kept);
+        assert!(updated_message.view_once_opened);
+        drop(reopened);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stores_chat_and_message_meta_and_preserves_opened_and_kept() {
+        let store = store();
+        let mut summary = chat("c", 10);
+        summary.ephemeral_expiration = 86_400;
+        summary.pinned_message_id = Some(m("pin"));
+        summary.pinned_until = Some(900);
+        store.upsert_chat(&summary).unwrap();
+        assert_eq!(store.get_chat(&c()).unwrap(), Some(summary));
+
+        let mut item = text("m1", 10, "secret");
+        item.view_once = true;
+        item.ephemeral_expiration = 604_800;
+        item.kept = true;
+        item.link_preview = Some(LinkPreview {
+            url: "https://example.com".into(),
+            title: Some("Example".into()),
+            description: Some("Desc".into()),
+            canonical_url: Some("https://example.com".into()),
+            thumbnail_path: Some("/tmp/link.jpg".into()),
+        });
+        store.upsert_message(&item).unwrap();
+        let loaded = store.get_message(&c(), &m("m1")).unwrap().unwrap();
+        assert!(loaded.view_once);
+        assert_eq!(loaded.ephemeral_expiration, 604_800);
+        assert!(loaded.kept);
+        assert_eq!(loaded.link_preview, item.link_preview);
+        assert!(store.mark_view_once_opened(&c(), &m("m1")).unwrap());
+
+        let mut resent = item.clone();
+        resent.kept = false;
+        resent.ephemeral_expiration = 0;
+        resent.link_preview = None;
+        store.upsert_message(&resent).unwrap();
+        let merged = store.get_message(&c(), &m("m1")).unwrap().unwrap();
+        assert!(merged.view_once_opened);
+        assert!(merged.kept);
+        assert_eq!(merged.ephemeral_expiration, 604_800);
+        assert!(merged.link_preview.is_some());
+    }
+
+    #[test]
     fn contacts_groups_settings_and_clear() {
         let store = store();
         let contact = ContactInfo {
@@ -3351,6 +3603,7 @@ mod tests {
                 wire: None,
             }],
             admins_only: true,
+            ephemeral_expiration: 0,
         };
         store.upsert_contact(&contact).unwrap();
         store.upsert_group(&group).unwrap();

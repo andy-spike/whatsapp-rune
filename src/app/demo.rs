@@ -1,7 +1,8 @@
 use crate::domain::{
     AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
-    GroupParticipant, MediaMeta, MediaPreview, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
-    PresenceState, QuotedMessage, Reaction, ReceiptState, StickerSound, ThemePreference, UserId,
+    GroupParticipant, LinkPreview, MediaMeta, MediaPreview, MediaStatus, Mention, MessageId,
+    MessageItem, MessageKind, PresenceState, QuotedMessage, Reaction, ReceiptState, StickerSound,
+    ThemePreference, UserId,
 };
 use crate::ui::AppUiState;
 use crate::ui::format::now_ts;
@@ -122,6 +123,11 @@ pub fn starred(s: &mut AppUiState) {
         starred: true,
         forwarded: false,
         mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        link_preview: None,
     };
     s.messages.insert(ChatId::new(ADA), vec![direct]);
     let mut starred: Vec<MessageItem> = s
@@ -167,6 +173,9 @@ fn chat(id: &str, kind: ChatKind, title: &str, preview: &str, ago: i64) -> ChatS
         muted_until: None,
         archived: false,
         typing_users: Vec::new(),
+        ephemeral_expiration: 0,
+        pinned_message_id: None,
+        pinned_until: None,
     }
 }
 
@@ -195,6 +204,11 @@ fn msg(m: Msg) -> MessageItem {
         starred: false,
         forwarded: false,
         mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        link_preview: None,
     }
 }
 
@@ -233,6 +247,9 @@ pub fn workspace(s: &mut AppUiState) {
         120,
     );
     team.pinned = true;
+    team.ephemeral_expiration = 604_800;
+    team.pinned_message_id = Some(MessageId::new("m2"));
+    team.pinned_until = Some(now_ts() + 604_800);
     team.typing_users = vec!["Ada".into()];
     let mut ada = chat(ADA, ChatKind::Direct, "Ada Lovelace", "See you at 6!", 900);
     ada.unread_count = 3;
@@ -345,7 +362,7 @@ pub fn workspace(s: &mut AppUiState) {
         name: "Mia",
         ago: 26 * 3_600 - 300,
         kind: MessageKind::Image {
-            media: photo,
+            media: photo.clone(),
             caption: Some("Latest mockups from the workshop".into()),
         },
     });
@@ -363,7 +380,7 @@ pub fn workspace(s: &mut AppUiState) {
         sender_name: "Mia".into(),
         preview: "Latest mockups from the workshop".into(),
     });
-    let m4 = msg(Msg {
+    let mut m4 = msg(Msg {
         id: "m4",
         from: BOB,
         name: "Bob",
@@ -378,6 +395,8 @@ pub fn workspace(s: &mut AppUiState) {
             ],
         },
     });
+    m4.ephemeral_expiration = 86_400;
+    m4.kept = true;
     let m5 = msg(Msg {
         id: "m5",
         from: MIA,
@@ -398,6 +417,13 @@ pub fn workspace(s: &mut AppUiState) {
     });
     m6.receipt = ReceiptState::Delivered;
     m6.edited = true;
+    m6.link_preview = Some(LinkPreview {
+        url: "https://github.com/example/app/pull/482".into(),
+        title: Some("Fix contrast on onboarding cards".into()),
+        description: Some("Merged pull request #482 with the new colors".into()),
+        canonical_url: Some("https://github.com/example/app/pull/482".into()),
+        thumbnail_path: None,
+    });
     let m_sticker = msg(Msg {
         id: "m6s",
         from: ADA,
@@ -418,6 +444,17 @@ pub fn workspace(s: &mut AppUiState) {
             }),
         },
     });
+    let mut m8 = msg(Msg {
+        id: "m8",
+        from: ADA,
+        name: "Ada",
+        ago: 60,
+        kind: MessageKind::Image {
+            media: photo,
+            caption: Some("Quick look at the new banner".into()),
+        },
+    });
+    m8.view_once = true;
     let mut m7 = msg(Msg {
         id: "m7",
         from: BOB,
@@ -437,7 +474,7 @@ pub fn workspace(s: &mut AppUiState) {
     ];
     s.messages.insert(
         ChatId::new(TEAM),
-        vec![m1, m2, m3, m4, m5, m6, m_sticker, m7],
+        vec![m1, m2, m3, m4, m5, m6, m_sticker, m7, m8],
     );
     s.has_more.insert(ChatId::new(TEAM), false);
 
@@ -459,6 +496,7 @@ pub fn workspace(s: &mut AppUiState) {
                 participant("447911123456@s.whatsapp.net", "+447911123456", false),
             ],
             admins_only: false,
+            ephemeral_expiration: 0,
         },
     );
     s.contacts.insert(

@@ -517,6 +517,9 @@ impl DesktopRuntime {
 
     fn clear_playing(&mut self, s: &mut AppUiState) {
         self.playback.stop();
+        if let Some((chat, id)) = self.playing.take() {
+            s.finish_view_once_media(&chat, &id);
+        }
         self.playing = None;
         self.audio_paused = false;
         s.playing_audio = None;

@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use rune::tok::TextStyle;
 use rune::{
-    Color, Cx, El, GrowthSpec, Icon, Key, PointerPress, ScrollSpec, Tx, col, el, icon, memo, row,
-    text,
+    Color, Cx, El, GrowthSpec, Icon, Key, PointerPress, ScrollSpec, SurfaceFit, Tx, col, el,
+    icon, memo, row, text,
 };
 use rune_kit::{
     Button, ButtonVariant, IconButton, IconButtonVariant, ScrollBar, Spinner, TextInput, glyphs,
@@ -13,15 +13,16 @@ use rune_kit::{
 
 use crate::bridge::UiCommand;
 use crate::domain::{
-    ChatId, ChatSummary, ConnectionState, MediaMeta, MediaStatus, MessageId, MessageItem,
-    MessageKind, PresenceState, QuotedMessage, ReceiptState, UserId,
+    ChatId, ChatSummary, ConnectionState, LinkPreview, MediaMeta, MediaStatus, MessageId,
+    MessageItem, MessageKind, PresenceState, QuotedMessage, ReceiptState, UserId,
 };
 use crate::theme::WhatsAppTheme;
 use crate::ui::composer::composer_view;
 use crate::ui::format::{
     EMOJI_ICON, INFO_ICON, MESSAGE_TEXT, RETRY_ICON, TICK_DOUBLE, TICK_SINGLE, format_date_divider,
-    format_last_seen, format_time, now_ts, phone_display, same_local_day,
+    format_last_seen, format_time, now_ts, open_link, phone_display, same_local_day,
 };
+use crate::ui::sidebar::PIN;
 use crate::ui::info_drawer::drawer_commit_motion;
 use crate::ui::root::{drawer_width, is_drawer_inline, sidebar_width};
 use crate::ui::state::{
@@ -102,6 +103,9 @@ pub fn chat_pane_view(
         .shrink()
         .fill(t.chat_bg)
         .child(header(s, t, &chat_id, summary, scale));
+    if let Some(banner) = pinned_banner(s, t, &chat_id, summary) {
+        pane = pane.child(banner);
+    }
     if s.chat_search.open {
         pane = pane.child(chat_search_bar(s, t));
     }
@@ -260,7 +264,7 @@ fn header(
         .build(k)
         .key("chat/info-toggle");
 
-    row()
+    let mut bar = row()
         .key("chat/header")
         .w_full()
         .h(60.0)
@@ -269,9 +273,133 @@ fn header(
         .center_y()
         .fill(t.header)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.separator)
-        .child(identity)
-        .child(search)
-        .child(info_button)
+        .child(identity);
+    if let Some(summary) = summary.filter(|summary| summary.ephemeral_expiration > 0) {
+        let secs = summary.ephemeral_expiration;
+        let human = ephemeral_human(secs);
+        let indicator = row()
+            .key("chat/ephemeral")
+            .h(24.0)
+            .px(8.0)
+            .gap(4.0)
+            .center_y()
+            .radius(12.0)
+            .fill(t.text.alpha(0.06))
+            .role("status")
+            .label(format!("Disappearing messages: {human}"))
+            .help(format!("Disappearing messages: {human}"))
+            .child(icon(&glyphs::CLOCK, 13.0).color(t.text_secondary))
+            .child(text(ephemeral_label(secs)).font(PILL).color(t.text_secondary));
+        bar = bar.child(indicator);
+    }
+    bar.child(search).child(info_button)
+}
+
+pub fn ephemeral_label(secs: u32) -> String {
+    match secs {
+        86_400 => "24h".to_owned(),
+        604_800 => "7d".to_owned(),
+        7_776_000 => "90d".to_owned(),
+        secs if secs >= 86_400 && secs % 86_400 == 0 => format!("{}d", secs / 86_400),
+        secs if secs >= 3_600 && secs % 3_600 == 0 => format!("{}h", secs / 3_600),
+        secs if secs >= 60 && secs % 60 == 0 => format!("{}m", secs / 60),
+        secs => format!("{secs}s"),
+    }
+}
+
+fn ephemeral_human(secs: u32) -> String {
+    match secs {
+        86_400 => "24 hours".to_owned(),
+        604_800 => "7 days".to_owned(),
+        7_776_000 => "90 days".to_owned(),
+        secs => ephemeral_label(secs),
+    }
+}
+
+fn pinned_banner(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    chat_id: &ChatId,
+    summary: Option<&ChatSummary>,
+) -> Option<El> {
+    let summary = summary?;
+    let message_id = summary.pinned_message_id.as_ref()?;
+    if summary.pinned_until.is_some_and(|until| until <= now_ts()) {
+        return None;
+    }
+    let preview = s
+        .message(chat_id, message_id)
+        .filter(|message| !message.deleted)
+        .map(|message| message.kind.preview())
+        .unwrap_or_else(|| "Pinned message".to_owned());
+    let jump_chat = chat_id.clone();
+    let jump_id = message_id.clone();
+    let open = row()
+        .key("chat/pinned-open")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(8.0)
+        .center_y()
+        .cursor(rune::Cursor::Pointer)
+        .role("button")
+        .label("Pinned message")
+        .focusable(true)
+        .press_on_return()
+        .hover(t.tok.hover)
+        .on_press_tx(move |s: &mut AppUiState, tx: &mut Tx| {
+            jump_to_message(s, tx, &jump_chat, &jump_id);
+        })
+        .child(icon(&PIN, 14.0).color(t.accent))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(0.0)
+                .child(
+                    text("Pinned message")
+                        .font(typo::META_STRONG)
+                        .color(t.accent),
+                )
+                .child(
+                    text(preview)
+                        .font(META)
+                        .color(t.text_secondary)
+                        .truncate(),
+                ),
+        );
+    let unpin_chat = chat_id.clone();
+    let unpin_id = message_id.clone();
+    let unpin = IconButton::new(&glyphs::CLOSE)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Unpin message")
+        .help("Unpin")
+        .on_press(move |s: &mut AppUiState| {
+            if let Some(chat) = s.chat_mut(&unpin_chat) {
+                chat.pinned_message_id = None;
+                chat.pinned_until = None;
+            }
+            s.dispatch(UiCommand::UnpinMessage {
+                chat: unpin_chat.clone(),
+                message_id: unpin_id.clone(),
+            });
+        })
+        .build(&t.kit)
+        .key("chat/pinned-unpin");
+    Some(
+        row()
+            .key("chat/pinned")
+            .w_full()
+            .h(42.0)
+            .px(16.0)
+            .gap(8.0)
+            .center_y()
+            .fill(t.header)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.separator)
+            .child(open)
+            .child(unpin),
+    )
 }
 
 pub fn open_chat_search(s: &mut AppUiState, tx: &mut Tx) {
@@ -729,6 +857,17 @@ fn message_row_version(
     msg.starred.hash(&mut h);
     msg.forwarded.hash(&mut h);
     msg.receipt.hash(&mut h);
+    msg.view_once.hash(&mut h);
+    msg.view_once_opened.hash(&mut h);
+    msg.kept.hash(&mut h);
+    msg.ephemeral_expiration.hash(&mut h);
+    if let Some(preview) = &msg.link_preview {
+        preview.url.hash(&mut h);
+        preview.title.hash(&mut h);
+        preview.description.hash(&mut h);
+        preview.canonical_url.hash(&mut h);
+        preview.thumbnail_path.hash(&mut h);
+    }
     if let Some(q) = &msg.reply_to {
         q.message_id.hash(&mut h);
         q.sender_name.hash(&mut h);
@@ -1345,18 +1484,49 @@ fn bubble(
                 .child(footer),
         );
     }
+    if msg.view_once {
+        return b
+            .child(crate::ui::media::rich_media_body_scaled(
+                msg,
+                s,
+                t,
+                ctx.scale,
+                ctx.media_max_w,
+            ))
+            .child(footer.self_end());
+    }
     match &msg.kind {
-        MessageKind::Text(body) if body.chars().count() <= 40 && !body.contains('\n') => b.child(
-            row()
+        MessageKind::Text(body)
+            if msg.link_preview.is_none()
+                && body.chars().count() <= 40
+                && !body.contains('\n') =>
+        {
+            b.child(
+                row()
+                    .min_w(0.0)
+                    .gap(10.0)
+                    .items_end()
+                    .child(formatted_body(t, body, &mention_labels(s, msg)).shrink().min_w(0.0))
+                    .child(footer.mb(-1.0)),
+            )
+        }
+        MessageKind::Text(body) => {
+            let mut content = col()
                 .min_w(0.0)
-                .gap(10.0)
-                .items_end()
-                .child(formatted_body(t, body, &mention_labels(s, msg)).shrink().min_w(0.0))
-                .child(footer.mb(-1.0)),
-        ),
-        MessageKind::Text(body) => b
-            .child(formatted_body(t, body, &mention_labels(s, msg)).min_w(0.0))
-            .child(footer.self_end()),
+                .gap(4.0)
+                .child(formatted_body(t, body, &mention_labels(s, msg)).min_w(0.0));
+            if let Some(preview) = msg.link_preview.as_ref() {
+                content = content.child(link_preview_card(
+                    s,
+                    t,
+                    msg,
+                    preview,
+                    ctx.scale,
+                    (ctx.bubble_max_w - 18.0).clamp(180.0, 320.0),
+                ));
+            }
+            b.child(content).child(footer.self_end())
+        }
         _ => b
             .child(crate::ui::media::rich_media_body_scaled(
                 msg,
@@ -1367,6 +1537,111 @@ fn bubble(
             ))
             .child(footer.self_end()),
     }
+}
+
+fn link_domain(url: &str) -> String {
+    let without = url
+        .split_once("://")
+        .map_or(url, |(_, rest)| rest);
+    let host = without
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(without);
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    if host.is_empty() {
+        url.to_owned()
+    } else {
+        host.to_owned()
+    }
+}
+
+fn link_preview_card(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    msg: &MessageItem,
+    preview: &LinkPreview,
+    scale: f32,
+    width: f32,
+) -> El {
+    let target = preview
+        .canonical_url
+        .as_deref()
+        .filter(|url| !url.is_empty())
+        .unwrap_or(preview.url.as_str())
+        .to_owned();
+    let domain = link_domain(&target);
+    let thumbnail = preview
+        .thumbnail_path
+        .as_ref()
+        .filter(|path| path.is_file())
+        .and_then(|path| crate::ui::media::load_image_scaled(s, path, 64.0, scale))
+        .filter(|image| image.size().is_some());
+    let title = preview
+        .title
+        .clone()
+        .filter(|title| !title.trim().is_empty());
+    let description = preview
+        .description
+        .clone()
+        .filter(|description| !description.trim().is_empty());
+    let mut info = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(
+            text(domain)
+                .font(META)
+                .color(t.text_secondary)
+                .truncate(),
+        );
+    if let Some(title) = title {
+        info = info.child(
+            text(title)
+                .font(typo::UI_STRONG)
+                .color(t.text)
+                .max_lines(2)
+                .wrap_anywhere(),
+        );
+    }
+    if let Some(description) = description {
+        info = info.child(
+            text(description)
+                .font(typo::CAPTION)
+                .color(t.text_secondary)
+                .max_lines(2)
+                .wrap_anywhere(),
+        );
+    }
+    let mut card = row()
+        .key(format!("link-preview/{}", msg.id))
+        .w(width)
+        .gap(10.0)
+        .center_y()
+        .padding(8.0)
+        .radius(8.0)
+        .fill(t.text.alpha(if t.dark { 0.06 } else { 0.04 }))
+        .border(1.0, t.bubble_border)
+        .role("link")
+        .label(format!("Open link {target}"))
+        .cursor(rune::Cursor::Pointer)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .on_press(move |_s: &mut AppUiState| open_link(&target));
+    if let Some(image) = thumbnail {
+        card = card.child(
+            el().size(64.0, 64.0)
+                .radius(6.0)
+                .clip_rounded(6.0)
+                .child(
+                    el().absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .pixels_fit(image.pixels(), SurfaceFit::Fill),
+                ),
+        );
+    }
+    card.child(info)
 }
 
 fn quote_card(
@@ -1437,6 +1712,13 @@ fn footer(t: &WhatsAppTheme, msg: &MessageItem) -> El {
     }
     if msg.starred {
         f = f.child(icon(&glyphs::STAR_FILLED, 11.0).color(t.bubble_meta));
+    }
+    if msg.kept {
+        f = f.child(
+            text("kept")
+                .font(META.italic())
+                .color(t.bubble_meta),
+        );
     }
     f = f.child(
         text(format_time(msg.timestamp))

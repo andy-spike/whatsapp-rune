@@ -27,6 +27,9 @@ pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢"
 
 const EIGHT_HOURS: i64 = 8 * 60 * 60;
 const ONE_WEEK: i64 = 7 * 24 * 60 * 60;
+const PIN_24_HOURS: u32 = 86_400;
+const PIN_7_DAYS: u32 = 604_800;
+const PIN_30_DAYS: u32 = 2_592_000;
 
 pub fn overlays_view(
     s: &AppUiState,
@@ -38,8 +41,32 @@ pub fn overlays_view(
     reaction_picker_overlay(s, t, layer);
     reaction_details_overlay(s, t, layer);
     forward_dialog_overlay(s, t, layer);
+    pin_picker_overlay(s, t, layer);
     delete_confirm_overlays(s, t, layer);
     toast_overlay(s, t, layer);
+}
+
+fn pin_message(s: &mut AppUiState, chat: &ChatId, id: &MessageId, duration_secs: u32) {
+    if let Some(summary) = s.chat_mut(chat) {
+        summary.pinned_message_id = Some(id.clone());
+        summary.pinned_until = Some(now_ts().saturating_add(i64::from(duration_secs)));
+    }
+    s.dispatch(UiCommand::PinMessage {
+        chat: chat.clone(),
+        message_id: id.clone(),
+        duration_secs,
+    });
+}
+
+fn unpin_message(s: &mut AppUiState, chat: &ChatId, id: &MessageId) {
+    if let Some(summary) = s.chat_mut(chat) {
+        summary.pinned_message_id = None;
+        summary.pinned_until = None;
+    }
+    s.dispatch(UiCommand::UnpinMessage {
+        chat: chat.clone(),
+        message_id: id.clone(),
+    });
 }
 
 pub fn set_pinned(s: &mut AppUiState, chat: &ChatId, pinned: bool) {
@@ -311,6 +338,50 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
                 &glyphs::STAR
             }),
         ));
+
+        let pinned_here = s.chats.iter().any(|summary| {
+            &summary.id == chat
+                && summary.pinned_message_id.as_ref() == Some(id)
+                && summary.pinned_until.is_none_or(|until| until > now_ts())
+        });
+        let (c, i) = (chat.clone(), id.clone());
+        if pinned_here {
+            items.push(Some(
+                menu_action("Unpin message", "ctx-unpin-message", move |s| {
+                    unpin_message(s, &c, &i);
+                })
+                .icon(&PIN),
+            ));
+        } else {
+            items.push(Some(
+                menu_action("Pin message", "ctx-pin-message", move |s| {
+                    s.pin_picker_for = Some((c.clone(), i.clone()));
+                })
+                .icon(&PIN),
+            ));
+        }
+
+        if m.ephemeral_expiration > 0 {
+            let kept = m.kept;
+            let (c, i) = (chat.clone(), id.clone());
+            items.push(Some(
+                menu_action(
+                    if kept { "Unkeep" } else { "Keep" },
+                    if kept { "ctx-unkeep" } else { "ctx-keep" },
+                    move |s| {
+                        if let Some(target) = s.message_mut(&c, &i) {
+                            target.kept = !kept;
+                        }
+                        s.dispatch(UiCommand::KeepMessage {
+                            chat: c.clone(),
+                            message_id: i.clone(),
+                            keep: !kept,
+                        });
+                    },
+                )
+                .icon(&glyphs::CLOCK),
+            ));
+        }
     }
 
     let can_edit_kind = msg.is_some_and(|m| {
@@ -1044,6 +1115,64 @@ fn confirm_dialog(
         )
         .footer(footer)
         .on_close(cancel)
+        .build(k, layer);
+}
+
+fn pin_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some((chat, message_id)) = s.pin_picker_for.clone() else {
+        return;
+    };
+    let k = &t.kit;
+    let mut options = row().w_full().gap(8.0);
+    for (label, key, secs) in [
+        ("24 hours", "pin-duration-24h", PIN_24_HOURS),
+        ("7 days", "pin-duration-7d", PIN_7_DAYS),
+        ("30 days", "pin-duration-30d", PIN_30_DAYS),
+    ] {
+        let (chat, message_id) = (chat.clone(), message_id.clone());
+        options = options.child(
+            el().key(key).grow(1.0).child(
+                Button::new(label)
+                    .variant(ButtonVariant::Outline)
+                    .on_press(move |s: &mut AppUiState| {
+                        s.pin_picker_for = None;
+                        pin_message(s, &chat, &message_id, secs);
+                    })
+                    .build(k),
+            ),
+        );
+    }
+    let footer = row()
+        .w_full()
+        .gap(8.0)
+        .child(el().grow(1.0))
+        .child(
+            el().key("pin-cancel").child(
+                Button::new("Cancel")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut AppUiState| s.pin_picker_for = None)
+                    .build(k),
+            ),
+        );
+    let body = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            text("How long should this message stay pinned?")
+                .font(typo::UI)
+                .color(t.text_secondary)
+                .wrap()
+                .w_full(),
+        )
+        .child(options);
+    Dialog::new("pin-message-dialog", "Pin message")
+        .open(true)
+        .width(420.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(|s: &mut AppUiState| s.pin_picker_for = None)
         .build(k, layer);
 }
 

@@ -189,6 +189,13 @@ impl ChatStore for MemStore {
                 if chat.avatar_path.is_none() {
                     chat.avatar_path = old.avatar_path.clone();
                 }
+                if chat.ephemeral_expiration == 0 {
+                    chat.ephemeral_expiration = old.ephemeral_expiration;
+                }
+                if chat.pinned_message_id.is_none() {
+                    chat.pinned_message_id = old.pinned_message_id.clone();
+                    chat.pinned_until = old.pinned_until;
+                }
                 chat.unread_count = chat
                     .unread_count
                     .saturating_add(old.unread_count.saturating_sub(dup_unread));
@@ -226,6 +233,20 @@ impl ChatStore for MemStore {
     }
     fn set_unread_count(&self, chat: &ChatId, count: u32) -> Result<bool> {
         self.chat(chat, |c| c.unread_count = count)
+    }
+    fn set_chat_ephemeral(&self, chat: &ChatId, secs: u32) -> Result<bool> {
+        self.chat(chat, |c| c.ephemeral_expiration = secs)
+    }
+    fn set_chat_pinned_message(
+        &self,
+        chat: &ChatId,
+        id: Option<&MessageId>,
+        until: Option<i64>,
+    ) -> Result<bool> {
+        self.chat(chat, |c| {
+            c.pinned_message_id = id.cloned();
+            c.pinned_until = until;
+        })
     }
     fn upsert_message(&self, message: &MessageItem) -> Result<()> {
         let key = (message.chat_id.clone(), message.id.clone());
@@ -399,6 +420,12 @@ impl ChatStore for MemStore {
     }
     fn set_starred(&self, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool> {
         self.message(chat, id, |m| m.starred = starred)
+    }
+    fn set_message_kept(&self, chat: &ChatId, id: &MessageId, kept: bool) -> Result<bool> {
+        self.message(chat, id, |m| m.kept = kept)
+    }
+    fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        self.message(chat, id, |m| m.view_once_opened = true)
     }
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool> {
         self.data()
@@ -1111,6 +1138,11 @@ fn history_conversation_batches_existing_updates_new_messages_and_wire_senders()
             starred: false,
             forwarded: false,
             mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            link_preview: None,
         })
         .unwrap();
     store
@@ -1130,6 +1162,11 @@ fn history_conversation_batches_existing_updates_new_messages_and_wire_senders()
             starred: false,
             forwarded: false,
             mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            link_preview: None,
         })
         .unwrap();
 
@@ -1466,6 +1503,7 @@ fn group_ticks_turn_blue_only_when_everyone_read() {
             created_at: None,
             participants: vec![member("me"), member(ANA), member(BOB)],
             admins_only: false,
+            ephemeral_expiration: 0,
         })
         .unwrap();
     let ids = [MessageId::new("M1")];
@@ -1579,6 +1617,9 @@ fn worker_serves_message_loads_and_search_asynchronously() {
             muted_until: None,
             archived: false,
             typing_users: Vec::new(),
+            ephemeral_expiration: 0,
+            pinned_message_id: None,
+            pinned_until: None,
         })
         .unwrap();
     store
@@ -1598,6 +1639,11 @@ fn worker_serves_message_loads_and_search_asynchronously() {
             starred: false,
             forwarded: false,
             mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            link_preview: None,
         })
         .unwrap();
     let (app, worker) = bridge::channel(None);
@@ -1951,6 +1997,11 @@ fn contacts_and_starred_loads_return_sorted_and_scoped_results() {
         starred,
         forwarded: false,
         mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        link_preview: None,
     };
     let mut deleted = make("deleted", ANA, 90, true);
     deleted.deleted = true;
@@ -2151,6 +2202,11 @@ async fn clear_chat_keeps_row_and_respects_starred_policy() {
         starred,
         forwarded: false,
         mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        link_preview: None,
     };
     rig.store
         .upsert_messages(&[make("keep", now - 20, true), make("plain", now - 10, false)])
@@ -2384,6 +2440,161 @@ fn incoming_mentions_resolve_lids_and_everyone() {
             },
             Mention::everyone("all"),
         ]
+    );
+}
+
+#[test]
+fn ingests_pins_keeps_ephemeral_view_once_and_link_previews() {
+    let rig = Rig::new();
+    rig.receive(dm("M1"), wa::Message::text("hello"));
+
+    let mut pin = wa::message::PinInChatMessage::default();
+    pin.key = key("M1");
+    pin.r#type = Some(wa::message::pin_in_chat_message::Type::PinForAll);
+    let mut message = wa::Message::default();
+    message.pin_in_chat_message = MessageField::some(pin);
+    let mut info = wa::MessageContextInfo::default();
+    info.message_add_on_duration_in_secs = Some(86_400);
+    message.message_context_info = MessageField::some(info);
+    rig.receive(dm("PIN1"), message);
+    let summary = rig.chat(ANA);
+    assert_eq!(summary.pinned_message_id, Some(MessageId::new("M1")));
+    let until = summary.pinned_until.unwrap();
+    assert!(until > super::core::now());
+
+    let mut unpin = wa::message::PinInChatMessage::default();
+    unpin.key = key("M1");
+    unpin.r#type = Some(wa::message::pin_in_chat_message::Type::UnpinForAll);
+    let mut message = wa::Message::default();
+    message.pin_in_chat_message = MessageField::some(unpin);
+    rig.receive(dm("PIN2"), message);
+    assert_eq!(rig.chat(ANA).pinned_message_id, None);
+
+    let mut keep = wa::message::KeepInChatMessage::default();
+    keep.key = key("M1");
+    keep.keep_type = Some(wa::KeepType::KeepForAll);
+    let mut message = wa::Message::default();
+    message.keep_in_chat_message = MessageField::some(keep);
+    rig.receive(dm("KEEP1"), message);
+    assert!(rig.stored(ANA, "M1").unwrap().kept);
+
+    let mut undo = wa::message::KeepInChatMessage::default();
+    undo.key = key("M1");
+    undo.keep_type = Some(wa::KeepType::UndoKeepForAll);
+    let mut message = wa::Message::default();
+    message.keep_in_chat_message = MessageField::some(undo);
+    rig.receive(dm("KEEP2"), message);
+    assert!(!rig.stored(ANA, "M1").unwrap().kept);
+
+    let mut protocol = wa::message::ProtocolMessage::default();
+    protocol.r#type = Some(wa::message::protocol_message::Type::EPHEMERAL_SETTING);
+    protocol.ephemeral_expiration = Some(604_800);
+    let mut message = wa::Message::default();
+    message.protocol_message = MessageField::some(protocol);
+    rig.receive(dm("EPH1"), message);
+    assert_eq!(rig.chat(ANA).ephemeral_expiration, 604_800);
+
+    let mut context = wa::ContextInfo::default();
+    context.expiration = Some(86_400);
+    rig.receive(
+        dm("EPH2"),
+        wa::Message::text_with_context("disappearing", context),
+    );
+    assert_eq!(
+        rig.stored(ANA, "EPH2")
+            .unwrap()
+            .ephemeral_expiration,
+        86_400
+    );
+
+    let mut image = wa::message::ImageMessage::default();
+    image.mimetype = Some("image/jpeg".into());
+    image.view_once = Some(true);
+    let mut inner = wa::Message::default();
+    inner.image_message = MessageField::some(image);
+    let mut wrapper = wa::message::FutureProofMessage::default();
+    wrapper.message = MessageField::some(inner);
+    let mut view_once = wa::Message::default();
+    view_once.view_once_message_v2 = MessageField::some(wrapper);
+    rig.receive(dm("VO1"), view_once);
+    let stored = rig.stored(ANA, "VO1").unwrap();
+    assert!(stored.view_once);
+    assert!(matches!(stored.kind, MessageKind::Image { .. }));
+
+    let mut extended = wa::message::ExtendedTextMessage::default();
+    extended.text = Some("see https://example.com".into());
+    extended.matched_text = Some("https://example.com".into());
+    extended.title = Some("Example".into());
+    extended.description = Some("An example page".into());
+    extended.jpeg_thumbnail = Some(vec![1, 2, 3]);
+    let mut link = wa::Message::default();
+    link.extended_text_message = MessageField::some(extended);
+    rig.receive(dm("LP1"), link);
+    let stored = rig.stored(ANA, "LP1").unwrap();
+    let preview = stored.link_preview.unwrap();
+    assert_eq!(preview.url, "https://example.com");
+    assert_eq!(preview.title.as_deref(), Some("Example"));
+    assert_eq!(preview.description.as_deref(), Some("An example page"));
+    let thumbnail = preview.thumbnail_path.unwrap();
+    assert_eq!(std::fs::read(&thumbnail).unwrap(), [1, 2, 3]);
+    let _ = std::fs::remove_file(thumbnail);
+}
+
+#[test]
+fn history_sync_ingests_ephemeral_timers_and_pin_keep_actions() {
+    let rig = Rig::new();
+    let entry = |id: &str, ts: u64, message: wa::Message| {
+        let mut key = wa::MessageKey::default();
+        key.id = Some(id.into());
+        key.from_me = Some(false);
+        let mut info = wa::WebMessageInfo::default();
+        info.key = MessageField::some(key);
+        info.message = MessageField::some(message);
+        info.message_timestamp = Some(ts);
+        let mut entry = wa::HistorySyncMsg::default();
+        entry.message = MessageField::some(info);
+        entry
+    };
+    let mut pin = wa::message::PinInChatMessage::default();
+    pin.key = key("H1");
+    pin.r#type = Some(wa::message::pin_in_chat_message::Type::PinForAll);
+    let mut pin_message = wa::Message::default();
+    pin_message.pin_in_chat_message = MessageField::some(pin);
+    let mut keep = wa::message::KeepInChatMessage::default();
+    keep.key = key("H1");
+    keep.keep_type = Some(wa::KeepType::KeepForAll);
+    let mut keep_message = wa::Message::default();
+    keep_message.keep_in_chat_message = MessageField::some(keep);
+    let mut conversation = wa::Conversation::default();
+    conversation.id = ANA.into();
+    conversation.ephemeral_expiration = Some(86_400);
+    conversation.messages = vec![
+        entry("H1", 100, wa::Message::text("first")),
+        entry("H2", 150, pin_message),
+        entry("H3", 160, keep_message),
+    ];
+    let mut sync = wa::HistorySync::default();
+    sync.conversations = vec![conversation];
+    ingest::history(&rig.core, &sync);
+    assert_eq!(rig.chat(ANA).ephemeral_expiration, 86_400);
+    assert_eq!(
+        rig.chat(ANA).pinned_message_id,
+        Some(MessageId::new("H1"))
+    );
+    assert!(rig.stored(ANA, "H1").unwrap().kept);
+}
+
+#[test]
+fn outgoing_messages_inherit_chat_disappearing_timer() {
+    let rig = Rig::new();
+    let chat = ChatId::new(ANA);
+    rig.core.set_chat_ephemeral(&chat, 604_800);
+    let delivery = outgoing::text(&rig.core, &chat, "hi".into(), None, Vec::new()).unwrap();
+    assert_eq!(
+        rig.stored(ANA, delivery.id.as_str())
+            .unwrap()
+            .ephemeral_expiration,
+        604_800
     );
 }
 

@@ -46,6 +46,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .pb(4.0)
         .child(appearance(s, t))
         .child(notifications(s, t))
+        .child(privacy(s, t))
         .child(media(s, t))
         .child(desktop(s, t))
         .child(account(s, t));
@@ -133,6 +134,20 @@ fn desktop(s: &AppUiState, t: &WhatsAppTheme) -> El {
         Some("Stay connected after you close the window"),
         Toggle::new(s.settings.keep_running_in_tray).on_toggle(|s: &mut AppUiState| {
             update_settings(s, |st| st.keep_running_in_tray = !st.keep_running_in_tray)
+        }),
+    ))
+}
+
+fn privacy(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    section(t, "settings-privacy", "Privacy").child(setting_row(
+        t,
+        "set-link-previews",
+        "Disable link previews",
+        Some("Don't fetch or show previews for links in chats"),
+        Toggle::new(s.settings.disable_link_previews).on_toggle(|s: &mut AppUiState| {
+            update_settings(s, |settings| {
+                settings.disable_link_previews = !settings.disable_link_previews;
+            })
         }),
     ))
 }

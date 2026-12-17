@@ -3,17 +3,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use whatsapp_rust::download::MediaType;
+use whatsapp_rust::http::{HttpClient, HttpRequest, UreqHttpClient};
 use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::upload::{UploadOptions, UploadResponse};
 use whatsapp_rust::waproto::codec;
 use whatsapp_rust::waproto::protobuf::{Message as _, MessageField};
 use whatsapp_rust::{SendOptions, SendRequest};
 
+use super::convert;
 use super::core::{Core, jid_of, lock, new_message_id, now, set_last};
 use crate::bridge::{BackendEvent, OutgoingMediaKind};
 use crate::domain::{
-    ChatId, MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind, QuotedMessage,
-    ReceiptState, SharedContact, UserId, extract_vcard_phones,
+    ChatId, LinkPreview, MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
+    QuotedMessage, ReceiptState, SharedContact, UserId, extract_vcard_phones,
 };
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(90);
@@ -57,6 +59,7 @@ fn pending(
             preview: original.kind.preview(),
         })
     });
+    let resolved = core.resolve_merged(chat);
     MessageItem {
         id: new_message_id(),
         chat_id: chat.clone(),
@@ -73,6 +76,13 @@ fn pending(
         starred: false,
         forwarded: false,
         mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: core
+            .get_chat(&resolved)
+            .map_or(0, |summary| summary.ephemeral_expiration),
+        link_preview: None,
     }
 }
 
@@ -111,12 +121,34 @@ fn text_message(text: &str, context: Option<wa::ContextInfo>) -> wa::Message {
     }
 }
 
-pub fn text(
+fn text_message_with_preview(
+    text: &str,
+    context: Option<wa::ContextInfo>,
+    preview: Option<&LinkPreview>,
+) -> wa::Message {
+    let Some(preview) = preview else {
+        return text_message(text, context);
+    };
+    let mut extended = wa::message::ExtendedTextMessage::default();
+    extended.text = Some(text.to_owned());
+    if let Some(context) = context {
+        extended.context_info = MessageField::some(context);
+    }
+    extended.matched_text = Some(preview.url.clone());
+    extended.title = preview.title.clone();
+    extended.description = preview.description.clone();
+    let mut message = wa::Message::default();
+    message.extended_text_message = MessageField::some(extended);
+    message
+}
+
+fn build_text(
     core: &Core,
     chat: &ChatId,
     body: String,
     reply_to: Option<&MessageId>,
     mentions: Vec<Mention>,
+    link_preview: Option<LinkPreview>,
 ) -> Option<Delivery> {
     if body.trim().is_empty() {
         return None;
@@ -126,9 +158,10 @@ pub fn text(
     if !wires.is_empty() {
         context.get_or_insert_with(wa::ContextInfo::default).mentioned_jid = wires;
     }
-    let message = text_message(&body, context);
+    let message = text_message_with_preview(&body, context, link_preview.as_ref());
     let mut item = pending(core, chat, MessageKind::Text(body), reply_to);
     item.mentions = mentions;
+    item.link_preview = link_preview;
     let saved_chat = record(core, &item, Some(&message))?;
     Some(Delivery {
         chat: saved_chat,
@@ -214,6 +247,228 @@ pub fn contact_card(
     })
 }
 
+#[cfg(test)]
+pub fn text(
+    core: &Core,
+    chat: &ChatId,
+    body: String,
+    reply_to: Option<&MessageId>,
+    mentions: Vec<Mention>,
+) -> Option<Delivery> {
+    build_text(core, chat, body, reply_to, mentions, None)
+}
+
+pub async fn text_with_preview(
+    core: Arc<Core>,
+    chat: ChatId,
+    body: String,
+    reply_to: Option<MessageId>,
+    mentions: Vec<Mention>,
+) -> Option<Delivery> {
+    if body.trim().is_empty() {
+        return None;
+    }
+    let preview = if !core.settings().disable_link_previews {
+        if let Some(url) = convert::first_https_url(&body) {
+            fetch_link_metadata(&url).await.map(|metadata| LinkPreview {
+                url: url.clone(),
+                title: metadata.title,
+                description: metadata.description,
+                canonical_url: Some(url),
+                thumbnail_path: None,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    build_text(&core, &chat, body, reply_to.as_ref(), mentions, preview)
+}
+
+const PREVIEW_TIMEOUT: Duration = Duration::from_millis(2500);
+const PREVIEW_MAX_BYTES: u64 = 64 * 1024;
+const PREVIEW_TEXT_LIMIT: usize = 300;
+
+struct LinkMetadata {
+    title: Option<String>,
+    description: Option<String>,
+}
+
+async fn fetch_link_metadata(url: &str) -> Option<LinkMetadata> {
+    if !url.to_ascii_lowercase().starts_with("https://") {
+        return None;
+    }
+    let client = UreqHttpClient::new().with_max_body_bytes(PREVIEW_MAX_BYTES);
+    let request = HttpRequest::get(url)
+        .with_header("User-Agent", "Mozilla/5.0 (compatible; whatsapp-rune preview)")
+        .with_header("Accept", "text/html,application/xhtml+xml");
+    let response = tokio::time::timeout(PREVIEW_TIMEOUT, client.execute(request))
+        .await
+        .ok()?
+        .ok()?;
+    if response.status_code != 200 {
+        return None;
+    }
+    let html = String::from_utf8_lossy(&response.body);
+    let (title, description) = parse_open_graph(&html);
+    if title.is_none() && description.is_none() {
+        return None;
+    }
+    Some(LinkMetadata { title, description })
+}
+
+fn clean_preview_text(raw: &str) -> Option<String> {
+    let unescaped = unescape_html(raw);
+    let collapsed = unescaped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    Some(collapsed.chars().take(PREVIEW_TEXT_LIMIT).collect())
+}
+
+fn unescape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let Some(end) = tail.find(';') else {
+            out.push_str(tail);
+            return out;
+        };
+        let entity = &tail[1..end];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "nbsp" => Some(' '),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+            _ if entity.starts_with('#') => entity[1..]
+                .parse::<u32>()
+                .ok()
+                .and_then(char::from_u32),
+            _ => None,
+        };
+        match decoded {
+            Some(ch) => {
+                out.push(ch);
+                rest = &tail[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn find_tag_end(lower: &str, start: usize) -> Option<usize> {
+    let bytes = lower.as_bytes();
+    let mut quote = None;
+    let mut at = start;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        match quote {
+            Some(q) if byte == q => quote = None,
+            Some(_) => {}
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'>' => return Some(at),
+            None => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+fn html_attr(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut search = 0;
+    while let Some(relative) = lower[search..].find(name) {
+        let at = search + relative;
+        let before_ok = at == 0 || lower.as_bytes()[at - 1].is_ascii_whitespace();
+        let after = at + name.len();
+        let after_ok = lower
+            .as_bytes()
+            .get(after)
+            .is_some_and(|byte| *byte == b'=' || byte.is_ascii_whitespace());
+        if before_ok && after_ok {
+            let rest = tag[after..].trim_start();
+            if let Some(eq) = rest.strip_prefix('=') {
+                let value = eq.trim_start();
+                if let Some(quote) = value.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                    if let Some(end) = value[1..].find(quote) {
+                        return Some(unescape_html(&value[1..1 + end]));
+                    }
+                } else {
+                    let end = value
+                        .find(|c: char| c.is_whitespace() || c == '>')
+                        .unwrap_or(value.len());
+                    return Some(unescape_html(&value[..end]));
+                }
+            }
+        }
+        search = after;
+    }
+    None
+}
+
+fn parse_open_graph(html: &str) -> (Option<String>, Option<String>) {
+    let lower = html.to_ascii_lowercase();
+    let mut og_title = None;
+    let mut og_description = None;
+    let mut search = 0;
+    while let Some(relative) = lower[search..].find("<meta") {
+        let start = search + relative;
+        let after_tag = start + "<meta".len();
+        if lower
+            .as_bytes()
+            .get(after_tag)
+            .is_some_and(|byte| !byte.is_ascii_whitespace() && *byte != b'/')
+        {
+            search = after_tag;
+            continue;
+        }
+        let Some(end) = find_tag_end(&lower, after_tag) else {
+            break;
+        };
+        let tag = &html[start..=end];
+        search = end + 1;
+        let key = html_attr(tag, "property")
+            .or_else(|| html_attr(tag, "name"))
+            .map(|value| value.trim().to_ascii_lowercase());
+        let Some(content) = html_attr(tag, "content") else {
+            continue;
+        };
+        match key.as_deref() {
+            Some("og:title") if og_title.is_none() => og_title = clean_preview_text(&content),
+            Some("og:description") if og_description.is_none() => {
+                og_description = clean_preview_text(&content);
+            }
+            _ => {}
+        }
+        if og_title.is_some() && og_description.is_some() {
+            break;
+        }
+    }
+    let title = og_title.or_else(|| {
+        let start = lower.find("<title")?;
+        let after = start + "<title".len();
+        let open_end = lower[after..].find('>')? + after;
+        let close = lower[open_end..].find("</title")? + open_end;
+        clean_preview_text(&html[open_end + 1..close])
+    });
+    (title, og_description)
+}
+
 pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Delivery) {
     let Delivery { chat, id, message } = delivery;
     let chat = core.resolve_merged(&chat);
@@ -221,7 +476,17 @@ pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Del
         lock(&core.sending).remove(id.as_str());
         return;
     }
-    let result = send(client.as_deref(), &chat, &id, message).await;
+    let ephemeral_expiration = core
+        .get_chat(&chat)
+        .map_or(0, |summary| summary.ephemeral_expiration);
+    let result = send(
+        client.as_deref(),
+        &chat,
+        &id,
+        message,
+        ephemeral_expiration,
+    )
+    .await;
     lock(&core.sending).remove(id.as_str());
     let chat = core.resolve_merged(&chat);
     match result {
@@ -243,17 +508,27 @@ fn fail(core: &Core, chat: &ChatId, id: &MessageId, error: &str) {
     core.error(Some(chat.clone()), format!("Message not sent: {error}"));
 }
 
+fn send_options(id: whatsapp_rust::MessageId, ephemeral_expiration: u32) -> SendOptions {
+    let options = SendOptions::default().with_message_id(id);
+    if ephemeral_expiration > 0 {
+        options.with_ephemeral_expiration(ephemeral_expiration)
+    } else {
+        options
+    }
+}
+
 async fn send(
     client: Option<&Client>,
     chat: &ChatId,
     id: &MessageId,
     message: wa::Message,
+    ephemeral_expiration: u32,
 ) -> Result<(), String> {
     let client = client.ok_or(NOT_CONNECTED)?;
     let to = jid_of(chat.as_str())?;
     let id = whatsapp_rust::MessageId::new(id.as_str()).map_err(|e| e.to_string())?;
-    let request =
-        SendRequest::new(&to, message).with_options(SendOptions::default().with_message_id(id));
+    let options = send_options(id, ephemeral_expiration);
+    let request = SendRequest::new(&to, message).with_options(options);
     tokio::time::timeout(SEND_TIMEOUT, client.send(request))
         .await
         .map_err(|_| "timed out".to_owned())?
@@ -346,6 +621,7 @@ pub struct Attachment {
     pub caption: Option<String>,
     pub reply_to: Option<MessageId>,
     pub voice: Option<(u32, Vec<u8>)>,
+    pub view_once: bool,
 }
 
 async fn validate_attachment(path: &Path, kind: OutgoingMediaKind) -> Result<(u64, &'static str), &'static str> {
@@ -409,6 +685,7 @@ pub async fn attachment(
         caption,
         reply_to,
         voice,
+        view_once,
     } = attachment;
     let (size, mime) = match validate_attachment(&path, kind).await {
         Ok(info) => info,
@@ -450,6 +727,7 @@ pub async fn attachment(
         ..MediaMeta::default()
     };
     item.kind = build_attachment_kind(kind, media, file_name, caption, voice);
+    item.view_once = view_once && matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video);
     let saved_chat = record(&core, &item, None)?;
     item.chat_id = saved_chat;
     upload(&core, client.as_deref(), &item).await
@@ -502,7 +780,9 @@ async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) -> Opt
             &chat,
             item.reply_to.as_ref().map(|q| &q.message_id),
         );
-        media_message(&item.kind, uploaded, context).ok_or_else(|| "Nothing to upload".to_owned())
+        media_message(&item.kind, uploaded, context)
+            .ok_or_else(|| "Nothing to upload".to_owned())
+            .map(|inner| wrap_view_once(inner, item.view_once))
     };
     let chat = core.resolve_merged(&item.chat_id);
     match built.await {
@@ -523,6 +803,24 @@ async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) -> Opt
             None
         }
     }
+}
+
+fn wrap_view_once(mut inner: wa::Message, view_once: bool) -> wa::Message {
+    if !view_once {
+        return inner;
+    }
+    if let Some(image) = inner.image_message.as_option_mut() {
+        image.view_once = Some(true);
+    } else if let Some(video) = inner.video_message.as_option_mut() {
+        video.view_once = Some(true);
+    } else if let Some(audio) = inner.audio_message.as_option_mut() {
+        audio.view_once = Some(true);
+    }
+    let mut wrapper = wa::message::FutureProofMessage::default();
+    wrapper.message = MessageField::some(inner);
+    let mut outer = wa::Message::default();
+    outer.view_once_message_v2 = MessageField::some(wrapper);
+    outer
 }
 
 fn media_message(
@@ -700,6 +998,60 @@ mod tests {
             mime_for(Path::new("note.ogg"), OutgoingMediaKind::Document),
             "audio/ogg; codecs=opus"
         );
+    }
+
+    #[test]
+    fn parses_open_graph_and_html_title() {
+        let html = r#"<html><head><meta property="og:title" content="Hello &amp; welcome"><meta content="A description" property="og:description"><title>Fallback</title></head></html>"#;
+        let (title, description) = parse_open_graph(html);
+        assert_eq!(title.as_deref(), Some("Hello & welcome"));
+        assert_eq!(description.as_deref(), Some("A description"));
+
+        let fallback = r#"<html><head><title>  Page   Title &#39;x&#39; </title></head></html>"#;
+        assert_eq!(parse_open_graph(fallback).0.as_deref(), Some("Page Title 'x'"));
+
+        let empty = "<html><head></head></html>";
+        assert_eq!(parse_open_graph(empty), (None, None));
+    }
+
+    #[test]
+    fn wraps_view_once_media_and_sets_ephemeral_send_options() {
+        let mut image = wa::message::ImageMessage::default();
+        image.mimetype = Some("image/jpeg".into());
+        let mut inner = wa::Message::default();
+        inner.image_message = MessageField::some(image);
+        let wrapped = wrap_view_once(inner.clone(), true);
+        let decoded = wrapped
+            .view_once_message_v2
+            .as_option()
+            .and_then(|wrapper| wrapper.message.as_option())
+            .unwrap();
+        assert_eq!(
+            decoded
+                .image_message
+                .as_option()
+                .and_then(|image| image.view_once),
+            Some(true)
+        );
+        let plain = wrap_view_once(inner, false);
+        assert!(plain.image_message.is_set());
+        assert!(!plain.view_once_message_v2.is_set());
+
+        let id = whatsapp_rust::MessageId::new("M1").unwrap();
+        let options = send_options(id, 86_400);
+        assert_eq!(options.ephemeral_expiration, Some(86_400));
+        let id = whatsapp_rust::MessageId::new("M2").unwrap();
+        assert_eq!(send_options(id, 0).ephemeral_expiration, None);
+    }
+
+    #[test]
+    fn extracts_only_https_urls_from_text() {
+        assert_eq!(
+            convert::first_https_url("see https://example.com/a?b=1."),
+            Some("https://example.com/a?b=1".into())
+        );
+        assert_eq!(convert::first_https_url("http://example.com"), None);
+        assert_eq!(convert::first_https_url("no url"), None);
     }
 
     #[test]

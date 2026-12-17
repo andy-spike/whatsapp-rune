@@ -609,6 +609,9 @@ impl Core {
             muted_until: None,
             archived: false,
             typing_users: Vec::new(),
+            ephemeral_expiration: 0,
+            pinned_message_id: None,
+            pinned_until: None,
         };
         if let Some(flags) = lock(&self.deferred).remove(id) {
             flags.apply(&mut chat);
@@ -661,6 +664,74 @@ impl Core {
             return;
         };
         if change(&mut chat) && self.checked(self.store.upsert_chat(&chat)).is_some() {
+            self.emit_chat(chat);
+        }
+    }
+
+    pub fn set_chat_ephemeral(&self, id: &ChatId, secs: u32) {
+        let mut updated = None;
+        {
+            let _guard = lock(&self.writes);
+            match self.checked(self.store.get_chat(id)) {
+                Some(Some(mut chat)) => {
+                    if chat.ephemeral_expiration != secs
+                        && self.checked(self.store.set_chat_ephemeral(id, secs)) == Some(true)
+                    {
+                        chat.ephemeral_expiration = secs;
+                        updated = Some(chat);
+                    }
+                }
+                Some(None) => {
+                    let mut chat = self.blank_chat(id);
+                    chat.ephemeral_expiration = secs;
+                    if self.checked(self.store.upsert_chat(&chat)).is_some() {
+                        updated = Some(chat);
+                    }
+                }
+                None => {}
+            }
+        }
+        if let Some(chat) = updated {
+            self.emit_chat(chat);
+        }
+    }
+
+    pub fn set_chat_pinned_message(
+        &self,
+        id: &ChatId,
+        message_id: Option<&MessageId>,
+        until: Option<i64>,
+    ) {
+        let mut updated = None;
+        {
+            let _guard = lock(&self.writes);
+            match self.checked(self.store.get_chat(id)) {
+                Some(Some(mut chat)) => {
+                    if (chat.pinned_message_id.as_ref() != message_id
+                        || chat.pinned_until != until)
+                        && self
+                            .checked(self.store.set_chat_pinned_message(id, message_id, until))
+                            == Some(true)
+                    {
+                        chat.pinned_message_id = message_id.cloned();
+                        chat.pinned_until = until;
+                        updated = Some(chat);
+                    }
+                }
+                Some(None) => {
+                    if let Some(message_id) = message_id {
+                        let mut chat = self.blank_chat(id);
+                        chat.pinned_message_id = Some(message_id.clone());
+                        chat.pinned_until = until;
+                        if self.checked(self.store.upsert_chat(&chat)).is_some() {
+                            updated = Some(chat);
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        if let Some(chat) = updated {
             self.emit_chat(chat);
         }
     }
@@ -959,6 +1030,19 @@ impl Core {
             .is_ok()
         {
             media.thumbnail_path = Some(path);
+        }
+    }
+
+    pub fn save_link_preview_thumbnail(&self, item: &mut MessageItem, bytes: &[u8]) {
+        let path = self
+            .media_path(&item.chat_id, &item.id, "jpg")
+            .with_extension("link.jpg");
+        if std::fs::create_dir_all(&self.media_dir)
+            .and_then(|()| std::fs::write(&path, bytes))
+            .is_ok()
+            && let Some(preview) = item.link_preview.as_mut()
+        {
+            preview.thumbnail_path = Some(path);
         }
     }
 

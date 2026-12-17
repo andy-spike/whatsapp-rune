@@ -88,6 +88,7 @@ pub enum UiCommand {
         kind: OutgoingMediaKind,
         caption: Option<String>,
         reply_to: Option<MessageId>,
+        view_once: bool,
     },
     SendVoiceNote {
         chat: ChatId,
@@ -162,6 +163,28 @@ pub enum UiCommand {
         chat: ChatId,
         message_id: MessageId,
         starred: bool,
+    },
+    PinMessage {
+        chat: ChatId,
+        message_id: MessageId,
+        duration_secs: u32,
+    },
+    UnpinMessage {
+        chat: ChatId,
+        message_id: MessageId,
+    },
+    SetDisappearingTimer {
+        chat: ChatId,
+        duration_secs: u32,
+    },
+    KeepMessage {
+        chat: ChatId,
+        message_id: MessageId,
+        keep: bool,
+    },
+    MarkViewOnceOpened {
+        chat: ChatId,
+        message_id: MessageId,
     },
 
     MarkRead {

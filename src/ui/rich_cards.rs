@@ -1425,6 +1425,9 @@ mod tests {
             muted_until: None,
             archived: false,
             typing_users: Vec::new(),
+            ephemeral_expiration: 0,
+            pinned_message_id: None,
+            pinned_until: None,
         }
     }
 
@@ -1445,6 +1448,11 @@ mod tests {
             starred: false,
             forwarded: false,
             mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            link_preview: None,
         }
     }
 

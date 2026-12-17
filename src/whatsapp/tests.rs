@@ -3962,3 +3962,109 @@ fn favorites_labels_and_lock_events_ingest_into_the_store_and_refresh_ui() {
         BackendEvent::ChatUpserted(chat) if chat.id == bob && chat.label_ids.is_empty()
     )));
 }
+
+#[test]
+fn newsletter_live_updates_merge_into_cached_channel_posts() {
+    use whatsapp_rust::types::events::{
+        NewsletterLiveUpdate, NewsletterLiveUpdateMessage, NewsletterLiveUpdatePollVote,
+        NewsletterLiveUpdateReaction,
+    };
+
+    let rig = Rig::new();
+    let channel = "120363000000000001@newsletter";
+    let channel_id = ChatId::new(channel);
+    rig.core.set_channel_posts(
+        &channel_id,
+        vec![ChannelPost {
+            server_id: 77,
+            message_id: "POST1".to_owned(),
+            timestamp: 1_700_000_000,
+            views_count: 10,
+            kind: ChannelPostKind::Poll {
+                question: "Lunch?".to_owned(),
+                options: vec![
+                    ChannelPollOption {
+                        name: "Yes".to_owned(),
+                        vote_count: 4,
+                    },
+                    ChannelPollOption {
+                        name: "No".to_owned(),
+                        vote_count: 1,
+                    },
+                ],
+                my_votes: vec!["Yes".to_owned()],
+            },
+            reactions: Vec::new(),
+            my_reaction: Some("❤️".to_owned()),
+            edited: false,
+        }],
+    );
+    let update = NewsletterLiveUpdate::builder()
+        .newsletter_jid(jid::parse(channel).unwrap())
+        .messages(vec![
+            NewsletterLiveUpdateMessage::builder()
+                .server_id(77)
+                .reactions(vec![
+                    NewsletterLiveUpdateReaction::builder()
+                        .code("👍".to_owned())
+                        .count(3)
+                        .build(),
+                ])
+                .votes(vec![
+                    NewsletterLiveUpdatePollVote::builder()
+                        .option_hash(whatsapp_rust::wacore::poll::compute_option_hash("Yes"))
+                        .count(9)
+                        .build(),
+                    NewsletterLiveUpdatePollVote::builder()
+                        .option_hash(whatsapp_rust::wacore::poll::compute_option_hash("No"))
+                        .count(2)
+                        .build(),
+                ])
+                .build(),
+        ])
+        .build();
+    ingest::handle(&rig.core, &Event::NewsletterLiveUpdate(update));
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::ChannelLiveUpdated { channel: updated_channel, posts }
+            if updated_channel == &channel_id
+                && posts.len() == 1
+                && posts[0].reactions
+                    == [ChannelReactionCount {
+                        emoji: "👍".to_owned(),
+                        count: 3,
+                    }]
+                && posts[0].my_reaction.as_deref() == Some("❤️")
+                && matches!(
+                    &posts[0].kind,
+                    ChannelPostKind::Poll { options, .. }
+                        if options[0].vote_count == 9 && options[1].vote_count == 2
+                )
+    )));
+    let cached = rig.core.channel_posts(&channel_id);
+    assert_eq!(cached[0].reactions[0].count, 3);
+    assert!(matches!(
+        &cached[0].kind,
+        ChannelPostKind::Poll { options, .. }
+            if options[0].vote_count == 9 && options[1].vote_count == 2
+    ));
+}
+
+#[test]
+fn newsletter_messages_never_enter_regular_chats() {
+    let rig = Rig::new();
+    rig.events();
+    rig.receive(
+        Incoming {
+            id: "N1",
+            chat: "120363000000000001@newsletter",
+            sender: "120363000000000001@newsletter",
+            sender_alt: None,
+            from_me: false,
+        },
+        wa::Message::text("Channel update"),
+    );
+    assert!(rig.store.data().chats.is_empty());
+    assert!(rig.events().is_empty());
+}

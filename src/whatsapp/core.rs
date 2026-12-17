@@ -11,8 +11,9 @@ use whatsapp_rust::Jid;
 use super::jid::{self, LidMap};
 use crate::bridge::{BackendEvent, EventSink};
 use crate::domain::{
-    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, MessageId,
-    MessageItem, PresenceState, PrivacySettings, ReceiptState, StickerEntry, UserId,
+    AppSettings, AuthPrompt, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel,
+    ChatSummary, ContactInfo, MessageId, MessageItem, PresenceState, PrivacySettings, ReceiptState,
+    StickerEntry, UserId,
 };
 use crate::media::StickerCatalog;
 use crate::storage::{ChatStore, StorageError};
@@ -213,6 +214,8 @@ pub struct Core {
     pub pending_unreads: Mutex<HashSet<ChatId>>,
     ephemeral: Mutex<EphemeralState>,
     linking: Mutex<Linking>,
+    channels: Mutex<Vec<ChannelSummary>>,
+    channel_posts: Mutex<HashMap<ChatId, Vec<ChannelPost>>>,
 }
 
 #[derive(Default)]
@@ -267,6 +270,8 @@ impl Core {
             pending_unreads: Mutex::default(),
             ephemeral: Mutex::default(),
             linking: Mutex::default(),
+            channels: Mutex::default(),
+            channel_posts: Mutex::default(),
         }
     }
 
@@ -321,6 +326,45 @@ impl Core {
 
     pub fn settings(&self) -> AppSettings {
         lock(&self.settings).clone()
+    }
+
+    pub fn channels(&self) -> Vec<ChannelSummary> {
+        lock(&self.channels).clone()
+    }
+
+    pub fn set_channels(&self, channels: Vec<ChannelSummary>) {
+        *lock(&self.channels) = channels;
+    }
+
+    pub fn channel_posts(&self, channel: &ChatId) -> Vec<ChannelPost> {
+        lock(&self.channel_posts)
+            .get(channel)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_channel_posts(&self, channel: &ChatId, posts: Vec<ChannelPost>) {
+        lock(&self.channel_posts).insert(channel.clone(), posts);
+    }
+
+    pub fn merge_channel_posts(&self, channel: &ChatId, posts: Vec<ChannelPost>) {
+        let mut cache = lock(&self.channel_posts);
+        let entry = cache.entry(channel.clone()).or_default();
+        for post in posts {
+            if let Some(existing) = entry
+                .iter_mut()
+                .find(|existing| existing.server_id == post.server_id)
+            {
+                *existing = post;
+            } else {
+                entry.push(post);
+            }
+        }
+        entry.sort_by_key(|post| (post.timestamp, post.server_id));
+    }
+
+    pub fn remove_channel_posts(&self, channel: &ChatId) {
+        lock(&self.channel_posts).remove(channel);
     }
 
     pub fn set_settings(&self, settings: AppSettings) {
@@ -1314,6 +1358,8 @@ impl Core {
         lock(&self.pending_unreads).clear();
         lock(&self.ephemeral).clear();
         *lock(&self.privacy) = PrivacySettings::default();
+        lock(&self.channels).clear();
+        lock(&self.channel_posts).clear();
         self.reset_linking();
     }
 }

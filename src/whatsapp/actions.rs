@@ -9,13 +9,16 @@ use std::time::{Duration, Instant};
 use whatsapp_rust::download::{DownloadLimits, DownloadParams, DownloadWriter, Downloadable};
 use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
-use whatsapp_rust::types::message::{MessageInfo, MessageSource};
+use whatsapp_rust::types::message::{EditAttribute, MessageInfo, MessageSource};
+use whatsapp_rust::wacore::poll::compute_option_hash;
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::{
     BlockingError, ClearChatOptions, EditRequest, EventCreationParams, EventResponseType,
     GroupCreateOptions, GroupDescription, GroupError, GroupHierarchy, GroupParticipantOptions,
     GroupSubject, Jid, JoinGroupResult, MediaRetryResult, MediaReuploadRequest, MemberAddMode,
-    MembershipApprovalMode, MessageRef, PinDuration, PreviousDescription, ProfilePictureLookup,
+    MembershipApprovalMode, MessageRef, NewsletterMediaType, NewsletterMessage,
+    NewsletterMessageType, NewsletterMetadata, NewsletterMyAddOns, NewsletterRole,
+    NewsletterVerification, PinDuration, PreviousDescription, ProfilePictureLookup,
     ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType, PushNameOutcome,
     SecurityCodeVersion, SpamFlow, SpamReportRequest, StarredMessages, SubgroupKind,
     TextStatusExpiry,
@@ -31,11 +34,12 @@ use super::outgoing::{NOT_CONNECTED, encode_group_avatar, raw_message};
 use crate::media::StickerCatalog;
 use crate::bridge::BackendEvent;
 use crate::domain::{
-    ChatFilter, ChatId, ChatKind, ChatLabel, ContactInfo, EventRsvp, EventRsvpStatus, GroupInfo,
-    GroupJoinRequest, GroupParticipant, GroupParticipantAction, MUTED_FOREVER, MediaMeta,
-    MediaStatus, MessageId, MessageItem, MessageKind, OwnProfile, PollOption, PollVote,
-    PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings, Reaction, ReceiptState,
-    SearchMediaFilter, UserId, full_avatar_path,
+    CHANNEL_PAGE_SIZE, ChannelPollOption, ChannelPost, ChannelPostKind, ChannelReactionCount,
+    ChannelRole, ChannelSummary, ChatFilter, ChatId, ChatKind, ChatLabel, ContactInfo, EventRsvp,
+    EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipant, GroupParticipantAction,
+    MUTED_FOREVER, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind, OwnProfile,
+    PollOption, PollVote, PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings,
+    Reaction, ReceiptState, SearchMediaFilter, UserId, full_avatar_path,
 };
 
 async fn run_remote<F, Fut>(
@@ -4678,6 +4682,982 @@ pub async fn remove_own_profile_picture(core: Arc<Core>, client: Option<Arc<Clie
     emit_own_profile(&core, Some(&client));
 }
 
+pub fn parse_channel_invite_code(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const HOST_PREFIXES: [&str; 9] = [
+        "https://whatsapp.com/channel/",
+        "http://whatsapp.com/channel/",
+        "https://www.whatsapp.com/channel/",
+        "http://www.whatsapp.com/channel/",
+        "https://web.whatsapp.com/channel/",
+        "http://web.whatsapp.com/channel/",
+        "whatsapp.com/channel/",
+        "www.whatsapp.com/channel/",
+        "web.whatsapp.com/channel/",
+    ];
+    if let Some(path) = HOST_PREFIXES
+        .iter()
+        .find_map(|prefix| lower.starts_with(prefix).then(|| &trimmed[prefix.len()..]))
+    {
+        let code = path
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(path)
+            .trim_end_matches('/');
+        if code.is_empty() {
+            return channel_code_from_query(trimmed);
+        }
+        if code.contains('/') {
+            return None;
+        }
+        return valid_channel_invite_code(code);
+    }
+    const HOST_ONLY: [&str; 10] = [
+        "https://whatsapp.com/channel",
+        "http://whatsapp.com/channel",
+        "https://www.whatsapp.com/channel",
+        "http://www.whatsapp.com/channel",
+        "https://web.whatsapp.com/channel",
+        "http://web.whatsapp.com/channel",
+        "whatsapp.com/channel",
+        "www.whatsapp.com/channel",
+        "web.whatsapp.com/channel",
+        "whatsapp://channel",
+    ];
+    if HOST_ONLY
+        .iter()
+        .any(|host| lower == *host || lower.starts_with(&format!("{host}?")))
+    {
+        return channel_code_from_query(trimmed);
+    }
+    if trimmed.contains("://") || trimmed.contains('?') || trimmed.contains('#') {
+        return None;
+    }
+    if trimmed.contains('/') {
+        let stripped = trimmed.trim_end_matches('/');
+        if stripped.contains('/') {
+            return None;
+        }
+        return valid_channel_invite_code(stripped);
+    }
+    valid_channel_invite_code(trimmed)
+}
+
+fn channel_code_from_query(input: &str) -> Option<String> {
+    let query = input.split('?').nth(1)?;
+    for pair in query.split('&') {
+        if let Some(value) = pair.strip_prefix("code=") {
+            let value = value.split('#').next().unwrap_or(value);
+            if let Some(code) = valid_channel_invite_code(value.trim_end_matches('/')) {
+                return Some(code);
+            }
+        }
+    }
+    None
+}
+
+fn valid_channel_invite_code(code: &str) -> Option<String> {
+    let code = code.trim();
+    (!code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then(|| code.to_owned())
+}
+
+fn channel_jid(channel: &ChatId) -> Result<Jid, String> {
+    let jid = jid_of(channel.as_str())?;
+    if !jid.is_newsletter() {
+        return Err("Invalid channel address".to_owned());
+    }
+    Ok(jid.to_non_ad())
+}
+
+fn channel_role(role: Option<&NewsletterRole>) -> ChannelRole {
+    match role {
+        Some(NewsletterRole::Owner) => ChannelRole::Owner,
+        Some(NewsletterRole::Admin) => ChannelRole::Admin,
+        Some(NewsletterRole::Guest) => ChannelRole::Guest,
+        _ => ChannelRole::Subscriber,
+    }
+}
+
+pub fn map_channel_summary(metadata: &NewsletterMetadata) -> ChannelSummary {
+    ChannelSummary {
+        id: ChatId::new(metadata.jid.to_non_ad_string()),
+        name: metadata.name.clone(),
+        description: metadata.description.clone(),
+        invite_code: metadata.invite_code.clone(),
+        subscriber_count: metadata.subscriber_count,
+        verified: matches!(&metadata.verification, NewsletterVerification::Verified),
+        muted: metadata.muted.unwrap_or(false),
+        role: channel_role(metadata.role.as_ref()),
+        avatar_path: None,
+        preview_text: None,
+        last_post_at: None,
+    }
+}
+
+fn media_type_name(media_type: Option<&NewsletterMediaType>, fallback: &str) -> String {
+    match media_type {
+        Some(NewsletterMediaType::OnePSticker) => "1p_sticker".to_owned(),
+        Some(NewsletterMediaType::Audio) => "audio".to_owned(),
+        Some(NewsletterMediaType::AvatarSticker) => "avatar_sticker".to_owned(),
+        Some(NewsletterMediaType::CatalogLink) => "cataloglink".to_owned(),
+        Some(NewsletterMediaType::Collection) => "collection".to_owned(),
+        Some(NewsletterMediaType::Document) => "document".to_owned(),
+        Some(NewsletterMediaType::GenAiSticker) => "genai_sticker".to_owned(),
+        Some(NewsletterMediaType::Gif) => "gif".to_owned(),
+        Some(NewsletterMediaType::Image) => "image".to_owned(),
+        Some(NewsletterMediaType::MotionPhoto) => "motion_photo".to_owned(),
+        Some(NewsletterMediaType::MotionVideo) => "motion_video".to_owned(),
+        Some(NewsletterMediaType::ProductLink) => "productlink".to_owned(),
+        Some(NewsletterMediaType::Ptt) => "ptt".to_owned(),
+        Some(NewsletterMediaType::Ptv) => "ptv".to_owned(),
+        Some(NewsletterMediaType::Sticker) => "sticker".to_owned(),
+        Some(NewsletterMediaType::StickerPack) => "sticker_pack".to_owned(),
+        Some(NewsletterMediaType::Url) => "url".to_owned(),
+        Some(NewsletterMediaType::UserCreatedSticker) => "user_created_sticker".to_owned(),
+        Some(NewsletterMediaType::Vcard) => "vcard".to_owned(),
+        Some(NewsletterMediaType::Video) => "video".to_owned(),
+        Some(NewsletterMediaType::Other(value)) => value.clone(),
+        _ => fallback.to_owned(),
+    }
+}
+
+fn poll_post_kind(
+    message: &wa::Message,
+    votes: &[whatsapp_rust::NewsletterPollVote],
+    addon: Option<&NewsletterMyAddOns>,
+) -> Option<ChannelPostKind> {
+    let MessageKind::Poll {
+        question, options, ..
+    } = super::convert::kind_of(message)?
+    else {
+        return None;
+    };
+    let names: Vec<String> = options.into_iter().map(|option| option.name).collect();
+    let my_hashes: Vec<[u8; 32]> = addon
+        .and_then(|addon| addon.poll_vote.as_ref())
+        .map(|vote| vote.option_hashes.clone())
+        .unwrap_or_default();
+    let my_votes: Vec<String> = names
+        .iter()
+        .filter(|name| {
+            let hash = compute_option_hash(name.as_str());
+            my_hashes.contains(&hash)
+        })
+        .cloned()
+        .collect();
+    let options = names
+        .iter()
+        .map(|name| {
+            let hash = compute_option_hash(name.as_str());
+            let vote_count = votes
+                .iter()
+                .find(|vote| vote.option_hash == hash)
+                .map_or(0, |vote| vote.count);
+            ChannelPollOption {
+                name: name.clone(),
+                vote_count,
+            }
+        })
+        .collect();
+    Some(ChannelPostKind::Poll {
+        question,
+        options,
+        my_votes,
+    })
+}
+
+fn channel_post_kind(
+    message: &NewsletterMessage,
+    revoked: bool,
+    addon: Option<&NewsletterMyAddOns>,
+) -> ChannelPostKind {
+    if revoked {
+        return ChannelPostKind::Revoked;
+    }
+    if message.message_type == NewsletterMessageType::Poll
+        && let Some(message_body) = message.message.as_ref()
+        && let Some(kind) = poll_post_kind(message_body, &message.votes, addon)
+    {
+        return kind;
+    }
+    let Some(body) = message.message.as_ref() else {
+        if message.media_type.is_some() {
+            return ChannelPostKind::Media {
+                media_type: media_type_name(message.media_type.as_ref(), "media"),
+                caption: None,
+            };
+        }
+        return ChannelPostKind::Text(String::new());
+    };
+    match super::convert::kind_of(body) {
+        Some(MessageKind::Poll { .. }) => {
+            poll_post_kind(body, &message.votes, addon).unwrap_or(ChannelPostKind::Revoked)
+        }
+        Some(MessageKind::Image { caption, .. }) => ChannelPostKind::Media {
+            media_type: media_type_name(message.media_type.as_ref(), "image"),
+            caption,
+        },
+        Some(MessageKind::Video { caption, .. }) => ChannelPostKind::Media {
+            media_type: media_type_name(message.media_type.as_ref(), "video"),
+            caption,
+        },
+        Some(MessageKind::Document { caption, .. }) => ChannelPostKind::Media {
+            media_type: media_type_name(message.media_type.as_ref(), "document"),
+            caption,
+        },
+        Some(MessageKind::Audio { .. }) => ChannelPostKind::Media {
+            media_type: media_type_name(message.media_type.as_ref(), "audio"),
+            caption: None,
+        },
+        Some(MessageKind::Sticker { .. }) => ChannelPostKind::Media {
+            media_type: media_type_name(message.media_type.as_ref(), "sticker"),
+            caption: None,
+        },
+        Some(MessageKind::Text(text)) => ChannelPostKind::Text(text),
+        Some(other) if message.media_type.is_some() => ChannelPostKind::Media {
+            media_type: media_type_name(message.media_type.as_ref(), "media"),
+            caption: other.searchable_text(),
+        },
+        Some(other) => ChannelPostKind::Text(other.preview()),
+        None => ChannelPostKind::Text(String::new()),
+    }
+}
+
+pub fn map_channel_post(
+    message: &NewsletterMessage,
+    addon: Option<&NewsletterMyAddOns>,
+) -> ChannelPost {
+    let revoked = matches!(
+        &message.edit,
+        EditAttribute::AdminRevoke | EditAttribute::SenderRevoke
+    );
+    let reactions = message
+        .reactions
+        .iter()
+        .map(|reaction| ChannelReactionCount {
+            emoji: reaction.code.clone(),
+            count: reaction.count,
+        })
+        .collect();
+    let my_reaction = addon
+        .and_then(|addon| addon.reaction.as_ref())
+        .map(|reaction| reaction.code.clone())
+        .filter(|code| !code.is_empty());
+    let timestamp = i64::try_from(message.original_timestamp.unwrap_or(message.timestamp))
+        .unwrap_or(i64::MAX);
+    ChannelPost {
+        server_id: message.server_id,
+        message_id: message
+            .message_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned())
+            .unwrap_or_default(),
+        timestamp,
+        views_count: message.views_count.unwrap_or(0),
+        kind: channel_post_kind(message, revoked, addon),
+        reactions,
+        my_reaction,
+        edited: matches!(&message.edit, EditAttribute::AdminEdit),
+    }
+}
+
+pub fn map_channel_posts(
+    messages: &[NewsletterMessage],
+    addons: &[NewsletterMyAddOns],
+) -> Vec<ChannelPost> {
+    let mut posts: Vec<ChannelPost> = messages
+        .iter()
+        .map(|message| {
+            let addon = addons
+                .iter()
+                .find(|addon| addon.server_id == message.server_id);
+            map_channel_post(message, addon)
+        })
+        .collect();
+    posts.sort_by_key(|post| (post.timestamp, post.server_id));
+    posts
+}
+
+fn option_hash_hex(hash: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for byte in hash {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn channel_live_placeholder(
+    update: &whatsapp_rust::types::events::NewsletterLiveUpdateMessage,
+) -> ChannelPost {
+    let reactions = update
+        .reactions
+        .iter()
+        .map(|reaction| ChannelReactionCount {
+            emoji: reaction.code.clone(),
+            count: reaction.count,
+        })
+        .collect();
+    let kind = if update.votes.is_empty() {
+        ChannelPostKind::Text(String::new())
+    } else {
+        ChannelPostKind::Poll {
+            question: String::new(),
+            options: update
+                .votes
+                .iter()
+                .map(|vote| ChannelPollOption {
+                    name: option_hash_hex(&vote.option_hash),
+                    vote_count: vote.count,
+                })
+                .collect(),
+            my_votes: Vec::new(),
+        }
+    };
+    ChannelPost {
+        server_id: update.server_id,
+        message_id: String::new(),
+        timestamp: 0,
+        views_count: 0,
+        kind,
+        reactions,
+        my_reaction: None,
+        edited: false,
+    }
+}
+
+pub fn apply_channel_live_update(
+    cached: &mut [ChannelPost],
+    messages: &[whatsapp_rust::types::events::NewsletterLiveUpdateMessage],
+) -> Vec<ChannelPost> {
+    let mut updated = Vec::new();
+    for update in messages {
+        let Some(post) = cached
+            .iter_mut()
+            .find(|post| post.server_id == update.server_id)
+        else {
+            updated.push(channel_live_placeholder(update));
+            continue;
+        };
+        post.reactions = update
+            .reactions
+            .iter()
+            .map(|reaction| ChannelReactionCount {
+                emoji: reaction.code.clone(),
+                count: reaction.count,
+            })
+            .collect();
+        if let ChannelPostKind::Poll {
+            question,
+            options,
+            my_votes,
+        } = &post.kind
+        {
+            let next_options = options
+                .iter()
+                .map(|option| {
+                    let hash = compute_option_hash(&option.name);
+                    let vote_count = update
+                        .votes
+                        .iter()
+                        .find(|vote| vote.option_hash == hash)
+                        .map_or(0, |vote| vote.count);
+                    ChannelPollOption {
+                        name: option.name.clone(),
+                        vote_count,
+                    }
+                })
+                .collect();
+            post.kind = ChannelPostKind::Poll {
+                question: question.clone(),
+                options: next_options,
+                my_votes: my_votes.clone(),
+            };
+        }
+        updated.push(post.clone());
+    }
+    updated
+}
+
+async fn fetch_channel_posts(
+    client: &Client,
+    jid: &Jid,
+    count: u32,
+    before: Option<u64>,
+) -> Result<Vec<ChannelPost>, String> {
+    let messages = client
+        .newsletter()
+        .get_messages(jid, count, before)
+        .await
+        .map_err(|error| error.to_string())?;
+    let addons = match client.newsletter().get_my_addons(jid, count.max(100)).await {
+        Ok(addons) => addons,
+        Err(error) => {
+            tracing::debug!(%error, "could not load channel add-ons");
+            Vec::new()
+        }
+    };
+    Ok(map_channel_posts(&messages, &addons))
+}
+
+async fn reload_channel_posts(
+    core: &Core,
+    client: &Client,
+    channel: &ChatId,
+    jid: &Jid,
+) {
+    match fetch_channel_posts(client, jid, CHANNEL_PAGE_SIZE as u32, None).await {
+        Ok(posts) => {
+            core.set_channel_posts(channel, posts.clone());
+            core.emit(BackendEvent::ChannelPostsLoaded {
+                channel: channel.clone(),
+                posts,
+                append_older: false,
+            });
+        }
+        Err(error) => tracing::warn!(%error, "could not reload channel posts"),
+    }
+}
+
+async fn refresh_channel_live(core: &Core, client: &Client, channel: &ChatId, jid: &Jid) {
+    match fetch_channel_posts(client, jid, CHANNEL_PAGE_SIZE as u32, None).await {
+        Ok(posts) => {
+            core.merge_channel_posts(channel, posts.clone());
+            core.emit(BackendEvent::ChannelLiveUpdated {
+                channel: channel.clone(),
+                posts,
+            });
+        }
+        Err(error) => tracing::debug!(%error, "could not refresh channel counters"),
+    }
+}
+
+pub async fn load_channels(core: Arc<Core>, client: Option<Arc<Client>>) {
+    let Some(client) = online_client(&core, client, "load channels") else {
+        let cached = core.channels();
+        core.emit(BackendEvent::ChannelsLoaded(cached));
+        return;
+    };
+    match client.newsletter().list_subscribed().await {
+        Ok(metadata) => {
+            let channels: Vec<ChannelSummary> =
+                metadata.iter().map(map_channel_summary).collect();
+            core.set_channels(channels.clone());
+            core.emit(BackendEvent::ChannelsLoaded(channels));
+        }
+        Err(error) => {
+            core.error(None, format!("Could not load channels: {error}"));
+            let cached = core.channels();
+            core.emit(BackendEvent::ChannelsLoaded(cached));
+        }
+    }
+}
+
+pub async fn load_channel_posts(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    channel: ChatId,
+    before_server_id: Option<u64>,
+) {
+    let append_older = before_server_id.is_some();
+    let Some(client) = online_client(&core, client, "load channel posts") else {
+        core.emit(BackendEvent::ChannelPostsLoaded {
+            channel,
+            posts: Vec::new(),
+            append_older,
+        });
+        return;
+    };
+    let jid = match channel_jid(&channel) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(Some(channel.clone()), error);
+            core.emit(BackendEvent::ChannelPostsLoaded {
+                channel,
+                posts: Vec::new(),
+                append_older,
+            });
+            return;
+        }
+    };
+    match fetch_channel_posts(&client, &jid, CHANNEL_PAGE_SIZE as u32, before_server_id).await {
+        Ok(posts) => {
+            if append_older {
+                core.merge_channel_posts(&channel, posts.clone());
+            } else {
+                core.set_channel_posts(&channel, posts.clone());
+            }
+            core.emit(BackendEvent::ChannelPostsLoaded {
+                channel,
+                posts,
+                append_older,
+            });
+        }
+        Err(error) => {
+            core.error(
+                Some(channel.clone()),
+                format!("Could not load channel posts: {error}"),
+            );
+            core.emit(BackendEvent::ChannelPostsLoaded {
+                channel,
+                posts: Vec::new(),
+                append_older,
+            });
+        }
+    }
+}
+
+pub async fn subscribe_channel_live(
+    _core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    channel: ChatId,
+) {
+    let Some(client) = client.filter(|client| client.is_socket_connected()) else {
+        tracing::debug!(%channel, "skipping channel live subscription while offline");
+        return;
+    };
+    let Ok(jid) = channel_jid(&channel) else {
+        return;
+    };
+    match client.newsletter().subscribe_live_updates(&jid).await {
+        Ok(duration) => {
+            tracing::debug!(%channel, duration, "subscribed to channel live updates");
+        }
+        Err(error) => {
+            tracing::debug!(%channel, %error, "could not subscribe to channel live updates");
+        }
+    }
+}
+
+pub async fn join_channel_by_invite(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    invite: String,
+) {
+    let Some(code) = parse_channel_invite_code(&invite) else {
+        core.error(None, "Enter a valid WhatsApp channel invite link or code");
+        return;
+    };
+    let Some(client) = online_client(&core, client, "follow the channel") else {
+        return;
+    };
+    let metadata = match client.newsletter().get_metadata_by_invite(&code).await {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            core.error(None, format!("Could not follow the channel: {error}"));
+            return;
+        }
+    };
+    match client.newsletter().join(&metadata.jid).await {
+        Ok(joined) => {
+            let name = joined.name.trim();
+            core.emit(BackendEvent::Toast {
+                message: if name.is_empty() {
+                    "Following channel".to_owned()
+                } else {
+                    format!("Following {name}")
+                },
+                is_error: false,
+            });
+            load_channels(core, Some(client)).await;
+        }
+        Err(error) => core.error(None, format!("Could not follow the channel: {error}")),
+    }
+}
+
+pub async fn leave_channel(core: Arc<Core>, client: Option<Arc<Client>>, channel: ChatId) {
+    let Some(client) = online_client(&core, client, "unfollow the channel") else {
+        return;
+    };
+    let jid = match channel_jid(&channel) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(Some(channel), error);
+            return;
+        }
+    };
+    match client.newsletter().leave(&jid).await {
+        Ok(()) => {
+            core.remove_channel_posts(&channel);
+            core.emit(BackendEvent::Toast {
+                message: "Unfollowed channel".to_owned(),
+                is_error: false,
+            });
+            load_channels(core, Some(client)).await;
+        }
+        Err(error) => core.error(
+            Some(channel),
+            format!("Could not unfollow the channel: {error}"),
+        ),
+    }
+}
+
+pub async fn set_channel_muted(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    channel: ChatId,
+    muted: bool,
+) {
+    let Some(client) = online_client(&core, client, "update channel mute") else {
+        return;
+    };
+    let jid = match channel_jid(&channel) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(Some(channel), error);
+            return;
+        }
+    };
+    match client.newsletter().set_admin_mute(&jid, muted).await {
+        Ok(()) => {
+            core.emit(BackendEvent::Toast {
+                message: if muted {
+                    "Channel muted".to_owned()
+                } else {
+                    "Channel unmuted".to_owned()
+                },
+                is_error: false,
+            });
+            load_channels(core, Some(client)).await;
+        }
+        Err(error) => core.error(
+            Some(channel),
+            format!("Could not update channel mute: {error}"),
+        ),
+    }
+}
+
+pub async fn react_to_channel_post(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    channel: ChatId,
+    server_id: u64,
+    emoji: String,
+) {
+    let Some(client) = online_client(&core, client, "react to the post") else {
+        return;
+    };
+    let jid = match channel_jid(&channel) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(Some(channel), error);
+            return;
+        }
+    };
+    if let Err(error) = client
+        .newsletter()
+        .send_reaction_raw(&jid, server_id, &emoji)
+        .await
+    {
+        core.error(
+            Some(channel),
+            format!("Could not react to the post: {error}"),
+        );
+        return;
+    }
+    refresh_channel_live(&core, &client, &channel, &jid).await;
+}
+
+pub async fn vote_channel_poll(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    channel: ChatId,
+    server_id: u64,
+    option_names: Vec<String>,
+) {
+    let Some(client) = online_client(&core, client, "vote in the poll") else {
+        return;
+    };
+    let jid = match channel_jid(&channel) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(Some(channel), error);
+            return;
+        }
+    };
+    let mut seen = HashSet::new();
+    let mut hashes = Vec::new();
+    for name in option_names {
+        if name.is_empty() || !seen.insert(name.clone()) {
+            continue;
+        }
+        hashes.push(compute_option_hash(&name));
+    }
+    if let Err(error) = client
+        .newsletter()
+        .send_poll_vote_raw(&jid, server_id, &hashes)
+        .await
+    {
+        core.error(Some(channel), format!("Could not vote in the poll: {error}"));
+        return;
+    }
+    refresh_channel_live(&core, &client, &channel, &jid).await;
+}
+
+pub async fn create_channel(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    name: String,
+    description: Option<String>,
+) {
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        core.error(None, "Enter a channel name");
+        return;
+    }
+    let Some(client) = online_client(&core, client, "create the channel") else {
+        return;
+    };
+    let description = description
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    match client.newsletter().create(&name, description).await {
+        Ok(metadata) => {
+            core.emit(BackendEvent::Toast {
+                message: format!("Created channel {}", metadata.name.trim()),
+                is_error: false,
+            });
+            load_channels(core, Some(client)).await;
+        }
+        Err(error) => core.error(None, format!("Could not create the channel: {error}")),
+    }
+}
+
+pub async fn update_channel(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    channel: ChatId,
+    name: Option<String>,
+    description: Option<String>,
+) {
+    let Some(client) = online_client(&core, client, "update the channel") else {
+        return;
+    };
+    let jid = match channel_jid(&channel) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(Some(channel), error);
+            return;
+        }
+    };
+    let name = name.map(|name| name.trim().to_owned());
+    if let Some(name) = &name
+        && name.is_empty()
+    {
+        core.error(Some(channel), "Enter a channel name");
+        return;
+    }
+    let description = description.map(|description| description.trim().to_owned());
+    match client
+        .newsletter()
+        .update(&jid, name.as_deref(), description.as_deref())
+        .await
+    {
+        Ok(_) => {
+            core.emit(BackendEvent::Toast {
+                message: "Channel updated".to_owned(),
+                is_error: false,
+            });
+            load_channels(core, Some(client)).await;
+        }
+        Err(error) => core.error(
+            Some(channel),
+            format!("Could not update the channel: {error}"),
+        ),
+    }
+}
+
+pub async fn delete_channel(core: Arc<Core>, client: Option<Arc<Client>>, channel: ChatId) {
+    let Some(client) = online_client(&core, client, "delete the channel") else {
+        return;
+    };
+    let jid = match channel_jid(&channel) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(Some(channel), error);
+            return;
+        }
+    };
+    match client.newsletter().delete(&jid).await {
+        Ok(()) => {
+            core.remove_channel_posts(&channel);
+            core.emit(BackendEvent::Toast {
+                message: "Channel deleted".to_owned(),
+                is_error: false,
+            });
+            load_channels(core, Some(client)).await;
+        }
+        Err(error) => core.error(
+            Some(channel),
+            format!("Could not delete the channel: {error}"),
+        ),
+    }
+}
+
+pub async fn send_channel_text(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    channel: ChatId,
+    text: String,
+) {
+    let text = text.trim().to_owned();
+    if text.is_empty() {
+        core.error(Some(channel), "Write a post first");
+        return;
+    }
+    let Some(client) = online_client(&core, client, "publish the post") else {
+        return;
+    };
+    let jid = match channel_jid(&channel) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(Some(channel), error);
+            return;
+        }
+    };
+    if let Err(error) = client.send_message(&jid, wa::Message::text(text)).await {
+        core.error(
+            Some(channel),
+            format!("Could not publish the post: {error}"),
+        );
+        return;
+    }
+    reload_channel_posts(&core, &client, &channel, &jid).await;
+    core.emit(BackendEvent::Toast {
+        message: "Post published".to_owned(),
+        is_error: false,
+    });
+}
+
+pub async fn send_channel_poll(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    channel: ChatId,
+    question: String,
+    options: Vec<String>,
+    max_selections: u32,
+) {
+    let question = question.trim().to_owned();
+    if question.is_empty() {
+        core.error(Some(channel), "Enter a question for the poll");
+        return;
+    }
+    let options: Vec<String> = options
+        .into_iter()
+        .map(|option| option.trim().to_owned())
+        .filter(|option| !option.is_empty())
+        .collect();
+    if options.len() < 2 {
+        core.error(Some(channel), "Add at least two options");
+        return;
+    }
+    if options.len() > 12 {
+        core.error(Some(channel), "Add at most 12 options");
+        return;
+    }
+    let Some(client) = online_client(&core, client, "publish the poll") else {
+        return;
+    };
+    let jid = match channel_jid(&channel) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(Some(channel), error);
+            return;
+        }
+    };
+    let selectable_count = if max_selections == 1 { 1 } else { 0 };
+    if let Err(error) = client
+        .newsletter()
+        .send_poll(&jid, &question, &options, selectable_count)
+        .await
+    {
+        core.error(
+            Some(channel),
+            format!("Could not publish the poll: {error}"),
+        );
+        return;
+    }
+    reload_channel_posts(&core, &client, &channel, &jid).await;
+    core.emit(BackendEvent::Toast {
+        message: "Poll published".to_owned(),
+        is_error: false,
+    });
+}
+
+pub async fn revoke_channel_post(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    channel: ChatId,
+    server_id: u64,
+) {
+    let Some(client) = online_client(&core, client, "delete the post") else {
+        return;
+    };
+    let jid = match channel_jid(&channel) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(Some(channel), error);
+            return;
+        }
+    };
+    let mut message_id = core
+        .channel_posts(&channel)
+        .into_iter()
+        .find(|post| post.server_id == server_id)
+        .map(|post| post.message_id)
+        .filter(|id| !id.is_empty());
+    if message_id.is_none() {
+        match client
+            .newsletter()
+            .get_messages(&jid, CHANNEL_PAGE_SIZE as u32, None)
+            .await
+        {
+            Ok(messages) => {
+                message_id = messages
+                    .into_iter()
+                    .find(|message| message.server_id == server_id)
+                    .and_then(|message| message.message_id)
+                    .map(|id| id.as_str().to_owned())
+                    .filter(|id| !id.is_empty());
+            }
+            Err(error) => {
+                core.error(
+                    Some(channel),
+                    format!("Could not delete the post: {error}"),
+                );
+                return;
+            }
+        }
+    }
+    let Some(message_id) = message_id else {
+        core.error(Some(channel), "Could not find that post");
+        return;
+    };
+    if let Err(error) = client
+        .newsletter()
+        .revoke_message_raw(&jid, message_id)
+        .await
+    {
+        core.error(
+            Some(channel),
+            format!("Could not delete the post: {error}"),
+        );
+        return;
+    }
+    reload_channel_posts(&core, &client, &channel, &jid).await;
+    core.emit(BackendEvent::Toast {
+        message: "Post deleted".to_owned(),
+        is_error: false,
+    });
+}
+
 #[cfg(test)]
 mod profile_tests {
     use super::*;
@@ -5818,5 +6798,329 @@ mod privacy_tests {
             BackendEvent::SettingsLoaded(settings) if !settings.keep_chats_archived
         )));
         assert!(!core.privacy_settings().loaded);
+    }
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+    use crate::storage::SqliteChatStore;
+    use whatsapp_rust::types::events::{
+        NewsletterLiveUpdateMessage, NewsletterLiveUpdatePollVote, NewsletterLiveUpdateReaction,
+    };
+    use whatsapp_rust::waproto::protobuf::MessageField;
+    use whatsapp_rust::{
+        NewsletterMyPollVote, NewsletterMyReaction, NewsletterPollVote, NewsletterReactionCount,
+        NewsletterState,
+    };
+
+    fn core() -> (Arc<Core>, crate::bridge::AppBridge) {
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let (app, worker) = crate::bridge::channel(None);
+        let core = Arc::new(Core::new(store, worker.sink(), std::env::temp_dir()));
+        (core, app)
+    }
+
+    fn channel_metadata() -> NewsletterMetadata {
+        NewsletterMetadata::builder()
+            .jid("120363000000000123@newsletter".parse().unwrap())
+            .name("Design Weekly".to_owned())
+            .maybe_description(Some("Product updates".to_owned()))
+            .subscriber_count(42)
+            .verification(NewsletterVerification::Verified)
+            .state(NewsletterState::Active)
+            .maybe_role(Some(NewsletterRole::Owner))
+            .maybe_muted(Some(true))
+            .maybe_invite_code(Some("AbCd1234".to_owned()))
+            .build()
+    }
+
+    fn poll_message() -> wa::Message {
+        let mut yes = wa::message::poll_creation_message::Option::default();
+        yes.option_name = Some("Yes".to_owned());
+        let mut no = wa::message::poll_creation_message::Option::default();
+        no.option_name = Some("No".to_owned());
+        let mut poll = wa::message::PollCreationMessage::default();
+        poll.name = Some("Lunch?".to_owned());
+        poll.options = vec![yes, no];
+        poll.selectable_options_count = Some(1);
+        let mut message = wa::Message::default();
+        message.poll_creation_message_v3 = MessageField::some(poll);
+        message
+    }
+
+    fn newsletter_poll_message() -> NewsletterMessage {
+        NewsletterMessage::builder()
+            .maybe_message_id(Some(whatsapp_rust::MessageId::new("POST1").unwrap()))
+            .server_id(77)
+            .timestamp(1_700_000_000)
+            .message_type(NewsletterMessageType::Poll)
+            .edit(EditAttribute::Empty)
+            .is_sender(false)
+            .is_wamo_sub(false)
+            .maybe_message(Some(poll_message()))
+            .reactions(vec![
+                NewsletterReactionCount::builder()
+                    .code("👍".to_owned())
+                    .count(2)
+                    .build(),
+            ])
+            .votes(vec![
+                NewsletterPollVote::builder()
+                    .option_hash(compute_option_hash("Yes"))
+                    .count(4)
+                    .build(),
+            ])
+            .maybe_views_count(Some(23))
+            .build()
+    }
+
+    #[test]
+    fn channel_invite_codes_parse_from_links_queries_and_raw_codes() {
+        for (input, expected) in [
+            ("https://whatsapp.com/channel/AbCd1234", "AbCd1234"),
+            ("http://whatsapp.com/channel/AbCd1234", "AbCd1234"),
+            ("whatsapp.com/channel/AbCd1234", "AbCd1234"),
+            ("https://www.whatsapp.com/channel/AbCd1234?mode=follow", "AbCd1234"),
+            ("https://web.whatsapp.com/channel/AbCd1234/?utm_source=x", "AbCd1234"),
+            ("https://whatsapp.com/channel/AbCd1234#top", "AbCd1234"),
+            ("https://whatsapp.com/channel?code=AbCd1234&other=1", "AbCd1234"),
+            ("https://whatsapp.com/channel/?code=AbCd1234", "AbCd1234"),
+            ("whatsapp://channel?code=AbCd1234", "AbCd1234"),
+            ("  AbCd1234  ", "AbCd1234"),
+            ("AbCd1234/", "AbCd1234"),
+        ] {
+            assert_eq!(
+                parse_channel_invite_code(input).as_deref(),
+                Some(expected),
+                "{input}"
+            );
+        }
+        for input in [
+            "",
+            "   ",
+            "https://whatsapp.com/channel/",
+            "https://whatsapp.com/channel",
+            "https://example.com/channel/AbCd1234",
+            "https://whatsapp.com/channel/AbCd-1234",
+            "not a code",
+            "AbCd/1234",
+            "AbCd?mode=x",
+        ] {
+            assert_eq!(parse_channel_invite_code(input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn channel_metadata_maps_role_verification_mute_and_invite() {
+        let summary = map_channel_summary(&channel_metadata());
+        assert_eq!(summary.id, ChatId::new("120363000000000123@newsletter"));
+        assert_eq!(summary.name, "Design Weekly");
+        assert_eq!(summary.description.as_deref(), Some("Product updates"));
+        assert_eq!(summary.invite_code.as_deref(), Some("AbCd1234"));
+        assert_eq!(summary.subscriber_count, 42);
+        assert!(summary.verified);
+        assert!(summary.muted);
+        assert_eq!(summary.role, ChannelRole::Owner);
+        assert_eq!(
+            summary.invite_link().as_deref(),
+            Some("https://whatsapp.com/channel/AbCd1234")
+        );
+    }
+
+    #[test]
+    fn newsletter_messages_map_to_channel_posts_with_votes_and_reactions() {
+        let addon = NewsletterMyAddOns::builder()
+            .server_id(77)
+            .maybe_reaction(Some(
+                NewsletterMyReaction::builder()
+                    .code("❤️".to_owned())
+                    .timestamp(1_700_000_010)
+                    .build(),
+            ))
+            .maybe_poll_vote(Some(
+                NewsletterMyPollVote::builder()
+                    .timestamp(1_700_000_020)
+                    .option_hashes(vec![compute_option_hash("Yes")])
+                    .build(),
+            ))
+            .build();
+        let posts = map_channel_posts(&[newsletter_poll_message()], &[addon]);
+        assert_eq!(posts.len(), 1);
+        let post = &posts[0];
+        assert_eq!(post.server_id, 77);
+        assert_eq!(post.message_id, "POST1");
+        assert_eq!(post.timestamp, 1_700_000_000);
+        assert_eq!(post.views_count, 23);
+        assert_eq!(post.my_reaction.as_deref(), Some("❤️"));
+        assert_eq!(
+            post.reactions,
+            [ChannelReactionCount {
+                emoji: "👍".to_owned(),
+                count: 2,
+            }]
+        );
+        assert_eq!(
+            post.kind,
+            ChannelPostKind::Poll {
+                question: "Lunch?".to_owned(),
+                options: vec![
+                    ChannelPollOption {
+                        name: "Yes".to_owned(),
+                        vote_count: 4,
+                    },
+                    ChannelPollOption {
+                        name: "No".to_owned(),
+                        vote_count: 0,
+                    },
+                ],
+                my_votes: vec!["Yes".to_owned()],
+            }
+        );
+    }
+
+    #[test]
+    fn revoked_messages_map_to_revoked_posts() {
+        let message = NewsletterMessage::builder()
+            .server_id(78)
+            .timestamp(1_700_000_100)
+            .message_type(NewsletterMessageType::Text)
+            .edit(EditAttribute::AdminRevoke)
+            .is_sender(false)
+            .is_wamo_sub(false)
+            .build();
+        let posts = map_channel_posts(&[message], &[]);
+        assert_eq!(posts[0].kind, ChannelPostKind::Revoked);
+    }
+
+    #[test]
+    fn channel_live_updates_replace_reactions_and_poll_tallies() {
+        let mut cached = vec![
+            ChannelPost {
+                server_id: 77,
+                message_id: "POST1".to_owned(),
+                timestamp: 1_700_000_000,
+                views_count: 23,
+                kind: ChannelPostKind::Poll {
+                    question: "Lunch?".to_owned(),
+                    options: vec![
+                        ChannelPollOption {
+                            name: "Yes".to_owned(),
+                            vote_count: 4,
+                        },
+                        ChannelPollOption {
+                            name: "No".to_owned(),
+                            vote_count: 1,
+                        },
+                    ],
+                    my_votes: vec!["Yes".to_owned()],
+                },
+                reactions: Vec::new(),
+                my_reaction: None,
+                edited: false,
+            },
+            ChannelPost {
+                server_id: 78,
+                message_id: "POST2".to_owned(),
+                timestamp: 1_700_000_100,
+                views_count: 0,
+                kind: ChannelPostKind::Text("Hello".to_owned()),
+                reactions: Vec::new(),
+                my_reaction: None,
+                edited: false,
+            },
+        ];
+        let update = NewsletterLiveUpdateMessage::builder()
+            .server_id(77)
+            .reactions(vec![
+                NewsletterLiveUpdateReaction::builder()
+                    .code("🔥".to_owned())
+                    .count(5)
+                    .build(),
+            ])
+            .votes(vec![
+                NewsletterLiveUpdatePollVote::builder()
+                    .option_hash(compute_option_hash("Yes"))
+                    .count(9)
+                    .build(),
+                NewsletterLiveUpdatePollVote::builder()
+                    .option_hash(compute_option_hash("No"))
+                    .count(2)
+                    .build(),
+            ])
+            .build();
+        let updated = apply_channel_live_update(&mut cached, &[update]);
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].server_id, 77);
+        assert_eq!(
+            updated[0].reactions,
+            [ChannelReactionCount {
+                emoji: "🔥".to_owned(),
+                count: 5,
+            }]
+        );
+        assert_eq!(
+            updated[0].kind,
+            ChannelPostKind::Poll {
+                question: "Lunch?".to_owned(),
+                options: vec![
+                    ChannelPollOption {
+                        name: "Yes".to_owned(),
+                        vote_count: 9,
+                    },
+                    ChannelPollOption {
+                        name: "No".to_owned(),
+                        vote_count: 2,
+                    },
+                ],
+                my_votes: vec!["Yes".to_owned()],
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn offline_channel_actions_emit_errors_and_events() {
+        let (core, app) = core();
+        let channel = ChatId::new("120363000000000123@newsletter");
+        load_channels(core.clone(), None).await;
+        load_channel_posts(core.clone(), None, channel.clone(), None).await;
+        join_channel_by_invite(
+            core.clone(),
+            None,
+            "https://whatsapp.com/channel/AbCd1234".to_owned(),
+        )
+        .await;
+        react_to_channel_post(core.clone(), None, channel.clone(), 77, "👍".to_owned()).await;
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Error { message, .. }
+                if message.contains("load channels") && message.contains("Not connected")
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::ChannelsLoaded(channels) if channels.is_empty()
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Error { message, .. }
+                if message.contains("load channel posts") && message.contains("Not connected")
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::ChannelPostsLoaded { channel: loaded, posts, append_older: false }
+                if loaded == &channel && posts.is_empty()
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Error { message, .. }
+                if message.contains("follow the channel") && message.contains("Not connected")
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Error { message, .. }
+                if message.contains("react to the post") && message.contains("Not connected")
+        )));
     }
 }

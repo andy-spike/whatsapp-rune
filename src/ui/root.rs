@@ -7,8 +7,8 @@ use crate::ui::nav_rail;
 use crate::ui::state::{AppUiState, NavSection};
 pub use crate::ui::nav_rail::NAV_RAIL_WIDTH;
 use crate::ui::{
-    chat, composer, contacts, gallery, group_admin, info_drawer, labels, linking, media, menus,
-    profile, rich_cards, search, settings, sidebar, starred,
+    channels, chat, composer, contacts, gallery, group_admin, info_drawer, labels, linking, media,
+    menus, profile, rich_cards, search, settings, sidebar, starred,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -169,6 +169,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     media::lightbox_overlay(s, t, [win_w, win_h], &mut layer);
     rich_cards::overlays(s, t, &mut layer);
     group_admin::overlays(s, t, &mut layer);
+    channels::overlays(s, t, &mut layer);
     profile::own_profile_overlay(s, t, &mut layer);
     labels::overlays(s, t, &mut layer);
 
@@ -211,15 +212,25 @@ fn linking_screen(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) ->
 }
 
 fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut Vec<El>) -> El {
-    let mut center = col()
-        .key(DROP_ZONE_KEY)
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .h_full()
-        .min_h(0.0)
-        .child(chat::chat_pane_view(s, t, cx, layer));
-    if s.active_chat.is_some() {
+    let channels_section = s.nav_section == NavSection::Channels;
+    let mut center = if channels_section {
+        col().key("channel-center")
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .h_full()
+            .min_h(0.0)
+            .child(channels::channel_feed_view(s, t, cx))
+    } else {
+        col().key(DROP_ZONE_KEY)
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .h_full()
+            .min_h(0.0)
+            .child(chat::chat_pane_view(s, t, cx, layer))
+    };
+    if !channels_section && s.active_chat.is_some() {
         center =
             center.on_drop_files(|s: &mut AppUiState, paths, _tx| send_dropped_files(s, paths));
     }
@@ -229,6 +240,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
     let side_w = sidebar_width(preferred, win_w);
     let sidebar_content = match s.nav_section {
         NavSection::Chats => sidebar::sidebar_view(s, t, cx),
+        NavSection::Channels => channels::channels_sidebar_view(s, t, cx),
         _ => nav_rail::section_view(s, t),
     };
     let mut shell = row()
@@ -342,6 +354,16 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         group_admin::close_join_group(s);
     } else if s.add_participants_dialog.is_some() {
         group_admin::close_add_participants(s);
+    } else if s.channel_join_dialog.is_some() {
+        channels::close_join_channel_dialog(s);
+    } else if s.channel_editor_dialog.is_some() {
+        channels::close_channel_editor(s);
+    } else if s.channel_poll_dialog.is_some() {
+        channels::close_channel_poll_dialog(s);
+    } else if s.confirm_leave_channel.is_some() {
+        channels::close_leave_channel(s);
+    } else if s.confirm_delete_channel.is_some() {
+        channels::close_delete_channel(s);
     } else if s.participant_menu.is_some() {
         s.participant_menu = None;
     } else if s.lightbox.is_some() {
@@ -686,7 +708,13 @@ mod tests {
             filter: ChatFilter::All,
         }));
         click(&mut rt, "nav-channels");
-        assert!(has(&rt, "nav-section-channels"));
+        assert_eq!(rt.state.nav_section, NavSection::Channels);
+        assert!(has(&rt, "channels-sidebar"));
+        assert!(
+            rt.state
+                .dispatched_commands
+                .contains(&UiCommand::LoadChannels)
+        );
         click(&mut rt, "nav-status");
         assert!(has(&rt, "nav-section-status"));
         click(&mut rt, "nav-communities");
@@ -1143,4 +1171,35 @@ mod tests {
         assert!(close_topmost_overlay(&mut rt.state));
         assert!(rt.state.pending_attachments.is_empty());
     }
+    #[test]
+    fn escape_closes_channel_dialogs_and_confirmations() {
+        let mut s = linked();
+        crate::ui::channels::open_join_channel_dialog(&mut s);
+        assert!(s.channel_join_dialog.is_some());
+        assert!(close_topmost_overlay(&mut s));
+        assert!(s.channel_join_dialog.is_none());
+
+        crate::ui::channels::open_create_channel_dialog(&mut s);
+        assert!(s.channel_editor_dialog.is_some());
+        assert!(close_topmost_overlay(&mut s));
+        assert!(s.channel_editor_dialog.is_none());
+
+        s.selected_channel = Some(ChatId::new("120363000000000001@newsletter"));
+        crate::ui::channels::open_channel_poll_dialog(&mut s);
+        assert!(s.channel_poll_dialog.is_some());
+        assert!(close_topmost_overlay(&mut s));
+        assert!(s.channel_poll_dialog.is_none());
+
+        let channel = ChatId::new("120363000000000001@newsletter");
+        s.confirm_leave_channel = Some(channel.clone());
+        assert!(close_topmost_overlay(&mut s));
+        assert!(s.confirm_leave_channel.is_none());
+        assert!(!s.has_blocking_modal());
+
+        s.confirm_delete_channel = Some(channel);
+        assert!(close_topmost_overlay(&mut s));
+        assert!(s.confirm_delete_channel.is_none());
+        assert!(!s.has_blocking_modal());
+    }
+
 }

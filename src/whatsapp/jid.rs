@@ -162,6 +162,7 @@ mod tests {
         assert_eq!(initials("ana maría lópez"), "AM");
         assert_eq!(initials("+1555"), "#");
         assert!(!is_chat(&jid("status@broadcast")));
+        assert!(!is_chat(&jid("120363000000000001@newsletter")));
         assert!(is_chat(&jid("1203@g.us")));
     }
 }

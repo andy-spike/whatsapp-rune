@@ -1,8 +1,9 @@
 use crate::domain::{
-    AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo, GroupInfo,
-    GroupParticipant, LinkPreview, MediaMeta, MediaPreview, MediaStatus, Mention, MessageId,
-    MessageItem, MessageKind, OwnProfile, PresenceState, QuotedMessage, Reaction, ReceiptState,
-    StickerSound, TextStatusDuration, ThemePreference, UserId,
+    AuthPrompt, ChannelPollOption, ChannelPost, ChannelPostKind, ChannelReactionCount,
+    ChannelRole, ChannelSummary, ChatId, ChatKind, ChatSummary, ConnectionState, ContactInfo,
+    GroupInfo, GroupParticipant, LinkPreview, MediaMeta, MediaPreview, MediaStatus, Mention,
+    MessageId, MessageItem, MessageKind, OwnProfile, PresenceState, QuotedMessage, Reaction,
+    ReceiptState, StickerSound, TextStatusDuration, ThemePreference, UserId,
 };
 use crate::ui::AppUiState;
 use crate::ui::format::now_ts;
@@ -33,6 +34,7 @@ pub const SCENES: &[Scene] = &[
     ("profile", profile),
     ("multi-select", multi_select),
     ("message-info", message_info),
+    ("channels", channels),
 ];
 
 pub fn linking_qr(s: &mut AppUiState) {
@@ -589,6 +591,142 @@ pub fn workspace(s: &mut AppUiState) {
         .insert(ChatId::new(TEAM), PresenceState::Composing);
     s.active_chat = Some(ChatId::new(TEAM));
     s.composer_draft = rune::TextEdit::new("");
+}
+
+
+pub fn channels(s: &mut AppUiState) {
+    s.connection = ConnectionState::Connected;
+    s.auth = AuthPrompt::None;
+    s.settings.auto_download_images = false;
+    s.nav_section = crate::ui::state::NavSection::Channels;
+    s.channels_loaded = true;
+    let design = ChatId::new("120363000000000901@newsletter");
+    let news = ChatId::new("120363000000000902@newsletter");
+    let community = ChatId::new("120363000000000903@newsletter");
+    s.channels = vec![
+        ChannelSummary {
+            id: design.clone(),
+            name: "Design Weekly".into(),
+            description: Some("Product design stories and launches".into()),
+            invite_code: Some("AbCd1234".into()),
+            subscriber_count: 128_400,
+            verified: true,
+            muted: false,
+            role: ChannelRole::Owner,
+            avatar_path: None,
+            preview_text: Some("Poll: Which spacing scale should we adopt?".into()),
+            last_post_at: Some(now_ts() - 18 * 60),
+        },
+        ChannelSummary {
+            id: news.clone(),
+            name: "World Brief".into(),
+            description: None,
+            invite_code: None,
+            subscriber_count: 2_300_000,
+            verified: true,
+            muted: true,
+            role: ChannelRole::Subscriber,
+            avatar_path: None,
+            preview_text: Some("Morning headlines".into()),
+            last_post_at: Some(now_ts() - 3_600),
+        },
+        ChannelSummary {
+            id: community.clone(),
+            name: "Bogotá Tech".into(),
+            description: None,
+            invite_code: None,
+            subscriber_count: 8_900,
+            verified: false,
+            muted: false,
+            role: ChannelRole::Subscriber,
+            avatar_path: None,
+            preview_text: None,
+            last_post_at: None,
+        },
+    ];
+    s.channel_posts.insert(
+        design.clone(),
+        vec![
+            ChannelPost {
+                server_id: 100,
+                message_id: "DEMO101".into(),
+                timestamp: now_ts() - 86_400,
+                views_count: 4_120,
+                kind: ChannelPostKind::Text(
+                    "Welcome to *Design Weekly*!\nThis week we are sharing the _new onboarding flow_ and a few details from the workshop.".into(),
+                ),
+                reactions: vec![
+                    ChannelReactionCount {
+                        emoji: "❤️".into(),
+                        count: 182,
+                    },
+                    ChannelReactionCount {
+                        emoji: "👍".into(),
+                        count: 64,
+                    },
+                ],
+                my_reaction: None,
+                edited: false,
+            },
+            ChannelPost {
+                server_id: 101,
+                message_id: "DEMO102".into(),
+                timestamp: now_ts() - 5_400,
+                views_count: 2_908,
+                kind: ChannelPostKind::Media {
+                    media_type: "image".into(),
+                    caption: Some("Early explorations for the new home screen".into()),
+                },
+                reactions: vec![ChannelReactionCount {
+                    emoji: "🔥".into(),
+                    count: 47,
+                }],
+                my_reaction: None,
+                edited: false,
+            },
+            ChannelPost {
+                server_id: 102,
+                message_id: "DEMO103".into(),
+                timestamp: now_ts() - 18 * 60,
+                views_count: 1_204,
+                kind: ChannelPostKind::Poll {
+                    question: "Which spacing scale should we adopt?".into(),
+                    options: vec![
+                        ChannelPollOption {
+                            name: "4 / 8 / 16".into(),
+                            vote_count: 312,
+                        },
+                        ChannelPollOption {
+                            name: "8 / 16 / 32".into(),
+                            vote_count: 148,
+                        },
+                        ChannelPollOption {
+                            name: "Keep current".into(),
+                            vote_count: 27,
+                        },
+                    ],
+                    my_votes: vec!["4 / 8 / 16".into()],
+                },
+                reactions: Vec::new(),
+                my_reaction: None,
+                edited: false,
+            },
+            ChannelPost {
+                server_id: 103,
+                message_id: "DEMO104".into(),
+                timestamp: now_ts() - 600,
+                views_count: 0,
+                kind: ChannelPostKind::Revoked,
+                reactions: Vec::new(),
+                my_reaction: None,
+                edited: false,
+            },
+        ],
+    );
+    s.channel_posts.insert(news.clone(), Vec::new());
+    s.channel_posts.insert(community, Vec::new());
+    s.selected_channel = Some(design);
+    s.channel_draft = rune::TextEdit::new("");
 }
 
 #[cfg(test)]

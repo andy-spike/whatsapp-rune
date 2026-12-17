@@ -1,3 +1,4 @@
+pub mod channels;
 pub mod chat;
 pub mod composer;
 pub mod contacts;

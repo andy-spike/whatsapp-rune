@@ -4,11 +4,12 @@ use std::sync::mpsc as std_mpsc;
 use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::domain::{
-    AppSettings, AuthPrompt, ChatFilter, ChatId, ChatLabel, ChatSummary, ConnectionState,
-    ContactInfo, EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipantAction, MediaMeta,
-    Mention, MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload,
-    OwnProfile, PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings, ReceiptState,
-    SearchHit, SearchMediaFilter, StickerEntry, UserId,
+    AppSettings, AuthPrompt, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel,
+    ChatSummary, ConnectionState, ContactInfo, EventRsvpStatus, GroupInfo, GroupJoinRequest,
+    GroupParticipantAction, MediaMeta, Mention, MessageCursor, MessageId, MessageItem,
+    MessageReceiptEntry, NotificationPayload, OwnProfile, PresenceState, PrivacyScope,
+    PrivacySettingKind, PrivacySettings, ReceiptState, SearchHit, SearchMediaFilter, StickerEntry,
+    UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -380,6 +381,61 @@ pub enum UiCommand {
         secs: u32,
     },
     SetKeepChatsArchived(bool),
+
+    LoadChannels,
+    LoadChannelPosts {
+        channel: ChatId,
+        before_server_id: Option<u64>,
+    },
+    SubscribeChannelLive {
+        channel: ChatId,
+    },
+    JoinChannelByInvite {
+        invite: String,
+    },
+    LeaveChannel {
+        channel: ChatId,
+    },
+    SetChannelMuted {
+        channel: ChatId,
+        muted: bool,
+    },
+    ReactToChannelPost {
+        channel: ChatId,
+        server_id: u64,
+        emoji: String,
+    },
+    VoteChannelPoll {
+        channel: ChatId,
+        server_id: u64,
+        option_names: Vec<String>,
+    },
+    CreateChannel {
+        name: String,
+        description: Option<String>,
+    },
+    UpdateChannel {
+        channel: ChatId,
+        name: Option<String>,
+        description: Option<String>,
+    },
+    DeleteChannel {
+        channel: ChatId,
+    },
+    SendChannelText {
+        channel: ChatId,
+        text: String,
+    },
+    SendChannelPoll {
+        channel: ChatId,
+        question: String,
+        options: Vec<String>,
+        max_selections: u32,
+    },
+    RevokeChannelPost {
+        channel: ChatId,
+        server_id: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -482,6 +538,16 @@ pub enum BackendEvent {
     },
     SettingsLoaded(AppSettings),
     PrivacySettingsLoaded(PrivacySettings),
+    ChannelsLoaded(Vec<ChannelSummary>),
+    ChannelPostsLoaded {
+        channel: ChatId,
+        posts: Vec<ChannelPost>,
+        append_older: bool,
+    },
+    ChannelLiveUpdated {
+        channel: ChatId,
+        posts: Vec<ChannelPost>,
+    },
     Notify(NotificationPayload),
     Toast {
         message: String,

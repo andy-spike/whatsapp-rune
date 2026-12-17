@@ -23,6 +23,7 @@ pub mod starred;
 pub mod state;
 pub mod status;
 pub mod typo;
+pub mod video_player;
 pub mod widgets;
 
 pub use root::root_view;

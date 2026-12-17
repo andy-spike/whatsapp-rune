@@ -1,15 +1,20 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
-use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey};
+use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey, Waker};
 
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
+use crate::media::{
+    DecodedAnimation, DecodedMedia, GIF_MAX_DIM, GIF_MAX_FRAMES, VideoDecodeJob, VideoDecodeOutcome,
+    VideoPlayback, VIDEO_PREVIEW_FPS, VIDEO_PREVIEW_MAX_DIM, VIDEO_PREVIEW_MAX_SECS,
+};
 use crate::domain::{
     AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, ChannelPost, ChannelPostKind, ChannelReactionCount,
     ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup,
-    CommunitySummary, ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, MediaStatus,
-    Mention, MessageId, MessageItem, MessageKind, MessageReceiptEntry, OwnProfile, PresenceState,
+    CommunitySummary, ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, MediaMeta,
+    MediaStatus, Mention, MessageId, MessageItem, MessageKind, MessageReceiptEntry, OwnProfile, PresenceState,
     PrivacySettings, QuotedMessage, SearchHit, SearchMediaFilter, StatusAuthorGroup, StatusContent,
     StatusItem, StickerEntry, TextStatusDuration, UserId,
 };
@@ -22,6 +27,9 @@ pub const HIGHLIGHT_HOLD_SECS: f64 = 1.6;
 const HIGHLIGHT_WAKE_KEY: WakeKey = WakeKey::new(0x4161_1E01);
 const PINNED_IMAGE_CAPACITY: usize = 256;
 const STATUS_VIEWER_WAKE_KEY: WakeKey = WakeKey::new(0x57A7_0501);
+const VIDEO_WAKE_KEY: WakeKey = WakeKey::new(0x5744_0E01);
+const INLINE_GIF_CACHE_ENTRIES: usize = 8;
+const INLINE_GIF_CACHE_BYTES: usize = 24 * 1024 * 1024;
 pub const STATUS_DEFAULT_BACKGROUND: u32 = 0xFF1E6E4F;
 pub const STATUS_VIEWER_TEXT_SECS: f64 = 5.0;
 pub const STATUS_VIEWER_IMAGE_SECS: f64 = 5.0;
@@ -227,6 +235,224 @@ impl LightboxState {
             preview: None,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VideoLightboxState {
+    pub chat_id: ChatId,
+    pub message_id: MessageId,
+    pub path: PathBuf,
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+    pub caption: Option<String>,
+    pub is_gif: bool,
+    pub duration_secs: Option<u32>,
+    pub error: Option<String>,
+}
+
+impl VideoLightboxState {
+    pub fn for_message(msg: &MessageItem, path: PathBuf) -> Self {
+        let sender = msg.sender_name.trim();
+        let title = if msg.outgoing {
+            Some("You".to_owned())
+        } else {
+            (!sender.is_empty()).then(|| sender.to_owned())
+        };
+        let subtitle = format!(
+            "{} at {}",
+            crate::ui::format::format_date_divider(msg.timestamp, crate::ui::format::now_ts()),
+            crate::ui::format::format_time(msg.timestamp)
+        );
+        let caption = match &msg.kind {
+            MessageKind::Video { caption, .. } | MessageKind::Image { caption, .. } => {
+                caption.clone()
+            }
+            _ => None,
+        };
+        let duration_secs = match &msg.kind {
+            MessageKind::Video { duration_secs, .. } => *duration_secs,
+            _ => None,
+        };
+        Self {
+            chat_id: msg.chat_id.clone(),
+            message_id: msg.id.clone(),
+            path,
+            title,
+            subtitle: Some(subtitle),
+            caption,
+            is_gif: msg.kind.is_gif(),
+            duration_secs,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct InlineGifEntry {
+    pub animation: DecodedAnimation,
+    pub first_frame: Option<Image>,
+}
+
+struct InlineGifCacheInner {
+    entries: VecDeque<((ChatId, MessageId), InlineGifEntry)>,
+    bytes: usize,
+}
+
+pub struct InlineGifCache {
+    inner: RefCell<InlineGifCacheInner>,
+}
+
+impl Default for InlineGifCache {
+    fn default() -> Self {
+        Self {
+            inner: RefCell::new(InlineGifCacheInner {
+                entries: VecDeque::new(),
+                bytes: 0,
+            }),
+        }
+    }
+}
+
+impl InlineGifCache {
+    fn animation_bytes(animation: &DecodedAnimation) -> usize {
+        animation
+            .frames
+            .iter()
+            .map(|frame| frame.rgba.len())
+            .sum()
+    }
+
+    fn touch(entries: &mut VecDeque<((ChatId, MessageId), InlineGifEntry)>, chat: &ChatId, message_id: &MessageId) -> Option<InlineGifEntry> {
+        let index = entries
+            .iter()
+            .position(|((c, m), _)| c == chat && m == message_id)?;
+        entries.remove(index).map(|(_, entry)| entry)
+    }
+
+    pub fn insert(
+        &self,
+        chat_id: ChatId,
+        message_id: MessageId,
+        animation: DecodedAnimation,
+        first_frame: Option<Image>,
+    ) {
+        let mut inner = self.inner.borrow_mut();
+        let added = Self::animation_bytes(&animation);
+        if let Some(old) = Self::touch(&mut inner.entries, &chat_id, &message_id) {
+            inner.bytes = inner.bytes.saturating_sub(Self::animation_bytes(&old.animation));
+        }
+        while !inner.entries.is_empty()
+            && (inner.entries.len() >= INLINE_GIF_CACHE_ENTRIES
+                || inner.bytes.saturating_add(added) > INLINE_GIF_CACHE_BYTES)
+        {
+            if let Some((_, evicted)) = inner.entries.pop_front() {
+                inner.bytes = inner
+                    .bytes
+                    .saturating_sub(Self::animation_bytes(&evicted.animation));
+            }
+        }
+        inner.bytes = inner.bytes.saturating_add(added);
+        inner.entries.push_back((
+            (chat_id, message_id),
+            InlineGifEntry {
+                animation,
+                first_frame,
+            },
+        ));
+    }
+
+    pub fn contains(&self, chat_id: &ChatId, message_id: &MessageId) -> bool {
+        let inner = self.inner.borrow();
+        inner
+            .entries
+            .iter()
+            .any(|((c, m), _)| c == chat_id && m == message_id)
+    }
+
+    pub fn animation(&self, chat_id: &ChatId, message_id: &MessageId) -> Option<DecodedAnimation> {
+        let mut inner = self.inner.borrow_mut();
+        let entry = Self::touch(&mut inner.entries, chat_id, message_id)?;
+        let animation = entry.animation.clone();
+        inner.entries.push_back(((chat_id.clone(), message_id.clone()), entry));
+        Some(animation)
+    }
+
+    pub fn preview_image(&self, chat_id: &ChatId, message_id: &MessageId) -> Option<Image> {
+        let inner = self.inner.borrow();
+        inner
+            .entries
+            .iter()
+            .find(|((c, m), _)| c == chat_id && m == message_id)
+            .and_then(|(_, entry)| entry.first_frame.clone())
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.borrow().entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.borrow().entries.is_empty()
+    }
+
+    pub fn remove_message(&self, chat_id: &ChatId, message_id: &MessageId) {
+        let mut inner = self.inner.borrow_mut();
+        if let Some(entry) = Self::touch(&mut inner.entries, chat_id, message_id) {
+            inner.bytes = inner
+                .bytes
+                .saturating_sub(Self::animation_bytes(&entry.animation));
+        }
+    }
+
+    pub fn remove_chat(&self, chat_id: &ChatId) {
+        let mut inner = self.inner.borrow_mut();
+        let mut bytes = 0usize;
+        inner.entries.retain(|((c, _), entry)| {
+            if c == chat_id {
+                bytes = bytes.saturating_add(Self::animation_bytes(&entry.animation));
+                false
+            } else {
+                true
+            }
+        });
+        inner.bytes = inner.bytes.saturating_sub(bytes);
+    }
+
+    pub fn rebind_chat(&self, from: &ChatId, into: &ChatId) {
+        let mut inner = self.inner.borrow_mut();
+        for ((chat, _), _) in inner.entries.iter_mut() {
+            if chat == from {
+                *chat = into.clone();
+            }
+        }
+    }
+}
+
+fn is_gif_file(media: Option<&MediaMeta>, path: &Path) -> bool {
+    let mime_gif = media.is_some_and(|media| {
+        media
+            .mime_type
+            .split(';')
+            .next()
+            .map(str::trim)
+            .is_some_and(|mime| mime.eq_ignore_ascii_case("image/gif"))
+    });
+    let extension_gif = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"));
+    mime_gif || extension_gif
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoDecodePurpose {
+    Playback,
+    GifPreview,
+}
+
+pub struct PendingVideoDecode {
+    pub purpose: VideoDecodePurpose,
+    pub job: VideoDecodeJob,
+    pub rx: Receiver<VideoDecodeOutcome>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -588,6 +814,12 @@ pub struct AppUiState {
     pub lightbox: Option<LightboxState>,
     pub lightbox_zoom: rune_kit::StageZoom,
     pub lightbox_waiting: std::cell::Cell<bool>,
+    pub video_lightbox: Option<VideoLightboxState>,
+    pub video_playback: VideoPlayback,
+    pub inline_gif_cache: InlineGifCache,
+    pub inline_gif_attempted: HashSet<(ChatId, MessageId, PathBuf)>,
+    pub pending_video_decode: Option<PendingVideoDecode>,
+    pub video_waker: Option<Waker>,
     pub toasts: Vec<ToastEntry>,
     pub next_toast_id: u64,
     pub recording_voice: bool,
@@ -799,6 +1031,12 @@ impl Default for AppUiState {
             lightbox: None,
             lightbox_zoom: rune_kit::StageZoom::default(),
             lightbox_waiting: std::cell::Cell::new(false),
+            video_lightbox: None,
+            video_playback: VideoPlayback::new(),
+            inline_gif_cache: InlineGifCache::default(),
+            inline_gif_attempted: HashSet::new(),
+            pending_video_decode: None,
+            video_waker: None,
             toasts: Vec::new(),
             next_toast_id: 1,
             recording_voice: false,
@@ -1713,6 +1951,7 @@ impl AppUiState {
             || self.pin_picker_for.is_some()
             || self.forward_dialog.is_some()
             || self.lightbox.is_some()
+            || self.video_lightbox.is_some()
             || self.create_poll_dialog.is_some()
             || self.create_event_dialog.is_some()
             || self.create_contact_dialog.is_some()
@@ -2610,6 +2849,7 @@ impl AppUiState {
         self.pending_scroll_bottom = true;
         self.pending_focus_composer = true;
         self.stop_audio_playback();
+        self.close_video_lightbox();
         self.active_chat = Some(chat_id.clone());
 
         let mut dispatched_read = false;
@@ -2654,6 +2894,7 @@ impl AppUiState {
                 limit: DEFAULT_MESSAGE_PAGE_SIZE,
             });
         }
+        let _ = self.schedule_gif_prefetch();
     }
 
     pub fn active_chat_summary(&self) -> Option<&ChatSummary> {
@@ -2721,6 +2962,484 @@ impl AppUiState {
             self.finish_view_once_media(&previous.chat_id, id);
         }
         self.lightbox_zoom = rune_kit::StageZoom::default();
+    }
+
+    pub fn stop_video_playback(&mut self) {
+        self.video_playback.stop();
+        if self
+            .pending_video_decode
+            .as_ref()
+            .is_some_and(|pending| pending.purpose == VideoDecodePurpose::Playback)
+        {
+            self.pending_video_decode = None;
+        }
+    }
+
+    pub fn close_video_lightbox(&mut self) {
+        self.video_lightbox = None;
+        self.stop_video_playback();
+    }
+
+    fn clear_video_error_for(&mut self, chat_id: &ChatId, message_id: &MessageId) {
+        if let Some(lightbox) = self.video_lightbox.as_mut()
+            && &lightbox.chat_id == chat_id
+            && &lightbox.message_id == message_id
+        {
+            lightbox.error = None;
+        }
+    }
+
+    fn set_video_error_for(&mut self, chat_id: &ChatId, message_id: &MessageId, error: String) {
+        if let Some(lightbox) = self.video_lightbox.as_mut()
+            && &lightbox.chat_id == chat_id
+            && &lightbox.message_id == message_id
+        {
+            lightbox.error = Some(error);
+        }
+    }
+
+    pub fn open_video_lightbox(&mut self, state: VideoLightboxState) {
+        let chat_id = state.chat_id.clone();
+        let message_id = state.message_id.clone();
+        let path = state.path.clone();
+        let is_gif = state.is_gif;
+        let active = self.video_playback.is_active_for(&chat_id, &message_id);
+        self.video_lightbox = Some(state);
+        if active {
+            self.clear_video_error_for(&chat_id, &message_id);
+            if !self.video_playback.is_playing() {
+                self.video_playback.play();
+            }
+            return;
+        }
+        self.start_video_playback(chat_id, message_id, path, is_gif);
+    }
+
+    pub fn start_video_playback(
+        &mut self,
+        chat_id: ChatId,
+        message_id: MessageId,
+        path: PathBuf,
+        is_gif: bool,
+    ) {
+        if self.video_playback.is_active_for(&chat_id, &message_id) {
+            self.video_playback.play();
+            self.clear_video_error_for(&chat_id, &message_id);
+            return;
+        }
+        if self.pending_video_decode.as_ref().is_some_and(|pending| {
+            pending.purpose == VideoDecodePurpose::Playback
+                && pending.job.chat_id == chat_id
+                && pending.job.message_id == message_id
+        }) {
+            return;
+        }
+        self.stop_audio_playback();
+        self.video_playback.stop();
+        if self
+            .pending_video_decode
+            .as_ref()
+            .is_some_and(|pending| pending.purpose == VideoDecodePurpose::Playback)
+        {
+            self.pending_video_decode = None;
+        }
+        if is_gif
+            && let Some(animation) = self.inline_gif_cache.animation(&chat_id, &message_id)
+        {
+            match self.video_playback.load_decoded(
+                chat_id.clone(),
+                message_id.clone(),
+                path,
+                true,
+                animation.frames,
+                None,
+            ) {
+                Ok(()) => {
+                    self.video_playback.set_muted(true);
+                    self.video_playback.play();
+                    self.clear_video_error_for(&chat_id, &message_id);
+                }
+                Err(error) => {
+                    let message = format!("Couldn't play GIF: {error}");
+                    self.push_toast(message.clone(), true);
+                    self.set_video_error_for(&chat_id, &message_id, message);
+                }
+            }
+            return;
+        }
+        let cache_dir = self
+            .media_cache_dir
+            .clone()
+            .unwrap_or_else(std::env::temp_dir);
+        let gif_file = is_gif_file(
+            self.message(&chat_id, &message_id).and_then(|msg| msg.kind.media()),
+            &path,
+        );
+        let job = VideoDecodeJob {
+            chat_id: chat_id.clone(),
+            message_id: message_id.clone(),
+            path,
+            is_gif,
+            gif_file,
+            cache_dir,
+            max_dim: if is_gif || gif_file {
+                GIF_MAX_DIM
+            } else {
+                VIDEO_PREVIEW_MAX_DIM
+            },
+            max_frames: GIF_MAX_FRAMES,
+            fps: VIDEO_PREVIEW_FPS,
+            max_secs: VIDEO_PREVIEW_MAX_SECS,
+            extract_audio: !is_gif,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = self
+            .video_waker
+            .clone()
+            .unwrap_or_else(|| std::sync::Arc::new(|| {}));
+        match crate::media::spawn_video_decode(waker, job.clone(), tx) {
+            Ok(()) => {
+                self.pending_video_decode = Some(PendingVideoDecode {
+                    purpose: VideoDecodePurpose::Playback,
+                    job,
+                    rx,
+                });
+                self.clear_video_error_for(&chat_id, &message_id);
+            }
+            Err(error) => {
+                let message = format!("Couldn't play video: {error}");
+                self.push_toast(message.clone(), true);
+                self.set_video_error_for(&chat_id, &message_id, message);
+            }
+        }
+    }
+
+    pub fn toggle_inline_video(
+        &mut self,
+        chat_id: ChatId,
+        message_id: MessageId,
+        path: PathBuf,
+        is_gif: bool,
+    ) {
+        if self.video_playback.is_active_for(&chat_id, &message_id) {
+            self.video_playback.toggle_play();
+            return;
+        }
+        self.start_video_playback(chat_id, message_id, path, is_gif);
+    }
+
+    pub fn toggle_video_lightbox_playback(&mut self) {
+        let Some(lightbox) = self.video_lightbox.clone() else {
+            return;
+        };
+        if self
+            .video_playback
+            .is_active_for(&lightbox.chat_id, &lightbox.message_id)
+        {
+            self.video_playback.toggle_play();
+            return;
+        }
+        let loading_same = self.pending_video_decode.as_ref().is_some_and(|pending| {
+            pending.purpose == VideoDecodePurpose::Playback
+                && pending.job.chat_id == lightbox.chat_id
+                && pending.job.message_id == lightbox.message_id
+        });
+        if loading_same && lightbox.error.is_none() {
+            return;
+        }
+        self.start_video_playback(
+            lightbox.chat_id,
+            lightbox.message_id,
+            lightbox.path,
+            lightbox.is_gif,
+        );
+    }
+
+    pub fn toggle_video_mute(&mut self) {
+        if self.video_playback.status().is_some() {
+            self.video_playback.toggle_mute();
+        }
+    }
+
+    pub fn seek_video(&mut self, fraction: f32) {
+        self.video_playback.seek(fraction);
+    }
+
+    pub fn video_is_loading(&self, chat_id: &ChatId, message_id: &MessageId) -> bool {
+        self.pending_video_decode.as_ref().is_some_and(|pending| {
+            pending.purpose == VideoDecodePurpose::Playback
+                && &pending.job.chat_id == chat_id
+                && &pending.job.message_id == message_id
+        })
+    }
+
+    pub fn video_lightbox_error(&self) -> Option<&str> {
+        self.video_lightbox
+            .as_ref()
+            .and_then(|lightbox| lightbox.error.as_deref())
+    }
+
+    fn apply_video_decode(
+        &mut self,
+        purpose: VideoDecodePurpose,
+        outcome: VideoDecodeOutcome,
+    ) -> bool {
+        let chat_id = outcome.job.chat_id.clone();
+        let message_id = outcome.job.message_id.clone();
+        let path = outcome.job.path.clone();
+        let job_is_gif = outcome.job.is_gif;
+        match outcome.result {
+            Ok(DecodedMedia::Animation(animation)) => {
+                let first_frame = animation
+                    .frames
+                    .first()
+                    .and_then(|frame| self.video_playback.image_for_frame(frame));
+                let frames = animation.frames.clone();
+                self.inline_gif_cache.insert(
+                    chat_id.clone(),
+                    message_id.clone(),
+                    animation,
+                    first_frame,
+                );
+                if purpose == VideoDecodePurpose::Playback {
+                    match self.video_playback.load_decoded(
+                        chat_id.clone(),
+                        message_id.clone(),
+                        path,
+                        job_is_gif,
+                        frames,
+                        None,
+                    ) {
+                        Ok(()) => {
+                            self.video_playback.set_muted(job_is_gif);
+                            self.video_playback.play();
+                            self.clear_video_error_for(&chat_id, &message_id);
+                        }
+                        Err(error) => {
+                            let message = format!("Couldn't play GIF: {error}");
+                            self.push_toast(message.clone(), true);
+                            self.set_video_error_for(&chat_id, &message_id, message);
+                        }
+                    }
+                }
+                true
+            }
+            Ok(DecodedMedia::Video(video)) if job_is_gif => {
+                let width = video.width;
+                let height = video.height;
+                let total_duration_secs = video.duration_secs;
+                let (frames, audio) = video.into_parts();
+                if let Some(audio) = audio {
+                    let _ = std::fs::remove_file(audio);
+                }
+                let animation = DecodedAnimation {
+                    width,
+                    height,
+                    frames,
+                    total_duration_secs,
+                };
+                let first_frame = animation
+                    .frames
+                    .first()
+                    .and_then(|frame| self.video_playback.image_for_frame(frame));
+                let playback_frames = if purpose == VideoDecodePurpose::Playback {
+                    animation.frames.clone()
+                } else {
+                    Vec::new()
+                };
+                self.inline_gif_cache.insert(
+                    chat_id.clone(),
+                    message_id.clone(),
+                    animation,
+                    first_frame,
+                );
+                if purpose == VideoDecodePurpose::Playback {
+                    match self.video_playback.load_decoded(
+                        chat_id.clone(),
+                        message_id.clone(),
+                        path,
+                        true,
+                        playback_frames,
+                        None,
+                    ) {
+                        Ok(()) => {
+                            self.video_playback.set_muted(true);
+                            self.video_playback.play();
+                            self.clear_video_error_for(&chat_id, &message_id);
+                        }
+                        Err(error) => {
+                            let message = format!("Couldn't play GIF: {error}");
+                            self.push_toast(message.clone(), true);
+                            self.set_video_error_for(&chat_id, &message_id, message);
+                        }
+                    }
+                }
+                true
+            }
+            Ok(DecodedMedia::Video(video)) => {
+                if purpose != VideoDecodePurpose::Playback {
+                    return false;
+                }
+                let has_audio = video.audio_path.is_some();
+                let (frames, audio) = video.into_parts();
+                match self.video_playback.load_decoded(
+                    chat_id.clone(),
+                    message_id.clone(),
+                    path,
+                    false,
+                    frames,
+                    audio,
+                ) {
+                    Ok(()) => {
+                        self.video_playback.set_muted(!has_audio);
+                        self.video_playback.play();
+                        self.clear_video_error_for(&chat_id, &message_id);
+                        true
+                    }
+                    Err(error) => {
+                        let message = format!("Couldn't play video: {error}");
+                        self.push_toast(message.clone(), true);
+                        self.set_video_error_for(&chat_id, &message_id, message);
+                        true
+                    }
+                }
+            }
+            Err(error) => {
+                if purpose == VideoDecodePurpose::Playback {
+                    let message = format!("Couldn't play video: {error}");
+                    self.push_toast(message.clone(), true);
+                    self.set_video_error_for(&chat_id, &message_id, message);
+                    true
+                } else {
+                    tracing::debug!(%error, "could not decode media preview");
+                    false
+                }
+            }
+        }
+    }
+
+    fn poll_video_decode(&mut self) -> bool {
+        let state = match self.pending_video_decode.as_ref() {
+            None => return false,
+            Some(pending) => pending.rx.try_recv(),
+        };
+        match state {
+            Ok(outcome) => {
+                let Some(pending) = self.pending_video_decode.take() else {
+                    return false;
+                };
+                self.apply_video_decode(pending.purpose, outcome)
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                let Some(pending) = self.pending_video_decode.take() else {
+                    return false;
+                };
+                if pending.purpose == VideoDecodePurpose::Playback {
+                    let message = "Couldn't play video: decoding stopped".to_owned();
+                    self.push_toast(message.clone(), true);
+                    self.set_video_error_for(&pending.job.chat_id, &pending.job.message_id, message);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    fn schedule_gif_prefetch(&mut self) -> bool {
+        if self.pending_video_decode.is_some() {
+            return false;
+        }
+        let Some(chat_id) = self.active_chat.clone() else {
+            return false;
+        };
+        let candidate = {
+            let Some(messages) = self.messages.get(&chat_id) else {
+                return false;
+            };
+            messages.iter().find_map(|msg| {
+                if msg.deleted || msg.view_once || !msg.kind.is_gif() {
+                    return None;
+                }
+                let media = msg.kind.media()?;
+                if media.status != MediaStatus::Ready {
+                    return None;
+                }
+                let path = media.local_path.as_ref()?.clone();
+                if !path.is_file() {
+                    return None;
+                }
+                if self.inline_gif_cache.contains(&chat_id, &msg.id)
+                    || self
+                        .inline_gif_attempted
+                        .contains(&(chat_id.clone(), msg.id.clone(), path.clone()))
+                    || self.video_playback.is_active_for(&chat_id, &msg.id)
+                {
+                    return None;
+                }
+                let gif_file = is_gif_file(Some(media), &path);
+                Some((msg.id.clone(), path, gif_file))
+            })
+        };
+        let Some((message_id, path, gif_file)) = candidate else {
+            return false;
+        };
+        self.inline_gif_attempted
+            .insert((chat_id.clone(), message_id.clone(), path.clone()));
+        let cache_dir = self
+            .media_cache_dir
+            .clone()
+            .unwrap_or_else(std::env::temp_dir);
+        let job = VideoDecodeJob {
+            chat_id: chat_id.clone(),
+            message_id: message_id.clone(),
+            path,
+            is_gif: true,
+            gif_file,
+            cache_dir,
+            max_dim: GIF_MAX_DIM,
+            max_frames: GIF_MAX_FRAMES,
+            fps: VIDEO_PREVIEW_FPS,
+            max_secs: VIDEO_PREVIEW_MAX_SECS,
+            extract_audio: false,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waker = self
+            .video_waker
+            .clone()
+            .unwrap_or_else(|| std::sync::Arc::new(|| {}));
+        match crate::media::spawn_video_decode(waker, job.clone(), tx) {
+            Ok(()) => {
+                self.pending_video_decode = Some(PendingVideoDecode {
+                    purpose: VideoDecodePurpose::GifPreview,
+                    job,
+                    rx,
+                });
+                true
+            }
+            Err(error) => {
+                tracing::debug!(%error, "could not start GIF preview decode");
+                false
+            }
+        }
+    }
+
+    pub fn poll_video_playback(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let mut changed = self.poll_video_decode();
+        changed |= self.schedule_gif_prefetch();
+        if self.video_playback.is_playing() {
+            let advance = self.video_playback.advance(now);
+            changed |= advance.frame_changed || advance.finished;
+            if let Some(delay) = advance.next_wake_delay {
+                tx.wake_at_key(VIDEO_WAKE_KEY, now + delay);
+            } else {
+                tx.cancel_wake(VIDEO_WAKE_KEY);
+            }
+        } else {
+            tx.cancel_wake(VIDEO_WAKE_KEY);
+        }
+        changed
     }
 
     pub fn active_messages(&self) -> &[MessageItem] {
@@ -3081,6 +3800,16 @@ impl AppUiState {
                 {
                     self.stop_audio_playback();
                 }
+                if self.video_playback.is_active_for(&chat, &message_id)
+                    || self.video_lightbox.as_ref().is_some_and(|lightbox| {
+                        lightbox.chat_id == chat && lightbox.message_id == message_id
+                    })
+                {
+                    self.close_video_lightbox();
+                }
+                self.inline_gif_cache.remove_message(&chat, &message_id);
+                self.inline_gif_attempted
+                    .retain(|(c, m, _)| !(c == &chat && m == &message_id));
                 self.invalidate_message_targets(&chat, Some(&message_id));
                 if let Some((selected_chat, selected)) = self.selected_messages.as_mut()
                     && selected_chat == &chat
@@ -3156,6 +3885,14 @@ impl AppUiState {
                 {
                     *slot = media.clone();
                     updated = true;
+                }
+                if updated {
+                    self.inline_gif_cache.remove_message(&chat, &message_id);
+                    self.inline_gif_attempted
+                        .retain(|(c, m, _)| !(c == &chat && m == &message_id));
+                }
+                if status == MediaStatus::Ready && self.active_chat.as_ref() == Some(&chat) {
+                    let _ = self.schedule_gif_prefetch();
                 }
                 let target = (chat.clone(), message_id.clone());
                 if status == MediaStatus::Ready
@@ -3672,6 +4409,31 @@ impl AppUiState {
         }
         self.loading_older.remove(&from);
 
+        self.video_playback.rebind_chat(&from, &into_id);
+        self.inline_gif_cache.rebind_chat(&from, &into_id);
+        if self.inline_gif_attempted.iter().any(|(c, _, _)| c == &from) {
+            let moved: Vec<(MessageId, PathBuf)> = self
+                .inline_gif_attempted
+                .iter()
+                .filter(|(c, _, _)| c == &from)
+                .map(|(_, message_id, path)| (message_id.clone(), path.clone()))
+                .collect();
+            for (message_id, path) in moved {
+                self.inline_gif_attempted
+                    .insert((into_id.clone(), message_id, path));
+            }
+            self.inline_gif_attempted.retain(|(c, _, _)| c != &from);
+        }
+        if let Some(lightbox) = self.video_lightbox.as_mut()
+            && lightbox.chat_id == from
+        {
+            lightbox.chat_id = into_id.clone();
+        }
+        if let Some(pending) = self.pending_video_decode.as_mut()
+            && pending.job.chat_id == from
+        {
+            pending.job.chat_id = into_id.clone();
+        }
         if self.active_chat.as_ref() == Some(&from) {
             self.active_chat = Some(into_id.clone());
             let extra = [self.drafts.remove(&from), self.drafts.remove(&into_id)]
@@ -3891,6 +4653,26 @@ impl AppUiState {
             self.stop_audio_playback();
         }
         if self
+            .video_playback
+            .status()
+            .is_some_and(|status| status.chat_id == chat_id)
+            || self
+                .video_lightbox
+                .as_ref()
+                .is_some_and(|lightbox| lightbox.chat_id == chat_id)
+        {
+            self.close_video_lightbox();
+        }
+        if self
+            .pending_video_decode
+            .as_ref()
+            .is_some_and(|pending| pending.job.chat_id == chat_id)
+        {
+            self.pending_video_decode = None;
+        }
+        self.inline_gif_cache.remove_chat(&chat_id);
+        self.inline_gif_attempted.retain(|(c, _, _)| c != &chat_id);
+        if self
             .pending_around
             .as_ref()
             .is_some_and(|(c, _)| c == &chat_id)
@@ -3981,6 +4763,9 @@ impl AppUiState {
         }
         entry.sort_by_key(MessageItem::cursor);
         self.bump_messages_version(&chat);
+        if visible {
+            let _ = self.schedule_gif_prefetch();
+        }
         if visible
             && !is_older_page
             && self.window_focused
@@ -4076,6 +4861,16 @@ impl AppUiState {
             {
                 self.stop_audio_playback();
             }
+            if self.video_playback.is_active_for(&chat_id, &msg.id)
+                || self.video_lightbox.as_ref().is_some_and(|lightbox| {
+                    lightbox.chat_id == chat_id && lightbox.message_id == msg.id
+                })
+            {
+                self.close_video_lightbox();
+            }
+            self.inline_gif_cache.remove_message(&chat_id, &msg.id);
+            self.inline_gif_attempted
+                .retain(|(c, m, _)| !(c == &chat_id && m == &msg.id));
             if let Some((selected_chat, selected)) = self.selected_messages.as_mut()
                 && selected_chat == &chat_id
             {
@@ -4137,6 +4932,9 @@ impl AppUiState {
         upsert_message_vec(entry, msg);
         entry.sort_by_key(MessageItem::cursor);
         self.bump_messages_version(&chat_id);
+        if visible {
+            let _ = self.schedule_gif_prefetch();
+        }
         if visible && incoming && was_new {
             self.manually_marked_unread.remove(&chat_id);
             if self.window_focused && self.window_visible && self.timeline_at_bottom && !in_around {
@@ -5983,6 +6781,166 @@ mod tests {
         assert!(!s.own_profile_open);
         assert!(!s.has_blocking_modal());
     }
+
+#[test]
+fn video_lightbox_and_chat_switch_stop_playback_and_clean_audio() {
+    use crate::media::DecodedFrame;
+    let dir = std::env::temp_dir().join(format!(
+        "whatsapp-rune-video-state-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let chat_id = ChatId::new("ana@s.whatsapp.net");
+    let other = ChatId::new("bob@s.whatsapp.net");
+    let msg_id = MessageId::new("video-1");
+    let path = dir.join("clip.mp4");
+    std::fs::write(&path, b"video").unwrap();
+    let frame = || DecodedFrame {
+        width: 2,
+        height: 2,
+        rgba: vec![255; 16],
+        delay_secs: 0.5,
+    };
+    let mut s = AppUiState::default();
+    let mut msg = incoming_msg("ana@s.whatsapp.net", "video-1", 1_000);
+    msg.kind = MessageKind::Video {
+        media: crate::domain::MediaMeta {
+            mime_type: "video/mp4".into(),
+            local_path: Some(path.clone()),
+            status: MediaStatus::Ready,
+            ..crate::domain::MediaMeta::default()
+        },
+        caption: Some("Clip".into()),
+        duration_secs: Some(1),
+        gif_playback: false,
+    };
+    s.chats = vec![chat("ana@s.whatsapp.net", 0, false), chat("bob@s.whatsapp.net", 0, false)];
+    s.active_chat = Some(chat_id.clone());
+    s.messages.insert(chat_id.clone(), vec![msg.clone()]);
+    let audio = dir.join("audio.wav");
+    std::fs::write(&audio, b"riff").unwrap();
+    s.video_playback
+        .load_decoded(
+            chat_id.clone(),
+            msg_id.clone(),
+            path.clone(),
+            false,
+            vec![frame(), frame()],
+            Some(audio.clone()),
+        )
+        .unwrap();
+    s.video_playback.set_muted(false);
+    s.video_playback.play();
+    s.open_video_lightbox(VideoLightboxState::for_message(&msg, path.clone()));
+    assert!(s.video_lightbox.is_some());
+    assert!(s.has_blocking_modal());
+    assert!(s.video_playback.is_playing());
+    s.toggle_video_lightbox_playback();
+    assert!(!s.video_playback.is_playing());
+    s.toggle_video_lightbox_playback();
+    assert!(s.video_playback.is_playing());
+    s.toggle_video_mute();
+    assert!(s.video_playback.muted());
+    s.seek_video(0.5);
+    assert!((s.video_playback.position_secs() - 0.5).abs() < 1e-6);
+    s.select_chat(other.clone());
+    assert!(s.video_lightbox.is_none());
+    assert_eq!(s.video_playback.status(), None);
+    assert!(!audio.exists());
+    assert!(!s.has_blocking_modal());
+
+    let mut s = AppUiState::default();
+    s.video_playback
+        .load_decoded(
+            chat_id.clone(),
+            msg_id.clone(),
+            path.clone(),
+            false,
+            vec![frame()],
+            None,
+        )
+        .unwrap();
+    s.video_playback.play();
+    s.open_video_lightbox(VideoLightboxState::for_message(&msg, path.clone()));
+    s.close_video_lightbox();
+    assert!(s.video_lightbox.is_none());
+    assert_eq!(s.video_playback.status(), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn inline_gif_cache_plays_cached_animation_and_evicts() {
+    use crate::media::{DecodedAnimation, DecodedFrame};
+    let gif_id = MessageId::new("gif-1");
+    let chat_id = ChatId::new("ana@s.whatsapp.net");
+    let mut s = AppUiState::default();
+    let frame = DecodedFrame {
+        width: 2,
+        height: 2,
+        rgba: vec![128; 16],
+        delay_secs: 0.25,
+    };
+    let animation = DecodedAnimation {
+        width: 2,
+        height: 2,
+        frames: vec![frame.clone(), frame],
+        total_duration_secs: 0.5,
+    };
+    let first = s.video_playback.image_for_frame(&animation.frames[0]);
+    s.inline_gif_cache
+        .insert(chat_id.clone(), gif_id.clone(), animation, first);
+    assert!(s.inline_gif_cache.contains(&chat_id, &gif_id));
+    assert!(s.inline_gif_cache.preview_image(&chat_id, &gif_id).is_some());
+    s.start_video_playback(
+        chat_id.clone(),
+        gif_id.clone(),
+        PathBuf::from("clip.gif"),
+        true,
+    );
+    let status = s.video_playback.status().unwrap();
+    assert!(status.playing && status.is_gif && status.looping && status.muted);
+    s.toggle_inline_video(
+        chat_id.clone(),
+        gif_id.clone(),
+        PathBuf::from("clip.gif"),
+        true,
+    );
+    assert!(!s.video_playback.is_playing());
+    s.close_video_lightbox();
+    assert_eq!(s.video_playback.status(), None);
+
+    for index in 0..12 {
+        let frame = DecodedFrame {
+            width: 2,
+            height: 2,
+            rgba: vec![index as u8; 16],
+            delay_secs: 0.1,
+        };
+        let animation = DecodedAnimation {
+            width: 2,
+            height: 2,
+            frames: vec![frame],
+            total_duration_secs: 0.1,
+        };
+        s.inline_gif_cache.insert(
+            chat_id.clone(),
+            MessageId::new(format!("gif-{index}")),
+            animation,
+            None,
+        );
+    }
+    assert!(s.inline_gif_cache.len() <= 8);
+    assert!(
+        s.inline_gif_cache
+            .contains(&chat_id, &MessageId::new("gif-11"))
+    );
+    assert!(
+        !s.inline_gif_cache
+            .contains(&chat_id, &MessageId::new("gif-0"))
+    );
+}
+
 }
 
 #[test]

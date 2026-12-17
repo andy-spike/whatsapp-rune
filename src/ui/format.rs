@@ -925,6 +925,16 @@ pub static SPEAKER_ICON: Icon = Icon {
     view: 24.0,
     body: r#"<path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
 };
+pub static SPEAKER_MUTE_ICON: Icon = Icon {
+    name: "wa-speaker-mute",
+    view: 24.0,
+    body: r#"<path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z" fill="currentColor"/><path d="m16 9.5 5 5M21 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
+};
+pub static EXPAND_ICON: Icon = Icon {
+    name: "wa-expand",
+    view: 24.0,
+    body: r#"<path d="M9 4.5H4.5V9M15 4.5h4.5V9M9 19.5H4.5V15M15 19.5h4.5V15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 pub static RETRY_ICON: Icon = Icon {
     name: "wa-retry",
     view: 24.0,

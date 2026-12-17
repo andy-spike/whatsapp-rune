@@ -1355,10 +1355,11 @@ fn lightbox_footer(
         .unwrap_or_else(|| "photo".to_owned());
     let save_button = Button::new("Save as…")
         .variant(ButtonVariant::Ghost)
-        .on_press_tx(move |_s: &mut AppUiState, tx: &mut Tx| {
+        .on_press_tx(move |s: &mut AppUiState, tx: &mut Tx| {
             let source = save_source.clone();
             let options = FileDialogOptions {
                 title: "Save image".into(),
+                directory: s.settings.download_dir.clone(),
                 file_name: Some(save_name.clone()),
                 ..FileDialogOptions::default()
             }

@@ -535,6 +535,14 @@ fn handle_app_state_event(core: &Core, event: &Event) {
                 core.set_settings(settings);
             }
         }
+        Event::UnarchiveChatsSettingUpdate(update) => {
+            let keep_archived = !update.unarchive_chats;
+            let mut settings = core.settings();
+            if settings.keep_chats_archived != keep_archived {
+                settings.keep_chats_archived = keep_archived;
+                core.set_settings(settings);
+            }
+        }
         Event::FavoriteStickerUpdate(update) => {
             let favorite = update.action.is_favorite.unwrap_or(false);
             let timestamp = update.timestamp.as_secs();
@@ -1115,14 +1123,7 @@ fn announce_new(
             avatar_path: summary.avatar_path.clone(),
         }));
     }
-    let auto = !new.view_once
-        && matches!(
-            new.kind,
-            MessageKind::Image { .. }
-                | MessageKind::Sticker { .. }
-                | MessageKind::Audio { ptt: true, .. }
-        );
-    (auto && settings.auto_download_images)
+    (!new.view_once && settings.should_auto_download(&new.kind))
         .then(|| Signal::AutoDownload(new.chat_id.clone(), new.id.clone()))
 }
 

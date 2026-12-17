@@ -316,12 +316,11 @@ pub(crate) fn setting_row(
         );
     }
     row()
-        .key(key)
         .w_full()
         .gap(16.0)
         .center_y()
         .child(copy)
-        .child(toggle.build(t, label))
+        .child(toggle.build(t, label).key(key))
 }
 
 pub(crate) fn open_external(s: &mut AppUiState, path: &Path) {

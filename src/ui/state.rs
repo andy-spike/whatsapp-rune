@@ -8,8 +8,8 @@ use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
     GroupInfo, GroupJoinRequest, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
-    MessageReceiptEntry, OwnProfile, PresenceState, QuotedMessage, SearchHit, SearchMediaFilter,
-    StickerEntry, TextStatusDuration, UserId,
+    MessageReceiptEntry, OwnProfile, PresenceState, PrivacySettings, QuotedMessage, SearchHit,
+    SearchMediaFilter, StickerEntry, TextStatusDuration, UserId,
 };
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
@@ -99,6 +99,36 @@ impl NavSection {
             Self::Status => "Share updates that disappear after 24 hours. Status updates will appear here.",
             Self::Channels => "Follow channels for updates from people and organizations you care about.",
             Self::Communities => "Stay connected with communities and their announcement groups.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Privacy,
+    Media,
+    Shortcuts,
+    Account,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 5] = [
+        Self::General,
+        Self::Privacy,
+        Self::Media,
+        Self::Shortcuts,
+        Self::Account,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Privacy => "Privacy",
+            Self::Media => "Media",
+            Self::Shortcuts => "Shortcuts",
+            Self::Account => "Account",
         }
     }
 }
@@ -401,6 +431,10 @@ pub struct AppUiState {
     pub report_dialog: Option<ReportSpamState>,
     pub security_code: Option<SecurityCodeState>,
     pub settings_open: bool,
+    pub settings_tab: SettingsTab,
+    pub settings_overlay_synced: bool,
+    pub privacy: PrivacySettings,
+    pub privacy_loading: bool,
     pub confirm_logout: bool,
     pub confirm_delete_chat: Option<ChatId>,
     pub confirm_clear_chat: Option<ChatId>,
@@ -565,6 +599,10 @@ impl Default for AppUiState {
             report_dialog: None,
             security_code: None,
             settings_open: false,
+            settings_tab: SettingsTab::General,
+            settings_overlay_synced: false,
+            privacy: PrivacySettings::default(),
+            privacy_loading: false,
             confirm_logout: false,
             confirm_delete_chat: None,
             confirm_clear_chat: None,
@@ -618,6 +656,41 @@ impl AppUiState {
         } else {
             self.dispatched_commands.push(command);
         }
+    }
+
+    pub fn open_settings(&mut self) {
+        self.settings_open = true;
+        self.sync_settings_overlay();
+    }
+
+    pub fn close_settings(&mut self) {
+        self.confirm_logout = false;
+        self.settings_open = false;
+        self.settings_overlay_synced = false;
+        self.privacy_loading = false;
+    }
+
+    pub fn sync_settings_overlay(&mut self) -> bool {
+        if self.settings_open {
+            if !self.settings_overlay_synced {
+                self.settings_overlay_synced = true;
+                self.request_privacy_settings();
+                return true;
+            }
+        } else if self.settings_overlay_synced {
+            self.settings_overlay_synced = false;
+        }
+        false
+    }
+
+    pub fn request_privacy_settings(&mut self) {
+        if self.privacy_loading {
+            return;
+        }
+        self.privacy_loading = true;
+        self.blocklist_loaded = false;
+        self.dispatch(UiCommand::LoadPrivacySettings);
+        self.dispatch(UiCommand::LoadBlocklist);
     }
 
     pub fn start_playback(&mut self, target: (ChatId, MessageId)) {
@@ -713,7 +786,7 @@ impl AppUiState {
             && (self.bridge.is_none()
                 || media.local_path.as_ref().is_some_and(|path| path.is_file()));
         let auto_download = match status {
-            MediaStatus::NotDownloaded => self.settings.auto_download_images,
+            MediaStatus::NotDownloaded => self.settings.should_auto_download(&next.kind),
             MediaStatus::Downloading(_) => true,
             _ => false,
         };
@@ -766,9 +839,12 @@ impl AppUiState {
                         && matches!(
                             m.kind,
                             MessageKind::Image { .. }
+                                | MessageKind::Video { .. }
+                                | MessageKind::Document { .. }
                                 | MessageKind::Sticker { .. }
                                 | MessageKind::Audio { ptt: true, .. }
                         )
+                        && self.settings.should_auto_download(&m.kind)
                         && m.kind
                             .media()
                             .is_some_and(|media| media.status == MediaStatus::NotDownloaded)
@@ -2613,6 +2689,12 @@ impl AppUiState {
                 }
                 self.settings = settings;
                 true
+            }
+            BackendEvent::PrivacySettingsLoaded(settings) => {
+                let changed = self.privacy != settings || self.privacy_loading;
+                self.privacy = settings;
+                self.privacy_loading = false;
+                changed
             }
             BackendEvent::Notify(_) => false,
             BackendEvent::Toast { message, is_error } => {
@@ -5109,4 +5191,208 @@ fn chat_started_closes_group_admin_dialogs_and_menus() {
     assert!(s.participant_menu.is_none());
     assert!(s.confirm_leave_group.is_none());
     assert_eq!(s.active_chat, Some(chat));
+}
+
+#[test]
+fn opening_settings_requests_privacy_and_blocklist_once_per_open() {
+    let mut s = AppUiState {
+        settings_open: true,
+        ..AppUiState::default()
+    };
+    assert!(s.sync_settings_overlay());
+    assert!(s.privacy_loading);
+    assert_eq!(
+        s.dispatched_commands,
+        vec![UiCommand::LoadPrivacySettings, UiCommand::LoadBlocklist]
+    );
+    assert!(!s.sync_settings_overlay());
+    assert_eq!(s.dispatched_commands.len(), 2);
+    s.close_settings();
+    assert!(!s.settings_open);
+    assert!(!s.privacy_loading);
+    s.open_settings();
+    assert!(s.settings_open);
+    assert_eq!(
+        s.dispatched_commands,
+        vec![
+            UiCommand::LoadPrivacySettings,
+            UiCommand::LoadBlocklist,
+            UiCommand::LoadPrivacySettings,
+            UiCommand::LoadBlocklist,
+        ]
+    );
+}
+
+#[test]
+fn privacy_settings_event_and_blocklist_unblock_flow() {
+    let mut s = AppUiState {
+        privacy_loading: true,
+        ..AppUiState::default()
+    };
+    let mut privacy = crate::domain::PrivacySettings {
+        loaded: true,
+        default_disappearing_secs: 604_800,
+        ..crate::domain::PrivacySettings::default()
+    };
+    privacy.set_scope(
+        crate::domain::PrivacySettingKind::LastSeen,
+        Some(crate::domain::PrivacyScope::Contacts),
+    );
+    assert!(s.apply_event(BackendEvent::PrivacySettingsLoaded(privacy.clone())));
+    assert_eq!(s.privacy, privacy);
+    assert!(!s.privacy_loading);
+    assert!(!s.apply_event(BackendEvent::PrivacySettingsLoaded(privacy)));
+
+    let user = UserId::new("15550001111@s.whatsapp.net");
+    assert!(s.apply_event(BackendEvent::BlocklistLoaded(vec![user.clone()])));
+    assert!(s.blocklist_loaded);
+    s.unblock_contact(user.clone());
+    assert!(
+        s.dispatched_commands
+            .contains(&UiCommand::SetBlocked {
+                user,
+                blocked: false,
+            })
+    );
+}
+
+#[test]
+fn keep_chats_archived_setting_loads_from_backend() {
+    let mut s = AppUiState::default();
+    assert!(s.settings.keep_chats_archived);
+    let settings = AppSettings {
+        keep_chats_archived: false,
+        ..AppSettings::default()
+    };
+    assert!(s.apply_event(BackendEvent::SettingsLoaded(settings)));
+    assert!(!s.settings.keep_chats_archived);
+}
+
+#[test]
+fn visible_media_auto_download_respects_granular_flags_and_view_once() {
+    use crate::domain::{
+        MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind, ReceiptState,
+    };
+
+    let chat_id = ChatId::new("ana@s.whatsapp.net");
+    let make = |id: &str, kind: MessageKind, view_once: bool| MessageItem {
+        id: MessageId::new(id),
+        chat_id: chat_id.clone(),
+        sender_id: UserId::new("ana@s.whatsapp.net"),
+        sender_name: "Ana".into(),
+        outgoing: false,
+        timestamp: 1_000,
+        kind,
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Delivered,
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        link_preview: None,
+    };
+    let media = || MediaMeta {
+        status: MediaStatus::NotDownloaded,
+        ..MediaMeta::default()
+    };
+    let mut s = AppUiState::default();
+    s.settings.auto_download_documents = true;
+    s.messages.insert(
+        chat_id.clone(),
+        vec![
+            make(
+                "photo",
+                MessageKind::Image {
+                    media: media(),
+                    caption: None,
+                },
+                false,
+            ),
+            make(
+                "video",
+                MessageKind::Video {
+                    media: media(),
+                    caption: None,
+                    duration_secs: None,
+                    gif_playback: false,
+                },
+                false,
+            ),
+            make(
+                "doc",
+                MessageKind::Document {
+                    media: media(),
+                    file_name: "a.pdf".into(),
+                    caption: None,
+                },
+                false,
+            ),
+            make(
+                "view-once",
+                MessageKind::Image {
+                    media: media(),
+                    caption: None,
+                },
+                true,
+            ),
+        ],
+    );
+    assert!(s.download_visible_media(&chat_id, 0..4));
+    assert_eq!(
+        s.dispatched_commands,
+        vec![
+            UiCommand::DownloadMedia {
+                chat: chat_id.clone(),
+                message_id: MessageId::new("photo"),
+            },
+            UiCommand::DownloadMedia {
+                chat: chat_id.clone(),
+                message_id: MessageId::new("doc"),
+            },
+        ]
+    );
+    s.dispatched_commands.clear();
+    s.messages.insert(
+        chat_id.clone(),
+        vec![make(
+            "video",
+            MessageKind::Video {
+                media: media(),
+                caption: None,
+                duration_secs: None,
+                gif_playback: true,
+            },
+            false,
+        )],
+    );
+    s.settings.auto_download_videos = true;
+    assert!(s.download_visible_media(&chat_id, 0..1));
+    assert_eq!(
+        s.dispatched_commands,
+        vec![UiCommand::DownloadMedia {
+            chat: chat_id.clone(),
+            message_id: MessageId::new("video"),
+        }]
+    );
+    s.dispatched_commands.clear();
+    s.settings.auto_download_photos = false;
+    s.messages.insert(
+        chat_id.clone(),
+        vec![make(
+            "photo-2",
+            MessageKind::Image {
+                media: media(),
+                caption: None,
+            },
+            false,
+        )],
+    );
+    assert!(!s.download_visible_media(&chat_id, 0..1));
+    assert!(s.dispatched_commands.is_empty());
 }

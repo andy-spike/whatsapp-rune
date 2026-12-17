@@ -31,8 +31,9 @@ use crate::bridge::BackendEvent;
 use crate::domain::{
     ChatId, ChatKind, ContactInfo, EventRsvp, EventRsvpStatus, GroupInfo, GroupJoinRequest,
     GroupParticipant, GroupParticipantAction, MUTED_FOREVER, MediaMeta, MediaStatus, MessageId,
-    MessageItem, MessageKind, OwnProfile, PollOption, PollVote, PresenceState, Reaction,
-    ReceiptState, SearchMediaFilter, UserId, full_avatar_path,
+    MessageItem, MessageKind, OwnProfile, PollOption, PollVote, PresenceState, PrivacyScope,
+    PrivacySettingKind, PrivacySettings, Reaction, ReceiptState, SearchMediaFilter, UserId,
+    full_avatar_path,
 };
 
 async fn run_remote<F, Fut>(
@@ -1696,6 +1697,228 @@ pub async fn sync_link_previews(client: Arc<Client>, disabled: bool) {
         .await
     {
         tracing::warn!(%error, "could not sync the link preview setting");
+    }
+}
+
+fn privacy_category(kind: PrivacySettingKind) -> whatsapp_rust::privacy_settings::PrivacyCategory {
+    use whatsapp_rust::privacy_settings::PrivacyCategory;
+    match kind {
+        PrivacySettingKind::LastSeen => PrivacyCategory::Last,
+        PrivacySettingKind::Online => PrivacyCategory::Online,
+        PrivacySettingKind::ProfilePhoto => PrivacyCategory::Profile,
+        PrivacySettingKind::About => PrivacyCategory::Status,
+        PrivacySettingKind::GroupAdd => PrivacyCategory::GroupAdd,
+        PrivacySettingKind::ReadReceipts => PrivacyCategory::ReadReceipts,
+        PrivacySettingKind::CallAdd => PrivacyCategory::CallAdd,
+        PrivacySettingKind::Messages => PrivacyCategory::Messages,
+        PrivacySettingKind::DefenseMode => PrivacyCategory::DefenseMode,
+    }
+}
+
+fn privacy_kind(category: &whatsapp_rust::privacy_settings::PrivacyCategory) -> Option<PrivacySettingKind> {
+    use whatsapp_rust::privacy_settings::PrivacyCategory;
+    match category {
+        PrivacyCategory::Last => Some(PrivacySettingKind::LastSeen),
+        PrivacyCategory::Online => Some(PrivacySettingKind::Online),
+        PrivacyCategory::Profile => Some(PrivacySettingKind::ProfilePhoto),
+        PrivacyCategory::Status => Some(PrivacySettingKind::About),
+        PrivacyCategory::GroupAdd => Some(PrivacySettingKind::GroupAdd),
+        PrivacyCategory::ReadReceipts => Some(PrivacySettingKind::ReadReceipts),
+        PrivacyCategory::CallAdd => Some(PrivacySettingKind::CallAdd),
+        PrivacyCategory::Messages => Some(PrivacySettingKind::Messages),
+        PrivacyCategory::DefenseMode => Some(PrivacySettingKind::DefenseMode),
+        _ => None,
+    }
+}
+
+fn privacy_value(scope: &PrivacyScope) -> whatsapp_rust::privacy_settings::PrivacyValue {
+    use whatsapp_rust::privacy_settings::PrivacyValue;
+    match scope {
+        PrivacyScope::Everyone => PrivacyValue::All,
+        PrivacyScope::Contacts => PrivacyValue::Contacts,
+        PrivacyScope::ContactsExcept => PrivacyValue::ContactBlacklist,
+        PrivacyScope::Nobody => PrivacyValue::None,
+        PrivacyScope::MatchLastSeen => PrivacyValue::MatchLastSeen,
+        PrivacyScope::Known => PrivacyValue::Known,
+        PrivacyScope::Off => PrivacyValue::Off,
+        PrivacyScope::OnStandard => PrivacyValue::OnStandard,
+        PrivacyScope::Unknown(value) => PrivacyValue::Other(value.clone()),
+    }
+}
+
+fn privacy_scope(value: &whatsapp_rust::privacy_settings::PrivacyValue) -> PrivacyScope {
+    use whatsapp_rust::privacy_settings::PrivacyValue;
+    match value {
+        PrivacyValue::All => PrivacyScope::Everyone,
+        PrivacyValue::Contacts => PrivacyScope::Contacts,
+        PrivacyValue::None => PrivacyScope::Nobody,
+        PrivacyValue::ContactBlacklist => PrivacyScope::ContactsExcept,
+        PrivacyValue::MatchLastSeen => PrivacyScope::MatchLastSeen,
+        PrivacyValue::Known => PrivacyScope::Known,
+        PrivacyValue::Off => PrivacyScope::Off,
+        PrivacyValue::OnStandard => PrivacyScope::OnStandard,
+        PrivacyValue::Other(value) => PrivacyScope::Unknown(value.clone()),
+    }
+}
+
+pub fn privacy_scope_valid(kind: PrivacySettingKind, scope: &PrivacyScope) -> bool {
+    privacy_category(kind).is_valid_value(&privacy_value(scope))
+}
+
+pub fn map_privacy_settings(
+    response: whatsapp_rust::privacy_settings::PrivacySettingsResponse,
+    base: &PrivacySettings,
+) -> PrivacySettings {
+    let mut mapped = base.clone();
+    mapped.loaded = true;
+    for setting in response.settings {
+        if let Some(kind) = privacy_kind(&setting.category) {
+            mapped.set_scope(kind, Some(privacy_scope(&setting.value)));
+        }
+    }
+    mapped
+}
+
+pub async fn load_privacy_settings(core: Arc<Core>, client: Option<Arc<Client>>) {
+    let base = core.privacy_settings();
+    let Some(client) = client else {
+        core.error(
+            None,
+            format!("Could not load privacy settings: {NOT_CONNECTED}"),
+        );
+        core.emit(BackendEvent::PrivacySettingsLoaded(base));
+        return;
+    };
+    match client.fetch_privacy_settings().await {
+        Ok(response) => {
+            let mapped = map_privacy_settings(response, &base);
+            core.set_privacy_settings(mapped.clone());
+            core.emit(BackendEvent::PrivacySettingsLoaded(mapped));
+        }
+        Err(error) => {
+            core.error(None, format!("Could not load privacy settings: {error}"));
+            core.emit(BackendEvent::PrivacySettingsLoaded(base));
+        }
+    }
+}
+
+pub async fn set_privacy_setting(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    kind: PrivacySettingKind,
+    scope: PrivacyScope,
+) {
+    if !privacy_scope_valid(kind, &scope) {
+        core.emit(BackendEvent::Toast {
+            message: format!("{} can't use that privacy option", kind.label()),
+            is_error: true,
+        });
+        core.emit(BackendEvent::PrivacySettingsLoaded(core.privacy_settings()));
+        return;
+    }
+    let category = privacy_category(kind);
+    let value = privacy_value(&scope);
+    let Some(client) = client else {
+        core.error(
+            None,
+            format!("Could not update privacy settings: {NOT_CONNECTED}"),
+        );
+        core.emit(BackendEvent::PrivacySettingsLoaded(core.privacy_settings()));
+        return;
+    };
+    match client.set_privacy_setting(category, value).await {
+        Ok(_) => {
+            let mut next = core.privacy_settings();
+            next.set_scope(kind, Some(scope));
+            next.loaded = true;
+            core.set_privacy_settings(next.clone());
+            core.emit(BackendEvent::PrivacySettingsLoaded(next));
+            core.emit(BackendEvent::Toast {
+                message: format!("{} updated", kind.label()),
+                is_error: false,
+            });
+        }
+        Err(error) => {
+            core.error(None, format!("Could not update privacy settings: {error}"));
+            core.emit(BackendEvent::PrivacySettingsLoaded(core.privacy_settings()));
+        }
+    }
+}
+
+pub async fn set_default_disappearing_timer(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    secs: u32,
+) {
+    let Some(client) = client else {
+        core.error(
+            None,
+            format!("Could not change default disappearing messages: {NOT_CONNECTED}"),
+        );
+        core.emit(BackendEvent::PrivacySettingsLoaded(core.privacy_settings()));
+        return;
+    };
+    match client.set_default_disappearing_mode(secs).await {
+        Ok(()) => {
+            let mut next = core.privacy_settings();
+            next.default_disappearing_secs = secs;
+            core.set_privacy_settings(next.clone());
+            core.emit(BackendEvent::PrivacySettingsLoaded(next));
+            core.emit(BackendEvent::Toast {
+                message: if secs == 0 {
+                    "Default disappearing messages turned off".to_owned()
+                } else {
+                    "Default disappearing messages updated".to_owned()
+                },
+                is_error: false,
+            });
+        }
+        Err(error) => {
+            core.error(
+                None,
+                format!("Could not change default disappearing messages: {error}"),
+            );
+            core.emit(BackendEvent::PrivacySettingsLoaded(core.privacy_settings()));
+        }
+    }
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as i64)
+}
+
+pub async fn set_keep_chats_archived(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    keep_archived: bool,
+) {
+    let mut settings = core.settings();
+    if settings.keep_chats_archived != keep_archived {
+        settings.keep_chats_archived = keep_archived;
+        core.set_settings(settings);
+    }
+    let Some(client) = client else {
+        return;
+    };
+    let mut value = wa::SyncActionValue::default();
+    let mut action = wa::sync_action_value::UnarchiveChatsSetting::default();
+    action.unarchive_chats = Some(!keep_archived);
+    value.unarchive_chats_setting = MessageField::some(action);
+    value.timestamp = Some(now_millis());
+    if let Err(error) = client
+        .send_app_state_action(
+            &whatsapp_rust::schemas::UNARCHIVE_CHATS_SETTING,
+            &[],
+            &value,
+        )
+        .await
+    {
+        core.error(
+            None,
+            format!("Could not sync the archived chats setting: {error}"),
+        );
     }
 }
 
@@ -5053,5 +5276,269 @@ mod group_admin_tests {
         assert!(group.participants[0].is_admin);
         assert_eq!(group.participants[0].wire.as_deref(), Some("999000111@lid"));
         assert_eq!(group.created_at, Some(1_700_000_000));
+    }
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+    use crate::bridge;
+    use crate::storage::{ChatStore, SqliteChatStore};
+    use whatsapp_rust::privacy_settings::{
+        PrivacyCategory, PrivacySetting, PrivacySettingsResponse, PrivacyValue,
+    };
+
+    fn core_with_store() -> (Arc<Core>, Arc<SqliteChatStore>, bridge::AppBridge) {
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let (app, worker) = bridge::channel(None);
+        let core = Arc::new(Core::new(
+            store.clone(),
+            worker.sink(),
+            std::env::temp_dir().join("whatsapp-rune-privacy-tests"),
+        ));
+        (core, store, app)
+    }
+
+    #[test]
+    fn map_privacy_settings_preserves_local_timer_and_ignores_unknown_categories() {
+        let mut base = PrivacySettings {
+            default_disappearing_secs: 86_400,
+            ..PrivacySettings::default()
+        };
+        base.set_scope(PrivacySettingKind::About, Some(PrivacyScope::Contacts));
+        let response = PrivacySettingsResponse {
+            settings: vec![
+                PrivacySetting {
+                    category: PrivacyCategory::Last,
+                    value: PrivacyValue::All,
+                },
+                PrivacySetting {
+                    category: PrivacyCategory::Online,
+                    value: PrivacyValue::MatchLastSeen,
+                },
+                PrivacySetting {
+                    category: PrivacyCategory::Profile,
+                    value: PrivacyValue::ContactBlacklist,
+                },
+                PrivacySetting {
+                    category: PrivacyCategory::Status,
+                    value: PrivacyValue::None,
+                },
+                PrivacySetting {
+                    category: PrivacyCategory::GroupAdd,
+                    value: PrivacyValue::Contacts,
+                },
+                PrivacySetting {
+                    category: PrivacyCategory::ReadReceipts,
+                    value: PrivacyValue::None,
+                },
+                PrivacySetting {
+                    category: PrivacyCategory::CallAdd,
+                    value: PrivacyValue::Known,
+                },
+                PrivacySetting {
+                    category: PrivacyCategory::Messages,
+                    value: PrivacyValue::Contacts,
+                },
+                PrivacySetting {
+                    category: PrivacyCategory::DefenseMode,
+                    value: PrivacyValue::OnStandard,
+                },
+                PrivacySetting {
+                    category: PrivacyCategory::Other("future".into()),
+                    value: PrivacyValue::Other("future_value".into()),
+                },
+            ],
+        };
+        let mapped = map_privacy_settings(response, &base);
+        assert!(mapped.loaded);
+        assert_eq!(mapped.default_disappearing_secs, 86_400);
+        assert_eq!(
+            mapped.scope(PrivacySettingKind::LastSeen),
+            Some(&PrivacyScope::Everyone)
+        );
+        assert_eq!(
+            mapped.scope(PrivacySettingKind::Online),
+            Some(&PrivacyScope::MatchLastSeen)
+        );
+        assert_eq!(
+            mapped.scope(PrivacySettingKind::ProfilePhoto),
+            Some(&PrivacyScope::ContactsExcept)
+        );
+        assert_eq!(
+            mapped.scope(PrivacySettingKind::About),
+            Some(&PrivacyScope::Nobody)
+        );
+        assert_eq!(
+            mapped.scope(PrivacySettingKind::GroupAdd),
+            Some(&PrivacyScope::Contacts)
+        );
+        assert_eq!(
+            mapped.scope(PrivacySettingKind::ReadReceipts),
+            Some(&PrivacyScope::Nobody)
+        );
+        assert_eq!(
+            mapped.scope(PrivacySettingKind::CallAdd),
+            Some(&PrivacyScope::Known)
+        );
+        assert_eq!(
+            mapped.scope(PrivacySettingKind::Messages),
+            Some(&PrivacyScope::Contacts)
+        );
+        assert_eq!(
+            mapped.scope(PrivacySettingKind::DefenseMode),
+            Some(&PrivacyScope::OnStandard)
+        );
+        assert!(mapped.has_contacts_except());
+
+        let unknown = response_with_unknown();
+        let mapped = map_privacy_settings(unknown, &base);
+        assert_eq!(
+            mapped.scope(PrivacySettingKind::LastSeen),
+            Some(&PrivacyScope::Unknown("brand_new".into()))
+        );
+    }
+
+    fn response_with_unknown() -> PrivacySettingsResponse {
+        PrivacySettingsResponse {
+            settings: vec![PrivacySetting {
+                category: PrivacyCategory::Last,
+                value: PrivacyValue::Other("brand_new".into()),
+            }],
+        }
+    }
+
+    #[test]
+    fn privacy_scope_validation_matches_server_rules() {
+        assert!(privacy_scope_valid(
+            PrivacySettingKind::LastSeen,
+            &PrivacyScope::Everyone
+        ));
+        assert!(privacy_scope_valid(
+            PrivacySettingKind::LastSeen,
+            &PrivacyScope::ContactsExcept
+        ));
+        assert!(!privacy_scope_valid(
+            PrivacySettingKind::LastSeen,
+            &PrivacyScope::MatchLastSeen
+        ));
+        assert!(privacy_scope_valid(
+            PrivacySettingKind::Online,
+            &PrivacyScope::MatchLastSeen
+        ));
+        assert!(!privacy_scope_valid(
+            PrivacySettingKind::Online,
+            &PrivacyScope::Nobody
+        ));
+        assert!(privacy_scope_valid(
+            PrivacySettingKind::ReadReceipts,
+            &PrivacyScope::Nobody
+        ));
+        assert!(!privacy_scope_valid(
+            PrivacySettingKind::ReadReceipts,
+            &PrivacyScope::Contacts
+        ));
+        assert!(privacy_scope_valid(
+            PrivacySettingKind::CallAdd,
+            &PrivacyScope::Known
+        ));
+        assert!(!privacy_scope_valid(
+            PrivacySettingKind::CallAdd,
+            &PrivacyScope::Nobody
+        ));
+        assert!(privacy_scope_valid(
+            PrivacySettingKind::Messages,
+            &PrivacyScope::Contacts
+        ));
+        assert!(!privacy_scope_valid(
+            PrivacySettingKind::Messages,
+            &PrivacyScope::Nobody
+        ));
+        assert!(privacy_scope_valid(
+            PrivacySettingKind::DefenseMode,
+            &PrivacyScope::OnStandard
+        ));
+        assert!(!privacy_scope_valid(
+            PrivacySettingKind::DefenseMode,
+            &PrivacyScope::Everyone
+        ));
+        assert!(!privacy_scope_valid(
+            PrivacySettingKind::DefenseMode,
+            &PrivacyScope::Unknown("future".into())
+        ));
+    }
+
+    #[tokio::test]
+    async fn offline_privacy_actions_emit_errors_and_cached_settings() {
+        let (core, _store, app) = core_with_store();
+        let mut cached = core.privacy_settings();
+        cached.set_scope(PrivacySettingKind::LastSeen, Some(PrivacyScope::Everyone));
+        cached.default_disappearing_secs = 604_800;
+        core.set_privacy_settings(cached.clone());
+
+        load_privacy_settings(core.clone(), None).await;
+        set_privacy_setting(
+            core.clone(),
+            None,
+            PrivacySettingKind::LastSeen,
+            PrivacyScope::Nobody,
+        )
+        .await;
+        set_privacy_setting(
+            core.clone(),
+            None,
+            PrivacySettingKind::ReadReceipts,
+            PrivacyScope::Contacts,
+        )
+        .await;
+        set_default_disappearing_timer(core.clone(), None, 86_400).await;
+
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Error { message, .. }
+                if message.contains("Could not load privacy settings")
+                    && message.contains("Not connected")
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Error { message, .. }
+                if message.contains("Could not update privacy settings")
+                    && message.contains("Not connected")
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Error { message, .. }
+                if message.contains("Could not change default disappearing messages")
+                    && message.contains("Not connected")
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Toast { message, is_error }
+                if *is_error && message.contains("Read receipts")
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::PrivacySettingsLoaded(settings)
+                if settings.default_disappearing_secs == 604_800
+                    && settings.scope(PrivacySettingKind::LastSeen)
+                        == Some(&PrivacyScope::Everyone)
+        )));
+    }
+
+    #[tokio::test]
+    async fn set_keep_chats_archived_persists_locally_and_emits_settings() {
+        let (core, store, app) = core_with_store();
+        set_keep_chats_archived(core.clone(), None, false).await;
+        assert!(!core.settings().keep_chats_archived);
+        assert!(!store.load_settings().unwrap().keep_chats_archived);
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::SettingsLoaded(settings) if !settings.keep_chats_archived
+        )));
+        assert!(!core.privacy_settings().loaded);
     }
 }

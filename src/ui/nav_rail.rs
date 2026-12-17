@@ -278,7 +278,13 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "Settings",
             s.settings_open,
             None,
-            |s| s.settings_open = !s.settings_open,
+            |s| {
+                if s.settings_open {
+                    s.close_settings();
+                } else {
+                    s.open_settings();
+                }
+            },
         ))
         .child(profile_button);
 

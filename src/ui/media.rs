@@ -118,6 +118,21 @@ pub fn rich_media_body_scaled(
         MessageKind::Text(body) | MessageKind::System(body) => {
             formatted_body(t, body, &mention_labels(s, msg))
         }
+        MessageKind::Poll { .. } => {
+            crate::ui::rich_cards::poll_card(msg, s, t, card_w)
+        }
+        MessageKind::Event { .. } => {
+            crate::ui::rich_cards::event_card(msg, s, t, card_w)
+        }
+        MessageKind::Location { .. } => {
+            crate::ui::rich_cards::location_card(msg, s, t, card_w)
+        }
+        MessageKind::ContactCard { .. } => {
+            crate::ui::rich_cards::contact_card(msg, s, t, card_w)
+        }
+        MessageKind::GroupInvite { .. } => {
+            crate::ui::rich_cards::group_invite_card(msg, s, t, card_w)
+        }
         MessageKind::Unavailable => {
             let chat = msg.chat_id.clone();
             let message_id = msg.id.clone();

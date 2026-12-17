@@ -7,6 +7,10 @@ use whatsapp_rust::types::events::{
 };
 use whatsapp_rust::types::message::{EditAttribute, MessageInfo};
 use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
+use whatsapp_rust::wacore::event::decrypt_event_response_with_secret;
+use whatsapp_rust::wacore::poll::{
+    PollVoteCiphertext, compute_option_hash, decrypt_poll_vote_with_secret,
+};
 use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::waproto::protobuf::Message as _;
@@ -16,9 +20,9 @@ use super::core::{ChatFlags, Core, PendingAction, now, set_last};
 use super::jid;
 use crate::bridge::BackendEvent;
 use crate::domain::{
-    AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, GroupParticipant, MessageId,
-    Mention, MessageItem, MessageKind, NotificationPayload, PresenceState, QuotedMessage, Reaction,
-    ReceiptState, UserId,
+    AuthPrompt, ChatId, ChatKind, ChatSummary, ConnectionState, EventRsvp, EventRsvpStatus,
+    GroupParticipant, MessageId, Mention, MessageItem, MessageKind, NotificationPayload,
+    PollOption, PollVote, PresenceState, QuotedMessage, Reaction, ReceiptState, UserId,
 };
 use crate::storage::{HistoryExistingUpdate, PendingMutation, PendingMutationKind};
 
@@ -924,7 +928,15 @@ fn ingest_new_message(
         })?;
     apply_pending_mutations(core, &new.chat_id, &new.id);
     let chat = new.chat_id.clone();
-    if group && !from_me {
+    if !from_me
+        && (group
+            || matches!(
+                &new.kind,
+                MessageKind::Poll { .. }
+                    | MessageKind::Event { .. }
+                    | MessageKind::GroupInvite { .. }
+            ))
+    {
         core.remember_wire_sender(&chat, &new.id, &source.sender);
     }
     core.stopped_typing(&chat, &new.sender_id);
@@ -1100,6 +1112,10 @@ fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> 
     let id = MessageId::new(info.id.as_str());
     let (ts, recovered, recent_recovered) = resolve_inbound_timestamp(inbound);
     let effective_live = live && (!recovered || recent_recovered);
+    let wire = source.sender.to_non_ad_string();
+    if let Some(secret) = convert::message_secret(&inbound.message) {
+        let _ = core.checked(core.store.set_message_secret(&chat, &id, &secret));
+    }
 
     match convert::classify(&inbound.message) {
         Content::Message(kind) => ingest_new_message(
@@ -1125,6 +1141,40 @@ fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> 
         }
         Content::Reaction { target, emoji } => {
             react(core, &chat, &MessageId::new(target), &author, emoji, ts);
+            None
+        }
+        Content::PollVote {
+            target,
+            enc_payload,
+            enc_iv,
+        } => {
+            poll_vote(
+                core,
+                &chat,
+                &MessageId::new(target),
+                &author,
+                &wire,
+                &enc_payload,
+                &enc_iv,
+                ts,
+            );
+            None
+        }
+        Content::EventResponse {
+            target,
+            enc_payload,
+            enc_iv,
+        } => {
+            event_response(
+                core,
+                &chat,
+                &MessageId::new(target),
+                &author,
+                &wire,
+                &enc_payload,
+                &enc_iv,
+                ts,
+            );
             None
         }
         Content::Ignore => None,
@@ -1167,6 +1217,38 @@ fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
             }
             PendingMutationKind::React { emoji } => {
                 react(core, chat, target, &author, emoji, mutation.timestamp);
+            }
+            PendingMutationKind::PollVote {
+                enc_payload,
+                enc_iv,
+                voter_wire,
+            } => {
+                poll_vote(
+                    core,
+                    chat,
+                    target,
+                    &author,
+                    &voter_wire,
+                    &enc_payload,
+                    &enc_iv,
+                    mutation.timestamp,
+                );
+            }
+            PendingMutationKind::EventResponse {
+                enc_payload,
+                enc_iv,
+                responder_wire,
+            } => {
+                event_response(
+                    core,
+                    chat,
+                    target,
+                    &author,
+                    &responder_wire,
+                    &enc_payload,
+                    &enc_iv,
+                    mutation.timestamp,
+                );
             }
         }
     }
@@ -1260,6 +1342,334 @@ fn react(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, emoji:
         sender_name: Some(sender_name(core, &author.id, author.from_me, "")),
     };
     if core.checked(core.store.set_reaction(chat, target, &reaction)) == Some(true) {
+        core.emit_message(chat, target);
+    }
+}
+
+fn push_unique(list: &mut Vec<String>, value: &str) {
+    let value = value.trim();
+    if !value.is_empty() && !list.iter().any(|existing| existing == value) {
+        list.push(value.to_owned());
+    }
+}
+
+fn identity_candidates(core: &Core, wire: &str, canonical: &str, from_me: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if from_me {
+        let own = core.own();
+        if let Some(pn) = own.pn.as_deref() {
+            push_unique(&mut out, pn);
+        }
+        if let Some(lid) = own.lid.as_deref() {
+            push_unique(&mut out, lid);
+        }
+    }
+    push_unique(&mut out, wire);
+    push_unique(&mut out, canonical);
+    for base in [wire, canonical] {
+        if let Some(other) = core.swap_user(base) {
+            push_unique(&mut out, &other);
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_poll_vote(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    voter_wire: &str,
+    enc_payload: &[u8],
+    enc_iv: &[u8],
+    ts: i64,
+) {
+    stage_pending_mutation(
+        core,
+        chat,
+        target,
+        author,
+        ts,
+        PendingMutationKind::PollVote {
+            enc_payload: enc_payload.to_vec(),
+            enc_iv: enc_iv.to_vec(),
+            voter_wire: voter_wire.to_owned(),
+        },
+    );
+}
+
+fn decrypt_poll_choice(
+    secret: &[u8],
+    target: &str,
+    enc_payload: &[u8],
+    enc_iv: &[u8],
+    creators: &[String],
+    voters: &[String],
+    options: &[PollOption],
+) -> Option<Vec<String>> {
+    let ciphertext = PollVoteCiphertext {
+        enc_payload,
+        enc_iv,
+    };
+    for creator in creators {
+        for voter in voters {
+            let Ok(hashes) = decrypt_poll_vote_with_secret(
+                ciphertext,
+                secret,
+                target,
+                creator,
+                voter,
+            ) else {
+                continue;
+            };
+            let selected = hashes
+                .iter()
+                .filter_map(|hash| {
+                    options
+                        .iter()
+                        .find(|option| compute_option_hash(&option.name).as_slice() == hash.as_slice())
+                        .map(|option| option.name.clone())
+                })
+                .collect();
+            return Some(selected);
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn poll_vote(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    voter_wire: &str,
+    enc_payload: &[u8],
+    enc_iv: &[u8],
+    ts: i64,
+) {
+    let Some(message) = core.get_message(chat, target) else {
+        stage_poll_vote(
+            core,
+            chat,
+            target,
+            author,
+            voter_wire,
+            enc_payload,
+            enc_iv,
+            ts,
+        );
+        return;
+    };
+    if message.kind == MessageKind::Unavailable {
+        stage_poll_vote(
+            core,
+            chat,
+            target,
+            author,
+            voter_wire,
+            enc_payload,
+            enc_iv,
+            ts,
+        );
+        return;
+    }
+    let MessageKind::Poll { options, .. } = &message.kind else {
+        return;
+    };
+    let Some(secret) = core
+        .checked(core.store.get_message_secret(chat, target))
+        .flatten()
+    else {
+        return;
+    };
+    let creator_wire = core.wire_sender(&message);
+    let creators = identity_candidates(
+        core,
+        &creator_wire,
+        message.sender_id.as_str(),
+        message.outgoing,
+    );
+    let voters = identity_candidates(core, voter_wire, author.id.as_str(), author.from_me);
+    let Some(selected) = decrypt_poll_choice(
+        &secret,
+        target.as_str(),
+        enc_payload,
+        enc_iv,
+        &creators,
+        &voters,
+        options,
+    ) else {
+        return;
+    };
+    let voter_name = if author.from_me {
+        Some("You".to_owned())
+    } else {
+        Some(sender_name(core, &author.id, false, ""))
+    };
+    let mut kind = message.kind.clone();
+    if !kind.apply_poll_vote(PollVote {
+        voter_id: UserId::new(author.id.as_str()),
+        voter_name,
+        selected,
+        timestamp: ts,
+    }) {
+        return;
+    }
+    if core.checked(core.store.update_message_kind(chat, target, &kind)) == Some(true) {
+        core.emit_message(chat, target);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_event_response(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    responder_wire: &str,
+    enc_payload: &[u8],
+    enc_iv: &[u8],
+    ts: i64,
+) {
+    stage_pending_mutation(
+        core,
+        chat,
+        target,
+        author,
+        ts,
+        PendingMutationKind::EventResponse {
+            enc_payload: enc_payload.to_vec(),
+            enc_iv: enc_iv.to_vec(),
+            responder_wire: responder_wire.to_owned(),
+        },
+    );
+}
+
+fn decrypt_event(
+    secret: &[u8],
+    target: &str,
+    enc_payload: &[u8],
+    enc_iv: &[u8],
+    creators: &[String],
+    responders: &[String],
+) -> Option<wa::message::EventResponseMessage> {
+    for creator in creators {
+        for responder in responders {
+            if let Ok(response) = decrypt_event_response_with_secret(
+                enc_payload,
+                enc_iv,
+                secret,
+                target,
+                creator,
+                responder,
+            ) {
+                return Some(response);
+            }
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn event_response(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    responder_wire: &str,
+    enc_payload: &[u8],
+    enc_iv: &[u8],
+    ts: i64,
+) {
+    let Some(message) = core.get_message(chat, target) else {
+        stage_event_response(
+            core,
+            chat,
+            target,
+            author,
+            responder_wire,
+            enc_payload,
+            enc_iv,
+            ts,
+        );
+        return;
+    };
+    if message.kind == MessageKind::Unavailable {
+        stage_event_response(
+            core,
+            chat,
+            target,
+            author,
+            responder_wire,
+            enc_payload,
+            enc_iv,
+            ts,
+        );
+        return;
+    }
+    if !matches!(message.kind, MessageKind::Event { .. }) {
+        return;
+    }
+    let Some(secret) = core
+        .checked(core.store.get_message_secret(chat, target))
+        .flatten()
+    else {
+        return;
+    };
+    let creator_wire = core.wire_sender(&message);
+    let creators = identity_candidates(
+        core,
+        &creator_wire,
+        message.sender_id.as_str(),
+        message.outgoing,
+    );
+    let responders = identity_candidates(core, responder_wire, author.id.as_str(), author.from_me);
+    let Some(payload) = decrypt_event(
+        &secret,
+        target.as_str(),
+        enc_payload,
+        enc_iv,
+        &creators,
+        &responders,
+    ) else {
+        return;
+    };
+    let Some(status) = payload.response.and_then(|response| match response {
+        wa::message::event_response_message::EventResponseType::Going => {
+            Some(EventRsvpStatus::Going)
+        }
+        wa::message::event_response_message::EventResponseType::NotGoing => {
+            Some(EventRsvpStatus::NotGoing)
+        }
+        wa::message::event_response_message::EventResponseType::Maybe => {
+            Some(EventRsvpStatus::Maybe)
+        }
+        _ => None,
+    }) else {
+        return;
+    };
+    let timestamp = payload
+        .timestamp_ms
+        .filter(|ms| *ms > 0)
+        .map_or(ts, |ms| ms / 1000);
+    let user_name = if author.from_me {
+        Some("You".to_owned())
+    } else {
+        Some(sender_name(core, &author.id, false, ""))
+    };
+    let mut kind = message.kind.clone();
+    if !kind.apply_event_rsvp(EventRsvp {
+        user_id: UserId::new(author.id.as_str()),
+        user_name,
+        status,
+        extra_guests: payload.extra_guest_count.unwrap_or(0).max(0) as u32,
+        timestamp,
+    }) {
+        return;
+    }
+    if core.checked(core.store.update_message_kind(chat, target, &kind)) == Some(true) {
         core.emit_message(chat, target);
     }
 }
@@ -1361,13 +1771,21 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) -> Option<
 
     let unread_count = conversation.unread_count.unwrap_or(0) as usize;
     let prepared = prepare_history_entries(core, &initial_chat, group, &entries, unread_count)?;
+    let PreparedHistory {
+        new: new_items,
+        raw,
+        wire_senders,
+        changes,
+        existing_updates,
+        secrets,
+    } = prepared;
     let (chat, summary, updated_ids, added, new_ids) = {
         let _guard = super::core::lock(&core.writes);
         let chat = core.resolve_merged(&initial_chat);
         if super::core::lock(&core.deleted_chats).contains(&chat) {
             return None;
         }
-        let mut new = prepared.new;
+        let mut new = new_items;
         let added = new.len();
         let new_ids: Vec<MessageId> = new.iter().map(|m| m.id.clone()).collect();
         for msg in &mut new {
@@ -1375,10 +1793,10 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) -> Option<
         }
         let updated_ids = core.checked(core.store.commit_history_conversation(
             &chat,
-            &prepared.existing_updates,
+            &existing_updates,
             &new,
-            &prepared.raw,
-            &prepared.wire_senders,
+            &raw,
+            &wire_senders,
         ))?;
         let summary = write_history_summary_locked(core, &chat, group, conversation);
         (chat, summary, updated_ids, added, new_ids)
@@ -1389,10 +1807,13 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) -> Option<
     for id in updated_ids {
         core.emit_message_and_preview(&chat, &id);
     }
+    for (id, secret) in secrets {
+        let _ = core.checked(core.store.set_message_secret(&chat, &id, &secret));
+    }
     for id in &new_ids {
         apply_pending_mutations(core, &chat, id);
     }
-    for (author, change, admin, ts) in prepared.changes {
+    for (author, change, admin, ts) in changes {
         match change {
             Content::Edit { target, body } => {
                 edit(core, &chat, &MessageId::new(target), &author, &body, ts);
@@ -1402,6 +1823,38 @@ fn history_conversation(core: &Core, conversation: &wa::Conversation) -> Option<
             }
             Content::Reaction { target, emoji } => {
                 react(core, &chat, &MessageId::new(target), &author, emoji, ts);
+            }
+            Content::PollVote {
+                target,
+                enc_payload,
+                enc_iv,
+            } => {
+                poll_vote(
+                    core,
+                    &chat,
+                    &MessageId::new(target),
+                    &author,
+                    author.id.as_str(),
+                    &enc_payload,
+                    &enc_iv,
+                    ts,
+                );
+            }
+            Content::EventResponse {
+                target,
+                enc_payload,
+                enc_iv,
+            } => {
+                event_response(
+                    core,
+                    &chat,
+                    &MessageId::new(target),
+                    &author,
+                    author.id.as_str(),
+                    &enc_payload,
+                    &enc_iv,
+                    ts,
+                );
             }
             Content::Message(_) | Content::Ignore => {}
         }
@@ -1415,6 +1868,7 @@ struct PreparedHistory {
     wire_senders: Vec<(MessageId, String)>,
     changes: Vec<(Author, Content, bool, i64)>,
     existing_updates: Vec<HistoryExistingUpdate>,
+    secrets: Vec<(MessageId, Vec<u8>)>,
 }
 
 fn prepare_history_entries(
@@ -1461,6 +1915,7 @@ fn prepare_history_entries(
     let mut wire_senders: Vec<(MessageId, String)> = Vec::new();
     let mut changes: Vec<(Author, Content, bool, i64)> = Vec::new();
     let mut existing_updates: Vec<HistoryExistingUpdate> = Vec::new();
+    let mut secrets: Vec<(MessageId, Vec<u8>)> = Vec::new();
     for entry in entries {
         let Some(key) = entry.key.as_option() else {
             continue;
@@ -1481,6 +1936,11 @@ fn prepare_history_entries(
             .and_then(jid::parse)
             .map(|jid| jid.to_non_ad_string());
         let message = entry.message.as_option();
+        if let Some(message) = message
+            && let Some(secret) = convert::message_secret(message)
+        {
+            secrets.push((id.clone(), secret));
+        }
         let revoked = message.is_none()
             && entry.message_stub_type == Some(wa::web_message_info::StubType::REVOKE);
         let content = match message {
@@ -1640,6 +2100,7 @@ fn prepare_history_entries(
         wire_senders,
         changes,
         existing_updates,
+        secrets,
     })
 }
 

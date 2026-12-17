@@ -395,6 +395,10 @@ impl Core {
         lock(&self.lids).canonical_str(jid)
     }
 
+    pub fn swap_user(&self, jid: &str) -> Option<String> {
+        lock(&self.lids).swap(jid)
+    }
+
     pub fn knows_lid(&self, lid: &str) -> bool {
         lock(&self.lids).pn_for(lid).is_some()
     }

@@ -1,7 +1,8 @@
 use whatsapp_rust::prelude::{MessageExt, wa};
 
 use crate::domain::{
-    AppSettings, ChatSummary, MUTED_FOREVER, MediaMeta, MessageKind, StickerSound,
+    AppSettings, ChatSummary, EventRsvp, MUTED_FOREVER, MediaMeta, MessageKind, PollOption,
+    PollVote, SharedContact, StickerSound, extract_vcard_phones,
 };
 
 #[derive(Debug, PartialEq)]
@@ -10,6 +11,16 @@ pub enum Content {
     Edit { target: String, body: String },
     Revoke { target: String },
     Reaction { target: String, emoji: String },
+    PollVote {
+        target: String,
+        enc_payload: Vec<u8>,
+        enc_iv: Vec<u8>,
+    },
+    EventResponse {
+        target: String,
+        enc_payload: Vec<u8>,
+        enc_iv: Vec<u8>,
+    },
     Ignore,
 }
 
@@ -36,6 +47,46 @@ pub fn classify(message: &wa::Message) -> Content {
                 emoji: reaction.text.clone().unwrap_or_default(),
             },
             None => Content::Ignore,
+        };
+    }
+    if let Some(update) = base.poll_update_message.as_option() {
+        let Some(target) = update
+            .poll_creation_message_key
+            .as_option()
+            .and_then(|key| key.id.clone())
+            .filter(|id| !id.is_empty())
+        else {
+            return Content::Ignore;
+        };
+        let (enc_payload, enc_iv) = update
+            .vote
+            .as_option()
+            .map(|vote| {
+                (
+                    vote.enc_payload.clone().unwrap_or_default(),
+                    vote.enc_iv.clone().unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default();
+        return Content::PollVote {
+            target,
+            enc_payload,
+            enc_iv,
+        };
+    }
+    if let Some(response) = base.enc_event_response_message.as_option() {
+        let Some(target) = response
+            .event_creation_message_key
+            .as_option()
+            .and_then(|key| key.id.clone())
+            .filter(|id| !id.is_empty())
+        else {
+            return Content::Ignore;
+        };
+        return Content::EventResponse {
+            target,
+            enc_payload: response.enc_payload.clone().unwrap_or_default(),
+            enc_iv: response.enc_iv.clone().unwrap_or_default(),
         };
     }
     kind_of(base).map_or(Content::Ignore, Content::Message)
@@ -137,7 +188,168 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
             sound: sticker_sound(m),
         });
     }
+    if let Some(m) = poll_creation(base) {
+        return Some(poll_kind(m));
+    }
+    if let Some(m) = base.event_message.as_option() {
+        return Some(event_kind(m));
+    }
+    if let Some(m) = base.event_invite_message.as_option() {
+        return Some(event_invite_kind(m));
+    }
+    if let Some(m) = base.location_message.as_option() {
+        return Some(MessageKind::Location {
+            latitude: m.degrees_latitude.unwrap_or(0.0),
+            longitude: m.degrees_longitude.unwrap_or(0.0),
+            name: non_empty(&m.name),
+            address: non_empty(&m.address),
+            live: false,
+        });
+    }
+    if let Some(m) = base.live_location_message.as_option() {
+        return Some(MessageKind::Location {
+            latitude: m.degrees_latitude.unwrap_or(0.0),
+            longitude: m.degrees_longitude.unwrap_or(0.0),
+            name: None,
+            address: None,
+            live: true,
+        });
+    }
+    if let Some(m) = base.contact_message.as_option() {
+        return Some(MessageKind::ContactCard {
+            contacts: vec![shared_contact(m, None)],
+        });
+    }
+    if let Some(m) = base.contacts_array_message.as_option() {
+        let fallback = non_empty(&m.display_name);
+        return Some(MessageKind::ContactCard {
+            contacts: m
+                .contacts
+                .iter()
+                .map(|contact| shared_contact(contact, fallback.as_deref()))
+                .collect(),
+        });
+    }
+    if let Some(m) = base.group_invite_message.as_option() {
+        return Some(MessageKind::GroupInvite {
+            group_jid: m.group_jid.clone().unwrap_or_default(),
+            group_name: m.group_name.clone().unwrap_or_default(),
+            invite_code: m.invite_code.clone().unwrap_or_default(),
+            expiration: m.invite_expiration.filter(|expiration| *expiration > 0),
+            caption: non_empty(&m.caption),
+        });
+    }
     placeholder(base).map(MessageKind::System)
+}
+
+fn poll_creation(base: &wa::Message) -> Option<&wa::message::PollCreationMessage> {
+    if let Some(m) = base.poll_creation_message.as_option() {
+        return Some(m);
+    }
+    if let Some(m) = base.poll_creation_message_v2.as_option() {
+        return Some(m);
+    }
+    if let Some(m) = base.poll_creation_message_v3.as_option() {
+        return Some(m);
+    }
+    if let Some(inner) = base
+        .poll_creation_message_v4
+        .as_option()
+        .and_then(|wrapper| wrapper.message.as_option())
+    {
+        let inner = inner.get_base_message();
+        if let Some(m) = inner.poll_creation_message_v3.as_option() {
+            return Some(m);
+        }
+        if let Some(m) = inner.poll_creation_message.as_option() {
+            return Some(m);
+        }
+    }
+    if let Some(m) = base.poll_creation_message_v5.as_option() {
+        return Some(m);
+    }
+    if let Some(m) = base.poll_creation_message_v6.as_option() {
+        return Some(m);
+    }
+    None
+}
+
+fn poll_kind(m: &wa::message::PollCreationMessage) -> MessageKind {
+    let options: Vec<PollOption> = m
+        .options
+        .iter()
+        .filter_map(|option| non_empty(&option.option_name))
+        .map(|name| PollOption { name })
+        .collect();
+    let correct_option = m
+        .correct_answer
+        .as_option()
+        .and_then(|answer| non_empty(&answer.option_name));
+    let is_quiz =
+        m.poll_type == Some(wa::message::PollType::QUIZ) || correct_option.is_some();
+    let selectable_count = match m.selectable_options_count.unwrap_or(1) {
+        0 => 1,
+        count => count,
+    };
+    MessageKind::Poll {
+        question: m.name.clone().unwrap_or_default(),
+        options,
+        selectable_count,
+        is_quiz,
+        correct_option,
+        votes: Vec::<PollVote>::new(),
+    }
+}
+
+fn event_kind(m: &wa::message::EventMessage) -> MessageKind {
+    let (location_name, location_address) = m
+        .location
+        .as_option()
+        .map(|location| (non_empty(&location.name), non_empty(&location.address)))
+        .unwrap_or((None, None));
+    MessageKind::Event {
+        name: m.name.clone().unwrap_or_default(),
+        description: non_empty(&m.description),
+        start_time: m.start_time.unwrap_or(0),
+        end_time: m.end_time.filter(|time| *time > 0),
+        location_name,
+        location_address,
+        join_link: non_empty(&m.join_link),
+        canceled: m.is_canceled.unwrap_or(false),
+        extra_guests_allowed: m.extra_guests_allowed.unwrap_or(false),
+        responses: Vec::<EventRsvp>::new(),
+    }
+}
+
+fn event_invite_kind(m: &wa::message::EventInviteMessage) -> MessageKind {
+    MessageKind::Event {
+        name: m.event_title.clone().unwrap_or_default(),
+        description: non_empty(&m.caption),
+        start_time: m.start_time.unwrap_or(0),
+        end_time: m.end_time.filter(|time| *time > 0),
+        location_name: non_empty(&m.location_name),
+        location_address: None,
+        join_link: non_empty(&m.call_link),
+        canceled: m.is_canceled.unwrap_or(false),
+        extra_guests_allowed: false,
+        responses: Vec::<EventRsvp>::new(),
+    }
+}
+
+fn shared_contact(
+    contact: &wa::message::ContactMessage,
+    fallback_name: Option<&str>,
+) -> SharedContact {
+    let vcard = contact.vcard.clone().unwrap_or_default();
+    let display_name = non_empty(&contact.display_name)
+        .or_else(|| fallback_name.filter(|name| !name.is_empty()).map(str::to_owned))
+        .unwrap_or_default();
+    let phones = extract_vcard_phones(&vcard);
+    SharedContact {
+        display_name,
+        vcard,
+        phones,
+    }
 }
 
 fn sticker_sound(sticker: &wa::message::StickerMessage) -> Option<StickerSound> {
@@ -153,23 +365,7 @@ fn sticker_sound(sticker: &wa::message::StickerMessage) -> Option<StickerSound> 
 }
 
 fn placeholder(base: &wa::Message) -> Option<String> {
-    if base.location_message.is_set() || base.live_location_message.is_set() {
-        Some("Location".to_owned())
-    } else if base.contact_message.is_set() || base.contacts_array_message.is_set() {
-        Some("Contact card".to_owned())
-    } else if base.poll_creation_message.is_set()
-        || base.poll_creation_message_v2.is_set()
-        || base.poll_creation_message_v3.is_set()
-        || base.poll_creation_message_v4.is_set()
-        || base.poll_creation_message_v5.is_set()
-        || base.poll_creation_message_v6.is_set()
-    {
-        Some("Poll".to_owned())
-    } else if base.group_invite_message.is_set() {
-        Some("Group invite".to_owned())
-    } else if base.event_message.is_set() || base.event_invite_message.is_set() {
-        Some("Event".to_owned())
-    } else if base.scheduled_call_creation_message.is_set() {
+    if base.scheduled_call_creation_message.is_set() {
         Some("Scheduled call".to_owned())
     } else if base.buttons_message.is_set()
         || base.interactive_message.is_set()
@@ -232,6 +428,18 @@ pub fn mentioned(message: &wa::Message) -> (Vec<String>, bool) {
 pub fn is_forwarded(message: &wa::Message) -> bool {
     message.context_info().is_some_and(|context| {
         context.is_forwarded.unwrap_or(false) || context.forwarding_score.unwrap_or(0) > 0
+    })
+}
+
+pub fn message_secret(message: &wa::Message) -> Option<Vec<u8>> {
+    let base = message.get_base_message();
+    [message, base].into_iter().find_map(|message| {
+        message
+            .message_context_info
+            .as_option()
+            .and_then(|context| context.message_secret.as_ref())
+            .filter(|secret| secret.len() == 32)
+            .cloned()
     })
 }
 
@@ -522,5 +730,251 @@ mod tests {
         assert!(body(&settings, &chat, None).is_some(), "mute expired");
         settings.notifications_enabled = false;
         assert_eq!(body(&settings, &chat, None), None);
+    }
+
+    #[test]
+    fn converts_poll_creation_variants_and_quizzes() {
+        let mut option_yes = wa::message::poll_creation_message::Option::default();
+        option_yes.option_name = Some("Yes".into());
+        let mut option_no = wa::message::poll_creation_message::Option::default();
+        option_no.option_name = Some("No".into());
+        let mut poll = wa::message::PollCreationMessage::default();
+        poll.name = Some("Lunch?".into());
+        poll.options = vec![option_yes.clone(), option_no.clone()];
+        poll.selectable_options_count = Some(2);
+        let mut message = wa::Message::default();
+        message.poll_creation_message = MessageField::some(poll.clone());
+        let Content::Message(MessageKind::Poll {
+            question,
+            options,
+            selectable_count,
+            is_quiz,
+            correct_option,
+            votes,
+        }) = classify(&message)
+        else {
+            panic!("expected poll");
+        };
+        assert_eq!(question, "Lunch?");
+        assert_eq!(
+            options,
+            vec![
+                crate::domain::PollOption { name: "Yes".into() },
+                crate::domain::PollOption { name: "No".into() },
+            ]
+        );
+        assert_eq!(selectable_count, 2);
+        assert!(!is_quiz);
+        assert_eq!(correct_option, None);
+        assert!(votes.is_empty());
+
+        poll.poll_type = Some(wa::message::PollType::QUIZ);
+        poll.correct_answer = MessageField::some(option_yes.clone());
+        poll.selectable_options_count = Some(1);
+        let mut v3 = wa::Message::default();
+        v3.poll_creation_message_v3 = MessageField::some(poll.clone());
+        let Content::Message(MessageKind::Poll {
+            is_quiz,
+            correct_option,
+            selectable_count,
+            ..
+        }) = classify(&v3)
+        else {
+            panic!("expected quiz");
+        };
+        assert!(is_quiz);
+        assert_eq!(correct_option.as_deref(), Some("Yes"));
+        assert_eq!(selectable_count, 1);
+
+        let mut inner = wa::Message::default();
+        inner.poll_creation_message_v3 = MessageField::some(poll.clone());
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some(inner);
+        let mut v4 = wa::Message::default();
+        v4.poll_creation_message_v4 = MessageField::some(wrapper);
+        assert!(matches!(
+            classify(&v4),
+            Content::Message(MessageKind::Poll { is_quiz: true, .. })
+        ));
+        let mut v6 = wa::Message::default();
+        v6.poll_creation_message_v6 = MessageField::some(poll);
+        assert!(matches!(
+            classify(&v6),
+            Content::Message(MessageKind::Poll { is_quiz: true, .. })
+        ));
+    }
+
+    #[test]
+    fn classifies_poll_updates_and_event_responses() {
+        let mut poll_update = wa::message::PollUpdateMessage::default();
+        poll_update.poll_creation_message_key = key("POLL1");
+        let mut vote = wa::message::PollEncValue::default();
+        vote.enc_payload = Some(vec![1, 2, 3]);
+        vote.enc_iv = Some(vec![4; 12]);
+        poll_update.vote = MessageField::some(vote);
+        let mut message = wa::Message::default();
+        message.poll_update_message = MessageField::some(poll_update);
+        assert_eq!(
+            classify(&message),
+            Content::PollVote {
+                target: "POLL1".into(),
+                enc_payload: vec![1, 2, 3],
+                enc_iv: vec![4; 12],
+            }
+        );
+
+        let mut response = wa::message::EncEventResponseMessage::default();
+        response.event_creation_message_key = key("EVT1");
+        response.enc_payload = Some(vec![5, 6]);
+        response.enc_iv = Some(vec![7; 12]);
+        let mut message = wa::Message::default();
+        message.enc_event_response_message = MessageField::some(response);
+        assert_eq!(
+            classify(&message),
+            Content::EventResponse {
+                target: "EVT1".into(),
+                enc_payload: vec![5, 6],
+                enc_iv: vec![7; 12],
+            }
+        );
+    }
+
+    #[test]
+    fn converts_events_locations_contacts_and_group_invites() {
+        let mut location = wa::message::LocationMessage::default();
+        location.degrees_latitude = Some(4.711);
+        location.degrees_longitude = Some(-74.0721);
+        location.name = Some("Bogotá".into());
+        let mut event = wa::message::EventMessage::default();
+        event.name = Some("Launch".into());
+        event.description = Some("Demo day".into());
+        event.start_time = Some(1_700_000_000);
+        event.end_time = Some(1_700_003_600);
+        event.extra_guests_allowed = Some(true);
+        event.location = MessageField::some(location.clone());
+        let mut message = wa::Message::default();
+        message.event_message = MessageField::some(event);
+        let Content::Message(MessageKind::Event {
+            name,
+            description,
+            start_time,
+            end_time,
+            location_name,
+            extra_guests_allowed,
+            ..
+        }) = classify(&message)
+        else {
+            panic!("expected event");
+        };
+        assert_eq!(name, "Launch");
+        assert_eq!(description.as_deref(), Some("Demo day"));
+        assert_eq!(start_time, 1_700_000_000);
+        assert_eq!(end_time, Some(1_700_003_600));
+        assert_eq!(location_name.as_deref(), Some("Bogotá"));
+        assert!(extra_guests_allowed);
+
+        let mut invite = wa::message::EventInviteMessage::default();
+        invite.event_title = Some("Picnic".into());
+        invite.start_time = Some(1_700_000_000);
+        invite.caption = Some("Bring snacks".into());
+        invite.location_name = Some("Park".into());
+        invite.call_link = Some("https://meet.example/picnic".into());
+        let mut message = wa::Message::default();
+        message.event_invite_message = MessageField::some(invite);
+        let Content::Message(MessageKind::Event {
+            name,
+            description,
+            location_name,
+            join_link,
+            ..
+        }) = classify(&message)
+        else {
+            panic!("expected event invite");
+        };
+        assert_eq!(name, "Picnic");
+        assert_eq!(description.as_deref(), Some("Bring snacks"));
+        assert_eq!(location_name.as_deref(), Some("Park"));
+        assert_eq!(join_link.as_deref(), Some("https://meet.example/picnic"));
+
+        let mut message = wa::Message::default();
+        message.location_message = MessageField::some(location);
+        assert!(matches!(
+            classify(&message),
+            Content::Message(MessageKind::Location {
+                latitude,
+                longitude,
+                name: Some(name),
+                live: false,
+                ..
+            }) if (latitude - 4.711).abs() < 1e-9
+                && (longitude + 74.0721).abs() < 1e-9
+                && name == "Bogotá"
+        ));
+        let mut live = wa::message::LiveLocationMessage::default();
+        live.degrees_latitude = Some(1.0);
+        live.degrees_longitude = Some(2.0);
+        let mut message = wa::Message::default();
+        message.live_location_message = MessageField::some(live);
+        assert!(matches!(
+            classify(&message),
+            Content::Message(MessageKind::Location { live: true, .. })
+        ));
+
+        let mut contact = wa::message::ContactMessage::default();
+        contact.display_name = Some("Ada".into());
+        contact.vcard = Some(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nTEL;TYPE=CELL:+1 555 123 4567\r\nEND:VCARD\r\n"
+                .into(),
+        );
+        let mut message = wa::Message::default();
+        message.contact_message = MessageField::some(contact.clone());
+        let Content::Message(MessageKind::ContactCard { contacts }) = classify(&message) else {
+            panic!("expected contact");
+        };
+        assert_eq!(contacts.len(), 1);
+        assert_eq!(contacts[0].display_name, "Ada");
+        assert_eq!(contacts[0].phones, vec!["15551234567"]);
+
+        let mut array = wa::message::ContactsArrayMessage::default();
+        array.display_name = Some("Team".into());
+        array.contacts = vec![contact];
+        let mut message = wa::Message::default();
+        message.contacts_array_message = MessageField::some(array);
+        assert!(matches!(
+            classify(&message),
+            Content::Message(MessageKind::ContactCard { contacts }) if contacts.len() == 1
+        ));
+
+        let mut group = wa::message::GroupInviteMessage::default();
+        group.group_jid = Some("123@g.us".into());
+        group.group_name = Some("Team".into());
+        group.invite_code = Some("CODE".into());
+        group.invite_expiration = Some(1_700_000_000);
+        group.caption = Some("Join us".into());
+        let mut message = wa::Message::default();
+        message.group_invite_message = MessageField::some(group);
+        assert_eq!(
+            classify(&message),
+            Content::Message(MessageKind::GroupInvite {
+                group_jid: "123@g.us".into(),
+                group_name: "Team".into(),
+                invite_code: "CODE".into(),
+                expiration: Some(1_700_000_000),
+                caption: Some("Join us".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn reads_message_secret_only_when_thirty_two_bytes() {
+        let mut context = wa::MessageContextInfo::default();
+        context.message_secret = Some(vec![3u8; 32]);
+        let mut message = wa::Message::text("hi");
+        message.message_context_info = MessageField::some(context.clone());
+        assert_eq!(message_secret(&message), Some(vec![3u8; 32]));
+        context.message_secret = Some(vec![3u8; 16]);
+        let mut bad = wa::Message::text("hi");
+        bad.message_context_info = MessageField::some(context);
+        assert_eq!(message_secret(&bad), None);
     }
 }

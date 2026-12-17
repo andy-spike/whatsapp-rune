@@ -13,7 +13,7 @@ use super::core::{Core, jid_of, lock, new_message_id, now, set_last};
 use crate::bridge::{BackendEvent, OutgoingMediaKind};
 use crate::domain::{
     ChatId, MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind, QuotedMessage,
-    ReceiptState, UserId,
+    ReceiptState, SharedContact, UserId, extract_vcard_phones,
 };
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(90);
@@ -129,6 +129,83 @@ pub fn text(
     let message = text_message(&body, context);
     let mut item = pending(core, chat, MessageKind::Text(body), reply_to);
     item.mentions = mentions;
+    let saved_chat = record(core, &item, Some(&message))?;
+    Some(Delivery {
+        chat: saved_chat,
+        id: item.id,
+        message,
+    })
+}
+
+fn escape_vcard(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            ';' => out.push_str("\\;"),
+            ',' => out.push_str("\\,"),
+            '\n' | '\r' => out.push_str("\\n"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub fn contact_vcard(display_name: &str, digits: &str) -> String {
+    let name = display_name.trim();
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let first = words.first().copied().unwrap_or(name);
+    let last = if words.len() > 1 {
+        words[1..].join(" ")
+    } else {
+        String::new()
+    };
+    let full = escape_vcard(name);
+    let family = escape_vcard(if last.is_empty() { name } else { last.as_str() });
+    let given = escape_vcard(if last.is_empty() { "" } else { first });
+    format!(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:{full}\r\nN:{family};{given};;;\r\nTEL;TYPE=CELL:+{digits}\r\nEND:VCARD\r\n"
+    )
+}
+
+pub fn contact_card(
+    core: &Core,
+    chat: &ChatId,
+    display_name: String,
+    phone: String,
+) -> Option<Delivery> {
+    let display_name = display_name.trim().to_owned();
+    if display_name.is_empty() {
+        core.error(Some(chat.clone()), "Enter a name for the contact");
+        return None;
+    }
+    let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+    if !(7..=15).contains(&digits.len()) {
+        core.error(
+            Some(chat.clone()),
+            "Enter the phone number with its country code",
+        );
+        return None;
+    }
+    let vcard = contact_vcard(&display_name, &digits);
+    let phones = extract_vcard_phones(&vcard);
+    let mut contact = wa::message::ContactMessage::default();
+    contact.display_name = Some(display_name.clone());
+    contact.vcard = Some(vcard.clone());
+    let mut message = wa::Message::default();
+    message.contact_message = MessageField::some(contact);
+    let item = pending(
+        core,
+        chat,
+        MessageKind::ContactCard {
+            contacts: vec![SharedContact {
+                display_name,
+                vcard,
+                phones,
+            }],
+        },
+        None,
+    );
     let saved_chat = record(core, &item, Some(&message))?;
     Some(Delivery {
         chat: saved_chat,
@@ -526,7 +603,14 @@ fn media_message(
             sticker.mimetype = Some(media.mime_type.clone());
             message.sticker_message = MessageField::some(sticker);
         }
-        MessageKind::Text(_) | MessageKind::System(_) | MessageKind::Unavailable => return None,
+        MessageKind::Text(_)
+        | MessageKind::Poll { .. }
+        | MessageKind::Event { .. }
+        | MessageKind::Location { .. }
+        | MessageKind::ContactCard { .. }
+        | MessageKind::GroupInvite { .. }
+        | MessageKind::System(_)
+        | MessageKind::Unavailable => return None,
     }
     Some(message)
 }
@@ -593,6 +677,18 @@ pub fn forward(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contact_vcards_round_trip_through_phone_extraction() {
+        let vcard = contact_vcard("Ada Lovelace", "15551234567");
+        assert!(vcard.starts_with("BEGIN:VCARD\r\nVERSION:3.0\r\n"));
+        assert!(vcard.contains("FN:Ada Lovelace\r\n"));
+        assert!(vcard.contains("TEL;TYPE=CELL:+15551234567\r\n"));
+        assert_eq!(extract_vcard_phones(&vcard), vec!["15551234567"]);
+        let escaped = contact_vcard("Ana; María, López", "573001234567");
+        assert!(escaped.contains("FN:Ana\\; María\\, López"));
+        assert_eq!(extract_vcard_phones(&escaped), vec!["573001234567"]);
+    }
 
     #[test]
     fn ogg_voice_notes_advertise_ogg_opus_mime() {

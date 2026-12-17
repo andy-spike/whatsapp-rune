@@ -11,7 +11,10 @@ use crate::domain::{GroupParticipant, Mention, PresenceState, UserId};
 use crate::theme::WhatsAppTheme;
 use crate::ui::chat::TIMELINE_KEY;
 use crate::ui::format::{
-    ATTACH_ICON, EMOJI_ICON, SEND_ICON, encode_mentions, mention_query, phone_display,
+    ATTACH_ICON, EMOJI_ICON, PERSON_ICON, SEND_ICON, encode_mentions, mention_query, phone_display,
+};
+use crate::ui::rich_cards::{
+    POLL_ICON, open_contact_dialog, open_event_dialog, open_poll_dialog,
 };
 use crate::ui::state::{AppUiState, PendingAttachment};
 use crate::ui::typo;
@@ -652,13 +655,6 @@ fn submit_and_focus(s: &mut AppUiState, tx: &mut Tx) {
 }
 
 fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
-    let attach = IconButton::new(&ATTACH_ICON)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Attach")
-        .on_press_tx(|s: &mut AppUiState, tx| open_attach_dialog(s, tx))
-        .build(&t.kit)
-        .key(ATTACH_BUTTON_KEY);
-
     row()
         .key("composer/row")
         .w_full()
@@ -670,10 +666,130 @@ fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
                 .center_y()
                 .gap(2.0)
                 .child(emoji_control(s, t, layer))
-                .child(attach),
+                .child(attach_control(s, t, layer)),
         )
         .child(composer_input(s, t))
         .child(row().h(40.0).center_y().child(send_or_mic_action(s, t)))
+}
+
+fn attach_menu_item(
+    t: &WhatsAppTheme,
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static rune::Icon,
+    action: impl Fn(&mut AppUiState) + 'static,
+) -> El {
+    el().key(key)
+        .w_full()
+        .h(34.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(6.0)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .press_on_return()
+        .cursor(rune::Cursor::Pointer)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .on_press(move |s: &mut AppUiState| {
+            s.attach_menu_open = false;
+            action(s);
+        })
+        .child(icon(glyph, 16.0).color(t.text_secondary))
+        .child(
+            text(label)
+                .font(typo::UI)
+                .color(t.text)
+                .grow(1.0),
+        )
+}
+
+fn attach_menu(_s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let file_item = el()
+        .key("composer/attach-file")
+        .w_full()
+        .h(34.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(6.0)
+        .role("button")
+        .label("Attach file")
+        .focusable(true)
+        .press_on_return()
+        .cursor(rune::Cursor::Pointer)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .on_press_tx(|s: &mut AppUiState, tx| {
+            s.attach_menu_open = false;
+            open_attach_dialog(s, tx);
+        })
+        .child(icon(&glyphs::FILE, 16.0).color(t.text_secondary))
+        .child(
+            text("Attach file")
+                .font(typo::UI)
+                .color(t.text)
+                .grow(1.0),
+        );
+    col()
+        .key("composer/attach-menu-items")
+        .w_full()
+        .gap(2.0)
+        .child(file_item)
+        .child(rune::rule(1.0, t.separator))
+        .child(attach_menu_item(
+            t,
+            "composer/attach-poll",
+            "Poll",
+            &POLL_ICON,
+            open_poll_dialog,
+        ))
+        .child(attach_menu_item(
+            t,
+            "composer/attach-event",
+            "Event",
+            &glyphs::CALENDAR,
+            open_event_dialog,
+        ))
+        .child(attach_menu_item(
+            t,
+            "composer/attach-contact",
+            "Contact",
+            &PERSON_ICON,
+            open_contact_dialog,
+        ))
+}
+
+fn attach_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
+    let trigger = IconButton::new(&ATTACH_ICON)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Attach")
+        .pressed(s.attach_menu_open)
+        .on_press(|s: &mut AppUiState| {
+            s.attach_menu_open = !s.attach_menu_open;
+            if s.attach_menu_open {
+                s.emoji_picker_open = false;
+            }
+        })
+        .build(&t.kit)
+        .key(ATTACH_BUTTON_KEY);
+    let popover = Popover::new("composer/attach-menu")
+        .trigger(trigger)
+        .open(s.attach_menu_open)
+        .placement(Placement::TopStart)
+        .gutter(10.0)
+        .padding(4.0)
+        .width(210.0)
+        .label("Attach")
+        .on_close(|s: &mut AppUiState| s.attach_menu_open = false);
+    let popover = if s.attach_menu_open {
+        popover.child(attach_menu(s, t))
+    } else {
+        popover
+    };
+    popover.build(&t.kit, layer)
 }
 
 fn emoji_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
@@ -1120,6 +1236,47 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.state.pending_attachments.is_empty());
         assert!(!has_key(&rt, ATTACHMENTS_BAR_KEY));
+    }
+
+    #[test]
+    fn attach_menu_opens_creation_flows() {
+        let mut rt = runtime(state());
+        rt.click(ATTACH_BUTTON_KEY);
+        rt.frame(0.0);
+        assert!(rt.state.attach_menu_open);
+        for key in [
+            "composer/attach-file",
+            "composer/attach-poll",
+            "composer/attach-event",
+            "composer/attach-contact",
+        ] {
+            assert!(has_key(&rt, key), "missing {key}");
+        }
+        rt.click("composer/attach-poll");
+        rt.frame(0.0);
+        assert!(!rt.state.attach_menu_open);
+        assert!(rt.state.create_poll_dialog.is_some());
+
+        rt.update(|s, tx| {
+            assert!(crate::ui::root::close_topmost_overlay(s));
+            assert!(s.create_poll_dialog.is_none());
+            let _ = tx;
+        });
+        rt.frame(0.0);
+        rt.click(ATTACH_BUTTON_KEY);
+        rt.frame(0.0);
+        rt.click("composer/attach-event");
+        rt.frame(0.0);
+        assert!(rt.state.create_event_dialog.is_some());
+        rt.update(|s, _| {
+            assert!(crate::ui::root::close_topmost_overlay(s));
+        });
+        rt.frame(0.0);
+        rt.click(ATTACH_BUTTON_KEY);
+        rt.frame(0.0);
+        rt.click("composer/attach-contact");
+        rt.frame(0.0);
+        assert!(rt.state.create_contact_dialog.is_some());
     }
 
     #[test]

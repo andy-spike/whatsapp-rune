@@ -18,7 +18,7 @@ use crate::domain::{
     SearchHit, UserId,
 };
 
-const SCHEMA_VERSION: u32 = 11;
+const SCHEMA_VERSION: u32 = 12;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -73,6 +73,13 @@ CREATE INDEX messages_replies
 CREATE INDEX messages_starred
     ON messages (starred, timestamp DESC)
     WHERE starred = 1;
+
+CREATE TABLE message_secrets (
+    chat_id    TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    secret     BLOB NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+);
 
 CREATE TABLE message_reactions (
     chat_id     TEXT NOT NULL,
@@ -212,6 +219,9 @@ impl SqliteChatStore {
             if version < 11 {
                 migrate_v10_to_v11(&tx)?;
             }
+            if version < 12 {
+                migrate_v11_to_v12(&tx)?;
+            }
             if version < SCHEMA_VERSION {
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
@@ -340,6 +350,7 @@ impl ChatStore for SqliteChatStore {
                 "DELETE FROM pending_mutations WHERE chat_id = ?1",
                 [&chat.0],
             )?;
+            tx.execute("DELETE FROM message_secrets WHERE chat_id = ?1", [&chat.0])?;
             tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&chat.0])?;
             Ok(tx.execute("DELETE FROM chats WHERE id = ?1", [&chat.0])? > 0)
         })
@@ -421,6 +432,11 @@ impl ChatStore for SqliteChatStore {
                 "UPDATE pending_mutations SET author_id = ?2 WHERE author_id = ?1",
                 params![&from.0, &into.0],
             )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO message_secrets (chat_id, message_id, secret)
+                 SELECT ?2, message_id, secret FROM message_secrets WHERE chat_id = ?1",
+                params![&from.0, &into.0],
+            )?;
             let merged = merge_chat_summaries(old, existing_target, into, dup_unread);
             let upsert_sql = format!(
                 "INSERT OR REPLACE INTO chats ({CHAT_COLUMNS})
@@ -446,6 +462,7 @@ impl ChatStore for SqliteChatStore {
                     merged.last_media.map(MediaPreview::as_str),
                 ],
             )?;
+            tx.execute("DELETE FROM message_secrets WHERE chat_id = ?1", [&from.0])?;
             tx.execute("DELETE FROM message_reactions WHERE chat_id = ?1", [&from.0])?;
             tx.execute("DELETE FROM messages_fts WHERE chat_id = ?1", [&from.0])?;
             tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&from.0])?;
@@ -474,6 +491,10 @@ impl ChatStore for SqliteChatStore {
             for (row_id, msg_id) in &victims {
                 tx.execute(
                     "DELETE FROM message_reactions WHERE chat_id = ?1 AND message_id = ?2",
+                    [&chat.0, msg_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM message_secrets WHERE chat_id = ?1 AND message_id = ?2",
                     [&chat.0, msg_id],
                 )?;
                 tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
@@ -655,11 +676,17 @@ impl ChatStore for SqliteChatStore {
     }
 
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        let changed = self.conn().execute(
-            "DELETE FROM messages WHERE chat_id = ?1 AND id = ?2",
-            [&chat.0, &id.0],
-        )?;
-        Ok(changed > 0)
+        self.with_tx(|tx| {
+            tx.execute(
+                "DELETE FROM message_secrets WHERE chat_id = ?1 AND message_id = ?2",
+                [&chat.0, &id.0],
+            )?;
+            let changed = tx.execute(
+                "DELETE FROM messages WHERE chat_id = ?1 AND id = ?2",
+                [&chat.0, &id.0],
+            )?;
+            Ok(changed > 0)
+        })
     }
 
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
@@ -685,6 +712,44 @@ impl ChatStore for SqliteChatStore {
             tx.execute(
                 "UPDATE messages SET kind_json = ?2, edited = 1 WHERE row_id = ?1",
                 params![row_id, to_json(&kind)?],
+            )?;
+            reindex(tx, row_id, chat, id, &kind, deleted)?;
+            Ok(true)
+        })
+    }
+
+    fn update_message_kind(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        kind: &MessageKind,
+    ) -> Result<bool> {
+        self.with_tx(|tx| {
+            let stored: Option<(i64, bool)> = tx
+                .query_row(
+                    "SELECT row_id, deleted FROM messages WHERE chat_id = ?1 AND id = ?2",
+                    [&chat.0, &id.0],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((row_id, deleted)) = stored else {
+                return Ok(false);
+            };
+            let mut kind = kind.clone();
+            let media = take_media_columns(&mut kind);
+            tx.execute(
+                "UPDATE messages SET kind_json = ?2,
+                     media_local_path = COALESCE(?3, media_local_path),
+                     media_thumbnail_path = COALESCE(?4, media_thumbnail_path),
+                     media_status_json = COALESCE(?5, media_status_json)
+                 WHERE row_id = ?1",
+                params![
+                    row_id,
+                    to_json(&kind)?,
+                    path_text(media.local_path.as_deref())?,
+                    path_text(media.thumbnail_path.as_deref())?,
+                    media.status.as_ref().map(to_json).transpose()?,
+                ],
             )?;
             reindex(tx, row_id, chat, id, &kind, deleted)?;
             Ok(true)
@@ -861,6 +926,27 @@ impl ChatStore for SqliteChatStore {
             )
             .optional()?;
         Ok(raw.flatten())
+    }
+
+    fn set_message_secret(&self, chat: &ChatId, id: &MessageId, secret: &[u8]) -> Result<bool> {
+        let changed = self.conn().execute(
+            "INSERT INTO message_secrets (chat_id, message_id, secret) VALUES (?1, ?2, ?3)
+             ON CONFLICT (chat_id, message_id) DO UPDATE SET secret = excluded.secret",
+            params![&chat.0, &id.0, secret],
+        )?;
+        Ok(changed > 0)
+    }
+
+    fn get_message_secret(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>> {
+        let secret: Option<Vec<u8>> = self
+            .conn()
+            .query_row(
+                "SELECT secret FROM message_secrets WHERE chat_id = ?1 AND message_id = ?2",
+                [&chat.0, &id.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(secret)
     }
 
     fn upsert_lid_pn(&self, lid: &str, pn: &str) -> Result<()> {
@@ -1269,6 +1355,7 @@ impl ChatStore for SqliteChatStore {
         self.with_tx(|tx| {
             tx.execute_batch(
                 "DELETE FROM message_reactions;
+                 DELETE FROM message_secrets;
                  DELETE FROM messages;
                  DELETE FROM messages_fts;
                  DELETE FROM chats;
@@ -1452,6 +1539,18 @@ fn migrate_v9_to_v10(tx: &Transaction<'_>) -> Result<()> {
     if !has_column {
         tx.execute_batch("ALTER TABLE messages ADD COLUMN mentions_json TEXT;")?;
     }
+    Ok(())
+}
+
+fn migrate_v11_to_v12(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS message_secrets (
+             chat_id    TEXT NOT NULL,
+             message_id TEXT NOT NULL,
+             secret     BLOB NOT NULL,
+             PRIMARY KEY (chat_id, message_id)
+         );",
+    )?;
     Ok(())
 }
 
@@ -1724,6 +1823,11 @@ fn apply_body_edit(kind: &mut MessageKind, body: &str) -> bool {
         }
         MessageKind::Audio { .. }
         | MessageKind::Sticker { .. }
+        | MessageKind::Poll { .. }
+        | MessageKind::Event { .. }
+        | MessageKind::Location { .. }
+        | MessageKind::ContactCard { .. }
+        | MessageKind::GroupInvite { .. }
         | MessageKind::System(_)
         | MessageKind::Unavailable => false,
     }
@@ -4082,5 +4186,105 @@ mod tests {
         let wired = store.get_message(&cid, &m("wired")).unwrap().unwrap();
         assert_eq!(wired.timestamp, 95);
         assert!(store.get_message(&cid, &m("missing")).unwrap().is_none());
+    }
+
+    #[test]
+    fn migrate_v11_to_v12_creates_message_secrets_and_preserves_messages() {
+        let dir = std::env::temp_dir().join(format!("wr-mig-v12-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        {
+            let store = SqliteChatStore::open(&path).unwrap();
+            store.upsert_chat(&chat("c", 9)).unwrap();
+            store.upsert_message(&text("m1", 10, "keep me")).unwrap();
+            let conn = store.conn();
+            conn.execute_batch(
+                "DROP TABLE message_secrets;
+                 PRAGMA user_version = 11;",
+            )
+            .unwrap();
+        }
+        let reopened = SqliteChatStore::open(&path).unwrap();
+        let version: u32 = reopened
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(reopened.get_message(&c(), &m("m1")).unwrap().unwrap().kind, MessageKind::Text("keep me".into()));
+        let secret = vec![7u8; 32];
+        assert!(reopened.set_message_secret(&c(), &m("m1"), &secret).unwrap());
+        assert_eq!(reopened.get_message_secret(&c(), &m("m1")).unwrap(), Some(secret));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn message_secrets_follow_merge_and_disappear_on_delete_and_wipe() {
+        let store = store();
+        let secret = vec![9u8; 32];
+        store.upsert_chat(&chat("c", 1)).unwrap();
+        store.upsert_message(&text("m1", 1, "hello")).unwrap();
+        assert!(store.set_message_secret(&c(), &m("m1"), &secret).unwrap());
+        assert_eq!(store.get_message_secret(&c(), &m("m1")).unwrap(), Some(secret.clone()));
+        assert!(store.set_message_secret(&c(), &m("m1"), &[1u8; 32]).unwrap());
+        assert_eq!(store.get_message_secret(&c(), &m("m1")).unwrap(), Some(vec![1u8; 32]));
+
+        assert!(store.delete_chat(&c()).unwrap());
+        assert_eq!(store.get_message_secret(&c(), &m("m1")).unwrap(), None);
+
+        let from = ChatId::new("from");
+        let into = ChatId::new("into");
+        let mut from_chat = chat("from", 5);
+        from_chat.id = from.clone();
+        let mut into_chat = chat("into", 1);
+        into_chat.id = into.clone();
+        store.upsert_chat(&from_chat).unwrap();
+        store.upsert_chat(&into_chat).unwrap();
+        let mut message = text("m2", 5, "move me");
+        message.chat_id = from.clone();
+        store.upsert_message(&message).unwrap();
+        store.set_message_secret(&from, &m("m2"), &secret).unwrap();
+        assert!(store.merge_chat_atomic(&from, &into).unwrap().is_some());
+        assert_eq!(store.get_message_secret(&from, &m("m2")).unwrap(), None);
+        assert_eq!(store.get_message_secret(&into, &m("m2")).unwrap(), Some(secret.clone()));
+
+        store.set_message_secret(&into, &m("m2"), &secret).unwrap();
+        store.clear_account_data().unwrap();
+        assert_eq!(store.get_message_secret(&into, &m("m2")).unwrap(), None);
+        assert_eq!(count(&store, "message_secrets"), 0);
+    }
+
+    #[test]
+    fn update_message_kind_persists_poll_votes_without_touching_media_columns() {
+        let store = store();
+        store.upsert_chat(&chat("c", 1)).unwrap();
+        let mut item = text("p1", 1, "placeholder");
+        item.kind = MessageKind::Poll {
+            question: "Lunch?".into(),
+            options: vec![
+                crate::domain::PollOption { name: "Yes".into() },
+                crate::domain::PollOption { name: "No".into() },
+            ],
+            selectable_count: 1,
+            is_quiz: false,
+            correct_option: None,
+            votes: vec![],
+        };
+        store.upsert_message(&item).unwrap();
+        let mut updated = item.kind.clone();
+        assert!(updated.apply_poll_vote(crate::domain::PollVote {
+            voter_id: crate::domain::UserId::new("bob"),
+            voter_name: Some("Bob".into()),
+            selected: vec!["Yes".into()],
+            timestamp: 42,
+        }));
+        assert!(store.update_message_kind(&c(), &m("p1"), &updated).unwrap());
+        assert!(!store.update_message_kind(&c(), &m("missing"), &updated).unwrap());
+        let saved = store.get_message(&c(), &m("p1")).unwrap().unwrap();
+        assert_eq!(saved.kind, updated);
+        let MessageKind::Poll { votes, .. } = &saved.kind else {
+            panic!("expected poll");
+        };
+        assert_eq!(votes.len(), 1);
+        assert_eq!(votes[0].selected, vec!["Yes".to_owned()]);
     }
 }

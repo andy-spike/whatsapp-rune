@@ -749,6 +749,10 @@ fn message_row_version(
     ctx.own.hash(&mut h);
     (s.highlighted_message.as_ref() == Some(&msg.id)).hash(&mut h);
     (s.highlight_fading.as_ref() == Some(&msg.id)).hash(&mut h);
+    s.poll_votes_open
+        .contains(&(msg.chat_id.clone(), msg.id.clone()))
+        .hash(&mut h);
+    s.own_user_id.hash(&mut h);
     s.reaction_picker_for
         .as_ref()
         .is_some_and(|(c, i)| c == &msg.chat_id && i == &msg.id)
@@ -848,6 +852,97 @@ fn hash_message_kind(kind: &MessageKind, h: &mut impl Hasher) {
             5u8.hash(h);
             hash_media_meta(media, h);
             sound.hash(h);
+        }
+        MessageKind::Poll {
+            question,
+            options,
+            selectable_count,
+            is_quiz,
+            correct_option,
+            votes,
+        } => {
+            8u8.hash(h);
+            question.hash(h);
+            for option in options {
+                option.name.hash(h);
+            }
+            selectable_count.hash(h);
+            is_quiz.hash(h);
+            correct_option.hash(h);
+            for vote in votes {
+                vote.voter_id.hash(h);
+                vote.voter_name.hash(h);
+                for selected in &vote.selected {
+                    selected.hash(h);
+                }
+                vote.timestamp.hash(h);
+            }
+        }
+        MessageKind::Event {
+            name,
+            description,
+            start_time,
+            end_time,
+            location_name,
+            location_address,
+            join_link,
+            canceled,
+            extra_guests_allowed,
+            responses,
+        } => {
+            9u8.hash(h);
+            name.hash(h);
+            description.hash(h);
+            start_time.hash(h);
+            end_time.hash(h);
+            location_name.hash(h);
+            location_address.hash(h);
+            join_link.hash(h);
+            canceled.hash(h);
+            extra_guests_allowed.hash(h);
+            for response in responses {
+                response.user_id.hash(h);
+                response.user_name.hash(h);
+                response.status.hash(h);
+                response.extra_guests.hash(h);
+                response.timestamp.hash(h);
+            }
+        }
+        MessageKind::Location {
+            latitude,
+            longitude,
+            name,
+            address,
+            live,
+        } => {
+            10u8.hash(h);
+            latitude.to_bits().hash(h);
+            longitude.to_bits().hash(h);
+            name.hash(h);
+            address.hash(h);
+            live.hash(h);
+        }
+        MessageKind::ContactCard { contacts } => {
+            11u8.hash(h);
+            for contact in contacts {
+                contact.display_name.hash(h);
+                contact.vcard.hash(h);
+                contact.phones.hash(h);
+            }
+        }
+        MessageKind::GroupInvite {
+            group_jid,
+            group_name,
+            invite_code,
+            expiration,
+            caption,
+        } => {
+            12u8.hash(h);
+            group_jid.hash(h);
+            group_name.hash(h);
+            invite_code.hash(h);
+            expiration.hash(h);
+            caption.hash(h);
         }
         MessageKind::System(body) => {
             6u8.hash(h);

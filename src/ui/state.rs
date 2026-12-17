@@ -138,6 +138,28 @@ pub struct ForwardDialogState {
     pub selected: HashSet<ChatId>,
 }
 
+pub struct PollDialogState {
+    pub question: TextEdit,
+    pub options: Vec<TextEdit>,
+    pub multiple: bool,
+    pub is_quiz: bool,
+    pub correct_option: Option<usize>,
+}
+
+pub struct EventDialogState {
+    pub name: TextEdit,
+    pub description: TextEdit,
+    pub start: TextEdit,
+    pub end: TextEdit,
+    pub location: TextEdit,
+    pub join_link: TextEdit,
+}
+
+pub struct ContactDialogState {
+    pub display_name: TextEdit,
+    pub phone: TextEdit,
+}
+
 #[derive(Default)]
 pub struct ChatSearchState {
     pub open: bool,
@@ -200,6 +222,11 @@ pub struct AppUiState {
     pub stashed_draft_for_edit: Option<String>,
     pub stashed_reply_for_edit: Option<QuotedMessage>,
     pub pending_attachments: Vec<PendingAttachment>,
+    pub attach_menu_open: bool,
+    pub poll_votes_open: HashSet<(ChatId, MessageId)>,
+    pub create_poll_dialog: Option<PollDialogState>,
+    pub create_event_dialog: Option<EventDialogState>,
+    pub create_contact_dialog: Option<ContactDialogState>,
     pub last_send_clock: Option<f64>,
     pub drafts: HashMap<ChatId, String>,
     pub reply_to: Option<QuotedMessage>,
@@ -319,6 +346,11 @@ impl Default for AppUiState {
             stashed_draft_for_edit: None,
             stashed_reply_for_edit: None,
             pending_attachments: Vec::new(),
+            attach_menu_open: false,
+            poll_votes_open: HashSet::new(),
+            create_poll_dialog: None,
+            create_event_dialog: None,
+            create_contact_dialog: None,
             last_send_clock: None,
             drafts: HashMap::new(),
             reply_to: None,
@@ -729,6 +761,16 @@ impl AppUiState {
             || self.confirm_delete_for_everyone.is_some()
             || self.forward_dialog.is_some()
             || self.lightbox.is_some()
+            || self.create_poll_dialog.is_some()
+            || self.create_event_dialog.is_some()
+            || self.create_contact_dialog.is_some()
+    }
+
+    pub fn toggle_poll_votes(&mut self, chat: &ChatId, message_id: &MessageId) {
+        let key = (chat.clone(), message_id.clone());
+        if !self.poll_votes_open.remove(&key) {
+            self.poll_votes_open.insert(key);
+        }
     }
 
     pub fn open_new_chat(&mut self) {
@@ -816,6 +858,11 @@ impl AppUiState {
         self.reply_to = None;
         self.editing_message = None;
         self.emoji_picker_open = false;
+        self.attach_menu_open = false;
+        self.poll_votes_open.clear();
+        self.create_poll_dialog = None;
+        self.create_event_dialog = None;
+        self.create_contact_dialog = None;
         self.composer_mentions.clear();
         self.mention_index = 0;
         self.mention_dismissed = None;
@@ -1444,6 +1491,10 @@ impl AppUiState {
                 true
             }
             BackendEvent::Notify(_) => false,
+            BackendEvent::Toast { message, is_error } => {
+                self.push_toast(message, is_error);
+                true
+            }
             BackendEvent::Error { chat: _, message } => {
                 self.push_toast(message, true);
                 true
@@ -1539,6 +1590,18 @@ impl AppUiState {
                 && c == &from
             {
                 *c = into_id.clone();
+            }
+        }
+        if self.poll_votes_open.iter().any(|(chat, _)| chat == &from) {
+            let moved: Vec<MessageId> = self
+                .poll_votes_open
+                .iter()
+                .filter(|(chat, _)| chat == &from)
+                .map(|(_, id)| id.clone())
+                .collect();
+            for id in moved {
+                self.poll_votes_open.remove(&(from.clone(), id.clone()));
+                self.poll_votes_open.insert((into_id.clone(), id));
             }
         }
         if let Some(menu) = self.context_menu.as_mut() {
@@ -1640,6 +1703,7 @@ impl AppUiState {
         self.fetching_remote_history.remove(&chat_id);
         self.remote_history_exhausted.remove(&chat_id);
         self.drafts.remove(&chat_id);
+        self.poll_votes_open.retain(|(chat, _)| chat != &chat_id);
         if self
             .reaction_picker_for
             .as_ref()

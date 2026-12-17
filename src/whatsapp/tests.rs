@@ -23,6 +23,7 @@ struct Data {
     chats: BTreeMap<ChatId, ChatSummary>,
     messages: BTreeMap<Key, MessageItem>,
     raw: HashMap<Key, Vec<u8>>,
+    message_secrets: HashMap<Key, Vec<u8>>,
     lid_pn: HashMap<String, String>,
     wire_senders: HashMap<Key, String>,
     contacts: HashMap<UserId, ContactInfo>,
@@ -76,6 +77,7 @@ impl ChatStore for MemStore {
     fn delete_chat(&self, chat: &ChatId) -> Result<bool> {
         let mut data = self.data();
         data.messages.retain(|k, _| &k.0 != chat);
+        data.message_secrets.retain(|k, _| &k.0 != chat);
         data.wire_senders.retain(|k, _| &k.0 != chat);
         data.pending_mutations.retain(|m| &m.chat_id != chat);
         Ok(data.chats.remove(chat).is_some())
@@ -96,6 +98,16 @@ impl ChatStore for MemStore {
             if mutation.author_id.as_str() == from.as_str() {
                 mutation.author_id = UserId::new(into.as_str());
             }
+        }
+        let moved_secrets: Vec<(MessageId, Vec<u8>)> = data
+            .message_secrets
+            .iter()
+            .filter(|((c, _), _)| c == from)
+            .map(|((_, id), secret)| (id.clone(), secret.clone()))
+            .collect();
+        data.message_secrets.retain(|(c, _), _| c != from);
+        for (id, secret) in moved_secrets {
+            data.message_secrets.insert((into.clone(), id), secret);
         }
         let keys: Vec<(ChatId, MessageId)> = data
             .messages
@@ -287,6 +299,14 @@ impl ChatStore for MemStore {
             m.edited = true;
         })
     }
+    fn update_message_kind(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        kind: &MessageKind,
+    ) -> Result<bool> {
+        self.message(chat, id, |message| message.kind = kind.clone())
+    }
     fn set_message_timestamp(&self, chat: &ChatId, id: &MessageId, timestamp: i64) -> Result<bool> {
         self.message(chat, id, |m| m.timestamp = timestamp)
     }
@@ -388,6 +408,19 @@ impl ChatStore for MemStore {
     }
     fn get_raw_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>> {
         Ok(self.data().raw.get(&(chat.clone(), id.clone())).cloned())
+    }
+    fn set_message_secret(&self, chat: &ChatId, id: &MessageId, secret: &[u8]) -> Result<bool> {
+        self.data()
+            .message_secrets
+            .insert((chat.clone(), id.clone()), secret.to_vec());
+        Ok(true)
+    }
+    fn get_message_secret(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .data()
+            .message_secrets
+            .get(&(chat.clone(), id.clone()))
+            .cloned())
     }
     fn upsert_lid_pn(&self, lid: &str, pn: &str) -> Result<()> {
         self.data().lid_pn.insert(lid.to_owned(), pn.to_owned());
@@ -635,6 +668,101 @@ fn reaction(id: &str, emoji: &str) -> wa::Message {
     reaction.text = Some(emoji.into());
     let mut message = wa::Message::default();
     message.reaction_message = MessageField::some(reaction);
+    message
+}
+
+fn from<'a>(id: &'a str, chat: &'a str, sender: &'a str) -> Incoming<'a> {
+    Incoming {
+        id,
+        chat,
+        sender,
+        sender_alt: None,
+        from_me: false,
+    }
+}
+
+fn poll_message(secret: &[u8; 32]) -> wa::Message {
+    let mut option_yes = wa::message::poll_creation_message::Option::default();
+    option_yes.option_name = Some("Yes".into());
+    let mut option_no = wa::message::poll_creation_message::Option::default();
+    option_no.option_name = Some("No".into());
+    let mut poll = wa::message::PollCreationMessage::default();
+    poll.name = Some("Lunch?".into());
+    poll.options = vec![option_yes, option_no];
+    poll.selectable_options_count = Some(1);
+    let mut message = wa::Message::default();
+    message.poll_creation_message_v3 = MessageField::some(poll);
+    let mut context = wa::MessageContextInfo::default();
+    context.message_secret = Some(secret.to_vec());
+    message.message_context_info = MessageField::some(context);
+    message
+}
+
+fn poll_update(
+    target: &str,
+    secret: &[u8; 32],
+    creator: &str,
+    voter: &str,
+    selected: &[&str],
+) -> wa::Message {
+    let hashes: Vec<Vec<u8>> = selected
+        .iter()
+        .map(|name| whatsapp_rust::wacore::poll::compute_option_hash(name).to_vec())
+        .collect();
+    let (enc, iv) = whatsapp_rust::wacore::poll::encrypt_poll_vote_with_secret(
+        &hashes, secret, target, creator, voter,
+    )
+    .unwrap();
+    let mut update = wa::message::PollUpdateMessage::default();
+    update.poll_creation_message_key = key(target);
+    let mut vote = wa::message::PollEncValue::default();
+    vote.enc_payload = Some(enc);
+    vote.enc_iv = Some(iv.to_vec());
+    update.vote = MessageField::some(vote);
+    let mut message = wa::Message::default();
+    message.poll_update_message = MessageField::some(update);
+    message
+}
+
+fn event_message(secret: &[u8; 32]) -> wa::Message {
+    let mut event = wa::message::EventMessage::default();
+    event.name = Some("Launch".into());
+    event.start_time = Some(1_700_000_000);
+    let mut message = wa::Message::default();
+    message.event_message = MessageField::some(event);
+    let mut context = wa::MessageContextInfo::default();
+    context.message_secret = Some(secret.to_vec());
+    message.message_context_info = MessageField::some(context);
+    message
+}
+
+fn event_response(
+    target: &str,
+    secret: &[u8; 32],
+    creator: &str,
+    responder: &str,
+    response: wa::message::event_response_message::EventResponseType,
+    timestamp_ms: i64,
+    guests: i32,
+) -> wa::Message {
+    let mut payload = wa::message::EventResponseMessage::default();
+    payload.response = Some(response);
+    payload.timestamp_ms = Some(timestamp_ms);
+    payload.extra_guest_count = Some(guests);
+    let (enc, iv) = whatsapp_rust::wacore::event::encrypt_event_response_with_secret(
+        &payload,
+        secret,
+        target,
+        creator,
+        responder,
+    )
+    .unwrap();
+    let mut outer = wa::message::EncEventResponseMessage::default();
+    outer.event_creation_message_key = key(target);
+    outer.enc_payload = Some(enc);
+    outer.enc_iv = Some(iv.to_vec());
+    let mut message = wa::Message::default();
+    message.enc_event_response_message = MessageField::some(outer);
     message
 }
 
@@ -2279,4 +2407,183 @@ fn outgoing_mentions_reach_the_wire_and_the_local_copy() {
 
     let plain = outgoing::text(&rig.core, &chat, "hi".into(), None, Vec::new()).unwrap();
     assert!(plain.message.context_info().is_none());
+}
+
+#[test]
+fn poll_votes_decrypt_and_last_vote_wins_and_pending_votes_apply() {
+    let rig = Rig::new();
+    let secret = [0x44u8; 32];
+    rig.receive(from("POLL1", GROUP, ANA), poll_message(&secret));
+    let group = ChatId::new(GROUP);
+    assert_eq!(
+        rig.store
+            .get_message_secret(&group, &MessageId::new("POLL1"))
+            .unwrap(),
+        Some(secret.to_vec())
+    );
+    let stored = rig.stored(GROUP, "POLL1").unwrap();
+    assert!(matches!(
+        &stored.kind,
+        MessageKind::Poll { question, options, votes, .. }
+            if question == "Lunch?"
+                && options.len() == 2
+                && votes.is_empty()
+    ));
+
+    rig.receive(
+        from("V1", GROUP, BOB),
+        poll_update("POLL1", &secret, ANA, BOB, &["Yes"]),
+    );
+    let stored = rig.stored(GROUP, "POLL1").unwrap();
+    let MessageKind::Poll { votes, .. } = &stored.kind else {
+        panic!("poll");
+    };
+    assert_eq!(votes.len(), 1);
+    assert_eq!(votes[0].voter_id, UserId::new(BOB));
+    assert_eq!(votes[0].voter_name.as_deref(), Some("Ana"));
+    assert_eq!(votes[0].selected, vec!["Yes".to_owned()]);
+
+    rig.receive(
+        from("V2", GROUP, BOB),
+        poll_update("POLL1", &secret, ANA, BOB, &["No"]),
+    );
+    let stored = rig.stored(GROUP, "POLL1").unwrap();
+    let MessageKind::Poll { votes, .. } = &stored.kind else {
+        panic!("poll");
+    };
+    assert_eq!(votes.len(), 1);
+    assert_eq!(votes[0].selected, vec!["No".to_owned()]);
+
+    rig.receive(
+        from("V3", GROUP, BOB),
+        poll_update("POLL1", &secret, ANA, BOB, &[]),
+    );
+    let stored = rig.stored(GROUP, "POLL1").unwrap();
+    assert!(matches!(&stored.kind, MessageKind::Poll { votes, .. } if votes.is_empty()));
+
+    rig.receive(
+        from("V-PENDING", GROUP, BOB),
+        poll_update("POLL2", &secret, ANA, BOB, &["Yes"]),
+    );
+    assert!(rig.stored(GROUP, "POLL2").is_none());
+    assert_eq!(rig.store.data().pending_mutations.len(), 1);
+    rig.receive(from("POLL2", GROUP, ANA), poll_message(&secret));
+    let stored = rig.stored(GROUP, "POLL2").unwrap();
+    let MessageKind::Poll { votes, .. } = &stored.kind else {
+        panic!("poll");
+    };
+    assert_eq!(votes.len(), 1);
+    assert_eq!(votes[0].voter_id, UserId::new(BOB));
+    assert!(rig.store.data().pending_mutations.is_empty());
+}
+
+#[test]
+fn event_responses_decrypt_and_last_response_wins_and_pending_applies() {
+    use wa::message::event_response_message::EventResponseType;
+    let rig = Rig::new();
+    let secret = [0x66u8; 32];
+    rig.receive(from("EV1", GROUP, ANA), event_message(&secret));
+    let group = ChatId::new(GROUP);
+    assert_eq!(
+        rig.store
+            .get_message_secret(&group, &MessageId::new("EV1"))
+            .unwrap(),
+        Some(secret.to_vec())
+    );
+    rig.receive(
+        from("R1", GROUP, BOB),
+        event_response(
+            "EV1",
+            &secret,
+            ANA,
+            BOB,
+            EventResponseType::Going,
+            1_700_000_000_000,
+            2,
+        ),
+    );
+    let stored = rig.stored(GROUP, "EV1").unwrap();
+    let MessageKind::Event { responses, .. } = &stored.kind else {
+        panic!("event");
+    };
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0].user_id, UserId::new(BOB));
+    assert_eq!(responses[0].status, EventRsvpStatus::Going);
+    assert_eq!(responses[0].extra_guests, 2);
+    assert_eq!(responses[0].timestamp, 1_700_000_000);
+
+    rig.receive(
+        from("R2", GROUP, BOB),
+        event_response(
+            "EV1",
+            &secret,
+            ANA,
+            BOB,
+            EventResponseType::Maybe,
+            1_700_000_010_000,
+            0,
+        ),
+    );
+    let stored = rig.stored(GROUP, "EV1").unwrap();
+    let MessageKind::Event { responses, .. } = &stored.kind else {
+        panic!("event");
+    };
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0].status, EventRsvpStatus::Maybe);
+    assert_eq!(responses[0].timestamp, 1_700_000_010);
+
+    rig.receive(
+        from("R-PENDING", GROUP, BOB),
+        event_response(
+            "EV2",
+            &secret,
+            ANA,
+            BOB,
+            EventResponseType::NotGoing,
+            1_700_000_020_000,
+            0,
+        ),
+    );
+    assert!(rig.stored(GROUP, "EV2").is_none());
+    rig.receive(from("EV2", GROUP, ANA), event_message(&secret));
+    let stored = rig.stored(GROUP, "EV2").unwrap();
+    let MessageKind::Event { responses, .. } = &stored.kind else {
+        panic!("event");
+    };
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0].status, EventRsvpStatus::NotGoing);
+    assert!(rig.store.data().pending_mutations.is_empty());
+}
+
+#[test]
+fn outgoing_contact_card_builds_vcard_and_saves_locally() {
+    let rig = Rig::new();
+    let chat = ChatId::new(ANA);
+    let delivery = outgoing::contact_card(
+        &rig.core,
+        &chat,
+        "Ada Lovelace".into(),
+        "+1 (555) 123-4567".into(),
+    )
+    .unwrap();
+    let contact_message = delivery
+        .message
+        .contact_message
+        .as_option()
+        .expect("contact message");
+    assert_eq!(contact_message.display_name.as_deref(), Some("Ada Lovelace"));
+    assert!(
+        contact_message
+            .vcard
+            .as_deref()
+            .is_some_and(|vcard| vcard.contains("VERSION:3.0")
+                && vcard.contains("TEL;TYPE=CELL:+15551234567"))
+    );
+    let stored = rig.stored(ANA, delivery.id.as_str()).unwrap();
+    let MessageKind::ContactCard { contacts } = &stored.kind else {
+        panic!("contact card");
+    };
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].display_name, "Ada Lovelace");
+    assert_eq!(contacts[0].phones, vec!["15551234567"]);
 }

@@ -37,6 +37,21 @@ impl LidMap {
         self.pn_by_lid.get(lid).map(String::as_str)
     }
 
+    pub fn swap(&self, jid: &str) -> Option<String> {
+        let parsed = parse(jid)?;
+        let own = parsed.to_non_ad_string();
+        if parsed.is_lid() {
+            self.pn_by_lid.get(&own).cloned()
+        } else if parsed.is_pn() {
+            self.pn_by_lid
+                .iter()
+                .find(|(_, pn)| *pn == &own)
+                .map(|(lid, _)| lid.clone())
+        } else {
+            None
+        }
+    }
+
     pub fn clear(&mut self) {
         self.pn_by_lid.clear();
     }

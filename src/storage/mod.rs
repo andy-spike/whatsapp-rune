@@ -32,6 +32,16 @@ pub enum PendingMutationKind {
     Edit { body: String },
     Revoke { admin: bool },
     React { emoji: String },
+    PollVote {
+        enc_payload: Vec<u8>,
+        enc_iv: Vec<u8>,
+        voter_wire: String,
+    },
+    EventResponse {
+        enc_payload: Vec<u8>,
+        enc_iv: Vec<u8>,
+        responder_wire: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,6 +219,12 @@ pub trait ChatStore: Send + Sync {
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool>;
+    fn update_message_kind(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        kind: &crate::domain::MessageKind,
+    ) -> Result<bool>;
     fn set_message_timestamp(&self, chat: &ChatId, id: &MessageId, timestamp: i64) -> Result<bool>;
     fn update_receipt(&self, chat: &ChatId, id: &MessageId, receipt: ReceiptState) -> Result<bool>;
     fn set_receipt_failed(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
@@ -234,6 +250,8 @@ pub trait ChatStore: Send + Sync {
     fn set_starred(&self, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool>;
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool>;
     fn get_raw_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>>;
+    fn set_message_secret(&self, chat: &ChatId, id: &MessageId, secret: &[u8]) -> Result<bool>;
+    fn get_message_secret(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>>;
     fn upsert_lid_pn(&self, lid: &str, pn: &str) -> Result<()> {
         let _ = (lid, pn);
         Ok(())

@@ -5,8 +5,8 @@ use crate::domain::{AppSettings, AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::state::AppUiState;
 use crate::ui::{
-    chat, composer, contacts, info_drawer, linking, media, menus, search, settings, sidebar,
-    starred,
+    chat, composer, contacts, info_drawer, linking, media, menus, rich_cards, search, settings,
+    sidebar, starred,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -150,6 +150,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     starred::starred_overlay(s, t, &mut layer);
     let (win_w, win_h) = cx.window_size();
     media::lightbox_overlay(s, t, [win_w, win_h], &mut layer);
+    rich_cards::overlays(s, t, &mut layer);
 
     col()
         .key("root")
@@ -282,8 +283,16 @@ fn toggle_switcher(s: &mut AppUiState) {
 }
 
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
-    if s.lightbox.is_some() {
+    if s.create_poll_dialog.is_some() {
+        rich_cards::close_poll_dialog(s);
+    } else if s.create_event_dialog.is_some() {
+        rich_cards::close_event_dialog(s);
+    } else if s.create_contact_dialog.is_some() {
+        rich_cards::close_contact_dialog(s);
+    } else if s.lightbox.is_some() {
         media::close_lightbox(s);
+    } else if s.attach_menu_open {
+        s.attach_menu_open = false;
     } else if s.new_chat_open {
         contacts::close_new_chat(s);
     } else if s.starred_open {
@@ -634,6 +643,30 @@ mod tests {
             "chat pane crushed to {} px",
             chat_pane.rect[2]
         );
+    }
+
+    #[test]
+    fn escape_dismisses_creation_dialogs_and_attach_menu() {
+        let mut s = linked();
+        s.active_chat = Some(ChatId::new("1@s.whatsapp.net"));
+        s.attach_menu_open = true;
+        assert!(close_topmost_overlay(&mut s));
+        assert!(!s.attach_menu_open);
+
+        rich_cards::open_poll_dialog(&mut s);
+        assert!(s.create_poll_dialog.is_some());
+        assert!(close_topmost_overlay(&mut s));
+        assert!(s.create_poll_dialog.is_none());
+
+        rich_cards::open_event_dialog(&mut s);
+        assert!(s.create_event_dialog.is_some());
+        assert!(close_topmost_overlay(&mut s));
+        assert!(s.create_event_dialog.is_none());
+
+        rich_cards::open_contact_dialog(&mut s);
+        assert!(s.create_contact_dialog.is_some());
+        assert!(close_topmost_overlay(&mut s));
+        assert!(s.create_contact_dialog.is_none());
     }
 
     #[test]

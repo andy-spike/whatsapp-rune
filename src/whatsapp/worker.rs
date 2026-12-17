@@ -1240,6 +1240,91 @@ impl Worker {
             UiCommand::RetrySend { chat, message_id } => {
                 self.prepare_then_send(outgoing::retry(core, client, chat, message_id));
             }
+            UiCommand::CreatePoll {
+                chat,
+                question,
+                options,
+                selectable_count,
+                correct_option,
+            } => {
+                self.tasks.spawn(actions::create_poll(
+                    core,
+                    client,
+                    chat,
+                    question,
+                    options,
+                    selectable_count,
+                    correct_option,
+                ));
+            }
+            UiCommand::VotePoll {
+                chat,
+                message_id,
+                selected_options,
+            } => {
+                self.tasks.spawn(actions::vote_poll(
+                    core,
+                    client,
+                    chat,
+                    message_id,
+                    selected_options,
+                ));
+            }
+            UiCommand::CreateEvent {
+                chat,
+                name,
+                description,
+                start_time,
+                end_time,
+                location_name,
+                join_link,
+            } => {
+                self.tasks.spawn(actions::create_event(
+                    core,
+                    client,
+                    chat,
+                    name,
+                    description,
+                    start_time,
+                    end_time,
+                    location_name,
+                    join_link,
+                ));
+            }
+            UiCommand::RespondEvent {
+                chat,
+                message_id,
+                status,
+            } => {
+                self.tasks.spawn(actions::respond_event(
+                    core, client, chat, message_id, status,
+                ));
+            }
+            UiCommand::SendContactCard {
+                chat,
+                display_name,
+                phone,
+            } => {
+                let delivery = outgoing::contact_card(&core, &chat, display_name, phone);
+                self.send(delivery);
+            }
+            UiCommand::JoinGroupInvite {
+                chat,
+                message_id,
+                group_jid,
+                invite_code,
+                expiration,
+            } => {
+                self.tasks.spawn(actions::join_group_invite(
+                    core,
+                    client,
+                    chat,
+                    message_id,
+                    group_jid,
+                    invite_code,
+                    expiration,
+                ));
+            }
             UiCommand::React {
                 chat,
                 message_id,

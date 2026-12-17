@@ -150,6 +150,109 @@ pub struct MessageCursor {
     pub id: MessageId,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollOption {
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollVote {
+    pub voter_id: UserId,
+    #[serde(default)]
+    pub voter_name: Option<String>,
+    #[serde(default)]
+    pub selected: Vec<String>,
+    pub timestamp: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EventRsvpStatus {
+    Going,
+    NotGoing,
+    Maybe,
+}
+
+impl EventRsvpStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Going => "Going",
+            Self::NotGoing => "Can't go",
+            Self::Maybe => "Maybe",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventRsvp {
+    pub user_id: UserId,
+    #[serde(default)]
+    pub user_name: Option<String>,
+    pub status: EventRsvpStatus,
+    #[serde(default)]
+    pub extra_guests: u32,
+    pub timestamp: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedContact {
+    pub display_name: String,
+    pub vcard: String,
+    #[serde(default)]
+    pub phones: Vec<String>,
+}
+
+impl SharedContact {
+    pub fn new(display_name: impl Into<String>, vcard: impl Into<String>) -> Self {
+        let vcard = vcard.into();
+        let phones = extract_vcard_phones(&vcard);
+        Self {
+            display_name: display_name.into(),
+            vcard,
+            phones,
+        }
+    }
+}
+
+pub fn extract_vcard_phones(vcard: &str) -> Vec<String> {
+    let mut unfolded: Vec<String> = Vec::new();
+    for line in vcard.lines() {
+        if let Some(last) = unfolded.last_mut()
+            && let Some(continuation) = line.strip_prefix([' ', '\t'])
+        {
+            last.push_str(continuation);
+            continue;
+        }
+        unfolded.push(line.to_owned());
+    }
+    let mut phones = Vec::new();
+    for line in unfolded {
+        let Some((meta, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = meta
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !name.eq_ignore_ascii_case("TEL") {
+            continue;
+        }
+        let mut value = value.trim();
+        if value.len() >= 4 && value.as_bytes()[..4].eq_ignore_ascii_case(b"tel:") {
+            value = &value[4..];
+        }
+        let value = value.split(';').next().unwrap_or(value);
+        let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+        if !digits.is_empty() && !phones.contains(&digits) {
+            phones.push(digits);
+        }
+    }
+    phones
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum MessageKind {
     Text(String),
@@ -178,6 +281,63 @@ pub enum MessageKind {
         #[serde(default)]
         sound: Option<StickerSound>,
     },
+    Poll {
+        question: String,
+        #[serde(default)]
+        options: Vec<PollOption>,
+        #[serde(default)]
+        selectable_count: u32,
+        #[serde(default)]
+        is_quiz: bool,
+        #[serde(default)]
+        correct_option: Option<String>,
+        #[serde(default)]
+        votes: Vec<PollVote>,
+    },
+    Event {
+        name: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        start_time: i64,
+        #[serde(default)]
+        end_time: Option<i64>,
+        #[serde(default)]
+        location_name: Option<String>,
+        #[serde(default)]
+        location_address: Option<String>,
+        #[serde(default)]
+        join_link: Option<String>,
+        #[serde(default)]
+        canceled: bool,
+        #[serde(default)]
+        extra_guests_allowed: bool,
+        #[serde(default)]
+        responses: Vec<EventRsvp>,
+    },
+    Location {
+        latitude: f64,
+        longitude: f64,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        address: Option<String>,
+        #[serde(default)]
+        live: bool,
+    },
+    ContactCard {
+        #[serde(default)]
+        contacts: Vec<SharedContact>,
+    },
+    GroupInvite {
+        group_jid: String,
+        group_name: String,
+        invite_code: String,
+        #[serde(default)]
+        expiration: Option<i64>,
+        #[serde(default)]
+        caption: Option<String>,
+    },
     System(String),
     Unavailable,
 }
@@ -204,7 +364,14 @@ impl MediaPreview {
             MessageKind::Audio { .. } => Some(Self::Audio),
             MessageKind::Document { .. } => Some(Self::Document),
             MessageKind::Sticker { .. } => Some(Self::Sticker),
-            MessageKind::Text(_) | MessageKind::System(_) | MessageKind::Unavailable => None,
+            MessageKind::Text(_)
+            | MessageKind::Poll { .. }
+            | MessageKind::Event { .. }
+            | MessageKind::Location { .. }
+            | MessageKind::ContactCard { .. }
+            | MessageKind::GroupInvite { .. }
+            | MessageKind::System(_)
+            | MessageKind::Unavailable => None,
         }
     }
 
@@ -296,7 +463,14 @@ impl MessageKind {
             | Self::Audio { media, .. }
             | Self::Document { media, .. }
             | Self::Sticker { media, .. } => Some(media),
-            Self::Text(_) | Self::System(_) | Self::Unavailable => None,
+            Self::Text(_)
+            | Self::Poll { .. }
+            | Self::Event { .. }
+            | Self::Location { .. }
+            | Self::ContactCard { .. }
+            | Self::GroupInvite { .. }
+            | Self::System(_)
+            | Self::Unavailable => None,
         }
     }
 
@@ -307,8 +481,35 @@ impl MessageKind {
             | Self::Audio { media, .. }
             | Self::Document { media, .. }
             | Self::Sticker { media, .. } => Some(media),
-            Self::Text(_) | Self::System(_) | Self::Unavailable => None,
+            Self::Text(_)
+            | Self::Poll { .. }
+            | Self::Event { .. }
+            | Self::Location { .. }
+            | Self::ContactCard { .. }
+            | Self::GroupInvite { .. }
+            | Self::System(_)
+            | Self::Unavailable => None,
         }
+    }
+
+    pub fn apply_poll_vote(&mut self, vote: PollVote) -> bool {
+        let Self::Poll { votes, .. } = self else {
+            return false;
+        };
+        votes.retain(|existing| existing.voter_id != vote.voter_id);
+        if !vote.selected.is_empty() {
+            votes.push(vote);
+        }
+        true
+    }
+
+    pub fn apply_event_rsvp(&mut self, rsvp: EventRsvp) -> bool {
+        let Self::Event { responses, .. } = self else {
+            return false;
+        };
+        responses.retain(|existing| existing.user_id != rsvp.user_id);
+        responses.push(rsvp);
+        true
     }
 
     pub fn sound_path(&self) -> Option<PathBuf> {
@@ -341,7 +542,65 @@ impl MessageKind {
                 Some(caption) => format!("{file_name}\n{caption}"),
                 None => file_name.clone(),
             }),
-            Self::Audio { .. } | Self::Sticker { .. } | Self::System(_) | Self::Unavailable => None,
+            Self::Poll {
+                question, options, ..
+            } => {
+                let mut parts = vec![question.clone()];
+                parts.extend(options.iter().map(|option| option.name.clone()));
+                Some(parts.join("\n"))
+            }
+            Self::Event {
+                name,
+                description,
+                location_name,
+                location_address,
+                ..
+            } => {
+                let parts = [Some(name.clone()), description.clone(), location_name.clone(), location_address.clone()]
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| !part.trim().is_empty())
+                    .collect::<Vec<_>>();
+                (!parts.is_empty()).then(|| parts.join("\n"))
+            }
+            Self::Location { name, address, .. } => {
+                let parts = [name.clone(), address.clone()]
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| !part.trim().is_empty())
+                    .collect::<Vec<_>>();
+                (!parts.is_empty()).then(|| parts.join("\n"))
+            }
+            Self::ContactCard { contacts } => {
+                let mut parts = Vec::new();
+                for contact in contacts {
+                    if !contact.display_name.trim().is_empty() {
+                        parts.push(contact.display_name.clone());
+                    }
+                    parts.extend(
+                        contact
+                            .phones
+                            .iter()
+                            .filter(|phone| !phone.is_empty())
+                            .cloned(),
+                    );
+                }
+                (!parts.is_empty()).then(|| parts.join("\n"))
+            }
+            Self::GroupInvite {
+                group_name, caption, ..
+            } => {
+                let parts = [Some(group_name.clone()), caption.clone()]
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| !part.trim().is_empty())
+                    .collect::<Vec<_>>();
+                (!parts.is_empty()).then(|| parts.join("\n"))
+            }
+            Self::Audio { .. }
+            | Self::Sticker { .. }
+            | Self::System(_)
+            | Self::Unavailable => None,
         }
     }
 
@@ -358,6 +617,30 @@ impl MessageKind {
             Self::Document { file_name, .. } => file_name.clone(),
             Self::Sticker { sound: Some(_), .. } => "Sound sticker".into(),
             Self::Sticker { .. } => "Sticker".into(),
+            Self::Poll {
+                question, is_quiz, ..
+            } => format!("{}: {question}", if *is_quiz { "Quiz" } else { "Poll" }),
+            Self::Event { name, .. } => format!("Event: {name}"),
+            Self::Location { name, .. } => name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "Location".into()),
+            Self::ContactCard { contacts } => contacts
+                .first()
+                .map(|contact| {
+                    if !contact.display_name.trim().is_empty() {
+                        format!("Contact: {}", contact.display_name)
+                    } else if let Some(phone) = contact.phones.first() {
+                        format!("Contact: +{phone}")
+                    } else {
+                        "Contact card".into()
+                    }
+                })
+                .unwrap_or_else(|| "Contact card".into()),
+            Self::GroupInvite { group_name, .. } if !group_name.trim().is_empty() => {
+                format!("Group invite: {group_name}")
+            }
+            Self::GroupInvite { .. } => "Group invite".into(),
             Self::Unavailable => UNAVAILABLE_TEXT.into(),
         };
         text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -633,5 +916,156 @@ mod tests {
         assert_eq!(Sent.advance(Failed), Sent);
         assert_eq!(Pending.advance(Failed), Failed);
         assert_eq!(Failed.advance(Pending), Pending);
+    }
+
+    #[test]
+    fn extracts_normalized_phones_from_vcards() {
+        let vcard = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\n\
+                     TEL;TYPE=CELL:+1 (555) 123-4567\r\n\
+                     item1.TEL;type=voice:tel:+44-20-7946-0958;ext=42\r\n\
+                     TEL;TYPE=HOME:+1 555 123 4567\r\n\
+                     END:VCARD\r\n";
+        assert_eq!(
+            super::extract_vcard_phones(vcard),
+            vec!["15551234567", "442079460958"]
+        );
+        let folded = "BEGIN:VCARD\nTEL;TYPE=CELL:+57 300 123\n 4567\nEND:VCARD";
+        assert_eq!(super::extract_vcard_phones(folded), vec!["573001234567"]);
+        assert!(super::extract_vcard_phones("FN:No Phone").is_empty());
+    }
+
+    #[test]
+    fn poll_votes_and_event_rsvps_are_last_write_wins() {
+        let mut kind = MessageKind::Poll {
+            question: "Lunch?".into(),
+            options: vec![
+                super::PollOption { name: "Yes".into() },
+                super::PollOption { name: "No".into() },
+            ],
+            selectable_count: 1,
+            is_quiz: false,
+            correct_option: None,
+            votes: vec![],
+        };
+        assert!(kind.apply_poll_vote(super::PollVote {
+            voter_id: super::UserId::new("bob"),
+            voter_name: Some("Bob".into()),
+            selected: vec!["Yes".into()],
+            timestamp: 10,
+        }));
+        assert!(kind.apply_poll_vote(super::PollVote {
+            voter_id: super::UserId::new("bob"),
+            voter_name: Some("Bob".into()),
+            selected: vec![],
+            timestamp: 11,
+        }));
+        assert!(kind.apply_poll_vote(super::PollVote {
+            voter_id: super::UserId::new("mía"),
+            voter_name: Some("Mia".into()),
+            selected: vec!["No".into()],
+            timestamp: 12,
+        }));
+        let MessageKind::Poll { votes, .. } = &kind else {
+            panic!("poll");
+        };
+        assert_eq!(votes.len(), 1);
+        assert_eq!(votes[0].voter_id, super::UserId::new("mía"));
+        assert_eq!(kind.preview(), "Poll: Lunch?");
+        assert!(kind.searchable_text().unwrap().contains("Yes"));
+
+        let mut event = MessageKind::Event {
+            name: "Launch".into(),
+            description: Some("Demo day".into()),
+            start_time: 1_700_000_000,
+            end_time: None,
+            location_name: None,
+            location_address: None,
+            join_link: None,
+            canceled: false,
+            extra_guests_allowed: false,
+            responses: vec![],
+        };
+        for status in [
+            super::EventRsvpStatus::Going,
+            super::EventRsvpStatus::Maybe,
+        ] {
+            assert!(event.apply_event_rsvp(super::EventRsvp {
+                user_id: super::UserId::new("bob"),
+                user_name: Some("Bob".into()),
+                status,
+                extra_guests: 0,
+                timestamp: 20,
+            }));
+        }
+        let MessageKind::Event { responses, .. } = &event else {
+            panic!("event");
+        };
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].status, super::EventRsvpStatus::Maybe);
+        assert_eq!(event.preview(), "Event: Launch");
+    }
+
+    #[test]
+    fn new_message_kinds_round_trip_through_json_and_default_missing_fields() {
+        let kinds = [
+            MessageKind::Poll {
+                question: "Q".into(),
+                options: vec![super::PollOption { name: "A".into() }],
+                selectable_count: 1,
+                is_quiz: false,
+                correct_option: None,
+                votes: vec![super::PollVote {
+                    voter_id: super::UserId::new("u"),
+                    voter_name: None,
+                    selected: vec!["A".into()],
+                    timestamp: 1,
+                }],
+            },
+            MessageKind::Event {
+                name: "Party".into(),
+                description: None,
+                start_time: 100,
+                end_time: Some(200),
+                location_name: Some("Here".into()),
+                location_address: None,
+                join_link: None,
+                canceled: false,
+                extra_guests_allowed: true,
+                responses: vec![super::EventRsvp {
+                    user_id: super::UserId::new("u"),
+                    user_name: Some("U".into()),
+                    status: super::EventRsvpStatus::Going,
+                    extra_guests: 2,
+                    timestamp: 5,
+                }],
+            },
+            MessageKind::Location {
+                latitude: 4.711,
+                longitude: -74.0721,
+                name: Some("Bogotá".into()),
+                address: None,
+                live: false,
+            },
+            MessageKind::ContactCard {
+                contacts: vec![super::SharedContact::new(
+                    "Ada",
+                    "BEGIN:VCARD\r\nVERSION:3.0\r\nTEL:+15551234567\r\nEND:VCARD\r\n",
+                )],
+            },
+            MessageKind::GroupInvite {
+                group_jid: "123@g.us".into(),
+                group_name: "Team".into(),
+                invite_code: "CODE".into(),
+                expiration: Some(1_700_000_000),
+                caption: Some("Join us".into()),
+            },
+        ];
+        for kind in kinds {
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(serde_json::from_str::<MessageKind>(&json).unwrap(), kind);
+        }
+        let old = r#"{"Poll":{"question":"Q","options":[{"name":"A"}],"selectable_count":1,"is_quiz":false,"correct_option":null}}"#;
+        let parsed: MessageKind = serde_json::from_str(old).unwrap();
+        assert!(matches!(parsed, MessageKind::Poll { votes, .. } if votes.is_empty()));
     }
 }

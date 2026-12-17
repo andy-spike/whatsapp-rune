@@ -5,8 +5,8 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::domain::{
     AppSettings, AuthPrompt, ChatFilter, ChatId, ChatSummary, ConnectionState, ContactInfo,
-    GroupInfo, MediaMeta, Mention, MessageCursor, MessageId, MessageItem, NotificationPayload,
-    PresenceState, ReceiptState, SearchHit, UserId,
+    EventRsvpStatus, GroupInfo, MediaMeta, Mention, MessageCursor, MessageId, MessageItem,
+    NotificationPayload, PresenceState, ReceiptState, SearchHit, UserId,
 };
 
 pub type WakeFn = rune::Waker;
@@ -95,6 +95,44 @@ pub enum UiCommand {
         duration_secs: u32,
         waveform: Vec<u8>,
         reply_to: Option<MessageId>,
+    },
+    CreatePoll {
+        chat: ChatId,
+        question: String,
+        options: Vec<String>,
+        selectable_count: u32,
+        correct_option: Option<usize>,
+    },
+    VotePoll {
+        chat: ChatId,
+        message_id: MessageId,
+        selected_options: Vec<String>,
+    },
+    CreateEvent {
+        chat: ChatId,
+        name: String,
+        description: Option<String>,
+        start_time: i64,
+        end_time: Option<i64>,
+        location_name: Option<String>,
+        join_link: Option<String>,
+    },
+    RespondEvent {
+        chat: ChatId,
+        message_id: MessageId,
+        status: EventRsvpStatus,
+    },
+    SendContactCard {
+        chat: ChatId,
+        display_name: String,
+        phone: String,
+    },
+    JoinGroupInvite {
+        chat: ChatId,
+        message_id: MessageId,
+        group_jid: String,
+        invite_code: String,
+        expiration: Option<i64>,
     },
     RetrySend {
         chat: ChatId,
@@ -254,6 +292,10 @@ pub enum BackendEvent {
     GroupInfoLoaded(GroupInfo),
     SettingsLoaded(AppSettings),
     Notify(NotificationPayload),
+    Toast {
+        message: String,
+        is_error: bool,
+    },
 
     Error {
         chat: Option<ChatId>,

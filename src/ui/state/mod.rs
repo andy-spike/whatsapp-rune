@@ -1,0 +1,163 @@
+mod audio;
+mod calls;
+mod channels;
+mod chat_list;
+mod chat_view;
+mod communities;
+mod composer;
+mod composer_actions;
+mod contacts;
+mod core;
+mod dialogs;
+mod events;
+mod gallery;
+mod groups;
+mod helpers;
+mod labels;
+mod machine;
+mod media;
+mod messages;
+mod profile;
+mod runtime;
+mod search;
+mod selection;
+mod session;
+mod settings;
+mod starred;
+mod status;
+mod toasts;
+mod typing;
+mod video;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
+
+use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey, Waker};
+
+use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
+use crate::media::{
+    DecodedAnimation, DecodedMedia, GIF_MAX_DIM, GIF_MAX_FRAMES, VideoDecodeJob, VideoDecodeOutcome,
+    VideoPlayback, VIDEO_PREVIEW_FPS, VIDEO_PREVIEW_MAX_DIM, VIDEO_PREVIEW_MAX_SECS,
+};
+use crate::domain::{
+    ActiveCallState, AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallOutcome, CallRecord,
+    ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId,
+    ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState,
+    ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaMeta, MediaStatus, Mention,
+    MessageId, MessageItem, MessageKind, MessageReceiptEntry, OwnProfile, PresenceState,
+    PrivacySettings, QuotedMessage, SearchHit, SearchMediaFilter, StatusAuthorGroup, StatusContent,
+    StatusItem, StickerEntry, TextStatusDuration, UserId,
+};
+
+pub use audio::{
+    AudioEvent, AudioState, PlaybackState, PlaybackStatus, PendingPlayback, PreviewPhase,
+    RecordingPhase, RecordingState, SeekState, VoiceRecordingAction, next_audio_speed,
+};
+pub use calls::{
+    ActiveCallPhase, CallEvent, CallFilter, CallLinkDialogPhase, CallLinkDialogState, CallSelection,
+    CallsState, IncomingCallPhase, MissedCallsBadge,
+};
+pub use channels::{
+    ChannelEditorDialogState, ChannelEditorTarget, ChannelFeedPhase, ChannelJoinDialogState,
+    ChannelPollDialogState, ChannelsState,
+};
+pub use chat_list::{ChatListState, NavSection};
+pub use chat_view::{
+    ActiveChat, ActiveChatEvent, AtBottomPhase, ChatState, FarFromBottomPhase, HighlightEvent,
+    HighlightPhase, HighlightResult, HighlightWake, InfoDrawerEvent, InfoDrawerPhase, PendingJump,
+    PendingJumpEvent, RequestPhase, RevealRequest, TimelineEvent, TimelineState, ViewRequestEvent,
+    ViewRequests,
+};
+pub use communities::{
+    CommunitiesState, CommentsDialogState, CommentsPhase, CreateCommunityDialogState,
+    CreateSubgroupDialogState, LinkSubgroupDialogState,
+};
+pub use composer::{
+    AttachmentFocus, AttachMenuPhase, ComposerEvent, ComposerMode, ComposerPickerTab, ComposerState,
+    ContactDialogState, CooldownPhase, EmojiPickerPhase, EventDialogState, MentionDismissal,
+    PendingAttachment, PollDialogState, ReactionOverlay,
+};
+pub use contacts::{
+    ContactsState, NewChatEvent, NewChatPhase, SecurityCodePhase, SecurityCodeState,
+};
+pub use core::{
+    DEFAULT_MESSAGE_PAGE_SIZE, HIGHLIGHT_HOLD_SECS, STATUS_DEFAULT_BACKGROUND, STATUS_VIEWER_IMAGE_SECS,
+    STATUS_VIEWER_TEXT_SECS, STATUS_VIEWER_VIDEO_SECS, TOAST_LIFETIME_SECS,
+};
+pub use dialogs::{
+    BlockAfterChoice, ContextMenuState, ContextMenuTarget, DialogsState, ForwardDialogState,
+    MessageInfoPhase, MessageInfoState, ReportSpamState,
+};
+pub use gallery::{
+    ChatGalleryState, GalleryEvent, GalleryPhase, GallerySlot, GalleryTab,
+};
+pub use groups::{
+    AddParticipantsDialogState, CreateGroupDialogState, GroupsState, JoinGroupDialogState,
+};
+pub use machine::{
+    ConfirmEvent, ConfirmPhase, DialogEvent, DialogSlot, DisclosureEvent, DisclosurePhase,
+    EditEvent, EditPhase, Effect, LoadEvent, LoadState, SelectedSlot, SideEffect,
+};
+pub use labels::{
+    ChatLabelsDialogState, LabelEditorTarget, LabelsState, LockAccessEvent, LockAccessPhase,
+    ManageLabelsEvent, ManageLabelsPhase, PasscodeDialogMode, PasscodeDialogState,
+};
+pub use media::{
+    InlineGifCache, LightboxEvent, LightboxMachine, LightboxPhase, LightboxPreview, LightboxState,
+    LightboxWait, MediaState, PendingVideoDecode, VideoDecodePurpose, VideoDecodeSlot,
+    VideoLightboxEvent, VideoLightboxPhase, VideoLightboxState, ViewOnceRequest,
+};
+pub use profile::{ProfileEvent, ProfilePanelPhase, ProfileState};
+pub use runtime::{ImagePinCache, RuntimeState, WindowEvent, WindowFocus, WindowState, WindowVisibility};
+pub use search::{
+    ChatSearchPhase, ChatSearchState, DateJumpPhase, GlobalSearchPhase, QuickSwitcherEvent,
+    QuickSwitcherPhase, QuickSwitcherState, SearchEvent, SearchFilter, SearchState,
+};
+pub use selection::{SelectionEvent, SelectionState, message_selectable};
+pub use session::{PairingPhase, SessionEvent, SessionState};
+pub use settings::{
+    DeleteStarredChoice, SettingsDrawerPhase, SettingsEvent, SettingsTab, SettingsUiState,
+};
+pub use starred::{StarredEvent, StarredPhase, StarredState};
+pub use status::{
+    StatusPostDialogState, StatusPostTab, StatusState, StatusViewerPlayback, StatusViewerState,
+    ViewerClock,
+};
+pub use toasts::{ToastEntry, ToastState};
+pub use typing::{TypingEvent, TypingPhase, TypingState, TypingStep};
+
+pub(crate) use core::{
+    CALL_TIMER_WAKE_KEY, HIGHLIGHT_WAKE_KEY, INLINE_GIF_CACHE_BYTES, INLINE_GIF_CACHE_ENTRIES,
+    PINNED_IMAGE_CAPACITY, PREFETCH_CHATS, STATUS_VIEWER_WAKE_KEY, TOAST_WAKE_KEY, VIDEO_WAKE_KEY,
+};
+pub(crate) use helpers::{merge_draft_strings, sort_contacts, upsert_chat_vec, upsert_message_vec};
+pub(crate) use media::is_gif_file;
+
+#[derive(Default)]
+pub struct AppUiState {
+    pub session: SessionState,
+    pub chat_list: ChatListState,
+    pub profile: ProfileState,
+    pub chat: ChatState,
+    pub search: SearchState,
+    pub composer: ComposerState,
+    pub calls: CallsState,
+    pub status: StatusState,
+    pub channels: ChannelsState,
+    pub communities: CommunitiesState,
+    pub contacts: ContactsState,
+    pub groups: GroupsState,
+    pub labels: LabelsState,
+    pub settings: AppSettings,
+    pub settings_ui: SettingsUiState,
+    pub dialogs: DialogsState,
+    pub starred: StarredState,
+    pub media: MediaState,
+    pub audio: AudioState,
+    pub typing: TypingState,
+    pub toasts: ToastState,
+    pub runtime: RuntimeState,
+}
+

@@ -1,0 +1,148 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowVisibility {
+    #[default]
+    Visible,
+    Hidden,
+}
+
+impl WindowVisibility {
+    pub fn is_visible(self) -> bool {
+        matches!(self, Self::Visible)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowFocus {
+    #[default]
+    Focused,
+    Unfocused,
+}
+
+impl WindowFocus {
+    pub fn is_focused(self) -> bool {
+        matches!(self, Self::Focused)
+    }
+}
+
+pub enum WindowEvent {
+    Focus(bool),
+    Visibility(bool),
+    HideAndBlur,
+    Show,
+}
+
+pub struct WindowState {
+    pub visibility: WindowVisibility,
+    pub focus: WindowFocus,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            visibility: WindowVisibility::Visible,
+            focus: WindowFocus::Focused,
+        }
+    }
+}
+
+impl WindowState {
+    pub fn is_visible(&self) -> bool {
+        self.visibility.is_visible()
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.focus.is_focused()
+    }
+
+    pub fn step(&mut self, event: WindowEvent) -> Effect {
+        match event {
+            WindowEvent::Focus(focused) => {
+                let next = if focused {
+                    WindowFocus::Focused
+                } else {
+                    WindowFocus::Unfocused
+                };
+                let old_focus = self.focus;
+                let old_visibility = self.visibility;
+                self.focus = next;
+                if focused {
+                    self.visibility = WindowVisibility::Visible;
+                }
+                Effect::changed(old_focus != self.focus || old_visibility != self.visibility)
+            }
+            WindowEvent::Visibility(visible) => {
+                let next = if visible {
+                    WindowVisibility::Visible
+                } else {
+                    WindowVisibility::Hidden
+                };
+                let changed = self.visibility != next;
+                self.visibility = next;
+                Effect::changed(changed)
+            }
+            WindowEvent::HideAndBlur => {
+                let changed =
+                    self.visibility.is_visible() || self.focus.is_focused();
+                self.visibility = WindowVisibility::Hidden;
+                self.focus = WindowFocus::Unfocused;
+                Effect::changed(changed)
+            }
+            WindowEvent::Show => {
+                let changed = !self.visibility.is_visible();
+                self.visibility = WindowVisibility::Visible;
+                Effect::changed(changed)
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct ImagePinCache {
+    order: VecDeque<(ImageId, Image)>,
+    ids: HashSet<ImageId>,
+}
+
+impl ImagePinCache {
+    pub fn pin(&mut self, image: &Image) {
+        let id = image.id();
+        if self.ids.contains(&id) {
+            return;
+        }
+        if self.order.len() >= PINNED_IMAGE_CAPACITY
+            && let Some((evicted, _)) = self.order.pop_front()
+        {
+            self.ids.remove(&evicted);
+        }
+        self.ids.insert(id);
+        self.order.push_back((id, image.clone()));
+    }
+}
+
+pub struct RuntimeState {
+    pub image_cache: Option<ImageCache>,
+    pub pinned_images: RefCell<ImagePinCache>,
+    pub window: WindowState,
+    pub bridge: Option<AppBridge>,
+    pub dispatched_commands: Vec<UiCommand>,
+}
+
+impl Default for RuntimeState {
+    fn default() -> Self {
+        Self {
+            image_cache: None,
+            pinned_images: RefCell::new(ImagePinCache::default()),
+            window: WindowState::default(),
+            bridge: None,
+            dispatched_commands: Vec::new(),
+        }
+    }
+}
+
+impl AppUiState {
+    pub fn window_step(&mut self, event: WindowEvent) -> bool {
+        let effect = self.runtime.window.step(event);
+        self.apply_effect(effect)
+    }
+}

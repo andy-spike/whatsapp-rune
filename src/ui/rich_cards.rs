@@ -12,7 +12,7 @@ use crate::domain::{
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{PERSON_ICON, now_ts, open_link, phone_display};
 use crate::ui::state::{
-    AppUiState, ContactDialogState, EventDialogState, PollDialogState,
+    AppUiState, ComposerEvent, ContactDialogState, EventDialogState, PollDialogState,
 };
 use crate::ui::typo;
 use crate::ui::widgets::{Toggle, initials_of, photo_avatar, setting_row};
@@ -53,8 +53,7 @@ pub fn poll_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f3
     else {
         return el();
     };
-    let mine: Vec<String> = s
-        .own_user_id
+    let mine: Vec<String> = s.session.own_user_id
         .as_ref()
         .and_then(|own| votes.iter().find(|vote| &vote.voter_id == own))
         .map(|vote| vote.selected.clone())
@@ -69,8 +68,7 @@ pub fn poll_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f3
     } else {
         "Select one"
     };
-    let expanded = s
-        .poll_votes_open
+    let expanded = s.composer.poll_votes_open
         .contains(&(msg.chat_id.clone(), msg.id.clone()));
     let mut card = col()
         .key(format!("poll/{}", msg.id))
@@ -287,7 +285,7 @@ fn vote_name(s: &AppUiState, vote: &PollVote) -> String {
     if let Some(name) = vote.voter_name.clone().filter(|name| !name.trim().is_empty()) {
         return name;
     }
-    if s.own_user_id.as_ref() == Some(&vote.voter_id) {
+    if s.session.own_user_id.as_ref() == Some(&vote.voter_id) {
         return "You".to_owned();
     }
     let raw = vote.voter_id.as_str();
@@ -447,7 +445,7 @@ pub fn event_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f
     if *canceled {
         return card;
     }
-    let own_status = s.own_user_id.as_ref().and_then(|own| {
+    let own_status = s.session.own_user_id.as_ref().and_then(|own| {
         responses
             .iter()
             .find(|response| &response.user_id == own)
@@ -814,14 +812,14 @@ pub fn group_invite_card(
 }
 
 pub fn open_poll_dialog(s: &mut AppUiState) {
-    if s.active_chat.is_none() {
+    if s.chat.active_chat.is_none() {
         return;
     }
-    s.attach_menu_open = false;
-    s.emoji_picker_open = false;
+    s.composer_step(ComposerEvent::CloseAttachMenu);
+    s.composer_step(ComposerEvent::CloseEmojiPicker);
     let mut question = TextEdit::default();
     question.focused = true;
-    s.create_poll_dialog = Some(PollDialogState {
+    s.composer.create_poll_dialog.open(PollDialogState {
         question,
         options: vec![TextEdit::default(), TextEdit::default()],
         multiple: false,
@@ -831,18 +829,18 @@ pub fn open_poll_dialog(s: &mut AppUiState) {
 }
 
 pub fn close_poll_dialog(s: &mut AppUiState) {
-    s.create_poll_dialog = None;
+    s.composer.create_poll_dialog.close();
 }
 
 pub fn open_event_dialog(s: &mut AppUiState) {
-    if s.active_chat.is_none() {
+    if s.chat.active_chat.is_none() {
         return;
     }
-    s.attach_menu_open = false;
-    s.emoji_picker_open = false;
+    s.composer_step(ComposerEvent::CloseAttachMenu);
+    s.composer_step(ComposerEvent::CloseEmojiPicker);
     let mut name = TextEdit::default();
     name.focused = true;
-    s.create_event_dialog = Some(EventDialogState {
+    s.composer.create_event_dialog.open(EventDialogState {
         name,
         description: TextEdit::default(),
         start: TextEdit::default(),
@@ -853,25 +851,25 @@ pub fn open_event_dialog(s: &mut AppUiState) {
 }
 
 pub fn close_event_dialog(s: &mut AppUiState) {
-    s.create_event_dialog = None;
+    s.composer.create_event_dialog.close();
 }
 
 pub fn open_contact_dialog(s: &mut AppUiState) {
-    if s.active_chat.is_none() {
+    if s.chat.active_chat.is_none() {
         return;
     }
-    s.attach_menu_open = false;
-    s.emoji_picker_open = false;
+    s.composer_step(ComposerEvent::CloseAttachMenu);
+    s.composer_step(ComposerEvent::CloseEmojiPicker);
     let mut display_name = TextEdit::default();
     display_name.focused = true;
-    s.create_contact_dialog = Some(ContactDialogState {
+    s.composer.create_contact_dialog.open(ContactDialogState {
         display_name,
         phone: TextEdit::default(),
     });
 }
 
 pub fn close_contact_dialog(s: &mut AppUiState) {
-    s.create_contact_dialog = None;
+    s.composer.create_contact_dialog.close();
 }
 
 fn field(t: &WhatsAppTheme, label: &str, input: El) -> El {
@@ -887,10 +885,10 @@ fn field(t: &WhatsAppTheme, label: &str, input: El) -> El {
 }
 
 fn submit_poll_dialog(s: &mut AppUiState) {
-    let Some(chat) = s.active_chat.clone() else {
+    let Some(chat) = s.chat.active_chat.id_cloned() else {
         return;
     };
-    let Some(dialog) = s.create_poll_dialog.as_ref() else {
+    let Some(dialog) = s.composer.create_poll_dialog.as_ref() else {
         return;
     };
     let question = dialog.question.text.trim().to_owned();
@@ -935,7 +933,7 @@ fn submit_poll_dialog(s: &mut AppUiState) {
     } else {
         1
     };
-    s.create_poll_dialog = None;
+    s.composer.create_poll_dialog.close();
     s.prepare_for_send(&chat);
     s.dispatch(UiCommand::CreatePoll {
         chat,
@@ -975,10 +973,10 @@ fn trimmed_edit(edit: &TextEdit) -> Option<String> {
 }
 
 fn submit_event_dialog(s: &mut AppUiState) {
-    let Some(chat) = s.active_chat.clone() else {
+    let Some(chat) = s.chat.active_chat.id_cloned() else {
         return;
     };
-    let Some(dialog) = s.create_event_dialog.as_ref() else {
+    let Some(dialog) = s.composer.create_event_dialog.as_ref() else {
         return;
     };
     let name = dialog.name.text.trim().to_owned();
@@ -1007,7 +1005,7 @@ fn submit_event_dialog(s: &mut AppUiState) {
     let description = trimmed_edit(&dialog.description);
     let location_name = trimmed_edit(&dialog.location);
     let join_link = trimmed_edit(&dialog.join_link);
-    s.create_event_dialog = None;
+    s.composer.create_event_dialog.close();
     s.prepare_for_send(&chat);
     s.dispatch(UiCommand::CreateEvent {
         chat,
@@ -1021,10 +1019,10 @@ fn submit_event_dialog(s: &mut AppUiState) {
 }
 
 fn submit_contact_dialog(s: &mut AppUiState) {
-    let Some(chat) = s.active_chat.clone() else {
+    let Some(chat) = s.chat.active_chat.id_cloned() else {
         return;
     };
-    let Some(dialog) = s.create_contact_dialog.as_ref() else {
+    let Some(dialog) = s.composer.create_contact_dialog.as_ref() else {
         return;
     };
     let display_name = dialog.display_name.text.trim().to_owned();
@@ -1042,7 +1040,7 @@ fn submit_contact_dialog(s: &mut AppUiState) {
         s.push_toast("Enter the phone number with its country code", true);
         return;
     }
-    s.create_contact_dialog = None;
+    s.composer.create_contact_dialog.close();
     s.prepare_for_send(&chat);
     s.dispatch(UiCommand::SendContactCard {
         chat,
@@ -1058,7 +1056,7 @@ pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
 }
 
 fn poll_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(dialog) = s.create_poll_dialog.as_ref() else {
+    let Some(dialog) = s.composer.create_poll_dialog.as_ref() else {
         return;
     };
     let k = &t.kit;
@@ -1067,7 +1065,7 @@ fn poll_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     let modes = SegmentedControl::new(&labels, Some(selected))
         .label("Poll type")
         .on_pick(|s: &mut AppUiState, index: usize, _tx| {
-            if let Some(dialog) = s.create_poll_dialog.as_mut() {
+            if let Some(dialog) = s.composer.create_poll_dialog.as_mut() {
                 dialog.is_quiz = index == 1;
                 if dialog.is_quiz {
                     dialog.multiple = false;
@@ -1083,7 +1081,7 @@ fn poll_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         .label("Question")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.create_poll_dialog.as_mut().map(|dialog| &mut dialog.question)
+            s.composer.create_poll_dialog.as_mut().map(|dialog| &mut dialog.question)
         })
         .build(k)
         .key("poll-dialog-question");
@@ -1105,7 +1103,7 @@ fn poll_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 .cursor(Cursor::Pointer)
                 .hover(t.tok.hover)
                 .on_press(move |s: &mut AppUiState| {
-                    if let Some(dialog) = s.create_poll_dialog.as_mut() {
+                    if let Some(dialog) = s.composer.create_poll_dialog.as_mut() {
                         dialog.correct_option = Some(index);
                     }
                 })
@@ -1117,7 +1115,7 @@ fn poll_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             .label(format!("Option {}", index + 1))
             .width(None)
             .on_edit_opt(move |s: &mut AppUiState| {
-                s.create_poll_dialog
+                s.composer.create_poll_dialog
                     .as_mut()
                     .and_then(|dialog| dialog.options.get_mut(index))
             })
@@ -1138,7 +1136,7 @@ fn poll_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 .hover(t.tok.hover)
                 .press(t.tok.press)
                 .on_press(move |s: &mut AppUiState| {
-                    if let Some(dialog) = s.create_poll_dialog.as_mut()
+                    if let Some(dialog) = s.composer.create_poll_dialog.as_mut()
                         && index < dialog.options.len()
                     {
                         dialog.options.remove(index);
@@ -1168,7 +1166,7 @@ fn poll_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             Button::new("Add option")
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut AppUiState| {
-                    if let Some(dialog) = s.create_poll_dialog.as_mut()
+                    if let Some(dialog) = s.composer.create_poll_dialog.as_mut()
                         && dialog.options.len() < 12
                     {
                         dialog.options.push(TextEdit::default());
@@ -1185,7 +1183,7 @@ fn poll_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             "Allow multiple answers",
             Some("Let people pick more than one option"),
             Toggle::new(dialog.multiple).on_toggle(|s: &mut AppUiState| {
-                if let Some(dialog) = s.create_poll_dialog.as_mut() {
+                if let Some(dialog) = s.composer.create_poll_dialog.as_mut() {
                     dialog.multiple = !dialog.multiple;
                 }
             }),
@@ -1233,7 +1231,7 @@ fn poll_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
 }
 
 fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(dialog) = s.create_event_dialog.as_ref() else {
+    let Some(dialog) = s.composer.create_event_dialog.as_ref() else {
         return;
     };
     let k = &t.kit;
@@ -1242,7 +1240,7 @@ fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .label("Event name")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.create_event_dialog.as_mut().map(|dialog| &mut dialog.name)
+            s.composer.create_event_dialog.as_mut().map(|dialog| &mut dialog.name)
         })
         .build(k)
         .key("event-dialog-name");
@@ -1252,7 +1250,7 @@ fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .width(None)
         .auto_grow(2, 4)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.create_event_dialog
+            s.composer.create_event_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.description)
         })
@@ -1263,7 +1261,7 @@ fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .label("Start")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.create_event_dialog.as_mut().map(|dialog| &mut dialog.start)
+            s.composer.create_event_dialog.as_mut().map(|dialog| &mut dialog.start)
         })
         .build(k)
         .key("event-dialog-start");
@@ -1272,7 +1270,7 @@ fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .label("End")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.create_event_dialog.as_mut().map(|dialog| &mut dialog.end)
+            s.composer.create_event_dialog.as_mut().map(|dialog| &mut dialog.end)
         })
         .build(k)
         .key("event-dialog-end");
@@ -1281,7 +1279,7 @@ fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .label("Location")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.create_event_dialog
+            s.composer.create_event_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.location)
         })
@@ -1292,7 +1290,7 @@ fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .label("Join link")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.create_event_dialog
+            s.composer.create_event_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.join_link)
         })
@@ -1338,7 +1336,7 @@ fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
 }
 
 fn contact_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(dialog) = s.create_contact_dialog.as_ref() else {
+    let Some(dialog) = s.composer.create_contact_dialog.as_ref() else {
         return;
     };
     let k = &t.kit;
@@ -1347,7 +1345,7 @@ fn contact_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         .label("Name")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.create_contact_dialog
+            s.composer.create_contact_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.display_name)
         })
@@ -1358,7 +1356,7 @@ fn contact_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         .label("Phone number")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.create_contact_dialog
+            s.composer.create_contact_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.phone)
         })

@@ -113,8 +113,7 @@ fn contact_phone(contact: &ContactInfo) -> Option<String> {
 
 fn start_chat_with_contact(s: &mut AppUiState, contact: ContactInfo) {
     let phone = contact_phone(&contact);
-    let existing = s
-        .chats
+    let existing = s.chat_list.chats
         .iter()
         .find(|chat| {
             chat.id.as_str() == contact.id.as_str()
@@ -138,11 +137,10 @@ fn start_chat_with_contact(s: &mut AppUiState, contact: ContactInfo) {
 }
 
 fn start_chat_with_self(s: &mut AppUiState) {
-    let Some(own) = s.own_user_id.clone() else {
+    let Some(own) = s.session.own_user_id.clone() else {
         return;
     };
-    if let Some(chat) = s
-        .chats
+    if let Some(chat) = s.chat_list.chats
         .iter()
         .find(|chat| chat.id.as_str() == own.as_str())
         .map(|chat| chat.id.clone())
@@ -156,7 +154,7 @@ fn start_chat_with_self(s: &mut AppUiState) {
         .strip_suffix("@s.whatsapp.net")
         .map(str::to_owned)
         .or_else(|| {
-            s.contacts
+            s.contacts.items
                 .get(&own)
                 .and_then(contact_phone)
         });
@@ -170,12 +168,12 @@ fn start_chat_with_self(s: &mut AppUiState) {
 }
 
 fn submit_new_chat(s: &mut AppUiState) {
-    let query = s.new_chat_query.text.trim().to_owned();
+    let query = s.contacts.new_chat_query.text.trim().to_owned();
     if let Some(digits) = looks_like_phone(&query) {
         start_chat_with_phone(s, digits);
         return;
     }
-    let matches: Vec<ContactInfo> = filtered_contacts(&s.contact_directory, &query)
+    let matches: Vec<ContactInfo> = filtered_contacts(&s.contacts.contact_directory, &query)
         .into_iter()
         .cloned()
         .collect();
@@ -187,7 +185,7 @@ fn submit_new_chat(s: &mut AppUiState) {
 }
 
 fn self_entry_visible(s: &AppUiState, query: &str) -> bool {
-    let Some(own) = s.own_user_id.as_ref() else {
+    let Some(own) = s.session.own_user_id.as_ref() else {
         return false;
     };
     let q = query.trim().to_lowercase();
@@ -197,7 +195,7 @@ fn self_entry_visible(s: &AppUiState, query: &str) -> bool {
     if "message yourself".contains(&q) || "you".contains(&q) {
         return true;
     }
-    if let Some(contact) = s.contacts.get(own)
+    if let Some(contact) = s.contacts.items.get(own)
         && contact.display_name().to_lowercase().contains(&q)
     {
         return true;
@@ -276,14 +274,14 @@ fn entry_row(
 }
 
 fn self_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let own_id = s.own_user_id.clone();
+    let own_id = s.session.own_user_id.clone();
     let own = own_id
         .as_ref()
         .map(|id| id.as_str().to_owned())
         .unwrap_or_default();
     let display = own_id
         .as_ref()
-        .and_then(|id| s.contacts.get(id))
+        .and_then(|id| s.contacts.items.get(id))
         .map(ContactInfo::display_name)
         .unwrap_or_else(|| "You".to_owned());
     let subtitle = own
@@ -376,18 +374,18 @@ fn contact_row(s: &AppUiState, contact: &ContactInfo, t: &WhatsAppTheme) -> El {
 }
 
 pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    if !s.new_chat_open {
+    if !s.contacts.new_chat_phase.is_open() {
         return;
     }
     let k = &t.kit;
-    let search = TextInput::new(&s.new_chat_query)
+    let search = TextInput::new(&s.contacts.new_chat_query)
         .placeholder("Search name or number")
         .label("Search contacts or enter a phone number")
         .clear_button()
         .plain()
         .text_style(typo::BODY)
         .width(None)
-        .on_edit(|s: &mut AppUiState| &mut s.new_chat_query)
+        .on_edit(|s: &mut AppUiState| &mut s.contacts.new_chat_query)
         .on_submit(|s: &mut AppUiState, _tx| submit_new_chat(s))
         .on_key(|s: &mut AppUiState, key, _tx| match key.key {
             rune::Key::Escape => {
@@ -408,10 +406,10 @@ pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .child(icon(&glyphs::SEARCH, 16.0).color(t.text_secondary))
         .child(el().grow(1.0).shrink().min_w(0.0).child(search));
 
-    let query = s.new_chat_query.text.trim().to_owned();
+    let query = s.contacts.new_chat_query.text.trim().to_owned();
     let phone_query = looks_like_phone(&query);
     let show_self = self_entry_visible(s, &query);
-    let contacts = filtered_contacts(&s.contact_directory, &query);
+    let contacts = filtered_contacts(&s.contacts.contact_directory, &query);
 
     let mut list = col().key("new-chat-list").w_full().gap(2.0).px(8.0).pb(8.0);
     list = list

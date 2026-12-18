@@ -27,8 +27,8 @@ use crate::ui::sidebar::PIN;
 use crate::ui::info_drawer::drawer_commit_motion;
 use crate::ui::root::{NAV_RAIL_WIDTH, drawer_width, is_drawer_inline, sidebar_width};
 use crate::ui::state::{
-    AppUiState, ChatSearchState, ContextMenuState, ContextMenuTarget, DEFAULT_MESSAGE_PAGE_SIZE,
-    message_selectable,
+    AppUiState, ComposerEvent, ContextMenuState, ContextMenuTarget, DEFAULT_MESSAGE_PAGE_SIZE,
+    InfoDrawerEvent, PendingJumpEvent, SearchEvent, TimelineEvent, message_selectable,
 };
 use crate::ui::typo;
 use crate::ui::widgets::{
@@ -72,12 +72,12 @@ pub fn chat_pane_view(
     cx: &mut Cx<AppUiState>,
     layer: &mut Vec<El>,
 ) -> El {
-    let Some(chat_id) = s.active_chat.clone() else {
+    let Some(chat_id) = s.chat.active_chat.id_cloned() else {
         return empty_state(t);
     };
     let scale = cx.env().scale;
     let (win_w, _) = cx.window_size();
-    let drawer_take = if s.info_drawer_open && is_drawer_inline(s.settings.sidebar_width, win_w) {
+    let drawer_take = if s.chat.info_drawer.is_open() && is_drawer_inline(s.settings.sidebar_width, win_w) {
         drawer_width(&s.settings, win_w) + 1.0
     } else {
         0.0
@@ -112,7 +112,7 @@ pub fn chat_pane_view(
     if let Some(banner) = pinned_banner(s, t, &chat_id, summary) {
         pane = pane.child(banner);
     }
-    if s.chat_search.open {
+    if s.search.chat_search.is_open() {
         pane = pane.child(chat_search_bar(s, t));
     }
     let bottom = if s.selection_active_for(&chat_id) {
@@ -229,7 +229,7 @@ fn header(
         );
     }
     let toggle_info = move |s: &mut AppUiState, tx: &mut Tx| {
-        drawer_commit_motion(tx, !s.info_drawer_open);
+        drawer_commit_motion(tx, !s.chat.info_drawer.is_open());
         toggle_info_drawer(s, is_group);
     };
     let avatar_path = summary.and_then(|c| c.avatar_path.as_deref());
@@ -250,9 +250,9 @@ fn header(
         ))
         .child(info);
 
-    let call_disabled = s.active_call.is_some()
+    let call_disabled = s.calls.active.is_active()
         || !matches!(
-            s.connection,
+            s.session.connection,
             ConnectionState::Connected | ConnectionState::Syncing { .. }
         );
     let voice_call_chat = chat_id.clone();
@@ -262,9 +262,9 @@ fn header(
         .help("Voice call")
         .disabled(call_disabled)
         .on_press(move |s: &mut AppUiState| {
-            if s.active_call.is_some()
+            if s.calls.active.is_active()
                 || !matches!(
-                    s.connection,
+                    s.session.connection,
                     ConnectionState::Connected | ConnectionState::Syncing { .. }
                 )
             {
@@ -279,9 +279,9 @@ fn header(
     let search = IconButton::new(&glyphs::SEARCH)
         .variant(IconButtonVariant::GhostMuted)
         .label("Search in chat")
-        .pressed(s.chat_search.open)
+        .pressed(s.search.chat_search.is_open())
         .on_press_tx(|s: &mut AppUiState, tx| {
-            if s.chat_search.open {
+            if s.search.chat_search.is_open() {
                 close_chat_search(s);
             } else {
                 open_chat_search(s, tx);
@@ -296,7 +296,7 @@ fn header(
         } else {
             "Contact info"
         })
-        .pressed(s.info_drawer_open)
+        .pressed(s.chat.info_drawer.is_open())
         .on_press_tx(toggle_info)
         .build(k)
         .key("chat/info-toggle");
@@ -440,32 +440,26 @@ fn pinned_banner(
 }
 
 pub fn open_chat_search(s: &mut AppUiState, tx: &mut Tx) {
-    s.chat_search.open = true;
-    s.chat_search.query.focused = true;
+    s.search_step(SearchEvent::ChatOpen);
     tx.focus(CHAT_SEARCH_INPUT_KEY, true);
 }
 
 pub fn close_chat_search(s: &mut AppUiState) {
-    s.chat_search = ChatSearchState::default();
-    s.highlighted_message = None;
-    s.pending_around = None;
-    s.pending_reveal = None;
-    s.pending_focus_composer = true;
+    s.search_step(SearchEvent::ChatClose);
+    s.set_highlighted_message(None);
+    let _ = s.chat.pending_jump.step(PendingJumpEvent::ClearAround);
+    s.clear_reveal();
+    s.request_focus_composer();
 }
 
 pub fn step_chat_search(s: &mut AppUiState, delta: isize, tx: &mut Tx) {
-    let len = s.chat_search.hits.len();
-    if len == 0 {
-        return;
+    if let Some(hit) = s.step_chat_search(delta) {
+        jump_to_message(s, tx, &hit.chat_id, &hit.message_id);
     }
-    let next = (s.chat_search.index as isize + delta).rem_euclid(len as isize) as usize;
-    s.chat_search.index = next;
-    let hit = s.chat_search.hits[next].clone();
-    jump_to_message(s, tx, &hit.chat_id, &hit.message_id);
 }
 
 fn submit_date_jump(s: &mut AppUiState) {
-    let Some(timestamp) = parse_date_input(&s.chat_search.date_input.text) else {
+    let Some(timestamp) = parse_date_input(&s.search.chat_search.date_input.text) else {
         s.push_toast("Enter a date as YYYY-MM-DD", true);
         return;
     };
@@ -473,7 +467,7 @@ fn submit_date_jump(s: &mut AppUiState) {
 }
 
 fn jump_to_date(s: &mut AppUiState, timestamp: i64) {
-    let Some(chat) = s.active_chat.clone() else {
+    let Some(chat) = s.chat.active_chat.id_cloned() else {
         return;
     };
     s.request_jump_to_date(chat, timestamp);
@@ -485,17 +479,19 @@ fn date_preset_timestamp(days: i64) -> Option<i64> {
 
 fn date_jump_popover(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let k = &t.kit;
-    let input = TextInput::new(&s.chat_search.date_input)
+    let input = TextInput::new(&s.search.chat_search.date_input)
         .placeholder("YYYY-MM-DD")
         .label("Jump to date")
         .plain()
         .height(32.0)
         .width(None)
-        .on_edit(|s: &mut AppUiState| &mut s.chat_search.date_input)
+        .on_edit(|s: &mut AppUiState| &mut s.search.chat_search.date_input)
         .on_submit(|s: &mut AppUiState, _tx| submit_date_jump(s))
         .on_key(|s: &mut AppUiState, key, _tx| match key.key {
             Key::Escape => {
-                s.chat_search.date_popover_open = false;
+                if s.search.chat_search.is_date_open() {
+                    s.search_step(SearchEvent::ChatDateToggle);
+                }
                 true
             }
             _ => false,
@@ -578,27 +574,27 @@ fn date_jump_popover(s: &AppUiState, t: &WhatsAppTheme) -> El {
 
 fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let k = &t.kit;
-    let total = s.chat_search.hits.len();
-    let count_text = if s.chat_search.query.text.trim().is_empty() {
+    let total = s.search.chat_search.hits.len();
+    let count_text = if s.search.chat_search.query.text.trim().is_empty() {
         String::new()
-    } else if s.chat_search.searching {
+    } else if s.search.chat_search.is_searching() {
         "Searching…".to_owned()
     } else if total == 0 {
         "No matches".to_owned()
     } else {
-        format!("{} / {}", s.chat_search.index + 1, total)
+        format!("{} / {}", s.search.chat_search.index + 1, total)
     };
-    let input = TextInput::new(&s.chat_search.query)
+    let input = TextInput::new(&s.search.chat_search.query)
         .placeholder("Search in this chat…")
         .label("Search in this chat")
         .leading_icon(&glyphs::SEARCH)
         .clear_button()
         .width(None)
-        .on_edit(|s: &mut AppUiState| &mut s.chat_search.query)
+        .on_edit(|s: &mut AppUiState| &mut s.search.chat_search.query)
         .on_change(|s: &mut AppUiState, _tx| s.trigger_chat_search())
         .on_submit(|s: &mut AppUiState, tx| step_chat_search(s, 1, tx))
         .on_action(|s: &mut AppUiState, _tx| {
-            s.chat_search.query = rune::TextEdit::default();
+            s.search_step(SearchEvent::ClearChatQuery);
             s.trigger_chat_search();
         })
         .on_key(|s: &mut AppUiState, key, tx| match key.key {
@@ -618,17 +614,9 @@ fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label("Jump to date")
         .help("Jump to date")
-        .pressed(s.chat_search.date_popover_open)
+        .pressed(s.search.chat_search.is_date_open())
         .on_press(|s: &mut AppUiState| {
-            let open = !s.chat_search.date_popover_open;
-            s.chat_search.date_popover_open = open;
-            s.chat_search.date_input = if open {
-                let mut edit = rune::TextEdit::default();
-                edit.focused = true;
-                edit
-            } else {
-                rune::TextEdit::default()
-            };
+            s.search_step(SearchEvent::ChatDateToggle);
         })
         .build(k)
         .key("chat/search-date-toggle");
@@ -678,7 +666,7 @@ fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .child(prev)
         .child(next)
         .child(close);
-    if !s.chat_search.date_popover_open {
+    if !s.search.chat_search.is_date_open() {
         return bar;
     }
     col()
@@ -688,12 +676,12 @@ fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
 }
 
 pub fn toggle_info_drawer(s: &mut AppUiState, is_group: bool) {
-    if s.info_drawer_open {
+    if s.chat.info_drawer.is_open() {
         crate::ui::info_drawer::close_info_drawer(s);
         return;
     }
-    s.info_drawer_open = true;
-    if let Some(chat) = s.active_chat.clone() {
+    let _ = s.info_drawer_step(InfoDrawerEvent::Open);
+    if let Some(chat) = s.chat.active_chat.id_cloned() {
         if is_group {
             s.dispatch(UiCommand::FetchGroupInfo { chat });
         } else {
@@ -710,7 +698,7 @@ pub fn header_subtitle(
     summary: Option<&ChatSummary>,
     is_group: bool,
 ) -> (String, bool) {
-    let presence = s.presences.get(chat_id).copied();
+    let presence = s.contacts.presences.get(chat_id).copied();
     let typing = summary.map(|c| c.typing_users.as_slice()).unwrap_or(&[]);
     if !typing.is_empty() {
         let verb = if presence == Some(PresenceState::Recording) {
@@ -745,7 +733,7 @@ pub fn header_subtitle(
 }
 
 fn group_subtitle(s: &AppUiState, chat_id: &ChatId) -> String {
-    let Some(info) = s.group_info.get(chat_id) else {
+    let Some(info) = s.groups.group_info.get(chat_id) else {
         return "Click here for group info".into();
     };
     let mut names: Vec<String> = info
@@ -781,11 +769,11 @@ fn timeline(
     bubble_max_w: f32,
     media_max_w: f32,
 ) -> El {
-    let msgs = s.messages.get(chat_id).map(Vec::as_slice).unwrap_or(&[]);
+    let msgs = s.chat.messages.get(chat_id).map(Vec::as_slice).unwrap_or(&[]);
     let is_group = s.is_active_chat_group();
-    let own = Rc::new(s.own_user_id.clone().or_else(|| own_user_id(msgs)));
+    let own = Rc::new(s.session.own_user_id.clone().or_else(|| own_user_id(msgs)));
     let now = now_ts();
-    let has_more = s.has_more.get(chat_id).copied();
+    let has_more = s.chat.has_more.get(chat_id).copied();
 
     let banner = if msgs.is_empty() && has_more.is_none() {
         row()
@@ -796,8 +784,8 @@ fn timeline(
     } else if has_more != Some(false) && !msgs.is_empty() {
         load_older(s, t, chat_id)
     } else if !msgs.is_empty()
-        && s.connection == ConnectionState::Connected
-        && !s.remote_history_exhausted.contains(chat_id)
+        && s.session.connection == ConnectionState::Connected
+        && !s.chat.remote_history_exhausted.contains(chat_id)
     {
         col()
             .w_full()
@@ -819,19 +807,17 @@ fn timeline(
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
         .on_at_bottom(move |s: &mut AppUiState, at: bool| {
-            s.timeline_at_bottom = at;
-            if at {
-                s.unseen_below = 0;
-                if s.window_focused
-                    && s.window_visible
-                    && !s.viewing_around.contains(&at_bottom_chat)
-                {
-                    s.mark_active_chat_read();
-                }
+            let _ = s.chat.timeline.step(TimelineEvent::AtBottom(at));
+            if at
+                && s.runtime.window.is_focused()
+                && s.runtime.window.is_visible()
+                && !s.chat.viewing_around.contains(&at_bottom_chat)
+            {
+                s.mark_active_chat_read();
             }
         })
         .on_far_from_bottom(120.0, |s: &mut AppUiState, far: bool| {
-            s.timeline_far_from_bottom = far;
+            let _ = s.chat.timeline.step(TimelineEvent::FarFromBottom(far));
         })
         .child(col().w_full().pt(12.0).child(banner));
 
@@ -846,7 +832,7 @@ fn timeline(
         });
         let mut version_hasher = std::collections::hash_map::DefaultHasher::new();
         chat_id.hash(&mut version_hasher);
-        s.messages_version
+        s.chat.messages_version
             .get(chat_id)
             .copied()
             .unwrap_or(0)
@@ -875,7 +861,7 @@ fn timeline(
                 .virtual_rows_version(version)
                 .on_visible_rows(move |s: &mut AppUiState, range| {
                     let ids: Vec<MessageId> = {
-                        let list = s.messages.get(&older_chat).map(Vec::as_slice).unwrap_or(&[]);
+                        let list = s.chat.messages.get(&older_chat).map(Vec::as_slice).unwrap_or(&[]);
                         range
                             .clone()
                             .filter_map(|row_index| visible_rows.get(row_index))
@@ -888,10 +874,10 @@ fn timeline(
                     };
                     let downloading = s.download_visible_message_ids(&older_chat, &ids);
                     if range.start <= 5
-                        && !s.timeline_at_bottom
-                        && s.has_more.get(&older_chat).copied() == Some(true)
-                        && !s.loading_older.contains(&older_chat)
-                        && s.messages.get(&older_chat).is_some_and(|l| l.len() >= 15)
+                        && !s.chat.timeline.is_at_bottom()
+                        && s.chat.has_more.get(&older_chat).copied() == Some(true)
+                        && !s.chat.loading_older.contains(&older_chat)
+                        && s.chat.messages.get(&older_chat).is_some_and(|l| l.len() >= 15)
                     {
                         s.request_older_messages(&older_chat);
                         return true;
@@ -911,8 +897,7 @@ fn timeline(
                                 indices.first().copied().unwrap_or(0)
                             }
                         };
-                        match s
-                            .messages
+                        match s.chat.messages
                             .get(&key_chat)
                             .and_then(|list| list.get(message_index))
                         {
@@ -921,7 +906,7 @@ fn timeline(
                         }
                     },
                     move |s: &AppUiState, row_index| {
-                        let Some(list) = s.messages.get(&build_chat) else {
+                        let Some(list) = s.chat.messages.get(&build_chat) else {
                             return el().h(64.0);
                         };
                         let Some(row) = build_rows.get(row_index) else {
@@ -999,10 +984,10 @@ fn timeline(
         .min_h(0.0)
         .child(scroll.scroll_bar(&t.kit));
 
-    let viewing_around = s.viewing_around.contains(chat_id);
-    if s.timeline_far_from_bottom || s.unseen_below > 0 || viewing_around {
+    let viewing_around = s.chat.viewing_around.contains(chat_id);
+    if s.chat.timeline.is_far() || s.chat.timeline.unseen_below > 0 || viewing_around {
         let jump_chat = chat_id.clone();
-        let unseen = s.unseen_below;
+        let unseen = s.chat.timeline.unseen_below;
         let mut btn = row()
             .key("chat/jump-latest")
             .pin(None, None, Some(18.0), Some(14.0))
@@ -1028,29 +1013,27 @@ fn timeline(
             .press_on_return()
             .preserve_focus_on_press(true)
             .on_press_tx(move |s: &mut AppUiState, tx| {
-                s.unseen_below = 0;
-                s.highlighted_message = None;
-                let was_around = s.viewing_around.remove(&jump_chat);
-                let latest_ts = s
-                    .chats
+                let _ = s.chat.timeline.step(TimelineEvent::ClearUnseen);
+                s.set_highlighted_message(None);
+                let was_around = s.chat.viewing_around.remove(&jump_chat);
+                let latest_ts = s.chat_list.chats
                     .iter()
                     .find(|c| c.id == jump_chat)
                     .map_or(0, |c| c.last_message_ts);
-                let tail_ts = s
-                    .messages
+                let tail_ts = s.chat.messages
                     .get(&jump_chat)
                     .and_then(|l| l.last())
                     .map_or(0, |m| m.timestamp);
                 if was_around || (latest_ts > 0 && tail_ts < latest_ts) {
-                    s.pending_scroll_bottom = true;
+                    s.request_scroll_bottom();
                     s.dispatch(UiCommand::LoadMessages {
                         chat: jump_chat.clone(),
                         before: None,
                         limit: DEFAULT_MESSAGE_PAGE_SIZE,
                     });
                 } else {
-                    s.timeline_at_bottom = true;
-                    if s.window_focused && s.window_visible {
+                    let _ = s.chat.timeline.step(TimelineEvent::AtBottom(true));
+                    if s.runtime.window.is_focused() && s.runtime.window.is_visible() {
                         s.mark_active_chat_read();
                     }
                     tx.scroll_to_bottom(TIMELINE_KEY);
@@ -1189,45 +1172,39 @@ fn message_row_version(
     new_day.hash(&mut h);
     continued.hash(&mut h);
     ctx.own.hash(&mut h);
-    (s.highlighted_message.as_ref() == Some(&msg.id)).hash(&mut h);
-    (s.highlight_fading.as_ref() == Some(&msg.id)).hash(&mut h);
-    s.poll_votes_open
+    (s.chat.highlight.is_highlighted(&msg.id)).hash(&mut h);
+    (s.chat.highlight.is_fading(&msg.id)).hash(&mut h);
+    s.composer.poll_votes_open
         .contains(&(msg.chat_id.clone(), msg.id.clone()))
         .hash(&mut h);
-    s.own_user_id.hash(&mut h);
-    s.reaction_picker_for
-        .as_ref()
-        .is_some_and(|(c, i)| c == &msg.chat_id && i == &msg.id)
+    s.session.own_user_id.hash(&mut h);
+    s.composer.reaction
+        .is_picker_for(&msg.chat_id, &msg.id)
         .hash(&mut h);
-    s.reaction_details_for
-        .as_ref()
-        .is_some_and(|(c, i, _)| c == &msg.chat_id && i == &msg.id)
+    s.composer.reaction
+        .is_details_for(&msg.chat_id, &msg.id)
         .hash(&mut h);
     s.selection_active_for(&msg.chat_id).hash(&mut h);
     s.is_message_selected(&msg.chat_id, &msg.id).hash(&mut h);
-    let playing_this = s
-        .playing_audio
-        .as_ref()
-        .is_some_and(|(c, i)| c == &msg.chat_id && i == &msg.id);
+    let playing_this = s.audio.is_playing_target(&msg.chat_id, &msg.id);
     playing_this.hash(&mut h);
     if playing_this {
-        s.audio_paused.hash(&mut h);
-        s.audio_speed.to_bits().hash(&mut h);
-        (s.audio_position_secs as u32).hash(&mut h);
-        ((s.audio_progress * 40.0) as u32).hash(&mut h);
+        s.audio.is_paused().hash(&mut h);
+        s.audio.speed.to_bits().hash(&mut h);
+        (s.audio.position_secs() as u32).hash(&mut h);
+        ((s.audio.progress() * 40.0) as u32).hash(&mut h);
     }
-    let video_active = s
-        .video_playback
+    let video_active = s.media.video_playback
         .is_active_for(&msg.chat_id, &msg.id);
     video_active.hash(&mut h);
-    if video_active && let Some(status) = s.video_playback.status() {
+    if video_active && let Some(status) = s.media.video_playback.status() {
         status.playing.hash(&mut h);
         status.muted.hash(&mut h);
         status.frame_index.hash(&mut h);
         ((status.progress.clamp(0.0, 1.0) * 100.0) as u32).hash(&mut h);
     }
     s.video_is_loading(&msg.chat_id, &msg.id).hash(&mut h);
-    match s.inline_gif_cache.preview_image(&msg.chat_id, &msg.id) {
+    match s.media.inline_gif_cache.preview_image(&msg.chat_id, &msg.id) {
         Some(image) => {
             true.hash(&mut h);
             image.id().hash(&mut h);
@@ -1239,7 +1216,7 @@ fn message_row_version(
     (ctx.pane_px.round() as i32).hash(&mut h);
     (ctx.bubble_max_w.round() as i32).hash(&mut h);
     (ctx.media_max_w.round() as i32).hash(&mut h);
-    s.image_cache.is_some().hash(&mut h);
+    s.runtime.image_cache.is_some().hash(&mut h);
     if new_day {
         (ctx.now / 3600).hash(&mut h);
     }
@@ -1420,7 +1397,7 @@ fn hash_message_kind(kind: &MessageKind, h: &mut impl Hasher) {
 
 fn load_older(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
     let slot = row().key("chat/older").w_full().h(40.0).center();
-    if s.loading_older.contains(chat_id) {
+    if s.chat.loading_older.contains(chat_id) {
         return slot.child(Spinner::new().size(18.0).build(&t.kit));
     }
     let chat = chat_id.clone();
@@ -1434,7 +1411,7 @@ fn load_older(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
 }
 
 fn remote_history_button(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
-    if s.fetching_remote_history.contains(chat_id) {
+    if s.chat.fetching_remote_history.contains(chat_id) {
         return row()
             .w_full()
             .h(40.0)
@@ -1550,10 +1527,7 @@ fn message_row(
             stack = stack.child(reactions);
         }
 
-        let reacting = s
-            .reaction_picker_for
-            .as_ref()
-            .is_some_and(|(c, i)| c == &msg.chat_id && i == &msg.id);
+        let reacting = s.composer.reaction.is_picker_for(&msg.chat_id, &msg.id);
         let actions = (!msg.deleted && !selecting).then(|| {
             let bar = hover_actions(t, msg);
             if reacting {
@@ -1802,7 +1776,7 @@ fn album_row_content(
             Color::BLACK.alpha(if t.dark { 0.25 } else { 0.10 }),
         )
         .on_secondary_press(move |s: &mut AppUiState, at: PointerPress, _tx| {
-            s.context_menu = Some(ContextMenuState {
+            s.dialogs.context_menu.open(ContextMenuState {
                 target: ContextMenuTarget::Message {
                     chat_id: chat_id.clone(),
                     message_id: message_id.clone(),
@@ -1915,9 +1889,9 @@ fn hover_actions(t: &WhatsAppTheme, msg: &MessageItem) -> El {
             btn(format!("hover-reply/{}", msg.id), &REPLY_ICON, "Reply").on_press(
                 move |s: &mut AppUiState| {
                     s.cancel_edit_preserving_draft();
-                    s.reply_to = Some(quote.clone());
-                    s.composer_draft.focused = true;
-                    s.pending_focus_composer = true;
+                    s.composer_step(ComposerEvent::SetReply(quote.clone()));
+                    s.composer.composer_draft.focused = true;
+                    s.request_focus_composer();
                 },
             ),
         )
@@ -1930,7 +1904,7 @@ fn hover_actions(t: &WhatsAppTheme, msg: &MessageItem) -> El {
                             x: pt.window_x,
                             y: pt.window_y,
                         });
-                    s.context_menu = Some(ContextMenuState {
+                    s.dialogs.context_menu.open(ContextMenuState {
                         target: ContextMenuTarget::Message {
                             chat_id: chat_more.clone(),
                             message_id: id_more.clone(),
@@ -1992,7 +1966,7 @@ fn bubble(
         .pb(5.0)
         .gap(3.0)
         .on_secondary_press(move |s: &mut AppUiState, at: PointerPress, _tx| {
-            s.context_menu = Some(ContextMenuState {
+            s.dialogs.context_menu.open(ContextMenuState {
                 target: ContextMenuTarget::Message {
                     chat_id: chat_id.clone(),
                     message_id: message_id.clone(),
@@ -2019,9 +1993,9 @@ fn bubble(
             None => tail.pin(None, Some(0.0), Some(-TAIL_W), None),
         });
     }
-    if s.highlighted_message.as_ref() == Some(&msg.id) {
+    if s.chat.highlight.is_highlighted(&msg.id) {
         b = b.outline(2.0, 2.0, t.accent);
-    } else if s.highlight_fading.as_ref() == Some(&msg.id) {
+    } else if s.chat.highlight.is_fading(&msg.id) {
         b = b.outline(2.0, 2.0, t.accent.alpha(0.0));
     }
     if show_sender {
@@ -2307,15 +2281,13 @@ fn quote_card(
 }
 
 pub fn jump_to_message(s: &mut AppUiState, tx: &mut Tx, chat: &ChatId, message_id: &MessageId) {
-    s.highlighted_message = Some(message_id.clone());
-    s.pending_around = None;
-    let loaded = s
-        .messages
+    s.set_highlighted_message(Some(message_id.clone()));
+    let _ = s.chat.pending_jump.step(PendingJumpEvent::ClearAround);
+    let loaded = s.chat.messages
         .get(chat)
         .is_some_and(|list| list.iter().any(|m| &m.id == message_id));
     if loaded {
-        let target = s
-            .messages
+        let target = s.chat.messages
             .get(chat)
             .and_then(|list| {
                 let index = list.iter().position(|m| &m.id == message_id)?;

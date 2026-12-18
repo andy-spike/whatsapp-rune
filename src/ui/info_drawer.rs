@@ -16,7 +16,9 @@ use crate::ui::group_admin;
 use crate::ui::labels::open_chat_labels;
 use crate::ui::menus::{set_archived, set_favorite, set_locked, set_muted, set_pinned};
 use crate::ui::sidebar::LABELS;
-use crate::ui::state::{AppUiState, LightboxState};
+use crate::ui::state::{
+    AppUiState, EditEvent, InfoDrawerEvent, LightboxState,
+};
 use crate::ui::typo;
 use crate::ui::widgets::{
     Toggle, initials_of, open_external, photo_avatar, previewable_avatar, setting_row,
@@ -38,13 +40,13 @@ const LABEL: TextStyle = typo::SECTION;
 const META: TextStyle = typo::CAPTION;
 
 pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option<El> {
-    if !s.info_drawer_open {
+    if !s.chat.info_drawer.is_open() {
         return None;
     }
-    let chat_id = s.active_chat.as_ref()?;
+    let chat_id = s.chat.active_chat.as_ref()?;
     let is_group = s.is_active_chat_group();
-    let group = s.group_info.get(chat_id);
-    let contact = s.contacts.get(&UserId::new(chat_id.as_str()));
+    let group = s.groups.group_info.get(chat_id);
+    let contact = s.contacts.items.get(&UserId::new(chat_id.as_str()));
 
     let mut body = col()
         .key("info-body")
@@ -164,16 +166,16 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
 }
 
 pub fn close_info_drawer(s: &mut AppUiState) {
-    s.info_drawer_open = false;
-    s.contact_editing = false;
-    s.contact_name_input = rune::TextEdit::default();
-    s.group_subject_editing = false;
-    s.group_subject_input = rune::TextEdit::default();
-    s.group_description_editing = false;
-    s.group_description_input = rune::TextEdit::default();
-    s.participant_menu = None;
-    s.confirm_leave_group = None;
-    s.add_participants_dialog = None;
+    let _ = s.info_drawer_step(InfoDrawerEvent::Close);
+    let _ = s.contacts.contact_editing.step(EditEvent::Stop);
+    s.contacts.contact_name_input = rune::TextEdit::default();
+    let _ = s.groups.group_subject_editing.step(EditEvent::Stop);
+    s.groups.group_subject_input = rune::TextEdit::default();
+    let _ = s.groups.group_description_editing.step(EditEvent::Stop);
+    s.groups.group_description_input = rune::TextEdit::default();
+    s.groups.participant_menu.close();
+    s.groups.confirm_leave_group.close();
+    s.groups.add_participants_dialog.close();
 }
 
 fn close(s: &mut AppUiState) {
@@ -522,14 +524,14 @@ fn current_contact_name(
 }
 
 fn save_contact_name(s: &mut AppUiState, chat_id: &ChatId) {
-    let full_name = s.contact_name_input.text.trim().to_owned();
+    let full_name = s.contacts.contact_name_input.text.trim().to_owned();
     if full_name.is_empty() {
         s.push_toast("Enter a contact name", true);
         return;
     }
     let first_name = crate::domain::first_name(&full_name).to_owned();
-    s.contact_editing = false;
-    s.contact_name_input = rune::TextEdit::default();
+    let _ = s.contacts.contact_editing.step(EditEvent::Stop);
+    s.contacts.contact_name_input = rune::TextEdit::default();
     s.dispatch(UiCommand::SaveContact {
         user: UserId::new(chat_id.0.clone()),
         full_name,
@@ -544,15 +546,15 @@ fn contact_actions(
     contact: Option<&ContactInfo>,
 ) -> El {
     let mut card = section(t, "info-contact-actions").gap(4.0);
-    if s.contact_editing {
+    if s.contacts.contact_editing.is_editing() {
         let submit_chat = chat_id.clone();
-        let input = TextInput::new(&s.contact_name_input)
+        let input = TextInput::new(&s.contacts.contact_name_input)
             .placeholder("Contact name")
             .label("Contact name")
             .plain()
             .text_style(typo::BODY)
             .width(None)
-            .on_edit(|s: &mut AppUiState| &mut s.contact_name_input)
+            .on_edit(|s: &mut AppUiState| &mut s.contacts.contact_name_input)
             .on_submit(move |s: &mut AppUiState, _tx| save_contact_name(s, &submit_chat))
             .build(&t.kit)
             .key("info-contact-name");
@@ -565,8 +567,8 @@ fn contact_actions(
                     Button::new("Cancel")
                         .variant(ButtonVariant::Ghost)
                         .on_press(|s: &mut AppUiState| {
-                            s.contact_editing = false;
-                            s.contact_name_input = rune::TextEdit::default();
+                            let _ = s.contacts.contact_editing.step(EditEvent::Stop);
+                            s.contacts.contact_name_input = rune::TextEdit::default();
                         })
                         .build(&t.kit),
                 ),
@@ -575,7 +577,7 @@ fn contact_actions(
                 el().key("info-contact-save").child(
                     Button::new("Save")
                         .variant(ButtonVariant::Submit)
-                        .disabled(s.contact_name_input.text.trim().is_empty())
+                        .disabled(s.contacts.contact_name_input.text.trim().is_empty())
                         .on_press({
                             let save_chat = chat_id.clone();
                             move |s: &mut AppUiState| {
@@ -598,9 +600,9 @@ fn contact_actions(
         "Edit contact name",
         false,
         move |s| {
-            s.contact_editing = true;
-            s.contact_name_input = rune::TextEdit::new(edit_name.clone());
-            s.contact_name_input.focused = true;
+            let _ = s.contacts.contact_editing.step(EditEvent::Start);
+            s.contacts.contact_name_input = rune::TextEdit::new(edit_name.clone());
+            s.contacts.contact_name_input.focused = true;
         },
     ));
     if chat_id.as_str().ends_with("@s.whatsapp.net") {
@@ -612,8 +614,8 @@ fn contact_actions(
             "Remove contact",
             true,
             move |s| {
-                s.contact_editing = false;
-                s.contact_name_input = rune::TextEdit::default();
+                let _ = s.contacts.contact_editing.step(EditEvent::Stop);
+                s.contacts.contact_name_input = rune::TextEdit::default();
                 s.dispatch(UiCommand::RemoveContact {
                     user: remove_user.clone(),
                 });
@@ -658,7 +660,7 @@ fn contact_actions(
             ),
     );
     let user = UserId::new(chat_id.0.clone());
-    let blocked = s.blocklist.contains(&user);
+    let blocked = s.contacts.blocklist.contains(&user);
     let block_user = user.clone();
     card = card.child(action_row(
         t,
@@ -707,7 +709,7 @@ fn ready_path(msg: &MessageItem) -> Option<std::path::PathBuf> {
 
 fn common_groups(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> Option<El> {
     let user = UserId::new(chat_id.as_str());
-    let groups = s.common_groups.get(&user)?;
+    let groups = s.contacts.common_groups.get(&user)?;
     let mut card = section(t, "info-common-groups").child(
         row()
             .w_full()
@@ -733,7 +735,7 @@ fn common_groups(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> Option<
         ));
     }
     for group in groups {
-        let summary = s.chats.iter().find(|chat| chat.id == group.id);
+        let summary = s.chat_list.chats.iter().find(|chat| chat.id == group.id);
         let title = summary
             .map(|chat| chat.title.clone())
             .filter(|title| !title.trim().is_empty())
@@ -794,8 +796,7 @@ fn shared_media(
     chat_id: &ChatId,
     width: f32,
 ) -> Option<El> {
-    let messages = s
-        .gallery_cache
+    let messages = s.media.gallery_cache
         .get(chat_id)
         .map(Vec::as_slice)
         .unwrap_or_else(|| s.active_messages());
@@ -816,7 +817,7 @@ fn shared_media(
         .filter(|m| !m.deleted && matches!(m.kind, MessageKind::Document { .. }))
         .collect();
     let total = visual.len() + docs.len();
-    if total == 0 && !s.gallery_cache.contains_key(chat_id) {
+    if total == 0 && !s.media.gallery_cache.contains_key(chat_id) {
         return None;
     }
     let open_chat = chat_id.clone();
@@ -1019,7 +1020,7 @@ fn participant_name(s: &AppUiState, p: &GroupParticipant) -> String {
         .name
         .clone()
         .filter(|n| !n.is_empty())
-        .or_else(|| s.contacts.get(&p.id).map(ContactInfo::display_name))
+        .or_else(|| s.contacts.items.get(&p.id).map(ContactInfo::display_name))
         .unwrap_or_else(|| {
             let user = p.id.as_str().split('@').next().unwrap_or_default();
             if !user.is_empty() && user.bytes().all(|b| b.is_ascii_digit()) {
@@ -1101,7 +1102,7 @@ fn participants(s: &AppUiState, t: &WhatsAppTheme, group: Option<&GroupInfo>) ->
     }
     for (p, role, name) in sorted_participants(s, group) {
         let initials = initials_of(&name);
-        let avatar_path = s.contacts.get(&p.id).and_then(|c| c.avatar_path.as_deref());
+        let avatar_path = s.contacts.items.get(&p.id).and_then(|c| c.avatar_path.as_deref());
         let chat_id = group.id.clone();
         let target = p.id.clone();
         let mut line = row()
@@ -1120,7 +1121,7 @@ fn participants(s: &AppUiState, t: &WhatsAppTheme, group: Option<&GroupInfo>) ->
             .hover(t.tok.hover)
             .press(t.tok.press)
             .on_press(move |s: &mut AppUiState| {
-                s.participant_menu = Some((chat_id.clone(), target.clone()));
+                s.groups.participant_menu.open((chat_id.clone(), target.clone()));
             })
             .child(photo_avatar(
                 s,
@@ -1163,11 +1164,11 @@ pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
 
 fn contact_name_for(s: &AppUiState, user: &UserId) -> String {
     let chat_id = ChatId::new(user.0.clone());
-    s.contacts
+    s.contacts.items
         .get(user)
         .map(ContactInfo::display_name)
         .or_else(|| {
-            s.chats
+            s.chat_list.chats
                 .iter()
                 .find(|chat| chat.id == chat_id)
                 .map(|chat| chat.title.clone())
@@ -1176,7 +1177,7 @@ fn contact_name_for(s: &AppUiState, user: &UserId) -> String {
 }
 
 fn block_confirm_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(user) = s.confirm_block_user.as_ref() else {
+    let Some(user) = s.contacts.confirm_block_user.as_ref() else {
         return;
     };
     let k = &t.kit;
@@ -1226,7 +1227,7 @@ fn block_confirm_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>)
 }
 
 fn report_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(dialog) = s.report_dialog.as_ref() else {
+    let Some(dialog) = s.dialogs.report_dialog.as_ref() else {
         return;
     };
     let k = &t.kit;
@@ -1249,7 +1250,7 @@ fn report_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>)
             "report-block-toggle",
             "Also block contact",
             Some("Block them from sending new messages"),
-            Toggle::new(dialog.block_after)
+            Toggle::new(dialog.block_after.is_block())
                 .on_toggle(|s: &mut AppUiState| s.toggle_report_block()),
         ));
     let footer = row()
@@ -1266,7 +1267,7 @@ fn report_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>)
         )
         .child(
             el().key("report-spam-submit").child(
-                Button::new(if dialog.block_after {
+                Button::new(if dialog.block_after.is_block() {
                     "Report and block"
                 } else {
                     "Report"

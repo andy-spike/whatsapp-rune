@@ -1,10 +1,9 @@
-use rune::{Color, Cx, El, TextEdit, TextStyle, col, el, icon, oklch, row, text};
+use rune::{Color, Cx, El, TextStyle, col, el, icon, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, Spinner, TextInput, glyphs};
 
-use crate::bridge::UiCommand;
 use crate::domain::{AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
-use crate::ui::state::AppUiState;
+use crate::ui::state::{AppUiState, SessionEvent};
 use crate::ui::typo;
 
 const QUIET_ZONE: usize = 4;
@@ -35,7 +34,7 @@ pub fn qr_runs(data: &str) -> Option<(usize, Vec<QrRun>)> {
 }
 
 pub fn linking_view(s: &AppUiState, t: &WhatsAppTheme, _cx: &mut Cx<AppUiState>) -> El {
-    let content = if s.pairing_phone_mode {
+    let content = if s.session.is_pairing_phone() {
         phone_mode(s, t)
     } else {
         qr_mode(s, t)
@@ -96,7 +95,7 @@ fn brand(t: &WhatsAppTheme) -> El {
 }
 
 fn instructions(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let steps: [&str; 4] = if s.pairing_phone_mode {
+    let steps: [&str; 4] = if s.session.is_pairing_phone() {
         [
             "Open WhatsApp on your phone",
             "Tap Menu or Settings and select Linked Devices",
@@ -166,13 +165,13 @@ fn mode_toggle(label: &str, key: &str, t: &WhatsAppTheme, f: fn(&mut AppUiState)
 }
 
 fn qr_mode(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let panel = match &s.auth {
+    let panel = match &s.session.auth {
         AuthPrompt::QrCode { data, .. } => match qr_runs(data) {
             Some((width, runs)) => qr_card(width, &runs),
             None => error_panel("Couldn't draw the QR code.", t),
         },
         AuthPrompt::Error(message) => error_panel(message, t),
-        AuthPrompt::None | AuthPrompt::PairingCode { .. } => waiting_panel(&s.connection, t),
+        AuthPrompt::None | AuthPrompt::PairingCode { .. } => waiting_panel(&s.session.connection, t),
     };
     col()
         .key("qr-mode")
@@ -184,8 +183,7 @@ fn qr_mode(s: &AppUiState, t: &WhatsAppTheme) -> El {
             "use-phone",
             t,
             |s: &mut AppUiState| {
-                s.pairing_phone_mode = true;
-                s.phone_input.focused = true;
+                s.session_step(SessionEvent::ChoosePhone);
             },
         ))
 }
@@ -241,7 +239,7 @@ fn waiting_panel(connection: &ConnectionState, t: &WhatsAppTheme) -> El {
             el().key("qr-retry").child(
                 Button::new("Try again")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut AppUiState| s.dispatch(UiCommand::Connect))
+                    .on_press(|s: &mut AppUiState| { s.session_step(SessionEvent::Connect); })
                     .build(&t.kit),
             ),
         )
@@ -268,8 +266,7 @@ fn error_panel(message: &str, t: &WhatsAppTheme) -> El {
                 Button::new("Try again")
                     .variant(ButtonVariant::Submit)
                     .on_press(|s: &mut AppUiState| {
-                        s.auth = AuthPrompt::None;
-                        s.dispatch(UiCommand::Connect);
+                        s.session_step(SessionEvent::ClearAuthAndConnect);
                     })
                     .build(&t.kit),
             ),
@@ -281,28 +278,15 @@ pub fn normalize_phone(input: &str) -> String {
 }
 
 fn submit_phone(s: &mut AppUiState) {
-    let phone = normalize_phone(&s.phone_input.text);
-    if phone.len() < 7 {
-        s.auth = AuthPrompt::Error(
-            "Enter a valid phone number with country code (at least 7 digits).".to_owned(),
-        );
-        return;
-    }
-    s.auth = AuthPrompt::None;
-    s.dispatch(UiCommand::RequestPairingCode { phone });
+    s.session_step(SessionEvent::SubmitPhone);
 }
 
 fn back_to_qr(s: &mut AppUiState) {
-    s.pairing_phone_mode = false;
-    s.phone_input = TextEdit::default();
-    if matches!(s.auth, AuthPrompt::PairingCode { .. }) {
-        s.auth = AuthPrompt::None;
-    }
-    s.dispatch(UiCommand::CancelPairingCode);
+    s.session_step(SessionEvent::ChooseQr);
 }
 
 fn phone_mode(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let panel = match &s.auth {
+    let panel = match &s.session.auth {
         AuthPrompt::PairingCode { code } => pairing_code_panel(s, code, t),
         other => phone_entry_panel(s, other, t),
     };
@@ -330,7 +314,7 @@ fn pairing_code_panel(s: &AppUiState, code: &str, t: &WhatsAppTheme) -> El {
         )
         .child(pairing_code_tiles(code, t))
         .child(
-            text(format!("Linking +{}", normalize_phone(&s.phone_input.text)))
+            text(format!("Linking +{}", normalize_phone(&s.session.phone_input.text)))
                 .font(typo::UI)
                 .color(t.text_secondary)
                 .w_full()
@@ -340,29 +324,17 @@ fn pairing_code_panel(s: &AppUiState, code: &str, t: &WhatsAppTheme) -> El {
 
 fn phone_entry_panel(s: &AppUiState, auth: &AuthPrompt, t: &WhatsAppTheme) -> El {
     let k = &t.kit;
-    let digits = normalize_phone(&s.phone_input.text);
-    let input = TextInput::new(&s.phone_input)
+    let digits = normalize_phone(&s.session.phone_input.text);
+    let input = TextInput::new(&s.session.phone_input)
         .placeholder("Country code and number")
         .label("Phone number")
         .leading(text("+").font(TextStyle::new(15.0, 500.0)).color(t.text_secondary))
         .large()
         .width(None)
         .invalid(matches!(auth, AuthPrompt::Error(_)))
-        .on_edit(|s: &mut AppUiState| &mut s.phone_input)
+        .on_edit(|s: &mut AppUiState| &mut s.session.phone_input)
         .on_change(|s: &mut AppUiState, _tx| {
-            let kept: String = s
-                .phone_input
-                .text
-                .chars()
-                .filter(|c| c.is_ascii_digit() || " +-().".contains(*c))
-                .collect();
-            if kept != s.phone_input.text {
-                s.phone_input = TextEdit::new(kept);
-                s.phone_input.focused = true;
-            }
-            if matches!(s.auth, AuthPrompt::Error(_)) {
-                s.auth = AuthPrompt::None;
-            }
+            s.session_step(SessionEvent::PhoneInputEdited);
         })
         .on_submit(|s: &mut AppUiState, _tx| submit_phone(s))
         .build(k);

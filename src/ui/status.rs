@@ -17,7 +17,10 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::format::{
     IMAGE_ICON, PAUSE_ICON, PLAY_ICON, VIDEO_ICON, format_duration, now_ts,
 };
-use crate::ui::state::{AppUiState, StatusPostDialogState, StatusPostTab, StatusViewerState};
+use crate::ui::state::{
+    AppUiState, DisclosureEvent, StatusPostDialogState, StatusPostTab, StatusViewerPlayback,
+    StatusViewerState,
+};
 use crate::ui::typo;
 use crate::ui::widgets::{initials_of, open_external, photo_avatar};
 
@@ -95,7 +98,7 @@ fn updates_label(count: usize) -> String {
 pub fn open_post_status(s: &mut AppUiState) {
     let mut input = TextEdit::new("");
     input.focused = true;
-    s.status_post_dialog = Some(StatusPostDialogState {
+    s.status.status_post_dialog.open(StatusPostDialogState {
         tab: StatusPostTab::Text,
         text_input: input,
         background_argb: STATUS_COLORS[0],
@@ -106,18 +109,18 @@ pub fn open_post_status(s: &mut AppUiState) {
 }
 
 pub fn close_post_status(s: &mut AppUiState) {
-    s.status_post_dialog = None;
+    s.status.status_post_dialog.close();
 }
 
 pub fn submit_post_status(s: &mut AppUiState) {
-    let Some(dialog) = s.status_post_dialog.take() else {
+    let Some(dialog) = s.status.status_post_dialog.take() else {
         return;
     };
     match dialog.tab {
         StatusPostTab::Text => {
             let text = dialog.text_input.text.trim().to_owned();
             if text.is_empty() {
-                s.status_post_dialog = Some(dialog);
+                s.status.status_post_dialog.open(dialog);
                 s.push_toast("Write something for your status", true);
                 return;
             }
@@ -129,7 +132,7 @@ pub fn submit_post_status(s: &mut AppUiState) {
         }
         StatusPostTab::Media => {
             let Some(path) = dialog.media_path.clone() else {
-                s.status_post_dialog = Some(dialog);
+                s.status.status_post_dialog.open(dialog);
                 s.push_toast("Choose a photo or video", true);
                 return;
             };
@@ -141,7 +144,7 @@ pub fn submit_post_status(s: &mut AppUiState) {
 }
 
 pub fn open_status_viewer(s: &mut AppUiState, author: UserId) {
-    let Some(group) = s.statuses.iter().find(|group| group.author == author) else {
+    let Some(group) = s.status.statuses.iter().find(|group| group.author == author) else {
         return;
     };
     if group.items.is_empty() {
@@ -152,10 +155,10 @@ pub fn open_status_viewer(s: &mut AppUiState, author: UserId) {
         .iter()
         .position(|item| !item.viewed)
         .unwrap_or(0);
-    s.status_viewer = Some(StatusViewerState {
+    s.status.status_viewer.open(StatusViewerState {
         author,
         item_index,
-        paused: false,
+        playback: StatusViewerPlayback::Playing,
         reply_input: TextEdit::default(),
     });
     s.reset_status_viewer_timing();
@@ -164,8 +167,7 @@ pub fn open_status_viewer(s: &mut AppUiState, author: UserId) {
 }
 
 pub fn open_own_status(s: &mut AppUiState) {
-    if let Some(author) = s
-        .statuses
+    if let Some(author) = s.status.statuses
         .iter()
         .find(|group| group.is_own)
         .map(|group| group.author.clone())
@@ -177,7 +179,7 @@ pub fn open_own_status(s: &mut AppUiState) {
 }
 
 pub fn close_viewer(s: &mut AppUiState) {
-    s.status_viewer = None;
+    s.status.status_viewer.close();
     s.reset_status_viewer_timing();
 }
 
@@ -205,8 +207,8 @@ pub fn viewer_key_nav(s: &mut AppUiState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
 
 fn mark_current_viewed(s: &mut AppUiState) {
     let Some((author, index, id, outgoing, viewed)) =
-        s.status_viewer.as_ref().and_then(|viewer| {
-            let group = s.statuses.iter().find(|group| group.author == viewer.author)?;
+        s.status.status_viewer.as_ref().and_then(|viewer| {
+            let group = s.status.statuses.iter().find(|group| group.author == viewer.author)?;
             let item = group.items.get(viewer.item_index)?;
             Some((
                 viewer.author.clone(),
@@ -222,7 +224,7 @@ fn mark_current_viewed(s: &mut AppUiState) {
     if viewed {
         return;
     }
-    if let Some(group) = s.statuses.iter_mut().find(|group| group.author == author) {
+    if let Some(group) = s.status.statuses.iter_mut().find(|group| group.author == author) {
         if let Some(item) = group.items.get_mut(index) {
             item.viewed = true;
         }
@@ -236,19 +238,18 @@ fn mark_current_viewed(s: &mut AppUiState) {
 }
 
 pub fn viewer_next(s: &mut AppUiState) {
-    let Some((author, index)) = s
-        .status_viewer
+    let Some((author, index)) = s.status.status_viewer
         .as_ref()
         .map(|viewer| (viewer.author.clone(), viewer.item_index))
     else {
         return;
     };
-    let Some(position) = s.statuses.iter().position(|group| group.author == author) else {
+    let Some(position) = s.status.statuses.iter().position(|group| group.author == author) else {
         close_viewer(s);
         return;
     };
-    if index + 1 < s.statuses[position].items.len() {
-        if let Some(viewer) = &mut s.status_viewer {
+    if index + 1 < s.status.statuses[position].items.len() {
+        if let Some(viewer) = s.status.status_viewer.state_mut() {
             viewer.item_index = index + 1;
             viewer.reply_input = TextEdit::default();
         }
@@ -257,14 +258,14 @@ pub fn viewer_next(s: &mut AppUiState) {
         s.ensure_status_media_download();
         return;
     }
-    if let Some(next) = s.statuses.get(position + 1) {
+    if let Some(next) = s.status.statuses.get(position + 1) {
         let next_author = next.author.clone();
         let next_index = next
             .items
             .iter()
             .position(|item| !item.viewed)
             .unwrap_or(0);
-        if let Some(viewer) = &mut s.status_viewer {
+        if let Some(viewer) = s.status.status_viewer.state_mut() {
             viewer.author = next_author;
             viewer.item_index = next_index;
             viewer.reply_input = TextEdit::default();
@@ -278,15 +279,14 @@ pub fn viewer_next(s: &mut AppUiState) {
 }
 
 pub fn viewer_prev(s: &mut AppUiState) {
-    let Some((author, index)) = s
-        .status_viewer
+    let Some((author, index)) = s.status.status_viewer
         .as_ref()
         .map(|viewer| (viewer.author.clone(), viewer.item_index))
     else {
         return;
     };
     if index > 0 {
-        if let Some(viewer) = &mut s.status_viewer {
+        if let Some(viewer) = s.status.status_viewer.state_mut() {
             viewer.item_index = index - 1;
             viewer.reply_input = TextEdit::default();
         }
@@ -295,15 +295,15 @@ pub fn viewer_prev(s: &mut AppUiState) {
         s.ensure_status_media_download();
         return;
     }
-    let Some(position) = s.statuses.iter().position(|group| group.author == author) else {
+    let Some(position) = s.status.statuses.iter().position(|group| group.author == author) else {
         close_viewer(s);
         return;
     };
     if position > 0 {
-        let previous = &s.statuses[position - 1];
+        let previous = &s.status.statuses[position - 1];
         if let Some(last) = previous.items.len().checked_sub(1) {
             let previous_author = previous.author.clone();
-            if let Some(viewer) = &mut s.status_viewer {
+            if let Some(viewer) = s.status.status_viewer.state_mut() {
                 viewer.author = previous_author;
                 viewer.item_index = last;
                 viewer.reply_input = TextEdit::default();
@@ -316,9 +316,9 @@ pub fn viewer_prev(s: &mut AppUiState) {
 }
 
 pub fn toggle_viewer_pause(s: &mut AppUiState) {
-    if let Some(viewer) = &mut s.status_viewer {
-        viewer.paused = !viewer.paused;
-        s.status_viewer_last_tick = None;
+    if let Some(viewer) = s.status.status_viewer.state_mut() {
+        viewer.playback = viewer.playback.toggle();
+        s.status.status_viewer_last_tick.clear();
     }
 }
 
@@ -331,7 +331,7 @@ pub fn submit_status_reply(s: &mut AppUiState) {
     let Some((author, id)) = current_target(s) else {
         return;
     };
-    let Some(viewer) = s.status_viewer.as_ref() else {
+    let Some(viewer) = s.status.status_viewer.as_ref() else {
         return;
     };
     let text = viewer.reply_input.text.trim().to_owned();
@@ -340,7 +340,7 @@ pub fn submit_status_reply(s: &mut AppUiState) {
         return;
     }
     s.dispatch(UiCommand::ReplyToStatus { id, author, text });
-    if let Some(viewer) = &mut s.status_viewer {
+    if let Some(viewer) = s.status.status_viewer.state_mut() {
         viewer.reply_input = TextEdit::default();
     }
 }
@@ -367,7 +367,7 @@ fn toggle_current_muted(s: &mut AppUiState) {
         user: author.clone(),
         muted: !muted,
     });
-    if let Some(group) = s.statuses.iter_mut().find(|group| group.author == author) {
+    if let Some(group) = s.status.statuses.iter_mut().find(|group| group.author == author) {
         group.muted = !muted;
     }
 }
@@ -384,8 +384,7 @@ fn delete_current_status(s: &mut AppUiState) {
 }
 
 pub fn retry_status_media(s: &mut AppUiState, id: MessageId) {
-    if let Some(item) = s
-        .statuses
+    if let Some(item) = s.status.statuses
         .iter_mut()
         .flat_map(|group| group.items.iter_mut())
         .find(|item| item.id == id)
@@ -487,31 +486,28 @@ fn status_ring_avatar(
 }
 
 fn own_identity(s: &AppUiState) -> (String, String, Option<std::path::PathBuf>) {
-    let id = s
-        .own_user_id
+    let id = s.session.own_user_id
         .as_ref()
         .map(|user| user.0.clone())
         .unwrap_or_else(|| "own-status".to_owned());
-    let name = s
-        .own_profile
+    let name = s.profile.own_profile
         .as_ref()
         .map(|profile| profile.push_name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .or_else(|| {
-            s.own_user_id
+            s.session.own_user_id
                 .as_ref()
-                .and_then(|user| s.contacts.get(user))
+                .and_then(|user| s.contacts.items.get(user))
                 .map(|contact| contact.display_name())
         })
         .unwrap_or_else(|| "You".to_owned());
-    let avatar = s
-        .own_profile
+    let avatar = s.profile.own_profile
         .as_ref()
         .and_then(|profile| profile.avatar_path.clone())
         .or_else(|| {
-            s.own_user_id
+            s.session.own_user_id
                 .as_ref()
-                .and_then(|user| s.contacts.get(user))
+                .and_then(|user| s.contacts.items.get(user))
                 .and_then(|contact| contact.avatar_path.clone())
         });
     (id, name, avatar)
@@ -755,11 +751,10 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
         .child(refresh);
 
     let mut list = col().key("status-list").w_full().gap(1.0).py(4.0);
-    let own = s.statuses.iter().find(|group| group.is_own);
+    let own = s.status.statuses.iter().find(|group| group.is_own);
     list = list.child(own_status_row(s, t, own, scale, now));
 
-    let recent: Vec<&StatusAuthorGroup> = s
-        .statuses
+    let recent: Vec<&StatusAuthorGroup> = s.status.statuses
         .iter()
         .filter(|group| !group.is_own && !group.muted && group.unviewed_count > 0)
         .collect();
@@ -769,8 +764,7 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
             list = list.child(author_row(s, t, group, scale, now, false));
         }
     }
-    let viewed: Vec<&StatusAuthorGroup> = s
-        .statuses
+    let viewed: Vec<&StatusAuthorGroup> = s.status.statuses
         .iter()
         .filter(|group| !group.is_own && !group.muted && group.unviewed_count == 0)
         .collect();
@@ -780,8 +774,7 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
             list = list.child(author_row(s, t, group, scale, now, false));
         }
     }
-    let muted: Vec<&StatusAuthorGroup> = s
-        .statuses
+    let muted: Vec<&StatusAuthorGroup> = s.status.statuses
         .iter()
         .filter(|group| !group.is_own && group.muted)
         .collect();
@@ -802,11 +795,11 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
             .hover(t.tok.hover)
             .press(t.tok.press)
             .on_press(|s: &mut AppUiState| {
-                s.status_muted_expanded = !s.status_muted_expanded;
+                let _ = s.status.muted_expanded.step(DisclosureEvent::Toggle);
             })
             .child(
                 icon(
-                    if s.status_muted_expanded {
+                    if s.status.muted_expanded.is_expanded() {
                         &glyphs::CHEVRON_DOWN
                     } else {
                         &glyphs::CHEVRON_RIGHT
@@ -825,7 +818,7 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
                     .font(typo::META)
                     .color(t.text_secondary),
             );
-        if s.status_muted_expanded {
+        if s.status.muted_expanded.is_expanded() {
             for group in muted {
                 list = list.child(author_row(s, t, group, scale, now, true));
             }
@@ -834,7 +827,7 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
         }
         list = list.child(toggle);
     }
-    if !s.statuses_loaded && s.statuses.is_empty() {
+    if !s.status.load.is_loaded() && s.status.statuses.is_empty() {
         list = list.child(
             col()
                 .key("status-loading")
@@ -849,7 +842,7 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
                         .color(t.text_secondary),
                 ),
         );
-    } else if s.statuses.is_empty() {
+    } else if s.status.statuses.is_empty() {
         list = list.child(
             col()
                 .key("status-sidebar-empty")
@@ -990,7 +983,7 @@ fn ready_media_path(s: &AppUiState, media: &MediaMeta) -> Option<std::path::Path
         return None;
     }
     let path = media.local_path.as_ref()?;
-    (s.image_cache.is_some() || s.bridge.is_none() || path.is_file()).then(|| path.clone())
+    (s.runtime.image_cache.is_some() || s.runtime.bridge.is_none() || path.is_file()).then(|| path.clone())
 }
 
 fn status_image_body(
@@ -1079,7 +1072,7 @@ fn status_video_body(
         .as_ref()
         .or(media.local_path.as_ref())
         .and_then(|path| {
-            if media.thumbnail_path.as_ref() == Some(path) || path.is_file() || s.image_cache.is_some() {
+            if media.thumbnail_path.as_ref() == Some(path) || path.is_file() || s.runtime.image_cache.is_some() {
                 crate::ui::media::load_image_scaled(s, path, body_w, scale)
             } else {
                 None
@@ -1155,10 +1148,10 @@ pub fn status_viewer_overlay(
     cx: &mut Cx<AppUiState>,
     layer: &mut Vec<El>,
 ) {
-    let Some(viewer) = s.status_viewer.as_ref() else {
+    let Some(viewer) = s.status.status_viewer.as_ref() else {
         return;
     };
-    let Some(group) = s.statuses.iter().find(|group| group.author == viewer.author) else {
+    let Some(group) = s.status.statuses.iter().find(|group| group.author == viewer.author) else {
         return;
     };
     let Some(item) = group.items.get(viewer.item_index) else {
@@ -1177,7 +1170,7 @@ pub fn status_viewer_overlay(
         let fraction = if index < viewer.item_index {
             1.0
         } else if index == viewer.item_index {
-            s.status_viewer_progress.clamp(0.0, 1.0)
+            s.status.status_viewer_progress.clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -1243,12 +1236,12 @@ pub fn status_viewer_overlay(
     let header = header
         .child(glass_icon_button(
             "status-pause-toggle",
-            if viewer.paused {
+            if viewer.playback.is_paused() {
                 &PLAY_ICON
             } else {
                 &PAUSE_ICON
             },
-            if viewer.paused { "Play" } else { "Pause" },
+            if viewer.playback.is_paused() { "Play" } else { "Pause" },
             |s: &mut AppUiState| toggle_viewer_pause(s),
         ))
         .child(glass_icon_button(
@@ -1336,7 +1329,7 @@ pub fn status_viewer_overlay(
             .plain()
             .width(None)
             .on_edit_opt(|s: &mut AppUiState| {
-                s.status_viewer.as_mut().map(|viewer| &mut viewer.reply_input)
+                s.status.status_viewer.as_mut().map(|viewer| &mut viewer.reply_input)
             })
             .on_submit(|s: &mut AppUiState, _tx| submit_status_reply(s))
             .build(&t.kit)
@@ -1407,7 +1400,7 @@ fn post_tab_button(
         .hover(t.tok.hover)
         .press(t.tok.press)
         .on_press(move |s: &mut AppUiState| {
-            if let Some(dialog) = s.status_post_dialog.as_mut() {
+            if let Some(dialog) = s.status.status_post_dialog.as_mut() {
                 dialog.tab = tab;
             }
         })
@@ -1429,7 +1422,7 @@ fn text_status_editor(
         .clear_button()
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.status_post_dialog
+            s.status.status_post_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.text_input)
         })
@@ -1480,7 +1473,7 @@ fn text_status_editor(
             .press(Color::WHITE.alpha(0.18))
             .center()
             .on_press(move |s: &mut AppUiState| {
-                if let Some(dialog) = s.status_post_dialog.as_mut() {
+                if let Some(dialog) = s.status.status_post_dialog.as_mut() {
                     dialog.background_argb = value;
                 }
             });
@@ -1514,7 +1507,7 @@ fn text_status_editor(
                 .hover(t.tok.hover)
                 .press(t.tok.press)
                 .on_press(move |s: &mut AppUiState| {
-                    if let Some(dialog) = s.status_post_dialog.as_mut() {
+                    if let Some(dialog) = s.status.status_post_dialog.as_mut() {
                         dialog.font = value;
                     }
                 })
@@ -1560,7 +1553,7 @@ fn open_media_picker(tx: &mut Tx) {
     options.title = "Choose status media".into();
     tx.open_file(options, |s: &mut AppUiState, result, _tx| {
         if let Ok(Some(path)) = result
-            && let Some(dialog) = s.status_post_dialog.as_mut()
+            && let Some(dialog) = s.status.status_post_dialog.as_mut()
         {
             dialog.media_path = Some(path);
         }
@@ -1630,7 +1623,7 @@ fn media_status_editor(
         .label("Caption")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.status_post_dialog
+            s.status.status_post_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.caption_input)
         })
@@ -1652,7 +1645,7 @@ fn media_status_editor(
 }
 
 pub fn post_status_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(dialog) = s.status_post_dialog.as_ref() else {
+    let Some(dialog) = s.status.status_post_dialog.as_ref() else {
         return;
     };
     let k = &t.kit;

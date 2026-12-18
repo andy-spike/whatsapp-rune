@@ -1,0 +1,525 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CallFilter {
+    #[default]
+    All,
+    Missed,
+}
+
+impl CallFilter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Missed => "Missed",
+        }
+    }
+
+    pub fn matches(self, call: &CallRecord) -> bool {
+        match self {
+            Self::All => true,
+            Self::Missed => call.outcome == CallOutcome::Missed,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct CallLinkDialogState {
+    pub input: TextEdit,
+    pub created_url: Option<String>,
+    pub created_is_video: bool,
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Default)]
+pub enum CallLinkDialogPhase {
+    #[default]
+    Closed,
+    Open(CallLinkDialogState),
+}
+
+impl CallLinkDialogPhase {
+    pub fn state(&self) -> Option<&CallLinkDialogState> {
+        match self {
+            Self::Closed => None,
+            Self::Open(dialog) => Some(dialog),
+        }
+    }
+
+    pub fn state_mut(&mut self) -> Option<&mut CallLinkDialogState> {
+        match self {
+            Self::Closed => None,
+            Self::Open(dialog) => Some(dialog),
+        }
+    }
+
+    pub fn input_mut(&mut self) -> Option<&mut TextEdit> {
+        self.state_mut().map(|dialog| &mut dialog.input)
+    }
+
+    pub fn is_open(&self) -> bool {
+        matches!(self, Self::Open(_))
+    }
+}
+
+#[derive(Default)]
+pub enum CallSelection {
+    #[default]
+    None,
+    Selected(String),
+}
+
+impl CallSelection {
+    pub fn selected(&self) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Selected(call_id) => Some(call_id),
+        }
+    }
+
+    pub fn is_selected(&self, call_id: &str) -> bool {
+        self.selected() == Some(call_id)
+    }
+}
+
+#[derive(Default)]
+pub enum IncomingCallPhase {
+    #[default]
+    Idle,
+    Ringing(IncomingCallAlert),
+}
+
+impl IncomingCallPhase {
+    pub fn alert(&self) -> Option<&IncomingCallAlert> {
+        match self {
+            Self::Idle => None,
+            Self::Ringing(alert) => Some(alert),
+        }
+    }
+
+    pub fn is_ringing(&self) -> bool {
+        matches!(self, Self::Ringing(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MissedCallsBadge {
+    #[default]
+    Clear,
+    Unseen,
+}
+
+impl MissedCallsBadge {
+    pub fn is_unseen(self) -> bool {
+        matches!(self, Self::Unseen)
+    }
+}
+
+#[derive(Default)]
+pub enum ActiveCallPhase {
+    #[default]
+    Idle,
+    Active {
+        call: ActiveCallState,
+        expanded: bool,
+        elapsed_secs: u64,
+    },
+}
+
+impl ActiveCallPhase {
+    pub fn call(&self) -> Option<&ActiveCallState> {
+        match self {
+            Self::Idle => None,
+            Self::Active { call, .. } => Some(call),
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Active { .. })
+    }
+
+    pub fn is_expanded(&self) -> bool {
+        matches!(self, Self::Active { expanded: true, .. })
+    }
+
+    pub fn elapsed_secs(&self) -> u64 {
+        match self {
+            Self::Active { elapsed_secs, .. } => *elapsed_secs,
+            Self::Idle => 0,
+        }
+    }
+}
+
+pub enum CallEvent {
+    RecordsLoaded {
+        calls: Vec<CallRecord>,
+        in_calls_section: bool,
+    },
+    Select(String),
+    ClearSelectionIf(String),
+    SetFilter(CallFilter),
+    ToggleExpanded,
+    SetExpanded(bool),
+    ActiveUpdated(Option<ActiveCallState>),
+    ActiveTimer {
+        connected_at: Option<i64>,
+        now: i64,
+    },
+    IncomingRinging(IncomingCallAlert),
+    IncomingEnded {
+        call_id: String,
+        reason: String,
+        in_calls_section: bool,
+    },
+    AcceptIncoming,
+    SilenceIncoming,
+    DeclineIncoming,
+    RequestClearLogs,
+    CancelClearLogs,
+    MarkMissedSeen,
+    OpenLinkDialog,
+    CloseLinkDialog,
+    CreateCallLink {
+        is_video: bool,
+    },
+    CallLinkCreated {
+        url: String,
+        is_video: bool,
+    },
+}
+
+pub struct CallsState {
+    pub active: ActiveCallPhase,
+    pub link_dialog: CallLinkDialogPhase,
+    pub records: Vec<CallRecord>,
+    pub load: LoadState,
+    pub selected: CallSelection,
+    pub call_filter: CallFilter,
+    pub incoming: IncomingCallPhase,
+    pub missed: MissedCallsBadge,
+    pub confirm_clear: ConfirmPhase,
+}
+
+impl Default for CallsState {
+    fn default() -> Self {
+        Self {
+            active: ActiveCallPhase::default(),
+            link_dialog: CallLinkDialogPhase::default(),
+            records: Vec::new(),
+            load: LoadState::Idle,
+            selected: CallSelection::default(),
+            call_filter: CallFilter::All,
+            incoming: IncomingCallPhase::default(),
+            missed: MissedCallsBadge::default(),
+            confirm_clear: ConfirmPhase::default(),
+        }
+    }
+}
+
+impl CallsState {
+    pub fn step(&mut self, event: CallEvent) -> Effect {
+        match event {
+            CallEvent::RecordsLoaded {
+                calls,
+                in_calls_section,
+            } => {
+                let selected_removed = self
+                    .selected
+                    .selected()
+                    .is_some_and(|selected| !calls.iter().any(|call| call.call_id == selected));
+                let new_missed = self.load.is_loaded()
+                    && calls.iter().any(|call| {
+                        call.outcome == CallOutcome::Missed
+                            && !self.records.iter().any(|old| {
+                                old.call_id == call.call_id && old.outcome == CallOutcome::Missed
+                            })
+                    });
+                let mark_unseen =
+                    new_missed && !in_calls_section && !self.missed.is_unseen();
+                let changed = self.records != calls
+                    || !self.load.is_loaded()
+                    || selected_removed
+                    || mark_unseen;
+                self.records = calls;
+                self.load = LoadState::Loaded;
+                if selected_removed {
+                    self.selected = CallSelection::None;
+                }
+                if mark_unseen {
+                    self.missed = MissedCallsBadge::Unseen;
+                }
+                Effect::changed(changed)
+            }
+            CallEvent::Select(call_id) => {
+                self.selected = CallSelection::Selected(call_id);
+                Effect::changed(true)
+            }
+            CallEvent::ClearSelectionIf(call_id) => {
+                if self.selected.is_selected(&call_id) {
+                    self.selected = CallSelection::None;
+                    Effect::changed(true)
+                } else {
+                    Effect::none()
+                }
+            }
+            CallEvent::SetFilter(filter) => {
+                let changed = self.call_filter != filter;
+                self.call_filter = filter;
+                Effect::changed(changed)
+            }
+            CallEvent::ToggleExpanded => {
+                if let ActiveCallPhase::Active { expanded, .. } = &mut self.active {
+                    *expanded = !*expanded;
+                    return Effect::changed(true);
+                }
+                Effect::none()
+            }
+            CallEvent::SetExpanded(expanded) => {
+                if let ActiveCallPhase::Active { expanded: current, .. } = &mut self.active {
+                    let changed = *current != expanded;
+                    *current = expanded;
+                    return Effect::changed(changed);
+                }
+                Effect::none()
+            }
+            CallEvent::ActiveUpdated(call) => {
+                let old = self.active.call().cloned();
+                let changed = old != call;
+                match call {
+                    Some(active) => {
+                        let was_idle = !self.active.is_active();
+                        let (mut expanded, mut elapsed_secs) = match &self.active {
+                            ActiveCallPhase::Active {
+                                expanded,
+                                elapsed_secs,
+                                ..
+                            } => (*expanded, *elapsed_secs),
+                            ActiveCallPhase::Idle => (true, 0),
+                        };
+                        if was_idle {
+                            expanded = true;
+                            elapsed_secs = 0;
+                        }
+                        if active.connected_at.is_none() {
+                            elapsed_secs = 0;
+                        }
+                        if let IncomingCallPhase::Ringing(alert) = &self.incoming
+                            && alert.call_id == active.call_id
+                        {
+                            self.incoming = IncomingCallPhase::Idle;
+                        }
+                        self.active = ActiveCallPhase::Active {
+                            call: active,
+                            expanded,
+                            elapsed_secs,
+                        };
+                    }
+                    None => {
+                        self.active = ActiveCallPhase::Idle;
+                    }
+                }
+                Effect::changed(changed)
+            }
+            CallEvent::ActiveTimer { connected_at, now } => match connected_at {
+                Some(connected_at) => {
+                    let elapsed = now.saturating_sub(connected_at).max(0) as u64;
+                    if let ActiveCallPhase::Active { elapsed_secs, .. } = &mut self.active {
+                        let changed = *elapsed_secs != elapsed;
+                        *elapsed_secs = elapsed;
+                        return Effect::changed(changed);
+                    }
+                    Effect::none()
+                }
+                None => {
+                    if let ActiveCallPhase::Active { elapsed_secs, .. } = &mut self.active {
+                        let had = *elapsed_secs != 0;
+                        *elapsed_secs = 0;
+                        return Effect::changed(had);
+                    }
+                    Effect::none()
+                }
+            },
+            CallEvent::IncomingRinging(alert) => {
+                self.incoming = IncomingCallPhase::Ringing(alert);
+                Effect::changed(true)
+            }
+            CallEvent::IncomingEnded {
+                call_id,
+                reason,
+                in_calls_section,
+            } => {
+                let mut changed = false;
+                if matches!(&self.incoming, IncomingCallPhase::Ringing(alert) if alert.call_id == call_id)
+                {
+                    self.incoming = IncomingCallPhase::Idle;
+                    changed = true;
+                }
+                if reason == "missed"
+                    && !in_calls_section
+                    && !self.missed.is_unseen()
+                {
+                    self.missed = MissedCallsBadge::Unseen;
+                    changed = true;
+                }
+                Effect::changed(changed)
+            }
+            CallEvent::AcceptIncoming => match std::mem::take(&mut self.incoming) {
+                IncomingCallPhase::Idle => Effect::none(),
+                IncomingCallPhase::Ringing(alert) => Effect::changed(true)
+                    .command(UiCommand::AcceptCall {
+                        call_id: alert.call_id,
+                    }),
+            },
+            CallEvent::SilenceIncoming => match std::mem::take(&mut self.incoming) {
+                IncomingCallPhase::Idle => Effect::none(),
+                IncomingCallPhase::Ringing(alert) => Effect::changed(true)
+                    .command(UiCommand::SilenceIncomingCall {
+                        call_id: alert.call_id,
+                    }),
+            },
+            CallEvent::DeclineIncoming => match std::mem::take(&mut self.incoming) {
+                IncomingCallPhase::Idle => Effect::none(),
+                IncomingCallPhase::Ringing(alert) => Effect::changed(true)
+                    .command(UiCommand::DeclineIncomingCall {
+                        call_id: alert.call_id,
+                    }),
+            },
+            CallEvent::RequestClearLogs => {
+                let changed = !self.confirm_clear.is_open();
+                self.confirm_clear = ConfirmPhase::Confirming;
+                Effect::changed(changed)
+            }
+            CallEvent::CancelClearLogs => {
+                let changed = self.confirm_clear.is_open();
+                self.confirm_clear = ConfirmPhase::Closed;
+                Effect::changed(changed)
+            }
+            CallEvent::MarkMissedSeen => {
+                let changed = self.missed.is_unseen();
+                self.missed = MissedCallsBadge::Clear;
+                Effect::changed(changed)
+            }
+            CallEvent::OpenLinkDialog => {
+                self.link_dialog = CallLinkDialogPhase::Open(CallLinkDialogState::default());
+                Effect::changed(true)
+            }
+            CallEvent::CloseLinkDialog => {
+                let changed = self.link_dialog.is_open();
+                self.link_dialog = CallLinkDialogPhase::Closed;
+                Effect::changed(changed)
+            }
+            CallEvent::CreateCallLink { is_video } => {
+                if let Some(dialog) = self.link_dialog.state_mut() {
+                    dialog.created_url = None;
+                }
+                Effect::changed(true).command(UiCommand::CreateCallLink { is_video })
+            }
+            CallEvent::CallLinkCreated { url, is_video } => {
+                if let Some(dialog) = self.link_dialog.state_mut() {
+                    let changed = dialog.created_url.as_deref() != Some(url.as_str())
+                        || dialog.created_is_video != is_video;
+                    dialog.created_url = Some(url);
+                    dialog.created_is_video = is_video;
+                    Effect::changed(changed)
+                } else {
+                    Effect::none()
+                }
+            }
+        }
+    }
+}
+
+impl AppUiState {
+    pub fn calls_step(&mut self, event: CallEvent) -> bool {
+        let effect = self.calls.step(event);
+        self.apply_effect(effect)
+    }
+
+    pub fn select_call(&mut self, call_id: String) {
+        self.calls_step(CallEvent::Select(call_id));
+    }
+
+    pub fn selected_call_record(&self) -> Option<&CallRecord> {
+        let selected = self.calls.selected.selected()?;
+        self.calls
+            .records
+            .iter()
+            .find(|call| call.call_id == selected)
+    }
+
+    pub fn filtered_calls(&self) -> Vec<&CallRecord> {
+        let mut calls: Vec<&CallRecord> = self
+            .calls
+            .records
+            .iter()
+            .filter(|call| self.calls.call_filter.matches(call))
+            .collect();
+        calls.sort_by(|a, b| {
+            b.started_at
+                .cmp(&a.started_at)
+                .then_with(|| a.call_id.cmp(&b.call_id))
+        });
+        calls
+    }
+
+    pub fn message_call_peer(&mut self, chat_id: ChatId) {
+        self.chat_list.nav_section = NavSection::Chats;
+        if matches!(self.chat_list.filter, ChatFilter::Archived | ChatFilter::Locked) {
+            let _ = self.labels.lock_access.step(LockAccessEvent::Lock);
+            self.chat_list.filter = ChatFilter::All;
+            self.dispatch(UiCommand::LoadChats {
+                filter: ChatFilter::All,
+            });
+        }
+        self.select_chat(chat_id);
+    }
+
+    pub fn request_clear_call_logs(&mut self) {
+        self.calls_step(CallEvent::RequestClearLogs);
+    }
+
+    pub fn cancel_clear_call_logs(&mut self) {
+        self.calls_step(CallEvent::CancelClearLogs);
+    }
+
+    pub fn silence_incoming_call(&mut self) {
+        self.calls_step(CallEvent::SilenceIncoming);
+    }
+
+    pub fn decline_incoming_call(&mut self) {
+        self.calls_step(CallEvent::DeclineIncoming);
+    }
+
+    pub fn remove_call_log(&mut self, call_id: String) {
+        self.calls_step(CallEvent::ClearSelectionIf(call_id.clone()));
+        self.dispatch(UiCommand::DeleteCallLog { call_id });
+    }
+
+    pub fn poll_active_call(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let connected_at = self.calls.active.call().and_then(|call| call.connected_at);
+        if let Some(connected_at) = connected_at {
+            let elapsed = crate::ui::format::now_ts()
+                .saturating_sub(connected_at)
+                .max(0) as u64;
+            let changed = self.calls.active.elapsed_secs() != elapsed;
+            if changed {
+                self.calls_step(CallEvent::ActiveTimer {
+                    connected_at: Some(connected_at),
+                    now: crate::ui::format::now_ts(),
+                });
+            }
+            tx.wake_at_key(CALL_TIMER_WAKE_KEY, now + 0.5);
+            changed
+        } else {
+            let had_elapsed = self.calls.active.elapsed_secs() != 0;
+            if had_elapsed {
+                self.calls_step(CallEvent::ActiveTimer {
+                    connected_at: None,
+                    now: crate::ui::format::now_ts(),
+                });
+            }
+            tx.cancel_wake(CALL_TIMER_WAKE_KEY);
+            had_elapsed
+        }
+    }
+}

@@ -4,7 +4,7 @@ use rune_kit::{IconButton, IconButtonVariant};
 use crate::domain::{AppSettings, AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::nav_rail;
-use crate::ui::state::{AppUiState, NavSection};
+use crate::ui::state::{AppUiState, CallEvent, ComposerEvent, NavSection, SettingsEvent};
 pub use crate::ui::nav_rail::NAV_RAIL_WIDTH;
 use crate::ui::{
     active_call, calls, channels, chat, communities, composer, contacts, gallery, group_admin,
@@ -141,11 +141,11 @@ fn sidebar_resize_handle(t: &WhatsAppTheme, current: f32, win_w: f32) -> El {
 }
 
 pub fn shows_linking(s: &AppUiState) -> bool {
-    s.chats.is_empty()
+    s.chat_list.chats.is_empty()
         && (matches!(
-            s.connection,
+            s.session.connection,
             ConnectionState::Unlinked | ConnectionState::Linking
-        ) || !matches!(s.auth, AuthPrompt::None))
+        ) || !matches!(s.session.auth, AuthPrompt::None))
 }
 
 pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
@@ -198,8 +198,8 @@ fn linking_screen(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) ->
         .variant(IconButtonVariant::GhostMuted)
         .label("Settings")
         .help("Settings")
-        .pressed(s.settings_open)
-        .on_press(|s: &mut AppUiState| s.settings_open = !s.settings_open)
+        .pressed(s.settings_ui.is_open())
+        .on_press(|s: &mut AppUiState| { s.settings_step(SettingsEvent::ToggleOpen); })
         .build(&t.kit);
     col()
         .key("linking-root")
@@ -220,12 +220,12 @@ fn linking_screen(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) ->
 }
 
 fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut Vec<El>) -> El {
-    let center_key = match s.nav_section {
+    let center_key = match s.chat_list.nav_section {
         NavSection::Calls => "calls-center",
         NavSection::Channels => "channel-center",
         _ => DROP_ZONE_KEY,
     };
-    let center_content = match s.nav_section {
+    let center_content = match s.chat_list.nav_section {
         NavSection::Communities => communities::community_detail_view(s, t, cx),
         NavSection::Status => status::status_center_view(s, t),
         NavSection::Channels => channels::channel_feed_view(s, t, cx),
@@ -240,7 +240,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
         .h_full()
         .min_h(0.0)
         .child(center_content);
-    if s.active_chat.is_some() && s.nav_section == NavSection::Chats {
+    if s.chat.active_chat.is_some() && s.chat_list.nav_section == NavSection::Chats {
         center =
             center.on_drop_files(|s: &mut AppUiState, paths, _tx| send_dropped_files(s, paths));
     }
@@ -248,7 +248,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
     let (win_w, _) = cx.window_size();
     let preferred = s.settings.sidebar_width;
     let side_w = sidebar_width(preferred, win_w);
-    let sidebar_content = match s.nav_section {
+    let sidebar_content = match s.chat_list.nav_section {
         NavSection::Chats => sidebar::sidebar_view(s, t, cx),
         NavSection::Communities => communities::communities_sidebar_view(s, t, cx),
         NavSection::Status => status::status_sidebar_view(s, t, cx),
@@ -305,7 +305,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
 }
 
 pub fn send_dropped_files(s: &mut AppUiState, paths: &[std::path::PathBuf]) {
-    if s.active_chat.is_none() {
+    if s.chat.active_chat.is_none() {
         return;
     }
     let files = crate::desktop::classify_dropped_files(paths);
@@ -318,19 +318,19 @@ pub fn send_dropped_files(s: &mut AppUiState, paths: &[std::path::PathBuf]) {
 }
 
 fn toggle_settings(s: &mut AppUiState) {
-    if s.settings_open {
+    if s.settings_ui.is_open() {
         settings::close(s);
     } else {
         search::close_switcher(s);
-        s.settings_open = true;
+        s.settings_step(SettingsEvent::Open);
     }
 }
 
 fn toggle_switcher(s: &mut AppUiState) {
-    if s.quick_switcher_open {
+    if s.search.quick_switcher.is_open() {
         search::close_switcher(s);
     } else {
-        if s.settings_open {
+        if s.settings_ui.is_open() {
             settings::close(s);
         }
         sidebar::open_quick_switcher(s);
@@ -338,110 +338,110 @@ fn toggle_switcher(s: &mut AppUiState) {
 }
 
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
-    if s.status_viewer.is_some() {
+    if s.status.status_viewer.is_some() {
         status::close_viewer(s);
-    } else if s.status_post_dialog.is_some() {
+    } else if s.status.status_post_dialog.is_some() {
         status::close_post_status(s);
-    } else if s.incoming_call.is_some() {
+    } else if s.calls.incoming.is_ringing() {
         s.silence_incoming_call();
-    } else if s.confirm_clear_calls {
+    } else if s.calls.confirm_clear.is_open() {
         s.cancel_clear_call_logs();
-    } else if s.call_link_dialog.is_some() {
+    } else if s.calls.link_dialog.is_open() {
         active_call::close_call_link_dialog(s);
     } else if communities::close_topmost_overlay(s) {
         return true;
-    } else if s.own_profile_open {
+    } else if s.profile.panel.is_open() {
         profile::close(s);
-    } else if s.passcode_dialog.is_some() {
+    } else if s.labels.passcode_dialog.is_some() {
         labels::close_passcode_dialog(s);
-    } else if s.chat_labels_dialog.is_some() {
+    } else if s.labels.chat_labels_dialog.is_some() {
         labels::close_chat_labels(s);
-    } else if s.manage_labels_open {
+    } else if s.labels.manage.is_open() {
         labels::close_manage_labels(s);
-    } else if s.create_poll_dialog.is_some() {
+    } else if s.composer.create_poll_dialog.is_some() {
         rich_cards::close_poll_dialog(s);
-    } else if s.create_event_dialog.is_some() {
+    } else if s.composer.create_event_dialog.is_some() {
         rich_cards::close_event_dialog(s);
-    } else if s.create_contact_dialog.is_some() {
+    } else if s.composer.create_contact_dialog.is_some() {
         rich_cards::close_contact_dialog(s);
-    } else if s.security_code.is_some() {
+    } else if s.contacts.security_code.is_some() {
         gallery::close_security_code(s);
-    } else if s.report_dialog.is_some() {
+    } else if s.dialogs.report_dialog.is_some() {
         s.close_report_dialog();
-    } else if s.confirm_block_user.is_some() {
+    } else if s.contacts.confirm_block_user.is_some() {
         s.cancel_block_contact();
-    } else if s.confirm_leave_group.is_some() {
+    } else if s.groups.confirm_leave_group.is_some() {
         group_admin::close_leave_group(s);
-    } else if s.create_group_dialog.is_some() {
+    } else if s.groups.create_group_dialog.is_some() {
         group_admin::close_create_group(s);
-    } else if s.join_group_dialog.is_some() {
+    } else if s.groups.join_group_dialog.is_some() {
         group_admin::close_join_group(s);
-    } else if s.add_participants_dialog.is_some() {
+    } else if s.groups.add_participants_dialog.is_some() {
         group_admin::close_add_participants(s);
-    } else if s.channel_join_dialog.is_some() {
+    } else if s.channels.channel_join_dialog.is_some() {
         channels::close_join_channel_dialog(s);
-    } else if s.channel_editor_dialog.is_some() {
+    } else if s.channels.channel_editor_dialog.is_some() {
         channels::close_channel_editor(s);
-    } else if s.channel_poll_dialog.is_some() {
+    } else if s.channels.channel_poll_dialog.is_some() {
         channels::close_channel_poll_dialog(s);
-    } else if s.confirm_leave_channel.is_some() {
+    } else if s.channels.confirm_leave_channel.is_some() {
         channels::close_leave_channel(s);
-    } else if s.confirm_delete_channel.is_some() {
+    } else if s.channels.confirm_delete_channel.is_some() {
         channels::close_delete_channel(s);
-    } else if s.participant_menu.is_some() {
-        s.participant_menu = None;
-    } else if s.video_lightbox.is_some() {
+    } else if s.groups.participant_menu.is_some() {
+        s.groups.participant_menu.close();
+    } else if s.media.video_lightbox.is_open() {
         video_player::close_video_lightbox(s);
-    } else if s.lightbox.is_some() {
+    } else if s.media.lightbox.is_open() {
         media::close_lightbox(s);
-    } else if s.gallery.is_some() {
+    } else if s.media.gallery.is_open() {
         gallery::close_gallery(s);
-    } else if s.attach_menu_open {
-        s.attach_menu_open = false;
-    } else if s.new_chat_open {
+    } else if s.composer.attach_menu.is_open() {
+        s.composer_step(ComposerEvent::CloseAttachMenu);
+    } else if s.contacts.new_chat_phase.is_open() {
         contacts::close_new_chat(s);
-    } else if s.starred_open {
+    } else if s.starred.is_open() {
         starred::close_starred(s);
-    } else if s.confirm_clear_chat.is_some() {
+    } else if s.settings_ui.confirm_clear_chat.is_open() {
         s.cancel_clear_chat();
-    } else if s.confirm_delete_chat.is_some() {
-        s.confirm_delete_chat = None;
-    } else if s.confirm_delete_for_everyone.is_some() {
-        s.confirm_delete_for_everyone = None;
-    } else if s.confirm_bulk_delete_for_everyone.is_some() {
-        s.confirm_bulk_delete_for_everyone = None;
-    } else if s.message_info.is_some() {
+    } else if s.settings_ui.confirm_delete_chat.is_open() {
+        s.settings_step(SettingsEvent::CancelDeleteChat);
+    } else if s.settings_ui.confirm_delete_for_everyone.is_open() {
+        s.settings_step(SettingsEvent::CancelDeleteForEveryone);
+    } else if s.settings_ui.confirm_bulk_delete_for_everyone.is_open() {
+        s.settings_step(SettingsEvent::CancelBulkDelete);
+    } else if s.dialogs.message_info.is_some() {
         s.close_message_info();
-    } else if s.pin_picker_for.is_some() {
-        s.pin_picker_for = None;
-    } else if s.context_menu.is_some() {
-        s.context_menu = None;
-    } else if s.reaction_details_for.is_some() {
+    } else if s.dialogs.pin_picker_for.is_some() {
+        s.dialogs.pin_picker_for.close();
+    } else if s.dialogs.context_menu.is_some() {
+        s.dialogs.context_menu.close();
+    } else if s.composer.reaction.has_details() {
         s.close_reaction_details();
-    } else if s.reaction_picker_for.is_some() {
+    } else if s.composer.reaction.has_picker() {
         s.close_reaction_picker();
-    } else if s.forward_dialog.is_some() {
-        s.forward_dialog = None;
-    } else if s.quick_switcher_open {
+    } else if s.dialogs.forward_dialog.is_some() {
+        s.dialogs.forward_dialog.close();
+    } else if s.search.quick_switcher.is_open() {
         search::close_switcher(s);
-    } else if s.confirm_logout {
-        s.confirm_logout = false;
-    } else if s.settings_open {
+    } else if s.settings_ui.confirm_logout.is_open() {
+        s.settings_step(SettingsEvent::CancelLogout);
+    } else if s.settings_ui.is_open() {
         settings::close(s);
-    } else if s.emoji_picker_open {
-        s.emoji_picker_open = false;
+    } else if s.composer.emoji_picker.is_open() {
+        s.composer_step(ComposerEvent::CloseEmojiPicker);
     } else if s.cancel_voice_recording(true) {
         return true;
-    } else if s.chat_search.open {
+    } else if s.search.chat_search.is_open() {
         chat::close_chat_search(s);
-    } else if s.info_drawer_open {
+    } else if s.chat.info_drawer.is_open() {
         info_drawer::close_info_drawer(s);
-    } else if s.selected_messages.is_some() {
+    } else if s.chat.selection.is_active() {
         s.cancel_message_selection();
-    } else if s.filter == crate::domain::ChatFilter::Locked && !s.locked_chats_accessible() {
+    } else if s.chat_list.filter == crate::domain::ChatFilter::Locked && !s.locked_chats_accessible() {
         sidebar::set_filter(s, crate::domain::ChatFilter::All);
-    } else if s.active_call.is_some() && s.call_expanded {
-        s.call_expanded = false;
+    } else if s.calls.active.is_active() && s.calls.active.is_expanded() {
+        s.calls_step(CallEvent::SetExpanded(false));
     } else {
         return composer::cancel_banner(s);
     }
@@ -453,15 +453,14 @@ fn step_active_chat(s: &mut AppUiState, delta: isize) {
     if order.is_empty() {
         return;
     }
-    let current = s
-        .active_chat
+    let current = s.chat.active_chat
         .as_ref()
-        .and_then(|active| order.iter().position(|&i| &s.chats[i].id == active));
+        .and_then(|active| order.iter().position(|&i| &s.chat_list.chats[i].id == active));
     let next = match current {
         Some(pos) => (pos as isize + delta).clamp(0, order.len() as isize - 1) as usize,
         None => 0,
     };
-    let target = s.chats[order[next]].id.clone();
+    let target = s.chat_list.chats[order[next]].id.clone();
     s.select_chat(target);
 }
 
@@ -492,14 +491,14 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape && !primary {
         if close_topmost_overlay(s) {
             if !s.has_blocking_modal() {
-                s.pending_focus_composer = true;
+                s.request_focus_composer();
             }
             return true;
         }
         return false;
     }
 
-    if s.status_viewer.is_some() && !primary && !m.alt {
+    if s.status.status_viewer.is_some() && !primary && !m.alt {
         match ev.key {
             Key::Left => {
                 status::viewer_prev(s);
@@ -513,7 +512,7 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
 
-    if s.lightbox.is_some() && !primary && !m.alt {
+    if s.media.lightbox.is_open() && !primary && !m.alt {
         match ev.key {
             Key::Left => {
                 let _ = media::step_lightbox(s, -1);
@@ -527,7 +526,7 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
 
-    if s.video_lightbox.is_some() && !primary && !m.alt {
+    if s.media.video_lightbox.is_open() && !primary && !m.alt {
         match &ev.key {
             Key::Text(value) if value == " " => {
                 s.toggle_video_lightbox_playback();
@@ -553,8 +552,8 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 contacts::open_new_chat(s);
                 return true;
             }
-            ('f', false) if !s.quick_switcher_open => {
-                if s.active_chat.is_some() {
+            ('f', false) if !s.search.quick_switcher.is_open() => {
+                if s.chat.active_chat.is_some() {
                     chat::open_chat_search(s, tx);
                 } else {
                     tx.focus(chat::SEARCH_FOCUS_KEY, false);
@@ -565,17 +564,17 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 toggle_settings(s);
                 return true;
             }
-            (digit @ '1'..='9', false) if !s.quick_switcher_open => {
+            (digit @ '1'..='9', false) if !s.search.quick_switcher.is_open() => {
                 let n = digit as usize - '1' as usize;
                 let order = sidebar::visible_chat_indices(s);
                 if let Some(&i) = order.get(n) {
-                    let target = s.chats[i].id.clone();
+                    let target = s.chat_list.chats[i].id.clone();
                     s.select_chat(target);
                 }
                 return true;
             }
-            ('i', true) if !s.quick_switcher_open => {
-                if s.active_chat.is_some() {
+            ('i', true) if !s.search.quick_switcher.is_open() => {
+                if s.chat.active_chat.is_some() {
                     let is_group = s.is_active_chat_group();
                     chat::toggle_info_drawer(s, is_group);
                 }
@@ -585,7 +584,7 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
 
-    if primary && !m.alt && !s.quick_switcher_open {
+    if primary && !m.alt && !s.search.quick_switcher.is_open() {
         let delta = match ev.key {
             Key::Tab if m.shift => -1,
             Key::Tab => 1,
@@ -599,7 +598,7 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
 
-    if m.alt && !primary && !s.quick_switcher_open {
+    if m.alt && !primary && !s.search.quick_switcher.is_open() {
         match ev.key {
             Key::Up => {
                 step_active_chat(s, -1);
@@ -613,7 +612,7 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
 
-    if s.quick_switcher_open && !primary && !m.alt {
+    if s.search.quick_switcher.is_open() && !primary && !m.alt {
         match ev.key {
             Key::Up => {
                 search::switcher_move_and_scroll(s, -1, tx);
@@ -624,7 +623,7 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 return true;
             }
             Key::Enter => {
-                let i = s.quick_switcher_index;
+                let i = s.search.quick_switcher.index;
                 search::switcher_choose(s, i);
                 return true;
             }

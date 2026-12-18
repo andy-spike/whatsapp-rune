@@ -1,0 +1,263 @@
+use super::*;
+
+pub struct CreateCommunityDialogState {
+    pub name: TextEdit,
+    pub description: TextEdit,
+    pub create_general_chat: bool,
+}
+
+pub struct CreateSubgroupDialogState {
+    pub community: ChatId,
+    pub name: TextEdit,
+    pub query: TextEdit,
+    pub selected: HashSet<UserId>,
+}
+
+pub struct LinkSubgroupDialogState {
+    pub community: ChatId,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommentsPhase {
+    #[default]
+    Loading,
+    Loaded,
+}
+
+impl CommentsPhase {
+    pub fn is_loading(self) -> bool {
+        matches!(self, Self::Loading)
+    }
+}
+
+pub struct CommentsDialogState {
+    pub chat: ChatId,
+    pub parent_message_id: MessageId,
+    pub parent_preview: String,
+    pub comments: Vec<CommentItem>,
+    pub input: TextEdit,
+    pub phase: CommentsPhase,
+}
+
+impl CommentsDialogState {
+    pub fn is_loading(&self) -> bool {
+        self.phase.is_loading()
+    }
+}
+
+impl AppUiState {
+    pub fn select_community(&mut self, community: ChatId) {
+        self.communities.selected_community.select(community.clone());
+        self.dispatch(UiCommand::LoadCommunitySubgroups { community });
+    }
+
+    pub fn open_community_chat(&mut self, chat: ChatId) {
+        self.chat_list.nav_section = NavSection::Chats;
+        self.select_chat(chat);
+    }
+
+    pub fn open_create_community(&mut self) {
+        let mut name = TextEdit::default();
+        name.focused = true;
+        self.communities.create_community_dialog.open(CreateCommunityDialogState {
+            name,
+            description: TextEdit::default(),
+            create_general_chat: true,
+        });
+    }
+
+    pub fn close_create_community(&mut self) {
+        self.communities.create_community_dialog.close();
+    }
+
+    pub fn submit_create_community(&mut self) {
+        let Some(dialog) = self.communities.create_community_dialog.as_ref() else {
+            return;
+        };
+        let name = dialog.name.text.trim().to_owned();
+        if name.is_empty() {
+            self.push_toast("Enter a community name", true);
+            return;
+        }
+        let description = {
+            let trimmed = dialog.description.text.trim().to_owned();
+            (!trimmed.is_empty()).then_some(trimmed)
+        };
+        let create_general_chat = dialog.create_general_chat;
+        self.communities.create_community_dialog.close();
+        self.dispatch(UiCommand::CreateCommunity {
+            name,
+            description,
+            create_general_chat,
+        });
+    }
+
+    pub fn request_deactivate_community(&mut self, community: ChatId) {
+        self.communities.confirm_deactivate_community.open(community);
+    }
+
+    pub fn cancel_deactivate_community(&mut self) {
+        self.communities.confirm_deactivate_community.close();
+    }
+
+    pub fn confirm_deactivate_community(&mut self) {
+        let Some(community) = self.communities.confirm_deactivate_community.take() else {
+            return;
+        };
+        if self.communities.selected_community.is_selected(&community) {
+            self.communities.selected_community.clear();
+        }
+        self.communities.community_subgroups.remove(&community);
+        self.dispatch(UiCommand::DeactivateCommunity { community });
+    }
+
+    pub fn open_create_subgroup(&mut self, community: ChatId) {
+        let mut name = TextEdit::default();
+        name.focused = true;
+        self.communities.create_subgroup_dialog.open(CreateSubgroupDialogState {
+            community,
+            name,
+            query: TextEdit::default(),
+            selected: HashSet::new(),
+        });
+        self.dispatch(UiCommand::LoadContacts);
+    }
+
+    pub fn close_create_subgroup(&mut self) {
+        self.communities.create_subgroup_dialog.close();
+    }
+
+    pub fn submit_create_subgroup(&mut self) {
+        let Some(dialog) = self.communities.create_subgroup_dialog.as_ref() else {
+            return;
+        };
+        let name = dialog.name.text.trim().to_owned();
+        if name.is_empty() {
+            self.push_toast("Enter a group name", true);
+            return;
+        }
+        let community = dialog.community.clone();
+        let mut participants: Vec<UserId> = self.contacts.contact_directory
+            .iter()
+            .filter(|contact| dialog.selected.contains(&contact.id))
+            .map(|contact| contact.id.clone())
+            .collect();
+        let mut rest: Vec<UserId> = dialog
+            .selected
+            .iter()
+            .filter(|id| !participants.contains(id))
+            .cloned()
+            .collect();
+        rest.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        participants.extend(rest);
+        self.communities.create_subgroup_dialog.close();
+        self.dispatch(UiCommand::CreateCommunitySubgroup {
+            community,
+            name,
+            participants,
+        });
+    }
+
+    pub fn open_link_subgroup(&mut self, community: ChatId) {
+        self.communities.link_subgroup_dialog.open(LinkSubgroupDialogState { community });
+    }
+
+    pub fn close_link_subgroup(&mut self) {
+        self.communities.link_subgroup_dialog.close();
+    }
+
+    pub fn link_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
+        self.communities.link_subgroup_dialog.close();
+        self.dispatch(UiCommand::LinkCommunitySubgroup { community, subgroup });
+    }
+
+    pub fn unlink_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
+        self.dispatch(UiCommand::UnlinkCommunitySubgroup { community, subgroup });
+    }
+
+    pub fn join_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
+        self.dispatch(UiCommand::JoinCommunitySubgroup { community, subgroup });
+    }
+
+    pub fn open_comments(&mut self, chat: ChatId, parent_message_id: MessageId) {
+        let parent_preview = self
+            .message(&chat, &parent_message_id)
+            .map(|message| message.kind.preview())
+            .unwrap_or_default();
+        let mut input = TextEdit::default();
+        input.focused = true;
+        self.communities.comments_dialog.open(CommentsDialogState {
+            chat: chat.clone(),
+            parent_message_id: parent_message_id.clone(),
+            parent_preview,
+            comments: Vec::new(),
+            input,
+            phase: CommentsPhase::Loading,
+        });
+        self.dispatch(UiCommand::LoadMessageComments {
+            chat,
+            parent_message_id,
+        });
+    }
+
+    pub fn close_comments_dialog(&mut self) {
+        self.communities.comments_dialog.close();
+    }
+
+    pub fn submit_comment_dialog(&mut self) {
+        let Some(dialog) = self.communities.comments_dialog.as_mut() else {
+            return;
+        };
+        let text = dialog.input.text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let chat = dialog.chat.clone();
+        let parent_message_id = dialog.parent_message_id.clone();
+        dialog.input = TextEdit::default();
+        dialog.input.focused = true;
+        self.dispatch(UiCommand::SendMessageComment {
+            chat,
+            parent_message_id,
+            text,
+        });
+    }
+
+    pub fn comment_count(&self, chat: &ChatId, message_id: &MessageId) -> usize {
+        self.communities.comment_counts
+            .get(&(chat.clone(), message_id.clone()))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+
+pub struct CommunitiesState {
+    pub items: Vec<CommunitySummary>,
+    pub load: LoadState,
+    pub selected_community: SelectedSlot<ChatId>,
+    pub community_subgroups: HashMap<ChatId, Vec<CommunitySubgroup>>,
+    pub create_community_dialog: DialogSlot<CreateCommunityDialogState>,
+    pub confirm_deactivate_community: DialogSlot<ChatId>,
+    pub create_subgroup_dialog: DialogSlot<CreateSubgroupDialogState>,
+    pub link_subgroup_dialog: DialogSlot<LinkSubgroupDialogState>,
+    pub comments_dialog: DialogSlot<CommentsDialogState>,
+    pub comment_counts: HashMap<(ChatId, MessageId), usize>,
+}
+
+impl Default for CommunitiesState {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            load: LoadState::Idle,
+            selected_community: SelectedSlot::default(),
+            community_subgroups: HashMap::new(),
+            create_community_dialog: DialogSlot::default(),
+            confirm_deactivate_community: DialogSlot::default(),
+            create_subgroup_dialog: DialogSlot::default(),
+            link_subgroup_dialog: DialogSlot::default(),
+            comments_dialog: DialogSlot::default(),
+            comment_counts: HashMap::new(),
+        }
+    }
+}

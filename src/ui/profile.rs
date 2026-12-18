@@ -77,26 +77,25 @@ fn emoji_chip(t: &WhatsAppTheme, key: String, emoji: &'static str) -> El {
         .hover(t.tok.hover)
         .press(t.tok.press)
         .on_press(move |s: &mut AppUiState| {
-            s.own_profile_emoji_input = TextEdit::new(emoji);
+            s.profile.own_profile_emoji_input = TextEdit::new(emoji);
             s.mark_own_profile_dirty();
         })
         .child(text(emoji.to_owned()).font(typo::BODY_STRONG).color(t.text))
 }
 
 pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    if !s.own_profile_open {
+    if !s.profile.panel.is_open() {
         return;
     }
     let k = &t.kit;
-    let profile = s.own_profile.as_ref();
+    let profile = s.profile.own_profile.as_ref();
     let name = profile
         .map(|profile| profile.push_name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "You".to_owned());
     let initials = initials_of(&name);
     let avatar_path = profile.and_then(|profile| profile.avatar_path.as_deref());
-    let avatar_id = s
-        .own_user_id
+    let avatar_id = s.session.own_user_id
         .as_ref()
         .map_or("own-profile", |id| id.as_str());
     let avatar = photo_avatar(s, t, avatar_id, &initials, avatar_path, 96.0, 2.0)
@@ -132,12 +131,12 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                 ),
         );
 
-    let name_input = TextInput::new(&s.own_profile_name_input)
+    let name_input = TextInput::new(&s.profile.own_profile_name_input)
         .placeholder("Your name")
         .label("Display name")
         .clear_button()
         .width(None)
-        .on_edit(|s: &mut AppUiState| &mut s.own_profile_name_input)
+        .on_edit(|s: &mut AppUiState| &mut s.profile.own_profile_name_input)
         .on_change(|s: &mut AppUiState, _tx| s.mark_own_profile_dirty())
         .on_submit(|s: &mut AppUiState, _tx| s.submit_own_profile_name())
         .build(k)
@@ -167,22 +166,22 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                 .color(t.text_secondary),
         );
 
-    let about_input = TextInput::new(&s.own_profile_about_input)
+    let about_input = TextInput::new(&s.profile.own_profile_about_input)
         .placeholder("What's on your mind?")
         .label("Status text")
         .clear_button()
         .width(None)
-        .on_edit(|s: &mut AppUiState| &mut s.own_profile_about_input)
+        .on_edit(|s: &mut AppUiState| &mut s.profile.own_profile_about_input)
         .on_change(|s: &mut AppUiState, _tx| s.mark_own_profile_dirty())
         .on_submit(|s: &mut AppUiState, _tx| s.submit_own_text_status())
         .build(k)
         .key("profile-about-input");
-    let emoji_input = TextInput::new(&s.own_profile_emoji_input)
+    let emoji_input = TextInput::new(&s.profile.own_profile_emoji_input)
         .placeholder("😀")
         .label("Status emoji")
         .clear_button()
         .width(Some(88.0))
-        .on_edit(|s: &mut AppUiState| &mut s.own_profile_emoji_input)
+        .on_edit(|s: &mut AppUiState| &mut s.profile.own_profile_emoji_input)
         .on_change(|s: &mut AppUiState, _tx| s.mark_own_profile_dirty())
         .on_submit(|s: &mut AppUiState, _tx| s.submit_own_text_status())
         .build(k)
@@ -197,14 +196,14 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         .collect();
     let selected = TextStatusDuration::ALL
         .iter()
-        .position(|duration| *duration == s.own_profile_duration);
+        .position(|duration| *duration == s.profile.own_profile_duration);
     let duration = el().key("profile-duration").child(
         SegmentedControl::new(&labels, selected)
             .label("Status duration")
             .fit()
             .on_pick(|s: &mut AppUiState, index: usize, _tx| {
                 if let Some(duration) = TextStatusDuration::ALL.get(index) {
-                    s.own_profile_duration = *duration;
+                    s.profile.own_profile_duration = *duration;
                     s.mark_own_profile_dirty();
                 }
             })

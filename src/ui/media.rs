@@ -18,7 +18,8 @@ use crate::ui::format::{
     format_duration, format_file_size,
 };
 use crate::ui::state::{
-    AppUiState, LightboxPreview, LightboxState, VideoLightboxState, VoiceRecordingAction,
+    AppUiState, AudioEvent, LightboxPreview, LightboxState, VideoLightboxState,
+    VoiceRecordingAction,
 };
 use crate::ui::typo;
 use crate::ui::widgets::{fnv1a, formatted_body, icon_disc, mention_labels, open_external};
@@ -307,20 +308,13 @@ fn download_and_play(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
 }
 
 fn is_playing(s: &AppUiState, msg: &MessageItem) -> bool {
-    s.playing_audio
-        .as_ref()
-        .is_some_and(|(c, m)| c == &msg.chat_id && m == &msg.id)
+    s.audio.is_playing_target(&msg.chat_id, &msg.id)
 }
 
 fn toggle_playback(msg: &MessageItem) -> impl Fn(&mut AppUiState) + 'static {
     let this = (msg.chat_id.clone(), msg.id.clone());
     move |s: &mut AppUiState| {
-        s.play_when_ready = None;
-        if s.playing_audio.as_ref() == Some(&this) {
-            s.audio_paused = !s.audio_paused;
-        } else {
-            s.start_playback(this.clone());
-        }
+        s.toggle_audio_playback(this.clone());
     }
 }
 
@@ -329,7 +323,7 @@ fn ready_path<'a>(s: &AppUiState, media: &'a MediaMeta) -> Option<&'a PathBuf> {
         MediaStatus::Ready => media
             .local_path
             .as_ref()
-            .filter(|p| s.bridge.is_none() || p.is_file()),
+            .filter(|p| s.runtime.bridge.is_none() || p.is_file()),
         _ => None,
     }
 }
@@ -340,14 +334,14 @@ pub(crate) fn load_image_scaled(
     size_pt: f32,
     scale: f32,
 ) -> Option<Image> {
-    let cache = s.image_cache.as_ref()?;
+    let cache = s.runtime.image_cache.as_ref()?;
     let image = cache.file_scaled(path, size_pt, scale);
     s.pin_image(&image);
     Some(image)
 }
 
 fn load_image_full(s: &AppUiState, path: &Path) -> Option<Image> {
-    let cache = s.image_cache.as_ref()?;
+    let cache = s.runtime.image_cache.as_ref()?;
     let image = cache.file_scaled(path, 1600.0, 2.0);
     s.pin_image(&image);
     Some(image)
@@ -533,9 +527,9 @@ pub(crate) fn album_tile(
         }
         tile = tile.child(overlay);
     }
-    if s.highlighted_message.as_ref() == Some(&msg.id) {
+    if s.chat.highlight.is_highlighted(&msg.id) {
         tile = tile.outline(2.0, 2.0, t.accent);
-    } else if s.highlight_fading.as_ref() == Some(&msg.id) {
+    } else if s.chat.highlight.is_fading(&msg.id) {
         tile = tile.outline(2.0, 2.0, t.accent.alpha(0.0));
     }
     if media.mime_type == "image/gif" {
@@ -681,7 +675,7 @@ fn sticker_frame(
         tile = tile.child(overlay);
     }
     if ready && has_sound {
-        let playing = is_playing(s, msg) && !s.audio_paused;
+        let playing = is_playing(s, msg) && !s.audio.is_paused();
         tile = tile
             .child(
                 el().pin(None, None, Some(6.0), Some(6.0))
@@ -770,7 +764,7 @@ fn video_poster_source(s: &AppUiState, media: &MediaMeta) -> Option<PathBuf> {
     if let Some(thumbnail) = media.thumbnail_path.as_ref() {
         return Some(thumbnail.clone());
     }
-    let cache_dir = s.media_cache_dir.as_ref()?;
+    let cache_dir = s.media.media_cache_dir.as_ref()?;
     let local = ready_path(s, media)?;
     let poster = crate::media::video_poster_cache_path(cache_dir, local);
     poster.is_file().then_some(poster)
@@ -803,16 +797,15 @@ fn gif_frame(
 ) -> El {
     let media_w = max_w.max(140.0);
     let ready = ready_path(s, media).cloned();
-    let active = s
-        .video_playback
+    let active = s.media.video_playback
         .status()
         .filter(|status| status.chat_id == msg.chat_id && status.message_id == msg.id);
     let playing = active.as_ref().is_some_and(|status| status.playing);
     let loading = s.video_is_loading(&msg.chat_id, &msg.id);
     let frame_image = if active.is_some() {
-        s.video_playback.current_frame_image()
+        s.media.video_playback.current_frame_image()
     } else {
-        s.inline_gif_cache.preview_image(&msg.chat_id, &msg.id)
+        s.media.inline_gif_cache.preview_image(&msg.chat_id, &msg.id)
     };
     if let Some(image) = &frame_image {
         s.pin_image(image);
@@ -928,15 +921,14 @@ fn video_frame(
 ) -> El {
     let media_w = max_w.max(140.0);
     let ready = ready_path(s, media).cloned();
-    let active = s
-        .video_playback
+    let active = s.media.video_playback
         .status()
         .filter(|status| status.chat_id == msg.chat_id && status.message_id == msg.id);
     let playing = active.as_ref().is_some_and(|status| status.playing);
     let muted = active.as_ref().is_some_and(|status| status.muted);
     let loading = s.video_is_loading(&msg.chat_id, &msg.id);
     let frame_image = if active.is_some() {
-        s.video_playback.current_frame_image()
+        s.media.video_playback.current_frame_image()
     } else {
         None
     };
@@ -1210,11 +1202,8 @@ fn audio_card(
     waveform: &[u8],
     card_w: f32,
 ) -> El {
-    let is_active = s
-        .playing_audio
-        .as_ref()
-        .is_some_and(|(c, m)| c == &msg.chat_id && m == &msg.id);
-    let playing = is_active && !s.audio_paused;
+    let is_active = s.audio.is_playing_target(&msg.chat_id, &msg.id);
+    let playing = is_active && !s.audio.is_paused();
     let ready = ready_path(s, media).is_some();
     let button = audio_play_button(msg, t, media, ready, playing, ptt);
 
@@ -1228,7 +1217,7 @@ fn audio_card(
     let bars = (((card_w - 104.0).max(40.0)) / 4.5).floor() as usize;
     let bars = bars.clamp(12, WAVE_BARS);
     let filled_bars = if is_active {
-        ((s.audio_progress.clamp(0.0, 1.0)) * bars as f32).round() as usize
+        ((s.audio.progress().clamp(0.0, 1.0)) * bars as f32).round() as usize
     } else {
         0
     };
@@ -1263,7 +1252,7 @@ fn audio_card(
                 }
                 let fraction = (d.x / d.w).clamp(0.0, 1.0);
                 let target = (wave_chat.clone(), wave_id.clone());
-                if s.playing_audio.as_ref() == Some(&target) {
+                if s.audio.is_playing_target(&target.0, &target.1) {
                     s.seek_audio(fraction);
                 } else if s
                     .message(&target.0, &target.1)
@@ -1280,7 +1269,7 @@ fn audio_card(
     }
 
     let length = if is_active {
-        let elapsed = format_duration(s.audio_position_secs as u32);
+        let elapsed = format_duration(s.audio.position_secs() as u32);
         match duration {
             Some(total) => format!("{elapsed} / {}", format_duration(total)),
             None => elapsed,
@@ -1314,7 +1303,7 @@ fn audio_card(
                 .fill(t.accent.alpha(0.14))
                 .on_press(|s: &mut AppUiState| s.cycle_audio_speed())
                 .child(
-                    text(format!("{}x", s.audio_speed))
+                    text(format!("{}x", s.audio.speed))
                         .font(META)
                         .color(t.accent),
                 ),
@@ -1491,7 +1480,7 @@ fn lightbox_image(s: &AppUiState, lb: &LightboxState) -> LightboxImage {
         return LightboxImage::Placeholder(image.clone());
     }
     let pending = |image: &Option<Image>| image.as_ref().is_some_and(|i| i.error().is_none());
-    if pending(&full) || pending(&fallback) || (s.image_cache.is_none() && lb.path.is_file()) {
+    if pending(&full) || pending(&fallback) || (s.runtime.image_cache.is_none() && lb.path.is_file()) {
         LightboxImage::Loading
     } else {
         LightboxImage::Failed
@@ -1586,7 +1575,7 @@ fn gallery_entry(
 }
 
 fn gallery_entries(s: &AppUiState, chat_id: &ChatId) -> Vec<(MessageId, PathBuf, Option<String>)> {
-    s.messages
+    s.chat.messages
         .get(chat_id)
         .map(|list| list.iter().filter_map(|msg| gallery_entry(s, msg)).collect())
         .unwrap_or_default()
@@ -1603,7 +1592,7 @@ pub(crate) fn lightbox_gallery_position(
 }
 
 pub(crate) fn step_lightbox(s: &mut AppUiState, delta: isize) -> bool {
-    let Some((chat_id, current_id)) = s.lightbox.as_ref().and_then(|lb| {
+    let Some((chat_id, current_id)) = s.media.lightbox.state().and_then(|lb| {
         let message_id = lb.message_id.clone()?;
         Some((lb.chat_id.clone(), message_id))
     }) else {
@@ -1763,8 +1752,8 @@ fn lightbox_footer(
 }
 
 pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], layer: &mut Vec<El>) {
-    let Some(lb) = &s.lightbox else {
-        s.lightbox_waiting.set(false);
+    let Some(lb) = s.media.lightbox.state() else {
+        s.media.lightbox.set_waiting(false);
         return;
     };
     let shown_path = match &lb.fallback {
@@ -1779,7 +1768,7 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], lay
             .unwrap_or_default()
     });
     let image = lightbox_image(s, lb);
-    s.lightbox_waiting.set(match &image {
+    s.media.lightbox.set_waiting(match &image {
         LightboxImage::Loading => true,
         LightboxImage::Placeholder(_) => lb.path.is_file(),
         LightboxImage::Ready(_) | LightboxImage::Failed => false,
@@ -1807,14 +1796,14 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], lay
     let position = lightbox_gallery_position(s, lb);
     let body = match image {
         LightboxImage::Ready(image) | LightboxImage::Placeholder(image) => Stage::new(
-            |s: &mut AppUiState| &mut s.lightbox_zoom,
+            |s: &mut AppUiState| &mut s.media.lightbox.zoom,
             natural,
             el().key("lightbox-image")
                 .pixels_fit(image.pixels(), SurfaceFit::Fill),
         )
         .icons(&glyphs::PLUS, &glyphs::MINUS, &glyphs::FIT)
         .labels("Zoom in", "Zoom out", "Fit", "Zoom controls")
-        .build(&s.lightbox_zoom, &t.kit, size),
+        .build(&s.media.lightbox.zoom, &t.kit, size),
         LightboxImage::Loading => el()
             .key("lightbox-status")
             .size(size[0], size[1])
@@ -1846,15 +1835,11 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], lay
 }
 
 fn end_recording(s: &mut AppUiState, action: VoiceRecordingAction) {
-    s.voice_recording_action = action;
-    s.recording_voice = false;
-    s.recording_elapsed_secs = 0.0;
-    s.recording_level.set(0.0);
-    s.reset_recording_state();
+    s.audio_step(AudioEvent::RecordingEnd(action));
 }
 
 pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let paused = s.recording_paused;
+    let paused = s.audio.recording.is_paused();
     let cancel = icon_disc(
         VOICE_CANCEL_KEY,
         40.0,
@@ -1865,7 +1850,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     )
     .on_press(|s: &mut AppUiState| end_recording(s, VoiceRecordingAction::Cancel));
 
-    let timer = text(format_duration(s.recording_elapsed_secs.max(0.0) as u32))
+    let timer = text(format_duration(s.audio.recording.elapsed_secs.max(0.0) as u32))
         .key("voice-time")
         .font(TIMER)
         .color(t.text);
@@ -1891,7 +1876,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .fill(t.header)
         .child(cancel);
     if paused {
-        let preview_playing = s.recording_preview_playing;
+        let preview_playing = s.audio.recording.preview_is_playing();
         let preview = icon_disc(
             VOICE_PREVIEW_KEY,
             40.0,
@@ -1910,15 +1895,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         )
         .fill(t.accent.alpha(0.16))
         .on_press(|s: &mut AppUiState| {
-            if s.recording_preview_playing {
-                s.recording_preview_playing = false;
-            } else {
-                if s.recording_preview_progress >= 0.999 {
-                    s.recording_preview_progress = 0.0;
-                    s.recording_preview_position_secs = 0.0;
-                }
-                s.recording_preview_playing = true;
-            }
+            s.audio_step(AudioEvent::RecordingPreviewToggle);
         });
         let progress = el()
             .key("voice-preview-progress")
@@ -1928,7 +1905,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .radius(3.0)
             .fill(t.text.alpha(0.10))
             .child(
-                el().w_frac(s.recording_preview_progress.clamp(0.0, 1.0))
+                el().w_frac(s.audio.recording.preview_progress.clamp(0.0, 1.0))
                     .h_full()
                     .radius(3.0)
                     .fill(t.accent),
@@ -1943,8 +1920,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         )
         .fill(t.accent.alpha(0.16))
         .on_press(|s: &mut AppUiState| {
-            s.recording_paused = false;
-            s.recording_preview_playing = false;
+            s.audio_step(AudioEvent::RecordingResumeRequest);
         });
         bar = bar
             .child(preview)
@@ -1961,7 +1937,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
                     .size(22.0, 22.0)
                     .radius(11.0)
                     .fill(t.danger.alpha(0.28))
-                    .live_scale(&s.recording_level),
+                    .live_scale(&s.audio.recording.level),
             )
             .child(
                 el().key("voice-dot")
@@ -1983,7 +1959,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
                     .radius(3.0)
                     .fill(t.accent)
                     .origin(0.0, 0.5)
-                    .live_w_frac(&s.recording_level),
+                    .live_w_frac(&s.audio.recording.level),
             );
         let pause = icon_disc(
             VOICE_PAUSE_KEY,
@@ -1995,10 +1971,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         )
         .fill(t.text.alpha(0.10))
         .on_press(|s: &mut AppUiState| {
-            s.recording_paused = true;
-            s.recording_preview_playing = false;
-            s.recording_preview_position_secs = 0.0;
-            s.recording_preview_progress = 0.0;
+            s.audio_step(AudioEvent::RecordingPauseRequest);
         });
         bar = bar
             .child(row().gap(8.0).center_y().child(dot).child(timer))

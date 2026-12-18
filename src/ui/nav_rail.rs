@@ -66,14 +66,14 @@ fn section_icon(section: NavSection) -> &'static Icon {
 }
 
 fn own_name(s: &AppUiState) -> String {
-    s.own_profile
+    s.profile.own_profile
         .as_ref()
         .map(|profile| profile.push_name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .or_else(|| {
-            s.own_user_id
+            s.session.own_user_id
                 .as_ref()
-                .and_then(|id| s.contacts.get(id))
+                .and_then(|id| s.contacts.items.get(id))
                 .map(ContactInfo::display_name)
                 .filter(|name| !name.trim().is_empty())
         })
@@ -159,18 +159,16 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
     let scale = cx.env().scale;
     let name = own_name(s);
     let initials = initials_of(&name);
-    let avatar_path = s
-        .own_profile
+    let avatar_path = s.profile.own_profile
         .as_ref()
         .and_then(|profile| profile.avatar_path.clone())
         .or_else(|| {
-            s.own_user_id
+            s.session.own_user_id
                 .as_ref()
-                .and_then(|id| s.contacts.get(id))
+                .and_then(|id| s.contacts.items.get(id))
                 .and_then(|contact| contact.avatar_path.clone())
         });
-    let avatar_id = s
-        .own_user_id
+    let avatar_id = s.session.own_user_id
         .as_ref()
         .map_or("own-profile", |id| id.as_str());
     let avatar = photo_avatar(
@@ -192,7 +190,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "nav-chats",
             &CHATS_ICON,
             "Chats",
-            s.nav_section == NavSection::Chats && s.filter != ChatFilter::Archived,
+            s.chat_list.nav_section == NavSection::Chats && s.chat_list.filter != ChatFilter::Archived,
             Some(s.total_unread()).filter(|count| *count > 0),
             None,
             |s| s.go_to_chats(),
@@ -202,9 +200,9 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "nav-calls",
             &CALLS_ICON,
             "Calls",
-            s.nav_section == NavSection::Calls,
+            s.chat_list.nav_section == NavSection::Calls,
             None,
-            s.missed_calls_unseen
+            s.calls.missed.is_unseen()
                 .then_some(("nav-calls-dot", ", new missed calls")),
             |s| s.nav_to(NavSection::Calls),
         ))
@@ -213,7 +211,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "nav-status",
             &STATUS_ICON,
             "Status",
-            s.nav_section == NavSection::Status,
+            s.chat_list.nav_section == NavSection::Status,
             None,
             (s.status_unviewed_count() > 0)
                 .then_some(("nav-status-dot", ", unviewed status updates")),
@@ -224,7 +222,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "nav-channels",
             &CHANNELS_ICON,
             "Channels",
-            s.nav_section == NavSection::Channels,
+            s.chat_list.nav_section == NavSection::Channels,
             None,
             None,
             |s| s.nav_to(NavSection::Channels),
@@ -234,7 +232,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "nav-communities",
             &COMMUNITIES_ICON,
             "Communities",
-            s.nav_section == NavSection::Communities,
+            s.chat_list.nav_section == NavSection::Communities,
             None,
             None,
             |s| s.nav_to(NavSection::Communities),
@@ -245,7 +243,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
         .size(40.0, 40.0)
         .radius(20.0)
         .center()
-        .fill(if s.own_profile_open {
+        .fill(if s.profile.panel.is_open() {
             t.row_selected
         } else {
             Color::default()
@@ -271,11 +269,11 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "nav-starred",
             &glyphs::STAR,
             "Starred messages",
-            s.starred_open && s.starred_chat.is_none(),
+            s.starred.is_all(),
             None,
             None,
             |s: &mut AppUiState| {
-                if s.starred_open && s.starred_chat.is_none() {
+                if s.starred.is_all() {
                     crate::ui::starred::close_starred(s);
                 } else {
                     s.open_starred(None);
@@ -287,7 +285,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "nav-archived",
             &ARCHIVED_ICON,
             "Archived chats",
-            s.filter == ChatFilter::Archived,
+            s.chat_list.filter == ChatFilter::Archived,
             None,
             None,
             |s| s.toggle_archived_chats(),
@@ -297,11 +295,11 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
             "nav-settings",
             &crate::ui::sidebar::GEAR,
             "Settings",
-            s.settings_open,
+            s.settings_ui.is_open(),
             None,
             None,
             |s| {
-                if s.settings_open {
+                if s.settings_ui.is_open() {
                     s.close_settings();
                 } else {
                     s.open_settings();
@@ -325,7 +323,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
 }
 
 pub fn section_view(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let section = s.nav_section;
+    let section = s.chat_list.nav_section;
     let glyph = section_icon(section);
     col()
         .key("nav-section")

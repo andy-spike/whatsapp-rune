@@ -10,7 +10,8 @@ use crate::domain::{
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{format_date_divider, format_time, now_ts};
 use crate::ui::state::{
-    AppUiState, ChannelEditorDialogState, ChannelJoinDialogState, ChannelPollDialogState,
+    AppUiState, ChannelEditorDialogState, ChannelEditorTarget, ChannelJoinDialogState,
+    ChannelPollDialogState,
 };
 use crate::ui::typo;
 use crate::ui::widgets::{Toggle, formatted_body, initials_of, photo_avatar, setting_row};
@@ -69,48 +70,48 @@ fn media_label(media_type: &str) -> String {
 pub fn open_join_channel_dialog(s: &mut AppUiState) {
     let mut input = TextEdit::default();
     input.focused = true;
-    s.channel_join_dialog = Some(ChannelJoinDialogState { input });
+    s.channels.channel_join_dialog.open(ChannelJoinDialogState { input });
 }
 
 pub fn close_join_channel_dialog(s: &mut AppUiState) {
-    s.channel_join_dialog = None;
+    s.channels.channel_join_dialog.close();
 }
 
 pub fn open_create_channel_dialog(s: &mut AppUiState) {
     let mut name = TextEdit::default();
     name.focused = true;
-    s.channel_editor_dialog = Some(ChannelEditorDialogState {
-        target: None,
+    s.channels.channel_editor_dialog.open(ChannelEditorDialogState {
+        target: ChannelEditorTarget::New,
         name,
         description: TextEdit::default(),
     });
 }
 
 pub fn open_edit_channel_dialog(s: &mut AppUiState, channel: &ChatId) {
-    let Some(summary) = s.channels.iter().find(|summary| &summary.id == channel) else {
+    let Some(summary) = s.channels.items.iter().find(|summary| &summary.id == channel) else {
         return;
     };
     let mut name = TextEdit::new(summary.name.clone());
     name.focused = true;
-    s.channel_editor_dialog = Some(ChannelEditorDialogState {
-        target: Some(channel.clone()),
+    s.channels.channel_editor_dialog.open(ChannelEditorDialogState {
+        target: ChannelEditorTarget::Existing(channel.clone()),
         name,
         description: TextEdit::new(summary.description.clone().unwrap_or_default()),
     });
 }
 
 pub fn close_channel_editor(s: &mut AppUiState) {
-    s.channel_editor_dialog = None;
+    s.channels.channel_editor_dialog.close();
 }
 
 pub fn open_channel_poll_dialog(s: &mut AppUiState) {
-    if s.selected_channel.is_none() {
+    if s.channels.selected_channel.is_none() {
         s.push_toast("Select a channel first", true);
         return;
     }
     let mut question = TextEdit::default();
     question.focused = true;
-    s.channel_poll_dialog = Some(ChannelPollDialogState {
+    s.channels.channel_poll_dialog.open(ChannelPollDialogState {
         question,
         options: vec![TextEdit::default(), TextEdit::default()],
         multiple: false,
@@ -118,19 +119,19 @@ pub fn open_channel_poll_dialog(s: &mut AppUiState) {
 }
 
 pub fn close_channel_poll_dialog(s: &mut AppUiState) {
-    s.channel_poll_dialog = None;
+    s.channels.channel_poll_dialog.close();
 }
 
 pub fn close_leave_channel(s: &mut AppUiState) {
-    s.confirm_leave_channel = None;
+    s.channels.confirm_leave_channel.close();
 }
 
 pub fn close_delete_channel(s: &mut AppUiState) {
-    s.confirm_delete_channel = None;
+    s.channels.confirm_delete_channel.close();
 }
 
 fn submit_join_channel(s: &mut AppUiState) {
-    let Some(dialog) = s.channel_join_dialog.as_ref() else {
+    let Some(dialog) = s.channels.channel_join_dialog.as_ref() else {
         return;
     };
     let invite = dialog.input.text.trim().to_owned();
@@ -138,12 +139,12 @@ fn submit_join_channel(s: &mut AppUiState) {
         s.push_toast("Paste a channel invite link or code", true);
         return;
     }
-    s.channel_join_dialog = None;
+    s.channels.channel_join_dialog.close();
     s.dispatch(UiCommand::JoinChannelByInvite { invite });
 }
 
 fn submit_channel_editor(s: &mut AppUiState) {
-    let Some(dialog) = s.channel_editor_dialog.as_ref() else {
+    let Some(dialog) = s.channels.channel_editor_dialog.as_ref() else {
         return;
     };
     let name = dialog.name.text.trim().to_owned();
@@ -152,8 +153,8 @@ fn submit_channel_editor(s: &mut AppUiState) {
         return;
     }
     let description = dialog.description.text.trim().to_owned();
-    let target = dialog.target.clone();
-    s.channel_editor_dialog = None;
+    let target = dialog.target.chat().cloned();
+    s.channels.channel_editor_dialog.close();
     match target {
         Some(channel) => {
             s.dispatch(UiCommand::UpdateChannel {
@@ -172,10 +173,10 @@ fn submit_channel_editor(s: &mut AppUiState) {
 }
 
 fn submit_channel_poll(s: &mut AppUiState) {
-    let Some(dialog) = s.channel_poll_dialog.as_ref() else {
+    let Some(dialog) = s.channels.channel_poll_dialog.as_ref() else {
         return;
     };
-    let Some(channel) = s.selected_channel.clone() else {
+    let Some(channel) = s.channels.selected_channel.selected().cloned() else {
         s.push_toast("Select a channel first", true);
         return;
     };
@@ -199,7 +200,7 @@ fn submit_channel_poll(s: &mut AppUiState) {
         return;
     }
     let max_selections = if dialog.multiple { 0 } else { 1 };
-    s.channel_poll_dialog = None;
+    s.channels.channel_poll_dialog.close();
     s.dispatch(UiCommand::SendChannelPoll {
         channel,
         question,
@@ -209,34 +210,34 @@ fn submit_channel_poll(s: &mut AppUiState) {
 }
 
 fn submit_channel_text(s: &mut AppUiState) {
-    let Some(channel) = s.selected_channel.clone() else {
+    let Some(channel) = s.channels.selected_channel.selected().cloned() else {
         return;
     };
-    let text = s.channel_draft.text.trim().to_owned();
+    let text = s.channels.channel_draft.text.trim().to_owned();
     if text.is_empty() {
         s.push_toast("Write a post first", true);
         return;
     }
-    s.channel_draft = TextEdit::default();
+    s.channels.channel_draft = TextEdit::default();
     s.dispatch(UiCommand::SendChannelText { channel, text });
 }
 
 fn confirm_leave_channel(s: &mut AppUiState) {
-    let Some(channel) = s.confirm_leave_channel.take() else {
+    let Some(channel) = s.channels.confirm_leave_channel.take() else {
         return;
     };
     s.dispatch(UiCommand::LeaveChannel { channel });
 }
 
 fn confirm_delete_channel(s: &mut AppUiState) {
-    let Some(channel) = s.confirm_delete_channel.take() else {
+    let Some(channel) = s.channels.confirm_delete_channel.take() else {
         return;
     };
     s.dispatch(UiCommand::DeleteChannel { channel });
 }
 
 fn channel_name(s: &AppUiState, channel: &ChatId) -> String {
-    s.channels
+    s.channels.items
         .iter()
         .find(|summary| &summary.id == channel)
         .map(|summary| summary.name.clone())
@@ -245,7 +246,7 @@ fn channel_name(s: &AppUiState, channel: &ChatId) -> String {
 }
 
 fn channel_row(s: &AppUiState, t: &WhatsAppTheme, channel: &ChannelSummary, scale: f32) -> El {
-    let selected = s.selected_channel.as_ref() == Some(&channel.id);
+    let selected = s.channels.selected_channel.is_selected(&channel.id);
     let initials = initials_of(&channel.name);
     let id = channel.id.clone();
     let mut title_row = row()
@@ -391,7 +392,7 @@ pub fn channels_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppU
                 .build(k)
                 .key("channel-new"),
         );
-    let body = if s.channels.is_empty() {
+    let body = if s.channels.items.is_empty() {
         let mut empty = col()
             .key("channels-empty")
             .w_full()
@@ -399,7 +400,7 @@ pub fn channels_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppU
             .px(24.0)
             .gap(10.0)
             .center();
-        if !s.channels_loaded {
+        if !s.channels.load.is_loaded() {
             empty = empty
                 .child(
                     el().size(56.0, 56.0)
@@ -446,7 +447,7 @@ pub fn channels_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppU
         empty
     } else {
         let mut list = col().key("channels-list").w_full().py(4.0);
-        for channel in &s.channels {
+        for channel in &s.channels.items {
             list = list.child(channel_row(s, t, channel, scale));
         }
         col()
@@ -609,7 +610,7 @@ fn channel_header(s: &AppUiState, t: &WhatsAppTheme, channel: &ChannelSummary, s
                 Button::new("Delete")
                     .variant(ButtonVariant::Ghost)
                     .on_press(move |s: &mut AppUiState| {
-                        s.confirm_delete_channel = Some(delete_channel.clone());
+                        s.channels.confirm_delete_channel.open(delete_channel.clone());
                     })
                     .build(k)
                     .key("channel-delete"),
@@ -620,7 +621,7 @@ fn channel_header(s: &AppUiState, t: &WhatsAppTheme, channel: &ChannelSummary, s
             Button::new("Unfollow")
                 .variant(ButtonVariant::Ghost)
                 .on_press(move |s: &mut AppUiState| {
-                    s.confirm_leave_channel = Some(leave_channel.clone());
+                    s.channels.confirm_leave_channel.open(leave_channel.clone());
                 })
                 .build(k)
                 .key("channel-unfollow"),
@@ -1009,14 +1010,14 @@ fn channel_post_card(
 
 fn channel_composer(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let k = &t.kit;
-    let can_send = !s.channel_draft.text.trim().is_empty();
-    let input = TextInput::new(&s.channel_draft)
+    let can_send = !s.channels.channel_draft.text.trim().is_empty();
+    let input = TextInput::new(&s.channels.channel_draft)
         .placeholder("Write a post")
         .label("Write a post")
         .plain()
         .text_style(typo::BODY)
         .width(None)
-        .on_edit(|s: &mut AppUiState| &mut s.channel_draft)
+        .on_edit(|s: &mut AppUiState| &mut s.channels.channel_draft)
         .on_submit(|s: &mut AppUiState, _tx| submit_channel_text(s))
         .build(k)
         .key("channel-composer-input");
@@ -1055,13 +1056,12 @@ pub fn channel_feed_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiSta
     let channel_id = channel.id.clone();
     let can_manage = channel.role.can_manage();
     let header = channel_header(s, t, channel, scale);
-    let posts = s
-        .channel_posts
+    let posts = s.channels.channel_posts
         .get(&channel_id)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let loading = s.channel_loading_posts.contains(&channel_id);
-    let loading_older = s.channel_loading_older.contains(&channel_id);
+    let loading = s.channel_is_loading_initial(&channel_id);
+    let loading_older = s.channel_is_loading_older(&channel_id);
     let mut content = col()
         .key("channel-feed-content")
         .w_full()
@@ -1077,11 +1077,7 @@ pub fn channel_feed_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiSta
                     .variant(ButtonVariant::Ghost)
                     .disabled(loading_older)
                     .on_press(move |s: &mut AppUiState| {
-                        s.channel_loading_older.insert(target.clone());
-                        s.dispatch(UiCommand::LoadChannelPosts {
-                            channel: target.clone(),
-                            before_server_id: Some(before),
-                        });
+                        s.request_older_channel_posts(target.clone(), before);
                     })
                     .build(&t.kit)
                     .key("channel-load-older"),
@@ -1176,7 +1172,7 @@ pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
 }
 
 fn join_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(dialog) = s.channel_join_dialog.as_ref() else {
+    let Some(dialog) = s.channels.channel_join_dialog.as_ref() else {
         return;
     };
     let k = &t.kit;
@@ -1186,7 +1182,7 @@ fn join_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .clear_button()
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.channel_join_dialog
+            s.channels.channel_join_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.input)
         })
@@ -1244,17 +1240,17 @@ fn join_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
 }
 
 fn channel_editor_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(dialog) = s.channel_editor_dialog.as_ref() else {
+    let Some(dialog) = s.channels.channel_editor_dialog.as_ref() else {
         return;
     };
     let k = &t.kit;
-    let editing = dialog.target.is_some();
+    let editing = dialog.target.is_existing();
     let name_input = TextInput::new(&dialog.name)
         .placeholder("Channel name")
         .label("Channel name")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.channel_editor_dialog
+            s.channels.channel_editor_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.name)
         })
@@ -1266,7 +1262,7 @@ fn channel_editor_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         .label("Description")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.channel_editor_dialog
+            s.channels.channel_editor_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.description)
         })
@@ -1320,7 +1316,7 @@ fn channel_editor_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
 }
 
 fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(dialog) = s.channel_poll_dialog.as_ref() else {
+    let Some(dialog) = s.channels.channel_poll_dialog.as_ref() else {
         return;
     };
     let k = &t.kit;
@@ -1329,7 +1325,7 @@ fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .label("Question")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.channel_poll_dialog
+            s.channels.channel_poll_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.question)
         })
@@ -1344,7 +1340,7 @@ fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
             .text_style(typo::BODY)
             .width(None)
             .on_edit_opt(move |s: &mut AppUiState| {
-                s.channel_poll_dialog
+                s.channels.channel_poll_dialog
                     .as_mut()
                     .and_then(|dialog| dialog.options.get_mut(index))
             })
@@ -1369,7 +1365,7 @@ fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
                     .hover(t.tok.hover)
                     .press(t.tok.press)
                     .on_press(move |s: &mut AppUiState| {
-                        if let Some(dialog) = s.channel_poll_dialog.as_mut()
+                        if let Some(dialog) = s.channels.channel_poll_dialog.as_mut()
                             && index < dialog.options.len()
                         {
                             dialog.options.remove(index);
@@ -1390,7 +1386,7 @@ fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
             Button::new("Add option")
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut AppUiState| {
-                    if let Some(dialog) = s.channel_poll_dialog.as_mut()
+                    if let Some(dialog) = s.channels.channel_poll_dialog.as_mut()
                         && dialog.options.len() < 12
                     {
                         dialog.options.push(TextEdit::default());
@@ -1407,7 +1403,7 @@ fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         "Allow multiple answers",
         None,
         Toggle::new(multiple).on_toggle(|s: &mut AppUiState| {
-            if let Some(dialog) = s.channel_poll_dialog.as_mut() {
+            if let Some(dialog) = s.channels.channel_poll_dialog.as_mut() {
                 dialog.multiple = !dialog.multiple;
             }
         }),
@@ -1451,7 +1447,7 @@ fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
 }
 
 fn confirm_leave_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(channel) = s.confirm_leave_channel.as_ref() else {
+    let Some(channel) = s.channels.confirm_leave_channel.as_ref() else {
         return;
     };
     let k = &t.kit;
@@ -1495,7 +1491,7 @@ fn confirm_leave_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut 
 }
 
 fn confirm_delete_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(channel) = s.confirm_delete_channel.as_ref() else {
+    let Some(channel) = s.channels.confirm_delete_channel.as_ref() else {
         return;
     };
     let k = &t.kit;

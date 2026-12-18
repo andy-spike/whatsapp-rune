@@ -199,7 +199,7 @@ fn ready_local_path(s: &AppUiState, media: &MediaMeta) -> Option<std::path::Path
         return None;
     }
     let path = media.local_path.as_ref()?;
-    (s.bridge.is_none() || path.is_file()).then(|| path.clone())
+    (s.runtime.bridge.is_none() || path.is_file()).then(|| path.clone())
 }
 
 fn jump_to_message(s: &mut AppUiState, chat: ChatId, message_id: MessageId) {
@@ -212,7 +212,7 @@ fn gallery_tile_size() -> f32 {
 }
 
 pub fn gallery_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(gallery) = s.gallery.as_ref() else {
+    let Some(gallery) = s.media.gallery.state() else {
         return;
     };
     let k = &t.kit;
@@ -277,7 +277,7 @@ pub fn gallery_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         );
     }
 
-    let body = if gallery.loading && gallery.messages.is_empty() {
+    let body = if gallery.is_loading() && gallery.messages.is_empty() {
         col()
             .key("gallery-loading")
             .w_full()
@@ -869,7 +869,7 @@ fn qr_card(width: usize, runs: &[(usize, usize, usize)]) -> El {
 }
 
 pub fn security_code_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(state) = s.security_code.as_ref() else {
+    let Some(state) = s.contacts.security_code.as_ref() else {
         return;
     };
     let k = &t.kit;
@@ -894,7 +894,7 @@ pub fn security_code_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
             .align(rune::Align::Center),
         );
     let groups = security_code_groups(&state.digits);
-    if state.loading {
+    if state.is_loading() {
         body = body.child(
             col()
                 .key("security-code-loading")

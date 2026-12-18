@@ -8,7 +8,7 @@ use crate::domain::{
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::phone_display;
 use crate::ui::sidebar::connection_label;
-use crate::ui::state::{AppUiState, SettingsTab};
+use crate::ui::state::{AppUiState, SettingsEvent, SettingsTab};
 use crate::ui::typo;
 use crate::ui::widgets::{Toggle, setting_row};
 
@@ -56,26 +56,23 @@ fn logout(s: &mut AppUiState) {
 }
 
 pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    if !s.settings_open {
+    if !s.settings_ui.is_open() {
         return;
     }
     let labels: Vec<&str> = SettingsTab::ALL.iter().map(|tab| tab.label()).collect();
     let selected = SettingsTab::ALL
         .iter()
-        .position(|tab| *tab == s.settings_tab);
+        .position(|tab| *tab == s.settings_ui.settings_tab);
     let tabs = SegmentedControl::new(&labels, selected)
         .label("Settings sections")
         .width(Some(440.0))
         .on_pick(|s: &mut AppUiState, index: usize, _tx| {
             if let Some(tab) = SettingsTab::ALL.get(index).copied() {
-                s.settings_tab = tab;
-                if tab == SettingsTab::Privacy && !s.privacy.loaded && !s.privacy_loading {
-                    s.request_privacy_settings();
-                }
+                let _ = s.settings_step(SettingsEvent::SelectTab(tab));
             }
         })
         .build(&t.kit);
-    let body = match s.settings_tab {
+    let body = match s.settings_ui.settings_tab {
         SettingsTab::General => col()
             .key("settings-tab-general")
             .w_full()
@@ -113,8 +110,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .child(el().key("settings-tabs").child(tabs))
         .child(body)
         .on_mount(|s: &mut AppUiState, _tx| {
-            s.settings_overlay_synced = false;
-            s.sync_settings_overlay();
+            let _ = s.settings_step(SettingsEvent::MountOverlay);
         });
 
     Dialog::new("settings", "Settings")
@@ -313,7 +309,7 @@ fn privacy_note(kind: PrivacySettingKind, scope: Option<&PrivacyScope>) -> Optio
 }
 
 fn dispatch_privacy_scope(s: &mut AppUiState, kind: PrivacySettingKind, scope: PrivacyScope) {
-    s.privacy.set_scope(kind, Some(scope.clone()));
+    s.settings_ui.privacy.set_scope(kind, Some(scope.clone()));
     s.dispatch(UiCommand::SetPrivacySetting { kind, scope });
 }
 
@@ -325,7 +321,7 @@ fn privacy_choice_row(
     title: &str,
     description: &str,
 ) -> El {
-    let current = s.privacy.scope(kind).cloned();
+    let current = s.settings_ui.privacy.scope(kind).cloned();
     let selected = current
         .as_ref()
         .and_then(|scope| privacy_index(kind, scope));
@@ -358,7 +354,7 @@ fn privacy_choice_row(
 }
 
 fn privacy_read_receipts_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let current = s.privacy.scope(PrivacySettingKind::ReadReceipts).cloned();
+    let current = s.settings_ui.privacy.scope(PrivacySettingKind::ReadReceipts).cloned();
     let on = !matches!(current, Some(PrivacyScope::Nobody));
     let mut container = col().w_full().gap(6.0).child(setting_row(
         t,
@@ -366,7 +362,7 @@ fn privacy_read_receipts_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
         "Read receipts",
         Some("Let others see when you've read their messages"),
         Toggle::new(on).on_toggle(|s: &mut AppUiState| {
-            let current = s.privacy.scope(PrivacySettingKind::ReadReceipts).cloned();
+            let current = s.settings_ui.privacy.scope(PrivacySettingKind::ReadReceipts).cloned();
             let next = if matches!(current, Some(PrivacyScope::Nobody)) {
                 PrivacyScope::Everyone
             } else {
@@ -384,7 +380,7 @@ fn privacy_read_receipts_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
 fn disappearing_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let selected = DISAPPEARING_SECS
         .iter()
-        .position(|secs| *secs == s.privacy.default_disappearing_secs);
+        .position(|secs| *secs == s.settings_ui.privacy.default_disappearing_secs);
     let picker = el()
         .key("set-disappearing-picker")
         .child(
@@ -392,7 +388,7 @@ fn disappearing_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .label("Default disappearing messages")
                 .on_pick(|s: &mut AppUiState, index: usize, _tx| {
                     if let Some(secs) = DISAPPEARING_SECS.get(index).copied() {
-                        s.privacy.default_disappearing_secs = secs;
+                        s.settings_ui.privacy.default_disappearing_secs = secs;
                         s.dispatch(UiCommand::SetDefaultDisappearingTimer { secs });
                     }
                 })
@@ -412,14 +408,14 @@ fn disappearing_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
 }
 
 fn privacy_status(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
-    if s.privacy_loading {
+    if s.settings_ui.privacy_load.is_loading() {
         Some(
             text("Loading privacy settings from WhatsApp…")
                 .key("privacy-loading")
                 .font(NOTE)
                 .color(t.text_secondary),
         )
-    } else if !s.privacy.loaded {
+    } else if !s.settings_ui.privacy.loaded {
         Some(
             text("Connect to WhatsApp to load your current privacy settings")
                 .key("privacy-offline-note")
@@ -438,7 +434,7 @@ fn privacy(s: &AppUiState, t: &WhatsAppTheme) -> El {
     if let Some(status) = privacy_status(s, t) {
         card = card.child(status);
     }
-    if s.privacy.has_contacts_except() {
+    if s.settings_ui.privacy.has_contacts_except() {
         card = card.child(note_badge(
             t,
             "Some settings use “My contacts except…”. Manage exceptions on your phone; you can switch them here.",
@@ -536,10 +532,10 @@ fn privacy(s: &AppUiState, t: &WhatsAppTheme) -> El {
 }
 
 fn blocked_label(s: &AppUiState, user: &UserId) -> String {
-    if let Some(contact) = s.contacts.get(user) {
+    if let Some(contact) = s.contacts.items.get(user) {
         return contact.display_name();
     }
-    if let Some(chat) = s.chats.iter().find(|chat| chat.id.as_str() == user.as_str()) {
+    if let Some(chat) = s.chat_list.chats.iter().find(|chat| chat.id.as_str() == user.as_str()) {
         return chat.title.clone();
     }
     match user.as_str().split_once('@') {
@@ -549,7 +545,7 @@ fn blocked_label(s: &AppUiState, user: &UserId) -> String {
 }
 
 fn blocked_contacts(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let mut users: Vec<&UserId> = s.blocklist.iter().collect();
+    let mut users: Vec<&UserId> = s.contacts.blocklist.iter().collect();
     users.sort_by(|a, b| {
         blocked_label(s, a)
             .to_lowercase()
@@ -579,7 +575,7 @@ fn blocked_contacts(s: &AppUiState, t: &WhatsAppTheme) -> El {
                     .color(t.text_secondary),
             ),
     );
-    if !s.blocklist_loaded {
+    if !s.contacts.blocklist_load.is_loaded() {
         return card.child(
             text("Loading blocked contacts…")
                 .key("blocklist-loading")
@@ -787,7 +783,7 @@ fn shortcuts(t: &WhatsAppTheme) -> El {
 }
 
 fn account(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let (label, dot) = connection_label(&s.connection, t);
+    let (label, dot) = connection_label(&s.session.connection, t);
     let mut status = row()
         .key("settings-connection")
         .role("status")
@@ -797,7 +793,7 @@ fn account(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .center_y()
         .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
         .child(text(label).font(BODY).color(t.text));
-    if let ConnectionState::Disconnected { reason } = &s.connection
+    if let ConnectionState::Disconnected { reason } = &s.session.connection
         && !reason.is_empty()
     {
         status = status.child(
@@ -812,7 +808,7 @@ fn account(s: &AppUiState, t: &WhatsAppTheme) -> El {
 
     let card = section(t, "settings-account", "Account & session").child(status);
     if matches!(
-        s.connection,
+        s.session.connection,
         ConnectionState::Unlinked | ConnectionState::Linking
     ) {
         return card.child(
@@ -821,7 +817,7 @@ fn account(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .color(t.text_secondary),
         );
     }
-    card.child(if s.confirm_logout {
+    card.child(if s.settings_ui.confirm_logout.is_open() {
         logout_confirmation(t)
     } else {
         logout_row(t)
@@ -859,7 +855,9 @@ fn logout_confirmation(t: &WhatsAppTheme) -> El {
                     el().key("settings-logout-cancel").child(
                         Button::new("Cancel")
                             .variant(ButtonVariant::Ghost)
-                            .on_press(|s: &mut AppUiState| s.confirm_logout = false)
+                            .on_press(|s: &mut AppUiState| {
+                                let _ = s.settings_step(SettingsEvent::CancelLogout);
+                            })
                             .build(k),
                     ),
                 )
@@ -891,7 +889,9 @@ fn logout_row(t: &WhatsAppTheme) -> El {
             el().key("settings-logout").child(
                 Button::new("Log out")
                     .variant(ButtonVariant::Outline)
-                    .on_press(|s: &mut AppUiState| s.confirm_logout = true)
+                    .on_press(|s: &mut AppUiState| {
+                        let _ = s.settings_step(SettingsEvent::RequestLogout);
+                    })
                     .build(&t.kit),
             ),
         )

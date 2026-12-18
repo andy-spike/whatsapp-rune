@@ -1,0 +1,220 @@
+use super::*;
+
+impl AppUiState {
+    pub fn composer_step(&mut self, event: ComposerEvent) -> bool {
+        let effect = self.composer.step(event);
+        self.apply_effect(effect)
+    }
+
+    pub fn open_reaction_picker(&mut self, chat: ChatId, message_id: MessageId) {
+        self.composer_step(ComposerEvent::OpenReactionPicker { chat, message_id });
+    }
+
+    pub fn close_reaction_picker(&mut self) {
+        self.composer_step(ComposerEvent::CloseReactionPicker);
+    }
+
+    pub fn open_reaction_details(
+        &mut self,
+        chat: ChatId,
+        message_id: MessageId,
+        emoji: Option<String>,
+    ) {
+        self.composer_step(ComposerEvent::OpenReactionDetails {
+            chat,
+            message_id,
+            emoji,
+        });
+    }
+
+    pub fn close_reaction_details(&mut self) {
+        self.composer_step(ComposerEvent::CloseReactionDetails);
+    }
+
+    pub fn cancel_edit_preserving_draft(&mut self) {
+        self.composer_step(ComposerEvent::CancelEdit);
+    }
+
+    pub fn start_private_reply(&mut self, chat: &ChatId, id: &MessageId) -> bool {
+        let Some(msg) = self
+            .message(chat, id)
+            .filter(|msg| !msg.deleted && !msg.outgoing)
+            .cloned()
+        else {
+            return false;
+        };
+        let target_chat = ChatId::new(msg.sender_id.0.clone());
+        if &target_chat == chat {
+            return false;
+        }
+        let mut quote = QuotedMessage::from_message(&msg, msg.sender_name.clone());
+        quote.remote_jid = Some(chat.clone());
+        if !self.chat_list.chats.iter().any(|summary| summary.id == target_chat) {
+            let contact = self.contacts.items.get(&msg.sender_id).cloned();
+            let participant_name = self
+                .groups
+                .group_info
+                .get(chat)
+                .and_then(|group| {
+                    group
+                        .participants
+                        .iter()
+                        .find(|participant| participant.id == msg.sender_id)
+                        .and_then(|participant| participant.name.clone())
+                })
+                .filter(|name| !name.trim().is_empty());
+            let title = contact
+                .as_ref()
+                .map(ContactInfo::display_name)
+                .filter(|name| !name.trim().is_empty())
+                .or(participant_name)
+                .or_else(|| {
+                    (!msg.sender_name.trim().is_empty()).then(|| msg.sender_name.clone())
+                })
+                .unwrap_or_else(|| {
+                    target_chat
+                        .as_str()
+                        .split('@')
+                        .next()
+                        .unwrap_or("")
+                        .to_owned()
+                });
+            let initials = crate::ui::widgets::initials_of(&title);
+            let avatar_path = contact.and_then(|contact| contact.avatar_path);
+            self.chat_list.chats.push(ChatSummary {
+                id: target_chat.clone(),
+                kind: crate::domain::ChatKind::Direct,
+                title,
+                avatar_path,
+                initials,
+                last_message_preview: String::new(),
+                last_sender: None,
+                last_media: None,
+                last_message_ts: 0,
+                last_message_outgoing: false,
+                last_receipt: None,
+                unread_count: 0,
+                pinned: false,
+                muted_until: None,
+                archived: false,
+                typing_users: Vec::new(),
+                ephemeral_expiration: 0,
+                pinned_message_id: None,
+                pinned_until: None,
+                favorite: false,
+                locked: false,
+                label_ids: Vec::new(),
+            });
+            self.sort_chats();
+        }
+        self.select_chat(target_chat);
+        self.composer.set_reply(quote);
+        self.composer.composer_draft.focused = true;
+        self.request_focus_composer();
+        true
+    }
+
+    pub fn clear_pending_attachments(&mut self) -> bool {
+        if self.composer.pending_attachments.is_empty() {
+            return false;
+        }
+        self.composer_step(ComposerEvent::AttachmentClear);
+        for attachment in self.composer.pending_attachments.drain(..) {
+            if attachment.temp_file {
+                let _ = std::fs::remove_file(&attachment.path);
+            }
+        }
+        true
+    }
+
+    pub fn sync_selected_attachment_caption(&mut self) {
+        if self.composer.is_editing() {
+            return;
+        }
+        let Some(index) = self.composer.attachment_focus.get() else {
+            return;
+        };
+        if let Some(attachment) = self.composer.pending_attachments.get_mut(index) {
+            attachment.caption = self.composer.composer_draft.text.clone();
+        }
+    }
+
+    pub fn select_attachment(&mut self, index: usize) -> bool {
+        if index >= self.composer.pending_attachments.len() {
+            return false;
+        }
+        if self.composer.attachment_focus == AttachmentFocus::Selected(index) {
+            return false;
+        }
+        self.sync_selected_attachment_caption();
+        self.composer_step(ComposerEvent::AttachmentSelect(index));
+        if !self.composer.is_editing() {
+            let caption = self.composer.pending_attachments[index].caption.clone();
+            self.composer.composer_draft = TextEdit::new(caption);
+            self.request_focus_composer();
+        }
+        true
+    }
+
+    pub fn toggle_attachment_hd(&mut self, index: usize) {
+        if let Some(attachment) = self.composer.pending_attachments.get_mut(index) {
+            attachment.hd = !attachment.hd;
+        }
+    }
+
+    pub fn toggle_attachment_document(&mut self, index: usize) {
+        if let Some(attachment) = self.composer.pending_attachments.get_mut(index) {
+            attachment.send_as_document = !attachment.send_as_document;
+        }
+    }
+
+    pub fn remove_pending_attachment(&mut self, index: usize) {
+        if index >= self.composer.pending_attachments.len() {
+            return;
+        }
+        self.sync_selected_attachment_caption();
+        let removed = self.composer.pending_attachments.remove(index);
+        if removed.temp_file {
+            let _ = std::fs::remove_file(&removed.path);
+        }
+        let remaining = self.composer.pending_attachments.len();
+        let was_selected = self.composer.attachment_focus == AttachmentFocus::Selected(index);
+        self.composer_step(ComposerEvent::AttachmentRemoved { index, remaining });
+        if was_selected
+            && !self.composer.is_editing()
+            && let AttachmentFocus::Selected(next) = self.composer.attachment_focus
+            && let Some(attachment) = self.composer.pending_attachments.get(next)
+        {
+            self.composer.composer_draft = TextEdit::new(attachment.caption.clone());
+        }
+    }
+
+    pub fn select_composer_picker_tab(&mut self, tab: ComposerPickerTab) {
+        self.composer_step(ComposerEvent::SelectPickerTab(tab));
+    }
+
+    pub fn toggle_poll_votes(&mut self, chat: &ChatId, message_id: &MessageId) {
+        let key = (chat.clone(), message_id.clone());
+        if !self.composer.poll_votes_open.remove(&key) {
+            self.composer.poll_votes_open.insert(key);
+        }
+    }
+
+    pub(crate) fn append_to_active_draft(&mut self, extra: String) {
+        if extra.is_empty() {
+            return;
+        }
+        match &mut self.composer.mode {
+            ComposerMode::Editing { stashed_draft, .. } => {
+                *stashed_draft = merge_draft_strings(std::mem::take(stashed_draft), extra);
+            }
+            _ => {
+                let combined = merge_draft_strings(
+                    std::mem::take(&mut self.composer.composer_draft.text),
+                    extra,
+                );
+                self.composer.composer_draft = TextEdit::new(combined);
+            }
+        }
+    }
+}

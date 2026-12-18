@@ -1,0 +1,282 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Privacy,
+    Media,
+    Shortcuts,
+    Account,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 5] = [
+        Self::General,
+        Self::Privacy,
+        Self::Media,
+        Self::Shortcuts,
+        Self::Account,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Privacy => "Privacy",
+            Self::Media => "Media",
+            Self::Shortcuts => "Shortcuts",
+            Self::Account => "Account",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeleteStarredChoice {
+    #[default]
+    Keep,
+    Delete,
+}
+
+impl DeleteStarredChoice {
+    pub fn is_delete(self) -> bool {
+        matches!(self, Self::Delete)
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Keep => Self::Delete,
+            Self::Delete => Self::Keep,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsDrawerPhase {
+    #[default]
+    Closed,
+    Open { synced: bool },
+}
+
+impl SettingsDrawerPhase {
+    pub fn is_open(self) -> bool {
+        matches!(self, Self::Open { .. })
+    }
+
+    pub fn is_synced(self) -> bool {
+        matches!(self, Self::Open { synced: true })
+    }
+}
+
+pub enum SettingsEvent {
+    Open,
+    Close,
+    ToggleOpen,
+    SelectTab(SettingsTab),
+    SyncOverlay,
+    MountOverlay,
+    PrivacyLoaded(PrivacySettings),
+    RequestLogout,
+    CancelLogout,
+    RequestDeleteChat(ChatId),
+    CancelDeleteChat,
+    RequestClearChat(ChatId),
+    CancelClearChat,
+    ToggleClearStarred,
+    RequestDeleteForEveryone(ChatId, MessageId),
+    CancelDeleteForEveryone,
+    RequestBulkDelete(ChatId, Vec<MessageId>),
+    CancelBulkDelete,
+}
+
+pub struct SettingsUiState {
+    pub drawer: SettingsDrawerPhase,
+    pub settings_tab: SettingsTab,
+    pub privacy: PrivacySettings,
+    pub privacy_load: LoadState,
+    pub confirm_logout: ConfirmPhase,
+    pub confirm_delete_chat: DialogSlot<ChatId>,
+    pub confirm_clear_chat: DialogSlot<ChatId>,
+    pub clear_chat_delete_starred: DeleteStarredChoice,
+    pub confirm_delete_for_everyone: DialogSlot<(ChatId, MessageId)>,
+    pub confirm_bulk_delete_for_everyone: DialogSlot<(ChatId, Vec<MessageId>)>,
+}
+
+impl Default for SettingsUiState {
+    fn default() -> Self {
+        Self {
+            drawer: SettingsDrawerPhase::default(),
+            settings_tab: SettingsTab::General,
+            privacy: PrivacySettings::default(),
+            privacy_load: LoadState::Idle,
+            confirm_logout: ConfirmPhase::default(),
+            confirm_delete_chat: DialogSlot::default(),
+            confirm_clear_chat: DialogSlot::default(),
+            clear_chat_delete_starred: DeleteStarredChoice::default(),
+            confirm_delete_for_everyone: DialogSlot::default(),
+            confirm_bulk_delete_for_everyone: DialogSlot::default(),
+        }
+    }
+}
+
+impl SettingsUiState {
+    pub fn is_open(&self) -> bool {
+        self.drawer.is_open()
+    }
+
+    fn start_privacy_request(&mut self) -> Effect {
+        if self.privacy_load.is_loading() {
+            return Effect::none();
+        }
+        self.privacy_load.step(LoadEvent::Start);
+        self.privacy_load = LoadState::Loading;
+        Effect::changed(true)
+            .command(UiCommand::LoadPrivacySettings)
+            .command(UiCommand::LoadBlocklist)
+    }
+
+    pub fn step(&mut self, event: SettingsEvent) -> Effect {
+        match event {
+            SettingsEvent::Open => {
+                self.drawer = SettingsDrawerPhase::Open { synced: false };
+                Effect::changed(true)
+            }
+            SettingsEvent::Close => {
+                let changed = self.drawer.is_open()
+                    || self.confirm_logout.is_open()
+                    || self.privacy_load.is_loading();
+                self.drawer = SettingsDrawerPhase::Closed;
+                self.confirm_logout = ConfirmPhase::Closed;
+                self.privacy_load = LoadState::Idle;
+                Effect::changed(changed)
+            }
+            SettingsEvent::ToggleOpen => {
+                if self.drawer.is_open() {
+                    self.step(SettingsEvent::Close)
+                } else {
+                    self.step(SettingsEvent::Open)
+                }
+            }
+            SettingsEvent::SelectTab(tab) => {
+                let changed = self.settings_tab != tab;
+                self.settings_tab = tab;
+                if tab == SettingsTab::Privacy
+                    && !self.privacy.loaded
+                    && !self.privacy_load.is_loading()
+                {
+                    let mut effect = self.start_privacy_request();
+                    effect.changed = true;
+                    return effect;
+                }
+                Effect::changed(changed)
+            }
+            SettingsEvent::SyncOverlay => match self.drawer {
+                SettingsDrawerPhase::Open { synced: false } => {
+                    self.drawer = SettingsDrawerPhase::Open { synced: true };
+                    let mut effect = self.start_privacy_request();
+                    effect.changed = true;
+                    effect
+                }
+                _ => Effect::none(),
+            },
+            SettingsEvent::MountOverlay => {
+                if let SettingsDrawerPhase::Open { .. } = self.drawer {
+                    self.drawer = SettingsDrawerPhase::Open { synced: false };
+                    self.step(SettingsEvent::SyncOverlay)
+                } else {
+                    Effect::none()
+                }
+            }
+            SettingsEvent::PrivacyLoaded(settings) => {
+                let changed = self.privacy != settings || self.privacy_load.is_loading();
+                self.privacy = settings;
+                self.privacy_load = LoadState::Loaded;
+                Effect::changed(changed)
+            }
+            SettingsEvent::RequestLogout => {
+                self.confirm_logout.step(ConfirmEvent::Request)
+            }
+            SettingsEvent::CancelLogout => {
+                self.confirm_logout.step(ConfirmEvent::Cancel)
+            }
+            SettingsEvent::RequestDeleteChat(chat) => {
+                self.confirm_delete_chat.step(DialogEvent::Open(chat))
+            }
+            SettingsEvent::CancelDeleteChat => {
+                self.confirm_delete_chat.step(DialogEvent::Close)
+            }
+            SettingsEvent::RequestClearChat(chat) => {
+                self.confirm_clear_chat.step(DialogEvent::Open(chat));
+                self.clear_chat_delete_starred = DeleteStarredChoice::Keep;
+                Effect::changed(true)
+            }
+            SettingsEvent::CancelClearChat => {
+                let changed = self.confirm_clear_chat.close()
+                    || self.clear_chat_delete_starred != DeleteStarredChoice::Keep;
+                self.clear_chat_delete_starred = DeleteStarredChoice::Keep;
+                Effect::changed(changed)
+            }
+            SettingsEvent::ToggleClearStarred => {
+                self.clear_chat_delete_starred = self.clear_chat_delete_starred.toggle();
+                Effect::changed(true)
+            }
+            SettingsEvent::RequestDeleteForEveryone(chat, message_id) => {
+                self.confirm_delete_for_everyone
+                    .step(DialogEvent::Open((chat, message_id)))
+            }
+            SettingsEvent::CancelDeleteForEveryone => {
+                self.confirm_delete_for_everyone
+                    .step(DialogEvent::Close)
+            }
+            SettingsEvent::RequestBulkDelete(chat, ids) => {
+                self.confirm_bulk_delete_for_everyone
+                    .step(DialogEvent::Open((chat, ids)))
+            }
+            SettingsEvent::CancelBulkDelete => {
+                self.confirm_bulk_delete_for_everyone
+                    .step(DialogEvent::Close)
+            }
+        }
+    }
+}
+
+impl AppUiState {
+    pub fn settings_step(&mut self, event: SettingsEvent) -> bool {
+        let was_loading = self.settings_ui.privacy_load.is_loading();
+        let effect = self.settings_ui.step(event);
+        if !was_loading && self.settings_ui.privacy_load.is_loading() {
+            self.contacts.blocklist_load = LoadState::Idle;
+        }
+        self.apply_effect(effect)
+    }
+
+    pub fn open_settings(&mut self) {
+        self.settings_step(SettingsEvent::Open);
+        self.sync_settings_overlay();
+    }
+
+    pub fn close_settings(&mut self) {
+        self.settings_step(SettingsEvent::Close);
+    }
+
+    pub fn sync_settings_overlay(&mut self) -> bool {
+        self.settings_step(SettingsEvent::SyncOverlay)
+    }
+
+    pub fn request_privacy_settings(&mut self) {
+        if self.settings_ui.privacy_load.is_loading() {
+            return;
+        }
+        self.contacts.blocklist_load = LoadState::Idle;
+        self.settings_ui.privacy_load = LoadState::Loading;
+        self.dispatch(UiCommand::LoadPrivacySettings);
+        self.dispatch(UiCommand::LoadBlocklist);
+    }
+
+    pub fn request_clear_chat(&mut self, chat: ChatId) {
+        self.settings_step(SettingsEvent::RequestClearChat(chat));
+    }
+
+    pub fn cancel_clear_chat(&mut self) {
+        self.settings_step(SettingsEvent::CancelClearChat);
+    }
+}

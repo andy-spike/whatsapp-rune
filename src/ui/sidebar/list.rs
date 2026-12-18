@@ -33,7 +33,8 @@ pub(super) fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
 
     let count = order.len();
     let order = Rc::new(order);
-    let theme: &'static WhatsAppTheme = WhatsAppTheme::cached(t.dark);
+    let theme: &'static WhatsAppTheme =
+        WhatsAppTheme::cached_with_prefs(t.dark, t.increase_contrast);
     let key_order = Rc::clone(&order);
     let now = now_ts();
 

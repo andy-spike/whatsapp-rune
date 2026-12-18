@@ -150,7 +150,12 @@ pub fn shows_linking(s: &AppUiState) -> bool {
 }
 
 pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
-    let t = WhatsAppTheme::resolve(s.settings.theme, cx.system_dark());
+    crate::ui::typo::apply_system_text_scale(cx);
+    let t = WhatsAppTheme::resolve_env(
+        s.settings.theme,
+        cx.system_dark(),
+        cx.system_increased_contrast(),
+    );
     let mut layer = Vec::new();
 
     let body = if shows_linking(s) {
@@ -416,12 +421,16 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         s.cancel_block_contact();
     } else if s.groups.confirm_leave_group.is_some() {
         group_admin::close_leave_group(s);
+    } else if s.groups.confirm_remove_participant.is_some() {
+        group_admin::close_remove_participant(s);
     } else if s.groups.create_group_dialog.is_some() {
         group_admin::close_create_group(s);
     } else if s.groups.join_group_dialog.is_some() {
         group_admin::close_join_group(s);
     } else if s.groups.add_participants_dialog.is_some() {
         group_admin::close_add_participants(s);
+    } else if s.channels.channel_info_dialog.is_some() {
+        channels::close_channel_info(s);
     } else if s.channels.channel_join_dialog.is_some() {
         channels::close_join_channel_dialog(s);
     } else if s.channels.channel_editor_dialog.is_some() {

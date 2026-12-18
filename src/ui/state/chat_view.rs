@@ -608,6 +608,7 @@ impl AppUiState {
         self.groups.add_participants_dialog.close();
         self.groups.participant_menu.close();
         self.groups.confirm_leave_group.close();
+        self.groups.confirm_remove_participant.close();
         self.communities.comments_dialog.close();
         self.chat.timeline = TimelineState::default();
     }

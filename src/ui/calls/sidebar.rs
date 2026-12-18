@@ -37,6 +37,7 @@ fn call_row_version(
     record.call_id.hash(&mut hasher);
     record.peer_id.as_str().hash(&mut hasher);
     record.peer_name.hash(&mut hasher);
+    call_name(s, record).hash(&mut hasher);
     record.chat_id.hash(&mut hasher);
     record.direction.hash(&mut hasher);
     record.is_video.hash(&mut hasher);
@@ -103,7 +104,7 @@ pub(super) fn call_row(
     now: i64,
 ) -> El {
     let selected = s.calls.selected.is_selected(record.call_id.as_str());
-    let name = call_name(record);
+    let name = call_name(s, record);
     let initials = initials_of(&name);
     let avatar_path = call_avatar_path(s, record);
     let avatar_id = record.chat_target();

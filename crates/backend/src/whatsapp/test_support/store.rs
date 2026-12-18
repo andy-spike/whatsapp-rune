@@ -737,6 +737,20 @@ impl ChatStore for MemStore {
         list.truncate(limit);
         Ok(list)
     }
+    fn get_call_log(&self, call_id: &str) -> Result<Option<CallRecord>> {
+        Ok(self.data().call_logs.get(call_id).cloned())
+    }
+    fn expire_stale_ongoing_calls(&self, older_than_ts: i64) -> Result<usize> {
+        let mut data = self.data();
+        let mut expired = 0;
+        for record in data.call_logs.values_mut() {
+            if record.outcome == CallOutcome::Ongoing && record.started_at < older_than_ts {
+                record.outcome = CallOutcome::Missed;
+                expired += 1;
+            }
+        }
+        Ok(expired)
+    }
     fn delete_call_log(&self, call_id: &str) -> Result<bool> {
         Ok(self.data().call_logs.remove(call_id).is_some())
     }

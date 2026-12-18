@@ -5,20 +5,60 @@ pub fn incoming_call_event(core: &Core, incoming: &IncomingCall) -> Vec<Signal> 
     if call_id.is_empty() {
         return Vec::new();
     }
+    match &incoming.action {
+        CallAction::Offer { caller_pn, .. } => {
+            if let Some(pn) = caller_pn {
+                core.learn(&incoming.from, pn);
+            }
+            ring_incoming_call(core, incoming, &call_id)
+        }
+        CallAction::OfferNotice { .. } => ring_incoming_call(core, incoming, &call_id),
+        CallAction::Terminate { reason, duration, .. } => terminate_incoming_call(
+            core,
+            incoming,
+            &call_id,
+            reason.as_deref(),
+            *duration,
+        ),
+        CallAction::Reject { reason, .. } => {
+            reject_incoming_call(core, &call_id, reason.as_deref())
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn ring_incoming_call(core: &Core, incoming: &IncomingCall, call_id: &str) -> Vec<Signal> {
     let meta = incoming_meta(core, incoming);
+    if let Some(notify) = incoming
+        .notify
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        && !meta.caller.as_str().is_empty()
+        && !is_raw_lid_text(&incoming.from.to_non_ad_string(), notify)
+        && !is_raw_lid_text(meta.caller.as_str(), notify)
+    {
+        core.update_contact(meta.caller.as_str(), None, Some(notify));
+    }
+    if is_own_user(core, meta.caller.as_str()) {
+        return Vec::new();
+    }
+    if core.get_incoming_call(call_id).is_some() {
+        return Vec::new();
+    }
     let mut record = live_call_record(
         core,
-        call_id.clone(),
+        call_id.to_owned(),
         Some(&meta),
         &meta.caller,
         CallOutcome::Ongoing,
         meta.received_at,
     );
     refresh_call_record(core, &mut record);
-    core.remember_incoming_call(call_id.clone(), incoming.clone());
+    core.remember_incoming_call(call_id.to_owned(), incoming.clone());
     let _ = core.checked(core.store.upsert_call_log(&record));
     core.emit(BackendEvent::IncomingCallRinging(IncomingCallAlert {
-        call_id: call_id.clone(),
+        call_id: call_id.to_owned(),
         caller: meta.caller.clone(),
         caller_name: meta.caller_name.clone(),
         caller_avatar: meta.caller_avatar.clone(),
@@ -40,6 +80,105 @@ pub fn incoming_call_event(core: &Core, incoming: &IncomingCall) -> Vec<Signal> 
             avatar_path: meta.caller_avatar.clone(),
         }));
     }
+    super::actions::load_call_logs(core);
+    Vec::new()
+}
+
+fn terminate_incoming_call(
+    core: &Core,
+    incoming: &IncomingCall,
+    call_id: &str,
+    reason: Option<&str>,
+    duration: Option<u32>,
+) -> Vec<Signal> {
+    let ringing = core.take_incoming_call(call_id);
+    let (outcome, end_reason) = match reason {
+        Some("accepted_elsewhere") => (CallOutcome::Connected, "accepted_elsewhere"),
+        Some("rejected_elsewhere") => (CallOutcome::Declined, "rejected_elsewhere"),
+        Some("cancelled") => (CallOutcome::Cancelled, "cancelled"),
+        _ => (CallOutcome::Missed, "missed"),
+    };
+    let stored = stored_call_log(core, call_id);
+    let should_update = ringing.is_some()
+        || stored
+            .as_ref()
+            .is_some_and(|record| record.outcome == CallOutcome::Ongoing);
+    if !should_update {
+        core.emit(BackendEvent::IncomingCallEnded {
+            call_id: call_id.to_owned(),
+            reason: "ended".to_owned(),
+        });
+        return Vec::new();
+    }
+    let meta = ringing
+        .as_ref()
+        .map(|incoming| incoming_meta(core, incoming));
+    let caller = meta
+        .as_ref()
+        .map(|meta| meta.caller.clone())
+        .unwrap_or_else(|| UserId::new(core.canonical(&incoming.from, None)));
+    let timestamp = incoming
+        .timestamp
+        .map(|ts| normalize_call_secs(ts.as_secs()))
+        .filter(|&ts| ts > 0)
+        .unwrap_or_else(now);
+    let mut record = stored.unwrap_or_else(|| {
+        live_call_record(
+            core,
+            call_id.to_owned(),
+            meta.as_ref(),
+            &caller,
+            outcome,
+            timestamp,
+        )
+    });
+    if record.started_at <= 0 {
+        record.started_at = timestamp;
+    }
+    if record.peer_id.as_str().is_empty() {
+        record.peer_id = caller;
+    }
+    refresh_call_record(core, &mut record);
+    record.outcome = outcome;
+    if outcome == CallOutcome::Connected {
+        if let Some(duration) = duration {
+            record.duration_secs = Some(duration);
+        }
+    } else {
+        record.duration_secs = None;
+    }
+    let _ = core.checked(core.store.upsert_call_log(&record));
+    core.emit(BackendEvent::IncomingCallEnded {
+        call_id: call_id.to_owned(),
+        reason: end_reason.to_owned(),
+    });
+    super::actions::load_call_logs(core);
+    Vec::new()
+}
+
+fn reject_incoming_call(core: &Core, call_id: &str, reason: Option<&str>) -> Vec<Signal> {
+    if matches!(reason, Some("busy" | "enc")) {
+        return Vec::new();
+    }
+    let Some(ringing) = core.get_incoming_call(call_id) else {
+        return Vec::new();
+    };
+    if incoming_meta(core, &ringing).is_group {
+        return Vec::new();
+    }
+    let _ = core.take_incoming_call(call_id);
+    if let Some(mut record) = stored_call_log(core, call_id)
+        .filter(|record| record.outcome == CallOutcome::Ongoing)
+    {
+        record.outcome = CallOutcome::Declined;
+        record.duration_secs = None;
+        refresh_call_record(core, &mut record);
+        let _ = core.checked(core.store.upsert_call_log(&record));
+    }
+    core.emit(BackendEvent::IncomingCallEnded {
+        call_id: call_id.to_owned(),
+        reason: "declined".to_owned(),
+    });
     super::actions::load_call_logs(core);
     Vec::new()
 }

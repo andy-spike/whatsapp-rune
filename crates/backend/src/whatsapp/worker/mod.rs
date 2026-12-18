@@ -90,6 +90,10 @@ fn startup_housekeeping(core: &Core) {
     let _ = core.checked(core.store.fail_all_pending_outgoing());
     let _ = core.checked(
         core.store
+            .expire_stale_ongoing_calls(super::core::now().saturating_sub(120)),
+    );
+    let _ = core.checked(
+        core.store
             .prune_pending_mutations_before(super::core::now().saturating_sub(30 * 86_400)),
     );
     recover_staged_chunks(core);
@@ -136,18 +140,16 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         voip: VoipManager::with_audio(config.voip_audio),
     };
     let (housekeeping_done, housekeeping_rx) = oneshot::channel();
+    let (reads_done, reads_rx) = oneshot::channel();
     let housekeeping_core = worker.core.clone();
+    let reads_core = worker.core.clone();
     worker.spawn_blocking_read(move || {
         startup_housekeeping(&housekeeping_core);
         let _ = housekeeping_done.send(());
-    });
-    worker.startup_housekeeping = Some(housekeeping_rx);
-    let (reads_done, reads_rx) = oneshot::channel();
-    let reads_core = worker.core.clone();
-    worker.spawn_blocking_read(move || {
         load_secondary_startup_data(&reads_core);
         let _ = reads_done.send(());
     });
+    worker.startup_housekeeping = Some(housekeeping_rx);
     worker.startup_reads = Some(reads_rx);
     let backfill_core = worker.core.clone();
     worker.tasks.spawn(async move {

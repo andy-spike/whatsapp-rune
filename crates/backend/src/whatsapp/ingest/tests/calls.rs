@@ -245,3 +245,394 @@ fn incoming_call_alert_missed_and_ended_elsewhere_update_log_and_core() {
             if call_id == "ring-2" && reason == "accepted_elsewhere"
     )));
 }
+
+#[test]
+fn offer_rings_and_terminate_outcomes_finalize_without_rerering() {
+    let rig = Rig::new();
+    rig.core.update_contact(ANA, Some("Ana Lovelace"), None);
+    rig.events();
+    let cases = [
+        (None, CallOutcome::Missed, "missed"),
+        (Some("timeout"), CallOutcome::Missed, "missed"),
+        (
+            Some("accepted_elsewhere"),
+            CallOutcome::Connected,
+            "accepted_elsewhere",
+        ),
+        (
+            Some("rejected_elsewhere"),
+            CallOutcome::Declined,
+            "rejected_elsewhere",
+        ),
+        (Some("cancelled"), CallOutcome::Cancelled, "cancelled"),
+    ];
+    for (index, (reason, outcome, end_reason)) in cases.into_iter().enumerate() {
+        let call_id = format!("term-{index}");
+        let base = 1_700_010_000 + index as i64 * 100;
+        ingest::handle(
+            &rig.core,
+            &incoming_call_event(&call_id, ANA, Some("Ana"), false, None, base),
+        );
+        let events = rig.events();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::IncomingCallRinging(alert) if alert.call_id == call_id
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Notify(payload) if payload.body == "Incoming voice call"
+        )));
+        assert_eq!(
+            rig.store.get_call_log(&call_id).unwrap().unwrap().outcome,
+            CallOutcome::Ongoing
+        );
+        ingest::handle(
+            &rig.core,
+            &call_terminate_event(&call_id, ANA, reason, base + 10),
+        );
+        assert!(rig.core.get_incoming_call(&call_id).is_none());
+        let events = rig.events();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::IncomingCallEnded { call_id: ended, reason }
+                if ended == &call_id && reason.as_str() == end_reason
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::CallLogsLoaded(list)
+                if list
+                    .iter()
+                    .any(|record| record.call_id == call_id && record.outcome == outcome)
+        )));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            BackendEvent::IncomingCallRinging(_)
+        )));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            BackendEvent::Notify(payload) if payload.body.starts_with("Incoming")
+        )));
+        let stored = rig.store.get_call_log(&call_id).unwrap().unwrap();
+        assert_eq!(stored.outcome, outcome);
+        assert_eq!(stored.duration_secs, None);
+    }
+}
+
+#[test]
+fn terminate_after_missed_emits_ended_without_reclassifying() {
+    let rig = Rig::new();
+    rig.core.update_contact(ANA, Some("Ana Lovelace"), None);
+    rig.events();
+    let ts = 1_700_020_000;
+    ingest::handle(
+        &rig.core,
+        &incoming_call_event("race-1", ANA, None, false, None, ts),
+    );
+    let missed = whatsapp_rust::types::call::MissedCall::new(
+        jid::parse(ANA).unwrap(),
+        "race-1".into(),
+        whatsapp_rust::Timestamp::from_secs(ts + 10).unwrap(),
+        whatsapp_rust::types::call::MissedReason::Remote,
+    );
+    ingest::handle(&rig.core, &Event::MissedCall(missed));
+    rig.events();
+    ingest::handle(
+        &rig.core,
+        &call_terminate_event("race-1", ANA, None, ts + 20),
+    );
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::IncomingCallEnded { call_id, reason }
+            if call_id == "race-1" && reason == "ended"
+    )));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        BackendEvent::IncomingCallRinging(_)
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, BackendEvent::Notify(_)))
+    );
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        BackendEvent::CallLogsLoaded(_)
+    )));
+    assert_eq!(
+        rig.store
+            .get_call_log("race-1")
+            .unwrap()
+            .unwrap()
+            .outcome,
+        CallOutcome::Missed
+    );
+}
+
+#[test]
+fn mid_call_signaling_and_busy_reject_never_ring_or_overwrite_logs() {
+    use whatsapp_rust::types::call::CallAction;
+    let rig = Rig::new();
+    rig.core.update_contact(ANA, Some("Ana Lovelace"), None);
+    rig.events();
+    let ts = 1_700_030_000;
+    let creator = jid::parse(ANA).unwrap();
+    let signals = [
+        CallAction::RelayLatency {
+            call_id: "mid-1".into(),
+            call_creator: creator.clone(),
+        },
+        CallAction::Transport {
+            call_id: "mid-1".into(),
+            call_creator: creator.clone(),
+            p2p_cand_round: None,
+            transport_message_type: Some("1".into()),
+        },
+        CallAction::PreAccept {
+            call_id: "mid-1".into(),
+            call_creator: creator.clone(),
+            audio: Vec::new(),
+        },
+        CallAction::Accept {
+            call_id: "mid-1".into(),
+            call_creator: creator,
+            audio: Vec::new(),
+        },
+    ];
+    for action in signals {
+        ingest::handle(
+            &rig.core,
+            &incoming_call_action_event(ANA, None, action, ts),
+        );
+        let events = rig.events();
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            BackendEvent::IncomingCallRinging(_)
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, BackendEvent::Notify(_)))
+        );
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            BackendEvent::CallLogsLoaded(_)
+        )));
+        assert!(rig.core.get_incoming_call("mid-1").is_none());
+        assert!(rig.store.get_call_log("mid-1").unwrap().is_none());
+    }
+    ingest::handle(
+        &rig.core,
+        &incoming_call_event("busy-1", ANA, None, false, None, ts),
+    );
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::IncomingCallRinging(_)
+    )));
+    ingest::handle(
+        &rig.core,
+        &call_reject_event("busy-1", ANA, Some("busy"), ts + 5),
+    );
+    let events = rig.events();
+    assert!(events.is_empty());
+    assert!(rig.core.get_incoming_call("busy-1").is_some());
+    assert_eq!(
+        rig.store
+            .get_call_log("busy-1")
+            .unwrap()
+            .unwrap()
+            .outcome,
+        CallOutcome::Ongoing
+    );
+    ingest::handle(
+        &rig.core,
+        &call_reject_event("busy-1", ANA, Some("enc"), ts + 6),
+    );
+    let events = rig.events();
+    assert!(events.is_empty());
+    assert!(rig.core.get_incoming_call("busy-1").is_some());
+    assert_eq!(
+        rig.store
+            .get_call_log("busy-1")
+            .unwrap()
+            .unwrap()
+            .outcome,
+        CallOutcome::Ongoing
+    );
+    ingest::handle(
+        &rig.core,
+        &call_reject_event("busy-1", ANA, None, ts + 10),
+    );
+    let events = rig.events();
+    assert!(rig.core.get_incoming_call("busy-1").is_none());
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::IncomingCallEnded { call_id, reason }
+            if call_id == "busy-1" && reason == "declined"
+    )));
+    assert_eq!(
+        rig.store
+            .get_call_log("busy-1")
+            .unwrap()
+            .unwrap()
+            .outcome,
+        CallOutcome::Declined
+    );
+}
+
+#[test]
+fn duplicate_offer_does_not_rerering_or_renotify() {
+    let rig = Rig::new();
+    rig.core.update_contact(ANA, Some("Ana Lovelace"), None);
+    rig.events();
+    let ts = 1_700_040_000;
+    ingest::handle(
+        &rig.core,
+        &incoming_call_event("dup-1", ANA, Some("Ana"), false, None, ts),
+    );
+    let events = rig.events();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, BackendEvent::IncomingCallRinging(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                BackendEvent::Notify(payload) if payload.body == "Incoming voice call"
+            ))
+            .count(),
+        1
+    );
+    ingest::handle(
+        &rig.core,
+        &incoming_call_event("dup-1", ANA, Some("Ana"), true, None, ts + 5),
+    );
+    let events = rig.events();
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        BackendEvent::IncomingCallRinging(_)
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, BackendEvent::Notify(_)))
+    );
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        BackendEvent::CallLogsLoaded(_)
+    )));
+    let stored = rig.store.get_call_log("dup-1").unwrap().unwrap();
+    assert_eq!(stored.outcome, CallOutcome::Ongoing);
+    assert!(!stored.is_video);
+    assert_eq!(stored.started_at, ts);
+}
+
+#[test]
+fn offer_with_caller_pn_learns_lid_and_unknown_lid_never_shows_digits() {
+    const LID: &str = "123456789012345@lid";
+    const UNKNOWN_LID: &str = "100000000000001@lid";
+    let rig = Rig::new();
+    rig.events();
+    let ts = 1_700_050_000;
+    ingest::handle(
+        &rig.core,
+        &incoming_offer_event(
+            "lid-offer",
+            LID,
+            Some(ANA),
+            Some("Ana Push"),
+            false,
+            None,
+            ts,
+        ),
+    );
+    assert_eq!(rig.core.canonical_str(LID), ANA);
+    let events = rig.events();
+    let alert = events
+        .iter()
+        .find_map(|event| match event {
+            BackendEvent::IncomingCallRinging(alert) => Some(alert),
+            _ => None,
+        })
+        .expect("ringing alert");
+    assert_eq!(alert.caller, UserId::new(ANA));
+    assert_eq!(alert.caller_name, "Ana Push");
+    let contact = rig.core.contact(ANA).expect("learned contact");
+    assert_eq!(contact.push_name.as_deref(), Some("Ana Push"));
+    let stored = rig.store.get_call_log("lid-offer").unwrap().unwrap();
+    assert_eq!(stored.peer_id, UserId::new(ANA));
+    assert_eq!(stored.chat_id, Some(ChatId::new(ANA)));
+    assert_eq!(stored.peer_name, "Ana Push");
+    assert_eq!(
+        ingest::incoming_caller_name(&rig.core, &UserId::new(UNKNOWN_LID), None),
+        "Unknown caller"
+    );
+    assert_eq!(
+        ingest::incoming_caller_name(
+            &rig.core,
+            &UserId::new(UNKNOWN_LID),
+            Some("100000000000001")
+        ),
+        "Unknown caller"
+    );
+    assert!(ingest::is_raw_lid_text(UNKNOWN_LID, "100000000000001"));
+    assert!(ingest::is_raw_lid_text(UNKNOWN_LID, ""));
+    assert!(!ingest::is_raw_lid_text(ANA, "15550001111"));
+    assert!(!ingest::is_raw_lid_text(UNKNOWN_LID, "Ana"));
+    ingest::handle(
+        &rig.core,
+        &incoming_offer_event(
+            "lid-unknown",
+            UNKNOWN_LID,
+            None,
+            None,
+            false,
+            None,
+            ts + 10,
+        ),
+    );
+    let events = rig.events();
+    let alert = events
+        .iter()
+        .find_map(|event| match event {
+            BackendEvent::IncomingCallRinging(alert) => Some(alert),
+            _ => None,
+        })
+        .expect("ringing alert");
+    assert_eq!(alert.caller, UserId::new(UNKNOWN_LID));
+    assert_eq!(alert.caller_name, "Unknown caller");
+    let stored = rig.store.get_call_log("lid-unknown").unwrap().unwrap();
+    assert_eq!(stored.peer_id, UserId::new(UNKNOWN_LID));
+    assert_eq!(stored.peer_name, "Unknown caller");
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Notify(payload) if payload.title.contains("100000000000001")
+    )));
+}
+
+#[test]
+fn take_all_incoming_calls_drains_pending_calls() {
+    let rig = Rig::new();
+    rig.core.update_contact(ANA, Some("Ana Lovelace"), None);
+    rig.events();
+    ingest::handle(
+        &rig.core,
+        &incoming_call_event("drain-1", ANA, None, false, None, 1_700_055_000),
+    );
+    ingest::handle(
+        &rig.core,
+        &incoming_call_event("drain-2", ANA, None, false, None, 1_700_055_010),
+    );
+    let mut call_ids = rig.core.take_all_incoming_calls();
+    call_ids.sort();
+    assert_eq!(call_ids, vec!["drain-1".to_owned(), "drain-2".to_owned()]);
+    assert!(rig.core.get_incoming_call("drain-1").is_none());
+    assert!(rig.core.get_incoming_call("drain-2").is_none());
+    assert!(rig.core.take_all_incoming_calls().is_empty());
+}

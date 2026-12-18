@@ -443,6 +443,16 @@ pub trait ChatStore: Send + Sync {
 
     fn upsert_call_log(&self, record: &CallRecord) -> Result<()>;
     fn list_call_logs(&self, limit: usize) -> Result<Vec<CallRecord>>;
+    fn get_call_log(&self, call_id: &str) -> Result<Option<CallRecord>> {
+        Ok(self
+            .list_call_logs(usize::MAX)?
+            .into_iter()
+            .find(|record| record.call_id == call_id))
+    }
+    fn expire_stale_ongoing_calls(&self, older_than_ts: i64) -> Result<usize> {
+        let _ = older_than_ts;
+        Ok(0)
+    }
     fn delete_call_log(&self, call_id: &str) -> Result<bool>;
     fn clear_call_logs(&self) -> Result<()>;
 

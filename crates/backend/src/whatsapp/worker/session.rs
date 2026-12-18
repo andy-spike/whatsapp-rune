@@ -187,6 +187,12 @@ impl Worker {
 
     pub(super) async fn end_session(&mut self, drain: bool) {
         self.voip.shutdown(&self.core).await;
+        for call_id in self.core.take_all_incoming_calls() {
+            self.core.emit(BackendEvent::IncomingCallEnded {
+                call_id,
+                reason: "disconnected".to_owned(),
+            });
+        }
         self.core.linking_event(LinkingEvent::SessionEnded);
         let Some(session) = self.session.take() else {
             self.tasks.shutdown().await;

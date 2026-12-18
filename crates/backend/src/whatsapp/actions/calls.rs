@@ -3,38 +3,119 @@ use super::*;
 pub const CALL_LOG_LIMIT: usize = 500;
 
 pub fn resolved_call_record(core: &Core, mut record: CallRecord) -> CallRecord {
+    let original_peer = record.peer_id.as_str().to_owned();
+    let original_chat = record
+        .chat_id
+        .as_ref()
+        .map(|chat| chat.as_str().to_owned());
+    record.peer_id = UserId::new(core.canonical_str(record.peer_id.as_str()));
+    record.chat_id = record
+        .chat_id
+        .map(|chat| ChatId::new(core.canonical_str(chat.as_str())));
+    record.participants = record
+        .participants
+        .into_iter()
+        .map(|participant| UserId::new(core.canonical_str(participant.as_str())))
+        .collect();
+    let resolved = ingest::call_display_name(
+        core,
+        record.is_group,
+        record.chat_id.as_ref(),
+        &record.peer_id,
+    );
     if record.is_group {
-        if let Some(chat_id) = record.chat_id.as_ref() {
-            let name = core
-                .get_group(chat_id)
+        let group_name = record.chat_id.as_ref().and_then(|chat_id| {
+            core.get_group(chat_id)
                 .map(|group| group.subject)
                 .filter(|name| !name.trim().is_empty())
                 .or_else(|| {
                     core.get_chat(chat_id)
                         .map(|chat| chat.title)
                         .filter(|name| !name.trim().is_empty())
-                });
-            if let Some(name) = name {
-                record.peer_name = name;
-            }
+                })
+        });
+        if let Some(name) = group_name {
+            record.peer_name = name;
+        } else if raw_call_name(
+            &record,
+            &original_peer,
+            original_chat.as_deref(),
+            &record.peer_name,
+        ) {
+            record.peer_name = resolved;
         }
     } else {
-        let name = core
-            .contact(record.peer_id.as_str())
-            .map(|contact| contact.display_name())
-            .filter(|name| !name.trim().is_empty())
-            .or_else(|| {
-                core.get_chat(&ChatId::new(record.peer_id.as_str()))
-                    .map(|chat| chat.title)
-                    .filter(|name| !name.trim().is_empty())
+        let contact = core.contact(record.peer_id.as_str()).or_else(|| {
+            (original_peer != record.peer_id.as_str())
+                .then(|| core.contact(&original_peer))
+                .flatten()
+        });
+        let contact_name = contact
+            .map(|contact| match (contact.name, contact.push_name) {
+                (Some(name), _) if !name.trim().is_empty() => name,
+                (_, Some(push_name)) if !push_name.trim().is_empty() => push_name,
+                _ => String::new(),
+            })
+            .filter(|name| {
+                !name.trim().is_empty()
+                    && !raw_call_name(
+                        &record,
+                        &original_peer,
+                        original_chat.as_deref(),
+                        name,
+                    )
             });
-        if let Some(name) = name {
-            record.peer_name = name;
-        } else if record.peer_name.trim().is_empty() {
-            record.peer_name = core.name_of(record.peer_id.as_str());
+        let chat_name = record
+            .chat_id
+            .as_ref()
+            .and_then(|chat_id| core.get_chat(chat_id))
+            .map(|chat| chat.title)
+            .filter(|title| {
+                !title.trim().is_empty()
+                    && !raw_call_name(
+                        &record,
+                        &original_peer,
+                        original_chat.as_deref(),
+                        title,
+                    )
+            });
+        if let Some(name) = contact_name.as_ref() {
+            record.peer_name = name.clone();
+        } else if chat_name.is_some()
+            || raw_call_name(
+                &record,
+                &original_peer,
+                original_chat.as_deref(),
+                &record.peer_name,
+            )
+        {
+            record.peer_name = resolved;
         }
     }
     record
+}
+
+fn raw_call_name(
+    record: &CallRecord,
+    original_peer: &str,
+    original_chat: Option<&str>,
+    text: &str,
+) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || (!record.is_group && trimmed.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return true;
+    }
+    let mut ids = vec![original_peer, record.peer_id.as_str()];
+    if let Some(original_chat) = original_chat {
+        ids.push(original_chat);
+    }
+    if let Some(chat_id) = record.chat_id.as_ref() {
+        ids.push(chat_id.as_str());
+    }
+    ids.into_iter()
+        .any(|jid| ingest::is_raw_lid_text(jid, trimmed))
 }
 
 pub fn load_call_logs(core: &Core) {
@@ -56,9 +137,7 @@ pub async fn decline_incoming_call(core: Arc<Core>, client: Option<Arc<Client>>,
     {
         tracing::warn!(%error, "could not reject incoming call");
     }
-    let existing = core
-        .checked(core.store.list_call_logs(usize::MAX))
-        .and_then(|records| records.into_iter().find(|record| record.call_id == call_id));
+    let existing = core.checked(core.store.get_call_log(&call_id)).flatten();
     if let Some(mut record) = existing
         && (incoming.is_some() || record.outcome == CallOutcome::Ongoing)
     {

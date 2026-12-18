@@ -26,6 +26,13 @@ pub(super) async fn learn_identities(core: &Core, client: &Client, event: &Event
     if core.own().pn.is_none() {
         core.set_own(client.pn().as_ref(), client.lid().as_ref());
     }
+    if let Event::IncomingCall(call) = event
+        && let whatsapp_rust::types::call::CallAction::Offer {
+            caller_pn: Some(pn), ..
+        } = &call.action
+    {
+        core.learn(&call.from, pn);
+    }
     for address in event_addresses(event) {
         learn_lid(core, client, address).await;
     }
@@ -69,6 +76,7 @@ pub(super) fn event_addresses(event: &Event) -> Vec<&whatsapp_rust::Jid> {
         Event::ContactRemoved(u) => addresses.push(&u.jid),
         Event::IncomingCall(call) => {
             addresses.push(&call.from);
+            addresses.push(call.action.call_creator());
             if let whatsapp_rust::types::call::CallAction::Offer {
                 caller_pn: Some(pn),
                 ..

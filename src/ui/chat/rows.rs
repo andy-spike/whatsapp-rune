@@ -5,6 +5,8 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::state::AppUiState;
 use crate::ui::widgets::mention_labels;
 
+use super::bubbles::sender_avatar_path;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimelineRowModel {
     Single(usize),
@@ -23,7 +25,9 @@ fn album_eligible(msg: &MessageItem) -> bool {
     let MessageKind::Image { caption, .. } = &msg.kind else {
         return false;
     };
-    caption.as_deref().is_none_or(|caption| caption.trim().is_empty())
+    caption
+        .as_deref()
+        .is_none_or(|caption| caption.trim().is_empty())
 }
 
 fn same_album_sender(a: &MessageItem, b: &MessageItem) -> bool {
@@ -80,6 +84,10 @@ pub(super) fn message_row_version(
     msg.timestamp.hash(&mut h);
     msg.sender_id.hash(&mut h);
     msg.sender_name.hash(&mut h);
+    if let Some(contact) = s.contacts.items.get(&msg.sender_id) {
+        contact.name.hash(&mut h);
+        contact.push_name.hash(&mut h);
+    }
     msg.outgoing.hash(&mut h);
     msg.edited.hash(&mut h);
     msg.deleted.hash(&mut h);
@@ -118,14 +126,17 @@ pub(super) fn message_row_version(
     ctx.own.hash(&mut h);
     (s.chat.highlight.is_highlighted(&msg.id)).hash(&mut h);
     (s.chat.highlight.is_fading(&msg.id)).hash(&mut h);
-    s.composer.poll_votes_open
+    s.composer
+        .poll_votes_open
         .contains(&(msg.chat_id.clone(), msg.id.clone()))
         .hash(&mut h);
     s.session.own_user_id.hash(&mut h);
-    s.composer.reaction
+    s.composer
+        .reaction
         .is_picker_for(&msg.chat_id, &msg.id)
         .hash(&mut h);
-    s.composer.reaction
+    s.composer
+        .reaction
         .is_details_for(&msg.chat_id, &msg.id)
         .hash(&mut h);
     s.selection_active_for(&msg.chat_id).hash(&mut h);
@@ -138,8 +149,7 @@ pub(super) fn message_row_version(
         (s.audio.position_secs() as u32).hash(&mut h);
         ((s.audio.progress() * 40.0) as u32).hash(&mut h);
     }
-    let video_active = s.media.video_playback
-        .is_active_for(&msg.chat_id, &msg.id);
+    let video_active = s.media.video_playback.is_active_for(&msg.chat_id, &msg.id);
     video_active.hash(&mut h);
     if video_active && let Some(status) = s.media.video_playback.status() {
         status.playing.hash(&mut h);
@@ -148,7 +158,11 @@ pub(super) fn message_row_version(
         ((status.progress.clamp(0.0, 1.0) * 100.0) as u32).hash(&mut h);
     }
     s.video_is_loading(&msg.chat_id, &msg.id).hash(&mut h);
-    match s.media.inline_gif_cache.preview_image(&msg.chat_id, &msg.id) {
+    match s
+        .media
+        .inline_gif_cache
+        .preview_image(&msg.chat_id, &msg.id)
+    {
         Some(image) => {
             true.hash(&mut h);
             image.id().hash(&mut h);
@@ -166,6 +180,9 @@ pub(super) fn message_row_version(
     }
     s.comment_count(&msg.chat_id, &msg.id).hash(&mut h);
     s.is_announcement_chat(&msg.chat_id).hash(&mut h);
+    if ctx.is_group && !msg.outgoing && !continued {
+        sender_avatar_path(s, &msg.sender_id).hash(&mut h);
+    }
     h.finish()
 }
 

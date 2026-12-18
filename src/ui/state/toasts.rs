@@ -85,7 +85,9 @@ impl AppUiState {
             ToastPhase::Active { created_at } => now - created_at < TOAST_LIFETIME_SECS,
         });
         let removed = self.toasts.entries.len() != before;
-        if let Some(earliest) = self.toasts.entries
+        if let Some(earliest) = self
+            .toasts
+            .entries
             .iter()
             .filter_map(|t| t.phase.created_at().map(|at| at + TOAST_LIFETIME_SECS))
             .reduce(f64::min)
@@ -101,7 +103,6 @@ impl AppUiState {
         self.toasts.entries.retain(|t| t.id != id);
     }
 }
-
 
 pub struct ToastState {
     pub entries: Vec<ToastEntry>,

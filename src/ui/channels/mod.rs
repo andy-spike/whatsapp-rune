@@ -28,26 +28,13 @@ use helpers::*;
 use post::*;
 
 pub use actions::{
-    open_join_channel_dialog,
-    close_join_channel_dialog,
-    open_create_channel_dialog,
-    open_edit_channel_dialog,
-    close_channel_editor,
-    open_channel_poll_dialog,
-    close_channel_poll_dialog,
-    close_leave_channel,
-    close_delete_channel,
+    close_channel_editor, close_channel_poll_dialog, close_delete_channel,
+    close_join_channel_dialog, close_leave_channel, open_channel_poll_dialog,
+    open_create_channel_dialog, open_edit_channel_dialog, open_join_channel_dialog,
 };
-pub use feed::{
-    channel_feed_view,
-};
-pub use overlays::{
-    overlays,
-    close_channel_info,
-};
-pub use sidebar::{
-    channels_sidebar_view,
-};
+pub use feed::channel_feed_view;
+pub use overlays::{close_channel_info, overlays};
+pub use sidebar::channels_sidebar_view;
 
 static CHANNELS_ICON: Icon = Icon {
     name: "wa-channels-pane",

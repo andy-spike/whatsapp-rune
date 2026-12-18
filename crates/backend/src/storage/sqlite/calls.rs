@@ -44,7 +44,8 @@ pub(super) fn list_call_logs(store: &SqliteChatStore, limit: usize) -> Result<Ve
     if limit == 0 {
         return Ok(Vec::new());
     }
-    query_rows(&store.conn(),
+    query_rows(
+        &store.conn(),
         "SELECT call_id, peer_id, peer_name, chat_id, direction, is_video, is_group,
                 outcome, started_at, duration_secs, participants_json
          FROM call_logs
@@ -56,7 +57,8 @@ pub(super) fn list_call_logs(store: &SqliteChatStore, limit: usize) -> Result<Ve
 }
 
 pub(super) fn delete_call_log(store: &SqliteChatStore, call_id: &str) -> Result<bool> {
-    let removed = store.conn()
+    let removed = store
+        .conn()
         .execute("DELETE FROM call_logs WHERE call_id = ?1", [call_id])?;
     Ok(removed > 0)
 }
@@ -76,14 +78,12 @@ pub(super) fn call_log_from_row(row: &Row<'_>) -> Result<CallRecord> {
         peer_id: UserId(row.get(1)?),
         peer_name: row.get(2)?,
         chat_id: row.get::<_, Option<String>>(3)?.map(ChatId),
-        direction: CallDirection::parse(&direction).ok_or_else(|| {
-            StorageError::Corrupt(format!("unknown call direction {direction}"))
-        })?,
+        direction: CallDirection::parse(&direction)
+            .ok_or_else(|| StorageError::Corrupt(format!("unknown call direction {direction}")))?,
         is_video: row.get::<_, i64>(5)? != 0,
         is_group: row.get::<_, i64>(6)? != 0,
-        outcome: CallOutcome::parse(&outcome).ok_or_else(|| {
-            StorageError::Corrupt(format!("unknown call outcome {outcome}"))
-        })?,
+        outcome: CallOutcome::parse(&outcome)
+            .ok_or_else(|| StorageError::Corrupt(format!("unknown call outcome {outcome}")))?,
         started_at: row.get(8)?,
         duration_secs: duration.and_then(|value| u32::try_from(value).ok()),
         participants: serde_json::from_str(&participants_json)?,
@@ -100,7 +100,10 @@ mod tests {
         let mut newest = call_record("newest", "ana@s.whatsapp.net", 300);
         newest.outcome = CallOutcome::Missed;
         newest.is_video = false;
-        newest.participants = vec![UserId::new("ana@s.whatsapp.net"), UserId::new("bob@s.whatsapp.net")];
+        newest.participants = vec![
+            UserId::new("ana@s.whatsapp.net"),
+            UserId::new("bob@s.whatsapp.net"),
+        ];
         let middle = CallRecord {
             call_id: "middle".into(),
             peer_id: UserId::new("bob@s.whatsapp.net"),

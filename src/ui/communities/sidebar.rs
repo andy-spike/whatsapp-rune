@@ -1,10 +1,6 @@
 use super::*;
 
-pub fn communities_sidebar_view(
-    s: &AppUiState,
-    t: &WhatsAppTheme,
-    cx: &mut Cx<AppUiState>,
-) -> El {
+pub fn communities_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) -> El {
     let scale = cx.env().scale;
     let header = col()
         .key("communities-header")

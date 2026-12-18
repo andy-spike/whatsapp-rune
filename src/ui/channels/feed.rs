@@ -33,21 +33,22 @@ pub(super) fn empty_channel_pane(t: &WhatsAppTheme) -> El {
         )
 }
 
-pub(super) fn channel_header(s: &AppUiState, t: &WhatsAppTheme, channel: &ChannelSummary, scale: f32) -> El {
+pub(super) fn channel_header(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    channel: &ChannelSummary,
+    scale: f32,
+) -> El {
     let k = &t.kit;
     let initials = initials_of(&channel.name);
-    let mut title = row()
-        .w_full()
-        .gap(6.0)
-        .center_y()
-        .child(
-            text(channel.name.clone())
-                .font(typo::TITLE)
-                .color(t.text)
-                .shrink()
-                .min_w(0.0)
-                .truncate(),
-        );
+    let mut title = row().w_full().gap(6.0).center_y().child(
+        text(channel.name.clone())
+            .font(typo::TITLE)
+            .color(t.text)
+            .shrink()
+            .min_w(0.0)
+            .truncate(),
+    );
     if channel.verified {
         title = title.child(icon(&VERIFIED_ICON, 16.0).color(t.accent));
     }
@@ -151,7 +152,9 @@ pub(super) fn channel_header(s: &AppUiState, t: &WhatsAppTheme, channel: &Channe
                 Button::new("Delete")
                     .variant(ButtonVariant::Ghost)
                     .on_press(move |s: &mut AppUiState| {
-                        s.channels.confirm_delete_channel.open(delete_channel.clone());
+                        s.channels
+                            .confirm_delete_channel
+                            .open(delete_channel.clone());
                     })
                     .build(k)
                     .key("channel-delete"),
@@ -230,7 +233,9 @@ pub fn channel_feed_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiSta
     let channel_id = channel.id.clone();
     let can_manage = channel.role.can_manage();
     let header = channel_header(s, t, channel, scale);
-    let posts = s.channels.channel_posts
+    let posts = s
+        .channels
+        .channel_posts
         .get(&channel_id)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
@@ -258,11 +263,7 @@ pub fn channel_feed_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiSta
             );
         }
         if loading_older {
-            older_row = older_row.child(
-                text("Loading…")
-                    .font(typo::META)
-                    .color(t.text_secondary),
-            );
+            older_row = older_row.child(text("Loading…").font(typo::META).color(t.text_secondary));
         }
         content = content.child(older_row);
     }

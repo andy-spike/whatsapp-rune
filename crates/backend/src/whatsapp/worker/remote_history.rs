@@ -8,12 +8,16 @@ pub(super) enum RemoteHistoryPhase {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RemoteHistoryEvent<'a> {
-    RequestIdAcquired { request_id: &'a str },
+    RequestIdAcquired {
+        request_id: &'a str,
+    },
     Synced {
         session_id: &'a str,
         chat_matched: bool,
     },
-    Timeout { request_id: &'a str },
+    Timeout {
+        request_id: &'a str,
+    },
     Failed,
     Disconnected,
 }
@@ -80,14 +84,10 @@ pub(super) struct RemoteHistoryRequest {
 
 impl Worker {
     pub(super) fn fail_inflight_remote_history(&self) {
-        let interrupted: Vec<(ChatId, RemoteHistoryRequest)> = lock(&self.remote_history_in_flight)
-            .drain()
-            .collect();
+        let interrupted: Vec<(ChatId, RemoteHistoryRequest)> =
+            lock(&self.remote_history_in_flight).drain().collect();
         for (chat, request) in interrupted {
-            let (_, outcome) = step_remote_history(
-                request.phase,
-                RemoteHistoryEvent::Disconnected,
-            );
+            let (_, outcome) = step_remote_history(request.phase, RemoteHistoryEvent::Disconnected);
             if matches!(outcome, RemoteHistoryOutcome::Complete) {
                 self.core
                     .emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });

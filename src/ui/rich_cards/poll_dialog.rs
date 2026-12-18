@@ -18,7 +18,10 @@ pub(super) fn poll_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut
         .label("Question")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.composer.create_poll_dialog.as_mut().map(|dialog| &mut dialog.question)
+            s.composer
+                .create_poll_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.question)
         })
         .build(k)
         .key("poll-dialog-question");
@@ -50,7 +53,8 @@ pub(super) fn poll_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut
             .label(format!("Option {}", index + 1))
             .width(None)
             .on_edit_opt(move |s: &mut AppUiState| {
-                s.composer.create_poll_dialog
+                s.composer
+                    .create_poll_dialog
                     .as_mut()
                     .and_then(|dialog| dialog.options.get_mut(index))
             })

@@ -91,7 +91,9 @@ pub fn missed_call_event(core: &Core, missed: &MissedCall) -> Vec<Signal> {
 
 pub fn call_ended_elsewhere_event(core: &Core, ended: &CallEndedElsewhere) -> Vec<Signal> {
     let ringing = core.take_incoming_call(&ended.call_id);
-    let meta = ringing.as_ref().map(|incoming| incoming_meta(core, incoming));
+    let meta = ringing
+        .as_ref()
+        .map(|incoming| incoming_meta(core, incoming));
     let caller = meta
         .as_ref()
         .map(|meta| meta.caller.clone())

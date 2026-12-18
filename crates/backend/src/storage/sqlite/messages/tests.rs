@@ -27,9 +27,8 @@ fn pages_around_a_message() {
     for (ts, id) in (1..).zip(["a", "b", "c", "d", "e", "f", "g"]) {
         store.upsert_message(&text(id, ts, id)).unwrap();
     }
-    let around = |id: &str, limit| {
-        ids(&store.list_messages_around(&c(), &m(id), limit).unwrap()).join("")
-    };
+    let around =
+        |id: &str, limit| ids(&store.list_messages_around(&c(), &m(id), limit).unwrap()).join("");
     assert_eq!(around("d", 5), "bcdef");
     assert_eq!(around("d", 4), "cdef");
     assert_eq!(around("a", 4), "abcd");
@@ -272,7 +271,11 @@ fn update_message_kind_persists_poll_votes_without_touching_media_columns() {
         timestamp: 42,
     }));
     assert!(store.update_message_kind(&c(), &m("p1"), &updated).unwrap());
-    assert!(!store.update_message_kind(&c(), &m("missing"), &updated).unwrap());
+    assert!(
+        !store
+            .update_message_kind(&c(), &m("missing"), &updated)
+            .unwrap()
+    );
     let saved = store.get_message(&c(), &m("p1")).unwrap().unwrap();
     assert_eq!(saved.kind, updated);
     let MessageKind::Poll { votes, .. } = &saved.kind else {

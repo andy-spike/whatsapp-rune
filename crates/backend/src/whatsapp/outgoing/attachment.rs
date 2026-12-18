@@ -12,7 +12,10 @@ pub struct Attachment {
     pub hd: bool,
     pub gif_playback: bool,
 }
-pub async fn validate_attachment(path: &Path, kind: OutgoingMediaKind) -> Result<(u64, &'static str), &'static str> {
+pub async fn validate_attachment(
+    path: &Path,
+    kind: OutgoingMediaKind,
+) -> Result<(u64, &'static str), &'static str> {
     let size = match tokio::fs::metadata(path).await {
         Ok(meta) if meta.is_file() && meta.len() > 0 => meta.len(),
         _ => return Err("Could not read the file"),
@@ -106,7 +109,10 @@ pub async fn attachment(
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_owned();
-    if prepared.as_ref().is_some_and(|image| image.encoded.is_some()) {
+    if prepared
+        .as_ref()
+        .is_some_and(|image| image.encoded.is_some())
+    {
         extension = "jpg".to_owned();
         mime = "image/jpeg";
     }
@@ -124,8 +130,7 @@ pub async fn attachment(
         size = metadata.len();
     }
     let mut dimensions = prepared.as_ref().map(|image| (image.width, image.height));
-    if dimensions.is_none()
-        && matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Sticker)
+    if dimensions.is_none() && matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Sticker)
     {
         dimensions = image_dimensions(&path);
     }
@@ -133,9 +138,7 @@ pub async fn attachment(
         dimensions = read_head(&path).await.and_then(|bytes| image_size(&bytes));
     }
     let mut thumbnail_path = None;
-    if copied
-        && let Some(thumbnail) = prepared.as_ref().map(|image| image.thumbnail.as_slice())
-    {
+    if copied && let Some(thumbnail) = prepared.as_ref().map(|image| image.thumbnail.as_slice()) {
         let thumb_path = cached.with_extension("thumb.jpg");
         if tokio::fs::write(&thumb_path, thumbnail).await.is_ok() {
             thumbnail_path = Some(thumb_path);
@@ -155,7 +158,8 @@ pub async fn attachment(
         ..MediaMeta::default()
     };
     item.kind = build_attachment_kind(kind, media, file_name, caption, voice, gif_playback);
-    item.view_once = view_once && matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video);
+    item.view_once =
+        view_once && matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video);
     let saved_chat = record(&core, &item, None)?;
     item.chat_id = saved_chat;
     if matches!(item.kind, MessageKind::Sticker { .. }) {
@@ -257,9 +261,7 @@ pub async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) ->
         core,
         &chat,
         item.reply_to.as_ref().map(|q| &q.message_id),
-        item.reply_to
-            .as_ref()
-            .and_then(|q| q.remote_jid.as_ref()),
+        item.reply_to.as_ref().and_then(|q| q.remote_jid.as_ref()),
     );
     let built = media_message(&item.kind, uploaded, context)
         .ok_or_else(|| "Nothing to upload".to_owned())
@@ -271,11 +273,10 @@ pub async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) ->
                 .iter()
                 .any(|effect| matches!(effect, UploadEffect::RawReady))
             {
-                core.checked(core.store.set_raw_message(
-                    &chat,
-                    &item.id,
-                    &message.encode_to_vec(),
-                ));
+                core.checked(
+                    core.store
+                        .set_raw_message(&chat, &item.id, &message.encode_to_vec()),
+                );
                 Some(Delivery {
                     chat,
                     id: item.id.clone(),
@@ -293,12 +294,7 @@ pub async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) ->
     }
 }
 
-fn report_upload_failure(
-    core: &Core,
-    chat: &ChatId,
-    id: &MessageId,
-    effects: Vec<UploadEffect>,
-) {
+fn report_upload_failure(core: &Core, chat: &ChatId, id: &MessageId, effects: Vec<UploadEffect>) {
     for effect in effects {
         if let UploadEffect::ReportFailure { error } = effect {
             fail(core, chat, id, &error);

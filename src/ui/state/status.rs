@@ -68,13 +68,8 @@ pub struct StatusViewerState {
 }
 
 pub enum StatusViewerEvent {
-    ShowItem {
-        index: usize,
-    },
-    ShowAuthor {
-        author: UserId,
-        item_index: usize,
-    },
+    ShowItem { index: usize },
+    ShowAuthor { author: UserId, item_index: usize },
     TogglePlayback,
 }
 
@@ -106,7 +101,8 @@ impl StatusViewerState {
 
 impl AppUiState {
     pub fn status_unviewed_count(&self) -> usize {
-        self.status.statuses
+        self.status
+            .statuses
             .iter()
             .filter(|group| !group.is_own && !group.muted)
             .map(|group| group.unviewed_count)
@@ -115,7 +111,11 @@ impl AppUiState {
 
     pub fn current_status(&self) -> Option<(&StatusAuthorGroup, &StatusItem)> {
         let viewer = self.status.status_viewer.as_ref()?;
-        let group = self.status.statuses.iter().find(|group| group.author == viewer.author)?;
+        let group = self
+            .status
+            .statuses
+            .iter()
+            .find(|group| group.author == viewer.author)?;
         let item = group.items.get(viewer.item_index)?;
         Some((group, item))
     }
@@ -138,14 +138,18 @@ impl AppUiState {
     }
 
     pub fn ensure_status_media_download(&mut self) -> bool {
-        let Some((author, index)) = self.status.status_viewer
+        let Some((author, index)) = self
+            .status
+            .status_viewer
             .as_ref()
             .map(|viewer| (viewer.author.clone(), viewer.item_index))
         else {
             return false;
         };
         let id = {
-            let Some(item) = self.status.statuses
+            let Some(item) = self
+                .status
+                .statuses
                 .iter_mut()
                 .find(|group| group.author == author)
                 .and_then(|group| group.items.get_mut(index))
@@ -179,7 +183,8 @@ impl AppUiState {
             tx.cancel_wake(STATUS_VIEWER_WAKE_KEY);
             return had_timing;
         }
-        if self.status
+        if self
+            .status
             .status_viewer
             .state()
             .is_some_and(|viewer| viewer.playback.is_paused())
@@ -209,7 +214,6 @@ impl AppUiState {
         changed
     }
 }
-
 
 pub struct StatusState {
     pub statuses: Vec<StatusAuthorGroup>,

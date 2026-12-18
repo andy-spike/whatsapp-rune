@@ -3,9 +3,11 @@ mod calls;
 mod channels;
 mod chat_list;
 mod chat_view;
+mod chat_view_requests;
 mod communities;
 mod composer;
 mod composer_actions;
+mod composer_phases;
 mod contacts;
 mod core;
 mod dialogs;
@@ -37,10 +39,6 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey, Waker};
 
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
-use crate::media::{
-    DecodedAnimation, DecodedMedia, GIF_MAX_DIM, GIF_MAX_FRAMES, VideoDecodeJob, VideoDecodeOutcome,
-    VideoPlayback, VIDEO_PREVIEW_FPS, VIDEO_PREVIEW_MAX_DIM, VIDEO_PREVIEW_MAX_SECS,
-};
 use crate::domain::{
     ActiveCallState, AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallOutcome, CallRecord,
     ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId,
@@ -50,14 +48,19 @@ use crate::domain::{
     PrivacyScope, PrivacySettingKind, PrivacySettings, QuotedMessage, SearchHit, SearchMediaFilter,
     StatusAuthorGroup, StatusContent, StatusItem, StickerEntry, TextStatusDuration, UserId,
 };
+use crate::media::{
+    DecodedAnimation, DecodedMedia, GIF_MAX_DIM, GIF_MAX_FRAMES, VIDEO_PREVIEW_FPS,
+    VIDEO_PREVIEW_MAX_DIM, VIDEO_PREVIEW_MAX_SECS, VideoDecodeJob, VideoDecodeOutcome,
+    VideoPlayback,
+};
 
 pub use audio::{
-    AudioEvent, AudioState, PlaybackState, PlaybackStatus, PendingPlayback, PreviewPhase,
+    AudioEvent, AudioState, PendingPlayback, PlaybackState, PlaybackStatus, PreviewPhase,
     RecordingPhase, RecordingState, SeekState, VoiceRecordingAction, next_audio_speed,
 };
 pub use calls::{
-    ActiveCallPhase, CallEvent, CallFilter, CallLinkDialogPhase, CallLinkDialogState, CallSelection,
-    CallsState, IncomingCallPhase, MissedCallsBadge,
+    ActiveCallPhase, CallEvent, CallFilter, CallLinkDialogPhase, CallLinkDialogState,
+    CallSelection, CallsState, IncomingCallPhase, MissedCallsBadge,
 };
 pub use channels::{
     ChannelEditorDialogState, ChannelEditorTarget, ChannelFeedPhase, ChannelJoinDialogState,
@@ -66,43 +69,47 @@ pub use channels::{
 pub use chat_list::{ChatListState, NavSection};
 pub use chat_view::{
     ActiveChat, ActiveChatEvent, AtBottomPhase, ChatState, FarFromBottomPhase, HighlightEvent,
-    HighlightPhase, HighlightResult, HighlightWake, InfoDrawerEvent, InfoDrawerPhase, PendingJump,
-    PendingJumpEvent, RequestPhase, RevealRequest, TimelineEvent, TimelineState, ViewRequestEvent,
-    ViewRequests,
+    HighlightPhase, HighlightResult, HighlightWake, PendingJump, PendingJumpEvent, TimelineEvent,
+    TimelineState,
+};
+pub use chat_view_requests::{
+    InfoDrawerEvent, InfoDrawerPhase, RequestPhase, RevealRequest, ViewRequestEvent, ViewRequests,
 };
 pub use communities::{
-    CommunitiesState, CommentsDialogState, CommentsPhase, CreateCommunityDialogState,
+    CommentsDialogState, CommentsPhase, CommunitiesState, CreateCommunityDialogState,
     CreateSubgroupDialogState, LinkSubgroupDialogState,
 };
 pub use composer::{
-    AttachmentFocus, AttachMenuPhase, ComposerEvent, ComposerMode, ComposerPickerTab, ComposerState,
-    ContactDialogState, CooldownPhase, EmojiPickerPhase, EventDialogState, MentionDismissal,
-    PendingAttachment, PollDialogState, ReactionOverlay,
+    ComposerEvent, ComposerMode, ComposerPickerTab, ComposerState, ContactDialogState,
+    EventDialogState, PendingAttachment, PollDialogState,
+};
+pub use composer_phases::{
+    AttachMenuPhase, AttachmentFocus, CooldownPhase, EmojiPickerPhase, MentionDismissal,
+    ReactionOverlay,
 };
 pub use contacts::{
     ContactsState, NewChatEvent, NewChatPhase, SecurityCodePhase, SecurityCodeState,
 };
 pub use core::{
-    DEFAULT_MESSAGE_PAGE_SIZE, HIGHLIGHT_HOLD_SECS, STATUS_DEFAULT_BACKGROUND, STATUS_VIEWER_IMAGE_SECS,
-    STATUS_VIEWER_TEXT_SECS, STATUS_VIEWER_VIDEO_SECS, TOAST_LIFETIME_SECS,
+    DEFAULT_MESSAGE_PAGE_SIZE, HIGHLIGHT_HOLD_SECS, STATUS_DEFAULT_BACKGROUND,
+    STATUS_VIEWER_IMAGE_SECS, STATUS_VIEWER_TEXT_SECS, STATUS_VIEWER_VIDEO_SECS,
+    TOAST_LIFETIME_SECS,
 };
 pub use dialogs::{
     BlockAfterChoice, ContextMenuState, ContextMenuTarget, DialogsState, ForwardDialogState,
     MessageInfoPhase, MessageInfoState, ReportSpamState,
 };
-pub use gallery::{
-    ChatGalleryState, GalleryEvent, GalleryPhase, GallerySlot, GalleryTab,
-};
+pub use gallery::{ChatGalleryState, GalleryEvent, GalleryPhase, GallerySlot, GalleryTab};
 pub use groups::{
     AddParticipantsDialogState, CreateGroupDialogState, GroupsState, JoinGroupDialogState,
-};
-pub use machine::{
-    ConfirmEvent, ConfirmPhase, DialogEvent, DialogSlot, DisclosureEvent, DisclosurePhase,
-    EditEvent, EditPhase, Effect, LoadEvent, LoadState, SelectedSlot, SideEffect,
 };
 pub use labels::{
     ChatLabelsDialogState, LabelEditorTarget, LabelsState, LockAccessEvent, LockAccessPhase,
     ManageLabelsEvent, ManageLabelsPhase, PasscodeDialogMode, PasscodeDialogState,
+};
+pub use machine::{
+    ConfirmEvent, ConfirmPhase, DialogEvent, DialogSlot, DisclosureEvent, DisclosurePhase,
+    EditEvent, EditPhase, Effect, LoadEvent, LoadState, SelectedSlot, SideEffect,
 };
 pub use media::{
     InlineGifCache, LightboxEvent, LightboxMachine, LightboxPhase, LightboxPreview, LightboxState,
@@ -110,7 +117,9 @@ pub use media::{
     VideoLightboxEvent, VideoLightboxPhase, VideoLightboxState, ViewOnceRequest,
 };
 pub use profile::{ProfileEvent, ProfilePanelPhase, ProfileState};
-pub use runtime::{ImagePinCache, RuntimeState, WindowEvent, WindowFocus, WindowState, WindowVisibility};
+pub use runtime::{
+    ImagePinCache, RuntimeState, WindowEvent, WindowFocus, WindowState, WindowVisibility,
+};
 pub use search::{
     ChatSearchPhase, ChatSearchState, DateJumpPhase, GlobalSearchPhase, QuickSwitcherEvent,
     QuickSwitcherPhase, QuickSwitcherState, SearchEvent, SearchFilter, SearchState,
@@ -160,4 +169,3 @@ pub struct AppUiState {
     pub toasts: ToastState,
     pub runtime: RuntimeState,
 }
-

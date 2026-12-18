@@ -7,7 +7,7 @@ use rune::{
     RecorderState,
 };
 
-use crate::media::core::cache::{unique_path, save_temp_attachment};
+use crate::media::core::cache::{save_temp_attachment, unique_path};
 use crate::media::core::ogg::encode_ogg_opus;
 use crate::media::core::recorder_state::{
     VoiceRecorderEffect, VoiceRecorderEvent, VoiceRecorderState, transition_voice_recorder,
@@ -144,9 +144,7 @@ impl VoiceRecorder {
             SourceSlot::Rune { recorder, .. } => {
                 matches!(recorder.state(), RecorderState::Paused)
             }
-            SourceSlot::Stream { capture, .. } => {
-                lock(capture).phase == CapturePhase::Paused
-            }
+            SourceSlot::Stream { capture, .. } => lock(capture).phase == CapturePhase::Paused,
             SourceSlot::Empty => false,
         }
     }
@@ -340,8 +338,7 @@ impl VoiceRecorder {
     }
 
     pub fn cancel(&mut self) {
-        if let Ok(step) =
-            transition_voice_recorder(self.state.clone(), VoiceRecorderEvent::Cancel)
+        if let Ok(step) = transition_voice_recorder(self.state.clone(), VoiceRecorderEvent::Cancel)
         {
             self.state = step.state;
             let _ = self.execute_effects(step.effects);
@@ -406,8 +403,7 @@ fn read_note(path: &Path, seconds: f64) -> Result<RecordedVoiceNote> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
-    let clip = AudioClip::from_file(path)
-        .map_err(|error| MediaError::Decode(error.to_string()))?;
+    let clip = AudioClip::from_file(path).map_err(|error| MediaError::Decode(error.to_string()))?;
     Ok(RecordedVoiceNote {
         path: path.to_path_buf(),
         duration_secs: whole_secs(seconds),

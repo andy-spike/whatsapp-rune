@@ -127,7 +127,9 @@ fn move_filter(s: &mut AppUiState, current: &ChatFilter, delta: isize, tx: &mut 
 }
 
 pub(super) fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let unread_chats = s.chat_list.chats
+    let unread_chats = s
+        .chat_list
+        .chats
         .iter()
         .filter(|c| ChatFilter::Unread.matches(c))
         .count();
@@ -176,11 +178,13 @@ pub(super) fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .press(t.tok.press)
             .press_on_down()
             .on_press(move |s: &mut AppUiState| set_filter(s, filter.clone()))
-            .on_key(move |s: &mut AppUiState, key: &rune::KeyEvent, tx: &mut Tx| match key.key {
-                rune::Key::Left => move_filter(s, &current, -1, tx),
-                rune::Key::Right => move_filter(s, &current, 1, tx),
-                _ => false,
-            })
+            .on_key(
+                move |s: &mut AppUiState, key: &rune::KeyEvent, tx: &mut Tx| match key.key {
+                    rune::Key::Left => move_filter(s, &current, -1, tx),
+                    rune::Key::Right => move_filter(s, &current, 1, tx),
+                    _ => false,
+                },
+            )
             .child(text(label).font(typo::LABEL).color(ink));
         if let Some(n) = count {
             let badge_fill = if selected { ink } else { t.accent };
@@ -234,11 +238,13 @@ pub(super) fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .press(t.tok.press)
             .press_on_down()
             .on_press(move |s: &mut AppUiState| set_filter(s, ChatFilter::Label(id.clone())))
-            .on_key(move |s: &mut AppUiState, key: &rune::KeyEvent, tx: &mut Tx| match key.key {
-                rune::Key::Left => move_filter(s, &current, -1, tx),
-                rune::Key::Right => move_filter(s, &current, 1, tx),
-                _ => false,
-            })
+            .on_key(
+                move |s: &mut AppUiState, key: &rune::KeyEvent, tx: &mut Tx| match key.key {
+                    rune::Key::Left => move_filter(s, &current, -1, tx),
+                    rune::Key::Right => move_filter(s, &current, 1, tx),
+                    _ => false,
+                },
+            )
             .child(
                 el().size(8.0, 8.0)
                     .radius(4.0)

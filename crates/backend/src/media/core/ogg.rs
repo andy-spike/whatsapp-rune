@@ -40,8 +40,7 @@ pub fn encode_ogg_opus(samples: &[f32], input_rate: u32) -> Result<Vec<u8>> {
     if frame_samples == 0 {
         return Err(MediaError::Encode("invalid Opus frame size".into()));
     }
-    let mut encoder =
-        Encoder::new(rate, Channels::Mono, Application::Voip).map_err(opus_error)?;
+    let mut encoder = Encoder::new(rate, Channels::Mono, Application::Voip).map_err(opus_error)?;
     encoder
         .set_bitrate(Bitrate::BitsPerSecond(OPUS_BITRATE))
         .map_err(opus_error)?;

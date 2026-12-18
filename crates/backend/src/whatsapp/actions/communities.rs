@@ -12,13 +12,10 @@ pub fn group_info_is_admin(core: &Core, group: &GroupInfo) -> bool {
     {
         return true;
     }
-    group
-        .participants
-        .iter()
-        .any(|participant| {
-            own_is(core, participant.id.as_str())
-                && (participant.is_admin || participant.is_super_admin)
-        })
+    group.participants.iter().any(|participant| {
+        own_is(core, participant.id.as_str())
+            && (participant.is_admin || participant.is_super_admin)
+    })
 }
 
 pub fn metadata_is_admin(core: &Core, meta: &whatsapp_rust::GroupMetadata) -> bool {
@@ -91,10 +88,7 @@ pub fn cached_subgroup_from_local(
         })
         .unwrap_or_else(|| "Group".to_owned());
     let is_announcement = group.is_some_and(|group| group.is_announcement_group);
-    let is_general = !is_announcement
-        && subject
-            .trim()
-            .eq_ignore_ascii_case("general");
+    let is_general = !is_announcement && subject.trim().eq_ignore_ascii_case("general");
     let participant_count = group
         .map(|group| group.participants.len() as u32)
         .filter(|count| *count > 0);
@@ -126,20 +120,12 @@ pub fn cached_subgroups(core: &Core, community: &ChatId) -> Vec<CommunitySubgrou
     let mut subgroups: Vec<CommunitySubgroup> = ids
         .into_iter()
         .filter_map(|id| {
-            let group = groups
-                .get(&id)
-                .cloned()
-                .or_else(|| core.get_group(&id));
+            let group = groups.get(&id).cloned().or_else(|| core.get_group(&id));
             let chat = chats.get(&id);
             if group.is_none() && chat.is_none() {
                 return None;
             }
-            Some(cached_subgroup_from_local(
-                core,
-                &id,
-                group.as_ref(),
-                chat,
-            ))
+            Some(cached_subgroup_from_local(core, &id, group.as_ref(), chat))
         })
         .collect();
     sort_subgroups(&mut subgroups);
@@ -280,7 +266,10 @@ pub async fn load_communities(core: Arc<Core>, client: Option<Arc<Client>>) {
             GroupHierarchy::Community => parent_overviews.push(overview),
             GroupHierarchy::Subgroup { parent, .. } => {
                 let parent_id = ChatId::new(core.canonical(parent, None));
-                subgroup_overviews.entry(parent_id).or_default().push(overview);
+                subgroup_overviews
+                    .entry(parent_id)
+                    .or_default()
+                    .push(overview);
             }
             _ => {}
         }
@@ -332,10 +321,7 @@ pub async fn load_communities(core: Arc<Core>, client: Option<Arc<Client>>) {
                                     description: cached
                                         .as_ref()
                                         .and_then(|group| group.description.clone()),
-                                    is_announcement: matches!(
-                                        kind,
-                                        SubgroupKind::Announcement
-                                    ),
+                                    is_announcement: matches!(kind, SubgroupKind::Announcement),
                                     is_general: matches!(kind, SubgroupKind::General),
                                     is_member: true,
                                     participant_count: overview.participant_count,
@@ -356,8 +342,7 @@ pub async fn load_communities(core: Arc<Core>, client: Option<Arc<Client>>) {
                 .iter()
                 .find(|subgroup| subgroup.is_announcement)
                 .map(|subgroup| subgroup.id.clone());
-            let is_admin = meta
-                .is_some_and(|meta| metadata_is_admin(&core, meta))
+            let is_admin = meta.is_some_and(|meta| metadata_is_admin(&core, meta))
                 || local
                     .as_ref()
                     .is_some_and(|group| group_info_is_admin(&core, group));
@@ -424,9 +409,7 @@ pub async fn load_community_subgroups(
             let mut subgroups: Vec<CommunitySubgroup> = wire
                 .iter()
                 .map(|subgroup| {
-                    let count = counts
-                        .get(&subgroup.id.to_non_ad_string())
-                        .copied();
+                    let count = counts.get(&subgroup.id.to_non_ad_string()).copied();
                     wire_subgroup_to_domain(&core, subgroup, count)
                 })
                 .collect();
@@ -444,7 +427,10 @@ pub async fn load_community_subgroups(
         Err(error) => {
             let cached = cached_subgroups(&core, &community);
             if cached.is_empty() {
-                core.error(Some(community.clone()), format!("Could not load groups: {error}"));
+                core.error(
+                    Some(community.clone()),
+                    format!("Could not load groups: {error}"),
+                );
             }
             core.emit(BackendEvent::CommunitySubgroupsLoaded {
                 community,

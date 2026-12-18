@@ -1,7 +1,5 @@
 use rune::{Cursor, El, ScrollSpec, col, el, row, text};
-use rune_kit::{
-    Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, ScrollBar, glyphs,
-};
+use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, ScrollBar, glyphs};
 
 use crate::bridge::UiCommand;
 use crate::domain::{ChatId, MessageId, MessageItem};
@@ -21,7 +19,8 @@ pub fn close_starred(s: &mut AppUiState) {
 }
 
 fn chat_title(s: &AppUiState, chat: &ChatId) -> String {
-    s.chat_list.chats
+    s.chat_list
+        .chats
         .iter()
         .find(|summary| &summary.id == chat)
         .map(|summary| summary.title.clone())
@@ -47,7 +46,8 @@ fn timestamp_label(msg: &MessageItem, now: i64) -> String {
 }
 
 fn unstar(s: &mut AppUiState, chat: ChatId, message_id: MessageId) {
-    s.starred.messages
+    s.starred
+        .messages
         .retain(|msg| !(msg.chat_id == chat && msg.id == message_id));
     s.dispatch(UiCommand::SetStarred {
         chat,
@@ -93,11 +93,7 @@ fn starred_row(s: &AppUiState, msg: &MessageItem, t: &WhatsAppTheme, now: i64) -
                         .min_w(0.0)
                         .truncate(),
                 )
-                .child(
-                    text(timestamp)
-                        .font(typo::META)
-                        .color(t.text_secondary),
-                ),
+                .child(text(timestamp).font(typo::META).color(t.text_secondary)),
         )
         .child(
             text(sender)
@@ -182,18 +178,14 @@ pub fn starred_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         }
     }
 
-    let footer = row()
-        .w_full()
-        .gap(8.0)
-        .child(el().grow(1.0))
-        .child(
-            el().key("starred-close").child(
-                Button::new("Close")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(close_starred)
-                    .build(k),
-            ),
-        );
+    let footer = row().w_full().gap(8.0).child(el().grow(1.0)).child(
+        el().key("starred-close").child(
+            Button::new("Close")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_starred)
+                .build(k),
+        ),
+    );
 
     Dialog::new("starred", "Starred messages")
         .open(true)
@@ -201,19 +193,16 @@ pub fn starred_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         .fit()
         .body_padded(false)
         .child(
-            col()
-                .w_full()
-                .child(rune::rule(1.0, t.separator))
-                .child(
-                    col()
-                        .key("starred-scroll")
-                        .w_full()
-                        .h(420.0)
-                        .min_h(0.0)
-                        .scroll(ScrollSpec::default())
-                        .child(list)
-                        .scroll_bar(k),
-                ),
+            col().w_full().child(rune::rule(1.0, t.separator)).child(
+                col()
+                    .key("starred-scroll")
+                    .w_full()
+                    .h(420.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec::default())
+                    .child(list)
+                    .scroll_bar(k),
+            ),
         )
         .footer(footer)
         .on_close(close_starred)

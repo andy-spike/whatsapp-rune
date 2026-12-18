@@ -39,7 +39,8 @@ fn composer_picker_tab(
     tab: ComposerPickerTab,
     t: &WhatsAppTheme,
 ) -> El {
-    let mut chip = el().key(key)
+    let mut chip = el()
+        .key(key)
         .h(32.0)
         .px(12.0)
         .center_y()
@@ -56,11 +57,11 @@ fn composer_picker_tab(
     if selected {
         chip = chip.fill(t.accent.alpha(0.14));
     }
-    chip.child(
-        text(label)
-            .font(SMALL_STRONG)
-            .color(if selected { t.accent } else { t.text_secondary }),
-    )
+    chip.child(text(label).font(SMALL_STRONG).color(if selected {
+        t.accent
+    } else {
+        t.text_secondary
+    }))
 }
 
 fn composer_picker_tabs(s: &AppUiState, t: &WhatsAppTheme) -> El {
@@ -101,16 +102,28 @@ fn picker_heading(label: &str, t: &WhatsAppTheme) -> El {
 }
 
 fn stickers_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let mut favorites: Vec<&StickerEntry> = s.composer.stickers
+    let mut favorites: Vec<&StickerEntry> = s
+        .composer
+        .stickers
         .iter()
         .filter(|entry| entry.favorite && !entry.path.as_os_str().is_empty())
         .collect();
-    let mut recents: Vec<&StickerEntry> = s.composer.stickers
+    let mut recents: Vec<&StickerEntry> = s
+        .composer
+        .stickers
         .iter()
         .filter(|entry| entry.recent && !entry.favorite && !entry.path.as_os_str().is_empty())
         .collect();
-    favorites.sort_by(|a, b| b.last_used.cmp(&a.last_used).then_with(|| a.filehash.cmp(&b.filehash)));
-    recents.sort_by(|a, b| b.last_used.cmp(&a.last_used).then_with(|| a.filehash.cmp(&b.filehash)));
+    favorites.sort_by(|a, b| {
+        b.last_used
+            .cmp(&a.last_used)
+            .then_with(|| a.filehash.cmp(&b.filehash))
+    });
+    recents.sort_by(|a, b| {
+        b.last_used
+            .cmp(&a.last_used)
+            .then_with(|| a.filehash.cmp(&b.filehash))
+    });
     let mut content = col().w_full().gap(4.0).px(6.0).pb(8.0);
     if favorites.is_empty() && recents.is_empty() {
         content = content
@@ -151,14 +164,16 @@ fn stickers_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .on_press(|s: &mut AppUiState, tx: &mut Tx| open_sticker_dialog(s, tx))
             .build(&t.kit),
     );
-    col().key("composer/stickers-panel")
+    col()
+        .key("composer/stickers-panel")
         .w_full()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
         .gap(6.0)
         .child(
-            col().key("composer/stickers-scroll")
+            col()
+                .key("composer/stickers-scroll")
                 .w_full()
                 .grow(1.0)
                 .shrink()
@@ -175,7 +190,8 @@ fn sticker_grid(s: &AppUiState, entries: &[&StickerEntry], t: &WhatsAppTheme) ->
     for entry in entries {
         let preview = crate::ui::media::load_image_scaled(s, &entry.path, 70.0, 2.0)
             .filter(|image| image.size().is_some());
-        let mut tile = el().key(format!("sticker-tile/{}", entry.filehash))
+        let mut tile = el()
+            .key(format!("sticker-tile/{}", entry.filehash))
             .size(74.0, 74.0)
             .radius(10.0)
             .clip_rounded(10.0)
@@ -194,9 +210,7 @@ fn sticker_grid(s: &AppUiState, entries: &[&StickerEntry], t: &WhatsAppTheme) ->
                     .h_full()
                     .pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
             ),
-            None => tile.child(
-                icon(&STICKER_ICON, 28.0).color(t.text_secondary),
-            ),
+            None => tile.child(icon(&STICKER_ICON, 28.0).color(t.text_secondary)),
         };
         let owned = (*entry).clone();
         grid = grid.child(tile.on_press(move |s: &mut AppUiState| {
@@ -231,7 +245,8 @@ fn gifs_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
         for path in gifs.iter().take(12) {
             let preview = crate::ui::media::load_image_scaled(s, path, 150.0, 2.0)
                 .filter(|image| image.size().is_some());
-            let mut tile = el().key(format!("gif-tile/{}", path.display()))
+            let mut tile = el()
+                .key(format!("gif-tile/{}", path.display()))
                 .size(150.0, 96.0)
                 .radius(8.0)
                 .clip_rounded(8.0)
@@ -255,11 +270,7 @@ fn gifs_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
                         .gap(4.0)
                         .items_center()
                         .child(icon(&VIDEO_ICON, 24.0).color(t.text_secondary))
-                        .child(
-                            text("GIF")
-                                .font(typo::BADGE)
-                                .color(t.text_secondary),
-                        ),
+                        .child(text("GIF").font(typo::BADGE).color(t.text_secondary)),
                 ),
             };
             let chosen = path.clone();
@@ -278,14 +289,16 @@ fn gifs_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .on_press(|s: &mut AppUiState, tx: &mut Tx| open_gif_dialog(s, tx))
             .build(&t.kit),
     );
-    col().key("composer/gifs-panel")
+    col()
+        .key("composer/gifs-panel")
         .w_full()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
         .gap(6.0)
         .child(
-            col().key("composer/gifs-scroll")
+            col()
+                .key("composer/gifs-scroll")
                 .w_full()
                 .grow(1.0)
                 .shrink()

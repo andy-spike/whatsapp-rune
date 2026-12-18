@@ -53,7 +53,11 @@ fn glass_text(
     if let Some(glyph) = glyph {
         button = button.child(icon(glyph, 16.0).color(GLASS));
     }
-    button.child(text(label.to_owned()).font(typo::CAPTION_STRONG).color(GLASS))
+    button.child(
+        text(label.to_owned())
+            .font(typo::CAPTION_STRONG)
+            .color(GLASS),
+    )
 }
 
 fn glass_text_tx(
@@ -81,7 +85,11 @@ fn glass_text_tx(
     if let Some(glyph) = glyph {
         button = button.child(icon(glyph, 16.0).color(GLASS));
     }
-    button.child(text(label.to_owned()).font(typo::CAPTION_STRONG).color(GLASS))
+    button.child(
+        text(label.to_owned())
+            .font(typo::CAPTION_STRONG)
+            .color(GLASS),
+    )
 }
 
 fn glass_icon(
@@ -129,7 +137,12 @@ pub fn video_lightbox_key_nav(s: &mut AppUiState, ev: &KeyEvent, _tx: &mut Tx) -
     }
 }
 
-fn poster_for_lightbox(s: &AppUiState, chat_id: &crate::domain::ChatId, message_id: &crate::domain::MessageId, max_w: f32) -> Option<rune::Image> {
+fn poster_for_lightbox(
+    s: &AppUiState,
+    chat_id: &crate::domain::ChatId,
+    message_id: &crate::domain::MessageId,
+    max_w: f32,
+) -> Option<rune::Image> {
     let msg = s.message(chat_id, message_id)?;
     let media = msg.kind.media()?;
     if let Some(path) = media.thumbnail_path.as_ref()
@@ -147,12 +160,7 @@ fn poster_for_lightbox(s: &AppUiState, chat_id: &crate::domain::ChatId, message_
     }
 }
 
-fn stage_status(
-    label: &str,
-    detail: Option<&str>,
-    spinner: bool,
-    t: &WhatsAppTheme,
-) -> El {
+fn stage_status(label: &str, detail: Option<&str>, spinner: bool, t: &WhatsAppTheme) -> El {
     let mut stack = col().w_full().h_full().center().gap(10.0);
     if spinner {
         stack = stack.child(
@@ -246,25 +254,27 @@ fn save_video_button(path: &Path, is_gif: bool) -> El {
                 &["mp4", "m4v", "mov", "3gp", "webm", "mkv"]
             },
         );
-        tx.save_file(options, move |s: &mut AppUiState, result, _tx| match result {
-            Ok(Some(dest)) => {
-                if dest == source {
-                    s.push_toast("Choose a different file name or folder", true);
-                    return;
-                }
-                match std::fs::copy(&source, &dest) {
-                    Ok(_) => s.push_toast(
-                        if is_gif { "GIF saved" } else { "Video saved" },
-                        false,
-                    ),
-                    Err(error) => {
-                        s.push_toast(format!("Couldn't save video: {error}"), true);
+        tx.save_file(
+            options,
+            move |s: &mut AppUiState, result, _tx| match result {
+                Ok(Some(dest)) => {
+                    if dest == source {
+                        s.push_toast("Choose a different file name or folder", true);
+                        return;
+                    }
+                    match std::fs::copy(&source, &dest) {
+                        Ok(_) => {
+                            s.push_toast(if is_gif { "GIF saved" } else { "Video saved" }, false)
+                        }
+                        Err(error) => {
+                            s.push_toast(format!("Couldn't save video: {error}"), true);
+                        }
                     }
                 }
-            }
-            Ok(None) => {}
-            Err(error) => s.push_toast(format!("Couldn't save video: {error}"), true),
-        });
+                Ok(None) => {}
+                Err(error) => s.push_toast(format!("Couldn't save video: {error}"), true),
+            },
+        );
     })
 }
 
@@ -286,9 +296,9 @@ pub fn video_lightbox_overlay(
         .filter(|caption| !caption.trim().is_empty());
     let caption_h = if caption.is_some() { 72.0 } else { 0.0 };
     let stage_h = (panel_h - 176.0 - caption_h).max(160.0);
-    let active = s.media.video_playback
-        .status()
-        .filter(|status| status.chat_id == lightbox.chat_id && status.message_id == lightbox.message_id);
+    let active = s.media.video_playback.status().filter(|status| {
+        status.chat_id == lightbox.chat_id && status.message_id == lightbox.message_id
+    });
     let playing = active.as_ref().is_some_and(|status| status.playing);
     let muted = active
         .as_ref()
@@ -313,7 +323,12 @@ pub fn video_lightbox_overlay(
         s.pin_image(image);
     }
     let poster = if frame_image.is_none() {
-        poster_for_lightbox(s, &lightbox.chat_id, &lightbox.message_id, panel_w.max(320.0))
+        poster_for_lightbox(
+            s,
+            &lightbox.chat_id,
+            &lightbox.message_id,
+            panel_w.max(320.0),
+        )
     } else {
         None
     };
@@ -340,22 +355,18 @@ pub fn video_lightbox_overlay(
                 stage = stage.child(stage_status("Preparing video…", None, true, t));
             } else {
                 stage = stage.child(
-                    el().absolute(0.0, 0.0)
-                        .w_full()
-                        .h_full()
-                        .center()
-                        .child(
-                            el().size(54.0, 54.0)
-                                .radius(27.0)
-                                .center()
-                                .fill(Color::BLACK.alpha(0.6))
-                                .child(
-                                    rune_kit::Spinner::new()
-                                        .size(24.0)
-                                        .color(Color::WHITE)
-                                        .build(&t.kit),
-                                ),
-                        ),
+                    el().absolute(0.0, 0.0).w_full().h_full().center().child(
+                        el().size(54.0, 54.0)
+                            .radius(27.0)
+                            .center()
+                            .fill(Color::BLACK.alpha(0.6))
+                            .child(
+                                rune_kit::Spinner::new()
+                                    .size(24.0)
+                                    .color(Color::WHITE)
+                                    .build(&t.kit),
+                            ),
+                    ),
                 );
             }
         } else if let Some(error) = error.as_deref() {

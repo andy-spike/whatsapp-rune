@@ -383,7 +383,8 @@ impl AudioState {
                     ..
                 } = &mut self.playback
                 {
-                    let changed = *current_position != position_secs || *current_progress != progress;
+                    let changed =
+                        *current_position != position_secs || *current_progress != progress;
                     *current_position = position_secs;
                     *current_progress = progress;
                     return Effect::changed(changed);
@@ -495,9 +496,7 @@ impl AudioState {
                 }
                 Effect::changed(true)
             }
-            AudioEvent::RecordingPreviewReset => {
-                Effect::changed(self.recording.reset_preview())
-            }
+            AudioEvent::RecordingPreviewReset => Effect::changed(self.recording.reset_preview()),
             AudioEvent::RecordingPreviewSetPlaying(playing) => {
                 let next = if playing {
                     PreviewPhase::Playing
@@ -559,14 +558,14 @@ impl AppUiState {
                 && !msg.deleted
                 && matches!(msg.kind, MessageKind::Audio { ptt: true, .. })
         });
-        let mut effect = self
-            .audio
-            .step(AudioEvent::StartPlayback { target });
+        let mut effect = self.audio.step(AudioEvent::StartPlayback { target });
         if notify_played {
-            effect.sides.push(SideEffect::Command(UiCommand::MarkAudioPlayed {
-                chat,
-                message_id: id,
-            }));
+            effect
+                .sides
+                .push(SideEffect::Command(UiCommand::MarkAudioPlayed {
+                    chat,
+                    message_id: id,
+                }));
         }
         self.apply_effect(effect);
     }
@@ -621,8 +620,7 @@ impl AppUiState {
         let Some(current_msg) = messages.get(index) else {
             return false;
         };
-        if current_msg.deleted
-            || !matches!(current_msg.kind, MessageKind::Audio { ptt: true, .. })
+        if current_msg.deleted || !matches!(current_msg.kind, MessageKind::Audio { ptt: true, .. })
         {
             return false;
         }
@@ -636,9 +634,7 @@ impl AppUiState {
             return false;
         }
         let MessageKind::Audio {
-            media,
-            ptt: true,
-            ..
+            media, ptt: true, ..
         } = &next.kind
         else {
             return false;

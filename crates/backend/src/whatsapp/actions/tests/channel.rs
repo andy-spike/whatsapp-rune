@@ -1,6 +1,6 @@
-use crate::whatsapp::test_support::*;
 use super::*;
 use crate::storage::SqliteChatStore;
+use crate::whatsapp::test_support::*;
 use whatsapp_rust::types::events::{
     NewsletterLiveUpdateMessage, NewsletterLiveUpdatePollVote, NewsletterLiveUpdateReaction,
 };
@@ -77,10 +77,19 @@ pub fn channel_invite_codes_parse_from_links_queries_and_raw_codes() {
         ("https://whatsapp.com/channel/AbCd1234", "AbCd1234"),
         ("http://whatsapp.com/channel/AbCd1234", "AbCd1234"),
         ("whatsapp.com/channel/AbCd1234", "AbCd1234"),
-        ("https://www.whatsapp.com/channel/AbCd1234?mode=follow", "AbCd1234"),
-        ("https://web.whatsapp.com/channel/AbCd1234/?utm_source=x", "AbCd1234"),
+        (
+            "https://www.whatsapp.com/channel/AbCd1234?mode=follow",
+            "AbCd1234",
+        ),
+        (
+            "https://web.whatsapp.com/channel/AbCd1234/?utm_source=x",
+            "AbCd1234",
+        ),
         ("https://whatsapp.com/channel/AbCd1234#top", "AbCd1234"),
-        ("https://whatsapp.com/channel?code=AbCd1234&other=1", "AbCd1234"),
+        (
+            "https://whatsapp.com/channel?code=AbCd1234&other=1",
+            "AbCd1234",
+        ),
         ("https://whatsapp.com/channel/?code=AbCd1234", "AbCd1234"),
         ("whatsapp://channel?code=AbCd1234", "AbCd1234"),
         ("  AbCd1234  ", "AbCd1234"),

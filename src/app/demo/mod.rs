@@ -22,8 +22,8 @@ use crate::ui::AppUiState;
 use crate::ui::format::now_ts;
 use crate::ui::state::{
     ActiveChatEvent, CallEvent, CallSelection, CommentsPhase, IncomingCallPhase, InfoDrawerEvent,
-    LoadState, MessageInfoPhase, NavSection, NewChatEvent, PairingPhase, SessionEvent, SettingsEvent,
-    StarredPhase,
+    LoadState, MessageInfoPhase, NavSection, NewChatEvent, PairingPhase, SessionEvent,
+    SettingsEvent, StarredPhase,
 };
 
 pub const ME: &str = "15550000000@s.whatsapp.net";
@@ -68,6 +68,6 @@ pub const COMMUNITY_GUILD: &str = "120363200000000004@g.us";
 pub const COMMUNITY_EVENTS: &str = "120363200000000005@g.us";
 
 pub use channels_calls::incoming_call;
-pub use scenes::{syncing, syncing_dark};
 pub use communities::comments;
+pub use scenes::{syncing, syncing_dark};
 pub use workspace::workspace;

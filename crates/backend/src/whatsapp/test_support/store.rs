@@ -6,64 +6,7 @@ use std::sync::Mutex;
 use crate::domain::*;
 use crate::storage::*;
 
-type Key = (ChatId, MessageId);
-
-#[derive(Default)]
-pub(crate) struct Data {
-    pub(crate) chats: BTreeMap<ChatId, ChatSummary>,
-    pub(crate) messages: BTreeMap<Key, MessageItem>,
-    pub(crate) raw: HashMap<Key, Vec<u8>>,
-    pub(crate) media_sha256: HashMap<Key, Vec<u8>>,
-    pub(crate) row_ids: HashMap<Key, i64>,
-    pub(crate) next_row_id: i64,
-    pub(crate) message_secrets: HashMap<Key, Vec<u8>>,
-    pub(crate) receipts: HashMap<(ChatId, MessageId, UserId), MessageReceiptEntry>,
-    pub(crate) lid_pn: HashMap<String, String>,
-    pub(crate) wire_senders: HashMap<Key, String>,
-    pub(crate) contacts: HashMap<UserId, ContactInfo>,
-    pub(crate) groups: HashMap<ChatId, GroupInfo>,
-    pub(crate) pending_mutations: Vec<PendingMutation>,
-    pub(crate) settings: AppSettings,
-    pub(crate) labels: BTreeMap<String, ChatLabel>,
-    pub(crate) chat_labels: HashMap<ChatId, Vec<String>>,
-    pub(crate) status_items: BTreeMap<MessageId, StatusItem>,
-    pub(crate) status_raw: HashMap<MessageId, Vec<u8>>,
-    pub(crate) status_mutes: std::collections::HashSet<UserId>,
-    pub(crate) call_logs: BTreeMap<String, CallRecord>,
-}
-
-#[derive(Default)]
-pub(crate) struct MemStore(Mutex<Data>);
-
-impl MemStore {
-    pub(crate) fn from_default() -> Self { Self::default() }
-
-    pub(crate) fn data(&self) -> std::sync::MutexGuard<'_, Data> {
-        self.0.lock().unwrap()
-    }
-
-    fn chat(&self, id: &ChatId, change: impl FnOnce(&mut ChatSummary)) -> Result<bool> {
-        Ok(self.data().chats.get_mut(id).map(change).is_some())
-    }
-
-    fn assign_row_id(data: &mut Data, key: &Key) {
-        if data.row_ids.contains_key(key) {
-            return;
-        }
-        data.next_row_id = data.next_row_id.saturating_add(1);
-        data.row_ids.insert(key.clone(), data.next_row_id);
-    }
-
-    fn message(
-        &self,
-        chat: &ChatId,
-        id: &MessageId,
-        change: impl FnOnce(&mut MessageItem),
-    ) -> Result<bool> {
-        let key = (chat.clone(), id.clone());
-        Ok(self.data().messages.get_mut(&key).map(change).is_some())
-    }
-}
+use super::store_data::{Data, Key, MemStore};
 
 impl ChatStore for MemStore {
     fn upsert_chat(&self, chat: &ChatSummary) -> Result<()> {
@@ -110,15 +53,19 @@ impl ChatStore for MemStore {
         data.chat_labels.remove(chat);
         Ok(data.chats.remove(chat).is_some())
     }
-    fn merge_chat_atomic(&self,
+    fn merge_chat_atomic(
+        &self,
         from: &ChatId,
-        into: &ChatId,) -> Result<Option<(ChatSummary, bool)>> {
+        into: &ChatId,
+    ) -> Result<Option<(ChatSummary, bool)>> {
         self.merge_chat_atomic_impl(from, into)
     }
-    fn clear_messages_before(&self,
+    fn clear_messages_before(
+        &self,
         chat: &ChatId,
         up_to_ts: i64,
-        delete_starred: bool,) -> Result<usize> {
+        delete_starred: bool,
+    ) -> Result<usize> {
         self.clear_messages_before_impl(chat, up_to_ts, delete_starred)
     }
     fn set_pinned(&self, chat: &ChatId, pinned: bool) -> Result<bool> {
@@ -248,10 +195,12 @@ impl ChatStore for MemStore {
         list.drain(..list.len().saturating_sub(limit));
         Ok(list)
     }
-    fn list_messages_around(&self,
+    fn list_messages_around(
+        &self,
         chat: &ChatId,
         id: &MessageId,
-        limit: usize,) -> Result<Vec<MessageItem>> {
+        limit: usize,
+    ) -> Result<Vec<MessageItem>> {
         self.list_messages_around_impl(chat, id, limit)
     }
     fn get_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>> {
@@ -264,8 +213,7 @@ impl ChatStore for MemStore {
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         let key = (chat.clone(), id.clone());
         let mut data = self.data();
-        data.receipts
-            .retain(|(c, m, _), _| !(c == chat && m == id));
+        data.receipts.retain(|(c, m, _), _| !(c == chat && m == id));
         data.raw.remove(&key);
         data.media_sha256.remove(&key);
         data.row_ids.remove(&key);
@@ -294,13 +242,15 @@ impl ChatStore for MemStore {
     fn update_receipt(&self, chat: &ChatId, id: &MessageId, receipt: ReceiptState) -> Result<bool> {
         self.message(chat, id, |m| m.receipt = m.receipt.advance(receipt))
     }
-    fn record_message_receipt(&self,
+    fn record_message_receipt(
+        &self,
         chat: &ChatId,
         id: &MessageId,
         user: &UserId,
         receipt: ReceiptState,
         played: bool,
-        at: i64,) -> Result<bool> {
+        at: i64,
+    ) -> Result<bool> {
         self.record_message_receipt_impl(chat, id, user, receipt, played, at)
     }
     fn list_message_receipts(
@@ -497,26 +447,26 @@ impl ChatStore for MemStore {
     fn search_messages(&self, _: &str, _: Option<&ChatId>, _: usize) -> Result<Vec<SearchHit>> {
         Ok(Vec::new())
     }
-    fn search_messages_filtered(&self,
+    fn search_messages_filtered(
+        &self,
         query: &str,
         chat: Option<&ChatId>,
         filter: Option<SearchMediaFilter>,
-        limit: usize,) -> Result<Vec<SearchHit>> {
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
         self.search_messages_filtered_impl(query, chat, filter, limit)
     }
-    fn list_starred_messages(&self,
+    fn list_starred_messages(
+        &self,
         chat: Option<&ChatId>,
-        limit: usize,) -> Result<Vec<MessageItem>> {
+        limit: usize,
+    ) -> Result<Vec<MessageItem>> {
         self.list_starred_messages_impl(chat, limit)
     }
     fn list_chat_gallery(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>> {
         self.list_chat_gallery_impl(chat, limit)
     }
-    fn find_message_on_or_after(
-        &self,
-        chat: &ChatId,
-        timestamp: i64,
-    ) -> Result<Option<MessageId>> {
+    fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>> {
         let data = self.data();
         let mut messages: Vec<&MessageItem> = data
             .messages
@@ -673,7 +623,11 @@ impl ChatStore for MemStore {
             .map(|(_, chat, id, raw)| (chat, id, raw))
             .collect())
     }
-    fn list_unindexed_media_raw_after(&self, after_row_id: i64, limit: usize) -> Result<Vec<UnindexedMediaRawRow>> {
+    fn list_unindexed_media_raw_after(
+        &self,
+        after_row_id: i64,
+        limit: usize,
+    ) -> Result<Vec<UnindexedMediaRawRow>> {
         let data = self.data();
         let mut rows: Vec<(i64, ChatId, MessageId, Vec<u8>)> = data
             .messages
@@ -748,10 +702,12 @@ impl ChatStore for MemStore {
     fn get_status_raw_proto(&self, id: &MessageId) -> Result<Option<Vec<u8>>> {
         Ok(self.data().status_raw.get(id).cloned())
     }
-    fn update_status_media(&self,
+    fn update_status_media(
+        &self,
         id: &MessageId,
         status: MediaStatus,
-        local_path: Option<&Path>,) -> Result<bool> {
+        local_path: Option<&Path>,
+    ) -> Result<bool> {
         self.update_status_media_impl(id, status, local_path)
     }
     fn clear_media_path(&self, path: &Path) -> Result<usize> {

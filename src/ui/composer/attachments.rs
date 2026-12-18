@@ -17,7 +17,12 @@ use super::{
 
 const ATTACHMENT_TILE: f32 = 64.0;
 
-fn attachment_preview(s: &AppUiState, item: &PendingAttachment, t: &WhatsAppTheme, scale: f32) -> El {
+fn attachment_preview(
+    s: &AppUiState,
+    item: &PendingAttachment,
+    t: &WhatsAppTheme,
+    scale: f32,
+) -> El {
     let tile = el()
         .size(ATTACHMENT_TILE, ATTACHMENT_TILE)
         .radius(10.0)
@@ -25,10 +30,13 @@ fn attachment_preview(s: &AppUiState, item: &PendingAttachment, t: &WhatsAppThem
         .fill(t.tok.card)
         .border(1.0, t.separator)
         .center();
-    let image = matches!(item.kind, OutgoingMediaKind::Image | OutgoingMediaKind::Sticker)
-        .then(|| crate::ui::media::load_image_scaled(s, &item.path, ATTACHMENT_TILE, scale))
-        .flatten()
-        .filter(|img| img.size().is_some());
+    let image = matches!(
+        item.kind,
+        OutgoingMediaKind::Image | OutgoingMediaKind::Sticker
+    )
+    .then(|| crate::ui::media::load_image_scaled(s, &item.path, ATTACHMENT_TILE, scale))
+    .flatten()
+    .filter(|img| img.size().is_some());
     if let Some(img) = image {
         return tile.child(
             el().absolute(0.0, 0.0)
@@ -100,18 +108,21 @@ fn attachment_chip(
             },
         )
         .on_press(move |s: &mut AppUiState| action(s))
-        .child(
-            text(label)
-                .font(typo::CAPTION_STRONG)
-                .color(if selected { t.accent } else { t.text_secondary }),
-        )
+        .child(text(label).font(typo::CAPTION_STRONG).color(if selected {
+            t.accent
+        } else {
+            t.text_secondary
+        }))
 }
 
 pub(super) fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> Option<El> {
     if s.composer.pending_attachments.is_empty() {
         return None;
     }
-    let selected = s.composer.attachment_focus.get()
+    let selected = s
+        .composer
+        .attachment_focus
+        .get()
         .filter(|index| *index < s.composer.pending_attachments.len());
     let mut tiles = row().grow(1.0).shrink().min_w(0.0).gap(10.0).flex_wrap();
     for (index, item) in s.composer.pending_attachments.iter().enumerate() {
@@ -141,7 +152,10 @@ pub(super) fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -
         } else if item.send_as_document {
             preview = preview.child(attachment_badge("DOC", t));
         } else if item.hd
-            && matches!(item.kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video)
+            && matches!(
+                item.kind,
+                OutgoingMediaKind::Image | OutgoingMediaKind::Video
+            )
         {
             preview = preview.child(attachment_badge("HD", t));
         }
@@ -182,28 +196,30 @@ pub(super) fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -
         })
         .build(&t.kit)
         .key(ATTACHMENTS_CLEAR_KEY);
-    let mut header = row()
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .child(
-            text(if count == 1 {
-                "1 attachment".to_owned()
-            } else {
-                format!("{count} attachments")
-            })
-            .font(typo::CAPTION_STRONG)
-            .color(t.text_secondary)
-            .grow(1.0),
-        );
+    let mut header = row().w_full().center_y().gap(8.0).child(
+        text(if count == 1 {
+            "1 attachment".to_owned()
+        } else {
+            format!("{count} attachments")
+        })
+        .font(typo::CAPTION_STRONG)
+        .color(t.text_secondary)
+        .grow(1.0),
+    );
     let view_once_allowed = count == 1
         && s.composer.pending_attachments.first().is_some_and(|item| {
-            matches!(item.kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video)
-                && !item.send_as_document
+            matches!(
+                item.kind,
+                OutgoingMediaKind::Image | OutgoingMediaKind::Video
+            ) && !item.send_as_document
         });
     if view_once_allowed {
         let view_once = s.composer.pending_attachments[0].view_once;
-        let ink = if view_once { t.accent } else { t.text_secondary };
+        let ink = if view_once {
+            t.accent
+        } else {
+            t.text_secondary
+        };
         header = header.child(
             el().key("composer/view-once")
                 .h(26.0)
@@ -254,11 +270,18 @@ pub(super) fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -
                 .shrink()
                 .truncate(),
         );
-        if matches!(item.kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video) {
+        if matches!(
+            item.kind,
+            OutgoingMediaKind::Image | OutgoingMediaKind::Video
+        ) {
             let hd = item.hd;
             options = options.child(attachment_chip(
                 ATTACHMENT_HD_KEY,
-                if hd { "HD".to_owned() } else { "Standard".to_owned() },
+                if hd {
+                    "HD".to_owned()
+                } else {
+                    "Standard".to_owned()
+                },
                 hd,
                 t,
                 move |s| s.toggle_attachment_hd(index),

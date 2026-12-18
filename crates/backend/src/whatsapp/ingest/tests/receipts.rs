@@ -71,13 +71,21 @@ fn receipt_under_merged_lid_chat_resolves_to_canonical_phone_chat() {
     rig.core.merge_chats(&ChatId::new(lid), &ChatId::new(ANA));
     ingest::handle(
         &rig.core,
-        &receipt_event(lid, lid, None, false, ReceiptType::Delivered, &["M1"], 1_000),
+        &receipt_event(
+            lid,
+            lid,
+            None,
+            false,
+            ReceiptType::Delivered,
+            &["M1"],
+            1_000,
+        ),
     );
-    assert_eq!(rig.stored(ANA, "M1").unwrap().receipt, ReceiptState::Delivered);
     assert_eq!(
-        rig.chat(ANA).last_receipt,
-        Some(ReceiptState::Delivered)
+        rig.stored(ANA, "M1").unwrap().receipt,
+        ReceiptState::Delivered
     );
+    assert_eq!(rig.chat(ANA).last_receipt, Some(ReceiptState::Delivered));
     let entries = rig
         .store
         .list_message_receipts(&ChatId::new(ANA), &MessageId::new("M1"))
@@ -149,12 +157,7 @@ fn read_self_with_older_message_keeps_newer_incoming_unread() {
     assert_eq!(rig.chat(ANA).unread_count, 1);
 }
 
-fn mark_chat_as_read(
-    chat: &str,
-    read: bool,
-    range_ts: Option<i64>,
-    action_ts: i64,
-) -> Event {
+fn mark_chat_as_read(chat: &str, read: bool, range_ts: Option<i64>, action_ts: i64) -> Event {
     let mut action = wa::sync_action_value::MarkChatAsReadAction::default();
     action.read = Some(read);
     if let Some(range_ts) = range_ts {
@@ -178,10 +181,7 @@ fn mark_chat_as_read_range_marks_existing_and_future_older_incoming_read() {
     rig.receive_at(dm("M1"), 100, wa::Message::text("one"));
     rig.receive_at(dm("M2"), 150, wa::Message::text("two"));
     assert_eq!(rig.chat(ANA).unread_count, 2);
-    ingest::handle(
-        &rig.core,
-        &mark_chat_as_read(ANA, true, Some(150), 200),
-    );
+    ingest::handle(&rig.core, &mark_chat_as_read(ANA, true, Some(150), 200));
     assert_eq!(rig.stored(ANA, "M1").unwrap().receipt, ReceiptState::Read);
     assert_eq!(rig.stored(ANA, "M2").unwrap().receipt, ReceiptState::Read);
     assert_eq!(rig.chat(ANA).unread_count, 0);
@@ -196,10 +196,7 @@ fn mark_chat_as_read_range_does_not_wipe_newer_incoming() {
     let rig = Rig::new();
     rig.receive_at(dm("M1"), 100, wa::Message::text("old"));
     rig.receive_at(dm("M2"), 250, wa::Message::text("new"));
-    ingest::handle(
-        &rig.core,
-        &mark_chat_as_read(ANA, true, Some(150), 300),
-    );
+    ingest::handle(&rig.core, &mark_chat_as_read(ANA, true, Some(150), 300));
     assert_eq!(rig.stored(ANA, "M1").unwrap().receipt, ReceiptState::Read);
     assert_ne!(rig.stored(ANA, "M2").unwrap().receipt, ReceiptState::Read);
     assert_eq!(rig.chat(ANA).unread_count, 1);
@@ -217,19 +214,10 @@ fn mark_chat_as_read_range_does_not_wipe_newer_incoming() {
 fn old_mark_unread_update_does_not_clobber_newer_read_state() {
     let rig = Rig::new();
     rig.receive_at(dm("M1"), 250, wa::Message::text("hello"));
-    ingest::handle(
-        &rig.core,
-        &mark_chat_as_read(ANA, true, Some(250), 300),
-    );
+    ingest::handle(&rig.core, &mark_chat_as_read(ANA, true, Some(250), 300));
     assert_eq!(rig.chat(ANA).unread_count, 0);
-    ingest::handle(
-        &rig.core,
-        &mark_chat_as_read(ANA, false, Some(100), 310),
-    );
+    ingest::handle(&rig.core, &mark_chat_as_read(ANA, false, Some(100), 310));
     assert_eq!(rig.chat(ANA).unread_count, 0);
-    ingest::handle(
-        &rig.core,
-        &mark_chat_as_read(ANA, false, Some(300), 320),
-    );
+    ingest::handle(&rig.core, &mark_chat_as_read(ANA, false, Some(300), 320));
     assert_eq!(rig.chat(ANA).unread_count, 1);
 }

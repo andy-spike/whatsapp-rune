@@ -11,15 +11,7 @@ pub(super) fn status_ring_avatar(
     muted: bool,
     scale: f32,
 ) -> El {
-    let avatar = photo_avatar(
-        s,
-        t,
-        author,
-        &initials_of(name),
-        avatar_path,
-        40.0,
-        scale,
-    );
+    let avatar = photo_avatar(s, t, author, &initials_of(name), avatar_path, 40.0, scale);
     let ring = if unviewed && !muted {
         t.accent
     } else if muted {
@@ -47,26 +39,34 @@ pub(super) fn status_ring_avatar(
 }
 
 pub(super) fn own_identity(s: &AppUiState) -> (String, String, Option<std::path::PathBuf>) {
-    let id = s.session.own_user_id
+    let id = s
+        .session
+        .own_user_id
         .as_ref()
         .map(|user| user.0.clone())
         .unwrap_or_else(|| "own-status".to_owned());
-    let name = s.profile.own_profile
+    let name = s
+        .profile
+        .own_profile
         .as_ref()
         .map(|profile| profile.push_name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .or_else(|| {
-            s.session.own_user_id
+            s.session
+                .own_user_id
                 .as_ref()
                 .and_then(|user| s.contacts.items.get(user))
                 .map(|contact| contact.display_name())
         })
         .unwrap_or_else(|| "You".to_owned());
-    let avatar = s.profile.own_profile
+    let avatar = s
+        .profile
+        .own_profile
         .as_ref()
         .and_then(|profile| profile.avatar_path.clone())
         .or_else(|| {
-            s.session.own_user_id
+            s.session
+                .own_user_id
                 .as_ref()
                 .and_then(|user| s.contacts.items.get(user))
                 .and_then(|contact| contact.avatar_path.clone())
@@ -163,12 +163,11 @@ pub(super) fn own_status_row(
 }
 
 pub(super) fn section_header(label: &str, key: &str, t: &WhatsAppTheme) -> El {
-    el().key(key)
-        .w_full()
-        .px(12.0)
-        .pt(10.0)
-        .pb(4.0)
-        .child(text(label.to_owned()).font(typo::SECTION).color(t.text_secondary))
+    el().key(key).w_full().px(12.0).pt(10.0).pb(4.0).child(
+        text(label.to_owned())
+            .font(typo::SECTION)
+            .color(t.text_secondary),
+    )
 }
 
 pub(super) fn author_row(
@@ -315,7 +314,9 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
     let own = s.status.statuses.iter().find(|group| group.is_own);
     list = list.child(own_status_row(s, t, own, scale, now));
 
-    let recent: Vec<&StatusAuthorGroup> = s.status.statuses
+    let recent: Vec<&StatusAuthorGroup> = s
+        .status
+        .statuses
         .iter()
         .filter(|group| !group.is_own && !group.muted && group.unviewed_count > 0)
         .collect();
@@ -325,7 +326,9 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
             list = list.child(author_row(s, t, group, scale, now, false));
         }
     }
-    let viewed: Vec<&StatusAuthorGroup> = s.status.statuses
+    let viewed: Vec<&StatusAuthorGroup> = s
+        .status
+        .statuses
         .iter()
         .filter(|group| !group.is_own && !group.muted && group.unviewed_count == 0)
         .collect();
@@ -335,7 +338,9 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
             list = list.child(author_row(s, t, group, scale, now, false));
         }
     }
-    let muted: Vec<&StatusAuthorGroup> = s.status.statuses
+    let muted: Vec<&StatusAuthorGroup> = s
+        .status
+        .statuses
         .iter()
         .filter(|group| !group.is_own && group.muted)
         .collect();
@@ -369,11 +374,7 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
                 )
                 .color(t.text_secondary),
             )
-            .child(
-                text("Muted")
-                    .font(typo::SECTION)
-                    .color(t.text_secondary),
-            )
+            .child(text("Muted").font(typo::SECTION).color(t.text_secondary))
             .child(
                 text(muted.len().to_string())
                     .font(typo::META)

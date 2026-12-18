@@ -1,6 +1,6 @@
+use super::*;
 use crate::whatsapp::test_support::*;
 use crate::whatsapp::{actions, ingest, outgoing};
-use super::*;
 
 #[test]
 fn paging_around_a_message() {
@@ -194,8 +194,14 @@ fn outgoing_mentions_reach_the_wire_and_the_local_copy() {
         user: Some(UserId::new(BOB)),
         wire: Some("888000@lid".into()),
     };
-    let delivery =
-        outgoing::text(&rig.core, &chat, "@888000 hi".into(), None, vec![bob.clone()]).unwrap();
+    let delivery = outgoing::text(
+        &rig.core,
+        &chat,
+        "@888000 hi".into(),
+        None,
+        vec![bob.clone()],
+    )
+    .unwrap();
     let context = delivery.message.context_info().unwrap();
     assert_eq!(context.mentioned_jid, vec!["888000@lid".to_owned()]);
     assert_eq!(
@@ -225,10 +231,7 @@ fn outgoing_receipts_record_per_recipient_timestamps_for_dm_and_group() {
             &receipt_event(ANA, lid, Some(ANA), false, kind, &[direct.id.as_str()], ts),
         );
     }
-    let direct_receipts = rig
-        .store
-        .list_message_receipts(&dm, &direct.id)
-        .unwrap();
+    let direct_receipts = rig.store.list_message_receipts(&dm, &direct.id).unwrap();
     assert_eq!(direct_receipts.len(), 1);
     assert_eq!(direct_receipts[0].user_id, UserId::new(ANA));
     assert_eq!(direct_receipts[0].delivered_at, Some(900));

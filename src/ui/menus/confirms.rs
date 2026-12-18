@@ -90,18 +90,16 @@ pub(super) fn pin_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut 
             ),
         );
     }
-    let footer = row()
-        .w_full()
-        .gap(8.0)
-        .child(el().grow(1.0))
-        .child(
-            el().key("pin-cancel").child(
-                Button::new("Cancel")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut AppUiState| { s.dialogs.pin_picker_for.close(); })
-                    .build(k),
-            ),
-        );
+    let footer = row().w_full().gap(8.0).child(el().grow(1.0)).child(
+        el().key("pin-cancel").child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut AppUiState| {
+                    s.dialogs.pin_picker_for.close();
+                })
+                .build(k),
+        ),
+    );
     let body = col()
         .w_full()
         .gap(12.0)
@@ -120,13 +118,17 @@ pub(super) fn pin_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut 
         .body_padded(true)
         .child(body)
         .footer(footer)
-        .on_close(|s: &mut AppUiState| { s.dialogs.pin_picker_for.close(); })
+        .on_close(|s: &mut AppUiState| {
+            s.dialogs.pin_picker_for.close();
+        })
         .build(k, layer);
 }
 
 pub(super) fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     if let Some(chat_id) = s.settings_ui.confirm_delete_chat.state().cloned() {
-        let title = s.chat_list.chats
+        let title = s
+            .chat_list
+            .chats
             .iter()
             .find(|c| c.id == chat_id)
             .map_or_else(|| "this chat".to_owned(), |c| format!("“{}”", c.title));
@@ -155,7 +157,9 @@ pub(super) fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: 
 
     if let Some(chat_id) = s.settings_ui.confirm_clear_chat.state().cloned() {
         let k = &t.kit;
-        let title = s.chat_list.chats
+        let title = s
+            .chat_list
+            .chats
             .iter()
             .find(|c| c.id == chat_id)
             .map_or_else(|| "this chat".to_owned(), |c| format!("“{}”", c.title));
@@ -267,7 +271,12 @@ pub(super) fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: 
         );
     }
 
-    if let Some((chat_id, msg_ids)) = s.settings_ui.confirm_bulk_delete_for_everyone.state().cloned() {
+    if let Some((chat_id, msg_ids)) = s
+        .settings_ui
+        .confirm_bulk_delete_for_everyone
+        .state()
+        .cloned()
+    {
         confirm_dialog(
             t,
             layer,

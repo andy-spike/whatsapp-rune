@@ -11,17 +11,13 @@ pub struct Delivery {
 }
 pub fn record(core: &Core, item: &MessageItem, raw: Option<&wa::Message>) -> Option<ChatId> {
     let encoded = raw.map(whatsapp_rust::waproto::protobuf::Message::encode_to_vec);
-    let (saved, _) = core.insert_message_with_chat(
-        item.clone(),
-        encoded.as_deref(),
-        true,
-        |chat, saved| {
+    let (saved, _) =
+        core.insert_message_with_chat(item.clone(), encoded.as_deref(), true, |chat, saved| {
             if saved.timestamp >= chat.last_message_ts {
                 set_last(chat, saved);
             }
             chat.unread_count = 0;
-        },
-    )?;
+        })?;
     Some(saved.chat_id)
 }
 pub fn pending(
@@ -146,7 +142,9 @@ pub fn build_text(
     let mut context = reply_context(core, chat, reply_to, reply_chat);
     let wires: Vec<String> = mentions.iter().filter_map(|m| m.wire.clone()).collect();
     if !wires.is_empty() {
-        context.get_or_insert_with(wa::ContextInfo::default).mentioned_jid = wires;
+        context
+            .get_or_insert_with(wa::ContextInfo::default)
+            .mentioned_jid = wires;
     }
     let message = text_message_with_preview(&body, context, link_preview.as_ref());
     let mut item = pending(core, chat, MessageKind::Text(body), reply_to, reply_chat);

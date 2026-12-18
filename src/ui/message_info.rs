@@ -1,7 +1,7 @@
 use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, ScrollBar, Spinner};
 
-use crate::domain::{ChatId, MessageReceiptEntry, MessageKind};
+use crate::domain::{ChatId, MessageKind, MessageReceiptEntry};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{format_date_divider, format_time, now_ts, phone_display};
 use crate::ui::state::AppUiState;
@@ -14,9 +14,12 @@ pub(crate) fn remaining_participants(
     receipts: &[MessageReceiptEntry],
 ) -> Option<(usize, usize)> {
     let group = s.groups.group_info.get(chat)?;
-    let own = s.session.own_user_id
-        .clone()
-        .or_else(|| s.chat.messages.get(chat).and_then(|list| crate::ui::chat::own_user_id(list)));
+    let own = s.session.own_user_id.clone().or_else(|| {
+        s.chat
+            .messages
+            .get(chat)
+            .and_then(|list| crate::ui::chat::own_user_id(list))
+    });
     let participants: Vec<_> = group
         .participants
         .iter()
@@ -59,11 +62,7 @@ fn receipt_name(s: &AppUiState, entry: &MessageReceiptEntry) -> String {
 }
 
 fn timestamp_label(ts: i64, now: i64) -> String {
-    format!(
-        "{} at {}",
-        format_date_divider(ts, now),
-        format_time(ts)
-    )
+    format!("{} at {}", format_date_divider(ts, now), format_time(ts))
 }
 
 fn receipt_section(
@@ -85,7 +84,9 @@ fn receipt_section(
     let mut list = col().w_full().gap(2.0);
     for (entry, ts) in &entries {
         let name = receipt_name(s, entry);
-        let avatar_path = s.contacts.items
+        let avatar_path = s
+            .contacts
+            .items
             .get(&entry.user_id)
             .and_then(|contact| contact.avatar_path.as_deref());
         list = list.child(
@@ -112,12 +113,7 @@ fn receipt_section(
                         .shrink()
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(
-                            text(name)
-                                .font(typo::ROW_TITLE)
-                                .color(t.text)
-                                .truncate(),
-                        )
+                        .child(text(name).font(typo::ROW_TITLE).color(t.text).truncate())
                         .child(
                             text(timestamp_label(*ts, now))
                                 .font(typo::META)
@@ -145,11 +141,7 @@ fn receipt_section(
                             .font(typo::SECTION)
                             .color(t.text_secondary),
                     )
-                    .child(
-                        text(count.to_string())
-                            .font(typo::CAPTION)
-                            .color(t.accent),
-                    ),
+                    .child(text(count.to_string()).font(typo::CAPTION).color(t.accent)),
             )
             .child(list),
     )
@@ -207,19 +199,17 @@ pub fn overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         return;
     };
     let msg = s.message(&info.chat, &info.message_id);
-    let is_audio = msg
-        .is_some_and(|message| matches!(message.kind, MessageKind::Audio { .. }));
+    let is_audio = msg.is_some_and(|message| matches!(message.kind, MessageKind::Audio { .. }));
     let mut content = col()
         .key("message-info-card")
         .w_full()
         .gap(0.0)
         .child(
-            el().w_full().px(18.0).pt(14.0).pb(10.0).child(preview_block(
-                s,
-                t,
-                &info.chat,
-                &info.message_id,
-            )),
+            el().w_full()
+                .px(18.0)
+                .pt(14.0)
+                .pb(10.0)
+                .child(preview_block(s, t, &info.chat, &info.message_id)),
         )
         .child(el().w_full().h(1.0).fill(t.separator));
 
@@ -279,11 +269,7 @@ pub fn overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                     .child(
                         text(format!("{remaining} of {total}"))
                             .font(typo::HEADING)
-                            .color(if remaining == 0 {
-                                t.accent
-                            } else {
-                                t.text
-                            }),
+                            .color(if remaining == 0 { t.accent } else { t.text }),
                     ),
             );
             any = true;
@@ -311,18 +297,14 @@ pub fn overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     };
     content = content.child(body);
 
-    let footer = row()
-        .w_full()
-        .gap(8.0)
-        .child(el().grow(1.0))
-        .child(
-            el().key("message-info-close").child(
-                Button::new("Close")
-                    .variant(ButtonVariant::Outline)
-                    .on_press(|s: &mut AppUiState| s.close_message_info())
-                    .build(&t.kit),
-            ),
-        );
+    let footer = row().w_full().gap(8.0).child(el().grow(1.0)).child(
+        el().key("message-info-close").child(
+            Button::new("Close")
+                .variant(ButtonVariant::Outline)
+                .on_press(|s: &mut AppUiState| s.close_message_info())
+                .build(&t.kit),
+        ),
+    );
 
     Dialog::new("message-info", "Message info")
         .open(true)

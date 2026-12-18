@@ -9,7 +9,7 @@ use super::message_query::{
     read_message, update_message_timestamp_in_tx,
 };
 use super::message_write::{
-    apply_body_edit, reindex, take_media_columns, write_message, write_message_as, WriteMode,
+    WriteMode, apply_body_edit, reindex, take_media_columns, write_message, write_message_as,
 };
 use super::receipts::update_receipt_in_tx;
 use super::schema::MESSAGE_COLUMNS;
@@ -47,10 +47,8 @@ pub(super) fn save_message_with_chat(
     store.with_tx(|tx| {
         write_message(tx, message)?;
         if let Some(raw) = raw {
-            tx.prepare_cached(
-                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
-            )?
-            .execute(params![message.chat_id.0, message.id.0, raw])?;
+            tx.prepare_cached("UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2")?
+                .execute(params![message.chat_id.0, message.id.0, raw])?;
         }
         write_chat(tx, chat)
     })
@@ -115,7 +113,11 @@ pub(super) fn list_messages_around(
     Ok(page)
 }
 
-pub(super) fn get_message(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>> {
+pub(super) fn get_message(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<Option<MessageItem>> {
     read_message(&store.conn(), chat, id)
 }
 
@@ -165,14 +167,12 @@ pub(super) fn commit_history_conversation(
     store.with_tx(|tx| {
         let mut changed = Vec::new();
         {
-            let mut star_stmt = tx.prepare_cached(
-                "UPDATE messages SET starred = 1 WHERE chat_id = ?1 AND id = ?2",
-            )?;
+            let mut star_stmt = tx
+                .prepare_cached("UPDATE messages SET starred = 1 WHERE chat_id = ?1 AND id = ?2")?;
             for update in existing_updates {
                 let mut did_change = false;
                 if let Some(timestamp) = update.timestamp {
-                    did_change |=
-                        update_message_timestamp_in_tx(tx, chat, &update.id, timestamp)?;
+                    did_change |= update_message_timestamp_in_tx(tx, chat, &update.id, timestamp)?;
                 }
                 if update.mark_deleted {
                     did_change |= mark_deleted_in_tx(tx, chat, &update.id)?;
@@ -211,7 +211,11 @@ pub(super) fn commit_history_conversation(
     })
 }
 
-pub(super) fn delete_message(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
+pub(super) fn delete_message(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<bool> {
     store.with_tx(|tx| {
         tx.execute(
             "DELETE FROM message_secrets WHERE chat_id = ?1 AND message_id = ?2",
@@ -237,7 +241,12 @@ pub(super) fn mark_deleted(store: &SqliteChatStore, chat: &ChatId, id: &MessageI
     store.with_tx(|tx| mark_deleted_in_tx(tx, chat, id))
 }
 
-pub(super) fn update_body(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool> {
+pub(super) fn update_body(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    body: &str,
+) -> Result<bool> {
     store.with_tx(|tx| {
         let stored: Option<(i64, String, bool)> = tx
             .query_row(
@@ -300,7 +309,12 @@ pub(super) fn update_message_kind(
     })
 }
 
-pub(super) fn set_message_timestamp(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, timestamp: i64) -> Result<bool> {
+pub(super) fn set_message_timestamp(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    timestamp: i64,
+) -> Result<bool> {
     store.with_tx(|tx| update_message_timestamp_in_tx(tx, chat, id, timestamp))
 }
 

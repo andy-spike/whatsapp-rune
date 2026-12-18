@@ -9,7 +9,12 @@ use super::sql::sql_limit;
 use crate::domain::{ChatId, MessageId, MessageItem, Reaction};
 use crate::storage::Result;
 
-pub(super) fn set_reaction(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, reaction: &Reaction) -> Result<bool> {
+pub(super) fn set_reaction(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    reaction: &Reaction,
+) -> Result<bool> {
     store.with_tx(|tx| {
         let exists = tx
             .prepare_cached("SELECT 1 FROM messages WHERE chat_id = ?1 AND id = ?2")?
@@ -30,24 +35,48 @@ pub(super) fn set_reaction(store: &SqliteChatStore, chat: &ChatId, id: &MessageI
     })
 }
 
-pub(super) fn set_starred(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool> {
+pub(super) fn set_starred(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    starred: bool,
+) -> Result<bool> {
     store.update_message_column("starred", chat, id, starred)
 }
 
-pub(super) fn set_message_kept(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, kept: bool) -> Result<bool> {
+pub(super) fn set_message_kept(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    kept: bool,
+) -> Result<bool> {
     store.update_message_column("kept", chat, id, kept)
 }
 
-pub(super) fn mark_view_once_opened(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
+pub(super) fn mark_view_once_opened(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<bool> {
     store.update_message_column("view_once_opened", chat, id, true)
 }
 
-pub(super) fn set_raw_message(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool> {
+pub(super) fn set_raw_message(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    raw: &[u8],
+) -> Result<bool> {
     store.update_message_column("raw_proto", chat, id, raw)
 }
 
-pub(super) fn get_raw_message(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>> {
-    let raw: Option<Option<Vec<u8>>> = store.conn()
+pub(super) fn get_raw_message(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<Option<Vec<u8>>> {
+    let raw: Option<Option<Vec<u8>>> = store
+        .conn()
         .query_row(
             "SELECT raw_proto FROM messages WHERE chat_id = ?1 AND id = ?2",
             [&chat.0, &id.0],
@@ -57,7 +86,12 @@ pub(super) fn get_raw_message(store: &SqliteChatStore, chat: &ChatId, id: &Messa
     Ok(raw.flatten())
 }
 
-pub(super) fn set_message_secret(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, secret: &[u8]) -> Result<bool> {
+pub(super) fn set_message_secret(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    secret: &[u8],
+) -> Result<bool> {
     let changed = store.conn().execute(
         "INSERT INTO message_secrets (chat_id, message_id, secret) VALUES (?1, ?2, ?3)
          ON CONFLICT (chat_id, message_id) DO UPDATE SET secret = excluded.secret",
@@ -66,8 +100,13 @@ pub(super) fn set_message_secret(store: &SqliteChatStore, chat: &ChatId, id: &Me
     Ok(changed > 0)
 }
 
-pub(super) fn get_message_secret(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>> {
-    let secret: Option<Vec<u8>> = store.conn()
+pub(super) fn get_message_secret(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<Option<Vec<u8>>> {
+    let secret: Option<Vec<u8>> = store
+        .conn()
         .query_row(
             "SELECT secret FROM message_secrets WHERE chat_id = ?1 AND message_id = ?2",
             [&chat.0, &id.0],
@@ -93,12 +132,22 @@ pub(super) fn load_lid_pn_map(store: &SqliteChatStore) -> Result<Vec<(String, St
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub(super) fn set_wire_sender(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, sender: &str) -> Result<bool> {
+pub(super) fn set_wire_sender(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    sender: &str,
+) -> Result<bool> {
     store.update_message_column("wire_sender", chat, id, sender)
 }
 
-pub(super) fn get_wire_sender(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<Option<String>> {
-    let sender: Option<Option<String>> = store.conn()
+pub(super) fn get_wire_sender(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<Option<String>> {
+    let sender: Option<Option<String>> = store
+        .conn()
         .query_row(
             "SELECT wire_sender FROM messages WHERE chat_id = ?1 AND id = ?2",
             [&chat.0, &id.0],
@@ -108,7 +157,11 @@ pub(super) fn get_wire_sender(store: &SqliteChatStore, chat: &ChatId, id: &Messa
     Ok(sender.flatten())
 }
 
-pub(super) fn list_chat_gallery(store: &SqliteChatStore, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>> {
+pub(super) fn list_chat_gallery(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    limit: usize,
+) -> Result<Vec<MessageItem>> {
     if limit == 0 {
         return Ok(Vec::new());
     }
@@ -385,9 +438,19 @@ mod tests {
         store.upsert_chat(&chat("c", 1)).unwrap();
         store.upsert_message(&text("m1", 1, "hello")).unwrap();
         assert!(store.set_message_secret(&c(), &m("m1"), &secret).unwrap());
-        assert_eq!(store.get_message_secret(&c(), &m("m1")).unwrap(), Some(secret.clone()));
-        assert!(store.set_message_secret(&c(), &m("m1"), &[1u8; 32]).unwrap());
-        assert_eq!(store.get_message_secret(&c(), &m("m1")).unwrap(), Some(vec![1u8; 32]));
+        assert_eq!(
+            store.get_message_secret(&c(), &m("m1")).unwrap(),
+            Some(secret.clone())
+        );
+        assert!(
+            store
+                .set_message_secret(&c(), &m("m1"), &[1u8; 32])
+                .unwrap()
+        );
+        assert_eq!(
+            store.get_message_secret(&c(), &m("m1")).unwrap(),
+            Some(vec![1u8; 32])
+        );
 
         assert!(store.delete_chat(&c()).unwrap());
         assert_eq!(store.get_message_secret(&c(), &m("m1")).unwrap(), None);
@@ -406,7 +469,10 @@ mod tests {
         store.set_message_secret(&from, &m("m2"), &secret).unwrap();
         assert!(store.merge_chat_atomic(&from, &into).unwrap().is_some());
         assert_eq!(store.get_message_secret(&from, &m("m2")).unwrap(), None);
-        assert_eq!(store.get_message_secret(&into, &m("m2")).unwrap(), Some(secret.clone()));
+        assert_eq!(
+            store.get_message_secret(&into, &m("m2")).unwrap(),
+            Some(secret.clone())
+        );
 
         store.set_message_secret(&into, &m("m2"), &secret).unwrap();
         store.clear_account_data().unwrap();
@@ -456,15 +522,10 @@ mod tests {
         let mut other = text("other", 800, "https://other.test");
         other.chat_id = ChatId::new("other");
         store
-            .upsert_messages(&[
-                image, video, doc, link, preview, plain, deleted, other,
-            ])
+            .upsert_messages(&[image, video, doc, link, preview, plain, deleted, other])
             .unwrap();
         let gallery = store.list_chat_gallery(&c(), 10).unwrap();
-        assert_eq!(
-            ids(&gallery),
-            ["preview", "link", "doc", "vid", "img"]
-        );
+        assert_eq!(ids(&gallery), ["preview", "link", "doc", "vid", "img"]);
         assert_eq!(
             ids(&store.list_chat_gallery(&c(), 2).unwrap()),
             ["preview", "link"]

@@ -63,11 +63,7 @@ fn video_poster_source(s: &AppUiState, media: &MediaMeta) -> Option<PathBuf> {
     poster.is_file().then_some(poster)
 }
 
-fn video_display_size(
-    media: &MediaMeta,
-    image: Option<&Image>,
-    max_w: f32,
-) -> (f32, f32) {
+fn video_display_size(media: &MediaMeta, image: Option<&Image>, max_w: f32) -> (f32, f32) {
     let known = natural_size(media, image);
     let natural = known.or(Some((16.0, 9.0)));
     fit_box(
@@ -90,7 +86,9 @@ pub(super) fn gif_frame(
 ) -> El {
     let media_w = max_w.max(140.0);
     let ready = ready_path(s, media).cloned();
-    let active = s.media.video_playback
+    let active = s
+        .media
+        .video_playback
         .status()
         .filter(|status| status.chat_id == msg.chat_id && status.message_id == msg.id);
     let playing = active.as_ref().is_some_and(|status| status.playing);
@@ -98,7 +96,9 @@ pub(super) fn gif_frame(
     let frame_image = if active.is_some() {
         s.media.video_playback.current_frame_image()
     } else {
-        s.media.inline_gif_cache.preview_image(&msg.chat_id, &msg.id)
+        s.media
+            .inline_gif_cache
+            .preview_image(&msg.chat_id, &msg.id)
     };
     if let Some(image) = &frame_image {
         s.pin_image(image);
@@ -214,7 +214,9 @@ pub(super) fn video_frame(
 ) -> El {
     let media_w = max_w.max(140.0);
     let ready = ready_path(s, media).cloned();
-    let active = s.media.video_playback
+    let active = s
+        .media
+        .video_playback
         .status()
         .filter(|status| status.chat_id == msg.chat_id && status.message_id == msg.id);
     let playing = active.as_ref().is_some_and(|status| status.playing);

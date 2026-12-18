@@ -6,8 +6,7 @@ use crate::domain::{ChatId, MUTED_FOREVER, MessageId, MessageKind, QuotedMessage
 use crate::theme::WhatsAppTheme;
 use crate::ui::chat::REPLY_ICON;
 use crate::ui::format::{
-    ARCHIVE_ICON, BELL_ICON, EDIT_ICON, EMOJI_ICON, FORWARD_ICON, TICK_DOUBLE, UNREAD_ICON,
-    now_ts,
+    ARCHIVE_ICON, BELL_ICON, EDIT_ICON, EMOJI_ICON, FORWARD_ICON, TICK_DOUBLE, UNREAD_ICON, now_ts,
 };
 use crate::ui::media::TRASH_ICON;
 use crate::ui::sidebar::{LABELS, LOCK, MUTED, PIN};
@@ -338,7 +337,8 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         if matches!(m.kind, MessageKind::Sticker { .. }) {
             let local_path = m.kind.media().and_then(|media| media.local_path.as_deref());
             let favorite = local_path.is_some_and(|path| {
-                s.composer.stickers
+                s.composer
+                    .stickers
                     .iter()
                     .any(|entry| entry.favorite && entry.path == path)
             });
@@ -422,7 +422,10 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         let (c, i) = (chat.clone(), id.clone());
         items.push(Some(
             menu_action("Delete for everyone", "ctx-delete-all", move |s| {
-                s.settings_step(SettingsEvent::RequestDeleteForEveryone(c.clone(), i.clone()));
+                s.settings_step(SettingsEvent::RequestDeleteForEveryone(
+                    c.clone(),
+                    i.clone(),
+                ));
             })
             .icon(&TRASH_ICON)
             .danger(true),

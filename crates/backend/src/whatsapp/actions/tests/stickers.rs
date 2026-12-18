@@ -1,6 +1,6 @@
+use super::*;
 use crate::whatsapp::test_support::*;
 use crate::whatsapp::{actions, ingest, outgoing};
-use super::*;
 
 fn test_webp_bytes() -> Vec<u8> {
     let mut cursor = std::io::Cursor::new(Vec::new());
@@ -14,7 +14,12 @@ fn test_webp_bytes() -> Vec<u8> {
     cursor.into_inner()
 }
 
-fn sticker_test_core() -> (Arc<Core>, AppBridge, crate::media::test_dir::TestDir, PathBuf) {
+fn sticker_test_core() -> (
+    Arc<Core>,
+    AppBridge,
+    crate::media::test_dir::TestDir,
+    PathBuf,
+) {
     let dir = crate::media::test_dir::TestDir::new();
     let cache = dir.path().join("media");
     let store = Arc::new(MemStore::default());
@@ -25,7 +30,7 @@ fn sticker_test_core() -> (Arc<Core>, AppBridge, crate::media::test_dir::TestDir
 
 #[test]
 fn sticker_sync_events_update_the_local_catalog() {
-    use crate::media::{sticker_filehash, StickerCatalog};
+    use crate::media::{StickerCatalog, sticker_filehash};
     use whatsapp_rust::types::events::{FavoriteStickerUpdate, RemoveRecentStickerUpdate};
     let (core, app, _dir, cache) = sticker_test_core();
     let bytes = test_webp_bytes();
@@ -61,7 +66,10 @@ fn sticker_sync_events_update_the_local_catalog() {
     )));
     let saved = StickerCatalog::load(&cache);
     assert_eq!(saved.favorites().len(), 1);
-    assert_eq!(StickerCatalog::file_path(&cache), cache.join("stickers.json"));
+    assert_eq!(
+        StickerCatalog::file_path(&cache),
+        cache.join("stickers.json")
+    );
 
     core.update_sticker_catalog(|catalog| {
         catalog.record_sent(
@@ -119,12 +127,10 @@ fn sticker_sync_events_update_the_local_catalog() {
 
 #[tokio::test]
 async fn set_favorite_sticker_and_sent_sticker_update_catalog() {
-    use crate::media::{sticker_filehash, StickerCatalog};
+    use crate::media::{StickerCatalog, sticker_filehash};
     let (core, app, dir, cache) = sticker_test_core();
     let chat = ChatId::new(ANA);
-    core.store
-        .upsert_chat(&core.blank_chat(&chat))
-        .unwrap();
+    core.store.upsert_chat(&core.blank_chat(&chat)).unwrap();
     let bytes = test_webp_bytes();
     let filehash = sticker_filehash(&bytes);
     let source = dir.path().join("sticker.webp");
@@ -166,8 +172,7 @@ async fn set_favorite_sticker_and_sent_sticker_update_catalog() {
         link_preview: None,
     };
     core.store.upsert_message(&message).unwrap();
-    actions::set_sticker_favorite(core.clone(), None, chat.clone(), message.id.clone(), true)
-        .await;
+    actions::set_sticker_favorite(core.clone(), None, chat.clone(), message.id.clone(), true).await;
     let entries = core.sticker_entries();
     assert_eq!(entries.len(), 1);
     assert!(entries[0].favorite);

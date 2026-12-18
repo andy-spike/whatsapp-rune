@@ -12,7 +12,9 @@ pub fn poll_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f3
     else {
         return el();
     };
-    let mine: Vec<String> = s.session.own_user_id
+    let mine: Vec<String> = s
+        .session
+        .own_user_id
         .as_ref()
         .and_then(|own| votes.iter().find(|vote| &vote.voter_id == own))
         .map(|vote| vote.selected.clone())
@@ -27,7 +29,9 @@ pub fn poll_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f3
     } else {
         "Select one"
     };
-    let expanded = s.composer.poll_votes_open
+    let expanded = s
+        .composer
+        .poll_votes_open
         .contains(&(msg.chat_id.clone(), msg.id.clone()));
     let mut card = col()
         .key(format!("poll/{}", msg.id))
@@ -178,8 +182,7 @@ pub fn poll_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f3
                     .grow(1.0),
             )
             .child(
-                el()
-                    .key(format!("poll-votes-toggle/{}", msg.id))
+                el().key(format!("poll-votes-toggle/{}", msg.id))
                     .role("button")
                     .label(toggle_label)
                     .focusable(true)
@@ -227,12 +230,7 @@ pub fn poll_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f3
                             .color(t.text)
                             .wrap(),
                     )
-                    .child(
-                        text(who)
-                            .font(typo::META)
-                            .color(t.text_secondary)
-                            .wrap(),
-                    ),
+                    .child(text(who).font(typo::META).color(t.text_secondary).wrap()),
             );
         }
         card = card.child(breakdown);
@@ -241,7 +239,11 @@ pub fn poll_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f3
 }
 
 fn vote_name(s: &AppUiState, vote: &PollVote) -> String {
-    if let Some(name) = vote.voter_name.clone().filter(|name| !name.trim().is_empty()) {
+    if let Some(name) = vote
+        .voter_name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+    {
         return name;
     }
     if s.session.own_user_id.as_ref() == Some(&vote.voter_id) {
@@ -282,10 +284,5 @@ fn progress_bar(fraction: f32, t: &WhatsAppTheme) -> El {
         .h(4.0)
         .radius(2.0)
         .fill(t.text.alpha(0.10))
-        .child(
-            el().w_frac(fraction)
-                .h_full()
-                .radius(2.0)
-                .fill(t.accent),
-        )
+        .child(el().w_frac(fraction).h_full().radius(2.0).fill(t.accent))
 }

@@ -60,11 +60,9 @@ pub fn load_statuses(core: &Core) {
         }
     }
     for group in &mut grouped {
-        group.items.sort_by(|a, b| {
-            a.timestamp
-                .cmp(&b.timestamp)
-                .then_with(|| a.id.cmp(&b.id))
-        });
+        group
+            .items
+            .sort_by(|a, b| a.timestamp.cmp(&b.timestamp).then_with(|| a.id.cmp(&b.id)));
         group.latest_timestamp = group
             .items
             .iter()
@@ -210,8 +208,12 @@ pub fn status_send_audience(core: &Core, client: &Client) -> (StatusPrivacySetti
     });
     let audience = client.status().audience();
     let canonical = |raw: &str| core.canonical_str(raw);
-    let (privacy, strings) =
-        status_recipients(own_jid.as_deref(), &contacts, audience.as_deref(), &canonical);
+    let (privacy, strings) = status_recipients(
+        own_jid.as_deref(),
+        &contacts,
+        audience.as_deref(),
+        &canonical,
+    );
     let mut recipients = Vec::new();
     for raw in strings {
         if let Some(parsed) = jid::parse(&raw)
@@ -247,12 +249,20 @@ pub async fn post_text_status(
         return;
     }
     let Some(client) = client else {
-        status_toast(&core, format!("Could not post status: {NOT_CONNECTED}"), true);
+        status_toast(
+            &core,
+            format!("Could not post status: {NOT_CONNECTED}"),
+            true,
+        );
         return;
     };
     let (author, wire_author) = own_status_author(&core);
     if author.is_empty() {
-        status_toast(&core, format!("Could not post status: {NOT_CONNECTED}"), true);
+        status_toast(
+            &core,
+            format!("Could not post status: {NOT_CONNECTED}"),
+            true,
+        );
         return;
     }
     let (privacy, recipients) = status_send_audience(&core, &client);
@@ -360,12 +370,20 @@ pub async fn post_media_status(
         return;
     }
     let Some(client) = client else {
-        status_toast(&core, format!("Could not post status: {NOT_CONNECTED}"), true);
+        status_toast(
+            &core,
+            format!("Could not post status: {NOT_CONNECTED}"),
+            true,
+        );
         return;
     };
     let (author, wire_author) = own_status_author(&core);
     if author.is_empty() {
-        status_toast(&core, format!("Could not post status: {NOT_CONNECTED}"), true);
+        status_toast(
+            &core,
+            format!("Could not post status: {NOT_CONNECTED}"),
+            true,
+        );
         return;
     }
     let (privacy, recipients) = status_send_audience(&core, &client);
@@ -432,10 +450,8 @@ pub async fn post_media_status(
             .map(str::to_ascii_lowercase)
             .filter(|ext| !ext.is_empty())
             .unwrap_or_else(|| "mp4".to_owned());
-        let thumbnail = super::outgoing::generate_jpeg_thumbnail(
-            &path,
-            super::outgoing::THUMBNAIL_MAX_SIDE,
-        );
+        let thumbnail =
+            super::outgoing::generate_jpeg_thumbnail(&path, super::outgoing::THUMBNAIL_MAX_SIDE);
         (
             bytes,
             super::outgoing::mime_for(&path, kind).to_owned(),
@@ -475,7 +491,11 @@ pub async fn post_media_status(
     let upload = match uploaded {
         Ok(Ok(upload)) => upload,
         Ok(Err(error)) => {
-            status_toast(&core, format!("Could not upload status media: {error}"), true);
+            status_toast(
+                &core,
+                format!("Could not upload status media: {error}"),
+                true,
+            );
             return;
         }
         Err(_) => {

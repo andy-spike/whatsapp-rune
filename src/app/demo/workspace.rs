@@ -285,9 +285,12 @@ pub fn workspace(s: &mut AppUiState) {
             avatar_path: None,
         },
     );
-    s.contacts.presences
+    s.contacts
+        .presences
         .insert(ChatId::new(TEAM), PresenceState::Composing);
-    let _ = s.chat.active_chat.step(ActiveChatEvent::Open(ChatId::new(TEAM)));
+    let _ = s
+        .chat
+        .active_chat
+        .step(ActiveChatEvent::Open(ChatId::new(TEAM)));
     s.composer.composer_draft = rune::TextEdit::new("");
 }
-

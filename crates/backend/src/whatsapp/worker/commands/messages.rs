@@ -208,7 +208,10 @@ impl Worker {
             UiCommand::UnpinMessage { chat, message_id } => {
                 self.enqueue(actions::unpin_message(core, client, chat, message_id));
             }
-            UiCommand::SetDisappearingTimer { chat, duration_secs } => {
+            UiCommand::SetDisappearingTimer {
+                chat,
+                duration_secs,
+            } => {
                 self.enqueue(actions::set_disappearing_timer(
                     core,
                     client,
@@ -220,9 +223,7 @@ impl Worker {
                 chat,
                 message_id,
                 keep,
-            } => self.enqueue(actions::keep_message(
-                core, client, chat, message_id, keep,
-            )),
+            } => self.enqueue(actions::keep_message(core, client, chat, message_id, keep)),
             UiCommand::MarkViewOnceOpened { chat, message_id } => {
                 self.enqueue(actions::mark_view_once_opened(core, chat, message_id));
             }

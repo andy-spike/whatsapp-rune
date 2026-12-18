@@ -96,8 +96,7 @@ pub fn participant_errors(responses: &[whatsapp_rust::ParticipantChangeResponse]
 
 pub fn valid_invite_code(code: &str) -> Option<String> {
     let code = code.trim();
-    (!code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric()))
-        .then(|| code.to_owned())
+    (!code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric())).then(|| code.to_owned())
 }
 
 pub fn invite_code_from_query(input: &str) -> Option<String> {
@@ -213,10 +212,7 @@ pub async fn create_group(
         }
     };
     let Some(client) = client else {
-        core.error(
-            None,
-            format!("Could not create the group: {NOT_CONNECTED}"),
-        );
+        core.error(None, format!("Could not create the group: {NOT_CONNECTED}"));
         return;
     };
     let mut options = GroupCreateOptions::new(subject);
@@ -289,7 +285,10 @@ pub async fn set_subject(
     let subject = match GroupSubject::new(subject) {
         Ok(subject) => subject,
         Err(error) => {
-            core.error(Some(chat), format!("Could not change the group name: {error}"));
+            core.error(
+                Some(chat),
+                format!("Could not change the group name: {error}"),
+            );
             return;
         }
     };
@@ -309,7 +308,10 @@ pub async fn set_subject(
         }
     };
     if let Err(error) = client.groups().set_subject(address, subject).await {
-        core.error(Some(chat), format!("Could not change the group name: {error}"));
+        core.error(
+            Some(chat),
+            format!("Could not change the group name: {error}"),
+        );
     }
 }
 
@@ -392,7 +394,10 @@ pub async fn set_group_avatar(
                     fetch_avatar(core.clone(), client.clone(), chat.clone(), false).await;
                 }
                 Err(error) => {
-                    core.error(Some(chat), format!("Could not change the group photo: {error}"));
+                    core.error(
+                        Some(chat),
+                        format!("Could not change the group photo: {error}"),
+                    );
                 }
             }
         }
@@ -405,7 +410,10 @@ pub async fn set_group_avatar(
                 });
             }
             Err(error) => {
-                core.error(Some(chat), format!("Could not remove the group photo: {error}"));
+                core.error(
+                    Some(chat),
+                    format!("Could not remove the group photo: {error}"),
+                );
             }
         },
     }
@@ -446,18 +454,12 @@ pub async fn update_group_participants(
         }
     };
     let result = match action {
-        GroupParticipantAction::Add => {
-            client.groups().add_participants(address, &jids).await
-        }
-        GroupParticipantAction::Remove => {
-            client.groups().remove_participants(address, &jids).await
-        }
+        GroupParticipantAction::Add => client.groups().add_participants(address, &jids).await,
+        GroupParticipantAction::Remove => client.groups().remove_participants(address, &jids).await,
         GroupParticipantAction::Promote => {
             client.groups().promote_participants(address, &jids).await
         }
-        GroupParticipantAction::Demote => {
-            client.groups().demote_participants(address, &jids).await
-        }
+        GroupParticipantAction::Demote => client.groups().demote_participants(address, &jids).await,
     };
     match result {
         Ok(responses) => {

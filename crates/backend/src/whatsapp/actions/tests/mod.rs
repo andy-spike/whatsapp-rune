@@ -10,5 +10,5 @@ mod group_admin;
 mod groups;
 mod moderation;
 mod privacy;
-mod stickers;
 mod status;
+mod stickers;

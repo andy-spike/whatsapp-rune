@@ -195,14 +195,11 @@ impl AppUiState {
     }
 
     pub fn request_gallery_download(&mut self, chat: &ChatId, message_id: &MessageId) -> bool {
-        let Some(message) = self.media.gallery
-            .state_mut()
-            .and_then(|gallery| {
-                (gallery.chat == *chat)
-                    .then(|| gallery.messages.iter_mut().find(|m| &m.id == message_id))
-                    .flatten()
-            })
-        else {
+        let Some(message) = self.media.gallery.state_mut().and_then(|gallery| {
+            (gallery.chat == *chat)
+                .then(|| gallery.messages.iter_mut().find(|m| &m.id == message_id))
+                .flatten()
+        }) else {
             return false;
         };
         let Some(media) = message.kind.media_mut() else {

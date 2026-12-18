@@ -31,10 +31,7 @@ pub enum ResendEffect {
     RefreshPreview,
 }
 
-pub fn step_resend(
-    phase: ResendPhase,
-    event: ResendEvent,
-) -> (ResendPhase, Vec<ResendEffect>) {
+pub fn step_resend(phase: ResendPhase, event: ResendEvent) -> (ResendPhase, Vec<ResendEffect>) {
     match event {
         ResendEvent::Inspect {
             outgoing,

@@ -11,13 +11,8 @@ use super::timeline::jump_to_message;
 use super::{META, SENDER};
 
 fn link_domain(url: &str) -> String {
-    let without = url
-        .split_once("://")
-        .map_or(url, |(_, rest)| rest);
-    let host = without
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or(without);
+    let without = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = without.split(['/', '?', '#']).next().unwrap_or(without);
     let host = host.strip_prefix("www.").unwrap_or(host);
     if host.is_empty() {
         url.to_owned()
@@ -60,12 +55,7 @@ pub(super) fn link_preview_card(
         .shrink()
         .min_w(0.0)
         .gap(2.0)
-        .child(
-            text(domain)
-                .font(META)
-                .color(t.text_secondary)
-                .truncate(),
-        );
+        .child(text(domain).font(META).color(t.text_secondary).truncate());
     if let Some(title) = title {
         info = info.child(
             text(title)
@@ -101,15 +91,12 @@ pub(super) fn link_preview_card(
         .on_press(move |_s: &mut AppUiState| open_link(&target));
     if let Some(image) = thumbnail {
         card = card.child(
-            el().size(64.0, 64.0)
-                .radius(6.0)
-                .clip_rounded(6.0)
-                .child(
-                    el().absolute(0.0, 0.0)
-                        .w_full()
-                        .h_full()
-                        .pixels_fit(image.pixels(), SurfaceFit::Fill),
-                ),
+            el().size(64.0, 64.0).radius(6.0).clip_rounded(6.0).child(
+                el().absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .pixels_fit(image.pixels(), SurfaceFit::Fill),
+            ),
         );
     }
     card.child(info)
@@ -163,22 +150,20 @@ pub(super) fn quote_card(
                 ),
         );
     if let Some(image) = thumbnail {
-        card = card
-            .child(el().grow(1.0))
-            .child(
-                el().key(format!("quote-thumb/{msg_id}"))
-                    .size(36.0, 36.0)
-                    .radius(6.0)
-                    .clip_rounded(6.0)
-                    .mr(4.0)
-                    .center()
-                    .child(
-                        el().absolute(0.0, 0.0)
-                            .w_full()
-                            .h_full()
-                            .pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
-                    ),
-            );
+        card = card.child(el().grow(1.0)).child(
+            el().key(format!("quote-thumb/{msg_id}"))
+                .size(36.0, 36.0)
+                .radius(6.0)
+                .clip_rounded(6.0)
+                .mr(4.0)
+                .center()
+                .child(
+                    el().absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
+                ),
+        );
     }
     card
 }

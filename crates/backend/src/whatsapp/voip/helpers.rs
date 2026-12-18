@@ -37,9 +37,7 @@ pub(super) fn release_starting(inner: &Arc<Mutex<VoipInner>>, seq: u64) {
 }
 
 pub(super) fn is_video_call_link(input: &str) -> bool {
-    input
-        .trim()
-        .starts_with("https://call.whatsapp.com/video/")
+    input.trim().starts_with("https://call.whatsapp.com/video/")
 }
 
 pub(super) fn chat_title_opt(core: &Core, chat: &ChatId) -> Option<String> {
@@ -63,7 +61,10 @@ pub(super) fn participant_name(core: &Core, user_id: &UserId) -> String {
         .unwrap_or_else(|| core.name_of(id))
 }
 
-pub(super) fn map_participants(core: &Core, update: &GroupCallUpdate) -> Vec<ActiveCallParticipant> {
+pub(super) fn map_participants(
+    core: &Core,
+    update: &GroupCallUpdate,
+) -> Vec<ActiveCallParticipant> {
     update
         .participants
         .iter()
@@ -127,12 +128,7 @@ pub(super) fn incoming_metadata(
             group_jid.clone(),
             caller_pn.clone(),
         ),
-        _ => (
-            incoming.action.call_id().to_owned(),
-            false,
-            None,
-            None,
-        ),
+        _ => (incoming.action.call_id().to_owned(), false, None, None),
     };
     let group_jid = group_jid.or_else(|| {
         incoming

@@ -6,12 +6,9 @@ pub(crate) fn thumbnail_layer(
     size: f32,
     scale: f32,
 ) -> Option<El> {
-    for path in [
-        media.thumbnail_path.as_ref(),
-        media.local_path.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
+    for path in [media.thumbnail_path.as_ref(), media.local_path.as_ref()]
+        .into_iter()
+        .flatten()
     {
         if let Some(image) = crate::ui::media::load_image_scaled(s, path, size, scale)
             && image.error().is_none()
@@ -144,9 +141,7 @@ fn media_tile(
                 .press(t.tok.press)
                 .on_press(move |s: &mut AppUiState| {
                     let mut state = base.clone();
-                    if let Some(natural) =
-                        crate::ui::media::displayed_dimensions(&state.path)
-                    {
+                    if let Some(natural) = crate::ui::media::displayed_dimensions(&state.path) {
                         state.natural = Some(natural);
                     }
                     s.open_lightbox(state);
@@ -211,8 +206,7 @@ fn media_tile(
         .on_press(move |s: &mut AppUiState| {
             jump_to_message(s, chat.clone(), id.clone());
         });
-    el()
-        .key(format!("gallery-media-cell-{}", message.id))
+    el().key(format!("gallery-media-cell-{}", message.id))
         .size(size, size)
         .child(tile)
         .child(jump)

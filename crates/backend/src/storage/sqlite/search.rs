@@ -18,7 +18,8 @@ pub(super) fn search_messages(
     let Some(expression) = fts5_query(&query.replace('\0', " ")) else {
         return Ok(Vec::new());
     };
-    query_rows(&store.conn(),
+    query_rows(
+        &store.conn(),
         "SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
                 snippet(messages_fts, 2, char(1), char(2), '…', 12)
          FROM messages_fts
@@ -125,7 +126,8 @@ pub(super) fn list_starred_messages(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    query_messages(&store.conn(),
+    query_messages(
+        &store.conn(),
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE starred = 1 AND deleted = 0 AND (?1 IS NULL OR chat_id = ?1)
@@ -136,9 +138,7 @@ pub(super) fn list_starred_messages(
 }
 
 pub(super) fn plain_snippet(kind: &MessageKind) -> String {
-    let raw = kind
-        .searchable_text()
-        .unwrap_or_else(|| kind.preview());
+    let raw = kind.searchable_text().unwrap_or_else(|| kind.preview());
     let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() > 160 {
         let mut out: String = collapsed.chars().take(159).collect();
@@ -342,11 +342,7 @@ mod tests {
             caption: Some("quarterly report".into()),
         };
         let link = text("link", 500, "quarterly https://example.com/q");
-        let poll = text(
-            "poll",
-            600,
-            "quarterly poll",
-        );
+        let poll = text("poll", 600, "quarterly poll");
         let mut poll_msg = poll;
         poll_msg.kind = MessageKind::Poll {
             question: "quarterly poll".into(),
@@ -358,13 +354,9 @@ mod tests {
         };
         let mut deleted = text("deleted", 700, "quarterly https://example.com/deleted");
         deleted.deleted = true;
+        store.upsert_chat(&chat("other", 300)).unwrap();
         store
-            .upsert_chat(&chat("other", 300))
-            .unwrap();
-        store
-            .upsert_messages(&[
-                photo, video, gif_msg, audio, doc, link, poll_msg, deleted,
-            ])
+            .upsert_messages(&[photo, video, gif_msg, audio, doc, link, poll_msg, deleted])
             .unwrap();
 
         let ids_of = |hits: Vec<SearchHit>| {
@@ -440,17 +432,16 @@ mod tests {
         );
         assert!(
             store
-                .search_messages_filtered(
-                    "quarterly",
-                    None,
-                    Some(SearchMediaFilter::Photos),
-                    10,
-                )
+                .search_messages_filtered("quarterly", None, Some(SearchMediaFilter::Photos), 10,)
                 .unwrap()
                 .is_empty()
         );
         assert_eq!(
-            ids_of(store.search_messages_filtered("quarterly", None, None, 10).unwrap()),
+            ids_of(
+                store
+                    .search_messages_filtered("quarterly", None, None, 10)
+                    .unwrap()
+            ),
             ["poll", "link", "doc"]
         );
         let limited = store

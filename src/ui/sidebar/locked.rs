@@ -189,11 +189,18 @@ pub(super) fn archived_entry(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
     if s.chat_list.filter != ChatFilter::All {
         return None;
     }
-    let archived = s.chat_list.chats.iter().filter(|c| c.archived && !c.locked).count();
+    let archived = s
+        .chat_list
+        .chats
+        .iter()
+        .filter(|c| c.archived && !c.locked)
+        .count();
     if archived == 0 {
         return None;
     }
-    let unread = s.chat_list.chats
+    let unread = s
+        .chat_list
+        .chats
         .iter()
         .filter(|c| c.archived && !c.locked && c.unread_count > 0)
         .count();

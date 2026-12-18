@@ -21,11 +21,7 @@ pub(super) fn bulk_action_bar(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatI
                 if forward_ids.is_empty() {
                     return;
                 }
-                crate::ui::menus::open_forward_dialog(
-                    s,
-                    forward_chat.clone(),
-                    forward_ids.clone(),
-                );
+                crate::ui::menus::open_forward_dialog(s, forward_chat.clone(), forward_ids.clone());
             })
             .build(&t.kit),
     );

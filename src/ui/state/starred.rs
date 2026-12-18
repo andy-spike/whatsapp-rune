@@ -22,7 +22,10 @@ impl StarredPhase {
     }
 
     pub fn is_all(&self) -> bool {
-        matches!(self, Self::Loading { chat: None } | Self::Loaded { chat: None })
+        matches!(
+            self,
+            Self::Loading { chat: None } | Self::Loaded { chat: None }
+        )
     }
 
     pub fn chat(&self) -> Option<&ChatId> {
@@ -62,7 +65,6 @@ pub struct StarredState {
     pub phase: StarredPhase,
     pub messages: Vec<MessageItem>,
 }
-
 
 impl StarredState {
     pub fn is_open(&self) -> bool {
@@ -107,10 +109,7 @@ impl StarredState {
                 if !self.phase.is_open() {
                     return Effect::none();
                 }
-                let in_scope = self
-                    .phase
-                    .chat()
-                    .is_none_or(|c| c == &msg.chat_id);
+                let in_scope = self.phase.chat().is_none_or(|c| c == &msg.chat_id);
                 if !msg.starred || msg.deleted {
                     let before = self.messages.len();
                     self.messages
@@ -133,9 +132,7 @@ impl StarredState {
                         None => self.messages.push(msg),
                     }
                     self.messages.sort_by(|a, b| {
-                        b.timestamp
-                            .cmp(&a.timestamp)
-                            .then_with(|| b.id.cmp(&a.id))
+                        b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id))
                     });
                 }
                 Effect::changed(changed)

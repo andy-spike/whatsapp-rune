@@ -16,13 +16,11 @@ pub async fn clear_chat(
     run_remote(&core, Some(client), &chat, "clear the chat", |client| {
         let chat = chat.clone();
         async move {
-            let options = ClearChatOptions::default().with_starred_messages(
-                if delete_starred {
-                    StarredMessages::Delete
-                } else {
-                    StarredMessages::Keep
-                },
-            );
+            let options = ClearChatOptions::default().with_starred_messages(if delete_starred {
+                StarredMessages::Delete
+            } else {
+                StarredMessages::Keep
+            });
             client
                 .chat_actions()
                 .clear_chat_with_options(&jid_of(chat.as_str())?, options, None)
@@ -136,14 +134,9 @@ pub async fn mark_audio_played(
     id: MessageId,
 ) {
     let chat = core.resolve_merged(&chat);
-    let Some(message) = core
-        .get_message(&chat, &id)
-        .filter(|m| {
-            !m.outgoing
-                && !m.deleted
-                && matches!(m.kind, MessageKind::Audio { ptt: true, .. })
-        })
-    else {
+    let Some(message) = core.get_message(&chat, &id).filter(|m| {
+        !m.outgoing && !m.deleted && matches!(m.kind, MessageKind::Audio { ptt: true, .. })
+    }) else {
         return;
     };
     let Some(client) = client else {
@@ -276,7 +269,12 @@ pub fn set_flags(
     sync_flags(core, client, chat, flags)
 }
 
-pub async fn sync_flags(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId, flags: ChatFlags) {
+pub async fn sync_flags(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    flags: ChatFlags,
+) {
     run_remote(&core, client, &chat, "sync the chat setting", |client| {
         let chat = chat.clone();
         async move {
@@ -361,10 +359,7 @@ pub fn set_favorite(
             .send_app_state_action(&whatsapp_rust::schemas::FAVORITES, &[], &value)
             .await
         {
-            core.error(
-                Some(chat),
-                format!("Could not sync favorites: {error}"),
-            );
+            core.error(Some(chat), format!("Could not sync favorites: {error}"));
         }
     }
 }
@@ -381,25 +376,19 @@ pub fn set_chat_locked(
         let Some(client) = client else {
             return;
         };
-        let result = run_remote(
-            &core,
-            Some(client),
-            &chat,
-            "sync the chat lock",
-            |client| {
-                let chat = chat.clone();
-                async move {
-                    let address = jid_of(chat.as_str())?;
-                    let actions = client.chat_actions();
-                    if locked {
-                        actions.lock_chat(&address).await
-                    } else {
-                        actions.unlock_chat(&address).await
-                    }
-                    .map_err(|error| error.to_string())
+        let result = run_remote(&core, Some(client), &chat, "sync the chat lock", |client| {
+            let chat = chat.clone();
+            async move {
+                let address = jid_of(chat.as_str())?;
+                let actions = client.chat_actions();
+                if locked {
+                    actions.lock_chat(&address).await
+                } else {
+                    actions.unlock_chat(&address).await
                 }
-            },
-        )
+                .map_err(|error| error.to_string())
+            }
+        })
         .await;
         let _ = result;
     }

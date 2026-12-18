@@ -24,18 +24,11 @@ pub(super) fn footer(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem) -> El
         f = f.child(icon(&glyphs::STAR_FILLED, 11.0).color(t.bubble_meta));
     }
     if msg.kept {
-        f = f.child(
-            text("kept")
-                .font(META.italic())
-                .color(t.bubble_meta),
-        );
+        f = f.child(text("kept").font(META.italic()).color(t.bubble_meta));
     }
     let count = s.comment_count(&msg.chat_id, &msg.id);
     let announcement = s.is_announcement_chat(&msg.chat_id);
-    if !msg.deleted
-        && !matches!(msg.kind, MessageKind::System(_))
-        && (announcement || count > 0)
-    {
+    if !msg.deleted && !matches!(msg.kind, MessageKind::System(_)) && (announcement || count > 0) {
         let label = match count {
             0 => "Comment".to_owned(),
             1 => "1 comment".to_owned(),
@@ -63,11 +56,7 @@ pub(super) fn footer(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem) -> El
                     s.open_comments(chat.clone(), id.clone());
                 })
                 .child(icon(&REPLY_ICON, 10.0).color(t.link))
-                .child(
-                    text(label)
-                        .font(typo::META_STRONG)
-                        .color(t.link),
-                ),
+                .child(text(label).font(typo::META_STRONG).color(t.link)),
         );
     }
     f = f.child(

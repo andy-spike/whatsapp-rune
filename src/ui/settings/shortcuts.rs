@@ -20,11 +20,10 @@ pub(super) fn shortcuts(t: &WhatsAppTheme) -> El {
                 .gap(16.0)
                 .center_y()
                 .child(
-                    el().w(168.0).shrink().a11y_hidden().child(
-                        text((*keys).to_owned())
-                            .font(typo::UI_STRONG)
-                            .color(t.text),
-                    ),
+                    el().w(168.0)
+                        .shrink()
+                        .a11y_hidden()
+                        .child(text((*keys).to_owned()).font(typo::UI_STRONG).color(t.text)),
                 )
                 .child(
                     text((*label).to_owned())

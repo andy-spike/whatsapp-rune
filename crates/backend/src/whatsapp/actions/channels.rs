@@ -80,8 +80,7 @@ pub fn channel_code_from_query(input: &str) -> Option<String> {
 
 pub fn valid_channel_invite_code(code: &str) -> Option<String> {
     let code = code.trim();
-    (!code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric()))
-        .then(|| code.to_owned())
+    (!code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric())).then(|| code.to_owned())
 }
 
 pub fn channel_jid(channel: &ChatId) -> Result<Jid, String> {
@@ -266,8 +265,8 @@ pub fn map_channel_post(
         .and_then(|addon| addon.reaction.as_ref())
         .map(|reaction| reaction.code.clone())
         .filter(|code| !code.is_empty());
-    let timestamp = i64::try_from(message.original_timestamp.unwrap_or(message.timestamp))
-        .unwrap_or(i64::MAX);
+    let timestamp =
+        i64::try_from(message.original_timestamp.unwrap_or(message.timestamp)).unwrap_or(i64::MAX);
     ChannelPost {
         server_id: message.server_id,
         message_id: message
@@ -424,12 +423,7 @@ pub async fn fetch_channel_posts(
     Ok(map_channel_posts(&messages, &addons))
 }
 
-pub async fn reload_channel_posts(
-    core: &Core,
-    client: &Client,
-    channel: &ChatId,
-    jid: &Jid,
-) {
+pub async fn reload_channel_posts(core: &Core, client: &Client, channel: &ChatId, jid: &Jid) {
     match fetch_channel_posts(client, jid, CHANNEL_PAGE_SIZE as u32, None).await {
         Ok(posts) => {
             core.set_channel_posts(channel, posts.clone());

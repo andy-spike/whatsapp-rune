@@ -175,7 +175,12 @@ pub fn patch_media_key_updates_every_downloadable_message_kind() {
     message.image_message = MessageField::some(wa::message::ImageMessage::default());
     assert!(patch_media_key(&mut message, &key));
     assert_eq!(
-        message.image_message.as_option().unwrap().media_key.as_deref(),
+        message
+            .image_message
+            .as_option()
+            .unwrap()
+            .media_key
+            .as_deref(),
         Some(&key[..])
     );
 
@@ -183,7 +188,12 @@ pub fn patch_media_key_updates_every_downloadable_message_kind() {
     message.video_message = MessageField::some(wa::message::VideoMessage::default());
     assert!(patch_media_key(&mut message, &key));
     assert_eq!(
-        message.video_message.as_option().unwrap().media_key.as_deref(),
+        message
+            .video_message
+            .as_option()
+            .unwrap()
+            .media_key
+            .as_deref(),
         Some(&key[..])
     );
 
@@ -191,7 +201,12 @@ pub fn patch_media_key_updates_every_downloadable_message_kind() {
     message.ptv_message = MessageField::some(wa::message::VideoMessage::default());
     assert!(patch_media_key(&mut message, &key));
     assert_eq!(
-        message.ptv_message.as_option().unwrap().media_key.as_deref(),
+        message
+            .ptv_message
+            .as_option()
+            .unwrap()
+            .media_key
+            .as_deref(),
         Some(&key[..])
     );
 
@@ -199,7 +214,12 @@ pub fn patch_media_key_updates_every_downloadable_message_kind() {
     message.audio_message = MessageField::some(wa::message::AudioMessage::default());
     assert!(patch_media_key(&mut message, &key));
     assert_eq!(
-        message.audio_message.as_option().unwrap().media_key.as_deref(),
+        message
+            .audio_message
+            .as_option()
+            .unwrap()
+            .media_key
+            .as_deref(),
         Some(&key[..])
     );
 
@@ -207,7 +227,12 @@ pub fn patch_media_key_updates_every_downloadable_message_kind() {
     message.document_message = MessageField::some(wa::message::DocumentMessage::default());
     assert!(patch_media_key(&mut message, &key));
     assert_eq!(
-        message.document_message.as_option().unwrap().media_key.as_deref(),
+        message
+            .document_message
+            .as_option()
+            .unwrap()
+            .media_key
+            .as_deref(),
         Some(&key[..])
     );
 
@@ -215,7 +240,12 @@ pub fn patch_media_key_updates_every_downloadable_message_kind() {
     message.sticker_message = MessageField::some(wa::message::StickerMessage::default());
     assert!(patch_media_key(&mut message, &key));
     assert_eq!(
-        message.sticker_message.as_option().unwrap().media_key.as_deref(),
+        message
+            .sticker_message
+            .as_option()
+            .unwrap()
+            .media_key
+            .as_deref(),
         Some(&key[..])
     );
 
@@ -268,9 +298,11 @@ pub fn patched_media_without_encrypted_hash_uses_reupload_params() {
     let mut message = wa::Message::default();
     message.image_message = MessageField::some(complete);
     let source = downloadable(&message).unwrap();
-    assert!(super::recovery::reupload_params_if_needed(source)
-        .unwrap()
-        .is_none());
+    assert!(
+        super::recovery::reupload_params_if_needed(source)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -279,11 +311,7 @@ pub async fn local_sibling_reuse_copies_verified_file_and_rejects_corrupted_sour
     let dir = TestDir::new();
     let (app, worker) = bridge::channel(None);
     let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
-    let core = Core::new(
-        store,
-        worker.sink(),
-        dir.path().join("media-cache"),
-    );
+    let core = Core::new(store, worker.sink(), dir.path().join("media-cache"));
     let chat = ChatId::new("15551230001@s.whatsapp.net");
     let bytes = b"verified sibling media bytes".to_vec();
     let expected = super::recovery::sha256_bytes(&bytes);
@@ -293,14 +321,10 @@ pub async fn local_sibling_reuse_copies_verified_file_and_rejects_corrupted_sour
     std::fs::write(&bad_source, b"corrupted sibling bytes").unwrap();
 
     let bad_dest = dir.path().join("bad-dest.bin");
-    assert!(
-        !super::recovery::verified_copy(&bad_source, &bad_dest, &expected).await
-    );
+    assert!(!super::recovery::verified_copy(&bad_source, &bad_dest, &expected).await);
     assert!(!bad_dest.exists());
     let good_dest = dir.path().join("good-dest.bin");
-    assert!(
-        super::recovery::verified_copy(&good_source, &good_dest, &expected).await
-    );
+    assert!(super::recovery::verified_copy(&good_source, &good_dest, &expected).await);
     assert_eq!(std::fs::read(&good_dest).unwrap(), bytes);
 
     let message = placeholder(&chat, "m1");
@@ -331,8 +355,14 @@ pub async fn local_sibling_reuse_copies_verified_file_and_rejects_corrupted_sour
         timestamp: 10,
     };
     assert!(
-        super::recovery::reuse_local_media(&core, &message, &expected, &[corrupted, healthy], &dest)
-            .await
+        super::recovery::reuse_local_media(
+            &core,
+            &message,
+            &expected,
+            &[corrupted, healthy],
+            &dest
+        )
+        .await
     );
     assert_eq!(tokio::fs::read(&dest).await.unwrap(), bytes);
     drop(app);
@@ -349,8 +379,7 @@ pub fn reupload_params_skip_stale_ciphertext_hash_and_keep_plaintext_integrity()
     let mut message = wa::Message::default();
     message.image_message = MessageField::some(image);
     let source = downloadable(&message).unwrap();
-    let params =
-        reupload_download_params(source, "/fresh".into(), &[9; 32]).unwrap();
+    let params = reupload_download_params(source, "/fresh".into(), &[9; 32]).unwrap();
     assert_eq!(params.direct_path(), Some("/fresh"));
     assert_eq!(params.media_key(), Some(&[9u8; 32][..]));
     assert_eq!(params.file_sha256(), Some(&[4u8; 32][..]));
@@ -440,10 +469,7 @@ pub async fn retry_placeholder_reports_offline_only_for_placeholders() {
     let mut text_message = placeholder(&chat, "text-1");
     text_message.kind = MessageKind::Text("hi".into());
     store
-        .upsert_messages(&[
-            placeholder(&chat, "placeholder-1"),
-            text_message,
-        ])
+        .upsert_messages(&[placeholder(&chat, "placeholder-1"), text_message])
         .unwrap();
 
     retry_placeholder(
@@ -462,13 +488,7 @@ pub async fn retry_placeholder_reports_offline_only_for_placeholders() {
                 && message.contains("Not connected to WhatsApp")
     )));
 
-    retry_placeholder(
-        core.clone(),
-        None,
-        chat.clone(),
-        MessageId::new("text-1"),
-    )
-    .await;
+    retry_placeholder(core.clone(), None, chat.clone(), MessageId::new("text-1")).await;
     let mut events = Vec::new();
     app.drain_events(&mut events);
     assert!(events.is_empty());
@@ -491,16 +511,17 @@ pub fn admin_revoke_target_uses_original_wire_sender_and_not_from_me() {
     assert!(!target.from_me);
     assert_eq!(target.chat.to_non_ad_string(), group.as_str());
     assert_eq!(
-        target.sender.as_ref().map(|sender| sender.to_non_ad_string()),
+        target
+            .sender
+            .as_ref()
+            .map(|sender| sender.to_non_ad_string()),
         Some("203040904720543@lid".to_owned())
     );
     let reference = target.as_ref().unwrap();
     assert!(!reference.from_me());
     assert!(reference.chat().is_group());
     assert_eq!(
-        reference
-            .sender()
-            .map(|sender| sender.to_non_ad_string()),
+        reference.sender().map(|sender| sender.to_non_ad_string()),
         Some("203040904720543@lid".to_owned())
     );
     assert_eq!(reference.id().as_str(), "m1");

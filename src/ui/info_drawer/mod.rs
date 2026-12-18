@@ -16,9 +16,7 @@ use crate::ui::group_admin;
 use crate::ui::labels::open_chat_labels;
 use crate::ui::menus::{set_archived, set_favorite, set_locked, set_muted, set_pinned};
 use crate::ui::sidebar::LABELS;
-use crate::ui::state::{
-    AppUiState, EditEvent, InfoDrawerEvent, LightboxState,
-};
+use crate::ui::state::{AppUiState, EditEvent, InfoDrawerEvent, LightboxState};
 use crate::ui::typo;
 use crate::ui::widgets::{
     Toggle, initials_of, open_external, photo_avatar, previewable_avatar, setting_row,
@@ -35,14 +33,8 @@ use media::*;
 use participants::*;
 use profile::*;
 
-pub use overlays::{
-    overlays,
-};
-pub use participants::{
-    Role,
-    participant_role,
-    sorted_participants,
-};
+pub use overlays::overlays;
+pub use participants::{Role, participant_role, sorted_participants};
 
 pub const DRAWER_WIDTH: f32 = 320.0;
 
@@ -92,15 +84,13 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
                 body = body.child(requests);
             }
         }
-    } else if let Some(about) = contact.and_then(|c| c.about.clone()).filter(|a| !a.trim().is_empty())
+    } else if let Some(about) = contact
+        .and_then(|c| c.about.clone())
+        .filter(|a| !a.trim().is_empty())
     {
         body = body.child(
             section(t, "info-about")
-                .child(
-                    text("About")
-                        .font(LABEL)
-                        .color(t.text_secondary),
-                )
+                .child(text("About").font(LABEL).color(t.text_secondary))
                 .child(
                     text(about)
                         .font(BODY)
@@ -116,9 +106,7 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
     if let Some(media) = shared_media(s, t, chat_id, width) {
         body = body.child(media);
     }
-    if !is_group
-        && let Some(groups) = common_groups(s, t, chat_id)
-    {
+    if !is_group && let Some(groups) = common_groups(s, t, chat_id) {
         body = body.child(groups);
     }
     body = body.child(quick_actions(s, t, chat_id));

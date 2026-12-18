@@ -3,8 +3,8 @@ use crate::domain::{
     ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary,
     ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaMeta,
     MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, OwnProfile,
-    PresenceState, PrivacySettings, ReceiptState, SearchHit, StatusAuthorGroup,
-    StickerEntry, UserId,
+    PresenceState, PrivacySettings, ReceiptState, SearchHit, StatusAuthorGroup, StickerEntry,
+    UserId,
 };
 
 #[derive(Clone, Debug, PartialEq)]

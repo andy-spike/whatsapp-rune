@@ -4,7 +4,9 @@ use super::*;
 pub enum ProfilePanelPhase {
     #[default]
     Closed,
-    Open { dirty: bool },
+    Open {
+        dirty: bool,
+    },
 }
 
 impl ProfilePanelPhase {
@@ -74,7 +76,9 @@ impl AppUiState {
     pub fn open_own_profile(&mut self) {
         let effect = self.profile.panel.step(ProfileEvent::Open);
         self.apply_effect(effect);
-        if self.profile.own_profile
+        if self
+            .profile
+            .own_profile
             .as_ref()
             .is_none_or(|profile| profile.about_expires_at.is_none())
         {
@@ -153,7 +157,6 @@ impl AppUiState {
         self.dispatch(UiCommand::RemoveOwnProfilePicture);
     }
 }
-
 
 pub struct ProfileState {
     pub own_profile: Option<OwnProfile>,

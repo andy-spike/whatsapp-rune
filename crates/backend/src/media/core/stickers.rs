@@ -20,8 +20,7 @@ pub struct StickerCatalog {
 }
 
 pub fn base64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = u32::from(chunk[0]);
@@ -255,7 +254,13 @@ impl StickerCatalog {
             (Some(w), Some(h)) => (Some(w), Some(h)),
             _ => webp_dimensions(&bytes).map_or((width, height), |(w, h)| (Some(w), Some(h))),
         };
-        self.record_sent(sticker_filehash(&bytes), path.to_path_buf(), timestamp, width, height)
+        self.record_sent(
+            sticker_filehash(&bytes),
+            path.to_path_buf(),
+            timestamp,
+            width,
+            height,
+        )
     }
 
     pub fn set_favorite(
@@ -317,9 +322,11 @@ impl StickerCatalog {
     }
 
     pub fn remove_recent(&mut self, filehash: &str, last_sent_ts: Option<i64>) -> bool {
-        let Some(index) = self.entries.iter().position(|entry| {
-            entry.filehash == filehash && entry.recent
-        }) else {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.filehash == filehash && entry.recent)
+        else {
             return false;
         };
         if let Some(cutoff) = last_sent_ts

@@ -144,10 +144,7 @@ pub fn transition_media_download(
 }
 
 impl MediaStatus {
-    pub fn transition(
-        self,
-        event: MediaDownloadEvent,
-    ) -> (Self, Vec<MediaDownloadEffect>) {
+    pub fn transition(self, event: MediaDownloadEvent) -> (Self, Vec<MediaDownloadEffect>) {
         transition_media_download(self, event)
     }
 }

@@ -12,7 +12,9 @@ struct DevStateSnapshot {
 }
 
 pub fn save_dev_state(s: &AppUiState) -> Vec<u8> {
-    let mut drafts: HashMap<String, String> = s.composer.drafts
+    let mut drafts: HashMap<String, String> = s
+        .composer
+        .drafts
         .iter()
         .map(|(k, v)| (k.as_str().to_owned(), v.clone()))
         .collect();
@@ -20,7 +22,10 @@ pub fn save_dev_state(s: &AppUiState) -> Vec<u8> {
         if s.composer.composer_draft.text.is_empty() {
             drafts.remove(active.as_str());
         } else {
-            drafts.insert(active.as_str().to_owned(), s.composer.composer_draft.text.clone());
+            drafts.insert(
+                active.as_str().to_owned(),
+                s.composer.composer_draft.text.clone(),
+            );
         }
     }
     let snapshot = DevStateSnapshot {
@@ -41,7 +46,10 @@ pub fn restore_dev_state(s: &mut AppUiState, bytes: Vec<u8>) {
     };
     s.chat_list.filter = snapshot.filter;
     if let Some(chat) = snapshot.active_chat {
-        let _ = s.chat.active_chat.step(ActiveChatEvent::Open(ChatId::new(chat)));
+        let _ = s
+            .chat
+            .active_chat
+            .step(ActiveChatEvent::Open(ChatId::new(chat)));
     } else {
         let _ = s.chat.active_chat.step(ActiveChatEvent::Close);
     }

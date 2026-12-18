@@ -4,7 +4,8 @@ use crate::whatsapp::{ingest, jid};
 #[test]
 fn call_log_sync_uses_from_me_for_direction_and_resolves_peer() {
     let rig = Rig::new();
-    rig.core.update_contact(ANA, Some("Ana Lovelace"), Some("Ana"));
+    rig.core
+        .update_contact(ANA, Some("Ana Lovelace"), Some("Ana"));
     rig.events();
     let own = "15559999999@s.whatsapp.net";
     let mut outgoing = call_proto_record(
@@ -18,10 +19,7 @@ fn call_log_sync_uses_from_me_for_direction_and_resolves_peer() {
         &[own, ANA],
     );
     outgoing.is_incoming = Some(true);
-    ingest::handle(
-        &rig.core,
-        &call_sync_event("call-out", own, true, outgoing),
-    );
+    ingest::handle(&rig.core, &call_sync_event("call-out", own, true, outgoing));
     let stored = rig.store.list_call_logs(10).unwrap();
     assert_eq!(stored.len(), 1);
     let record = &stored[0];
@@ -56,10 +54,7 @@ fn call_log_sync_uses_from_me_for_direction_and_resolves_peer() {
         &[ANA, own],
     );
     incoming.is_incoming = Some(false);
-    ingest::handle(
-        &rig.core,
-        &call_sync_event("call-in", ANA, false, incoming),
-    );
+    ingest::handle(&rig.core, &call_sync_event("call-in", ANA, false, incoming));
     let stored = rig.store.list_call_logs(10).unwrap();
     assert_eq!(stored.len(), 2);
     let record = stored
@@ -121,10 +116,7 @@ fn call_log_history_maps_direct_and_group_records() {
     assert_eq!(group.peer_name, "Design Team");
     assert_eq!(group.direction, CallDirection::Incoming);
     assert_eq!(group.duration_secs, Some(120));
-    assert_eq!(
-        group.participants,
-        vec![UserId::new(ANA), UserId::new(BOB)]
-    );
+    assert_eq!(group.participants, vec![UserId::new(ANA), UserId::new(BOB)]);
     let direct = stored
         .iter()
         .find(|record| record.call_id == "hist-direct")
@@ -225,9 +217,11 @@ fn incoming_call_alert_missed_and_ended_elsewhere_update_log_and_core() {
     );
     assert!(rig.core.get_incoming_call("ring-2").is_some());
     let events = rig.events();
-    assert!(!events
-        .iter()
-        .any(|event| matches!(event, BackendEvent::Notify(_))));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, BackendEvent::Notify(_)))
+    );
     let ended = whatsapp_rust::types::call::CallEndedElsewhere::new(
         jid::parse(ANA).unwrap(),
         "ring-2".into(),

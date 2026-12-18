@@ -85,7 +85,14 @@ pub async fn own_profile_mutations_guard_offline_and_validate_inputs() {
     let (core, store, app) = core_with_store();
     let path = std::env::temp_dir().join("wa-profile-offline.png");
     set_own_push_name(core.clone(), None, "New Name".into()).await;
-    set_own_text_status(core.clone(), None, "Status".into(), Some("✨".into()), Some(86_400)).await;
+    set_own_text_status(
+        core.clone(),
+        None,
+        "Status".into(),
+        Some("✨".into()),
+        Some(86_400),
+    )
+    .await;
     clear_own_text_status(core.clone(), None).await;
     set_own_profile_picture(core.clone(), None, path).await;
     remove_own_profile_picture(core.clone(), None).await;
@@ -107,12 +114,10 @@ pub async fn own_profile_mutations_guard_offline_and_validate_inputs() {
             && errors[0].contains("Not connected")
     );
     assert!(
-        errors[1].contains("Could not update your status")
-            && errors[1].contains("Not connected")
+        errors[1].contains("Could not update your status") && errors[1].contains("Not connected")
     );
     assert!(
-        errors[2].contains("Could not clear your status")
-            && errors[2].contains("Not connected")
+        errors[2].contains("Could not clear your status") && errors[2].contains("Not connected")
     );
     assert!(
         errors[3].contains("Could not change your profile photo")
@@ -125,11 +130,15 @@ pub async fn own_profile_mutations_guard_offline_and_validate_inputs() {
     assert!(errors[5].contains("Enter a display name"));
     assert!(errors[6].contains("Add some text or an emoji"));
     assert!(errors[7].contains("Status duration must be at least one second"));
-    assert!(events
-        .iter()
-        .all(|event| !matches!(event, BackendEvent::Toast { .. })));
-    assert!(events
-        .iter()
-        .all(|event| !matches!(event, BackendEvent::OwnProfileLoaded(_))));
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, BackendEvent::Toast { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, BackendEvent::OwnProfileLoaded(_)))
+    );
     assert!(store.list_contacts().unwrap().is_empty());
 }

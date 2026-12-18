@@ -144,7 +144,11 @@ pub(super) fn header(
             .label(format!("Disappearing messages: {human}"))
             .help(format!("Disappearing messages: {human}"))
             .child(icon(&glyphs::CLOCK, 13.0).color(t.text_secondary))
-            .child(text(ephemeral_label(secs)).font(PILL).color(t.text_secondary));
+            .child(
+                text(ephemeral_label(secs))
+                    .font(PILL)
+                    .color(t.text_secondary),
+            );
         bar = bar.child(indicator);
     }
     bar.child(voice_call).child(search).child(info_button)
@@ -217,12 +221,7 @@ pub(super) fn pinned_banner(
                         .font(typo::META_STRONG)
                         .color(t.accent),
                 )
-                .child(
-                    text(preview)
-                        .font(META)
-                        .color(t.text_secondary)
-                        .truncate(),
-                ),
+                .child(text(preview).font(META).color(t.text_secondary).truncate()),
         );
     let unpin_chat = chat_id.clone();
     let unpin_id = message_id.clone();

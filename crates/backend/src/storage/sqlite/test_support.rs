@@ -19,6 +19,7 @@ pub(super) fn chat(id: &str, ts: i64) -> ChatSummary {
         avatar_path: Some("/avatars/a.jpg".into()),
         initials: "T".into(),
         last_message_preview: "hi".into(),
+        last_mentions: Vec::new(),
         last_sender: None,
         last_media: None,
         last_message_ts: ts,
@@ -152,4 +153,3 @@ pub(super) fn call_record(call_id: &str, peer: &str, started_at: i64) -> CallRec
         participants: vec![UserId::new(peer)],
     }
 }
-

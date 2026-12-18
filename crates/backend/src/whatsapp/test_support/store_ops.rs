@@ -5,7 +5,7 @@ use crate::bridge;
 use crate::domain::*;
 use crate::storage::*;
 
-use super::store::{Data, MemStore};
+use super::store_data::{Data, MemStore};
 
 fn earliest_opt(existing: Option<i64>, next: Option<i64>) -> Option<i64> {
     match (existing, next) {
@@ -153,6 +153,7 @@ impl MemStore {
                 if old.last_message_ts > chat.last_message_ts {
                     chat.last_message_ts = old.last_message_ts;
                     chat.last_message_preview = old.last_message_preview.clone();
+                    chat.last_mentions = old.last_mentions.clone();
                     chat.last_message_outgoing = old.last_message_outgoing;
                     chat.last_receipt = old.last_receipt;
                 }
@@ -256,13 +257,16 @@ impl MemStore {
             return Ok(false);
         }
         let key = (chat.clone(), id.clone(), user.clone());
-        let entry = data.receipts.entry(key).or_insert_with(|| MessageReceiptEntry {
-            user_id: user.clone(),
-            user_name: None,
-            delivered_at: None,
-            read_at: None,
-            played_at: None,
-        });
+        let entry = data
+            .receipts
+            .entry(key)
+            .or_insert_with(|| MessageReceiptEntry {
+                user_id: user.clone(),
+                user_name: None,
+                delivered_at: None,
+                read_at: None,
+                played_at: None,
+            });
         match receipt {
             ReceiptState::Delivered => {
                 entry.delivered_at = earliest_opt(entry.delivered_at, Some(at));
@@ -338,16 +342,16 @@ impl MemStore {
             .filter(|m| m.starred && !m.deleted && chat.is_none_or(|c| &m.chat_id == c))
             .cloned()
             .collect();
-        list.sort_by(|a, b| {
-            b.timestamp
-                .cmp(&a.timestamp)
-                .then_with(|| b.id.cmp(&a.id))
-        });
+        list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
         list.truncate(limit);
         Ok(list)
     }
 
-    pub(crate) fn list_chat_gallery_impl(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>> {
+    pub(crate) fn list_chat_gallery_impl(
+        &self,
+        chat: &ChatId,
+        limit: usize,
+    ) -> Result<Vec<MessageItem>> {
         if limit == 0 {
             return Ok(Vec::new());
         }

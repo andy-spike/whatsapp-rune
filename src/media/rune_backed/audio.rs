@@ -89,11 +89,9 @@ fn resample_clip(clip: &AudioClip, speed: f32) -> Result<AudioClip> {
 
 fn open_player(clip: AudioClip, silent: bool) -> Result<AudioClipPlayer> {
     if silent {
-        AudioClipPlayer::open_silent(clip)
-            .map_err(|error| MediaError::Output(error.to_string()))
+        AudioClipPlayer::open_silent(clip).map_err(|error| MediaError::Output(error.to_string()))
     } else {
-        AudioClipPlayer::open(clip)
-            .map_err(|error| MediaError::Output(error.to_string()))
+        AudioClipPlayer::open(clip).map_err(|error| MediaError::Output(error.to_string()))
     }
 }
 

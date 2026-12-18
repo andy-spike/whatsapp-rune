@@ -24,9 +24,7 @@ pub fn incoming_meta(core: &Core, incoming: &IncomingCall) -> IncomingMeta {
             group_jid.is_some(),
         ),
         CallAction::OfferNotice {
-            is_video,
-            is_group,
-            ..
+            is_video, is_group, ..
         } => (None, *is_video, None, *is_group),
         _ => (None, false, None, false),
     };
@@ -366,10 +364,7 @@ pub fn call_log_history(core: &Core, history: &CallLogHistory) -> Vec<Signal> {
             .as_ref()
             .is_some_and(|creator| is_own_user(core, creator.as_str()))
     });
-    let fallback_ts = history
-        .timestamp
-        .map(|ts| ts.as_secs())
-        .unwrap_or_else(now);
+    let fallback_ts = history.timestamp.map(|ts| ts.as_secs()).unwrap_or_else(now);
     if let Some(call_id) = history.record.call_id.clone()
         && let Some(record) = call_record_from_proto(
             core,

@@ -83,8 +83,7 @@ impl WindowState {
                 Effect::changed(changed)
             }
             WindowEvent::HideAndBlur => {
-                let changed =
-                    self.visibility.is_visible() || self.focus.is_focused();
+                let changed = self.visibility.is_visible() || self.focus.is_focused();
                 self.visibility = WindowVisibility::Hidden;
                 self.focus = WindowFocus::Unfocused;
                 Effect::changed(changed)

@@ -10,8 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::domain::{
     AppSettings, CallRecord, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, GroupInfo,
-    MediaStatus, MessageCursor, MessageId, MessageItem, MessageReceiptEntry, Reaction, ReceiptState,
-    SearchHit, SearchMediaFilter, StatusItem, UserId,
+    MediaStatus, MessageCursor, MessageId, MessageItem, MessageReceiptEntry, Reaction,
+    ReceiptState, SearchHit, SearchMediaFilter, StatusItem, UserId,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -32,9 +32,15 @@ pub type Result<T> = std::result::Result<T, StorageError>;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PendingMutationKind {
-    Edit { body: String },
-    Revoke { admin: bool },
-    React { emoji: String },
+    Edit {
+        body: String,
+    },
+    Revoke {
+        admin: bool,
+    },
+    React {
+        emoji: String,
+    },
     PollVote {
         enc_payload: Vec<u8>,
         enc_iv: Vec<u8>,
@@ -134,7 +140,11 @@ pub trait ChatStore: Send + Sync {
     fn list_chats(&self, filter: ChatFilter) -> Result<Vec<ChatSummary>>;
     fn get_chat(&self, chat: &ChatId) -> Result<Option<ChatSummary>>;
     fn delete_chat(&self, chat: &ChatId) -> Result<bool>;
-    fn merge_chat_atomic(&self, from: &ChatId, into: &ChatId) -> Result<Option<(ChatSummary, bool)>>;
+    fn merge_chat_atomic(
+        &self,
+        from: &ChatId,
+        into: &ChatId,
+    ) -> Result<Option<(ChatSummary, bool)>>;
     fn clear_messages_before(
         &self,
         chat: &ChatId,
@@ -342,11 +352,7 @@ pub trait ChatStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<MessageItem>>;
     fn list_chat_gallery(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>>;
-    fn find_message_on_or_after(
-        &self,
-        chat: &ChatId,
-        timestamp: i64,
-    ) -> Result<Option<MessageId>>;
+    fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>>;
 
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()>;
     fn get_contact(&self, id: &UserId) -> Result<Option<ContactInfo>>;

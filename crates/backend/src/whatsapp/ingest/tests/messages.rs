@@ -380,7 +380,10 @@ fn announcement_comments_attach_to_parent_and_stay_out_of_main_timeline() {
     use whatsapp_rust::types::events::{BatchOrigin, InboundMessage, MessageBatch};
 
     let rig = Rig::new();
-    rig.receive(from("POST1", GROUP, ANA), wa::Message::text("Community post"));
+    rig.receive(
+        from("POST1", GROUP, ANA),
+        wa::Message::text("Community post"),
+    );
     let _ = rig.events();
     let source = MessageSource {
         chat: jid::parse(GROUP).unwrap(),
@@ -443,10 +446,11 @@ fn announcement_comments_attach_to_parent_and_stay_out_of_main_timeline() {
     );
     ingest::handle(&rig.core, &duplicate);
     assert_eq!(rig.core.comments(&chat, &parent).len(), 1);
-    assert!(!rig.events().iter().any(|event| matches!(
-        event,
-        BackendEvent::MessageCommentsLoaded { .. }
-    )));
+    assert!(
+        !rig.events()
+            .iter()
+            .any(|event| matches!(event, BackendEvent::MessageCommentsLoaded { .. }))
+    );
 }
 
 #[test]
@@ -479,10 +483,83 @@ fn live_media_messages_index_plaintext_sha256() {
 }
 
 #[test]
+fn chat_preview_tracks_latest_message_mentions_and_clears_when_deleted() {
+    let rig = Rig::new();
+    let mut context = wa::ContextInfo::default();
+    context.mentioned_jid = vec![ANA.into()];
+    let message = wa::Message::text_with_context("@15550001111 hi", context);
+    rig.receive(
+        Incoming {
+            id: "M-MENTION",
+            chat: GROUP,
+            sender: BOB,
+            sender_alt: None,
+            from_me: false,
+        },
+        message,
+    );
+    assert_eq!(
+        rig.chat(GROUP).last_mentions,
+        vec![Mention {
+            token: "15550001111".into(),
+            user: Some(UserId::new(ANA)),
+            wire: Some(ANA.into()),
+        }]
+    );
+    rig.receive(
+        Incoming {
+            id: "R-MENTION",
+            chat: GROUP,
+            sender: BOB,
+            sender_alt: None,
+            from_me: false,
+        },
+        revoke("M-MENTION"),
+    );
+    assert!(rig.chat(GROUP).last_mentions.is_empty());
+}
+
+#[test]
+fn load_chats_canonicalizes_lid_mentions() {
+    let rig = Rig::new();
+    let group = ChatId::new(GROUP);
+    let mut summary = rig.core.blank_chat(&group);
+    summary.last_message_preview = "@888000 hi".into();
+    summary.last_mentions = vec![Mention {
+        token: "888000".into(),
+        user: Some(UserId::new("888000@lid")),
+        wire: Some("888000@lid".into()),
+    }];
+    rig.store.upsert_chat(&summary).unwrap();
+    rig.core.learn(
+        &jid::parse("888000@lid").unwrap(),
+        &jid::parse(BOB).unwrap(),
+    );
+    let _ = rig.events();
+    rig.core.load_chats(ChatFilter::All);
+    let chats = rig.events().into_iter().find_map(|event| match event {
+        BackendEvent::ChatsLoaded { chats, .. } => Some(chats),
+        _ => None,
+    });
+    let loaded = chats.expect("chats loaded");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(
+        loaded[0].last_mentions,
+        vec![Mention {
+            token: "888000".into(),
+            user: Some(UserId::new(BOB)),
+            wire: Some("888000@lid".into()),
+        }]
+    );
+}
+
+#[test]
 fn incoming_mentions_resolve_lids_and_everyone() {
     let rig = Rig::new();
-    rig.core
-        .learn(&jid::parse("888000@lid").unwrap(), &jid::parse(BOB).unwrap());
+    rig.core.learn(
+        &jid::parse("888000@lid").unwrap(),
+        &jid::parse(BOB).unwrap(),
+    );
     let mut context = wa::ContextInfo::default();
     context.mentioned_jid = vec!["888000@lid".into(), ANA.into()];
     context.non_jid_mentions = Some(1);

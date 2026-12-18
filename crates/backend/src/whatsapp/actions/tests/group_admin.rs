@@ -5,11 +5,7 @@ use whatsapp_rust::{GroupMetadata, MemberAddMode, ParticipantType};
 pub fn core() -> (Arc<Core>, AppBridgeForTest) {
     let (app, worker) = crate::bridge::channel(None);
     let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
-    let core = Arc::new(Core::new(
-        store,
-        worker.sink(),
-        std::env::temp_dir(),
-    ));
+    let core = Arc::new(Core::new(store, worker.sink(), std::env::temp_dir()));
     (core, app)
 }
 
@@ -21,11 +17,20 @@ pub fn invite_codes_parse_from_links_queries_and_raw_codes() {
         ("https://chat.whatsapp.com/AbCdEfGh", "AbCdEfGh"),
         ("http://chat.whatsapp.com/AbCdEfGh", "AbCdEfGh"),
         ("chat.whatsapp.com/AbCdEfGh?mode=join", "AbCdEfGh"),
-        ("https://chat.whatsapp.com/AbCdEfGh?mode=...&utm_source=x", "AbCdEfGh"),
+        (
+            "https://chat.whatsapp.com/AbCdEfGh?mode=...&utm_source=x",
+            "AbCdEfGh",
+        ),
         ("https://chat.whatsapp.com/AbCdEfGh/", "AbCdEfGh"),
         ("https://chat.whatsapp.com/invite/AbCdEfGh", "AbCdEfGh"),
-        ("https://www.chat.whatsapp.com/invite/AbCdEfGh?x=1", "AbCdEfGh"),
-        ("https://web.whatsapp.com/accept?code=AbCdEfGh&other=1", "AbCdEfGh"),
+        (
+            "https://www.chat.whatsapp.com/invite/AbCdEfGh?x=1",
+            "AbCdEfGh",
+        ),
+        (
+            "https://web.whatsapp.com/accept?code=AbCdEfGh&other=1",
+            "AbCdEfGh",
+        ),
         ("whatsapp://chat/?code=AbCdEfGh", "AbCdEfGh"),
         ("whatsapp://chat?code=AbCdEfGh&extra=y", "AbCdEfGh"),
         ("  AbCdEfGh  ", "AbCdEfGh"),

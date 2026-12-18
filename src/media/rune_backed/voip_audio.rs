@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rune::{
-    AudioInputConfig, AudioInputStream, AudioOutput, AudioOutputError, AudioOutputSpec, SampleFormat,
+    AudioInputConfig, AudioInputStream, AudioOutput, AudioOutputError, AudioOutputSpec,
+    SampleFormat,
 };
 use whatsapp_rust::async_channel::{self, Receiver, Sender};
 
@@ -109,11 +110,14 @@ fn frame_rms(frame: &[i16]) -> f32 {
 }
 
 fn input_config() -> AudioInputConfig {
-    AudioInputConfig::new(VOIP_SAMPLE_RATE, 1)
-        .buffer_capacity_samples(VOIP_FRAME_SAMPLES * 4)
+    AudioInputConfig::new(VOIP_SAMPLE_RATE, 1).buffer_capacity_samples(VOIP_FRAME_SAMPLES * 4)
 }
 
-fn capture_frame(input: &AudioInputStream, muted: bool, level_bits: &AtomicU32) -> [i16; VOIP_FRAME_SAMPLES] {
+fn capture_frame(
+    input: &AudioInputStream,
+    muted: bool,
+    level_bits: &AtomicU32,
+) -> [i16; VOIP_FRAME_SAMPLES] {
     let mut frame = [0i16; VOIP_FRAME_SAMPLES];
     if muted {
         input.clear();
@@ -178,8 +182,7 @@ impl VoipAudioBridge {
         input: AudioInputStream,
         open_output: impl FnOnce(AudioOutputSpec) -> Result<AudioOutput, AudioOutputError>,
     ) -> Result<Self, VoipAudioError> {
-        let (playout_tx, playout_rx) =
-            async_channel::bounded::<Vec<i16>>(PLAYOUT_CHANNEL_CAPACITY);
+        let (playout_tx, playout_rx) = async_channel::bounded::<Vec<i16>>(PLAYOUT_CHANNEL_CAPACITY);
         let speaker_muted = Arc::new(AtomicBool::new(false));
         let jitter = Arc::new(Mutex::new(JitterBuffer::new(JITTER_CAPACITY_FRAMES)));
         let muted = speaker_muted.clone();
@@ -208,8 +211,7 @@ impl VoipAudioBridge {
         let output = open_output(spec)
             .map_err(|error| VoipAudioError::new(format!("speaker error: {error}")))?;
         output.play();
-        let (frames_tx, frames_rx) =
-            async_channel::bounded::<Vec<i16>>(SOURCE_CHANNEL_CAPACITY);
+        let (frames_tx, frames_rx) = async_channel::bounded::<Vec<i16>>(SOURCE_CHANNEL_CAPACITY);
         let mic_muted = Arc::new(AtomicBool::new(false));
         let mic_level = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let task = tokio::spawn(capture_loop(

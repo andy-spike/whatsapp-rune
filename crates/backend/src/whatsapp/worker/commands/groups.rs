@@ -24,16 +24,14 @@ impl Worker {
                 self.enqueue(actions::set_chat_locked(core, client, chat, locked));
             }
             UiCommand::LoadLabels => {
-                self.tasks
-                    .spawn(actions::load_labels(core, client));
+                self.tasks.spawn(actions::load_labels(core, client));
             }
             UiCommand::SaveLabel { id, name, color } => {
                 self.tasks
                     .spawn(actions::save_label(core, client, id, name, color));
             }
             UiCommand::DeleteLabel { id } => {
-                self.tasks
-                    .spawn(actions::delete_label(core, client, id));
+                self.tasks.spawn(actions::delete_label(core, client, id));
             }
             UiCommand::SetChatLabel {
                 chat,
@@ -136,8 +134,7 @@ impl Worker {
                 ));
             }
             UiCommand::LeaveGroup { chat } => {
-                self.tasks
-                    .spawn(actions::leave_group(core, client, chat));
+                self.tasks.spawn(actions::leave_group(core, client, chat));
             }
             UiCommand::FetchGroupInviteLink { chat, reset } => {
                 self.tasks
@@ -168,19 +165,21 @@ impl Worker {
                 self.tasks
                     .spawn(actions::fetch_group_join_requests(core, client, chat));
             }
-            UiCommand::HandleGroupJoinRequest { chat, user, approve } => {
+            UiCommand::HandleGroupJoinRequest {
+                chat,
+                user,
+                approve,
+            } => {
                 self.tasks.spawn(actions::handle_group_join_request(
                     core, client, chat, user, approve,
                 ));
             }
             UiCommand::LoadCommunities => {
-                self.tasks
-                    .spawn(actions::load_communities(core, client));
+                self.tasks.spawn(actions::load_communities(core, client));
             }
             UiCommand::LoadCommunitySubgroups { community } => {
-                self.tasks.spawn(actions::load_community_subgroups(
-                    core, client, community,
-                ));
+                self.tasks
+                    .spawn(actions::load_community_subgroups(core, client, community));
             }
             UiCommand::CreateCommunity {
                 name,
@@ -212,17 +211,26 @@ impl Worker {
                     participants,
                 ));
             }
-            UiCommand::LinkCommunitySubgroup { community, subgroup } => {
+            UiCommand::LinkCommunitySubgroup {
+                community,
+                subgroup,
+            } => {
                 self.tasks.spawn(actions::link_community_subgroup(
                     core, client, community, subgroup,
                 ));
             }
-            UiCommand::UnlinkCommunitySubgroup { community, subgroup } => {
+            UiCommand::UnlinkCommunitySubgroup {
+                community,
+                subgroup,
+            } => {
                 self.tasks.spawn(actions::unlink_community_subgroup(
                     core, client, community, subgroup,
                 ));
             }
-            UiCommand::JoinCommunitySubgroup { community, subgroup } => {
+            UiCommand::JoinCommunitySubgroup {
+                community,
+                subgroup,
+            } => {
                 self.tasks.spawn(actions::join_community_subgroup(
                     core, client, community, subgroup,
                 ));

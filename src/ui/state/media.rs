@@ -129,14 +129,14 @@ impl Default for InlineGifCache {
 
 impl InlineGifCache {
     pub(crate) fn animation_bytes(animation: &DecodedAnimation) -> usize {
-        animation
-            .frames
-            .iter()
-            .map(|frame| frame.rgba.len())
-            .sum()
+        animation.frames.iter().map(|frame| frame.rgba.len()).sum()
     }
 
-    pub(crate) fn touch(entries: &mut VecDeque<((ChatId, MessageId), InlineGifEntry)>, chat: &ChatId, message_id: &MessageId) -> Option<InlineGifEntry> {
+    pub(crate) fn touch(
+        entries: &mut VecDeque<((ChatId, MessageId), InlineGifEntry)>,
+        chat: &ChatId,
+        message_id: &MessageId,
+    ) -> Option<InlineGifEntry> {
         let index = entries
             .iter()
             .position(|((c, m), _)| c == chat && m == message_id)?;
@@ -153,7 +153,9 @@ impl InlineGifCache {
         let mut inner = self.inner.borrow_mut();
         let added = Self::animation_bytes(&animation);
         if let Some(old) = Self::touch(&mut inner.entries, &chat_id, &message_id) {
-            inner.bytes = inner.bytes.saturating_sub(Self::animation_bytes(&old.animation));
+            inner.bytes = inner
+                .bytes
+                .saturating_sub(Self::animation_bytes(&old.animation));
         }
         while !inner.entries.is_empty()
             && (inner.entries.len() >= INLINE_GIF_CACHE_ENTRIES
@@ -187,7 +189,9 @@ impl InlineGifCache {
         let mut inner = self.inner.borrow_mut();
         let entry = Self::touch(&mut inner.entries, chat_id, message_id)?;
         let animation = entry.animation.clone();
-        inner.entries.push_back(((chat_id.clone(), message_id.clone()), entry));
+        inner
+            .entries
+            .push_back(((chat_id.clone(), message_id.clone()), entry));
         Some(animation)
     }
 
@@ -467,7 +471,6 @@ impl AppUiState {
         self.apply_effect(effect);
     }
 }
-
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Default)]
@@ -780,4 +783,3 @@ pub struct MediaState {
     pub video_waker: Option<Waker>,
     pub auto_retried_media: HashSet<(ChatId, MessageId)>,
 }
-

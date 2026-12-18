@@ -35,8 +35,19 @@ pub(super) fn contact_checklist_row(
     let mark = el()
         .size(18.0, 18.0)
         .radius(5.0)
-        .border(1.5, if selected { t.accent } else { t.text.alpha(0.28) })
-        .fill(if selected { t.accent } else { t.accent.alpha(0.0) })
+        .border(
+            1.5,
+            if selected {
+                t.accent
+            } else {
+                t.text.alpha(0.28)
+            },
+        )
+        .fill(if selected {
+            t.accent
+        } else {
+            t.accent.alpha(0.0)
+        })
         .center()
         .child(
             icon(&glyphs::CHECK, 12.0)
@@ -93,14 +104,11 @@ pub(super) fn checklist_list(
     let mut list = col().w_full().gap(2.0).pb(4.0);
     if contacts.is_empty() {
         list = list.child(
-            el().w_full()
-                .py(28.0)
-                .center()
-                .child(
-                    text("No contacts found")
-                        .font(typo::UI)
-                        .color(t.text_secondary),
-                ),
+            el().w_full().py(28.0).center().child(
+                text("No contacts found")
+                    .font(typo::UI)
+                    .color(t.text_secondary),
+            ),
         );
     } else {
         for contact in contacts {

@@ -359,7 +359,15 @@ pub async fn recover_media_once(
     }
     persist_raw(core, chat, &message.id, raw);
     let mut last_error = match download_params(
-        core, client, chat, &message.id, media, path, &params, cap, timeout,
+        core,
+        client,
+        chat,
+        &message.id,
+        media,
+        path,
+        &params,
+        cap,
+        timeout,
     )
     .await
     {
@@ -383,7 +391,15 @@ pub async fn recover_media_once(
         ) {
             Ok(fallback) => {
                 match download_params(
-                    core, client, chat, &message.id, media, path, &fallback, cap, timeout,
+                    core,
+                    client,
+                    chat,
+                    &message.id,
+                    media,
+                    path,
+                    &fallback,
+                    cap,
+                    timeout,
                 )
                 .await
                 {

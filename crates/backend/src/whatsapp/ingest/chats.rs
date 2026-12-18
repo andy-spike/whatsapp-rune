@@ -40,6 +40,7 @@ pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_s
     } else {
         summary.last_message_ts = 0;
         summary.last_message_preview.clear();
+        summary.last_mentions.clear();
         summary.last_sender = None;
         summary.last_media = None;
         summary.last_message_outgoing = false;

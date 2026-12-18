@@ -1,14 +1,16 @@
 use super::*;
 
 pub fn is_own_participant(s: &AppUiState, participant: &GroupParticipant) -> bool {
-    s.session.own_user_id
+    s.session
+        .own_user_id
         .as_ref()
         .is_some_and(|own| own == &participant.id)
         || participant.name.as_deref() == Some("You")
 }
 
 pub fn is_group_admin(s: &AppUiState, group: &GroupInfo) -> bool {
-    if s.session.own_user_id
+    if s.session
+        .own_user_id
         .as_ref()
         .is_some_and(|own| group.owner.as_ref() == Some(own))
     {
@@ -58,7 +60,10 @@ pub fn selectable_contacts<'a>(
         .collect()
 }
 
-pub(super) fn ordered_selected(contacts: &[ContactInfo], selected: &HashSet<UserId>) -> Vec<UserId> {
+pub(super) fn ordered_selected(
+    contacts: &[ContactInfo],
+    selected: &HashSet<UserId>,
+) -> Vec<UserId> {
     let mut users: Vec<UserId> = contacts
         .iter()
         .filter(|contact| selected.contains(&contact.id))
@@ -140,7 +145,11 @@ pub fn apply_participant_action(
     }
 }
 
-pub(super) fn update_cached_group(s: &mut AppUiState, chat: &ChatId, change: impl FnOnce(&mut GroupInfo)) {
+pub(super) fn update_cached_group(
+    s: &mut AppUiState,
+    chat: &ChatId,
+    change: impl FnOnce(&mut GroupInfo),
+) {
     if let Some(group) = s.groups.group_info.get_mut(chat) {
         change(group);
     }

@@ -68,9 +68,7 @@ pub(super) fn transition(
                 StagingColumn::Notification => {
                     (StagingPayload::Staged(hash), StagingPayload::Empty)
                 }
-                StagingColumn::Chunk => {
-                    (StagingPayload::Empty, StagingPayload::Staged(hash))
-                }
+                StagingColumn::Chunk => (StagingPayload::Empty, StagingPayload::Staged(hash)),
             };
             Ok((
                 StagingState::Row {
@@ -332,7 +330,9 @@ pub(super) fn mark_staged_history_ingested_by_key(
     })
 }
 
-pub(super) fn list_pending_staged_history_chunks(store: &SqliteChatStore) -> Result<Vec<StagedHistoryChunk>> {
+pub(super) fn list_pending_staged_history_chunks(
+    store: &SqliteChatStore,
+) -> Result<Vec<StagedHistoryChunk>> {
     let conn = store.conn();
     let mut stmt = conn.prepare_cached(
         "SELECT chat, sender, id, sync_type, chunk_order, progress, session_id, compressed

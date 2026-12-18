@@ -4,9 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::schema::MESSAGE_COLUMNS;
 use super::sql::{from_json_opt, query_rows, sql_limit};
-use crate::domain::{
-    ChatId, MessageCursor, MessageId, MessageItem, MessageKind, Reaction, UserId,
-};
+use crate::domain::{ChatId, MessageCursor, MessageId, MessageItem, MessageKind, Reaction, UserId};
 use crate::storage::Result;
 
 pub(super) fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
@@ -151,7 +149,11 @@ pub(super) fn update_message_timestamp_in_tx(
     Ok(updated > 0)
 }
 
-pub(super) fn mark_deleted_in_tx(tx: &Transaction<'_>, chat: &ChatId, id: &MessageId) -> Result<bool> {
+pub(super) fn mark_deleted_in_tx(
+    tx: &Transaction<'_>,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<bool> {
     let row_id: Option<i64> = tx
         .query_row(
             "UPDATE messages SET deleted = 1 WHERE chat_id = ?1 AND id = ?2 RETURNING row_id",
@@ -165,7 +167,11 @@ pub(super) fn mark_deleted_in_tx(tx: &Transaction<'_>, chat: &ChatId, id: &Messa
     Ok(row_id.is_some())
 }
 
-pub(super) fn read_message(conn: &Connection, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>> {
+pub(super) fn read_message(
+    conn: &Connection,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<Option<MessageItem>> {
     let sql = format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 AND id = ?2");
     Ok(query_messages(conn, &sql, [&chat.0, &id.0])?.pop())
 }

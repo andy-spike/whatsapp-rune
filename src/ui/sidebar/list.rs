@@ -4,8 +4,14 @@ pub fn visible_chat_indices(s: &AppUiState) -> Vec<usize> {
     let mut order: Vec<usize> = (0..s.chat_list.chats.len())
         .filter(|&i| s.chat_list.filter.matches(&s.chat_list.chats[i]))
         .collect();
-    if !order.is_sorted_by(|&a, &b| s.chat_list.chats[a].sort_key() <= s.chat_list.chats[b].sort_key()) {
-        order.sort_by(|&a, &b| s.chat_list.chats[a].sort_key().cmp(&s.chat_list.chats[b].sort_key()));
+    if !order
+        .is_sorted_by(|&a, &b| s.chat_list.chats[a].sort_key() <= s.chat_list.chats[b].sort_key())
+    {
+        order.sort_by(|&a, &b| {
+            s.chat_list.chats[a]
+                .sort_key()
+                .cmp(&s.chat_list.chats[b].sort_key())
+        });
     }
     order
 }
@@ -72,7 +78,10 @@ pub(super) fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
                             None => Cow::Owned(format!("chat-missing-{i}")),
                         }
                     },
-                    move |s: &AppUiState, i| match order.get(i).and_then(|&idx| s.chat_list.chats.get(idx)) {
+                    move |s: &AppUiState, i| match order
+                        .get(i)
+                        .and_then(|&idx| s.chat_list.chats.get(idx))
+                    {
                         Some(chat) => {
                             let row_key = chat_row_key(chat);
                             let row_version = chat_row_version(s, chat, theme, scale, now);
@@ -99,7 +108,11 @@ fn chat_row_version(
     chat.title.hash(&mut h);
     chat.initials.hash(&mut h);
     chat.avatar_path.hash(&mut h);
-    chat.last_message_preview.hash(&mut h);
+    if chat.last_mentions.is_empty() {
+        chat.last_message_preview.hash(&mut h);
+    } else {
+        format_chat_preview(s, chat).hash(&mut h);
+    }
     chat.last_sender.hash(&mut h);
     chat.last_media.hash(&mut h);
     chat.last_message_ts.hash(&mut h);
@@ -181,11 +194,7 @@ fn loading_chat_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
                             .build(&t.kit),
                     ),
                 )
-                .child(
-                    text(status)
-                        .font(typo::UI_STRONG)
-                        .color(t.text_secondary),
-                ),
+                .child(text(status).font(typo::UI_STRONG).color(t.text_secondary)),
         );
     for (i, (name_w, msg_w)) in widths.into_iter().enumerate() {
         list = list.child(
@@ -292,25 +301,22 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
     } else {
         t.text_secondary
     };
-    let mut top = row()
-        .w_full()
-        .min_w(0.0)
-        .gap(8.0)
-        .center_y()
-        .child(
-            text(phone_display(&chat.title))
-                .font(if unread {
-                    typo::ROW_TITLE_UNREAD
-                } else {
-                    typo::ROW_TITLE
-                })
-                .color(t.text)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .truncate(),
-        );
-    for label in s.labels.items
+    let mut top = row().w_full().min_w(0.0).gap(8.0).center_y().child(
+        text(phone_display(&chat.title))
+            .font(if unread {
+                typo::ROW_TITLE_UNREAD
+            } else {
+                typo::ROW_TITLE
+            })
+            .color(t.text)
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .truncate(),
+    );
+    for label in s
+        .labels
+        .items
         .iter()
         .filter(|label| chat.label_ids.contains(&label.id))
         .take(3)
@@ -343,7 +349,8 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
         (!s.composer.is_editing() && !s.composer.composer_draft.text.trim().is_empty())
             .then_some(s.composer.composer_draft.text.as_str())
     } else {
-        s.composer.drafts
+        s.composer
+            .drafts
             .get(&chat.id)
             .map(String::as_str)
             .filter(|d| !d.trim().is_empty())
@@ -397,7 +404,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
             bottom = bottom.child(icon(media_glyph(media), 15.0).color(t.text_secondary));
         }
         bottom = bottom.child(
-            text(chat.last_message_preview.clone())
+            text(format_chat_preview(s, chat))
                 .font(typo::UI)
                 .color(t.text_secondary)
                 .grow(1.0)
@@ -458,10 +465,13 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
             s.select_chat(id.clone());
         })
         .on_secondary_press(move |s: &mut AppUiState, at: PointerPress, _tx| {
-            let _ = s.dialogs.context_menu.step(DialogEvent::Open(ContextMenuState {
-                target: ContextMenuTarget::Chat(menu_id.clone()),
-                at,
-            }));
+            let _ = s
+                .dialogs
+                .context_menu
+                .step(DialogEvent::Open(ContextMenuState {
+                    target: ContextMenuTarget::Chat(menu_id.clone()),
+                    at,
+                }));
         })
 }
 

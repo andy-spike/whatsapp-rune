@@ -109,7 +109,11 @@ fn emoji_picker_panel(s: &AppUiState, t: &WhatsAppTheme, target: EmojiPickerTarg
         .child(emoji_picker_content(s, t, target))
 }
 
-pub(super) fn emoji_picker_content(s: &AppUiState, t: &WhatsAppTheme, target: EmojiPickerTarget) -> El {
+pub(super) fn emoji_picker_content(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    target: EmojiPickerTarget,
+) -> El {
     let prefix = emoji_prefix(target);
     let search = TextInput::new(emoji_search_field(s, target))
         .placeholder("Search emoji")
@@ -233,12 +237,7 @@ fn emoji_list(query: &str, category: usize) -> Vec<&'static emojis::Emoji> {
     }
 }
 
-fn emoji_grid(
-    query: &str,
-    category: usize,
-    t: &WhatsAppTheme,
-    target: EmojiPickerTarget,
-) -> El {
+fn emoji_grid(query: &str, category: usize, t: &WhatsAppTheme, target: EmojiPickerTarget) -> El {
     let list = emoji_list(query, category);
     if list.is_empty() {
         return row().w_full().px(6.0).child(

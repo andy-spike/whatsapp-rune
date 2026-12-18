@@ -5,7 +5,10 @@ use super::sql::to_json;
 use crate::domain::{ChatId, MessageId, UserId};
 use crate::storage::{PendingMutation, PendingMutationKind, Result};
 
-pub(super) fn save_pending_mutation(store: &SqliteChatStore, mutation: &PendingMutation) -> Result<()> {
+pub(super) fn save_pending_mutation(
+    store: &SqliteChatStore,
+    mutation: &PendingMutation,
+) -> Result<()> {
     let kind_json = to_json(&mutation.kind)?;
     store.with_tx(|tx| {
         let exists = tx
@@ -82,7 +85,10 @@ pub(super) fn take_pending_mutations(
     })
 }
 
-pub(super) fn prune_pending_mutations_before(store: &SqliteChatStore, cutoff_ts: i64) -> Result<usize> {
+pub(super) fn prune_pending_mutations_before(
+    store: &SqliteChatStore,
+    cutoff_ts: i64,
+) -> Result<usize> {
     let deleted = store.conn().execute(
         "DELETE FROM pending_mutations WHERE timestamp > 0 AND timestamp < ?1",
         [cutoff_ts],

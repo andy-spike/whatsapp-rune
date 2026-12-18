@@ -169,10 +169,8 @@ pub(super) fn install_active(
     let pump_handle = handle.clone();
     {
         let mut inner_guard = lock_voip(inner);
-        let (next, effects) = step_call_slot(
-            inner_guard.slot.phase(),
-            CallSlotEvent::Install { seq },
-        );
+        let (next, effects) =
+            step_call_slot(inner_guard.slot.phase(), CallSlotEvent::Install { seq });
         if !matches!(next, CallSlotState::Active { seq: active } if active == seq)
             || !effects
                 .iter()
@@ -251,12 +249,9 @@ pub(super) fn sync_call_phase(
     inner: &Arc<Mutex<VoipInner>>,
     core: &Arc<Core>,
 ) {
-    if let Some(state) = apply_phase_event(
-        inner,
-        seq,
-        CallPhaseEvent::Remote(handle.phase()),
-        now(),
-    ) {
+    if let Some(state) =
+        apply_phase_event(inner, seq, CallPhaseEvent::Remote(handle.phase()), now())
+    {
         core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
     }
 }
@@ -269,7 +264,8 @@ pub(super) fn apply_call_event(
 ) {
     match event {
         CallEvent::MediaConnected => {
-            if let Some(state) = apply_phase_event(inner, seq, CallPhaseEvent::MediaConnected, now())
+            if let Some(state) =
+                apply_phase_event(inner, seq, CallPhaseEvent::MediaConnected, now())
             {
                 core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
             }

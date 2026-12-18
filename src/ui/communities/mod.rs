@@ -1,7 +1,5 @@
 use rune::{Cursor, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
-use rune_kit::{
-    Button, ButtonVariant, Dialog, ScrollBar, Spinner, TextArea, TextInput, glyphs,
-};
+use rune_kit::{Button, ButtonVariant, Dialog, ScrollBar, Spinner, TextArea, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
 use crate::domain::{ChatId, ChatKind, CommunitySubgroup, CommunitySummary};
@@ -22,16 +20,9 @@ mod sidebar;
 use comments::*;
 use helpers::*;
 
-pub use detail::{
-    community_detail_view,
-};
-pub use overlays::{
-    overlays,
-    close_topmost_overlay,
-};
-pub use sidebar::{
-    communities_sidebar_view,
-};
+pub use detail::community_detail_view;
+pub use overlays::{close_topmost_overlay, overlays};
+pub use sidebar::communities_sidebar_view;
 
 static COMMUNITY_ICON: Icon = Icon {
     name: "wa-community",

@@ -98,7 +98,10 @@ fn replay_read_self(core: &Core, chat: &ChatId, target: &MessageId) {
     core.record_read_inclusive(chat, message.timestamp);
     core.checked(core.store.mark_incoming_read_up_to(chat, message.timestamp));
     let remaining = core
-        .checked(core.store.count_unread_incoming_after(chat, message.timestamp))
+        .checked(
+            core.store
+                .count_unread_incoming_after(chat, message.timestamp),
+        )
         .unwrap_or(0);
     core.update_chat(chat, |summary| {
         if remaining < summary.unread_count {
@@ -160,7 +163,14 @@ pub fn edit(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, bod
     }
 }
 
-pub fn revoke(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, admin: bool, ts: i64) {
+pub fn revoke(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    admin: bool,
+    ts: i64,
+) {
     let Some(original) = core.get_message(chat, target) else {
         stage_pending_mutation(
             core,
@@ -180,13 +190,7 @@ pub fn revoke(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, a
     }
 }
 
-pub fn pin_changed(
-    core: &Core,
-    chat: &ChatId,
-    target: &MessageId,
-    pin: bool,
-    duration_secs: u32,
-) {
+pub fn pin_changed(core: &Core, chat: &ChatId, target: &MessageId, pin: bool, duration_secs: u32) {
     if pin {
         let secs = if duration_secs == 0 {
             convert::DEFAULT_PIN_DURATION_SECS
@@ -206,7 +210,14 @@ pub fn keep_changed(core: &Core, chat: &ChatId, target: &MessageId, keep: bool) 
     }
 }
 
-pub fn react(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, emoji: String, ts: i64) {
+pub fn react(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    emoji: String,
+    ts: i64,
+) {
     if core.get_message(chat, target).is_none() {
         stage_pending_mutation(
             core,

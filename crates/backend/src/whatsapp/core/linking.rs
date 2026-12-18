@@ -34,22 +34,13 @@ pub enum LinkingPhase {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkingEvent {
-    QrCode {
-        data: String,
-        expires_at: i64,
-    },
+    QrCode { data: String, expires_at: i64 },
     RequestCode,
     CodeStarted,
     CodeAbandoned,
-    CodeIssued {
-        code: String,
-    },
-    PromptCode {
-        code: String,
-    },
-    CodeFailed {
-        already_linked: bool,
-    },
+    CodeIssued { code: String },
+    PromptCode { code: String },
+    CodeFailed { already_linked: bool },
     CancelCode,
     SessionEnded,
     Reset,
@@ -176,10 +167,7 @@ pub fn step_linking(
                 },
                 vec![LinkingEffect::CodeReserved],
             ),
-            LinkingPhase::Qr {
-                data,
-                expires_at,
-            } => (
+            LinkingPhase::Qr { data, expires_at } => (
                 LinkingPhase::CodePreparing {
                     pending_qr: Some((data, expires_at)),
                     visibility: QrVisibility::Visible,

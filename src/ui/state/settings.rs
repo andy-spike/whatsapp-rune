@@ -54,7 +54,9 @@ impl DeleteStarredChoice {
 pub enum SettingsDrawerPhase {
     #[default]
     Closed,
-    Open { synced: bool },
+    Open {
+        synced: bool,
+    },
 }
 
 impl SettingsDrawerPhase {
@@ -205,18 +207,12 @@ impl SettingsUiState {
                 self.privacy.default_disappearing_secs = secs;
                 Effect::changed(true).command(UiCommand::SetDefaultDisappearingTimer { secs })
             }
-            SettingsEvent::RequestLogout => {
-                self.confirm_logout.step(ConfirmEvent::Request)
-            }
-            SettingsEvent::CancelLogout => {
-                self.confirm_logout.step(ConfirmEvent::Cancel)
-            }
+            SettingsEvent::RequestLogout => self.confirm_logout.step(ConfirmEvent::Request),
+            SettingsEvent::CancelLogout => self.confirm_logout.step(ConfirmEvent::Cancel),
             SettingsEvent::RequestDeleteChat(chat) => {
                 self.confirm_delete_chat.step(DialogEvent::Open(chat))
             }
-            SettingsEvent::CancelDeleteChat => {
-                self.confirm_delete_chat.step(DialogEvent::Close)
-            }
+            SettingsEvent::CancelDeleteChat => self.confirm_delete_chat.step(DialogEvent::Close),
             SettingsEvent::RequestClearChat(chat) => {
                 self.confirm_clear_chat.step(DialogEvent::Open(chat));
                 self.clear_chat_delete_starred = DeleteStarredChoice::Keep;
@@ -232,22 +228,18 @@ impl SettingsUiState {
                 self.clear_chat_delete_starred = self.clear_chat_delete_starred.toggle();
                 Effect::changed(true)
             }
-            SettingsEvent::RequestDeleteForEveryone(chat, message_id) => {
-                self.confirm_delete_for_everyone
-                    .step(DialogEvent::Open((chat, message_id)))
-            }
+            SettingsEvent::RequestDeleteForEveryone(chat, message_id) => self
+                .confirm_delete_for_everyone
+                .step(DialogEvent::Open((chat, message_id))),
             SettingsEvent::CancelDeleteForEveryone => {
-                self.confirm_delete_for_everyone
-                    .step(DialogEvent::Close)
+                self.confirm_delete_for_everyone.step(DialogEvent::Close)
             }
-            SettingsEvent::RequestBulkDelete(chat, ids) => {
-                self.confirm_bulk_delete_for_everyone
-                    .step(DialogEvent::Open((chat, ids)))
-            }
-            SettingsEvent::CancelBulkDelete => {
-                self.confirm_bulk_delete_for_everyone
-                    .step(DialogEvent::Close)
-            }
+            SettingsEvent::RequestBulkDelete(chat, ids) => self
+                .confirm_bulk_delete_for_everyone
+                .step(DialogEvent::Open((chat, ids))),
+            SettingsEvent::CancelBulkDelete => self
+                .confirm_bulk_delete_for_everyone
+                .step(DialogEvent::Close),
         }
     }
 }

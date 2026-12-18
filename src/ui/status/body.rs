@@ -37,16 +37,7 @@ pub(super) fn status_body(
             media,
             duration_secs,
             ..
-        } => status_video_body(
-            s,
-            t,
-            &item.id,
-            media,
-            *duration_secs,
-            body_w,
-            body_h,
-            scale,
-        ),
+        } => status_video_body(s, t, &item.id, media, *duration_secs, body_w, body_h, scale),
     }
 }
 
@@ -55,7 +46,8 @@ pub(super) fn ready_media_path(s: &AppUiState, media: &MediaMeta) -> Option<std:
         return None;
     }
     let path = media.local_path.as_ref()?;
-    (s.runtime.image_cache.is_some() || s.runtime.bridge.is_none() || path.is_file()).then(|| path.clone())
+    (s.runtime.image_cache.is_some() || s.runtime.bridge.is_none() || path.is_file())
+        .then(|| path.clone())
 }
 
 pub(super) fn status_image_body(
@@ -99,9 +91,13 @@ pub(super) fn status_image_body(
                         .font(typo::UI)
                         .color(Color::WHITE.alpha(0.8)),
                 )
-                .child(glass_button("status-download", "Retry download", move |s| {
-                    retry_status_media(s, retry_id.clone());
-                })),
+                .child(glass_button(
+                    "status-download",
+                    "Retry download",
+                    move |s| {
+                        retry_status_media(s, retry_id.clone());
+                    },
+                )),
             MediaStatus::Unavailable => frame
                 .gap(10.0)
                 .child(icon(&IMAGE_ICON, 38.0).color(Color::WHITE.alpha(0.45)))
@@ -110,9 +106,13 @@ pub(super) fn status_image_body(
                         .font(typo::UI)
                         .color(Color::WHITE.alpha(0.65)),
                 )
-                .child(glass_button("status-download", "Retry download", move |s| {
-                    retry_status_media(s, retry_id.clone());
-                })),
+                .child(glass_button(
+                    "status-download",
+                    "Retry download",
+                    move |s| {
+                        retry_status_media(s, retry_id.clone());
+                    },
+                )),
             _ => frame
                 .gap(10.0)
                 .child(Spinner::new().size(22.0).color(Color::WHITE).build(&t.kit))
@@ -121,9 +121,13 @@ pub(super) fn status_image_body(
                         .font(typo::UI)
                         .color(Color::WHITE.alpha(0.8)),
                 )
-                .child(glass_button("status-download", "Download photo", move |s| {
-                    retry_status_media(s, retry_id.clone());
-                })),
+                .child(glass_button(
+                    "status-download",
+                    "Download photo",
+                    move |s| {
+                        retry_status_media(s, retry_id.clone());
+                    },
+                )),
         };
     } else {
         frame = frame.child(icon(&IMAGE_ICON, 38.0).color(Color::WHITE.alpha(0.6)));
@@ -155,7 +159,10 @@ pub(super) fn status_video_body(
         .as_ref()
         .or(media.local_path.as_ref())
         .and_then(|path| {
-            if media.thumbnail_path.as_ref() == Some(path) || path.is_file() || s.runtime.image_cache.is_some() {
+            if media.thumbnail_path.as_ref() == Some(path)
+                || path.is_file()
+                || s.runtime.image_cache.is_some()
+            {
                 crate::ui::media::load_image_scaled(s, path, body_w, scale)
             } else {
                 None
@@ -197,11 +204,12 @@ pub(super) fn status_video_body(
     let ready = ready_media_path(s, media);
     if let Some(path) = ready {
         frame = frame.child(
-            el().pin(None, Some(10.0), Some(10.0), None).child(glass_button(
-                "status-open-external",
-                "Open externally",
-                move |s: &mut AppUiState| open_external(s, &path),
-            )),
+            el().pin(None, Some(10.0), Some(10.0), None)
+                .child(glass_button(
+                    "status-open-external",
+                    "Open externally",
+                    move |s: &mut AppUiState| open_external(s, &path),
+                )),
         );
     } else if matches!(media.status, MediaStatus::Unavailable) {
         let retry_id = id.clone();
@@ -214,29 +222,29 @@ pub(super) fn status_video_body(
                 ),
             )
             .child(
-                el().pin(None, Some(10.0), Some(10.0), None).child(glass_button(
-                    "status-download",
-                    "Retry download",
-                    move |s: &mut AppUiState| retry_status_media(s, retry_id.clone()),
-                )),
+                el().pin(None, Some(10.0), Some(10.0), None)
+                    .child(glass_button(
+                        "status-download",
+                        "Retry download",
+                        move |s: &mut AppUiState| retry_status_media(s, retry_id.clone()),
+                    )),
             );
     } else if matches!(media.status, MediaStatus::Failed(_)) {
         let retry_id = id.clone();
-        frame = frame.child(
-            el().pin(None, None, Some(10.0), None).child(glass_button(
-                "status-download",
-                "Retry download",
-                move |s: &mut AppUiState| retry_status_media(s, retry_id.clone()),
-            )),
-        );
+        frame = frame.child(el().pin(None, None, Some(10.0), None).child(glass_button(
+            "status-download",
+            "Retry download",
+            move |s: &mut AppUiState| retry_status_media(s, retry_id.clone()),
+        )));
     } else {
         let retry_id = id.clone();
         frame = frame.child(
-            el().pin(None, Some(10.0), Some(10.0), None).child(glass_button(
-                "status-download",
-                "Download video",
-                move |s: &mut AppUiState| retry_status_media(s, retry_id.clone()),
-            )),
+            el().pin(None, Some(10.0), Some(10.0), None)
+                .child(glass_button(
+                    "status-download",
+                    "Download video",
+                    move |s: &mut AppUiState| retry_status_media(s, retry_id.clone()),
+                )),
         );
     }
     frame

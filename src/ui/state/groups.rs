@@ -19,7 +19,8 @@ pub struct AddParticipantsDialogState {
 
 impl AppUiState {
     pub fn is_group_chat(&self, chat: &ChatId) -> bool {
-        self.chat_list.chats
+        self.chat_list
+            .chats
             .iter()
             .find(|summary| &summary.id == chat)
             .map_or_else(
@@ -34,22 +35,23 @@ impl AppUiState {
         };
         self.groups.group_info.get(chat).is_some_and(|group| {
             group.participants.iter().any(|participant| {
-                &participant.id == own
-                    && (participant.is_admin || participant.is_super_admin)
+                &participant.id == own && (participant.is_admin || participant.is_super_admin)
             })
         })
     }
 
     pub fn is_announcement_chat(&self, chat: &ChatId) -> bool {
-        self.groups.group_info
+        self.groups
+            .group_info
             .get(chat)
             .is_some_and(|group| group.is_announcement_group)
-            || self.communities.items
+            || self
+                .communities
+                .items
                 .iter()
                 .any(|community| community.announcement_chat_id.as_ref() == Some(chat))
     }
 }
-
 
 pub struct GroupsState {
     pub create_group_dialog: DialogSlot<CreateGroupDialogState>,

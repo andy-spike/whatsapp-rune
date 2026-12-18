@@ -60,11 +60,7 @@ pub async fn create_community(
     }
 }
 
-pub async fn deactivate_community(
-    core: Arc<Core>,
-    client: Option<Arc<Client>>,
-    community: ChatId,
-) {
+pub async fn deactivate_community(core: Arc<Core>, client: Option<Arc<Client>>, community: ChatId) {
     let Some(client) = client else {
         offline(&core, &community, "deactivate the community");
         return;
@@ -128,7 +124,11 @@ pub async fn create_community_subgroup(
         }
     };
     let options = CreateSubgroupOptions::new(name, &participant_jids, parent_jid);
-    match client.community().create_subgroup_with_options(options).await {
+    match client
+        .community()
+        .create_subgroup_with_options(options)
+        .await
+    {
         Ok(result) => {
             let meta = result.metadata;
             let chat = ChatId::new(core.canonical(&meta.id, None));

@@ -34,36 +34,16 @@ use helpers::*;
 use widgets::*;
 
 pub use actions::{
-    open_create_group,
-    close_create_group,
-    open_join_group_dialog,
-    close_join_group,
-    open_add_participants,
-    close_add_participants,
-    close_leave_group,
+    close_add_participants, close_create_group, close_join_group, close_leave_group,
+    open_add_participants, open_create_group, open_join_group_dialog,
 };
-pub use edit::{
-    edit_section,
-    settings_section,
-};
+pub use edit::{edit_section, settings_section};
 pub use helpers::{
-    is_own_participant,
-    is_group_admin,
-    can_edit_group_info,
-    can_add_participants,
-    contact_is_member,
-    selectable_contacts,
-    apply_participant_action,
+    apply_participant_action, can_add_participants, can_edit_group_info, contact_is_member,
+    is_group_admin, is_own_participant, selectable_contacts,
 };
-pub use overlays::{
-    overlays,
-    close_remove_participant,
-};
-pub use sections::{
-    invite_section,
-    join_requests_section,
-    leave_group_section,
-};
+pub use overlays::{close_remove_participant, overlays};
+pub use sections::{invite_section, join_requests_section, leave_group_section};
 
 static GROUP_ICON: Icon = Icon {
     name: "wa-group-admin",

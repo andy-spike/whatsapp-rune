@@ -89,9 +89,7 @@ pub async fn send_message_comment(
         Err(error) => {
             let detail = error.to_string();
             let lower = detail.to_ascii_lowercase();
-            let message = if lower.contains("messagesecret")
-                || lower.contains("message secret")
-            {
+            let message = if lower.contains("messagesecret") || lower.contains("message secret") {
                 "This post can't be commented on because its key is missing".to_owned()
             } else if lower.contains("not logged in") || lower.contains("not connected") {
                 format!("Could not comment: {NOT_CONNECTED}")

@@ -1,6 +1,6 @@
+use super::*;
 use crate::whatsapp::test_support::*;
 use whatsapp_rust::wacore::voip_control::CallPhase;
-use super::*;
 
 #[test]
 fn call_guard_requires_online_and_single_active_call() {
@@ -8,10 +8,7 @@ fn call_guard_requires_online_and_single_active_call() {
         call_guard(false, false, false),
         Err("Connect to WhatsApp before starting a call")
     );
-    assert_eq!(
-        call_guard(false, false, true),
-        Ok(())
-    );
+    assert_eq!(call_guard(false, false, true), Ok(()));
     assert_eq!(
         call_guard(true, false, true),
         Err("You're already in a call")
@@ -24,12 +21,17 @@ fn call_guard_requires_online_and_single_active_call() {
 
 #[test]
 fn call_link_and_phase_helpers_map_expected_values() {
-    assert!(is_video_call_link("  https://call.whatsapp.com/video/token  "));
+    assert!(is_video_call_link(
+        "  https://call.whatsapp.com/video/token  "
+    ));
     assert!(!is_video_call_link("https://call.whatsapp.com/voice/token"));
     assert!(!is_video_call_link("rawtoken"));
     assert_eq!(map_call_phase(CallPhase::Calling), CallPhaseUi::Dialing);
     assert_eq!(map_call_phase(CallPhase::Ringing), CallPhaseUi::Ringing);
-    assert_eq!(map_call_phase(CallPhase::WaitingRoom), CallPhaseUi::Connecting);
+    assert_eq!(
+        map_call_phase(CallPhase::WaitingRoom),
+        CallPhaseUi::Connecting
+    );
     assert_eq!(map_call_phase(CallPhase::Active), CallPhaseUi::Connected);
     assert_eq!(map_call_phase(CallPhase::Ended), CallPhaseUi::Ended);
     assert_eq!(
@@ -47,24 +49,38 @@ fn call_link_and_phase_helpers_map_expected_values() {
 fn call_slot_transition_reserves_installs_and_finishes_only_matching_call() {
     let (state, effects) = step_call_slot(
         CallSlotState::Idle,
-        CallSlotEvent::Reserve { online: true, seq: 4 },
+        CallSlotEvent::Reserve {
+            online: true,
+            seq: 4,
+        },
     );
     assert_eq!(state, CallSlotState::Starting { seq: 4 });
     assert_eq!(effects, vec![CallSlotEffect::Started]);
     let (state, effects) = step_call_slot(
         CallSlotState::Starting { seq: 4 },
-        CallSlotEvent::Reserve { online: true, seq: 5 },
+        CallSlotEvent::Reserve {
+            online: true,
+            seq: 5,
+        },
     );
     assert_eq!(state, CallSlotState::Starting { seq: 4 });
-    assert_eq!(effects, vec![CallSlotEffect::Reject("You're already in a call")]);
+    assert_eq!(
+        effects,
+        vec![CallSlotEffect::Reject("You're already in a call")]
+    );
     let (state, effects) = step_call_slot(
         CallSlotState::Idle,
-        CallSlotEvent::Reserve { online: false, seq: 4 },
+        CallSlotEvent::Reserve {
+            online: false,
+            seq: 4,
+        },
     );
     assert_eq!(state, CallSlotState::Idle);
     assert_eq!(
         effects,
-        vec![CallSlotEffect::Reject("Connect to WhatsApp before starting a call")]
+        vec![CallSlotEffect::Reject(
+            "Connect to WhatsApp before starting a call"
+        )]
     );
     let (state, effects) = step_call_slot(
         CallSlotState::Starting { seq: 4 },
@@ -78,10 +94,7 @@ fn call_slot_transition_reserves_installs_and_finishes_only_matching_call() {
     );
     assert_eq!(state, CallSlotState::Active { seq: 4 });
     assert!(effects.is_empty());
-    let (state, effects) = step_call_slot(
-        CallSlotState::Active { seq: 4 },
-        CallSlotEvent::HangUp,
-    );
+    let (state, effects) = step_call_slot(CallSlotState::Active { seq: 4 }, CallSlotEvent::HangUp);
     assert_eq!(state, CallSlotState::Idle);
     assert_eq!(effects, vec![CallSlotEffect::StopActive]);
 }
@@ -89,8 +102,11 @@ fn call_slot_transition_reserves_installs_and_finishes_only_matching_call() {
 #[test]
 fn call_phase_transition_preserves_reconnecting_and_connected_clock() {
     let machine = CallPhaseMachine::new(CallPhaseUi::Dialing, None);
-    let (machine, effects) =
-        step_call_phase(machine, CallPhaseEvent::Remote(Some(CallPhase::Active)), 100);
+    let (machine, effects) = step_call_phase(
+        machine,
+        CallPhaseEvent::Remote(Some(CallPhase::Active)),
+        100,
+    );
     assert_eq!(machine.phase, CallUiPhase::Connected);
     assert_eq!(machine.connected_at(), Some(100));
     assert_eq!(effects, vec![CallPhaseEffect::Publish]);
@@ -110,13 +126,11 @@ fn call_phase_transition_preserves_reconnecting_and_connected_clock() {
     assert_eq!(machine.phase, CallUiPhase::Connecting);
     assert_eq!(machine.connected_at(), Some(100));
     assert_eq!(effects, vec![CallPhaseEffect::Publish]);
-    let (machine, effects) =
-        step_call_phase(machine, CallPhaseEvent::MediaConnected, 140);
+    let (machine, effects) = step_call_phase(machine, CallPhaseEvent::MediaConnected, 140);
     assert_eq!(machine.phase, CallUiPhase::Connected);
     assert_eq!(machine.connected_at(), Some(100));
     assert_eq!(effects, vec![CallPhaseEffect::Publish]);
-    let (machine, effects) =
-        step_call_phase(machine, CallPhaseEvent::MediaConnected, 150);
+    let (machine, effects) = step_call_phase(machine, CallPhaseEvent::MediaConnected, 150);
     assert_eq!(machine.phase, CallUiPhase::Connected);
     assert_eq!(machine.connected_at(), Some(100));
     assert!(effects.is_empty());
@@ -134,9 +148,11 @@ fn voip_manager_emits_offline_toasts_and_ignores_controls_without_active_call() 
         BackendEvent::Toast { message, is_error: true }
             if message == "Connect to WhatsApp before starting a call"
     )));
-    assert!(!events
-        .iter()
-        .any(|event| matches!(event, BackendEvent::ActiveCallUpdated(_))));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, BackendEvent::ActiveCallUpdated(_)))
+    );
 
     manager.create_call_link(&rig.core, None, false);
     let events = rig.events();

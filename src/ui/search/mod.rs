@@ -9,15 +9,20 @@ use crate::ui::format::now_ts;
 use crate::ui::sidebar::{clear_search, short_timestamp, unread_badge};
 use crate::ui::state::AppUiState;
 use crate::ui::typo;
-use crate::ui::widgets::{chat_avatar, row_surface};
+use crate::ui::widgets::{chat_avatar, format_chat_preview, row_surface};
+mod switcher;
+
+pub(crate) use switcher::close_switcher;
+pub use switcher::{
+    quick_switcher_overlay, switcher_choose, switcher_move, switcher_move_and_scroll,
+};
+
 const SWITCHER_LIMIT: usize = 50;
 const CHAT_MATCH_LIMIT: usize = 8;
 const AVATAR_SCALE: f32 = 2.0;
 
-pub fn filter_chats_for_switcher<'a>(
-    chats: &'a [ChatSummary],
-    query: &str,
-) -> Vec<&'a ChatSummary> {
+pub fn filter_chats_for_switcher<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ChatSummary> {
+    let chats = &s.chat_list.chats;
     let trimmed = query.trim();
     if trimmed.is_empty() {
         let mut out: Vec<&ChatSummary> = chats.iter().filter(|c| !c.archived).collect();
@@ -35,15 +40,17 @@ pub fn filter_chats_for_switcher<'a>(
     let q = trimmed.to_lowercase();
     let ascii_q = q.is_ascii();
     let digits: String = q.chars().filter(char::is_ascii_digit).collect();
-    let phone_query = !digits.is_empty() && q.chars().all(|c| c.is_ascii_digit() || "+-() ".contains(c));
+    let phone_query =
+        !digits.is_empty() && q.chars().all(|c| c.is_ascii_digit() || "+-() ".contains(c));
 
     let mut ranked: Vec<(u8, &ChatSummary)> = chats
         .iter()
         .filter_map(|chat| {
+            let preview = format_chat_preview(s, chat);
             let rank = if ascii_q {
-                rank_ascii(chat, &q, phone_query, &digits)?
+                rank_ascii(chat, &preview, &q, phone_query, &digits)?
             } else {
-                rank_unicode(chat, &q, phone_query, &digits)?
+                rank_unicode(chat, &preview, &q, phone_query, &digits)?
             };
             Some((rank * 2 + u8::from(chat.archived), chat))
         })
@@ -61,10 +68,19 @@ fn starts_with_ignore_ascii_case(haystack: &str, needle_lower: &str) -> bool {
 
 fn contains_ignore_ascii_case(haystack: &str, needle_lower: &str) -> bool {
     let (hay, needle) = (haystack.as_bytes(), needle_lower.as_bytes());
-    needle.len() <= hay.len() && hay.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+    needle.len() <= hay.len()
+        && hay
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
-fn rank_ascii(chat: &ChatSummary, q: &str, phone_query: bool, digits: &str) -> Option<u8> {
+fn rank_ascii(
+    chat: &ChatSummary,
+    preview: &str,
+    q: &str,
+    phone_query: bool,
+    digits: &str,
+) -> Option<u8> {
     if starts_with_ignore_ascii_case(&chat.title, q) {
         return Some(0);
     }
@@ -78,15 +94,20 @@ fn rank_ascii(chat: &ChatSummary, q: &str, phone_query: bool, digits: &str) -> O
     if contains_ignore_ascii_case(&chat.title, q) {
         return Some(2);
     }
-    if contains_ignore_ascii_case(&chat.last_message_preview, q)
-        || (phone_query && chat.id.as_str().contains(digits))
+    if contains_ignore_ascii_case(preview, q) || (phone_query && chat.id.as_str().contains(digits))
     {
         return Some(3);
     }
     None
 }
 
-fn rank_unicode(chat: &ChatSummary, q: &str, phone_query: bool, digits: &str) -> Option<u8> {
+fn rank_unicode(
+    chat: &ChatSummary,
+    preview: &str,
+    q: &str,
+    phone_query: bool,
+    digits: &str,
+) -> Option<u8> {
     let title = chat.title.to_lowercase();
     if title.starts_with(q) {
         return Some(0);
@@ -100,9 +121,7 @@ fn rank_unicode(chat: &ChatSummary, q: &str, phone_query: bool, digits: &str) ->
     if title.contains(q) {
         return Some(2);
     }
-    if chat.last_message_preview.to_lowercase().contains(q)
-        || (phone_query && chat.id.as_str().contains(digits))
-    {
+    if preview.to_lowercase().contains(q) || (phone_query && chat.id.as_str().contains(digits)) {
         return Some(3);
     }
     None
@@ -112,7 +131,7 @@ fn chat_matches<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ChatSummary> {
     if query.is_empty() {
         return Vec::new();
     }
-    filter_chats_for_switcher(&s.chat_list.chats, query)
+    filter_chats_for_switcher(s, query)
         .into_iter()
         .take(CHAT_MATCH_LIMIT)
         .collect()
@@ -138,7 +157,8 @@ fn search_entries(s: &AppUiState) -> Vec<SearchEntry> {
         .into_iter()
         .map(|c| SearchEntry::Chat(c.id.clone()))
         .chain(
-            s.search.search_hits
+            s.search
+                .search_hits
                 .iter()
                 .map(|h| SearchEntry::Hit(h.chat_id.clone(), h.message_id.clone())),
         )
@@ -151,7 +171,8 @@ pub fn search_cursor_move(s: &mut AppUiState, delta: isize, tx: &mut Tx) {
         return;
     }
     let last = entries.len() as isize - 1;
-    s.search.search_cursor = (s.search.search_cursor.min(last as usize) as isize + delta).clamp(0, last) as usize;
+    s.search.search_cursor =
+        (s.search.search_cursor.min(last as usize) as isize + delta).clamp(0, last) as usize;
     tx.scroll_into_view_in("search-scroll", entries[s.search.search_cursor].key());
 }
 
@@ -175,7 +196,10 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let query = s.search.search_input.text.trim().to_owned();
     let now = now_ts();
     let chats = chat_matches(s, &query);
-    let cursor = s.search.search_cursor.min((chats.len() + s.search.search_hits.len()).saturating_sub(1));
+    let cursor = s
+        .search
+        .search_cursor
+        .min((chats.len() + s.search.search_hits.len()).saturating_sub(1));
 
     let mut list = col().key("search-results").w_full().py(4.0);
 
@@ -191,7 +215,10 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
     if s.search.search_hits.is_empty() {
         let detail = if query.is_empty() {
             match active_filter {
-                Some(filter) => format!("No {} found in your chats yet.", filter.label().to_lowercase()),
+                Some(filter) => format!(
+                    "No {} found in your chats yet.",
+                    filter.label().to_lowercase()
+                ),
                 None => "Type to search messages.".to_owned(),
             }
         } else {
@@ -204,7 +231,11 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .py(20.0)
             .gap(4.0)
             .center()
-            .child(text("No messages found").font(typo::HEADING).color(t.text_secondary))
+            .child(
+                text("No messages found")
+                    .font(typo::HEADING)
+                    .color(t.text_secondary),
+            )
             .child(
                 text(detail)
                     .font(typo::UI)
@@ -263,8 +294,7 @@ pub fn search_filter_chips(s: &AppUiState, t: &WhatsAppTheme) -> El {
         };
         let ink = if selected { t.accent } else { t.text_secondary };
         strip = strip.child(
-            el()
-                .key(format!("search-filter-{}", filter.as_str()))
+            el().key(format!("search-filter-{}", filter.as_str()))
                 .role("tab")
                 .label(filter.label())
                 .a11y_selected(selected)
@@ -277,7 +307,14 @@ pub fn search_filter_chips(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .center_y()
                 .radius(13.0)
                 .fill(fill)
-                .border(1.0, if selected { t.accent.alpha(0.6) } else { t.separator })
+                .border(
+                    1.0,
+                    if selected {
+                        t.accent.alpha(0.6)
+                    } else {
+                        t.separator
+                    },
+                )
                 .hover(t.tok.hover)
                 .press(t.tok.press)
                 .on_press(move |s: &mut AppUiState| s.toggle_search_filter(filter))
@@ -373,7 +410,7 @@ fn chat_match_row(
                                 ),
                         )
                         .child(
-                            text(chat.last_message_preview.clone())
+                            text(format_chat_preview(s, chat))
                                 .font(typo::UI)
                                 .color(t.text_secondary)
                                 .truncate(),
@@ -495,305 +532,4 @@ pub fn open_search_hit(s: &mut AppUiState, chat: ChatId, message_id: MessageId) 
     s.select_chat(chat.clone());
     s.set_highlighted_message(Some(message_id.clone()));
     s.request_messages_around(chat, message_id, 50);
-}
-
-pub(crate) fn close_switcher(s: &mut AppUiState) {
-    s.close_quick_switcher();
-}
-
-pub fn switcher_choose(s: &mut AppUiState, index: usize) {
-    let chosen = filter_chats_for_switcher(&s.chat_list.chats, &s.search.quick_switcher.input.text)
-        .get(index)
-        .map(|c| c.id.clone());
-    if let Some(id) = chosen {
-        close_switcher(s);
-        s.select_chat(id);
-    }
-}
-
-pub fn switcher_move(s: &mut AppUiState, delta: isize) {
-    let len = filter_chats_for_switcher(&s.chat_list.chats, &s.search.quick_switcher.input.text)
-        .len()
-        .min(SWITCHER_LIMIT);
-    s.move_quick_switcher(delta, len);
-}
-
-pub fn switcher_move_and_scroll(s: &mut AppUiState, delta: isize, tx: &mut Tx) {
-    switcher_move(s, delta);
-    if let Some(chat) = filter_chats_for_switcher(&s.chat_list.chats, &s.search.quick_switcher.input.text)
-        .get(s.search.quick_switcher.index)
-    {
-        tx.scroll_into_view_in("switcher-scroll", format!("switcher-{}", chat.id));
-    }
-}
-
-pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    if !s.search.quick_switcher.is_open() {
-        return;
-    }
-    let k = &t.kit;
-    let matches = filter_chats_for_switcher(&s.chat_list.chats, &s.search.quick_switcher.input.text);
-    let total = matches.len();
-    let index = s.search.quick_switcher.index.min(total.saturating_sub(1));
-    let query = s.search.quick_switcher.input.text.trim();
-    let now = now_ts();
-
-    let input = TextInput::new(&s.search.quick_switcher.input)
-        .placeholder("Search chats by name or number")
-        .label("Jump to chat")
-        .plain()
-        .text_style(typo::FIELD_LARGE)
-        .width(None)
-        .on_edit(|s: &mut AppUiState| &mut s.search.quick_switcher.input)
-        .on_change(|s: &mut AppUiState, _tx| s.reset_quick_switcher_index())
-        .on_submit(|s: &mut AppUiState, tx| {
-            tx.instant();
-            let i = s.search.quick_switcher.index;
-            switcher_choose(s, i);
-        })
-        .on_key(|s: &mut AppUiState, key, tx| match key.key {
-            rune::Key::Down => {
-                switcher_move_and_scroll(s, 1, tx);
-                true
-            }
-            rune::Key::Up => {
-                switcher_move_and_scroll(s, -1, tx);
-                true
-            }
-            rune::Key::Escape => {
-                close_switcher(s);
-                true
-            }
-            _ => false,
-        })
-        .build(k);
-
-    let search_row = row()
-        .key("switcher-search")
-        .w_full()
-        .h(56.0)
-        .px(18.0)
-        .gap(12.0)
-        .center_y()
-        .child(icon(&glyphs::SEARCH, 18.0).color(t.text_secondary))
-        .child(el().grow(1.0).shrink().min_w(0.0).child(input));
-
-    let mut rows = col().key("switcher-rows").w_full().gap(2.0).px(8.0).pb(8.0);
-    if matches.is_empty() {
-        rows = rows.child(
-            col()
-                .key("switcher-empty")
-                .w_full()
-                .py(48.0)
-                .gap(6.0)
-                .center()
-                .child(text("No chats found").font(typo::UI_STRONG).color(t.text))
-                .child(
-                    text(format!("Nothing matches “{query}”."))
-                        .font(typo::CAPTION)
-                        .color(t.text_secondary)
-                        .wrap_anywhere()
-                        .max_w(360.0),
-                ),
-        );
-    } else {
-        rows = rows.child(
-            el().w_full().px(10.0).pt(10.0).pb(6.0).child(
-                text(if query.is_empty() {
-                    "Recent chats"
-                } else {
-                    "Chats"
-                })
-                .font(typo::SECTION)
-                .color(t.text_secondary),
-            ),
-        );
-    }
-    for (i, chat) in matches.iter().take(SWITCHER_LIMIT).enumerate() {
-        let selected = i == index;
-        let row_version =
-            switcher_row_version(chat, selected, query, t, now, s.runtime.image_cache.is_some());
-        rows = rows.child(rune::memo(
-            format!("switcher-{}", chat.id),
-            row_version,
-            || switcher_row(s, chat, selected, query, t, now),
-        ));
-    }
-
-    let body = col()
-        .key("quick-switcher-body")
-        .w_full()
-        .child(search_row)
-        .child(rune::rule(1.0, t.separator))
-        .child(
-            col()
-                .key("switcher-scroll")
-                .w_full()
-                .h(392.0)
-                .min_h(0.0)
-                .scroll(rune::ScrollSpec::default())
-                .child(rows)
-                .scroll_bar(k),
-        );
-
-    let footer = row()
-        .key("switcher-footer")
-        .w_full()
-        .gap(16.0)
-        .center_y()
-        .child(hint("↑↓", "Navigate", t))
-        .child(hint("↵", "Open", t))
-        .child(hint("Esc", "Close", t))
-        .child(el().grow(1.0))
-        .child(
-            text(format!("{total} chat{}", if total == 1 { "" } else { "s" }))
-                .font(typo::CAPTION)
-                .color(t.text_secondary),
-        );
-
-    Dialog::new("quick-switcher", "Jump to chat")
-        .open(true)
-        .header(false)
-        .width(560.0)
-        .fit()
-        .body_padded(false)
-        .click_outside(true)
-        .child(body)
-        .footer(footer)
-        .footer_fill(t.chat_bg)
-        .on_close(close_switcher)
-        .build(k, layer);
-}
-
-fn hint(keys: &str, what: &str, t: &WhatsAppTheme) -> El {
-    row()
-        .gap(6.0)
-        .center_y()
-        .child(
-            el().h(20.0)
-                .min_w(20.0)
-                .px(6.0)
-                .radius(5.0)
-                .center()
-                .fill(t.row_selected)
-                .border(1.0, t.separator)
-                .child(text(keys.to_owned()).font(typo::META_STRONG).color(t.text)),
-        )
-        .child(
-            text(what.to_owned())
-                .font(typo::CAPTION)
-                .color(t.text_secondary),
-        )
-}
-
-fn switcher_row_version(
-    chat: &ChatSummary,
-    selected: bool,
-    query: &str,
-    t: &WhatsAppTheme,
-    now: i64,
-    image_cache_present: bool,
-) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    chat.id.hash(&mut h);
-    chat.title.hash(&mut h);
-    chat.initials.hash(&mut h);
-    matches!(chat.kind, ChatKind::Group).hash(&mut h);
-    chat.avatar_path.hash(&mut h);
-    chat.last_message_preview.hash(&mut h);
-    chat.last_message_ts.hash(&mut h);
-    chat.unread_count.hash(&mut h);
-    chat.archived.hash(&mut h);
-    chat.is_muted(now).hash(&mut h);
-    selected.hash(&mut h);
-    query.hash(&mut h);
-    t.dark.hash(&mut h);
-    image_cache_present.hash(&mut h);
-    (now / 60).hash(&mut h);
-    h.finish()
-}
-
-fn switcher_row(
-    s: &AppUiState,
-    chat: &ChatSummary,
-    selected: bool,
-    query: &str,
-    t: &WhatsAppTheme,
-    now: i64,
-) -> El {
-    let id = chat.id.clone();
-    let mut meta = col().gap(5.0).items_end().center_y();
-    let stamp = short_timestamp(chat.last_message_ts, now);
-    if !stamp.is_empty() {
-        meta = meta.child(text(stamp).font(typo::META).color(
-            if chat.unread_count > 0 && !chat.is_muted(now) {
-                t.accent
-            } else {
-                t.text_secondary
-            },
-        ));
-    }
-    let mut badges = row().gap(6.0).center_y().h(20.0);
-    if chat.archived {
-        badges = badges.child(text("Archived").font(typo::META).color(t.text_secondary));
-    }
-    if chat.unread_count > 0 {
-        badges = badges.child(unread_badge(chat.unread_count, chat.is_muted(now), t));
-    }
-    meta = meta.child(badges);
-    let (fill, hover) = row_surface(t, selected);
-    let preview = if chat.last_message_preview.is_empty() {
-        " ".to_owned()
-    } else {
-        chat.last_message_preview.clone()
-    };
-    row()
-        .key(format!("switcher-{}", chat.id))
-        .role("option")
-        .label(chat.title.clone())
-        .press_on_return()
-        .press_on_down()
-        .w_full()
-        .h(60.0)
-        .px(10.0)
-        .gap(12.0)
-        .center_y()
-        .radius(10.0)
-        .fill(fill)
-        .hover(hover)
-        .press(t.tok.press)
-        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
-            tx.instant();
-            let pos = filter_chats_for_switcher(&s.chat_list.chats, &s.search.quick_switcher.input.text)
-                .iter()
-                .position(|c| c.id == id);
-            if let Some(pos) = pos {
-                switcher_choose(s, pos);
-            }
-        })
-        .child(chat_avatar(s, chat, t, 40.0, AVATAR_SCALE))
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    highlighted(
-                        &chat.title,
-                        &find_ranges(&chat.title, query),
-                        typo::ROW_TITLE,
-                        t.text,
-                        t.accent,
-                    )
-                    .truncate(),
-                )
-                .child(
-                    text(preview)
-                        .font(typo::UI)
-                        .color(t.text_secondary)
-                        .truncate(),
-                ),
-        )
-        .child(meta)
 }

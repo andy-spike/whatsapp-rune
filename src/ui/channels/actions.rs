@@ -3,7 +3,9 @@ use super::*;
 pub fn open_join_channel_dialog(s: &mut AppUiState) {
     let mut input = TextEdit::default();
     input.focused = true;
-    s.channels.channel_join_dialog.open(ChannelJoinDialogState { input });
+    s.channels
+        .channel_join_dialog
+        .open(ChannelJoinDialogState { input });
 }
 
 pub fn close_join_channel_dialog(s: &mut AppUiState) {
@@ -13,24 +15,33 @@ pub fn close_join_channel_dialog(s: &mut AppUiState) {
 pub fn open_create_channel_dialog(s: &mut AppUiState) {
     let mut name = TextEdit::default();
     name.focused = true;
-    s.channels.channel_editor_dialog.open(ChannelEditorDialogState {
-        target: ChannelEditorTarget::New,
-        name,
-        description: TextEdit::default(),
-    });
+    s.channels
+        .channel_editor_dialog
+        .open(ChannelEditorDialogState {
+            target: ChannelEditorTarget::New,
+            name,
+            description: TextEdit::default(),
+        });
 }
 
 pub fn open_edit_channel_dialog(s: &mut AppUiState, channel: &ChatId) {
-    let Some(summary) = s.channels.items.iter().find(|summary| &summary.id == channel) else {
+    let Some(summary) = s
+        .channels
+        .items
+        .iter()
+        .find(|summary| &summary.id == channel)
+    else {
         return;
     };
     let mut name = TextEdit::new(summary.name.clone());
     name.focused = true;
-    s.channels.channel_editor_dialog.open(ChannelEditorDialogState {
-        target: ChannelEditorTarget::Existing(channel.clone()),
-        name,
-        description: TextEdit::new(summary.description.clone().unwrap_or_default()),
-    });
+    s.channels
+        .channel_editor_dialog
+        .open(ChannelEditorDialogState {
+            target: ChannelEditorTarget::Existing(channel.clone()),
+            name,
+            description: TextEdit::new(summary.description.clone().unwrap_or_default()),
+        });
 }
 
 pub fn close_channel_editor(s: &mut AppUiState) {

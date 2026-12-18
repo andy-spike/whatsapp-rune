@@ -24,7 +24,9 @@ pub enum AudioPlaybackEvent {
     Stop,
     Ended,
     DeviceLost(String),
-    Replaced { playing: bool },
+    Replaced {
+        playing: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,16 +66,38 @@ pub fn transition_audio_playback(
     use AudioPlaybackEvent as Event;
     use AudioPlaybackState as State;
     match (state, event) {
-        (State::Idle, Event::Start { chat_id, message_id, path }) => AudioPlaybackStep {
+        (
+            State::Idle,
+            Event::Start {
+                chat_id,
+                message_id,
+                path,
+            },
+        ) => AudioPlaybackStep {
             state: State::Playing,
-            effects: vec![LoadAndPlay { chat_id, message_id, path }],
+            effects: vec![LoadAndPlay {
+                chat_id,
+                message_id,
+                path,
+            }],
         },
-        (_, Event::Start { chat_id, message_id, path }) => AudioPlaybackStep {
+        (
+            _,
+            Event::Start {
+                chat_id,
+                message_id,
+                path,
+            },
+        ) => AudioPlaybackStep {
             state: State::Playing,
             effects: vec![
                 StopPlayer,
                 ReleaseTrack,
-                LoadAndPlay { chat_id, message_id, path },
+                LoadAndPlay {
+                    chat_id,
+                    message_id,
+                    path,
+                },
             ],
         },
         (State::Idle, Event::Play | Event::Stop | Event::DeviceLost(_)) => quiet(State::Idle),
@@ -81,12 +105,10 @@ pub fn transition_audio_playback(
             state: State::Playing,
             effects: vec![PlayPlayer],
         },
-        (State::DeviceLost(_), Event::Play | Event::Pause | Event::Resume) => {
-            AudioPlaybackStep {
-                state: State::Idle,
-                effects: vec![StopPlayer, ReleaseTrack],
-            }
-        }
+        (State::DeviceLost(_), Event::Play | Event::Pause | Event::Resume) => AudioPlaybackStep {
+            state: State::Idle,
+            effects: vec![StopPlayer, ReleaseTrack],
+        },
         (State::Playing, Event::Pause) => AudioPlaybackStep {
             state: State::Paused,
             effects: vec![PausePlayer],

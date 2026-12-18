@@ -35,9 +35,11 @@ impl Core {
     }
 
     pub fn name_of(&self, user: &str) -> String {
-        self.contact(user)
+        let canonical = self.canonical_str(user);
+        self.contact(&canonical)
+            .or_else(|| self.contact(user))
             .and_then(|c| c.name.or(c.push_name))
-            .unwrap_or_else(|| jid::fallback_name(user))
+            .unwrap_or_else(|| jid::fallback_name(&canonical))
     }
 
     pub fn update_contact(&self, user: &str, name: Option<&str>, push_name: Option<&str>) {
@@ -118,6 +120,7 @@ impl Core {
             title,
             avatar_path,
             last_message_preview: String::new(),
+            last_mentions: Vec::new(),
             last_sender: None,
             last_media: None,
             last_message_ts: 0,
@@ -229,10 +232,8 @@ impl Core {
             let _guard = lock(&self.writes);
             match self.checked(self.store.get_chat(id)) {
                 Some(Some(mut chat)) => {
-                    if (chat.pinned_message_id.as_ref() != message_id
-                        || chat.pinned_until != until)
-                        && self
-                            .checked(self.store.set_chat_pinned_message(id, message_id, until))
+                    if (chat.pinned_message_id.as_ref() != message_id || chat.pinned_until != until)
+                        && self.checked(self.store.set_chat_pinned_message(id, message_id, until))
                             == Some(true)
                     {
                         chat.pinned_message_id = message_id.cloned();
@@ -337,11 +338,7 @@ impl Core {
     pub fn refresh_all_chats(&self) {
         let mut seen = HashSet::new();
         let mut chats = Vec::new();
-        for filter in [
-            ChatFilter::All,
-            ChatFilter::Archived,
-            ChatFilter::Locked,
-        ] {
+        for filter in [ChatFilter::All, ChatFilter::Archived, ChatFilter::Locked] {
             if let Some(list) = self.checked(self.store.list_chats(filter)) {
                 for chat in list {
                     if seen.insert(chat.id.clone()) {
@@ -356,8 +353,7 @@ impl Core {
     }
 
     pub fn labels(&self) -> Vec<ChatLabel> {
-        self.checked(self.store.list_labels())
-            .unwrap_or_default()
+        self.checked(self.store.list_labels()).unwrap_or_default()
     }
 
     pub fn emit_labels(&self) {
@@ -373,8 +369,39 @@ impl Core {
         names
     }
 
+    pub fn canonicalize_mentions(&self, mentions: &mut [Mention]) {
+        let lids = lock(&self.lids);
+        for mention in mentions {
+            let Some(raw) = mention
+                .user
+                .as_ref()
+                .map(UserId::as_str)
+                .or(mention.wire.as_deref())
+            else {
+                continue;
+            };
+            let canonical = lids.canonical_str(raw);
+            mention.user = Some(UserId::new(canonical));
+        }
+    }
+
+    pub fn canonicalize_message(&self, message: &mut MessageItem) {
+        self.canonicalize_mentions(&mut message.mentions);
+        if message.outgoing {
+            return;
+        }
+        let raw = message.sender_id.as_str().to_owned();
+        let canonical = self.canonical_str(&raw);
+        let raw_user = raw.split('@').next().unwrap_or_default();
+        if message.sender_name.is_empty() || message.sender_name == raw_user {
+            message.sender_name = self.name_of(&raw);
+        }
+        message.sender_id = UserId::new(canonical);
+    }
+
     pub fn emit_chat(&self, mut chat: ChatSummary) {
         chat.typing_users = self.typing_names(&chat.id);
+        self.canonicalize_mentions(&mut chat.last_mentions);
         self.emit(BackendEvent::ChatUpserted(chat));
     }
 
@@ -382,6 +409,7 @@ impl Core {
         if let Some(mut chats) = self.checked(self.store.list_chats(filter.clone())) {
             for chat in &mut chats {
                 chat.typing_users = self.typing_names(&chat.id);
+                self.canonicalize_mentions(&mut chat.last_mentions);
             }
             self.emit(BackendEvent::ChatsLoaded { filter, chats });
         }
@@ -428,6 +456,7 @@ impl Core {
                 None => {
                     summary.last_message_ts = 0;
                     summary.last_message_preview.clear();
+                    summary.last_mentions.clear();
                     summary.last_sender = None;
                     summary.last_media = None;
                     summary.last_message_outgoing = false;
@@ -439,7 +468,8 @@ impl Core {
     }
 
     pub fn emit_message(&self, chat: &ChatId, id: &MessageId) {
-        if let Some(message) = self.get_message(chat, id) {
+        if let Some(mut message) = self.get_message(chat, id) {
+            self.canonicalize_message(&mut message);
             self.emit(BackendEvent::MessageUpserted(message));
         }
     }
@@ -449,4 +479,3 @@ impl Core {
         self.refresh_preview(chat);
     }
 }
-

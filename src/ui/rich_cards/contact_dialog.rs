@@ -10,7 +10,8 @@ pub(super) fn contact_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &
         .label("Name")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.composer.create_contact_dialog
+            s.composer
+                .create_contact_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.display_name)
         })
@@ -21,7 +22,8 @@ pub(super) fn contact_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &
         .label("Phone number")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.composer.create_contact_dialog
+            s.composer
+                .create_contact_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.phone)
         })

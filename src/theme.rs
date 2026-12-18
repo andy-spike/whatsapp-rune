@@ -96,9 +96,15 @@ impl WhatsAppTheme {
             pick(oklch(0.76, 0.13, 232.0), oklch(0.60, 0.14, 238.0))
         };
         let selection = if hi {
-            pick(oklcha(0.62, 0.13, 240.0, 0.65), oklcha(0.55, 0.14, 240.0, 0.45))
+            pick(
+                oklcha(0.62, 0.13, 240.0, 0.65),
+                oklcha(0.55, 0.14, 240.0, 0.45),
+            )
         } else {
-            pick(oklcha(0.62, 0.13, 240.0, 0.50), oklcha(0.72, 0.12, 240.0, 0.38))
+            pick(
+                oklcha(0.62, 0.13, 240.0, 0.50),
+                oklcha(0.72, 0.12, 240.0, 0.38),
+            )
         };
         let toggle_off = if hi {
             pick(oklch(0.52, 0.012, 235.0), oklch(0.60, 0.012, 235.0))
@@ -126,15 +132,25 @@ impl WhatsAppTheme {
         } else {
             pick(fg, oklch(0.235, 0.003, 235.0))
         };
-        let seed = PaletteSeed { bg, fg: kit_fg, accent };
+        let seed = PaletteSeed {
+            bg,
+            fg: kit_fg,
+            accent,
+        };
         let mut kit = Kit::from_palette_focus(seed, PaletteFocus::Accent);
         kit.c.submit_fg = on_accent;
         kit.c.submit_icon = on_accent;
         kit.c.knob_on = pick(kit.c.knob_on, on_accent);
         kit.c.scrim = if hi {
-            pick(oklcha(0.08, 0.01, 235.0, 0.72), oklcha(0.2, 0.01, 235.0, 0.40))
+            pick(
+                oklcha(0.08, 0.01, 235.0, 0.72),
+                oklcha(0.2, 0.01, 235.0, 0.40),
+            )
         } else {
-            pick(oklcha(0.08, 0.01, 235.0, 0.55), oklcha(0.2, 0.01, 235.0, 0.28))
+            pick(
+                oklcha(0.08, 0.01, 235.0, 0.55),
+                oklcha(0.2, 0.01, 235.0, 0.28),
+            )
         };
         let mut dialog = DialogMetrics::kit(&kit);
         dialog.close_button_size = Some(ControlSize::Regular);
@@ -146,7 +162,10 @@ impl WhatsAppTheme {
         kit.motion.press = Some((Anim::INSTANT, Anim::INSTANT));
         if hi {
             kit.c.border_focus = accent;
-            kit.metrics.focus_ring = Some(FocusRingMetrics { width: 3.0, offset: 2.0 });
+            kit.metrics.focus_ring = Some(FocusRingMetrics {
+                width: 3.0,
+                offset: 2.0,
+            });
             kit = kit.increased_contrast().legible_text();
         }
 

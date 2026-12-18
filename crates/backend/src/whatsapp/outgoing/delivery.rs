@@ -13,14 +13,7 @@ pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Del
     let ephemeral_expiration = core
         .get_chat(&chat)
         .map_or(0, |summary| summary.ephemeral_expiration);
-    let result = send(
-        client.as_deref(),
-        &chat,
-        &id,
-        message,
-        ephemeral_expiration,
-    )
-    .await;
+    let result = send(client.as_deref(), &chat, &id, message, ephemeral_expiration).await;
     let chat = core.resolve_merged(&chat);
     let event = match result {
         Ok(()) => DeliveryEvent::SendSucceeded,

@@ -176,10 +176,11 @@ impl DesktopRuntime {
         });
         if !matches {
             self.video_audio.stop();
-            if let Err(error) =
-                self.video_audio
-                    .play(status.chat_id.clone(), status.message_id.clone(), &audio_path)
-            {
+            if let Err(error) = self.video_audio.play(
+                status.chat_id.clone(),
+                status.message_id.clone(),
+                &audio_path,
+            ) {
                 tracing::warn!(%error, "video audio playback failed");
                 self.video_audio_track = None;
                 s.media.video_playback.set_muted(true);
@@ -203,10 +204,11 @@ impl DesktopRuntime {
         {
             let progress = (status.position_secs / status.duration_secs).clamp(0.0, 1.0) as f32;
             self.video_audio.stop();
-            if let Err(error) =
-                self.video_audio
-                    .play(status.chat_id.clone(), status.message_id.clone(), &audio_path)
-            {
+            if let Err(error) = self.video_audio.play(
+                status.chat_id.clone(),
+                status.message_id.clone(),
+                &audio_path,
+            ) {
                 tracing::warn!(%error, "video audio playback failed");
                 self.video_audio_track = None;
                 s.media.video_playback.set_muted(true);
@@ -218,8 +220,7 @@ impl DesktopRuntime {
         {
             let drift = (f64::from(audio.position_secs) - status.position_secs).abs();
             if drift > 0.45 {
-                let progress =
-                    (status.position_secs / status.duration_secs).clamp(0.0, 1.0) as f32;
+                let progress = (status.position_secs / status.duration_secs).clamp(0.0, 1.0) as f32;
                 self.video_audio.seek(progress);
             }
         }
@@ -228,5 +229,4 @@ impl DesktopRuntime {
         }
         false
     }
-
 }

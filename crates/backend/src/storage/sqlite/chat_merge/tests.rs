@@ -44,14 +44,18 @@ fn merge_chat_moves_and_merges_message_receipts_and_delete_clears_them() {
     let lid = ChatId::new("100@lid");
     let pn = ChatId::new("15550001111@s.whatsapp.net");
     store.upsert_chat(&chat("100@lid", 10)).unwrap();
-    store.upsert_chat(&chat("15550001111@s.whatsapp.net", 5)).unwrap();
+    store
+        .upsert_chat(&chat("15550001111@s.whatsapp.net", 5))
+        .unwrap();
     let mut target_msg = text("m1", 9, "hello");
     target_msg.chat_id = pn.clone();
     let mut source_msg = target_msg.clone();
     source_msg.chat_id = lid.clone();
     let mut unique_msg = text("m2", 10, "unique");
     unique_msg.chat_id = lid.clone();
-    store.upsert_messages(&[target_msg, source_msg, unique_msg]).unwrap();
+    store
+        .upsert_messages(&[target_msg, source_msg, unique_msg])
+        .unwrap();
 
     let bob = UserId::new("bob@s.whatsapp.net");
     let carol = UserId::new("carol@s.whatsapp.net");
@@ -79,7 +83,12 @@ fn merge_chat_moves_and_merges_message_receipts_and_delete_clears_them() {
     assert_eq!(unique.len(), 1);
     assert_eq!(unique[0].user_id, carol);
     assert_eq!(unique[0].delivered_at, Some(150));
-    assert!(store.list_message_receipts(&lid, &m("m1")).unwrap().is_empty());
+    assert!(
+        store
+            .list_message_receipts(&lid, &m("m1"))
+            .unwrap()
+            .is_empty()
+    );
     let source_count = store
         .conn()
         .query_row(
@@ -186,7 +195,10 @@ fn merge_transfers_favorites_lock_and_labels_and_wipe_clears_labels() {
 
     let (merged, _) = store.merge_chat_atomic(&from, &into).unwrap().unwrap();
     assert!(merged.favorite && merged.locked);
-    assert_eq!(merged.label_ids, vec!["family".to_owned(), "work".to_owned()]);
+    assert_eq!(
+        merged.label_ids,
+        vec!["family".to_owned(), "work".to_owned()]
+    );
     assert_eq!(
         store.get_chat(&into).unwrap().unwrap().label_ids,
         vec!["family".to_owned(), "work".to_owned()]
@@ -209,8 +221,20 @@ fn merge_transfers_favorites_lock_and_labels_and_wipe_clears_labels() {
         )
         .unwrap();
     assert_eq!(leftover, 0);
-    assert!(!store.list_chats(ChatFilter::All).unwrap().iter().any(|c| c.id == into));
-    assert!(store.list_chats(ChatFilter::Locked).unwrap().iter().any(|c| c.id == into));
+    assert!(
+        !store
+            .list_chats(ChatFilter::All)
+            .unwrap()
+            .iter()
+            .any(|c| c.id == into)
+    );
+    assert!(
+        store
+            .list_chats(ChatFilter::Locked)
+            .unwrap()
+            .iter()
+            .any(|c| c.id == into)
+    );
 
     store.clear_account_data().unwrap();
     assert!(store.list_labels().unwrap().is_empty());

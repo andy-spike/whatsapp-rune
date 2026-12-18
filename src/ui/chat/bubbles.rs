@@ -1,24 +1,108 @@
 use rune::{Color, El, Icon, PointerPress, Tx, col, el, icon, row, text};
 use rune_kit::glyphs;
 
-use crate::domain::{MessageItem, MessageKind, QuotedMessage};
+use crate::domain::{ChatId, ContactInfo, MessageItem, MessageKind, QuotedMessage, UserId};
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::{
-    EMOJI_ICON, MESSAGE_TEXT, format_date_divider, label_mentions, phone_display,
-};
+use crate::ui::format::{EMOJI_ICON, MESSAGE_TEXT, format_date_divider, label_mentions};
 use crate::ui::state::{
     AppUiState, ComposerEvent, ContextMenuState, ContextMenuTarget, message_selectable,
 };
-use crate::ui::widgets::{formatted_body, identity_color, mention_labels};
+use crate::ui::widgets::{formatted_body, initials_of, mention_labels, photo_avatar};
 
 use super::cards::{link_preview_card, quote_card};
 use super::footer::footer;
 use super::reactions::reactions_row;
 use super::rows::RowContext;
-use super::{META, MORE_ICON, PILL, REPLY_ICON, SENDER, message_key};
+use super::sender::{sender_display_name, sender_header};
+use super::{META, MORE_ICON, PILL, REPLY_ICON, message_key};
 
 pub fn formatted_preview(s: &AppUiState, msg: &MessageItem) -> String {
     label_mentions(&msg.kind.preview(), &mention_labels(s, msg))
+}
+
+pub(super) const GROUP_AVATAR_SIZE: f32 = 28.0;
+pub(super) const GROUP_AVATAR_SLOT_W: f32 = 33.0;
+
+pub(super) fn sender_avatar_path<'a>(
+    s: &'a AppUiState,
+    sender_id: &UserId,
+) -> Option<&'a std::path::Path> {
+    s.contacts
+        .items
+        .get(sender_id)
+        .and_then(|c| c.avatar_path.as_deref())
+        .or_else(|| {
+            s.chat_list
+                .chats
+                .iter()
+                .find(|c| c.id.as_str() == sender_id.as_str())
+                .and_then(|c| c.avatar_path.as_deref())
+        })
+}
+
+pub(super) fn group_sender_avatar_slot(
+    s: &AppUiState,
+    msg: &MessageItem,
+    ctx: &RowContext<'_>,
+    continued: bool,
+    selecting: bool,
+) -> El {
+    if continued {
+        return el().w(GROUP_AVATAR_SLOT_W);
+    }
+    let display_name = {
+        let shown = sender_display_name(s, msg);
+        if shown.is_empty() {
+            s.contacts
+                .items
+                .get(&msg.sender_id)
+                .map(ContactInfo::display_name)
+                .unwrap_or_else(|| msg.sender_id.as_str().to_owned())
+        } else {
+            shown
+        }
+    };
+    let initials = initials_of(&display_name);
+    let avatar = photo_avatar(
+        s,
+        ctx.theme,
+        msg.sender_id.as_str(),
+        &initials,
+        sender_avatar_path(s, &msg.sender_id),
+        GROUP_AVATAR_SIZE,
+        ctx.scale,
+    );
+    let mut slot = el()
+        .key(format!("sender-avatar/{}", msg.id))
+        .w(GROUP_AVATAR_SLOT_W)
+        .self_start()
+        .child(avatar);
+    if !selecting {
+        let chat_id = msg.chat_id.clone();
+        let sender_id = msg.sender_id.clone();
+        slot = slot
+            .help(display_name)
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |s: &mut AppUiState| {
+                if s.groups
+                    .group_info
+                    .get(&chat_id)
+                    .is_some_and(|g| g.participants.iter().any(|p| p.id == sender_id))
+                {
+                    s.groups
+                        .participant_menu
+                        .open((chat_id.clone(), sender_id.clone()));
+                } else if s
+                    .chat_list
+                    .chats
+                    .iter()
+                    .any(|c| c.id.as_str() == sender_id.as_str())
+                {
+                    s.select_chat(ChatId::new(sender_id.0.clone()));
+                }
+            });
+    }
+    slot
 }
 
 pub(super) fn date_divider(t: &WhatsAppTheme, ts: i64, now: i64) -> El {
@@ -97,9 +181,15 @@ pub(super) fn message_row(
             }
         });
 
+        let row_pl = if ctx.is_group && !msg.outgoing {
+            (ctx.pane_px - 8.0).max(12.0)
+        } else {
+            ctx.pane_px
+        };
         let mut line = row()
             .w_full()
-            .px(ctx.pane_px)
+            .pl(row_pl)
+            .pr(ctx.pane_px)
             .pt(if continued { 2.0 } else { 8.0 })
             .gap(6.0)
             .center_y()
@@ -148,6 +238,9 @@ pub(super) fn message_row(
             }
             line.child(stack)
         } else {
+            if ctx.is_group {
+                line = line.child(group_sender_avatar_slot(s, msg, ctx, continued, selecting));
+            }
             line = line.child(stack);
             if let Some(bar) = actions {
                 line = line.child(bar);
@@ -330,13 +423,7 @@ fn bubble(
         b = b.outline(2.0, 2.0, t.accent.alpha(0.0));
     }
     if show_sender {
-        b = b.child(
-            text(phone_display(&msg.sender_name))
-                .key(format!("sender/{}", msg.id))
-                .font(SENDER)
-                .color(identity_color(t, msg.sender_id.as_str()))
-                .truncate(),
-        );
+        b = b.child(sender_header(s, t, msg));
     }
     if msg.forwarded && !msg.deleted {
         b = b.child(
@@ -396,16 +483,18 @@ fn bubble(
     }
     match &msg.kind {
         MessageKind::Text(body)
-            if msg.link_preview.is_none()
-                && body.chars().count() <= 40
-                && !body.contains('\n') =>
+            if msg.link_preview.is_none() && body.chars().count() <= 40 && !body.contains('\n') =>
         {
             b.child(
                 row()
                     .min_w(0.0)
                     .gap(10.0)
                     .items_end()
-                    .child(formatted_body(t, body, &mention_labels(s, msg)).shrink().min_w(0.0))
+                    .child(
+                        formatted_body(t, body, &mention_labels(s, msg))
+                            .shrink()
+                            .min_w(0.0),
+                    )
                     .child(footer.mb(-1.0)),
             )
         }

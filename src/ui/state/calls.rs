@@ -234,8 +234,7 @@ impl CallsState {
                                 old.call_id == call.call_id && old.outcome == CallOutcome::Missed
                             })
                     });
-                let mark_unseen =
-                    new_missed && !in_calls_section && !self.missed.is_unseen();
+                let mark_unseen = new_missed && !in_calls_section && !self.missed.is_unseen();
                 let changed = self.records != calls
                     || !self.load.is_loaded()
                     || selected_removed
@@ -275,7 +274,10 @@ impl CallsState {
                 Effect::none()
             }
             CallEvent::SetExpanded(expanded) => {
-                if let ActiveCallPhase::Active { expanded: current, .. } = &mut self.active {
+                if let ActiveCallPhase::Active {
+                    expanded: current, ..
+                } = &mut self.active
+                {
                     let changed = *current != expanded;
                     *current = expanded;
                     return Effect::changed(changed);
@@ -354,10 +356,7 @@ impl CallsState {
                     self.incoming = IncomingCallPhase::Idle;
                     changed = true;
                 }
-                if reason == "missed"
-                    && !in_calls_section
-                    && !self.missed.is_unseen()
-                {
+                if reason == "missed" && !in_calls_section && !self.missed.is_unseen() {
                     self.missed = MissedCallsBadge::Unseen;
                     changed = true;
                 }
@@ -365,24 +364,27 @@ impl CallsState {
             }
             CallEvent::AcceptIncoming => match std::mem::take(&mut self.incoming) {
                 IncomingCallPhase::Idle => Effect::none(),
-                IncomingCallPhase::Ringing(alert) => Effect::changed(true)
-                    .command(UiCommand::AcceptCall {
+                IncomingCallPhase::Ringing(alert) => {
+                    Effect::changed(true).command(UiCommand::AcceptCall {
                         call_id: alert.call_id,
-                    }),
+                    })
+                }
             },
             CallEvent::SilenceIncoming => match std::mem::take(&mut self.incoming) {
                 IncomingCallPhase::Idle => Effect::none(),
-                IncomingCallPhase::Ringing(alert) => Effect::changed(true)
-                    .command(UiCommand::SilenceIncomingCall {
+                IncomingCallPhase::Ringing(alert) => {
+                    Effect::changed(true).command(UiCommand::SilenceIncomingCall {
                         call_id: alert.call_id,
-                    }),
+                    })
+                }
             },
             CallEvent::DeclineIncoming => match std::mem::take(&mut self.incoming) {
                 IncomingCallPhase::Idle => Effect::none(),
-                IncomingCallPhase::Ringing(alert) => Effect::changed(true)
-                    .command(UiCommand::DeclineIncomingCall {
+                IncomingCallPhase::Ringing(alert) => {
+                    Effect::changed(true).command(UiCommand::DeclineIncomingCall {
                         call_id: alert.call_id,
-                    }),
+                    })
+                }
             },
             CallEvent::RequestClearLogs => {
                 let changed = !self.confirm_clear.is_open();
@@ -464,7 +466,10 @@ impl AppUiState {
 
     pub fn message_call_peer(&mut self, chat_id: ChatId) {
         self.chat_list.nav_section = NavSection::Chats;
-        if matches!(self.chat_list.filter, ChatFilter::Archived | ChatFilter::Locked) {
+        if matches!(
+            self.chat_list.filter,
+            ChatFilter::Archived | ChatFilter::Locked
+        ) {
             let _ = self.labels.lock_access.step(LockAccessEvent::Lock);
             self.chat_list.filter = ChatFilter::All;
             self.dispatch(UiCommand::LoadChats {

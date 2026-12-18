@@ -49,6 +49,9 @@ pub fn load_messages(
     if has_more {
         messages.drain(..messages.len() - limit);
     }
+    for message in &mut messages {
+        core.canonicalize_message(message);
+    }
     core.emit(BackendEvent::MessagesLoaded {
         chat,
         before,
@@ -59,13 +62,16 @@ pub fn load_messages(
 
 pub fn load_around(core: &Core, chat: ChatId, anchor: MessageId, limit: usize) {
     let chat = core.resolve_merged(&chat);
-    let Some(messages) = core.checked(core.store.list_messages_around(&chat, &anchor, limit))
+    let Some(mut messages) = core.checked(core.store.list_messages_around(&chat, &anchor, limit))
     else {
         return;
     };
     if messages.is_empty() {
         core.error(Some(chat), "That message is no longer available");
         return;
+    }
+    for message in &mut messages {
+        core.canonicalize_message(message);
     }
     core.emit(BackendEvent::MessagesAroundLoaded {
         chat,
@@ -133,12 +139,12 @@ pub fn search(
     limit: usize,
 ) {
     let resolved = chat.map(|c| core.resolve_merged(c));
-    if let Some(hits) = core.checked(core.store.search_messages_filtered(
-        query,
-        resolved.as_ref(),
-        filter,
-        limit,
-    )) {
+    if let Some(hits) =
+        core.checked(
+            core.store
+                .search_messages_filtered(query, resolved.as_ref(), filter, limit),
+        )
+    {
         core.emit(BackendEvent::SearchResults { request_id, hits });
     }
 }
@@ -160,7 +166,10 @@ pub fn jump_to_date(core: &Core, chat: ChatId, timestamp: i64) {
 pub fn load_gallery(core: &Core, chat: ChatId, limit: usize) {
     let chat = core.resolve_merged(&chat);
     let limit = if limit == 0 { 200 } else { limit.min(500) };
-    if let Some(messages) = core.checked(core.store.list_chat_gallery(&chat, limit)) {
+    if let Some(mut messages) = core.checked(core.store.list_chat_gallery(&chat, limit)) {
+        for message in &mut messages {
+            core.canonicalize_message(message);
+        }
         core.emit(BackendEvent::ChatGalleryLoaded { chat, messages });
     }
 }
@@ -175,16 +184,18 @@ pub fn load_common_groups(core: &Core, user: UserId) {
 pub fn load_starred(core: &Core, chat: Option<ChatId>, limit: usize) {
     let chat = chat.map(|c| core.resolve_merged(&c));
     let limit = limit.min(500);
-    if let Some(messages) = core.checked(core.store.list_starred_messages(chat.as_ref(), limit)) {
+    if let Some(mut messages) = core.checked(core.store.list_starred_messages(chat.as_ref(), limit))
+    {
+        for message in &mut messages {
+            core.canonicalize_message(message);
+        }
         core.emit(BackendEvent::StarredMessagesLoaded { chat, messages });
     }
 }
 
 pub fn load_message_info(core: &Core, chat: ChatId, message_id: MessageId) {
     let chat = core.resolve_merged(&chat);
-    let mut receipts = match core
-        .checked(core.store.list_message_receipts(&chat, &message_id))
-    {
+    let mut receipts = match core.checked(core.store.list_message_receipts(&chat, &message_id)) {
         Some(receipts) => receipts,
         None => return,
     };
@@ -208,7 +219,9 @@ pub fn load_message_info(core: &Core, chat: ChatId, message_id: MessageId) {
             .contact(id)
             .map(|contact| contact.display_name())
             .filter(|name| !name.trim().is_empty());
-        let name = group_name.or(contact_name).unwrap_or_else(|| core.name_of(id));
+        let name = group_name
+            .or(contact_name)
+            .unwrap_or_else(|| core.name_of(id));
         entry.user_name = (!name.trim().is_empty()).then_some(name);
     }
     core.emit(BackendEvent::MessageInfoLoaded {
@@ -360,9 +373,7 @@ pub async fn set_disappearing_timer(
             .get_chat(&chat)
             .is_some_and(|summary| summary.kind == ChatKind::Group);
     core.set_chat_ephemeral(&chat, duration_secs);
-    if is_group
-        && let Some(mut group) = core.get_group(&chat)
-    {
+    if is_group && let Some(mut group) = core.get_group(&chat) {
         group.ephemeral_expiration = duration_secs;
         if core.checked(core.store.upsert_group(&group)).is_some() {
             core.emit(BackendEvent::GroupInfoLoaded(group));

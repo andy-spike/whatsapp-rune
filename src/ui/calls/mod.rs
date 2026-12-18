@@ -18,15 +18,9 @@ mod sidebar;
 
 use helpers::*;
 
-pub use detail::{
-    call_detail_view,
-};
-pub use overlays::{
-    incoming_call_overlay,
-};
-pub use sidebar::{
-    calls_sidebar_view,
-};
+pub use detail::call_detail_view;
+pub use overlays::incoming_call_overlay;
+pub use sidebar::calls_sidebar_view;
 
 static CALLS_ICON: Icon = Icon {
     name: "wa-calls-empty",

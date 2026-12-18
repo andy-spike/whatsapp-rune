@@ -123,11 +123,7 @@ pub async fn create_poll(
             .iter()
             .map(|name| PollOption { name: name.clone() })
             .collect(),
-        selectable_count: if is_quiz {
-            1
-        } else {
-            selectable_count.max(1)
-        },
+        selectable_count: if is_quiz { 1 } else { selectable_count.max(1) },
         is_quiz,
         correct_option: correct_option.and_then(|index| options.get(index).cloned()),
         votes: Vec::new(),
@@ -190,13 +186,7 @@ pub async fn vote_poll(
     };
     if let Err(error) = client
         .polls()
-        .vote_raw(
-            chat_jid,
-            message_id.as_str(),
-            &creator,
-            &secret,
-            &selected,
-        )
+        .vote_raw(chat_jid, message_id.as_str(), &creator, &secret, &selected)
         .await
     {
         core.error(Some(chat), format!("Could not vote: {error}"));
@@ -209,9 +199,7 @@ pub async fn vote_poll(
         voter_name: Some("You".to_owned()),
         selected,
         timestamp: now(),
-    }) && core
-        .checked(core.store.update_message_kind(&chat, &message_id, &kind))
-        == Some(true)
+    }) && core.checked(core.store.update_message_kind(&chat, &message_id, &kind)) == Some(true)
     {
         core.emit_message(&chat, &message_id);
     }
@@ -361,9 +349,7 @@ pub async fn respond_event(
         status,
         extra_guests: 0,
         timestamp: now(),
-    }) && core
-        .checked(core.store.update_message_kind(&chat, &message_id, &kind))
-        == Some(true)
+    }) && core.checked(core.store.update_message_kind(&chat, &message_id, &kind)) == Some(true)
     {
         core.emit_message(&chat, &message_id);
     }

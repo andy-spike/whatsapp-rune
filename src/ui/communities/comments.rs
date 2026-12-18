@@ -70,7 +70,10 @@ pub(super) fn comments_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
         .label("Add a comment")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.communities.comments_dialog.as_mut().map(|dialog| &mut dialog.input)
+            s.communities
+                .comments_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.input)
         })
         .on_submit(|s: &mut AppUiState, _tx| s.submit_comment_dialog())
         .build(k)
@@ -97,16 +100,13 @@ pub(super) fn comments_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
         .child(el().w_full().h(1.0).fill(t.separator))
         .child(list.scroll_bar(k))
         .child(reply);
-    let footer = row()
-        .w_full()
-        .justify_end()
-        .child(
-            Button::new("Close")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut AppUiState| s.close_comments_dialog())
-                .build(k)
-                .key("comments-close"),
-        );
+    let footer = row().w_full().justify_end().child(
+        Button::new("Close")
+            .variant(ButtonVariant::Ghost)
+            .on_press(|s: &mut AppUiState| s.close_comments_dialog())
+            .build(k)
+            .key("comments-close"),
+    );
     Dialog::new("comments", "Comments")
         .open(true)
         .width(460.0)
@@ -118,7 +118,11 @@ pub(super) fn comments_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
         .build(k, layer);
 }
 
-pub(super) fn comment_row(s: &AppUiState, t: &WhatsAppTheme, comment: &crate::domain::CommentItem) -> El {
+pub(super) fn comment_row(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    comment: &crate::domain::CommentItem,
+) -> El {
     let name = if comment.outgoing {
         "You".to_owned()
     } else {

@@ -177,11 +177,7 @@ pub fn calls(s: &mut AppUiState) {
         outcome: CallOutcome::Connected,
         started_at: now - 26 * 3_600,
         duration_secs: Some(32 * 60),
-        participants: vec![
-            UserId::new(ADA),
-            UserId::new(BOB),
-            UserId::new(MIA),
-        ],
+        participants: vec![UserId::new(ADA), UserId::new(BOB), UserId::new(MIA)],
     };
     let mia = CallRecord {
         call_id: "demo-call-mia".into(),

@@ -113,10 +113,7 @@ fn next_frame_delay(frame_ends: &[f64], position_secs: f64, frame_index: usize) 
     (end - position_secs).clamp(0.001, 5.0)
 }
 
-fn play_transition(
-    state: VideoPlaybackState,
-    timeline: VideoTimeline<'_>,
-) -> VideoPlaybackStep {
+fn play_transition(state: VideoPlaybackState, timeline: VideoTimeline<'_>) -> VideoPlaybackStep {
     let (mut position_secs, mut frame_index) = match state {
         VideoPlaybackState::Idle => return VideoPlaybackStep::quiet(VideoPlaybackState::Idle),
         VideoPlaybackState::Paused {
@@ -323,12 +320,10 @@ pub fn transition_video_playback(
     timeline: VideoTimeline<'_>,
 ) -> VideoPlaybackStep {
     match event {
-        VideoPlaybackEvent::Loaded => {
-            VideoPlaybackStep::quiet(VideoPlaybackState::Paused {
-                position_secs: 0.0,
-                frame_index: 0,
-            })
-        }
+        VideoPlaybackEvent::Loaded => VideoPlaybackStep::quiet(VideoPlaybackState::Paused {
+            position_secs: 0.0,
+            frame_index: 0,
+        }),
         VideoPlaybackEvent::Play => play_transition(state, timeline),
         VideoPlaybackEvent::Pause => pause_transition(state),
         VideoPlaybackEvent::TogglePlay => {

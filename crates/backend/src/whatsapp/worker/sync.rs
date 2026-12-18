@@ -53,10 +53,9 @@ pub fn step_history_sync(phase: SyncPhase, event: SyncEvent) -> (SyncPhase, Vec<
             SyncPhase::Syncing => (SyncPhase::Syncing, Vec::new()),
         },
         SyncEvent::Disconnected => match phase {
-            SyncPhase::AwaitingInitialSync | SyncPhase::AwaitingInitialSyncDisconnected => (
-                SyncPhase::AwaitingInitialSyncDisconnected,
-                Vec::new(),
-            ),
+            SyncPhase::AwaitingInitialSync | SyncPhase::AwaitingInitialSyncDisconnected => {
+                (SyncPhase::AwaitingInitialSyncDisconnected, Vec::new())
+            }
             SyncPhase::Idle | SyncPhase::Syncing => (SyncPhase::Idle, Vec::new()),
         },
         SyncEvent::OfflineSyncCompleted => match phase {

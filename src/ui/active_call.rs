@@ -1,7 +1,5 @@
 use rune::{El, Icon, Key, TextEdit, Tx, col, el, row, text};
-use rune_kit::{
-    Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, TextInput, glyphs,
-};
+use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
 use crate::domain::{ActiveCallState, CallPhaseUi, parse_call_link_token};
@@ -70,7 +68,9 @@ pub fn submit_join_call_link(s: &mut AppUiState) {
         s.push_toast("Enter a valid WhatsApp call link", true);
         return;
     }
-    s.dispatch(UiCommand::JoinCallLink { url_or_token: value });
+    s.dispatch(UiCommand::JoinCallLink {
+        url_or_token: value,
+    });
     close_call_link_dialog(s);
 }
 
@@ -300,7 +300,9 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         } else {
             "Expand call"
         })
-        .on_press(|s: &mut AppUiState| { s.calls_step(CallEvent::ToggleExpanded); })
+        .on_press(|s: &mut AppUiState| {
+            s.calls_step(CallEvent::ToggleExpanded);
+        })
         .build(k)
         .key("call-toggle-expand")
     };
@@ -394,11 +396,13 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                         .gap(8.0)
                         .center_y()
                         .child(
-                            el().size(8.0, 8.0).radius(4.0).fill(if participant.connected {
-                                t.accent
-                            } else {
-                                t.text_secondary.alpha(0.5)
-                            }),
+                            el().size(8.0, 8.0)
+                                .radius(4.0)
+                                .fill(if participant.connected {
+                                    t.accent
+                                } else {
+                                    t.text_secondary.alpha(0.5)
+                                }),
                         )
                         .child(
                             text(participant.name.clone())
@@ -441,16 +445,14 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                     .child(hangup),
             )
             .child(
-                row()
-                    .w_full()
-                    .child(
-                        Button::new("Create / Join call link")
-                            .variant(ButtonVariant::Ghost)
-                            .icon(&CALL_LINK_ICON)
-                            .on_press(open_call_link_dialog)
-                            .build(k)
-                            .key("active-call-link"),
-                    ),
+                row().w_full().child(
+                    Button::new("Create / Join call link")
+                        .variant(ButtonVariant::Ghost)
+                        .icon(&CALL_LINK_ICON)
+                        .on_press(open_call_link_dialog)
+                        .build(k)
+                        .key("active-call-link"),
+                ),
             );
         layer.push(
             el().key("active-call-overlay")

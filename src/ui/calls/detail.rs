@@ -138,7 +138,9 @@ pub(super) fn call_detail(
         for participant in &record.participants {
             let participant_name = display_user(s, participant);
             let participant_initials = initials_of(&participant_name);
-            let participant_avatar = s.contacts.items
+            let participant_avatar = s
+                .contacts
+                .items
                 .get(participant)
                 .and_then(|contact| contact.avatar_path.clone());
             participants = participants.child(
@@ -213,11 +215,7 @@ pub(super) fn call_detail(
         .child(details)
 }
 
-pub fn call_detail_view(
-    s: &AppUiState,
-    t: &WhatsAppTheme,
-    cx: &mut Cx<AppUiState>,
-) -> El {
+pub fn call_detail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) -> El {
     let scale = cx.env().scale;
     let content = if s.calls.records.is_empty() {
         if s.calls.load.is_loaded() {
@@ -227,11 +225,7 @@ pub fn call_detail_view(
                 "Voice and video calls synced from your phone will appear here.",
             )
         } else {
-            empty_detail(
-                t,
-                "Loading calls…",
-                "Your call history will appear here.",
-            )
+            empty_detail(t, "Loading calls…", "Your call history will appear here.")
         }
     } else if let Some(record) = s.selected_call_record() {
         call_detail(s, t, record, scale)

@@ -174,15 +174,8 @@ pub fn receipt(core: &Core, update: &Receipt) -> Option<Signal> {
         ReceiptType::Read | ReceiptType::Played => {
             let played = update.r#type == ReceiptType::Played;
             let reader = actor();
-            let existing = stage_missing_receipts(
-                core,
-                &chat,
-                &ids,
-                &reader,
-                at,
-                ReceiptState::Read,
-                played,
-            );
+            let existing =
+                stage_missing_receipts(core, &chat, &ids, &reader, at, ReceiptState::Read, played);
             if !existing.is_empty() {
                 return apply_peer_receipt(
                     core,
@@ -278,9 +271,10 @@ pub fn record_receipts(
             .get_message(chat, id)
             .is_some_and(|message| message.outgoing)
         {
-            let _ = core.checked(core.store.record_message_receipt(
-                chat, id, user, receipt, played, at,
-            ));
+            let _ = core.checked(
+                core.store
+                    .record_message_receipt(chat, id, user, receipt, played, at),
+            );
         }
     }
 }

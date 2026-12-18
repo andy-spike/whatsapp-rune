@@ -1,11 +1,10 @@
 use super::*;
 
 pub fn status_media_ended(core: &Core, id: &MessageId, error: String) {
-    let _ = core.checked(core.store.update_status_media(
-        id,
-        MediaStatus::Failed(error),
-        None,
-    ));
+    let _ = core.checked(
+        core.store
+            .update_status_media(id, MediaStatus::Failed(error), None),
+    );
     load_statuses(core);
 }
 
@@ -69,13 +68,12 @@ async fn recover_status_media(
         tracing::warn!(error = %detail, "invalid status media id for reupload");
         classify_download_error(&detail)
     })?;
-    let reference = MessageRef::new(&status_jid, msg_id, sender.as_ref(), item.outgoing).map_err(
-        |error| {
+    let reference =
+        MessageRef::new(&status_jid, msg_id, sender.as_ref(), item.outgoing).map_err(|error| {
             let detail = error.to_string();
             tracing::warn!(error = %detail, "could not build status media reupload reference");
             classify_download_error(&detail)
-        },
-    )?;
+        })?;
     let request = MediaReuploadRequest {
         target: reference,
         media_key: &media_key,
@@ -206,11 +204,7 @@ pub async fn fetch_status_file(
     let cap = STATUS_DOWNLOAD_MAX_BYTES;
     let download = tokio::time::timeout(
         Duration::from_secs(180),
-        client.download_to_writer(
-            source,
-            writer,
-            DownloadLimits::new(cap + 64 * 1024, cap),
-        ),
+        client.download_to_writer(source, writer, DownloadLimits::new(cap + 64 * 1024, cap)),
     )
     .await;
     let file = match download {
@@ -234,11 +228,7 @@ pub async fn fetch_status_file(
         .map_err(|error| error.to_string())
 }
 
-pub async fn download_status_media(
-    core: Arc<Core>,
-    client: Option<Arc<Client>>,
-    id: MessageId,
-) {
+pub async fn download_status_media(core: Arc<Core>, client: Option<Arc<Client>>, id: MessageId) {
     let since = now().saturating_sub(STATUS_TTL_SECS);
     let Some(items) = core.checked(core.store.list_active_statuses(since)) else {
         return;
@@ -251,10 +241,7 @@ pub async fn download_status_media(
         return;
     };
     if media.status == MediaStatus::Ready
-        && media
-            .local_path
-            .as_ref()
-            .is_some_and(|path| path.is_file())
+        && media.local_path.as_ref().is_some_and(|path| path.is_file())
     {
         load_statuses(&core);
         return;
@@ -264,11 +251,10 @@ pub async fn download_status_media(
         .clone()
         .filter(|path| path.is_file())
         .unwrap_or_else(|| core.status_media_path(&id, status_extension(&media.mime_type)));
-    if core.checked(core.store.update_status_media(
-        &id,
-        MediaStatus::Downloading(0.0),
-        None,
-    )) != Some(true)
+    if core.checked(
+        core.store
+            .update_status_media(&id, MediaStatus::Downloading(0.0), None),
+    ) != Some(true)
     {
         return;
     }
@@ -293,11 +279,7 @@ pub async fn download_status_media(
         return;
     }
     if let Err(error) = tokio::fs::create_dir_all(&core.media_dir).await {
-        status_media_failure(
-            &core,
-            &id,
-            classify_download_error(&error.to_string()),
-        );
+        status_media_failure(&core, &id, classify_download_error(&error.to_string()));
         return;
     }
     let primary = {
@@ -421,7 +403,11 @@ pub async fn set_status_muted(
             },
             false,
         ),
-        Err(error) => status_toast(&core, format!("Could not update status mute: {error}"), true),
+        Err(error) => status_toast(
+            &core,
+            format!("Could not update status mute: {error}"),
+            true,
+        ),
     }
 }
 
@@ -476,11 +462,7 @@ pub async fn react_to_status(
     let reference = match MessageRef::new(&status_jid, wa_id, Some(&sender), item.outgoing) {
         Ok(reference) => reference,
         Err(error) => {
-            status_toast(
-                &core,
-                format!("Could not react to status: {error}"),
-                true,
-            );
+            status_toast(&core, format!("Could not react to status: {error}"), true);
             return;
         }
     };

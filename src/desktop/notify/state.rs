@@ -4,7 +4,9 @@ pub const MAX_PER_CHAT: usize = 8;
 pub enum NotificationState {
     #[default]
     Empty,
-    Posted { ids: Vec<String> },
+    Posted {
+        ids: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,10 +25,9 @@ pub fn transition_notification(
     event: NotificationEvent,
 ) -> (NotificationState, Vec<NotificationEffect>) {
     match (state, event) {
-        (NotificationState::Empty, NotificationEvent::Posted { id }) => (
-            NotificationState::Posted { ids: vec![id] },
-            Vec::new(),
-        ),
+        (NotificationState::Empty, NotificationEvent::Posted { id }) => {
+            (NotificationState::Posted { ids: vec![id] }, Vec::new())
+        }
         (NotificationState::Posted { mut ids }, NotificationEvent::Posted { id }) => {
             if ids.contains(&id) {
                 return (NotificationState::Posted { ids }, Vec::new());
@@ -75,9 +76,7 @@ pub fn transition_activation_token(
         ActivationTokenEvent::Store(token) => (ActivationTokenState::Stored(token), None),
         ActivationTokenEvent::Clear => (ActivationTokenState::Missing, None),
         ActivationTokenEvent::Take => match state {
-            ActivationTokenState::Stored(token) => {
-                (ActivationTokenState::Missing, Some(token))
-            }
+            ActivationTokenState::Stored(token) => (ActivationTokenState::Missing, Some(token)),
             ActivationTokenState::Missing => (ActivationTokenState::Missing, None),
         },
     }

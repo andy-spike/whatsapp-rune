@@ -128,7 +128,11 @@ pub(super) fn write_message(conn: &Connection, message: &MessageItem) -> Result<
     write_message_as(conn, message, WriteMode::Merge)
 }
 
-pub(super) fn write_message_as(conn: &Connection, message: &MessageItem, mode: WriteMode) -> Result<()> {
+pub(super) fn write_message_as(
+    conn: &Connection,
+    message: &MessageItem,
+    mode: WriteMode,
+) -> Result<()> {
     let mut kind = message.kind.clone();
     let media = take_media_columns(&mut kind);
     let (receipt, status_json) = merge_with_existing(conn, message, &media)?;

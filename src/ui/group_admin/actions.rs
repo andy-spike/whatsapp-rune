@@ -21,7 +21,9 @@ pub fn open_join_group_dialog(s: &mut AppUiState) {
     s.close_new_chat();
     let mut input = TextEdit::default();
     input.focused = true;
-    s.groups.join_group_dialog.open(JoinGroupDialogState { input });
+    s.groups
+        .join_group_dialog
+        .open(JoinGroupDialogState { input });
 }
 
 pub fn close_join_group(s: &mut AppUiState) {
@@ -30,11 +32,13 @@ pub fn close_join_group(s: &mut AppUiState) {
 
 pub fn open_add_participants(s: &mut AppUiState, chat: ChatId) {
     s.groups.participant_menu.close();
-    s.groups.add_participants_dialog.open(AddParticipantsDialogState {
-        chat,
-        query: TextEdit::default(),
-        selected: HashSet::new(),
-    });
+    s.groups
+        .add_participants_dialog
+        .open(AddParticipantsDialogState {
+            chat,
+            query: TextEdit::default(),
+            selected: HashSet::new(),
+        });
     s.dispatch(UiCommand::LoadContacts);
 }
 
@@ -174,14 +178,21 @@ pub(super) fn open_dm_with_participant(s: &mut AppUiState, user: &UserId) {
         .as_str()
         .strip_suffix("@s.whatsapp.net")
         .map(str::to_owned)
-        .or_else(|| s.contacts.items.get(user).and_then(|contact| contact.phone.clone()));
-    if let Some(existing) = s.chat_list.chats
+        .or_else(|| {
+            s.contacts
+                .items
+                .get(user)
+                .and_then(|contact| contact.phone.clone())
+        });
+    if let Some(existing) = s
+        .chat_list
+        .chats
         .iter()
         .find(|chat| {
             chat.id.as_str() == user.as_str()
-                || phone.as_ref().is_some_and(|phone| {
-                    chat.id.as_str() == format!("{phone}@s.whatsapp.net")
-                })
+                || phone
+                    .as_ref()
+                    .is_some_and(|phone| chat.id.as_str() == format!("{phone}@s.whatsapp.net"))
         })
         .map(|chat| chat.id.clone())
     {

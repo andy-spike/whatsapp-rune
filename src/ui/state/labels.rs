@@ -148,10 +148,7 @@ impl AppUiState {
             _ => true,
         };
         if verified {
-            let effect = self
-                .labels
-                .lock_access
-                .step(LockAccessEvent::UnlockSuccess);
+            let effect = self.labels.lock_access.step(LockAccessEvent::UnlockSuccess);
             self.apply_effect(effect);
             self.labels.lock_gate_input = TextEdit::default();
         } else {
@@ -171,7 +168,6 @@ impl AppUiState {
         self.labels.lock_gate_input = TextEdit::default();
     }
 }
-
 
 pub struct LabelsState {
     pub items: Vec<ChatLabel>,

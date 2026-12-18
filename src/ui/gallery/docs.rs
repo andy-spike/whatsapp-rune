@@ -1,17 +1,18 @@
 use super::*;
 
 pub fn file_extension_badge(file_name: &str) -> String {
-    let ext = file_name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext)
-        .unwrap_or("");
+    let ext = file_name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
     let badge: String = ext
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .take(5)
         .collect::<String>()
         .to_uppercase();
-    if badge.is_empty() { "FILE".to_owned() } else { badge }
+    if badge.is_empty() {
+        "FILE".to_owned()
+    } else {
+        badge
+    }
 }
 
 fn timestamp_meta(message: &MessageItem, now: i64) -> String {
@@ -91,8 +92,7 @@ fn doc_row(s: &AppUiState, t: &WhatsAppTheme, message: &MessageItem, now: i64) -
                 .truncate(),
         );
     let action = if let Some(path) = ready {
-        el()
-            .key(format!("gallery-doc-action-{}", message.id))
+        el().key(format!("gallery-doc-action-{}", message.id))
             .role("button")
             .label(format!("Open {file_name}"))
             .focusable(true)
@@ -105,26 +105,24 @@ fn doc_row(s: &AppUiState, t: &WhatsAppTheme, message: &MessageItem, now: i64) -
             .border(1.0, t.separator)
             .hover(t.tok.hover)
             .press(t.tok.press)
-            .child(
-                text("Open")
-                    .font(typo::LABEL)
-                    .color(t.accent),
-            )
+            .child(text("Open").font(typo::LABEL).color(t.accent))
             .on_press(move |s: &mut AppUiState| open_external(s, &path))
     } else if matches!(media.status, MediaStatus::Downloading(_)) {
-        el()
-            .key(format!("gallery-doc-action-{}", message.id))
+        el().key(format!("gallery-doc-action-{}", message.id))
             .h(28.0)
             .px(10.0)
             .center()
             .radius(14.0)
             .border(1.0, t.separator)
-            .child(text("Downloading…").font(typo::LABEL).color(t.text_secondary))
+            .child(
+                text("Downloading…")
+                    .font(typo::LABEL)
+                    .color(t.text_secondary),
+            )
     } else {
         let chat = message.chat_id.clone();
         let id = message.id.clone();
-        el()
-            .key(format!("gallery-doc-action-{}", message.id))
+        el().key(format!("gallery-doc-action-{}", message.id))
             .role("button")
             .label(format!("Download {file_name}"))
             .focusable(true)
@@ -137,14 +135,10 @@ fn doc_row(s: &AppUiState, t: &WhatsAppTheme, message: &MessageItem, now: i64) -
             .border(1.0, t.separator)
             .hover(t.tok.hover)
             .press(t.tok.press)
-            .child(
-                text("Download")
-                    .font(typo::LABEL)
-                    .color(t.accent),
-            )
+            .child(text("Download").font(typo::LABEL).color(t.accent))
             .on_press(move |s: &mut AppUiState| {
-                    let _ = s.request_gallery_download(&chat, &id);
-                })
+                let _ = s.request_gallery_download(&chat, &id);
+            })
     };
     row()
         .key(format!("gallery-doc-{}", message.id))

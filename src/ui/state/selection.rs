@@ -139,11 +139,13 @@ impl SelectionState {
             SelectionEvent::DeleteForEveryone { chat, ids } => {
                 let mut effect = Effect::none();
                 for message_id in ids {
-                    effect.sides.push(SideEffect::Command(UiCommand::DeleteMessage {
-                        chat: chat.clone(),
-                        message_id,
-                        for_everyone: true,
-                    }));
+                    effect
+                        .sides
+                        .push(SideEffect::Command(UiCommand::DeleteMessage {
+                            chat: chat.clone(),
+                            message_id,
+                            for_everyone: true,
+                        }));
                 }
                 if self.active_for(&chat) {
                     *self = Self::Inactive;
@@ -154,11 +156,13 @@ impl SelectionState {
             SelectionEvent::DeleteForMe { chat, ids } => {
                 let mut effect = Effect::none();
                 for message_id in ids {
-                    effect.sides.push(SideEffect::Command(UiCommand::DeleteMessage {
-                        chat: chat.clone(),
-                        message_id,
-                        for_everyone: false,
-                    }));
+                    effect
+                        .sides
+                        .push(SideEffect::Command(UiCommand::DeleteMessage {
+                            chat: chat.clone(),
+                            message_id,
+                            for_everyone: false,
+                        }));
                 }
                 effect.changed = true;
                 *self = Self::Inactive;
@@ -233,10 +237,7 @@ impl AppUiState {
             let mut remaining: Vec<MessageId> = selected
                 .iter()
                 .filter(|id| !ids.contains(id))
-                .filter(|id| {
-                    self.message(chat, id)
-                        .is_some_and(|msg| !msg.deleted)
-                })
+                .filter(|id| self.message(chat, id).is_some_and(|msg| !msg.deleted))
                 .cloned()
                 .collect();
             remaining.sort();
@@ -267,11 +268,13 @@ impl AppUiState {
             if let Some(msg) = self.message_mut(chat, id) {
                 msg.starred = starred;
             }
-            effect.sides.push(SideEffect::Command(UiCommand::SetStarred {
-                chat: chat.clone(),
-                message_id: id.clone(),
-                starred,
-            }));
+            effect
+                .sides
+                .push(SideEffect::Command(UiCommand::SetStarred {
+                    chat: chat.clone(),
+                    message_id: id.clone(),
+                    starred,
+                }));
         }
         self.apply_effect(effect);
         true
@@ -304,7 +307,11 @@ impl AppUiState {
     }
 
     pub fn confirm_delete_selected_for_everyone(&mut self) -> bool {
-        let Some((chat, ids)) = self.settings_ui.confirm_bulk_delete_for_everyone.take_state() else {
+        let Some((chat, ids)) = self
+            .settings_ui
+            .confirm_bulk_delete_for_everyone
+            .take_state()
+        else {
             return false;
         };
         self.selection_step(SelectionEvent::DeleteForEveryone { chat, ids });

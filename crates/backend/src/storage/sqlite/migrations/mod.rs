@@ -42,6 +42,7 @@ pub(super) enum MigrationStep {
     CallLogs,
     RepairStaleUnreadAfterOutgoing,
     MediaSha256Index,
+    LastMentions,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -63,6 +64,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::CallLogs,
     MigrationStep::RepairStaleUnreadAfterOutgoing,
     MigrationStep::MediaSha256Index,
+    MigrationStep::LastMentions,
 ];
 
 impl MigrationStep {
@@ -86,6 +88,7 @@ impl MigrationStep {
             Self::CallLogs => 17,
             Self::RepairStaleUnreadAfterOutgoing => 18,
             Self::MediaSha256Index => 19,
+            Self::LastMentions => 20,
         }
     }
 
@@ -104,15 +107,14 @@ impl MigrationStep {
             Self::MessageSecrets => steps_late::migrate_v11_to_v12(tx),
             Self::ChatMessageMeta => steps_late::migrate_v11_to_v12_chat_and_message_meta(tx),
             Self::MessageReceipts => steps_late::migrate_v13_to_v14_message_receipts(tx),
-            Self::FavoritesLabelsLock => {
-                steps_late::migrate_v14_to_v15_favorites_labels_lock(tx)
-            }
+            Self::FavoritesLabelsLock => steps_late::migrate_v14_to_v15_favorites_labels_lock(tx),
             Self::StatusTables => steps_late::migrate_v15_to_v16_status_tables(tx),
             Self::CallLogs => steps_late::migrate_v16_to_v17_call_logs(tx),
             Self::RepairStaleUnreadAfterOutgoing => {
                 steps_late::repair_stale_unread_after_outgoing(tx)
             }
             Self::MediaSha256Index => steps_late::migrate_v18_to_v19_media_sha256_index(tx),
+            Self::LastMentions => steps_late::migrate_v19_to_v20(tx),
         }
     }
 }
@@ -150,10 +152,7 @@ fn next_step(version: u32, current: MigrationStep) -> Option<MigrationStep> {
         .find(|step| version < step.threshold())
 }
 
-pub(super) fn transition(
-    state: MigrationState,
-    event: MigrationEvent,
-) -> Result<MigrationState> {
+pub(super) fn transition(state: MigrationState, event: MigrationEvent) -> Result<MigrationState> {
     match (state, event) {
         (MigrationState::Detecting, MigrationEvent::Detected(version)) => {
             if version > SCHEMA_VERSION {

@@ -21,6 +21,10 @@ pub const EMOJI_LARGE: TextStyle = TextStyle::new(22.0, 400.0);
 
 pub fn apply_system_text_scale<S>(cx: &mut Cx<S>) {
     let raw = cx.system_text_scale();
-    let scale = if raw.is_finite() { raw.clamp(0.5, 3.0) } else { 1.0 };
+    let scale = if raw.is_finite() {
+        raw.clamp(0.5, 3.0)
+    } else {
+        1.0
+    };
     cx.zoom(scale);
 }

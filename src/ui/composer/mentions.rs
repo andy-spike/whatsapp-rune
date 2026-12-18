@@ -31,7 +31,10 @@ fn active_mention(s: &AppUiState) -> Option<(usize, String)> {
         return None;
     }
     let (at, query) = mention_query(&draft.text, draft.focus)?;
-    s.composer.mention_dismissal.allows(at).then(|| (at, query.to_owned()))
+    s.composer
+        .mention_dismissal
+        .allows(at)
+        .then(|| (at, query.to_owned()))
 }
 
 fn participant_label(s: &AppUiState, p: &GroupParticipant) -> String {
@@ -39,7 +42,12 @@ fn participant_label(s: &AppUiState, p: &GroupParticipant) -> String {
         .name
         .clone()
         .filter(|n| !n.is_empty())
-        .or_else(|| s.contacts.items.get(&p.id).map(crate::domain::ContactInfo::display_name))
+        .or_else(|| {
+            s.contacts
+                .items
+                .get(&p.id)
+                .map(crate::domain::ContactInfo::display_name)
+        })
         .unwrap_or_else(|| match p.id.as_str().split_once('@') {
             Some((digits, "s.whatsapp.net")) => format!("+{digits}"),
             _ => p.id.to_string(),
@@ -51,7 +59,12 @@ pub fn mention_candidates(s: &AppUiState) -> Vec<MentionCandidate> {
     let Some((_, query)) = active_mention(s) else {
         return Vec::new();
     };
-    let Some(group) = s.chat.active_chat.as_ref().and_then(|c| s.groups.group_info.get(c)) else {
+    let Some(group) = s
+        .chat
+        .active_chat
+        .as_ref()
+        .and_then(|c| s.groups.group_info.get(c))
+    else {
         return Vec::new();
     };
     let needle = query.to_lowercase();
@@ -91,7 +104,11 @@ pub fn mention_candidates(s: &AppUiState) -> Vec<MentionCandidate> {
             .then_with(|| a.1.label.starts_with('+').cmp(&b.1.label.starts_with('+')))
             .then_with(|| a.1.label.to_lowercase().cmp(&b.1.label.to_lowercase()))
     });
-    found.into_iter().take(MENTION_LIMIT).map(|(_, c)| c).collect()
+    found
+        .into_iter()
+        .take(MENTION_LIMIT)
+        .map(|(_, c)| c)
+        .collect()
 }
 
 pub fn pick_mention(s: &mut AppUiState, index: usize) -> bool {
@@ -103,7 +120,9 @@ pub fn pick_mention(s: &mut AppUiState, index: usize) -> bool {
     };
     let caret = s.composer.composer_draft.focus;
     s.composer.composer_draft.set_selection(at, caret);
-    s.composer.composer_draft.insert(&format!("@{} ", candidate.label));
+    s.composer
+        .composer_draft
+        .insert(&format!("@{} ", candidate.label));
     s.composer_step(ComposerEvent::MentionPicked {
         label: candidate.label,
         token: candidate.token,
@@ -113,11 +132,7 @@ pub fn pick_mention(s: &mut AppUiState, index: usize) -> bool {
     true
 }
 
-pub(super) fn mention_key(
-    s: &mut AppUiState,
-    key: &rune::KeyEvent,
-    tx: &mut rune::Tx,
-) -> bool {
+pub(super) fn mention_key(s: &mut AppUiState, key: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     let count = mention_candidates(s).len();
     if count == 0 {
         return false;
@@ -156,8 +171,16 @@ pub(super) fn mention_picker(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
     let selected = s.composer.mention_index.min(candidates.len() - 1);
     let mut list = col().w_full();
     for (i, candidate) in candidates.iter().enumerate() {
-        let user = candidate.mention.user.clone().unwrap_or_else(|| UserId::new(""));
-        let avatar = s.contacts.items.get(&user).and_then(|c| c.avatar_path.as_deref());
+        let user = candidate
+            .mention
+            .user
+            .clone()
+            .unwrap_or_else(|| UserId::new(""));
+        let avatar = s
+            .contacts
+            .items
+            .get(&user)
+            .and_then(|c| c.avatar_path.as_deref());
         let on = i == selected;
         list = list.child(
             row()
@@ -168,7 +191,11 @@ pub(super) fn mention_picker(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
                 .gap(12.0)
                 .center_y()
                 .radius(8.0)
-                .fill(if on { t.row_selected } else { rune::Color::default() })
+                .fill(if on {
+                    t.row_selected
+                } else {
+                    rune::Color::default()
+                })
                 .hover(t.tok.hover)
                 .role("option")
                 .a11y_selected(on)

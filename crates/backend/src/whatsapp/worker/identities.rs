@@ -101,4 +101,3 @@ pub(super) fn event_addresses(event: &Event) -> Vec<&whatsapp_rust::Jid> {
     }
     addresses
 }
-

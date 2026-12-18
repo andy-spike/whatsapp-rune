@@ -428,7 +428,10 @@ fn migrate_v9_to_v10_keeps_messages_and_stores_mentions() {
     }
     let reopened = SqliteChatStore::open(&path).unwrap();
     let chat_id = ChatId::new("c");
-    let old = reopened.get_message(&chat_id, &MessageId::new("old")).unwrap().unwrap();
+    let old = reopened
+        .get_message(&chat_id, &MessageId::new("old"))
+        .unwrap()
+        .unwrap();
     assert_eq!(old.mentions, Vec::new());
 
     let ana = Mention {
@@ -440,7 +443,11 @@ fn migrate_v9_to_v10_keeps_messages_and_stores_mentions() {
     tagged.mentions = vec![ana.clone(), Mention::everyone("all")];
     reopened.upsert_message(&tagged).unwrap();
     let read = |store: &SqliteChatStore| {
-        store.get_message(&chat_id, &MessageId::new("old")).unwrap().unwrap().mentions
+        store
+            .get_message(&chat_id, &MessageId::new("old"))
+            .unwrap()
+            .unwrap()
+            .mentions
     };
     assert_eq!(read(&reopened), tagged.mentions);
 

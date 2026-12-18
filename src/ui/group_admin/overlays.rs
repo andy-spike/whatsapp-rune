@@ -23,7 +23,10 @@ pub(super) fn create_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         .label("Group name")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.groups.create_group_dialog.as_mut().map(|dialog| &mut dialog.name)
+            s.groups
+                .create_group_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.name)
         })
         .on_submit(|s: &mut AppUiState, _tx| submit_create_group(s))
         .build(k)
@@ -36,7 +39,8 @@ pub(super) fn create_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         .text_style(typo::BODY)
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.groups.create_group_dialog
+            s.groups
+                .create_group_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.query)
         })
@@ -59,17 +63,13 @@ pub(super) fn create_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
     } else {
         "Choose photo"
     };
-    let mut photo_row = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(
-            Button::new(photo_button_label)
-                .variant(ButtonVariant::Outline)
-                .on_press(|_s: &mut AppUiState, tx: &mut Tx| open_create_avatar_picker(tx))
-                .build(k)
-                .key("create-group-photo"),
-        );
+    let mut photo_row = row().w_full().gap(8.0).center_y().child(
+        Button::new(photo_button_label)
+            .variant(ButtonVariant::Outline)
+            .on_press(|_s: &mut AppUiState, tx: &mut Tx| open_create_avatar_picker(tx))
+            .build(k)
+            .key("create-group-photo"),
+    );
     if let Some(label) = photo_label {
         photo_row = photo_row
             .child(
@@ -177,7 +177,8 @@ pub(super) fn join_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut 
         .clear_button()
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.groups.join_group_dialog
+            s.groups
+                .join_group_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.input)
         })
@@ -255,7 +256,8 @@ pub(super) fn add_participants_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
         .text_style(typo::BODY)
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.groups.add_participants_dialog
+            s.groups
+                .add_participants_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.query)
         })
@@ -333,12 +335,15 @@ pub(super) fn confirm_leave_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
         return;
     };
     let k = &t.kit;
-    let name = s.groups.group_info
+    let name = s
+        .groups
+        .group_info
         .get(chat)
         .map(|group| group.subject.clone())
         .filter(|name| !name.trim().is_empty())
         .or_else(|| {
-            s.chat_list.chats
+            s.chat_list
+                .chats
                 .iter()
                 .find(|summary| &summary.id == chat)
                 .map(|summary| summary.title.clone())
@@ -544,7 +549,9 @@ pub(super) fn participant_menu_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
         .placement(Placement::BottomStart)
         .min_width(200.0)
         .label("Participant actions")
-        .on_close(|s: &mut AppUiState| { s.groups.participant_menu.close(); })
+        .on_close(|s: &mut AppUiState| {
+            s.groups.participant_menu.close();
+        })
         .child(body)
         .build_overlay(&t.kit, layer);
 }

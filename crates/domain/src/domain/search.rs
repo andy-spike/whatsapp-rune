@@ -52,11 +52,17 @@ impl SearchMediaFilter {
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|filter| filter.as_str() == value)
+        Self::ALL
+            .into_iter()
+            .find(|filter| filter.as_str() == value)
     }
 
     pub fn matches(self, message: &MessageItem) -> bool {
-        self.matches_kind(&message.kind, message.link_preview.as_ref(), message.deleted)
+        self.matches_kind(
+            &message.kind,
+            message.link_preview.as_ref(),
+            message.deleted,
+        )
     }
 
     pub fn matches_kind(

@@ -37,7 +37,10 @@ pub(crate) fn step_call_slot(
             let has_active = matches!(state, CallSlotState::Active { .. });
             let is_starting = matches!(state, CallSlotState::Starting { .. });
             match call_guard(has_active, is_starting, online) {
-                Ok(()) => (CallSlotState::Starting { seq }, vec![CallSlotEffect::Started]),
+                Ok(()) => (
+                    CallSlotState::Starting { seq },
+                    vec![CallSlotEffect::Started],
+                ),
                 Err(message) => (state, vec![CallSlotEffect::Reject(message)]),
             }
         }
@@ -162,7 +165,6 @@ impl CallPhaseMachine {
         state.connected_at = self.connected_at();
     }
 }
-
 
 pub(crate) fn map_call_phase(phase: CallPhase) -> CallPhaseUi {
     match phase {

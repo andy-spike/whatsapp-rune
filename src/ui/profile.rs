@@ -95,7 +95,9 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         .unwrap_or_else(|| "You".to_owned());
     let initials = initials_of(&name);
     let avatar_path = profile.and_then(|profile| profile.avatar_path.as_deref());
-    let avatar_id = s.session.own_user_id
+    let avatar_id = s
+        .session
+        .own_user_id
         .as_ref()
         .map_or("own-profile", |id| id.as_str());
     let avatar = el()
@@ -113,7 +115,15 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         .press(t.tok.press)
         .focus_ring(2.0, 2.0, t.accent)
         .on_press(|_s: &mut AppUiState, tx: &mut Tx| open_avatar_picker(tx))
-        .child(photo_avatar(s, t, avatar_id, &initials, avatar_path, 96.0, 2.0));
+        .child(photo_avatar(
+            s,
+            t,
+            avatar_id,
+            &initials,
+            avatar_path,
+            96.0,
+            2.0,
+        ));
     let has_photo = avatar_path.is_some();
 
     let identity = col()
@@ -284,7 +294,12 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
     if let Some(phone) = profile.and_then(|profile| profile.phone.as_deref())
         && !phone.trim().is_empty()
     {
-        details = details.child(info_row(t, "profile-phone", "Phone", formatted_phone(phone)));
+        details = details.child(info_row(
+            t,
+            "profile-phone",
+            "Phone",
+            formatted_phone(phone),
+        ));
         has_details = true;
     }
     if let Some(username) = profile

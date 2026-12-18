@@ -77,7 +77,10 @@ fn render_inline_spans(
             }
             styles.push(Span::new(start, end).color(mention_color));
             if let Some(target) = &mention.target {
-                links.push(Link::new(start..end, format!("{MENTION_LINK_PREFIX}{target}")));
+                links.push(Link::new(
+                    start..end,
+                    format!("{MENTION_LINK_PREFIX}{target}"),
+                ));
             }
         }
     }
@@ -94,9 +97,11 @@ fn render_inline_spans(
         e = e.link(link);
     }
     if has_links {
-        e = e.on_link(|s: &mut AppUiState, url: &str, _tx| match url.strip_prefix(MENTION_LINK_PREFIX) {
-            Some(user) => s.select_chat(crate::domain::ChatId::new(user)),
-            None => open_link(url),
+        e = e.on_link(|s: &mut AppUiState, url: &str, _tx| {
+            match url.strip_prefix(MENTION_LINK_PREFIX) {
+                Some(user) => s.select_chat(crate::domain::ChatId::new(user)),
+                None => open_link(url),
+            }
         });
     }
     e
@@ -145,11 +150,7 @@ fn render_block(
         FormattedBlock::Bullet(spans) => row()
             .gap(8.0)
             .items_start()
-            .child(
-                text("•")
-                    .font(MESSAGE_TEXT)
-                    .color(link_color),
-            )
+            .child(text("•").font(MESSAGE_TEXT).color(link_color))
             .child(
                 render_inline_spans(
                     spans,

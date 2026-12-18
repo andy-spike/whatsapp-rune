@@ -10,12 +10,7 @@ pub(super) fn poll_progress_bar(fraction: f32, t: &WhatsAppTheme) -> El {
         .h(5.0)
         .radius(2.5)
         .fill(t.text.alpha(0.10))
-        .child(
-            el().w_frac(fraction)
-                .h_full()
-                .radius(2.5)
-                .fill(t.accent),
-        )
+        .child(el().w_frac(fraction).h_full().radius(2.5).fill(t.accent))
 }
 
 pub(super) fn channel_poll_card(
@@ -261,17 +256,10 @@ pub(super) fn channel_post_card(
         .gap(8.0)
         .center_y()
         .flex_wrap()
+        .child(text(timestamp).font(typo::META).color(t.text_secondary))
         .child(
-            text(timestamp)
-                .font(typo::META)
-                .color(t.text_secondary),
-        )
-        .child(
-            el().key(format!("channel-views-{server_id}")).child(
-                text(views_label)
-                    .font(typo::META)
-                    .color(t.text_secondary),
-            ),
+            el().key(format!("channel-views-{server_id}"))
+                .child(text(views_label).font(typo::META).color(t.text_secondary)),
         )
         .child(el().grow(1.0));
     if can_manage && !matches!(post.kind, ChannelPostKind::Revoked) {
@@ -304,42 +292,39 @@ pub(super) fn channel_post_card(
         let channel_id = channel.clone();
         let emoji = reaction.emoji.clone();
         reactions = reactions.child(
-            el().key(format!(
-                "channel-reaction-{server_id}-{}",
-                reaction.emoji
-            ))
-            .role("button")
-            .label(format!("{} {}", reaction.emoji, reaction.count))
-            .focusable(true)
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .h(28.0)
-            .px(8.0)
-            .center_y()
-            .radius(14.0)
-            .fill(if mine {
-                t.accent.alpha(0.16)
-            } else {
-                t.tok.card
-            })
-            .border(
-                1.0,
-                if mine {
-                    t.accent.alpha(0.55)
+            el().key(format!("channel-reaction-{server_id}-{}", reaction.emoji))
+                .role("button")
+                .label(format!("{} {}", reaction.emoji, reaction.count))
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .h(28.0)
+                .px(8.0)
+                .center_y()
+                .radius(14.0)
+                .fill(if mine {
+                    t.accent.alpha(0.16)
                 } else {
-                    t.separator
-                },
-            )
-            .hover(t.tok.hover)
-            .press(t.tok.press)
-            .on_press(move |s: &mut AppUiState| {
-                s.toggle_channel_reaction(channel_id.clone(), server_id, &emoji);
-            })
-            .child(
-                text(format!("{} {}", reaction.emoji, reaction.count))
-                    .font(typo::CAPTION_STRONG)
-                    .color(if mine { t.accent } else { t.text }),
-            ),
+                    t.tok.card
+                })
+                .border(
+                    1.0,
+                    if mine {
+                        t.accent.alpha(0.55)
+                    } else {
+                        t.separator
+                    },
+                )
+                .hover(t.tok.hover)
+                .press(t.tok.press)
+                .on_press(move |s: &mut AppUiState| {
+                    s.toggle_channel_reaction(channel_id.clone(), server_id, &emoji);
+                })
+                .child(
+                    text(format!("{} {}", reaction.emoji, reaction.count))
+                        .font(typo::CAPTION_STRONG)
+                        .color(if mine { t.accent } else { t.text }),
+                ),
         );
     }
     let mut quick = row()

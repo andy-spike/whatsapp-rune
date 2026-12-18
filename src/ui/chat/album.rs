@@ -4,14 +4,12 @@ use rune::{Color, El, PointerPress, col, icon, row, text};
 use rune_kit::glyphs;
 
 use crate::domain::MessageItem;
-use crate::ui::format::phone_display;
 use crate::ui::state::{AppUiState, ContextMenuState, ContextMenuTarget};
-use crate::ui::widgets::identity_color;
 
-use super::bubbles::date_divider;
+use super::bubbles::{date_divider, group_sender_avatar_slot};
 use super::footer::footer;
 use super::rows::{RowContext, message_row_version};
-use super::{META, SENDER, message_key};
+use super::{META, message_key};
 
 pub(super) fn album_row_version(
     s: &AppUiState,
@@ -103,13 +101,7 @@ fn album_row_content(
             });
         });
     if ctx.is_group && !first.outgoing && !continued {
-        card = card.child(
-            text(phone_display(&first.sender_name))
-                .key(format!("sender/{}", first.id))
-                .font(SENDER)
-                .color(identity_color(t, first.sender_id.as_str()))
-                .truncate(),
-        );
+        card = card.child(super::sender::sender_header(s, t, first));
     }
     if first.forwarded {
         card = card.child(
@@ -138,9 +130,15 @@ fn album_row_content(
     let last = msgs.last().copied().unwrap_or(first);
     card = card.child(grid).child(footer(s, t, last).self_end());
     stack = stack.child(card);
+    let row_pl = if ctx.is_group && !first.outgoing {
+        (ctx.pane_px - 8.0).max(12.0)
+    } else {
+        ctx.pane_px
+    };
     let mut line = row()
         .w_full()
-        .px(ctx.pane_px)
+        .pl(row_pl)
+        .pr(ctx.pane_px)
         .pt(if continued { 2.0 } else { 8.0 })
         .gap(6.0)
         .center_y()
@@ -148,6 +146,9 @@ fn album_row_content(
     if first.outgoing {
         line = line.justify_end().child(stack);
     } else {
+        if ctx.is_group {
+            line = line.child(group_sender_avatar_slot(s, first, ctx, continued, false));
+        }
         line = line.child(stack);
     }
     line

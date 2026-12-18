@@ -228,10 +228,7 @@ pub async fn revoke_channel_post(
                     .filter(|id| !id.is_empty());
             }
             Err(error) => {
-                core.error(
-                    Some(channel),
-                    format!("Could not delete the post: {error}"),
-                );
+                core.error(Some(channel), format!("Could not delete the post: {error}"));
                 return;
             }
         }
@@ -245,10 +242,7 @@ pub async fn revoke_channel_post(
         .revoke_message_raw(&jid, message_id)
         .await
     {
-        core.error(
-            Some(channel),
-            format!("Could not delete the post: {error}"),
-        );
+        core.error(Some(channel), format!("Could not delete the post: {error}"));
         return;
     }
     reload_channel_posts(&core, &client, &channel, &jid).await;

@@ -21,7 +21,9 @@ impl AppUiState {
                 changed || cleared_remote
             }
             BackendEvent::Auth(prompt) => self.session_step(SessionEvent::AuthUpdated(prompt)),
-            BackendEvent::OwnUserLoaded(user) => self.session_step(SessionEvent::OwnUserLoaded(user)),
+            BackendEvent::OwnUserLoaded(user) => {
+                self.session_step(SessionEvent::OwnUserLoaded(user))
+            }
             BackendEvent::OwnProfileLoaded(profile) => self.apply_own_profile(profile),
             BackendEvent::LoggedOut => {
                 self.media.auto_retried_media.clear();
@@ -29,11 +31,11 @@ impl AppUiState {
             }
             BackendEvent::ChatsLoaded { filter, chats } => {
                 if filter == ChatFilter::All || self.chat_list.chats.is_empty() {
-                    let archived_keep: Vec<ChatSummary> = self.chat_list.chats
+                    let archived_keep: Vec<ChatSummary> = self
+                        .chat_list
+                        .chats
                         .iter()
-                        .filter(|c| {
-                            (c.archived || c.locked) && !chats.iter().any(|n| n.id == c.id)
-                        })
+                        .filter(|c| (c.archived || c.locked) && !chats.iter().any(|n| n.id == c.id))
                         .cloned()
                         .collect();
                     self.chat_list.chats = chats;
@@ -92,7 +94,9 @@ impl AppUiState {
                 message_id,
                 receipts,
             } => {
-                let Some(info) = self.dialogs.message_info
+                let Some(info) = self
+                    .dialogs
+                    .message_info
                     .as_mut()
                     .filter(|info| info.chat == chat && info.message_id == message_id)
                 else {
@@ -114,17 +118,23 @@ impl AppUiState {
                 {
                     self.close_video_lightbox();
                 }
-                self.media.inline_gif_cache.remove_message(&chat, &message_id);
-                self.media.inline_gif_attempted
+                self.media
+                    .inline_gif_cache
+                    .remove_message(&chat, &message_id);
+                self.media
+                    .inline_gif_attempted
                     .retain(|(c, m, _)| !(c == &chat && m == &message_id));
                 self.invalidate_message_targets(&chat, Some(&message_id));
                 self.chat.selection.step(SelectionEvent::MessageRemoved {
                     chat: chat.clone(),
                     message_id: message_id.clone(),
                 });
-                if self.dialogs.message_info.as_ref().is_some_and(|info| {
-                    info.chat == chat && info.message_id == message_id
-                }) {
+                if self
+                    .dialogs
+                    .message_info
+                    .as_ref()
+                    .is_some_and(|info| info.chat == chat && info.message_id == message_id)
+                {
                     self.dialogs.message_info.close();
                 }
                 let mut removed = false;
@@ -140,9 +150,8 @@ impl AppUiState {
                     chat: chat.clone(),
                     message_id: message_id.clone(),
                 });
-                let mut gallery_changed = self.media.gallery_cache
-                    .get_mut(&chat)
-                    .is_some_and(|list| {
+                let mut gallery_changed =
+                    self.media.gallery_cache.get_mut(&chat).is_some_and(|list| {
                         let before = list.len();
                         list.retain(|m| m.id != message_id);
                         list.len() != before
@@ -188,8 +197,11 @@ impl AppUiState {
                     updated = true;
                 }
                 if updated {
-                    self.media.inline_gif_cache.remove_message(&chat, &message_id);
-                    self.media.inline_gif_attempted
+                    self.media
+                        .inline_gif_cache
+                        .remove_message(&chat, &message_id);
+                    self.media
+                        .inline_gif_attempted
                         .retain(|(c, m, _)| !(c == &chat && m == &message_id));
                 }
                 if status == MediaStatus::Ready && self.chat.active_chat.id() == Some(&chat) {
@@ -197,14 +209,20 @@ impl AppUiState {
                 }
                 let target = (chat.clone(), message_id.clone());
                 if status == MediaStatus::Ready
-                    && self.media.pending_view_once_open.matches(&chat, &message_id)
+                    && self
+                        .media
+                        .pending_view_once_open
+                        .matches(&chat, &message_id)
                 {
                     self.media.pending_view_once_open.clear();
                     self.open_view_once_now(&chat, &message_id);
                     updated = true;
                 }
                 if matches!(status, MediaStatus::Failed(_) | MediaStatus::Unavailable)
-                    && self.media.pending_view_once_open.matches(&chat, &message_id)
+                    && self
+                        .media
+                        .pending_view_once_open
+                        .matches(&chat, &message_id)
                 {
                     self.media.pending_view_once_open.clear();
                 }
@@ -222,19 +240,17 @@ impl AppUiState {
                     }
                 }
                 let mut gallery_changed = false;
-                let cache_matches = self.media.gallery_cache
-                    .get_mut(&chat)
-                    .is_some_and(|list| {
-                        if let Some(message) = list.iter_mut().find(|m| m.id == message_id)
-                            && let Some(slot) = message.kind.media_mut()
-                            && *slot != media
-                        {
-                            *slot = media.clone();
-                            true
-                        } else {
-                            false
-                        }
-                    });
+                let cache_matches = self.media.gallery_cache.get_mut(&chat).is_some_and(|list| {
+                    if let Some(message) = list.iter_mut().find(|m| m.id == message_id)
+                        && let Some(slot) = message.kind.media_mut()
+                        && *slot != media
+                    {
+                        *slot = media.clone();
+                        true
+                    } else {
+                        false
+                    }
+                });
                 gallery_changed |= cache_matches;
                 let fx = self.media.gallery.step(GalleryEvent::MediaUpdated {
                     chat: chat.clone(),
@@ -248,12 +264,16 @@ impl AppUiState {
                 self.on_search_results(request_id, hits)
             }
             BackendEvent::ChatGalleryLoaded { chat, messages } => {
-                let mut changed = self.media.gallery_cache.insert(chat.clone(), messages.clone()).as_ref()
+                let mut changed = self
+                    .media
+                    .gallery_cache
+                    .insert(chat.clone(), messages.clone())
+                    .as_ref()
                     != Some(&messages);
-                let fx = self.media.gallery.step(GalleryEvent::Loaded {
-                    chat,
-                    messages,
-                });
+                let fx = self
+                    .media
+                    .gallery
+                    .step(GalleryEvent::Loaded { chat, messages });
                 changed |= self.apply_effect(fx);
                 changed
             }
@@ -299,16 +319,22 @@ impl AppUiState {
                 self.status.statuses = groups;
                 self.status.load = LoadState::Loaded;
                 let mut viewer_changed = false;
-                if let Some(author) = self.status.status_viewer.state().map(|viewer| viewer.author.clone()) {
-                    let items = self.status.statuses
+                if let Some(author) = self
+                    .status
+                    .status_viewer
+                    .state()
+                    .map(|viewer| viewer.author.clone())
+                {
+                    let items = self
+                        .status
+                        .statuses
                         .iter()
                         .find(|group| group.author == author)
                         .map(|group| group.items.len());
                     match items {
                         Some(len) if len > 0 => {
-                            let clamped = self.status.status_viewer
-                                .state_mut()
-                                .is_some_and(|viewer| {
+                            let clamped =
+                                self.status.status_viewer.state_mut().is_some_and(|viewer| {
                                     if viewer.item_index >= len {
                                         viewer.item_index = len - 1;
                                         true
@@ -348,7 +374,9 @@ impl AppUiState {
             }
             BackendEvent::ContactsLoaded(contacts) => {
                 for contact in &contacts {
-                    self.contacts.items.insert(contact.id.clone(), contact.clone());
+                    self.contacts
+                        .items
+                        .insert(contact.id.clone(), contact.clone());
                 }
                 let mut sorted = contacts;
                 sort_contacts(&mut sorted);
@@ -363,19 +391,25 @@ impl AppUiState {
             } => self.on_presence_changed(chat, name, state),
             BackendEvent::ContactInfoLoaded(info) => {
                 let active_contact = self.chat.info_drawer.is_open()
-                    && self.chat.active_chat
+                    && self
+                        .chat
+                        .active_chat
                         .id()
                         .is_some_and(|c| c.as_str() == info.id.as_str());
                 let visible = self.chat.info_drawer.is_open()
                     || self.contacts.new_chat_phase.is_open()
-                    || self.chat.active_chat
+                    || self
+                        .chat
+                        .active_chat
                         .id()
                         .is_some_and(|c| c.as_str() == info.id.as_str());
                 let changed = self.contacts.items.get(&info.id) != Some(&info);
                 let contact_id = info.id.clone();
                 self.contacts.items.insert(contact_id.clone(), info.clone());
                 let mut directory_changed = false;
-                if let Some(existing) = self.contacts.contact_directory
+                if let Some(existing) = self
+                    .contacts
+                    .contact_directory
                     .iter_mut()
                     .find(|contact| contact.id == contact_id)
                 {
@@ -402,17 +436,21 @@ impl AppUiState {
                 let changed = self.groups.group_info.get(&info.id) != Some(&info);
                 let group_id = info.id.clone();
                 self.groups.group_info.insert(group_id.clone(), info);
-                if self.chat.info_drawer.is_open() && self.chat.active_chat.id() == Some(&group_id) {
+                if self.chat.info_drawer.is_open() && self.chat.active_chat.id() == Some(&group_id)
+                {
                     self.request_gallery_preview(&group_id);
                 }
                 changed && visible
             }
             BackendEvent::GroupInviteLinkLoaded { chat, link } => {
-                let changed = self.groups.group_invite_links.get(&chat) != Some(&link)
-                    || self.groups.group_info
-                        .get(&chat)
-                        .is_some_and(|group| group.invite_link.as_deref() != Some(link.as_str()));
-                self.groups.group_invite_links.insert(chat.clone(), link.clone());
+                let changed =
+                    self.groups.group_invite_links.get(&chat) != Some(&link)
+                        || self.groups.group_info.get(&chat).is_some_and(|group| {
+                            group.invite_link.as_deref() != Some(link.as_str())
+                        });
+                self.groups
+                    .group_invite_links
+                    .insert(chat.clone(), link.clone());
                 if let Some(group) = self.groups.group_info.get_mut(&chat) {
                     group.invite_link = Some(link);
                 }
@@ -421,7 +459,9 @@ impl AppUiState {
             BackendEvent::GroupJoinRequestsLoaded { chat, requests } => {
                 let changed = self.groups.group_join_requests.get(&chat) != Some(&requests);
                 self.groups.group_join_requests_loaded.insert(chat.clone());
-                self.groups.group_join_requests.insert(chat.clone(), requests);
+                self.groups
+                    .group_join_requests
+                    .insert(chat.clone(), requests);
                 changed && self.chat.active_chat.id() == Some(&chat)
             }
             BackendEvent::CommunitiesLoaded(communities) => {
@@ -444,11 +484,15 @@ impl AppUiState {
                 community,
                 subgroups,
             } => {
-                let changed = self.communities.community_subgroups.get(&community) != Some(&subgroups);
-                self.communities.community_subgroups
+                let changed =
+                    self.communities.community_subgroups.get(&community) != Some(&subgroups);
+                self.communities
+                    .community_subgroups
                     .insert(community.clone(), subgroups.clone());
                 let mut summary_changed = false;
-                if let Some(community_summary) = self.communities.items
+                if let Some(community_summary) = self
+                    .communities
+                    .items
                     .iter_mut()
                     .find(|summary| summary.id == community)
                     && community_summary.subgroups != subgroups
@@ -465,7 +509,12 @@ impl AppUiState {
             } => {
                 let count = comments.len();
                 let key = (chat.clone(), parent_message_id.clone());
-                let previous_count = self.communities.comment_counts.get(&key).copied().unwrap_or(0);
+                let previous_count = self
+                    .communities
+                    .comment_counts
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(0);
                 if count == 0 {
                     self.communities.comment_counts.remove(&key);
                 } else {
@@ -491,12 +540,16 @@ impl AppUiState {
                     .filter(|(_, count)| *count > 0)
                     .map(|(id, count)| ((chat.clone(), id), count))
                     .collect();
-                let before: HashMap<(ChatId, MessageId), usize> = self.communities.comment_counts
+                let before: HashMap<(ChatId, MessageId), usize> = self
+                    .communities
+                    .comment_counts
                     .iter()
                     .filter(|((c, _), _)| c == &chat)
                     .map(|(key, count)| (key.clone(), *count))
                     .collect();
-                self.communities.comment_counts.retain(|(c, _), _| c != &chat);
+                self.communities
+                    .comment_counts
+                    .retain(|(c, _), _| c != &chat);
                 self.communities.comment_counts.extend(next.clone());
                 let changed = before != next;
                 if changed && self.chat.active_chat.id() == Some(&chat) {
@@ -520,8 +573,12 @@ impl AppUiState {
                 let changed = self.channels.items != channels || !was_loaded || was_loading;
                 self.channels.items = channels;
                 self.channels.load = LoadState::Loaded;
-                let allowed: HashSet<ChatId> =
-                    self.channels.items.iter().map(|channel| channel.id.clone()).collect();
+                let allowed: HashSet<ChatId> = self
+                    .channels
+                    .items
+                    .iter()
+                    .map(|channel| channel.id.clone())
+                    .collect();
                 let removed_selected = self
                     .channels
                     .selected_channel
@@ -531,8 +588,12 @@ impl AppUiState {
                     self.channels.selected_channel.clear();
                     self.channels.channel_draft = TextEdit::default();
                 }
-                self.channels.channel_posts.retain(|id, _| allowed.contains(id));
-                self.channels.channel_feeds.retain(|id, _| allowed.contains(id));
+                self.channels
+                    .channel_posts
+                    .retain(|id, _| allowed.contains(id));
+                self.channels
+                    .channel_feeds
+                    .retain(|id, _| allowed.contains(id));
                 changed || removed_selected
             }
             BackendEvent::ChannelPostsLoaded {
@@ -549,7 +610,8 @@ impl AppUiState {
                     .unwrap_or_default()
                     .was_loading();
                 let mut next = if append_older {
-                    self.channels.channel_posts
+                    self.channels
+                        .channel_posts
                         .get(&channel)
                         .cloned()
                         .unwrap_or_default()
@@ -569,9 +631,10 @@ impl AppUiState {
                 next.sort_by_key(|post| (post.timestamp, post.server_id));
                 let changed = self.channels.channel_posts.get(&channel) != Some(&next);
                 self.channels.channel_posts.insert(channel.clone(), next);
-                self.channels
-                    .channel_feeds
-                    .insert(channel, ChannelFeedPhase::finish(batch_len >= CHANNEL_PAGE_SIZE));
+                self.channels.channel_feeds.insert(
+                    channel,
+                    ChannelFeedPhase::finish(batch_len >= CHANNEL_PAGE_SIZE),
+                );
                 changed || was_loading
             }
             BackendEvent::ChannelLiveUpdated { channel, posts } => {
@@ -626,10 +689,7 @@ impl AppUiState {
             BackendEvent::Notify(_) => false,
             BackendEvent::Toast { message, is_error } => {
                 if message == "No messages on or after that date" {
-                    let _ = self
-                        .chat
-                        .pending_jump
-                        .step(PendingJumpEvent::ClearDateJump);
+                    let _ = self.chat.pending_jump.step(PendingJumpEvent::ClearDateJump);
                 }
                 self.push_toast(message, is_error);
                 true

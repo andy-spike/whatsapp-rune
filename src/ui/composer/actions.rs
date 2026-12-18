@@ -20,7 +20,8 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
         if body.is_empty() {
             return false;
         }
-        if s.chat.messages.contains_key(&chat) && s.message(&chat, &message_id).is_none_or(|m| m.deleted)
+        if s.chat.messages.contains_key(&chat)
+            && s.message(&chat, &message_id).is_none_or(|m| m.deleted)
         {
             s.cancel_edit_preserving_draft();
             s.push_toast("Message is no longer available to edit", true);
@@ -45,7 +46,9 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
             s.sync_selected_attachment_caption();
         }
         let attachments = s.take_pending_attachments();
-        let (mut reply_to, mut reply_chat) = s.composer.take_reply()
+        let (mut reply_to, mut reply_chat) = s
+            .composer
+            .take_reply()
             .map_or((None, None), |q| (Some(q.message_id), q.remote_jid));
         s.prepare_for_send(&chat);
         for attachment in attachments {
@@ -73,7 +76,9 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
         let Some(chat) = s.chat.active_chat.id_cloned() else {
             return false;
         };
-        let (reply_to, reply_chat) = s.composer.take_reply()
+        let (reply_to, reply_chat) = s
+            .composer
+            .take_reply()
             .map_or((None, None), |q| (Some(q.message_id), q.remote_jid));
         let (text, mentions) = encode_mentions(&body, &s.composer.composer_mentions);
         s.prepare_for_send(&chat);
@@ -169,7 +174,11 @@ pub fn stage_gif_attachment(s: &mut AppUiState, path: PathBuf, temp_file: bool) 
     stage_attachment_with(s, path, temp_file, kind, true)
 }
 
-pub(super) fn handle_composer_paste(s: &mut AppUiState, content: &ClipboardContent, tx: &mut Tx) -> bool {
+pub(super) fn handle_composer_paste(
+    s: &mut AppUiState,
+    content: &ClipboardContent,
+    tx: &mut Tx,
+) -> bool {
     let files = content.files();
     if !files.is_empty() {
         let mut staged = false;
@@ -263,14 +272,18 @@ pub fn send_sticker(s: &mut AppUiState, entry: &StickerEntry) -> bool {
         return false;
     }
     let now = crate::ui::format::now_ts();
-    if let Some(stored) = s.composer.stickers
+    if let Some(stored) = s
+        .composer
+        .stickers
         .iter_mut()
         .find(|item| item.filehash == entry.filehash)
     {
         stored.recent = true;
         stored.last_used = now;
     }
-    let (reply_to, reply_chat) = s.composer.take_reply()
+    let (reply_to, reply_chat) = s
+        .composer
+        .take_reply()
         .map_or((None, None), |q| (Some(q.message_id), q.remote_jid));
     s.prepare_for_send(&chat);
     s.dispatch(UiCommand::SendMedia {

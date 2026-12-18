@@ -1,15 +1,26 @@
-use whatsapp_rust::prelude::{MessageExt, wa};
 use crate::domain::{
     AppSettings, ChatSummary, EventRsvp, LinkPreview, MUTED_FOREVER, MediaMeta, MessageKind,
     PollOption, PollVote, SharedContact, StatusContent, StickerSound, extract_vcard_phones,
 };
+use whatsapp_rust::prelude::{MessageExt, wa};
 
 #[derive(Debug, PartialEq)]
 pub enum Content {
-    Message { kind: MessageKind, view_once: bool },
-    Edit { target: String, body: String },
-    Revoke { target: String },
-    Reaction { target: String, emoji: String },
+    Message {
+        kind: MessageKind,
+        view_once: bool,
+    },
+    Edit {
+        target: String,
+        body: String,
+    },
+    Revoke {
+        target: String,
+    },
+    Reaction {
+        target: String,
+        emoji: String,
+    },
     PollVote {
         target: String,
         enc_payload: Vec<u8>,
@@ -40,7 +51,13 @@ pub fn status_content(message: &wa::Message) -> Option<StatusContent> {
     let base = message.get_base_message();
     if let Some(m) = base.image_message.as_option() {
         return Some(StatusContent::Image {
-            media: media(&m.mimetype, m.file_length, m.width, m.height, &m.direct_path),
+            media: media(
+                &m.mimetype,
+                m.file_length,
+                m.width,
+                m.height,
+                &m.direct_path,
+            ),
             caption: non_empty(&m.caption),
         });
     }
@@ -50,7 +67,13 @@ pub fn status_content(message: &wa::Message) -> Option<StatusContent> {
         .or_else(|| base.ptv_message.as_option())
     {
         return Some(StatusContent::Video {
-            media: media(&m.mimetype, m.file_length, m.width, m.height, &m.direct_path),
+            media: media(
+                &m.mimetype,
+                m.file_length,
+                m.width,
+                m.height,
+                &m.direct_path,
+            ),
             caption: non_empty(&m.caption),
             duration_secs: m.seconds,
         });
@@ -64,11 +87,7 @@ pub fn status_content(message: &wa::Message) -> Option<StatusContent> {
             font: ext.font.map_or(0, |font| font as i32),
         });
     }
-    if let Some(text) = base
-        .conversation
-        .as_deref()
-        .filter(|text| !text.is_empty())
-    {
+    if let Some(text) = base.conversation.as_deref().filter(|text| !text.is_empty()) {
         return Some(StatusContent::Text {
             text: text.to_owned(),
             background_argb: DEFAULT_STATUS_BACKGROUND,
@@ -372,8 +391,7 @@ fn poll_kind(m: &wa::message::PollCreationMessage) -> MessageKind {
         .correct_answer
         .as_option()
         .and_then(|answer| non_empty(&answer.option_name));
-    let is_quiz =
-        m.poll_type == Some(wa::message::PollType::QUIZ) || correct_option.is_some();
+    let is_quiz = m.poll_type == Some(wa::message::PollType::QUIZ) || correct_option.is_some();
     let selectable_count = match m.selectable_options_count.unwrap_or(1) {
         0 => 1,
         count => count,
@@ -426,7 +444,11 @@ fn shared_contact(
 ) -> SharedContact {
     let vcard = contact.vcard.clone().unwrap_or_default();
     let display_name = non_empty(&contact.display_name)
-        .or_else(|| fallback_name.filter(|name| !name.is_empty()).map(str::to_owned))
+        .or_else(|| {
+            fallback_name
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        })
         .unwrap_or_default();
     let phones = extract_vcard_phones(&vcard);
     SharedContact {
@@ -496,12 +518,14 @@ pub fn quote(message: &wa::Message) -> Option<(String, Option<String>, String)> 
     Some((id, context.participant.clone(), preview))
 }
 pub fn mentioned(message: &wa::Message) -> (Vec<String>, bool) {
-    message.context_info().map_or((Vec::new(), false), |context| {
-        (
-            context.mentioned_jid.clone(),
-            context.non_jid_mentions.unwrap_or(0) > 0,
-        )
-    })
+    message
+        .context_info()
+        .map_or((Vec::new(), false), |context| {
+            (
+                context.mentioned_jid.clone(),
+                context.non_jid_mentions.unwrap_or(0) > 0,
+            )
+        })
 }
 pub fn is_forwarded(message: &wa::Message) -> bool {
     message.context_info().is_some_and(|context| {
@@ -535,9 +559,7 @@ pub fn first_url(text: &str) -> Option<String> {
     let tail = &text[start..];
     let end = tail
         .char_indices()
-        .find(|(_, c)| {
-            c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | ')' | ']' | '}')
-        })
+        .find(|(_, c)| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | ')' | ']' | '}'))
         .map_or(tail.len(), |(at, _)| at);
     let mut url = &tail[..end];
     while url.ends_with(['.', ',', ';', ':', '!', '?']) {
@@ -551,8 +573,8 @@ pub fn first_https_url(text: &str) -> Option<String> {
 pub fn link_preview(message: &wa::Message) -> Option<ParsedLinkPreview> {
     let base = message.get_base_message();
     let ext = base.extended_text_message.as_option()?;
-    let matched = non_empty(&ext.matched_text)
-        .or_else(|| first_url(base.text_content().unwrap_or_default()));
+    let matched =
+        non_empty(&ext.matched_text).or_else(|| first_url(base.text_content().unwrap_or_default()));
     let title = non_empty(&ext.title)
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty());

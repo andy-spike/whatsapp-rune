@@ -7,7 +7,9 @@ pub fn invite_section(
     group: &GroupInfo,
 ) -> Option<El> {
     let admin = is_group_admin(s, group);
-    let link = s.groups.group_invite_links
+    let link = s
+        .groups
+        .group_invite_links
         .get(chat)
         .cloned()
         .or_else(|| group.invite_link.clone());
@@ -92,7 +94,9 @@ pub(super) fn request_row(
     let k = &t.kit;
     let name = user_display_name(s, &request.user_id, request.name.as_deref());
     let initials = initials_of(&name);
-    let avatar_path = s.contacts.items
+    let avatar_path = s
+        .contacts
+        .items
         .get(&request.user_id)
         .and_then(|contact| contact.avatar_path.as_deref());
     let approve_chat = chat.clone();
@@ -109,18 +113,9 @@ pub(super) fn request_row(
         .shrink()
         .min_w(0.0)
         .gap(1.0)
-        .child(
-            text(name)
-                .font(typo::BODY)
-                .color(t.text)
-                .truncate(),
-        );
+        .child(text(name).font(typo::BODY).color(t.text).truncate());
     if let Some(requested) = requested {
-        copy = copy.child(
-            text(requested)
-                .font(typo::CAPTION)
-                .color(t.text_secondary),
-        );
+        copy = copy.child(text(requested).font(typo::CAPTION).color(t.text_secondary));
     }
     row()
         .key(format!("group-join-request-{}", request.user_id))
@@ -231,37 +226,35 @@ pub fn join_requests_section(
 
 pub fn leave_group_section(t: &WhatsAppTheme, chat: &ChatId) -> El {
     let chat_id = chat.clone();
-    panel(t, "group-danger")
-        .gap(2.0)
-        .child(
-            row()
-                .key("group-leave")
-                .role("button")
-                .label("Leave group")
-                .focusable(true)
-                .press_on_return()
-                .press_on_down()
-                .cursor(Cursor::Pointer)
-                .w_full()
-                .py(8.0)
-                .px(6.0)
-                .gap(12.0)
-                .center_y()
-                .radius(8.0)
-                .hover(t.tok.hover)
-                .press(t.tok.press)
-                .on_press(move |s: &mut AppUiState| {
-                    s.groups.participant_menu.close();
-                    s.groups.confirm_leave_group.open(chat_id.clone());
-                })
-                .child(icon(&glyphs::CIRCLE_X, 18.0).color(t.danger))
-                .child(
-                    text("Leave group")
-                        .font(typo::BODY)
-                        .color(t.danger)
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0),
-                ),
-        )
+    panel(t, "group-danger").gap(2.0).child(
+        row()
+            .key("group-leave")
+            .role("button")
+            .label("Leave group")
+            .focusable(true)
+            .press_on_return()
+            .press_on_down()
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .py(8.0)
+            .px(6.0)
+            .gap(12.0)
+            .center_y()
+            .radius(8.0)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .on_press(move |s: &mut AppUiState| {
+                s.groups.participant_menu.close();
+                s.groups.confirm_leave_group.open(chat_id.clone());
+            })
+            .child(icon(&glyphs::CIRCLE_X, 18.0).color(t.danger))
+            .child(
+                text("Leave group")
+                    .font(typo::BODY)
+                    .color(t.danger)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            ),
+    )
 }

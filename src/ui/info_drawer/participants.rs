@@ -104,7 +104,11 @@ pub(super) fn participants(s: &AppUiState, t: &WhatsAppTheme, group: Option<&Gro
     }
     for (p, role, name) in sorted_participants(s, group) {
         let initials = initials_of(&name);
-        let avatar_path = s.contacts.items.get(&p.id).and_then(|c| c.avatar_path.as_deref());
+        let avatar_path = s
+            .contacts
+            .items
+            .get(&p.id)
+            .and_then(|c| c.avatar_path.as_deref());
         let chat_id = group.id.clone();
         let target = p.id.clone();
         let mut line = row()
@@ -123,7 +127,9 @@ pub(super) fn participants(s: &AppUiState, t: &WhatsAppTheme, group: Option<&Gro
             .hover(t.tok.hover)
             .press(t.tok.press)
             .on_press(move |s: &mut AppUiState| {
-                s.groups.participant_menu.open((chat_id.clone(), target.clone()));
+                s.groups
+                    .participant_menu
+                    .open((chat_id.clone(), target.clone()));
             })
             .child(photo_avatar(
                 s,

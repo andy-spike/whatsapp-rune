@@ -109,8 +109,7 @@ impl Worker {
                 });
             }
             UiCommand::LoadBlocklist => {
-                self.tasks
-                    .spawn(actions::load_blocklist(core, client));
+                self.tasks.spawn(actions::load_blocklist(core, client));
             }
             UiCommand::SetBlocked { user, blocked } => {
                 self.tasks
@@ -150,7 +149,8 @@ impl Worker {
                 ));
             }
             UiCommand::RemoveContact { user } => {
-                self.tasks.spawn(actions::remove_contact(core, client, user));
+                self.tasks
+                    .spawn(actions::remove_contact(core, client, user));
             }
             UiCommand::LoadStarredMessages { chat, limit } => {
                 self.spawn_blocking_read(move || {
@@ -168,11 +168,7 @@ impl Worker {
                 message_id,
                 favorite,
             } => self.enqueue(actions::set_sticker_favorite(
-                core,
-                client,
-                chat,
-                message_id,
-                favorite,
+                core, client, chat, message_id, favorite,
             )),
             UiCommand::LoadStatuses => {
                 let read_core = core.clone();

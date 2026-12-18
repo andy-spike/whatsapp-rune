@@ -97,8 +97,7 @@ impl CommentCatalog {
             }
             normalize_comments(&mut thread.comments);
             if let Some(existing) = threads.iter_mut().find(|item| {
-                item.chat_id == thread.chat_id
-                    && item.parent_message_id == thread.parent_message_id
+                item.chat_id == thread.chat_id && item.parent_message_id == thread.parent_message_id
             }) {
                 existing.comments.extend(thread.comments);
                 normalize_comments(&mut existing.comments);
@@ -126,7 +125,11 @@ impl CommentCatalog {
                 self.threads.last_mut().expect("thread was pushed")
             }
         };
-        if let Some(existing) = thread.comments.iter_mut().find(|item| item.id == comment.id) {
+        if let Some(existing) = thread
+            .comments
+            .iter_mut()
+            .find(|item| item.id == comment.id)
+        {
             if *existing == comment {
                 return false;
             }
@@ -291,20 +294,8 @@ mod tests {
         let other = ChatId::new("1203630001@g.us");
         let parent = MessageId::new("post-1");
         let mut catalog = CommentCatalog::default();
-        assert!(catalog.upsert_comment(comment(
-            chat.as_str(),
-            parent.as_str(),
-            "c1",
-            10,
-            "one"
-        )));
-        assert!(catalog.upsert_comment(comment(
-            chat.as_str(),
-            parent.as_str(),
-            "c2",
-            20,
-            "two"
-        )));
+        assert!(catalog.upsert_comment(comment(chat.as_str(), parent.as_str(), "c1", 10, "one")));
+        assert!(catalog.upsert_comment(comment(chat.as_str(), parent.as_str(), "c2", 20, "two")));
         assert!(catalog.upsert_comment(comment(
             other.as_str(),
             parent.as_str(),

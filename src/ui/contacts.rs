@@ -56,9 +56,8 @@ fn contact_has_exact_phone(contact: &ContactInfo, digits: &str) -> bool {
 pub fn filtered_contacts<'a>(contacts: &'a [ContactInfo], query: &str) -> Vec<&'a ContactInfo> {
     let q = query.trim().to_lowercase();
     let digits = digits_of(&q);
-    let phone_query = !digits.is_empty()
-        && q.chars()
-            .all(|c| c.is_ascii_digit() || "+-() ".contains(c));
+    let phone_query =
+        !digits.is_empty() && q.chars().all(|c| c.is_ascii_digit() || "+-() ".contains(c));
     let mut list: Vec<&ContactInfo> = contacts
         .iter()
         .filter(|contact| {
@@ -103,7 +102,9 @@ fn start_chat_with_phone(s: &mut AppUiState, phone: String) {
     let phone = if digits.is_empty() { phone } else { digits };
     let id = ChatId::new(format!("{phone}@s.whatsapp.net"));
     s.close_new_chat();
-    if let Some(existing) = s.chat_list.chats
+    if let Some(existing) = s
+        .chat_list
+        .chats
         .iter()
         .find(|chat| chat.id == id)
         .map(|chat| chat.id.clone())
@@ -130,13 +131,15 @@ fn contact_phone(contact: &ContactInfo) -> Option<String> {
 
 fn start_chat_with_contact(s: &mut AppUiState, contact: ContactInfo) {
     let phone = contact_phone(&contact);
-    let existing = s.chat_list.chats
+    let existing = s
+        .chat_list
+        .chats
         .iter()
         .find(|chat| {
             chat.id.as_str() == contact.id.as_str()
-                || phone.as_ref().is_some_and(|phone| {
-                    chat.id.as_str() == format!("{phone}@s.whatsapp.net")
-                })
+                || phone
+                    .as_ref()
+                    .is_some_and(|phone| chat.id.as_str() == format!("{phone}@s.whatsapp.net"))
         })
         .map(|chat| chat.id.clone());
     if let Some(chat) = existing {
@@ -157,7 +160,9 @@ fn start_chat_with_self(s: &mut AppUiState) {
     let Some(own) = s.session.own_user_id.clone() else {
         return;
     };
-    if let Some(chat) = s.chat_list.chats
+    if let Some(chat) = s
+        .chat_list
+        .chats
         .iter()
         .find(|chat| chat.id.as_str() == own.as_str())
         .map(|chat| chat.id.clone())
@@ -170,11 +175,7 @@ fn start_chat_with_self(s: &mut AppUiState) {
         .as_str()
         .strip_suffix("@s.whatsapp.net")
         .map(str::to_owned)
-        .or_else(|| {
-            s.contacts.items
-                .get(&own)
-                .and_then(contact_phone)
-        });
+        .or_else(|| s.contacts.items.get(&own).and_then(contact_phone));
     match phone {
         Some(phone) => start_chat_with_phone(s, phone),
         None => {
@@ -190,7 +191,10 @@ fn submit_new_chat(s: &mut AppUiState) {
         return;
     }
     if let Some(digits) = looks_like_phone(&query) {
-        if let Some(contact) = s.contacts.contact_directory.iter()
+        if let Some(contact) = s
+            .contacts
+            .contact_directory
+            .iter()
             .find(|contact| contact_has_exact_phone(contact, &digits))
             .cloned()
         {
@@ -267,17 +271,12 @@ fn entry_row(
     t: &WhatsAppTheme,
     on_press: impl Fn(&mut AppUiState) + 'static,
 ) -> El {
-    let mut copy = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(2.0)
-        .child(
-            text(title)
-                .font(typo::ROW_TITLE)
-                .color(if accent { t.accent } else { t.text })
-                .truncate(),
-        );
+    let mut copy = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
+        text(title)
+            .font(typo::ROW_TITLE)
+            .color(if accent { t.accent } else { t.text })
+            .truncate(),
+    );
     if let Some(subtitle) = subtitle.filter(|s| !s.is_empty()) {
         copy = copy.child(
             text(subtitle)
@@ -476,7 +475,8 @@ pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         list = list.child(self_row(s, t));
     }
     let exact_phone_contact = phone_query.as_deref().is_some_and(|digits| {
-        s.contacts.contact_directory
+        s.contacts
+            .contact_directory
             .iter()
             .any(|contact| contact_has_exact_phone(contact, digits))
     });
@@ -492,15 +492,11 @@ pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         }
     } else if phone_query.is_none() && !show_self {
         list = list.child(
-            el().key("new-chat-empty")
-                .w_full()
-                .py(40.0)
-                .center()
-                .child(
-                    text("No contacts found")
-                        .font(typo::UI)
-                        .color(t.text_secondary),
-                ),
+            el().key("new-chat-empty").w_full().py(40.0).center().child(
+                text("No contacts found")
+                    .font(typo::UI)
+                    .color(t.text_secondary),
+            ),
         );
     }
 

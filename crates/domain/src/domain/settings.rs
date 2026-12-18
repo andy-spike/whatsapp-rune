@@ -152,9 +152,9 @@ impl PrivacySettings {
     }
 
     pub fn has_contacts_except(&self) -> bool {
-        PrivacySettingKind::ALL.into_iter().any(|kind| {
-            matches!(self.scope(kind), Some(PrivacyScope::ContactsExcept))
-        })
+        PrivacySettingKind::ALL
+            .into_iter()
+            .any(|kind| matches!(self.scope(kind), Some(PrivacyScope::ContactsExcept)))
     }
 }
 

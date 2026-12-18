@@ -18,9 +18,7 @@ pub fn location_card(msg: &MessageItem, _s: &AppUiState, t: &WhatsAppTheme, max_
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| "Location".to_owned())
     };
-    let subtitle = address
-        .clone()
-        .filter(|address| !address.trim().is_empty());
+    let subtitle = address.clone().filter(|address| !address.trim().is_empty());
     let (lat, lng) = (*latitude, *longitude);
     let coordinates = format!("{lat:.5}, {lng:.5}");
     let url = format!(
@@ -48,17 +46,8 @@ pub fn location_card(msg: &MessageItem, _s: &AppUiState, t: &WhatsAppTheme, max_
                         .shrink()
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(
-                            text(title)
-                                .font(typo::UI_STRONG)
-                                .color(t.text)
-                                .wrap(),
-                        )
-                        .child(
-                            text(coordinates)
-                                .font(typo::META)
-                                .color(t.text_secondary),
-                        ),
+                        .child(text(title).font(typo::UI_STRONG).color(t.text).wrap())
+                        .child(text(coordinates).font(typo::META).color(t.text_secondary)),
                 ),
         );
     if let Some(subtitle) = subtitle {
@@ -97,13 +86,7 @@ pub fn contact_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w:
         if index > 0 {
             card = card.child(rune::rule(1.0, t.separator));
         }
-        card = card.child(contact_row(
-            msg,
-            contact,
-            index,
-            s,
-            t,
-        ));
+        card = card.child(contact_row(msg, contact, index, s, t));
     }
     card
 }
@@ -140,12 +123,7 @@ fn contact_row(
         .shrink()
         .min_w(0.0)
         .gap(2.0)
-        .child(
-            text(title)
-                .font(typo::UI_STRONG)
-                .color(t.text)
-                .truncate(),
-        );
+        .child(text(title).font(typo::UI_STRONG).color(t.text).truncate());
     if contact.phones.is_empty() {
         details = details.child(
             text("No phone number")
@@ -159,14 +137,15 @@ fn contact_row(
             } else {
                 phone_display(&format!("+{phone}"))
             };
-            details = details.child(
-                text(shown)
-                    .font(typo::CAPTION)
-                    .color(t.text_secondary),
-            );
+            details = details.child(text(shown).font(typo::CAPTION).color(t.text_secondary));
         }
     }
-    let mut row_el = row().w_full().gap(10.0).center_y().child(avatar).child(details);
+    let mut row_el = row()
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .child(avatar)
+        .child(details);
     if let Some(phone) = contact
         .phones
         .first()
@@ -189,12 +168,7 @@ fn contact_row(
     row_el
 }
 
-pub fn group_invite_card(
-    msg: &MessageItem,
-    _s: &AppUiState,
-    t: &WhatsAppTheme,
-    max_w: f32,
-) -> El {
+pub fn group_invite_card(msg: &MessageItem, _s: &AppUiState, t: &WhatsAppTheme, max_w: f32) -> El {
     let MessageKind::GroupInvite {
         group_jid,
         group_name,
@@ -239,12 +213,7 @@ pub fn group_invite_card(
                         .shrink()
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(
-                            text(title)
-                                .font(typo::UI_STRONG)
-                                .color(t.text)
-                                .wrap(),
-                        )
+                        .child(text(title).font(typo::UI_STRONG).color(t.text).wrap())
                         .child(
                             text(if expired {
                                 "Invite expired".to_owned()
@@ -252,11 +221,18 @@ pub fn group_invite_card(
                                 "Group invite".to_owned()
                             })
                             .font(typo::META)
-                            .color(if expired { t.danger } else { t.text_secondary }),
+                            .color(if expired {
+                                t.danger
+                            } else {
+                                t.text_secondary
+                            }),
                         ),
                 ),
         );
-    if let Some(caption) = caption.as_deref().filter(|caption| !caption.trim().is_empty()) {
+    if let Some(caption) = caption
+        .as_deref()
+        .filter(|caption| !caption.trim().is_empty())
+    {
         card = card.child(
             text(caption.to_owned())
                 .font(typo::BODY)
@@ -265,19 +241,23 @@ pub fn group_invite_card(
         );
     }
     card.child(
-        Button::new(if expired { "Invite expired" } else { "Join group" })
-            .variant(ButtonVariant::Submit)
-            .disabled(!can_join)
-            .on_press(move |s: &mut AppUiState| {
-                s.dispatch(UiCommand::JoinGroupInvite {
-                    chat: chat.clone(),
-                    message_id: message_id.clone(),
-                    group_jid: group.clone(),
-                    invite_code: code.clone(),
-                    expiration,
-                });
-            })
-            .build(&t.kit)
-            .key(format!("group-invite-join/{}", msg.id)),
+        Button::new(if expired {
+            "Invite expired"
+        } else {
+            "Join group"
+        })
+        .variant(ButtonVariant::Submit)
+        .disabled(!can_join)
+        .on_press(move |s: &mut AppUiState| {
+            s.dispatch(UiCommand::JoinGroupInvite {
+                chat: chat.clone(),
+                message_id: message_id.clone(),
+                group_jid: group.clone(),
+                invite_code: code.clone(),
+                expiration,
+            });
+        })
+        .build(&t.kit)
+        .key(format!("group-invite-join/{}", msg.id)),
     )
 }

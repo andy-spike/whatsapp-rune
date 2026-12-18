@@ -33,8 +33,7 @@ pub async fn contact_pn_jid(
     if !raw.is_pn() {
         return Err("Invalid contact address".to_owned());
     }
-    let normalized =
-        jid::parse(&raw.to_non_ad_string()).ok_or("Invalid contact address")?;
+    let normalized = jid::parse(&raw.to_non_ad_string()).ok_or("Invalid contact address")?;
     if normalized.is_pn() {
         Ok(normalized)
     } else {
@@ -258,9 +257,6 @@ pub async fn remove_contact(core: Arc<Core>, client: Option<Arc<Client>>, user: 
         return;
     };
     if let Err(error) = client.chat_actions().remove_contact(&pn).await {
-        core.error(
-            Some(chat),
-            format!("Could not remove the contact: {error}"),
-        );
+        core.error(Some(chat), format!("Could not remove the contact: {error}"));
     }
 }

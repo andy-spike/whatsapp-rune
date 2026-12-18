@@ -6,7 +6,7 @@ use crate::domain::{ChatId, ChatSummary, MessageId};
 use crate::theme::WhatsAppTheme;
 use crate::ui::state::{AppUiState, ForwardDialogState};
 use crate::ui::typo;
-use crate::ui::widgets::{chat_avatar, row_surface};
+use crate::ui::widgets::{chat_avatar, format_chat_preview, row_surface};
 
 pub fn open_forward_dialog(s: &mut AppUiState, from_chat: ChatId, message_ids: Vec<MessageId>) {
     let mut query = TextEdit::default();
@@ -25,7 +25,9 @@ fn close_forward(s: &mut AppUiState) {
 
 pub fn forward_candidates<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ChatSummary> {
     let q = query.trim().to_lowercase();
-    let mut list: Vec<&ChatSummary> = s.chat_list.chats
+    let mut list: Vec<&ChatSummary> = s
+        .chat_list
+        .chats
         .iter()
         .filter(|c| !c.archived && !c.locked)
         .filter(|c| q.is_empty() || c.title.to_lowercase().contains(&q))
@@ -42,7 +44,9 @@ fn submit_forward(s: &mut AppUiState) {
         s.dialogs.forward_dialog.open(fd);
         return;
     }
-    let mut to: Vec<ChatId> = s.chat_list.chats
+    let mut to: Vec<ChatId> = s
+        .chat_list
+        .chats
         .iter()
         .filter(|c| fd.selected.contains(&c.id))
         .map(|c| c.id.clone())
@@ -83,10 +87,12 @@ pub(super) fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &
         .plain()
         .text_style(typo::BODY)
         .width(None)
-        .on_edit(|s: &mut AppUiState| match s.dialogs.forward_dialog.state_mut() {
-            Some(fd) => &mut fd.query,
-            None => &mut s.composer.emoji_search,
-        })
+        .on_edit(
+            |s: &mut AppUiState| match s.dialogs.forward_dialog.state_mut() {
+                Some(fd) => &mut fd.query,
+                None => &mut s.composer.emoji_search,
+            },
+        )
         .on_submit(|s: &mut AppUiState, _tx| submit_forward(s))
         .build(k);
     let search_row = row()
@@ -205,10 +211,11 @@ pub(super) fn selection_mark(checked: bool, t: &WhatsAppTheme) -> El {
 fn forward_row(s: &AppUiState, chat: &ChatSummary, checked: bool, t: &WhatsAppTheme) -> El {
     let id = chat.id.clone();
     let (fill, hover) = row_surface(t, checked);
-    let subtitle = if chat.last_message_preview.is_empty() {
+    let resolved = format_chat_preview(s, chat);
+    let subtitle = if resolved.is_empty() {
         " ".to_owned()
     } else {
-        chat.last_message_preview.clone()
+        resolved
     };
     row()
         .key(format!("fwd-{}", chat.id))

@@ -106,8 +106,14 @@ pub enum TrayEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayEffect {
-    Icon { unread: u32, connected: bool },
-    Tooltip { unread: u32, connected: bool },
+    Icon {
+        unread: u32,
+        connected: bool,
+    },
+    Tooltip {
+        unread: u32,
+        connected: bool,
+    },
     Menu {
         unread: u32,
         connected: bool,

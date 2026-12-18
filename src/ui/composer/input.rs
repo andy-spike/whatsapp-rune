@@ -4,9 +4,7 @@ use rune_kit::{IconButton, IconButtonVariant, Placement, Popover, TextArea, glyp
 use crate::theme::WhatsAppTheme;
 use crate::ui::chat::TIMELINE_KEY;
 use crate::ui::format::{ATTACH_ICON, EMOJI_ICON, PERSON_ICON, SEND_ICON};
-use crate::ui::rich_cards::{
-    POLL_ICON, open_contact_dialog, open_event_dialog, open_poll_dialog,
-};
+use crate::ui::rich_cards::{POLL_ICON, open_contact_dialog, open_event_dialog, open_poll_dialog};
 use crate::ui::state::{AppUiState, AudioEvent, ComposerEvent};
 use crate::ui::typo;
 use crate::ui::widgets::icon_disc;
@@ -67,12 +65,7 @@ fn attach_menu_item(
             action(s);
         })
         .child(icon(glyph, 16.0).color(t.text_secondary))
-        .child(
-            text(label)
-                .font(typo::UI)
-                .color(t.text)
-                .grow(1.0),
-        )
+        .child(text(label).font(typo::UI).color(t.text).grow(1.0))
 }
 
 fn attach_menu(_s: &AppUiState, t: &WhatsAppTheme) -> El {
@@ -96,12 +89,7 @@ fn attach_menu(_s: &AppUiState, t: &WhatsAppTheme) -> El {
             open_attach_dialog(s, tx);
         })
         .child(icon(&glyphs::FILE, 16.0).color(t.text_secondary))
-        .child(
-            text("Attach file")
-                .font(typo::UI)
-                .color(t.text)
-                .grow(1.0),
-        );
+        .child(text("Attach file").font(typo::UI).color(t.text).grow(1.0));
     col()
         .key("composer/attach-menu-items")
         .w_full()
@@ -149,7 +137,9 @@ fn attach_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El 
         .padding(4.0)
         .width(210.0)
         .label("Attach")
-        .on_close(|s: &mut AppUiState| { s.composer_step(ComposerEvent::CloseAttachMenu); });
+        .on_close(|s: &mut AppUiState| {
+            s.composer_step(ComposerEvent::CloseAttachMenu);
+        });
     let popover = if s.composer.attach_menu.is_open() {
         popover.child(attach_menu(s, t))
     } else {
@@ -271,7 +261,8 @@ fn composer_format_shortcut(s: &mut AppUiState, ev: &rune::KeyEvent) -> bool {
 }
 
 fn send_or_mic_action(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let can_send = !s.composer.composer_draft.text.trim().is_empty() || !s.composer.pending_attachments.is_empty();
+    let can_send = !s.composer.composer_draft.text.trim().is_empty()
+        || !s.composer.pending_attachments.is_empty();
     if can_send {
         let label = if s.composer.is_editing() {
             "Save edit"

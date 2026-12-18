@@ -1,10 +1,6 @@
 use super::*;
 
-pub fn community_detail_view(
-    s: &AppUiState,
-    t: &WhatsAppTheme,
-    cx: &mut Cx<AppUiState>,
-) -> El {
+pub fn community_detail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) -> El {
     let scale = cx.env().scale;
     let Some(selected) = s.communities.selected_community.as_ref() else {
         return community_empty_state(
@@ -14,7 +10,12 @@ pub fn community_detail_view(
             "Communities gather your announcement channel and related groups in one place.",
         );
     };
-    let Some(community) = s.communities.items.iter().find(|summary| &summary.id == selected) else {
+    let Some(community) = s
+        .communities
+        .items
+        .iter()
+        .find(|summary| &summary.id == selected)
+    else {
         return community_empty_state(
             t,
             "community-empty",
@@ -23,10 +24,14 @@ pub fn community_detail_view(
         );
     };
     let subgroups = community_subgroups(s, community);
-    let member_groups: Vec<&CommunitySubgroup> =
-        subgroups.iter().filter(|subgroup| subgroup.is_member).collect();
-    let join_groups: Vec<&CommunitySubgroup> =
-        subgroups.iter().filter(|subgroup| !subgroup.is_member).collect();
+    let member_groups: Vec<&CommunitySubgroup> = subgroups
+        .iter()
+        .filter(|subgroup| subgroup.is_member)
+        .collect();
+    let join_groups: Vec<&CommunitySubgroup> = subgroups
+        .iter()
+        .filter(|subgroup| !subgroup.is_member)
+        .collect();
 
     let mut header = row()
         .key("community-detail-header")
@@ -79,21 +84,21 @@ pub fn community_detail_view(
                                     el()
                                 }),
                         )
-                        .child(if let Some(description) = community
-                            .description
-                            .as_ref()
-                            .filter(|description| !description.trim().is_empty())
-                        {
-                            text(description.clone())
-                                .font(typo::UI)
-                                .color(t.text_secondary)
-                                .wrap()
-                                .w_full()
-                        } else {
-                            text("Community")
-                                .font(typo::UI)
-                                .color(t.text_secondary)
-                        }),
+                        .child(
+                            if let Some(description) = community
+                                .description
+                                .as_ref()
+                                .filter(|description| !description.trim().is_empty())
+                            {
+                                text(description.clone())
+                                    .font(typo::UI)
+                                    .color(t.text_secondary)
+                                    .wrap()
+                                    .w_full()
+                            } else {
+                                text("Community").font(typo::UI).color(t.text_secondary)
+                            },
+                        ),
                 ),
         );
     if community.is_admin {
@@ -178,12 +183,7 @@ pub fn community_detail_view(
         .child(body.scroll_bar(&t.kit))
 }
 
-pub(super) fn community_empty_state(
-    t: &WhatsAppTheme,
-    key: &str,
-    title: &str,
-    detail: &str,
-) -> El {
+pub(super) fn community_empty_state(t: &WhatsAppTheme, key: &str, title: &str, detail: &str) -> El {
     col()
         .key(key)
         .w_full()
@@ -277,12 +277,7 @@ pub(super) fn announcements_card(
                         .shrink()
                         .min_w(0.0)
                         .gap(1.0)
-                        .child(
-                            text(title)
-                                .font(typo::UI_STRONG)
-                                .color(t.text)
-                                .truncate(),
-                        )
+                        .child(text(title).font(typo::UI_STRONG).color(t.text).truncate())
                         .child(
                             text("Read-only channel for community updates")
                                 .font(typo::META)
@@ -330,11 +325,7 @@ pub(super) fn subgroup_section(
         } else {
             "No other groups to join right now"
         };
-        card = card.child(
-            text(empty)
-                .font(typo::UI)
-                .color(t.text_secondary),
-        );
+        card = card.child(text(empty).font(typo::UI).color(t.text_secondary));
         return card;
     }
     for subgroup in subgroups {

@@ -1,6 +1,5 @@
 use super::*;
 
-
 pub fn communities(s: &mut AppUiState) {
     chat_dark(s);
     s.session.own_user_id = Some(UserId::new(ME));
@@ -52,7 +51,9 @@ pub fn communities(s: &mut AppUiState) {
             },
         ],
     }];
-    s.communities.selected_community.select(ChatId::new(COMMUNITY));
+    s.communities
+        .selected_community
+        .select(ChatId::new(COMMUNITY));
     s.communities.community_subgroups.insert(
         ChatId::new(COMMUNITY),
         s.communities.items[0].subgroups.clone(),
@@ -129,8 +130,12 @@ pub fn comments(s: &mut AppUiState) {
     s.chat.messages.insert(chat_id.clone(), vec![post]);
     s.chat.has_more.insert(chat_id.clone(), false);
     s.chat_list.nav_section = NavSection::Chats;
-    let _ = s.chat.active_chat.step(ActiveChatEvent::Open(chat_id.clone()));
-    s.communities.comment_counts
+    let _ = s
+        .chat
+        .active_chat
+        .step(ActiveChatEvent::Open(chat_id.clone()));
+    s.communities
+        .comment_counts
         .insert((chat_id.clone(), MessageId::new("post-1")), 2);
     s.open_comments(chat_id.clone(), MessageId::new("post-1"));
     if let Some(dialog) = s.communities.comments_dialog.as_mut() {
@@ -159,4 +164,3 @@ pub fn comments(s: &mut AppUiState) {
         ];
     }
 }
-

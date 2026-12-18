@@ -13,7 +13,10 @@ pub async fn fetch_link_metadata(url: &str) -> Option<LinkMetadata> {
     }
     let client = UreqHttpClient::new().with_max_body_bytes(PREVIEW_MAX_BYTES);
     let request = HttpRequest::get(url)
-        .with_header("User-Agent", "Mozilla/5.0 (compatible; whatsapp-rune preview)")
+        .with_header(
+            "User-Agent",
+            "Mozilla/5.0 (compatible; whatsapp-rune preview)",
+        )
         .with_header("Accept", "text/html,application/xhtml+xml");
     let response = tokio::time::timeout(PREVIEW_TIMEOUT, client.execute(request))
         .await
@@ -60,10 +63,9 @@ pub fn unescape_html(input: &str) -> String {
                     .ok()
                     .and_then(char::from_u32)
             }
-            _ if entity.starts_with('#') => entity[1..]
-                .parse::<u32>()
-                .ok()
-                .and_then(char::from_u32),
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
             _ => None,
         };
         match decoded {

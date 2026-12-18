@@ -98,8 +98,7 @@ fn date_jump_popover(s: &AppUiState, t: &WhatsAppTheme) -> El {
     ] {
         top = top.child(el().grow(1.0));
         top = top.child(
-            el()
-                .key(key)
+            el().key(key)
                 .role("button")
                 .label(label)
                 .focusable(true)
@@ -231,11 +230,7 @@ pub(super) fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .color(t.text_secondary),
         );
     }
-    bar = bar
-        .child(date_toggle)
-        .child(prev)
-        .child(next)
-        .child(close);
+    bar = bar.child(date_toggle).child(prev).child(next).child(close);
     let mut panel = col().key("chat/search-panel").w_full().child(bar);
     if s.search.chat_search.is_date_open() {
         panel = panel.child(date_jump_popover(s, t));

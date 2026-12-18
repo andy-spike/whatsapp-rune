@@ -23,7 +23,9 @@ pub(super) fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
     let Some((chat, id, expanded)) = s.composer.reaction.picker_target() else {
         return;
     };
-    let own = s.session.own_user_id
+    let own = s
+        .session
+        .own_user_id
         .clone()
         .or_else(|| s.chat.messages.get(chat).and_then(|l| own_user_id(l)));
     let current = s.message(chat, id).and_then(|m| {
@@ -86,13 +88,7 @@ pub(super) fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
         .cursor(Cursor::Pointer)
         .hover(t.tok.hover)
         .press(t.tok.press)
-        .child(
-            icon(&glyphs::PLUS, 15.0).color(if expanded {
-                t.accent
-            } else {
-                t.text_secondary
-            }),
-        )
+        .child(icon(&glyphs::PLUS, 15.0).color(if expanded { t.accent } else { t.text_secondary }))
         .on_press(|s: &mut AppUiState| {
             s.composer_step(ComposerEvent::ToggleReactionPickerExpanded);
         });
@@ -190,11 +186,11 @@ fn reaction_filter_tab(
         .cursor(Cursor::Pointer)
         .hover(t.tok.hover)
         .press(t.tok.press)
-        .child(
-            text(label)
-                .font(typo::LABEL)
-                .color(if selected { t.accent } else { t.text_secondary }),
-        )
+        .child(text(label).font(typo::LABEL).color(if selected {
+            t.accent
+        } else {
+            t.text_secondary
+        }))
         .on_press(on_press);
     if selected {
         tab = tab.fill(t.accent.alpha(0.14));
@@ -217,7 +213,9 @@ pub(super) fn reaction_details_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
     if reactions.is_empty() {
         return;
     }
-    let own = s.session.own_user_id
+    let own = s
+        .session
+        .own_user_id
         .clone()
         .or_else(|| s.chat.messages.get(chat).and_then(|l| own_user_id(l)));
     let mut counts: Vec<(String, usize)> = Vec::new();
@@ -273,26 +271,24 @@ pub(super) fn reaction_details_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
         .w_full()
         .gap(2.0)
         .padding(4.0);
-    for reaction in reactions
-        .iter()
-        .filter(|r| active.as_deref().is_none_or(|emoji| r.emoji.as_str() == emoji))
-    {
+    for reaction in reactions.iter().filter(|r| {
+        active
+            .as_deref()
+            .is_none_or(|emoji| r.emoji.as_str() == emoji)
+    }) {
         let name = reaction_display_name(s, reaction);
         let mine = own.as_ref() == Some(&reaction.sender_id);
-        let avatar_path = s.contacts.items
+        let avatar_path = s
+            .contacts
+            .items
             .get(&reaction.sender_id)
             .and_then(|c| c.avatar_path.as_deref());
-        let mut info = col()
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .gap(1.0)
-            .child(
-                text(name.clone())
-                    .font(typo::ROW_TITLE)
-                    .color(t.text)
-                    .truncate(),
-            );
+        let mut info = col().grow(1.0).shrink().min_w(0.0).gap(1.0).child(
+            text(name.clone())
+                .font(typo::ROW_TITLE)
+                .color(t.text)
+                .truncate(),
+        );
         let mut row_el = row()
             .key(format!(
                 "reaction-detail/{}/{}/{}",

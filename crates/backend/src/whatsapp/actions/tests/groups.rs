@@ -1,6 +1,6 @@
+use super::*;
 use crate::whatsapp::test_support::*;
 use crate::whatsapp::{ingest, jid};
-use super::*;
 
 #[test]
 fn group_settings_and_participant_notifications_update_cached_metadata() {
@@ -22,9 +22,7 @@ fn group_settings_and_participant_notifications_update_cached_metadata() {
         is_super_admin: false,
         wire: None,
     };
-    rig.store
-        .upsert_chat(&rig.core.blank_chat(&chat))
-        .unwrap();
+    rig.store.upsert_chat(&rig.core.blank_chat(&chat)).unwrap();
     rig.store
         .upsert_group(&GroupInfo {
             id: chat.clone(),
@@ -56,13 +54,19 @@ fn group_settings_and_participant_notifications_update_cached_metadata() {
     };
     let group = || rig.store.get_group(&chat).unwrap().unwrap();
     let last_loaded = |rig: &Rig| {
-        rig.events().into_iter().rev().find_map(|event| match event {
-            BackendEvent::GroupInfoLoaded(group) => Some(group),
-            _ => None,
-        })
+        rig.events()
+            .into_iter()
+            .rev()
+            .find_map(|event| match event {
+                BackendEvent::GroupInfoLoaded(group) => Some(group),
+                _ => None,
+            })
     };
 
-    ingest::handle(&rig.core, &update(GroupNotificationAction::locked().build()));
+    ingest::handle(
+        &rig.core,
+        &update(GroupNotificationAction::locked().build()),
+    );
     assert!(group().locked);
     let loaded = last_loaded(&rig).expect("locked update emitted");
     assert!(loaded.locked);

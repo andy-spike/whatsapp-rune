@@ -3,8 +3,8 @@ use super::*;
 mod recovery;
 mod state;
 pub use self::recovery::recover_media_once;
-pub use self::state::*;
 use self::recovery::*;
+pub use self::state::*;
 
 pub fn media_file_sha256(raw: &wa::Message) -> Option<&[u8]> {
     downloadable(raw)
@@ -375,8 +375,7 @@ pub async fn download(
             media_file_sha256(&raw).and_then(|hash| <[u8; 32]>::try_from(hash).ok());
         let source_valid = downloadable(&raw).is_some_and(|source| {
             source.file_sha256().is_some_and(|hash| hash.len() == 32)
-                && (!source.is_encrypted()
-                    || source.media_key().is_some_and(|key| key.len() == 32))
+                && (!source.is_encrypted() || source.media_key().is_some_and(|key| key.len() == 32))
         });
         let Some(expected_sha256) = expected_sha256.filter(|_| source_valid) else {
             fail_early(
@@ -395,7 +394,10 @@ pub async fn download(
             return Err(());
         }
         let siblings = core
-            .checked(core.store.find_media_by_sha256(&expected_sha256, &chat, &id, 8))
+            .checked(
+                core.store
+                    .find_media_by_sha256(&expected_sha256, &chat, &id, 8),
+            )
             .unwrap_or_default();
         if !path.is_file() {
             let reused =
@@ -406,10 +408,8 @@ pub async fn download(
             } else {
                 let primary = match client.as_ref() {
                     Some(client) => {
-                        fetch_from_raw(
-                            &core, client, &chat, &id, &raw, media, &path, cap, timeout,
-                        )
-                        .await
+                        fetch_from_raw(&core, client, &chat, &id, &raw, media, &path, cap, timeout)
+                            .await
                     }
                     None => Err(NOT_CONNECTED.to_owned()),
                 };
@@ -461,14 +461,7 @@ pub async fn download(
                                 failure_effects.is_empty() && is_recoverable_error(&error);
                             if recoverable && let Some(client) = client.as_ref() {
                                 match recover_media_once(
-                                    &core,
-                                    client,
-                                    &chat,
-                                    &message,
-                                    &mut raw,
-                                    &path,
-                                    media,
-                                    cap,
+                                    &core, client, &chat, &message, &mut raw, &path, media, cap,
                                     timeout,
                                 )
                                 .await
@@ -526,8 +519,7 @@ pub async fn download(
             };
             match sound_result {
                 Ok(()) => {
-                    let (next, _) =
-                        step_download(phase.clone(), DownloadEvent::SoundSucceeded);
+                    let (next, _) = step_download(phase.clone(), DownloadEvent::SoundSucceeded);
                     phase = next;
                 }
                 Err(error) => {
@@ -545,10 +537,7 @@ pub async fn download(
     let chat = core.resolve_merged(&chat);
     match outcome {
         Ok(()) => {
-            let (next, effects) = step_download(
-                phase.clone(),
-                DownloadEvent::Finished { sticker },
-            );
+            let (next, effects) = step_download(phase.clone(), DownloadEvent::Finished { sticker });
             phase = next;
             let _ = phase;
             let width = media.width;

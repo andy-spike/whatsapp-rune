@@ -25,10 +25,17 @@ impl TypingPhase {
 }
 
 pub enum TypingEvent {
-    DraftEdited { chat: ChatId, now: std::time::Instant },
+    DraftEdited {
+        chat: ChatId,
+        now: std::time::Instant,
+    },
     Stop,
-    StopIfChat { chat: ChatId },
-    RefreshSent { now: std::time::Instant },
+    StopIfChat {
+        chat: ChatId,
+    },
+    RefreshSent {
+        now: std::time::Instant,
+    },
     Timeout,
 }
 
@@ -182,7 +189,9 @@ impl AppUiState {
     }
 
     pub fn typing_stop_for_chat(&mut self, chat: &ChatId) {
-        let step = self.typing.step(TypingEvent::StopIfChat { chat: chat.clone() });
+        let step = self
+            .typing
+            .step(TypingEvent::StopIfChat { chat: chat.clone() });
         for command in step.commands {
             self.dispatch(command);
         }

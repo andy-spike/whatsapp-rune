@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ids::{ChatId, MessageId};
 use super::media::MediaPreview;
-use super::message_parts::ReceiptState;
+use super::message_parts::{Mention, ReceiptState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChatKind {
@@ -69,6 +69,8 @@ pub struct ChatSummary {
     pub avatar_path: Option<PathBuf>,
     pub initials: String,
     pub last_message_preview: String,
+    #[serde(default)]
+    pub last_mentions: Vec<Mention>,
     #[serde(default)]
     pub last_sender: Option<String>,
     #[serde(default)]

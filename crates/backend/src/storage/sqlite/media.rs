@@ -4,9 +4,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::params;
 
 use super::sql::{path_text, sql_limit, to_json};
-use crate::domain::{
-    ChatId, MediaStatus, MessageId, MessageItem, MessageKind, message_urls,
-};
+use crate::domain::{ChatId, MediaStatus, MessageId, MessageItem, MessageKind, message_urls};
 use crate::storage::{MediaShaSibling, Result, UnindexedMediaRawRow};
 
 pub(super) fn update_media(
@@ -280,20 +278,53 @@ mod tests {
             store.set_raw_message(&c(), &m(id), id.as_bytes()).unwrap();
         }
         store
-            .update_media(&c(), &m("self"), &MediaStatus::Ready, Some(Path::new("/m/self.jpg")), None)
+            .update_media(
+                &c(),
+                &m("self"),
+                &MediaStatus::Ready,
+                Some(Path::new("/m/self.jpg")),
+                None,
+            )
             .unwrap();
         store
-            .update_media(&c(), &m("local-old"), &MediaStatus::Ready, Some(Path::new("/m/old.jpg")), None)
+            .update_media(
+                &c(),
+                &m("local-old"),
+                &MediaStatus::Ready,
+                Some(Path::new("/m/old.jpg")),
+                None,
+            )
             .unwrap();
         store
-            .update_media(&c(), &m("local-new"), &MediaStatus::Ready, Some(Path::new("/m/new.jpg")), None)
+            .update_media(
+                &c(),
+                &m("local-new"),
+                &MediaStatus::Ready,
+                Some(Path::new("/m/new.jpg")),
+                None,
+            )
             .unwrap();
-        store.set_raw_message(&c(), &m("raw-new"), b"raw-new").unwrap();
-        store.set_raw_message(&c(), &m("raw-old"), b"raw-old").unwrap();
-        for id in ["self", "local-old", "local-new", "raw-new", "raw-old", "empty"] {
+        store
+            .set_raw_message(&c(), &m("raw-new"), b"raw-new")
+            .unwrap();
+        store
+            .set_raw_message(&c(), &m("raw-old"), b"raw-old")
+            .unwrap();
+        for id in [
+            "self",
+            "local-old",
+            "local-new",
+            "raw-new",
+            "raw-old",
+            "empty",
+        ] {
             assert!(store.set_media_sha256(&c(), &m(id), &digest_a).unwrap());
         }
-        assert!(!store.set_media_sha256(&c(), &m("missing"), &digest_a).unwrap());
+        assert!(
+            !store
+                .set_media_sha256(&c(), &m("missing"), &digest_a)
+                .unwrap()
+        );
         let batch_updated = store
             .set_media_sha256_batch(&[
                 (c(), m("other-1"), digest_b.clone()),
@@ -323,9 +354,7 @@ mod tests {
         let mut after = 0i64;
         let mut seen = Vec::new();
         loop {
-            let page = store
-                .list_unindexed_media_raw_after(after, 2)
-                .unwrap();
+            let page = store.list_unindexed_media_raw_after(after, 2).unwrap();
             if page.is_empty() {
                 break;
             }
@@ -339,8 +368,7 @@ mod tests {
         assert_eq!(seen_ids, ["unindexed-a", "unindexed-b", "unindexed-c"]);
         assert_eq!(seen[0].1, b"unindexed-a");
         let unindexed = store.list_unindexed_media_raw(2).unwrap();
-        let unindexed_ids: Vec<&str> =
-            unindexed.iter().map(|(_, id, _)| id.as_str()).collect();
+        let unindexed_ids: Vec<&str> = unindexed.iter().map(|(_, id, _)| id.as_str()).collect();
         assert_eq!(unindexed_ids, ["unindexed-c", "unindexed-b"]);
     }
 }

@@ -5,10 +5,7 @@ impl Core {
         lock(&self.sticker_catalog).entries()
     }
 
-    pub fn update_sticker_catalog(
-        &self,
-        update: impl FnOnce(&mut StickerCatalog) -> bool,
-    ) -> bool {
+    pub fn update_sticker_catalog(&self, update: impl FnOnce(&mut StickerCatalog) -> bool) -> bool {
         let entries = {
             let mut catalog = lock(&self.sticker_catalog);
             if !update(&mut catalog) {
@@ -192,4 +189,3 @@ impl Core {
         }
     }
 }
-

@@ -109,7 +109,10 @@ fn parses_open_graph_and_html_title() {
     assert_eq!(description.as_deref(), Some("A description"));
 
     let fallback = r#"<html><head><title>  Page   Title &#39;x&#39; </title></head></html>"#;
-    assert_eq!(parse_open_graph(fallback).0.as_deref(), Some("Page Title 'x'"));
+    assert_eq!(
+        parse_open_graph(fallback).0.as_deref(),
+        Some("Page Title 'x'")
+    );
 
     let empty = "<html><head></head></html>";
     assert_eq!(parse_open_graph(empty), (None, None));
@@ -273,7 +276,10 @@ fn outgoing_media_wire_sets_gif_playback_and_image_thumbnail() {
     };
     let wire = media_message_fields(&image_kind, upload(), None).unwrap();
     let image = wire.image_message.as_option().unwrap();
-    assert_eq!(image.jpeg_thumbnail.as_deref(), Some(thumbnail_bytes.as_slice()));
+    assert_eq!(
+        image.jpeg_thumbnail.as_deref(),
+        Some(thumbnail_bytes.as_slice())
+    );
     assert_eq!((image.width, image.height), (Some(20), Some(10)));
 
     let video_kind = build_attachment_kind(
@@ -308,8 +314,7 @@ fn reads_image_sizes() {
     png.extend_from_slice(&480u32.to_be_bytes());
     assert_eq!(image_size(&png), Some((640, 480)));
     let jpeg = [
-        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x02, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x20, 0x00,
-        0x40,
+        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x02, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x20, 0x00, 0x40,
     ];
     assert_eq!(image_size(&jpeg), Some((64, 32)));
     assert_eq!(image_size(b"nope"), None);
@@ -318,18 +323,13 @@ fn reads_image_sizes() {
 
 #[test]
 fn delivery_pipeline_marks_sent_or_fails_and_dismisses_missing() {
-    let (phase, effects) = step_delivery(
-        DeliveryPhase::Queued,
-        DeliveryEvent::MessageMissing,
-    );
+    let (phase, effects) = step_delivery(DeliveryPhase::Queued, DeliveryEvent::MessageMissing);
     assert_eq!(phase, DeliveryPhase::Dismissed);
     assert_eq!(effects, vec![DeliveryEffect::ClearSending]);
-    let (phase, effects) =
-        step_delivery(DeliveryPhase::Queued, DeliveryEvent::BeginSend);
+    let (phase, effects) = step_delivery(DeliveryPhase::Queued, DeliveryEvent::BeginSend);
     assert_eq!(phase, DeliveryPhase::Sending);
     assert!(effects.is_empty());
-    let (phase, effects) =
-        step_delivery(phase, DeliveryEvent::SendSucceeded);
+    let (phase, effects) = step_delivery(phase, DeliveryEvent::SendSucceeded);
     assert_eq!(phase, DeliveryPhase::Sent);
     assert_eq!(
         effects,

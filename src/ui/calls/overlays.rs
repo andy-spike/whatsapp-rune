@@ -60,7 +60,8 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
         .caller_avatar
         .clone()
         .or_else(|| {
-            s.contacts.items
+            s.contacts
+                .items
                 .get(&alert.caller)
                 .and_then(|contact| contact.avatar_path.clone())
         })
@@ -75,11 +76,13 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
         .group_jid
         .as_ref()
         .and_then(|group| {
-            s.groups.group_info
+            s.groups
+                .group_info
                 .get(group)
                 .map(|info| info.subject.clone())
                 .or_else(|| {
-                    s.chat_list.chats
+                    s.chat_list
+                        .chats
                         .iter()
                         .find(|chat| &chat.id == group)
                         .map(|chat| chat.title.clone())
@@ -105,12 +108,7 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
         .shrink()
         .min_w(0.0)
         .gap(2.0)
-        .child(
-            text(title)
-                .font(typo::HEADING)
-                .color(t.text)
-                .truncate(),
-        )
+        .child(text(title).font(typo::HEADING).color(t.text).truncate())
         .child(
             text(subtitle)
                 .font(typo::CAPTION)

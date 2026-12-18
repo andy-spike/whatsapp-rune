@@ -1,6 +1,8 @@
 use super::*;
 
-pub(super) fn init_worker_and_cache(wake: &rune::Waker) -> (Option<AppBridge>, PathBuf, Option<String>) {
+pub(super) fn init_worker_and_cache(
+    wake: &rune::Waker,
+) -> (Option<AppBridge>, PathBuf, Option<String>) {
     let paths = match AppPaths::resolve().and_then(|p| p.ensure_dirs().map(|()| p)) {
         Ok(paths) => paths,
         Err(error) => {

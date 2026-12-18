@@ -7,7 +7,11 @@ use super::sql::to_json;
 use crate::domain::{MediaStatus, MessageId, StatusContent, StatusItem, UserId};
 use crate::storage::Result;
 
-pub(super) fn upsert_status(store: &SqliteChatStore, item: &StatusItem, raw_proto: Option<&[u8]>) -> Result<()> {
+pub(super) fn upsert_status(
+    store: &SqliteChatStore,
+    item: &StatusItem,
+    raw_proto: Option<&[u8]>,
+) -> Result<()> {
     let content = to_json(&item.content)?;
     let raw = raw_proto.or(item.raw_proto.as_deref());
     store.conn().execute(
@@ -40,17 +44,18 @@ pub(super) fn upsert_status(store: &SqliteChatStore, item: &StatusItem, raw_prot
 }
 
 pub(super) fn delete_status(store: &SqliteChatStore, id: &MessageId) -> Result<bool> {
-    let removed = store.conn()
+    let removed = store
+        .conn()
         .execute("DELETE FROM status_items WHERE id = ?1", [&id.0])?;
     Ok(removed > 0)
 }
 
-pub(super) fn list_active_statuses(store: &SqliteChatStore, since_ts: i64) -> Result<Vec<StatusItem>> {
+pub(super) fn list_active_statuses(
+    store: &SqliteChatStore,
+    since_ts: i64,
+) -> Result<Vec<StatusItem>> {
     store.with_tx(|tx| {
-        tx.execute(
-            "DELETE FROM status_items WHERE timestamp < ?1",
-            [since_ts],
-        )?;
+        tx.execute("DELETE FROM status_items WHERE timestamp < ?1", [since_ts])?;
         let mut stmt = tx.prepare(
             "SELECT id, author_id, author_name, wire_author, outgoing, timestamp,
                     content_json, viewed
@@ -102,15 +107,18 @@ pub(super) fn set_status_muted(store: &SqliteChatStore, user: &UserId, muted: bo
 
 pub(super) fn list_muted_status_users(store: &SqliteChatStore) -> Result<Vec<UserId>> {
     let conn = store.conn();
-    let mut stmt = conn.prepare_cached(
-        "SELECT user_id FROM status_mutes WHERE muted = 1 ORDER BY user_id ASC",
-    )?;
+    let mut stmt = conn
+        .prepare_cached("SELECT user_id FROM status_mutes WHERE muted = 1 ORDER BY user_id ASC")?;
     let rows = stmt.query_map([], |row| Ok(UserId(row.get(0)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub(super) fn get_status_raw_proto(store: &SqliteChatStore, id: &MessageId) -> Result<Option<Vec<u8>>> {
-    let raw: Option<Option<Vec<u8>>> = store.conn()
+pub(super) fn get_status_raw_proto(
+    store: &SqliteChatStore,
+    id: &MessageId,
+) -> Result<Option<Vec<u8>>> {
+    let raw: Option<Option<Vec<u8>>> = store
+        .conn()
         .prepare_cached("SELECT raw_proto FROM status_items WHERE id = ?1")?
         .query_row([&id.0], |row| row.get(0))
         .optional()?;
@@ -200,9 +208,7 @@ mod tests {
             store.upsert_status(&old, Some(&[9])).unwrap();
             store.upsert_status(&recent, Some(&[7, 8])).unwrap();
             store.upsert_status(&other, None).unwrap();
-            let active = store
-                .list_active_statuses(now - STATUS_TTL_SECS)
-                .unwrap();
+            let active = store.list_active_statuses(now - STATUS_TTL_SECS).unwrap();
             assert_eq!(
                 active
                     .iter()
@@ -247,7 +253,10 @@ mod tests {
         assert!(recent.viewed);
         let media = recent.content.media().unwrap();
         assert_eq!(media.status, MediaStatus::Ready);
-        assert_eq!(media.local_path.as_deref(), Some(Path::new("/tmp/status.jpg")));
+        assert_eq!(
+            media.local_path.as_deref(),
+            Some(Path::new("/tmp/status.jpg"))
+        );
         assert_eq!(
             reopened.get_status_raw_proto(&recent.id).unwrap(),
             Some(vec![7, 8])

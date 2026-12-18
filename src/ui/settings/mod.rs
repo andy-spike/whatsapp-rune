@@ -94,11 +94,11 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
 }
 
 fn section(t: &WhatsAppTheme, key: &str, title: &str) -> El {
-    col().key(key).w_full().gap(12.0).child(
-        text(title.to_owned())
-            .font(HEADING)
-            .color(t.text_secondary),
-    )
+    col()
+        .key(key)
+        .w_full()
+        .gap(12.0)
+        .child(text(title.to_owned()).font(HEADING).color(t.text_secondary))
 }
 
 fn label_copy(t: &WhatsAppTheme, title: &str, description: Option<&str>) -> El {

@@ -1,22 +1,23 @@
 use super::*;
 
-pub(super) fn channel_row(s: &AppUiState, t: &WhatsAppTheme, channel: &ChannelSummary, scale: f32) -> El {
+pub(super) fn channel_row(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    channel: &ChannelSummary,
+    scale: f32,
+) -> El {
     let selected = s.channels.selected_channel.is_selected(&channel.id);
     let initials = initials_of(&channel.name);
     let id = channel.id.clone();
-    let mut title_row = row()
-        .w_full()
-        .gap(5.0)
-        .center_y()
-        .child(
-            text(channel.name.clone())
-                .font(typo::ROW_TITLE)
-                .color(t.text)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .truncate(),
-        );
+    let mut title_row = row().w_full().gap(5.0).center_y().child(
+        text(channel.name.clone())
+            .font(typo::ROW_TITLE)
+            .color(t.text)
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .truncate(),
+    );
     if channel.verified {
         title_row = title_row.child(
             el().key(format!("channel-verified-{}", channel.id))
@@ -29,15 +30,11 @@ pub(super) fn channel_row(s: &AppUiState, t: &WhatsAppTheme, channel: &ChannelSu
                 .child(icon(&crate::ui::sidebar::MUTED, 14.0).color(t.text_secondary)),
         );
     }
-    let mut meta = row()
-        .w_full()
-        .gap(6.0)
-        .center_y()
-        .child(
-            text(followers_text(channel.subscriber_count))
-                .font(typo::META)
-                .color(t.text_secondary),
-        );
+    let mut meta = row().w_full().gap(6.0).center_y().child(
+        text(followers_text(channel.subscriber_count))
+            .font(typo::META)
+            .color(t.text_secondary),
+    );
     if matches!(channel.role, ChannelRole::Owner | ChannelRole::Admin) {
         meta = meta.child(
             el().key(format!("channel-role-{}", channel.id))
@@ -164,11 +161,7 @@ pub fn channels_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppU
                         .fill(t.row_selected)
                         .child(icon(&CHANNELS_ICON, 26.0).color(t.accent)),
                 )
-                .child(
-                    text("Loading channels…")
-                        .font(typo::HEADING)
-                        .color(t.text),
-                );
+                .child(text("Loading channels…").font(typo::HEADING).color(t.text));
         } else {
             empty = empty
                 .child(
@@ -178,11 +171,7 @@ pub fn channels_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppU
                         .fill(t.row_selected)
                         .child(icon(&CHANNELS_ICON, 26.0).color(t.accent)),
                 )
-                .child(
-                    text("No channels yet")
-                        .font(typo::HEADING)
-                        .color(t.text),
-                )
+                .child(text("No channels yet").font(typo::HEADING).color(t.text))
                 .child(
                     text("Follow a channel using its invite link to see its updates here.")
                         .font(typo::UI)

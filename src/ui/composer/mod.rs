@@ -13,8 +13,8 @@ mod mentions;
 mod pickers;
 
 pub use actions::{
-    cancel_banner, infer_media_kind, insert_emoji, note_draft_changed, recent_gif_paths, send_sticker,
-    stage_attachment, stage_gif_attachment, submit_composer, wrap_composer_selection,
+    cancel_banner, infer_media_kind, insert_emoji, note_draft_changed, recent_gif_paths,
+    send_sticker, stage_attachment, stage_gif_attachment, submit_composer, wrap_composer_selection,
 };
 pub use emoji::EMOJI_CATEGORIES;
 pub(crate) use emoji::reaction_emoji_picker;

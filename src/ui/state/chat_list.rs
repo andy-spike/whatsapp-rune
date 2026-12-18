@@ -24,9 +24,15 @@ impl NavSection {
     pub fn description(self) -> &'static str {
         match self {
             Self::Chats => "All of your conversations",
-            Self::Calls => "Recent voice and video calls will appear here once calls are available.",
-            Self::Status => "Share updates that disappear after 24 hours. Status updates will appear here.",
-            Self::Channels => "Follow channels for updates from people and organizations you care about.",
+            Self::Calls => {
+                "Recent voice and video calls will appear here once calls are available."
+            }
+            Self::Status => {
+                "Share updates that disappear after 24 hours. Status updates will appear here."
+            }
+            Self::Channels => {
+                "Follow channels for updates from people and organizations you care about."
+            }
             Self::Communities => "Stay connected with communities and their announcement groups.",
         }
     }
@@ -34,7 +40,9 @@ impl NavSection {
 
 impl AppUiState {
     pub(crate) fn prefetch_top_chats(&mut self) {
-        let wanted: Vec<ChatId> = self.chat_list.chats
+        let wanted: Vec<ChatId> = self
+            .chat_list
+            .chats
             .iter()
             .filter(|c| !c.archived)
             .take(PREFETCH_CHATS)
@@ -71,7 +79,10 @@ impl AppUiState {
 
     pub fn go_to_chats(&mut self) {
         self.chat_list.nav_section = NavSection::Chats;
-        if matches!(self.chat_list.filter, ChatFilter::Archived | ChatFilter::Locked) {
+        if matches!(
+            self.chat_list.filter,
+            ChatFilter::Archived | ChatFilter::Locked
+        ) {
             let _ = self.labels.lock_access.step(LockAccessEvent::Lock);
             self.chat_list.filter = ChatFilter::All;
             self.dispatch(UiCommand::LoadChats {
@@ -112,8 +123,14 @@ impl AppUiState {
     }
 
     pub fn sort_chats(&mut self) {
-        if !self.chat_list.chats.is_sorted_by(|a, b| a.sort_key() <= b.sort_key()) {
-            self.chat_list.chats.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        if !self
+            .chat_list
+            .chats
+            .is_sorted_by(|a, b| a.sort_key() <= b.sort_key())
+        {
+            self.chat_list
+                .chats
+                .sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
             self.bump_chats_version();
         }
     }
@@ -121,7 +138,8 @@ impl AppUiState {
     pub fn pin_message(&mut self, chat: &ChatId, id: &MessageId, duration_secs: u32) {
         if let Some(summary) = self.chat_mut(chat) {
             summary.pinned_message_id = Some(id.clone());
-            summary.pinned_until = Some(crate::ui::format::now_ts().saturating_add(i64::from(duration_secs)));
+            summary.pinned_until =
+                Some(crate::ui::format::now_ts().saturating_add(i64::from(duration_secs)));
         }
         self.dispatch(UiCommand::PinMessage {
             chat: chat.clone(),
@@ -213,7 +231,8 @@ impl AppUiState {
 
     pub fn total_unread(&self) -> u32 {
         let now = crate::ui::format::now_ts();
-        self.chat_list.chats
+        self.chat_list
+            .chats
             .iter()
             .filter(|c| !c.archived && !c.locked && !c.is_muted(now))
             .map(|c| c.unread_count)
@@ -236,7 +255,11 @@ impl AppUiState {
             entry.sort_by_key(MessageItem::cursor);
         }
         let from_messages_version = self.chat.messages_version.remove(&from).unwrap_or(0);
-        let into_messages_version = self.chat.messages_version.entry(into_id.clone()).or_insert(0);
+        let into_messages_version = self
+            .chat
+            .messages_version
+            .entry(into_id.clone())
+            .or_insert(0);
         *into_messages_version = into_messages_version
             .wrapping_add(1)
             .wrapping_add(from_messages_version);
@@ -259,17 +282,27 @@ impl AppUiState {
 
         self.media.video_playback.rebind_chat(&from, &into_id);
         self.media.inline_gif_cache.rebind_chat(&from, &into_id);
-        if self.media.inline_gif_attempted.iter().any(|(c, _, _)| c == &from) {
-            let moved: Vec<(MessageId, PathBuf)> = self.media.inline_gif_attempted
+        if self
+            .media
+            .inline_gif_attempted
+            .iter()
+            .any(|(c, _, _)| c == &from)
+        {
+            let moved: Vec<(MessageId, PathBuf)> = self
+                .media
+                .inline_gif_attempted
                 .iter()
                 .filter(|(c, _, _)| c == &from)
                 .map(|(_, message_id, path)| (message_id.clone(), path.clone()))
                 .collect();
             for (message_id, path) in moved {
-                self.media.inline_gif_attempted
+                self.media
+                    .inline_gif_attempted
                     .insert((into_id.clone(), message_id, path));
             }
-            self.media.inline_gif_attempted.retain(|(c, _, _)| c != &from);
+            self.media
+                .inline_gif_attempted
+                .retain(|(c, _, _)| c != &from);
         }
         if let Some(lightbox) = self.media.video_lightbox.state_mut()
             && lightbox.chat_id == from
@@ -281,14 +314,22 @@ impl AppUiState {
         {
             pending.job.chat_id = into_id.clone();
         }
-        self.media.pending_view_once_open.rebind_chat(&from, &into_id);
+        self.media
+            .pending_view_once_open
+            .rebind_chat(&from, &into_id);
         if self.chat.active_chat.id() == Some(&from) {
-            let effect = self.chat.active_chat.step(ActiveChatEvent::Open(into_id.clone()));
+            let effect = self
+                .chat
+                .active_chat
+                .step(ActiveChatEvent::Open(into_id.clone()));
             self.apply_effect(effect);
-            let extra = [self.composer.drafts.remove(&from), self.composer.drafts.remove(&into_id)]
-                .into_iter()
-                .flatten()
-                .fold(String::new(), merge_draft_strings);
+            let extra = [
+                self.composer.drafts.remove(&from),
+                self.composer.drafts.remove(&into_id),
+            ]
+            .into_iter()
+            .flatten()
+            .fold(String::new(), merge_draft_strings);
             self.append_to_active_draft(extra);
         } else if self.chat.active_chat.id() == Some(&into_id) {
             if let Some(from_draft) = self.composer.drafts.remove(&from) {
@@ -305,7 +346,10 @@ impl AppUiState {
         }
 
         if let Some(presence) = self.contacts.presences.remove(&from) {
-            self.contacts.presences.entry(into_id.clone()).or_insert(presence);
+            self.contacts
+                .presences
+                .entry(into_id.clone())
+                .or_insert(presence);
         }
         self.composer.rebind_chat(&from, &into_id);
         self.audio.rebind_chat(&from, &into_id);
@@ -317,14 +361,23 @@ impl AppUiState {
         self.chat.pending_jump.rebind_chat(&from, &into_id);
         self.chat.requests.rebind_chat(&from, &into_id);
         self.typing.rebind_chat(&from, &into_id);
-        if self.composer.poll_votes_open.iter().any(|(chat, _)| chat == &from) {
-            let moved: Vec<MessageId> = self.composer.poll_votes_open
+        if self
+            .composer
+            .poll_votes_open
+            .iter()
+            .any(|(chat, _)| chat == &from)
+        {
+            let moved: Vec<MessageId> = self
+                .composer
+                .poll_votes_open
                 .iter()
                 .filter(|(chat, _)| chat == &from)
                 .map(|(_, id)| id.clone())
                 .collect();
             for id in moved {
-                self.composer.poll_votes_open.remove(&(from.clone(), id.clone()));
+                self.composer
+                    .poll_votes_open
+                    .remove(&(from.clone(), id.clone()));
                 self.composer.poll_votes_open.insert((into_id.clone(), id));
             }
         }
@@ -350,7 +403,10 @@ impl AppUiState {
             from: from.clone(),
             into: into_id.clone(),
         });
-        if let Some((confirm_chat, _)) = self.settings_ui.confirm_bulk_delete_for_everyone.state_mut()
+        if let Some((confirm_chat, _)) = self
+            .settings_ui
+            .confirm_bulk_delete_for_everyone
+            .state_mut()
             && confirm_chat == &from
         {
             *confirm_chat = into_id.clone();
@@ -448,8 +504,12 @@ impl AppUiState {
         self.groups.group_invite_links.remove(&chat_id);
         self.groups.group_join_requests.remove(&chat_id);
         self.groups.group_join_requests_loaded.remove(&chat_id);
-        self.communities.comment_counts.retain(|(c, _), _| c != &chat_id);
-        if self.communities.comments_dialog
+        self.communities
+            .comment_counts
+            .retain(|(c, _), _| c != &chat_id);
+        if self
+            .communities
+            .comments_dialog
             .as_ref()
             .is_some_and(|dialog| dialog.chat == chat_id)
         {
@@ -458,55 +518,79 @@ impl AppUiState {
         if self.groups.confirm_leave_group.as_ref() == Some(&chat_id) {
             self.groups.confirm_leave_group.close();
         }
-        if self.groups.participant_menu
+        if self
+            .groups
+            .participant_menu
             .as_ref()
             .is_some_and(|(chat, _)| chat == &chat_id)
         {
             self.groups.participant_menu.close();
         }
-        if self.groups.add_participants_dialog
+        if self
+            .groups
+            .add_participants_dialog
             .as_ref()
             .is_some_and(|dialog| dialog.chat == chat_id)
         {
             self.groups.add_participants_dialog.close();
         }
-        self.composer.poll_votes_open.retain(|(chat, _)| chat != &chat_id);
-        if matches!(&self.composer.reaction, ReactionOverlay::Picker { chat, .. } if chat == &chat_id) {
+        self.composer
+            .poll_votes_open
+            .retain(|(chat, _)| chat != &chat_id);
+        if matches!(&self.composer.reaction, ReactionOverlay::Picker { chat, .. } if chat == &chat_id)
+        {
             self.close_reaction_picker();
         }
-        if matches!(&self.composer.reaction, ReactionOverlay::Details { chat, .. } if chat == &chat_id) {
+        if matches!(&self.composer.reaction, ReactionOverlay::Details { chat, .. } if chat == &chat_id)
+        {
             self.close_reaction_details();
         }
-        if self.audio.playing_target().is_some_and(|(c, _)| c == &chat_id) {
+        if self
+            .audio
+            .playing_target()
+            .is_some_and(|(c, _)| c == &chat_id)
+        {
             self.stop_audio_playback();
         }
-        if self.media.video_playback
+        if self
+            .media
+            .video_playback
             .status()
             .is_some_and(|status| status.chat_id == chat_id)
             || self.media.video_lightbox.is_for_chat(&chat_id)
         {
             self.close_video_lightbox();
         }
-        if self.media.pending_video_decode
+        if self
+            .media
+            .pending_video_decode
             .pending()
             .is_some_and(|pending| pending.job.chat_id == chat_id)
         {
             self.media.pending_video_decode.clear();
         }
         self.media.inline_gif_cache.remove_chat(&chat_id);
-        self.media.inline_gif_attempted.retain(|(c, _, _)| c != &chat_id);
+        self.media
+            .inline_gif_attempted
+            .retain(|(c, _, _)| c != &chat_id);
         self.chat.pending_jump.clear_around_for(&chat_id);
         if self.settings_ui.confirm_clear_chat.state() == Some(&chat_id) {
             self.cancel_clear_chat();
         }
-        self.chat.selection.step(SelectionEvent::ChatRemoved { chat: chat_id.clone() });
-        if self.settings_ui.confirm_bulk_delete_for_everyone
+        self.chat.selection.step(SelectionEvent::ChatRemoved {
+            chat: chat_id.clone(),
+        });
+        if self
+            .settings_ui
+            .confirm_bulk_delete_for_everyone
             .state()
             .is_some_and(|(chat, _)| chat == &chat_id)
         {
             self.settings_step(SettingsEvent::CancelBulkDelete);
         }
-        if self.dialogs.message_info
+        if self
+            .dialogs
+            .message_info
             .as_ref()
             .is_some_and(|info| info.chat == chat_id)
         {
@@ -531,7 +615,6 @@ impl AppUiState {
         removed
     }
 }
-
 
 pub struct ChatListState {
     pub chats: Vec<ChatSummary>,

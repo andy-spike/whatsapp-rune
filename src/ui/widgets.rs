@@ -7,7 +7,9 @@ use std::rc::Rc;
 use rune_kit::headless;
 
 use crate::bridge::UiCommand;
-use crate::domain::{ChatId, ChatKind, ChatSummary, ContactInfo, MessageItem, UserId, full_avatar_path};
+use crate::domain::{
+    ChatId, ChatKind, ChatSummary, ContactInfo, Mention, MessageItem, UserId, full_avatar_path,
+};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{MentionLabel, PERSON_ICON, phone_display, render_formatted_text};
 use crate::ui::state::{AppUiState, LightboxState};
@@ -175,32 +177,58 @@ pub(crate) fn formatted_body(t: &WhatsAppTheme, body: &str, mentions: &[MentionL
 }
 
 pub(crate) fn mention_labels(s: &AppUiState, msg: &MessageItem) -> Vec<MentionLabel> {
-    msg.mentions
+    mention_labels_for(s, &msg.chat_id, &msg.mentions)
+}
+
+pub(crate) fn mention_labels_for(
+    s: &AppUiState,
+    chat: &ChatId,
+    mentions: &[Mention],
+) -> Vec<MentionLabel> {
+    mentions
         .iter()
         .map(|m| MentionLabel {
             token: m.token.clone(),
             label: m.user.as_ref().map_or_else(
                 || m.token.clone(),
-                |user| mention_name(s, &msg.chat_id, user, &m.token),
+                |user| mention_name(s, chat, user, m.wire.as_deref(), &m.token),
             ),
             target: m
                 .user
                 .as_ref()
-                .filter(|user| s.chat_list.chats.iter().any(|c| c.id.as_str() == user.as_str()))
+                .filter(|user| {
+                    s.chat_list
+                        .chats
+                        .iter()
+                        .any(|c| c.id.as_str() == user.as_str())
+                })
                 .map(|user| user.0.clone()),
         })
         .collect()
 }
 
-fn mention_name(s: &AppUiState, chat: &ChatId, user: &UserId, token: &str) -> String {
-    let name = s.groups.group_info
+fn mention_name(
+    s: &AppUiState,
+    chat: &ChatId,
+    user: &UserId,
+    wire: Option<&str>,
+    token: &str,
+) -> String {
+    let name = s
+        .groups
+        .group_info
         .get(chat)
-        .and_then(|g| g.participants.iter().find(|p| &p.id == user))
+        .and_then(|g| {
+            g.participants
+                .iter()
+                .find(|p| &p.id == user || wire.is_some_and(|wire| p.wire.as_deref() == Some(wire)))
+        })
         .and_then(|p| p.name.clone())
         .filter(|n| !n.is_empty())
         .or_else(|| s.contacts.items.get(user).map(ContactInfo::display_name))
         .or_else(|| {
-            s.chat_list.chats
+            s.chat_list
+                .chats
                 .iter()
                 .find(|c| c.id.as_str() == user.as_str())
                 .map(|c| c.title.clone())
@@ -210,6 +238,16 @@ fn mention_name(s: &AppUiState, chat: &ChatId, user: &UserId, token: &str) -> St
             _ => token.to_owned(),
         });
     phone_display(&name)
+}
+
+pub(crate) fn format_chat_preview(s: &AppUiState, chat: &ChatSummary) -> String {
+    if chat.last_mentions.is_empty() {
+        return chat.last_message_preview.clone();
+    }
+    crate::ui::format::label_mentions(
+        &chat.last_message_preview,
+        &mention_labels_for(s, &chat.id, &chat.last_mentions),
+    )
 }
 
 pub(crate) fn row_surface(t: &WhatsAppTheme, selected: bool) -> (Color, Color) {

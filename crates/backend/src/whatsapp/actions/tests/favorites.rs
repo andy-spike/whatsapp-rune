@@ -1,6 +1,6 @@
+use super::*;
 use crate::whatsapp::test_support::*;
 use crate::whatsapp::{ingest, jid};
-use super::*;
 
 #[test]
 fn favorites_labels_and_lock_events_ingest_into_the_store_and_refresh_ui() {
@@ -216,7 +216,13 @@ fn favorites_labels_and_lock_events_ingest_into_the_store_and_refresh_ui() {
                 .build(),
         ),
     );
-    assert!(rig.store.list_labels().unwrap().iter().all(|l| l.id != "work"));
+    assert!(
+        rig.store
+            .list_labels()
+            .unwrap()
+            .iter()
+            .all(|l| l.id != "work")
+    );
     assert!(rig.chat(BOB).label_ids.is_empty());
     assert!(rig.events().iter().any(|event| matches!(
         event,

@@ -78,7 +78,10 @@ pub fn history_receipt(status: Option<wa::web_message_info::Status>) -> ReceiptS
     }
 }
 
-pub fn history_conversation(core: &Core, conversation: &wa::Conversation) -> Option<(ChatId, usize)> {
+pub fn history_conversation(
+    core: &Core,
+    conversation: &wa::Conversation,
+) -> Option<(ChatId, usize)> {
     let address = jid::parse(&conversation.id).filter(jid::is_chat)?;
     let pn = conversation.pn_jid.as_deref().and_then(jid::parse);
     let lid = conversation.lid_jid.as_deref().and_then(jid::parse);

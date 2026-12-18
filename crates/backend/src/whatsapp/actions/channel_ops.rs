@@ -8,8 +8,7 @@ pub async fn load_channels(core: Arc<Core>, client: Option<Arc<Client>>) {
     };
     match client.newsletter().list_subscribed().await {
         Ok(metadata) => {
-            let channels: Vec<ChannelSummary> =
-                metadata.iter().map(map_channel_summary).collect();
+            let channels: Vec<ChannelSummary> = metadata.iter().map(map_channel_summary).collect();
             core.set_channels(channels.clone());
             core.emit(BackendEvent::ChannelsLoaded(channels));
         }
@@ -97,11 +96,7 @@ pub async fn subscribe_channel_live(
     }
 }
 
-pub async fn join_channel_by_invite(
-    core: Arc<Core>,
-    client: Option<Arc<Client>>,
-    invite: String,
-) {
+pub async fn join_channel_by_invite(core: Arc<Core>, client: Option<Arc<Client>>, invite: String) {
     let Some(code) = parse_channel_invite_code(&invite) else {
         core.error(None, "Enter a valid WhatsApp channel invite link or code");
         return;
@@ -256,7 +251,10 @@ pub async fn vote_channel_poll(
         .send_poll_vote_raw(&jid, server_id, &hashes)
         .await
     {
-        core.error(Some(channel), format!("Could not vote in the poll: {error}"));
+        core.error(
+            Some(channel),
+            format!("Could not vote in the poll: {error}"),
+        );
         return;
     }
     refresh_channel_live(&core, &client, &channel, &jid).await;

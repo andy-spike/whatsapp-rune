@@ -42,7 +42,9 @@ pub(super) struct ActiveCall {
 pub(super) enum CallSlot {
     #[default]
     Idle,
-    Starting { seq: u64 },
+    Starting {
+        seq: u64,
+    },
     Active(Box<ActiveCall>),
 }
 
@@ -122,19 +124,16 @@ impl VoipManager {
         let inner = self.inner.clone();
         let audio = self.audio.clone();
         tokio::spawn(async move {
-            if let Err(message) = start_voice_call_task(&core, &client, &chat, &inner, seq, audio).await {
+            if let Err(message) =
+                start_voice_call_task(&core, &client, &chat, &inner, seq, audio).await
+            {
                 release_starting(&inner, seq);
                 toast(&core, message, true);
             }
         });
     }
 
-    pub fn accept_call(
-        &self,
-        core: &Arc<Core>,
-        client: Option<Arc<Client>>,
-        call_id: String,
-    ) {
+    pub fn accept_call(&self, core: &Arc<Core>, client: Option<Arc<Client>>, call_id: String) {
         let Some((client, seq)) = self.reserve_start(core, &client) else {
             return;
         };
@@ -147,7 +146,9 @@ impl VoipManager {
         let inner = self.inner.clone();
         let audio = self.audio.clone();
         tokio::spawn(async move {
-            if let Err(message) = accept_call_task(&core, &client, incoming, &inner, seq, audio).await {
+            if let Err(message) =
+                accept_call_task(&core, &client, incoming, &inner, seq, audio).await
+            {
                 release_starting(&inner, seq);
                 toast(&core, message, true);
             }
@@ -243,12 +244,7 @@ impl VoipManager {
         }
     }
 
-    pub fn create_call_link(
-        &self,
-        core: &Arc<Core>,
-        client: Option<Arc<Client>>,
-        is_video: bool,
-    ) {
+    pub fn create_call_link(&self, core: &Arc<Core>, client: Option<Arc<Client>>, is_video: bool) {
         let Some(client) = online_client(core, &client) else {
             return;
         };

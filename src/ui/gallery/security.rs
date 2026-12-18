@@ -68,11 +68,7 @@ pub fn security_code_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
                 ),
         );
     } else if groups.len() == 12 {
-        let mut grid = col()
-            .key("security-code-grid")
-            .w_full()
-            .gap(10.0)
-            .py(4.0);
+        let mut grid = col().key("security-code-grid").w_full().gap(10.0).py(4.0);
         let code_font = TextStyle::new(18.0, 500.0).mono().tracking(0.6);
         for (row_index, chunk) in groups.chunks(3).enumerate() {
             let mut line = row().w_full().gap(8.0);
@@ -112,18 +108,14 @@ pub fn security_code_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
             ),
         );
     }
-    let footer = row()
-        .w_full()
-        .gap(8.0)
-        .child(el().grow(1.0))
-        .child(
-            el().key("security-close").child(
-                Button::new("Close")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(close_security_code)
-                    .build(k),
-            ),
-        );
+    let footer = row().w_full().gap(8.0).child(el().grow(1.0)).child(
+        el().key("security-close").child(
+            Button::new("Close")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_security_code)
+                .build(k),
+        ),
+    );
     Dialog::new("verify-security-code", "Verify security code")
         .open(true)
         .width(460.0)

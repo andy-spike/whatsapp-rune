@@ -27,7 +27,7 @@ use crate::ui::state::{
     AppUiState, ContextMenuState, ContextMenuTarget, DialogEvent, SearchEvent, SettingsEvent,
 };
 use crate::ui::typo;
-use crate::ui::widgets::{chat_avatar, row_surface};
+use crate::ui::widgets::{chat_avatar, format_chat_preview, row_surface};
 
 pub const ROW_HEIGHT: f32 = 72.0;
 const AVATAR: f32 = 46.0;
@@ -96,16 +96,21 @@ pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) 
         && !s.chat_list.chats.is_empty()
     {
         sidebar = sidebar.child(
-            el().key("sync-progress").w_full().px(16.0).pt(2.0).pb(8.0).child(
-                Progress::new(*progress)
-                    .label("Syncing messages")
-                    .show_value()
-                    .height(4.0)
-                    .color(t.accent)
-                    .track_color(t.separator)
-                    .essential(true)
-                    .build(&t.kit),
-            ),
+            el().key("sync-progress")
+                .w_full()
+                .px(16.0)
+                .pt(2.0)
+                .pb(8.0)
+                .child(
+                    Progress::new(*progress)
+                        .label("Syncing messages")
+                        .show_value()
+                        .height(4.0)
+                        .color(t.accent)
+                        .track_color(t.separator)
+                        .essential(true)
+                        .build(&t.kit),
+                ),
         );
     }
     if s.chat_list.filter == ChatFilter::Archived && !s.search.is_active() {
@@ -323,5 +328,5 @@ use locked::{archived_entry, archived_header, locked_entry, locked_gate, locked_
 pub(crate) use filters::clear_search;
 pub use filters::set_filter;
 pub(crate) use list::chat_row_key;
-pub use list::{short_timestamp, typing_label, visible_chat_indices};
 pub(crate) use list::unread_badge;
+pub use list::{short_timestamp, typing_label, visible_chat_indices};

@@ -10,12 +10,7 @@ fn save_group_subject_checked(s: &mut AppUiState) {
     save_group_subject(s);
 }
 
-pub fn edit_section(
-    s: &AppUiState,
-    t: &WhatsAppTheme,
-    chat: &ChatId,
-    group: &GroupInfo,
-) -> El {
+pub fn edit_section(s: &AppUiState, t: &WhatsAppTheme, chat: &ChatId, group: &GroupInfo) -> El {
     let k = &t.kit;
     let mut card = panel(t, "group-edit");
     let can_edit = can_edit_group_info(s, group);
@@ -83,9 +78,7 @@ pub fn edit_section(
             .key("group-subject-block")
             .w_full()
             .gap(8.0)
-            .child(
-                field(t, "Group name", input).key("group-subject-field"),
-            )
+            .child(field(t, "Group name", input).key("group-subject-field"))
             .child(buttons)
     } else {
         let subject = group.subject.clone();
@@ -162,9 +155,7 @@ pub fn edit_section(
             .key("group-description-block")
             .w_full()
             .gap(8.0)
-            .child(
-                field(t, "Description", area).key("group-description-field"),
-            )
+            .child(field(t, "Description", area).key("group-description-field"))
             .child(buttons)
     } else {
         let description = group
@@ -190,18 +181,15 @@ pub fn edit_section(
                             .color(t.text_secondary),
                     )
                     .child(
-                        text(
-                            description
-                                .unwrap_or_else(|| "No description".to_owned()),
-                        )
-                        .font(typo::BODY)
-                        .color(if group.description.is_some() {
-                            t.text
-                        } else {
-                            t.text_secondary
-                        })
-                        .wrap_anywhere()
-                        .w_full(),
+                        text(description.unwrap_or_else(|| "No description".to_owned()))
+                            .font(typo::BODY)
+                            .color(if group.description.is_some() {
+                                t.text
+                            } else {
+                                t.text_secondary
+                            })
+                            .wrap_anywhere()
+                            .w_full(),
                     ),
             )
             .child(
@@ -218,7 +206,9 @@ pub fn edit_section(
             )
     };
     card = card.child(description_block);
-    let has_photo = s.chat_list.chats
+    let has_photo = s
+        .chat_list
+        .chats
         .iter()
         .find(|summary| &summary.id == chat)
         .and_then(|summary| summary.avatar_path.as_ref())

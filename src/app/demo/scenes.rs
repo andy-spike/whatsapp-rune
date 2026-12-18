@@ -60,7 +60,11 @@ pub fn new_chat(s: &mut AppUiState) {
         (BOB, "Bob Martínez", "15551230002"),
         (MIA, "Mia Chen", "15551230003"),
         ("15551230009@s.whatsapp.net", "Landlord", "15551230009"),
-        ("573001234567@s.whatsapp.net", "Camilo Rojas", "573001234567"),
+        (
+            "573001234567@s.whatsapp.net",
+            "Camilo Rojas",
+            "573001234567",
+        ),
     ] {
         s.contacts.items.insert(
             UserId::new(id),
@@ -113,7 +117,9 @@ pub fn starred(s: &mut AppUiState) {
         link_preview: None,
     };
     s.chat.messages.insert(ChatId::new(ADA), vec![direct]);
-    let mut starred: Vec<MessageItem> = s.chat.messages
+    let mut starred: Vec<MessageItem> = s
+        .chat
+        .messages
         .values()
         .flatten()
         .filter(|m| m.starred)
@@ -196,4 +202,3 @@ pub fn message_info(s: &mut AppUiState) {
         ];
     }
 }
-

@@ -74,10 +74,7 @@ pub async fn save_label(
         return;
     }
     let Some(client) = client else {
-        core.error(
-            None,
-            format!("Could not save the label: {NOT_CONNECTED}"),
-        );
+        core.error(None, format!("Could not save the label: {NOT_CONNECTED}"));
         return;
     };
     let labels = core.labels();
@@ -123,10 +120,7 @@ pub async fn save_label(
 
 pub async fn delete_label(core: Arc<Core>, client: Option<Arc<Client>>, id: String) {
     let Some(client) = client else {
-        core.error(
-            None,
-            format!("Could not delete the label: {NOT_CONNECTED}"),
-        );
+        core.error(None, format!("Could not delete the label: {NOT_CONNECTED}"));
         return;
     };
     match client.labels().delete_label(&id).await {
@@ -160,16 +154,16 @@ pub async fn set_chat_label(
         return;
     };
     let Ok(address) = jid_of(chat.as_str()) else {
-        core.error(Some(chat), "Could not update the label: Invalid chat address");
+        core.error(
+            Some(chat),
+            "Could not update the label: Invalid chat address",
+        );
         return;
     };
     let result = if labeled {
         client.labels().add_chat_label(&label_id, &address).await
     } else {
-        client
-            .labels()
-            .remove_chat_label(&label_id, &address)
-            .await
+        client.labels().remove_chat_label(&label_id, &address).await
     };
     match result {
         Ok(()) => {

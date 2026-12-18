@@ -14,21 +14,19 @@ pub(super) fn upsert_contact(store: &SqliteChatStore, contact: &ContactInfo) -> 
 }
 
 pub(super) fn get_contact(store: &SqliteChatStore, id: &UserId) -> Result<Option<ContactInfo>> {
-    read_json(&store.conn(),
+    read_json(
+        &store.conn(),
         "SELECT json FROM contacts WHERE id = ?1",
         [&id.0],
     )
 }
 
 pub(super) fn list_contacts(store: &SqliteChatStore) -> Result<Vec<ContactInfo>> {
-    let mut contacts: Vec<ContactInfo> = query_rows(&store.conn(),
-        "SELECT json FROM contacts",
-        [],
-        |row| {
+    let mut contacts: Vec<ContactInfo> =
+        query_rows(&store.conn(), "SELECT json FROM contacts", [], |row| {
             let json: String = row.get(0)?;
             Ok(serde_json::from_str(&json)?)
-        },
-    )?;
+        })?;
     contacts.sort_by(|a, b| {
         let (a_name, b_name) = (a.display_name(), b.display_name());
         a_name
@@ -49,21 +47,19 @@ pub(super) fn upsert_group(store: &SqliteChatStore, group: &GroupInfo) -> Result
 }
 
 pub(super) fn get_group(store: &SqliteChatStore, id: &ChatId) -> Result<Option<GroupInfo>> {
-    read_json(&store.conn(),
+    read_json(
+        &store.conn(),
         "SELECT json FROM groups WHERE id = ?1",
         [&id.0],
     )
 }
 
 pub(super) fn list_common_groups(store: &SqliteChatStore, user: &UserId) -> Result<Vec<GroupInfo>> {
-    let mut groups: Vec<GroupInfo> = query_rows(&store.conn(),
-        "SELECT json FROM groups",
-        [],
-        |row| {
+    let mut groups: Vec<GroupInfo> =
+        query_rows(&store.conn(), "SELECT json FROM groups", [], |row| {
             let json: String = row.get(0)?;
             Ok(serde_json::from_str(&json)?)
-        },
-    )?;
+        })?;
     groups.retain(|group| group.participants.iter().any(|p| &p.id == user));
     groups.sort_by(|a, b| {
         a.subject
@@ -81,20 +77,24 @@ mod tests {
     #[test]
     fn list_contacts_returns_sorted_saved_contacts() {
         let store = store();
-        let contact = |id: &str, name: Option<&str>, push: Option<&str>, phone: Option<&str>| {
-            ContactInfo {
+        let contact =
+            |id: &str, name: Option<&str>, push: Option<&str>, phone: Option<&str>| ContactInfo {
                 id: UserId::new(id),
                 name: name.map(str::to_owned),
                 push_name: push.map(str::to_owned),
                 phone: phone.map(str::to_owned),
                 about: None,
                 avatar_path: None,
-            }
-        };
+            };
         let zoe = contact("zoe@s.whatsapp.net", Some("Zoe"), None, None);
         let ana = contact("ana@s.whatsapp.net", None, Some("Ana Push"), None);
         let bob = contact("bob@s.whatsapp.net", Some("bob"), None, None);
-        let phone = contact("15551234567@s.whatsapp.net", None, None, Some("15551234567"));
+        let phone = contact(
+            "15551234567@s.whatsapp.net",
+            None,
+            None,
+            Some("15551234567"),
+        );
         for c in [&zoe, &ana, &bob, &phone] {
             store.upsert_contact(c).unwrap();
         }
@@ -226,9 +226,7 @@ mod tests {
         store
             .upsert_group(&group("g1", "Zebra", &["u", "other"]))
             .unwrap();
-        store
-            .upsert_group(&group("g2", "alpha", &["u"]))
-            .unwrap();
+        store.upsert_group(&group("g2", "alpha", &["u"])).unwrap();
         store
             .upsert_group(&group("g3", "Beta", &["other"]))
             .unwrap();

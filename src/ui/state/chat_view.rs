@@ -27,8 +27,12 @@ impl ActiveChat {
         self.id()
     }
 
-    pub fn is_some(&self) -> bool { self.is_open() }
-    pub fn is_none(&self) -> bool { !self.is_open() }
+    pub fn is_some(&self) -> bool {
+        self.is_open()
+    }
+    pub fn is_none(&self) -> bool {
+        !self.is_open()
+    }
 
     pub fn open(&mut self, chat_id: ChatId) -> bool {
         let changed = self.id() != Some(&chat_id);
@@ -360,157 +364,6 @@ impl TimelineState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RequestPhase {
-    #[default]
-    Idle,
-    Pending,
-}
-
-impl RequestPhase {
-    pub fn is_pending(self) -> bool {
-        matches!(self, Self::Pending)
-    }
-}
-
-#[derive(Default)]
-pub enum RevealRequest {
-    #[default]
-    Idle,
-    Pending {
-        chat: ChatId,
-        message_id: MessageId,
-    },
-}
-
-impl RevealRequest {
-    pub fn take(&mut self) -> Option<(ChatId, MessageId)> {
-        match std::mem::take(self) {
-            Self::Idle => None,
-            Self::Pending { chat, message_id } => Some((chat, message_id)),
-        }
-    }
-
-    pub fn rebind_chat(&mut self, from: &ChatId, into: &ChatId) {
-        if let Self::Pending { chat, .. } = self
-            && chat == from
-        {
-            *chat = into.clone();
-        }
-    }
-
-    pub fn pending_for(&self, chat: &ChatId) -> bool {
-        matches!(self, Self::Pending { chat: c, .. } if c == chat)
-    }
-}
-
-pub enum ViewRequestEvent {
-    RequestScrollBottom,
-    ClearScrollBottom,
-    RequestFocusComposer,
-    ClearFocusComposer,
-    RequestReveal { chat: ChatId, message_id: MessageId },
-    ClearReveal,
-}
-
-pub struct ViewRequests {
-    pub scroll_bottom: RequestPhase,
-    pub focus_composer: RequestPhase,
-    pub reveal: RevealRequest,
-}
-
-impl Default for ViewRequests {
-    fn default() -> Self {
-        Self {
-            scroll_bottom: RequestPhase::Idle,
-            focus_composer: RequestPhase::Idle,
-            reveal: RevealRequest::Idle,
-        }
-    }
-}
-
-impl ViewRequests {
-    pub fn step(&mut self, event: ViewRequestEvent) -> Effect {
-        match event {
-            ViewRequestEvent::RequestScrollBottom => {
-                let changed = self.scroll_bottom != RequestPhase::Pending;
-                self.scroll_bottom = RequestPhase::Pending;
-                Effect::changed(changed)
-            }
-            ViewRequestEvent::ClearScrollBottom => {
-                let changed = self.scroll_bottom == RequestPhase::Pending;
-                self.scroll_bottom = RequestPhase::Idle;
-                Effect::changed(changed)
-            }
-            ViewRequestEvent::RequestFocusComposer => {
-                let changed = self.focus_composer != RequestPhase::Pending;
-                self.focus_composer = RequestPhase::Pending;
-                Effect::changed(changed)
-            }
-            ViewRequestEvent::ClearFocusComposer => {
-                let changed = self.focus_composer == RequestPhase::Pending;
-                self.focus_composer = RequestPhase::Idle;
-                Effect::changed(changed)
-            }
-            ViewRequestEvent::RequestReveal { chat, message_id } => {
-                self.reveal = RevealRequest::Pending { chat, message_id };
-                Effect::changed(true)
-            }
-            ViewRequestEvent::ClearReveal => {
-                let changed = !matches!(self.reveal, RevealRequest::Idle);
-                self.reveal = RevealRequest::Idle;
-                Effect::changed(changed)
-            }
-        }
-    }
-
-    pub fn take_reveal(&mut self) -> Option<(ChatId, MessageId)> {
-        self.reveal.take()
-    }
-
-    pub fn rebind_chat(&mut self, from: &ChatId, into: &ChatId) {
-        self.reveal.rebind_chat(from, into);
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum InfoDrawerPhase {
-    #[default]
-    Closed,
-    Open,
-}
-
-impl InfoDrawerPhase {
-    pub fn is_open(self) -> bool {
-        matches!(self, Self::Open)
-    }
-}
-
-pub enum InfoDrawerEvent {
-    Open,
-    Close,
-    Toggle,
-}
-
-impl InfoDrawerPhase {
-    pub fn step(&mut self, event: InfoDrawerEvent) -> Effect {
-        let next = match event {
-            InfoDrawerEvent::Open => Self::Open,
-            InfoDrawerEvent::Close => Self::Closed,
-            InfoDrawerEvent::Toggle => {
-                if self.is_open() {
-                    Self::Closed
-                } else {
-                    Self::Open
-                }
-            }
-        };
-        let changed = *self != next;
-        *self = next;
-        Effect::changed(changed)
-    }
-}
-
 impl AppUiState {
     pub fn request_scroll_bottom(&mut self) {
         let effect = self
@@ -521,10 +374,7 @@ impl AppUiState {
     }
 
     pub fn clear_scroll_bottom(&mut self) {
-        let effect = self
-            .chat
-            .requests
-            .step(ViewRequestEvent::ClearScrollBottom);
+        let effect = self.chat.requests.step(ViewRequestEvent::ClearScrollBottom);
         self.apply_effect(effect);
     }
 
@@ -623,7 +473,9 @@ impl AppUiState {
         {
             return false;
         }
-        let had_unread = self.chat_list.chats
+        let had_unread = self
+            .chat_list
+            .chats
             .iter_mut()
             .find(|c| c.id == chat_id)
             .is_some_and(|c| {
@@ -675,7 +527,9 @@ impl AppUiState {
                 }
                 let attachments = std::mem::take(&mut self.composer.pending_attachments);
                 let focus = match self.composer.attachment_focus {
-                    AttachmentFocus::Selected(index) if index < attachments.len() => AttachmentFocus::Selected(index),
+                    AttachmentFocus::Selected(index) if index < attachments.len() => {
+                        AttachmentFocus::Selected(index)
+                    }
                     _ if attachments.is_empty() => AttachmentFocus::None,
                     _ => AttachmentFocus::Selected(0),
                 };
@@ -699,17 +553,30 @@ impl AppUiState {
             }
         }
 
-        let restored = self.composer.drafts.get(&chat_id).cloned().unwrap_or_default();
+        let restored = self
+            .composer
+            .drafts
+            .get(&chat_id)
+            .cloned()
+            .unwrap_or_default();
         self.composer.composer_draft = TextEdit::new(restored);
         self.reset_active_chat_ephemeral();
-        if let Some((attachments, focus)) = self.composer.pending_attachments_by_chat.remove(&chat_id) {
+        if let Some((attachments, focus)) =
+            self.composer.pending_attachments_by_chat.remove(&chat_id)
+        {
             self.composer.drafts.remove(&chat_id);
             let focus = match focus {
-                AttachmentFocus::Selected(index) if index < attachments.len() => AttachmentFocus::Selected(index),
+                AttachmentFocus::Selected(index) if index < attachments.len() => {
+                    AttachmentFocus::Selected(index)
+                }
                 _ if attachments.is_empty() => AttachmentFocus::None,
                 _ => AttachmentFocus::Selected(0),
             };
-            let caption = focus.get().and_then(|index| attachments.get(index)).map(|attachment| attachment.caption.clone()).unwrap_or_default();
+            let caption = focus
+                .get()
+                .and_then(|index| attachments.get(index))
+                .map(|attachment| attachment.caption.clone())
+                .unwrap_or_default();
             self.composer.composer_draft = TextEdit::new(caption);
             self.composer.pending_attachments = attachments;
             self.composer.attachment_focus = focus;
@@ -718,7 +585,9 @@ impl AppUiState {
         self.request_focus_composer();
         self.stop_audio_playback();
         self.close_video_lightbox();
-        self.chat.active_chat.step(ActiveChatEvent::Open(chat_id.clone()));
+        self.chat
+            .active_chat
+            .step(ActiveChatEvent::Open(chat_id.clone()));
 
         if let Some(chat) = self.chat_list.chats.iter_mut().find(|c| c.id == chat_id) {
             if chat.unread_count > 0 {
@@ -750,7 +619,9 @@ impl AppUiState {
             self.request_gallery_preview(&chat_id);
         }
 
-        if !self.chat.history_loaded.contains(&chat_id) || self.chat.viewing_around.contains(&chat_id) {
+        if !self.chat.history_loaded.contains(&chat_id)
+            || self.chat.viewing_around.contains(&chat_id)
+        {
             self.chat.viewing_around.remove(&chat_id);
             self.dispatch(UiCommand::LoadMessages {
                 chat: chat_id,
@@ -796,4 +667,3 @@ pub struct ChatState {
     pub selection: SelectionState,
     pub info_drawer: InfoDrawerPhase,
 }
-

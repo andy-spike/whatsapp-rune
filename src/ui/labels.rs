@@ -14,7 +14,9 @@ use crate::ui::typo;
 pub const LABEL_PALETTE: [i32; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 
 pub fn label_color(t: &WhatsAppTheme, index: i32) -> Color {
-    const HUES: [f32; 10] = [22.0, 55.0, 95.0, 140.0, 175.0, 205.0, 240.0, 275.0, 305.0, 335.0];
+    const HUES: [f32; 10] = [
+        22.0, 55.0, 95.0, 140.0, 175.0, 205.0, 240.0, 275.0, 305.0, 335.0,
+    ];
     let hue = HUES[index.rem_euclid(HUES.len() as i32) as usize];
     if t.dark {
         oklch(0.76, 0.13, hue)
@@ -173,11 +175,7 @@ fn manage_labels_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>)
     let k = &t.kit;
     let mut list = col().key("manage-labels-list").w_full().gap(4.0);
     if s.labels.items.is_empty() {
-        list = list.child(
-            text("No labels yet")
-                .font(typo::UI)
-                .color(t.text_secondary),
-        );
+        list = list.child(text("No labels yet").font(typo::UI).color(t.text_secondary));
     }
     for label in &s.labels.items {
         let edit_id = label.id.clone();
@@ -295,7 +293,11 @@ fn manage_labels_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>)
         .gap(12.0)
         .child(list)
         .child(rune::rule(1.0, t.separator))
-        .child(text(editor_title).font(typo::SECTION).color(t.text_secondary))
+        .child(
+            text(editor_title)
+                .font(typo::SECTION)
+                .color(t.text_secondary),
+        )
         .child(el().key("label-name-input").w_full().child(name_input))
         .child(colors)
         .child(editor_buttons);
@@ -328,16 +330,14 @@ fn chat_labels_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     let chat = dialog.chat.clone();
     let mut list = col().key("chat-labels-list").w_full().gap(2.0);
     if s.labels.items.is_empty() {
-        list = list.child(
-            text("No labels yet")
-                .font(typo::UI)
-                .color(t.text_secondary),
-        );
+        list = list.child(text("No labels yet").font(typo::UI).color(t.text_secondary));
     }
     for label in &s.labels.items {
         let label_id = label.id.clone();
         let row_chat = chat.clone();
-        let checked = s.chat_list.chats
+        let checked = s
+            .chat_list
+            .chats
             .iter()
             .find(|c| c.id == chat)
             .is_some_and(|c| c.label_ids.contains(&label.id));
@@ -359,7 +359,9 @@ fn chat_labels_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             .hover(t.tok.hover)
             .press(t.tok.press)
             .on_press(move |s: &mut AppUiState| {
-                let currently = s.chat_list.chats
+                let currently = s
+                    .chat_list
+                    .chats
                     .iter()
                     .find(|c| c.id == row_chat)
                     .is_some_and(|c| c.label_ids.contains(&label_id));
@@ -435,10 +437,12 @@ fn chat_labels_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         .plain()
         .text_style(typo::UI)
         .width(None)
-        .on_edit(|s: &mut AppUiState| match s.labels.chat_labels_dialog.as_mut() {
-            Some(dialog) => &mut dialog.new_name,
-            None => &mut s.labels.lock_gate_input,
-        })
+        .on_edit(
+            |s: &mut AppUiState| match s.labels.chat_labels_dialog.as_mut() {
+                Some(dialog) => &mut dialog.new_name,
+                None => &mut s.labels.lock_gate_input,
+            },
+        )
         .on_submit(|s: &mut AppUiState, _tx| create_label_from_chat_dialog(s))
         .build(k);
     let can_create = !dialog.new_name.text.trim().is_empty();
@@ -464,18 +468,14 @@ fn chat_labels_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                     .build(k),
             ),
         );
-    let footer = row()
-        .w_full()
-        .gap(8.0)
-        .child(el().grow(1.0))
-        .child(
-            el().key("chat-labels-close").child(
-                Button::new("Done")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(close_chat_labels)
-                    .build(k),
-            ),
-        );
+    let footer = row().w_full().gap(8.0).child(el().grow(1.0)).child(
+        el().key("chat-labels-close").child(
+            Button::new("Done")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_chat_labels)
+                .build(k),
+        ),
+    );
 
     let content = col()
         .key("chat-labels-content")
@@ -538,17 +538,13 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             "Enter your current passcode to remove desktop chat lock protection.",
         ),
     };
-    let mut content = col()
-        .key("passcode-content")
-        .w_full()
-        .gap(10.0)
-        .child(
-            text(detail)
-                .font(typo::UI)
-                .color(t.text_secondary)
-                .wrap()
-                .w_full(),
-        );
+    let mut content = col().key("passcode-content").w_full().gap(10.0).child(
+        text(detail)
+            .font(typo::UI)
+            .color(t.text_secondary)
+            .wrap()
+            .w_full(),
+    );
     if dialog.mode != PasscodeDialogMode::Set {
         let input = TextInput::new(&dialog.current)
             .placeholder("Current passcode")
@@ -557,16 +553,14 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             .plain()
             .text_style(typo::UI)
             .width(None)
-            .on_edit(|s: &mut AppUiState| match s.labels.passcode_dialog.as_mut() {
-                Some(dialog) => &mut dialog.current,
-                None => &mut s.labels.lock_gate_input,
-            })
+            .on_edit(
+                |s: &mut AppUiState| match s.labels.passcode_dialog.as_mut() {
+                    Some(dialog) => &mut dialog.current,
+                    None => &mut s.labels.lock_gate_input,
+                },
+            )
             .build(k);
-        content = content.child(
-            el().key("passcode-current")
-                .w_full()
-                .child(input),
-        );
+        content = content.child(el().key("passcode-current").w_full().child(input));
     }
     if dialog.mode != PasscodeDialogMode::Remove {
         let new_input = TextInput::new(&dialog.next)
@@ -576,10 +570,12 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             .plain()
             .text_style(typo::UI)
             .width(None)
-            .on_edit(|s: &mut AppUiState| match s.labels.passcode_dialog.as_mut() {
-                Some(dialog) => &mut dialog.next,
-                None => &mut s.labels.lock_gate_input,
-            })
+            .on_edit(
+                |s: &mut AppUiState| match s.labels.passcode_dialog.as_mut() {
+                    Some(dialog) => &mut dialog.next,
+                    None => &mut s.labels.lock_gate_input,
+                },
+            )
             .build(k);
         let confirm_input = TextInput::new(&dialog.confirm)
             .placeholder("Confirm passcode")
@@ -588,10 +584,12 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             .plain()
             .text_style(typo::UI)
             .width(None)
-            .on_edit(|s: &mut AppUiState| match s.labels.passcode_dialog.as_mut() {
-                Some(dialog) => &mut dialog.confirm,
-                None => &mut s.labels.lock_gate_input,
-            })
+            .on_edit(
+                |s: &mut AppUiState| match s.labels.passcode_dialog.as_mut() {
+                    Some(dialog) => &mut dialog.confirm,
+                    None => &mut s.labels.lock_gate_input,
+                },
+            )
             .on_submit(|s: &mut AppUiState, _tx| save_passcode_dialog(s))
             .build(k);
         content = content
@@ -606,18 +604,14 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 .color(t.danger),
         );
     }
-    let mut footer = row()
-        .w_full()
-        .gap(8.0)
-        .child(el().grow(1.0))
-        .child(
-            el().key("passcode-cancel").child(
-                Button::new("Cancel")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(close_passcode_dialog)
-                    .build(k),
-            ),
-        );
+    let mut footer = row().w_full().gap(8.0).child(el().grow(1.0)).child(
+        el().key("passcode-cancel").child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_passcode_dialog)
+                .build(k),
+        ),
+    );
     if dialog.mode == PasscodeDialogMode::Change {
         footer = footer.child(
             el().key("passcode-remove").child(

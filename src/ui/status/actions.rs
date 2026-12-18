@@ -49,7 +49,12 @@ pub fn submit_post_status(s: &mut AppUiState) {
 }
 
 pub fn open_status_viewer(s: &mut AppUiState, author: UserId) {
-    let Some(group) = s.status.statuses.iter().find(|group| group.author == author) else {
+    let Some(group) = s
+        .status
+        .statuses
+        .iter()
+        .find(|group| group.author == author)
+    else {
         return;
     };
     if group.items.is_empty() {
@@ -72,7 +77,9 @@ pub fn open_status_viewer(s: &mut AppUiState, author: UserId) {
 }
 
 pub fn open_own_status(s: &mut AppUiState) {
-    if let Some(author) = s.status.statuses
+    if let Some(author) = s
+        .status
+        .statuses
         .iter()
         .find(|group| group.is_own)
         .map(|group| group.author.clone())
@@ -113,7 +120,11 @@ pub fn viewer_key_nav(s: &mut AppUiState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
 pub(super) fn mark_current_viewed(s: &mut AppUiState) {
     let Some((author, index, id, outgoing, viewed)) =
         s.status.status_viewer.as_ref().and_then(|viewer| {
-            let group = s.status.statuses.iter().find(|group| group.author == viewer.author)?;
+            let group = s
+                .status
+                .statuses
+                .iter()
+                .find(|group| group.author == viewer.author)?;
             let item = group.items.get(viewer.item_index)?;
             Some((
                 viewer.author.clone(),
@@ -129,7 +140,12 @@ pub(super) fn mark_current_viewed(s: &mut AppUiState) {
     if viewed {
         return;
     }
-    if let Some(group) = s.status.statuses.iter_mut().find(|group| group.author == author) {
+    if let Some(group) = s
+        .status
+        .statuses
+        .iter_mut()
+        .find(|group| group.author == author)
+    {
         if let Some(item) = group.items.get_mut(index) {
             item.viewed = true;
         }
@@ -143,13 +159,20 @@ pub(super) fn mark_current_viewed(s: &mut AppUiState) {
 }
 
 pub fn viewer_next(s: &mut AppUiState) {
-    let Some((author, index)) = s.status.status_viewer
+    let Some((author, index)) = s
+        .status
+        .status_viewer
         .as_ref()
         .map(|viewer| (viewer.author.clone(), viewer.item_index))
     else {
         return;
     };
-    let Some(position) = s.status.statuses.iter().position(|group| group.author == author) else {
+    let Some(position) = s
+        .status
+        .statuses
+        .iter()
+        .position(|group| group.author == author)
+    else {
         close_viewer(s);
         return;
     };
@@ -164,11 +187,7 @@ pub fn viewer_next(s: &mut AppUiState) {
     }
     if let Some(next) = s.status.statuses.get(position + 1) {
         let next_author = next.author.clone();
-        let next_index = next
-            .items
-            .iter()
-            .position(|item| !item.viewed)
-            .unwrap_or(0);
+        let next_index = next.items.iter().position(|item| !item.viewed).unwrap_or(0);
         if let Some(viewer) = s.status.status_viewer.state_mut() {
             let _ = viewer.step(StatusViewerEvent::ShowAuthor {
                 author: next_author,
@@ -184,7 +203,9 @@ pub fn viewer_next(s: &mut AppUiState) {
 }
 
 pub fn viewer_prev(s: &mut AppUiState) {
-    let Some((author, index)) = s.status.status_viewer
+    let Some((author, index)) = s
+        .status
+        .status_viewer
         .as_ref()
         .map(|viewer| (viewer.author.clone(), viewer.item_index))
     else {
@@ -199,7 +220,12 @@ pub fn viewer_prev(s: &mut AppUiState) {
         s.ensure_status_media_download();
         return;
     }
-    let Some(position) = s.status.statuses.iter().position(|group| group.author == author) else {
+    let Some(position) = s
+        .status
+        .statuses
+        .iter()
+        .position(|group| group.author == author)
+    else {
         close_viewer(s);
         return;
     };
@@ -272,7 +298,12 @@ pub(super) fn toggle_current_muted(s: &mut AppUiState) {
         user: author.clone(),
         muted: !muted,
     });
-    if let Some(group) = s.status.statuses.iter_mut().find(|group| group.author == author) {
+    if let Some(group) = s
+        .status
+        .statuses
+        .iter_mut()
+        .find(|group| group.author == author)
+    {
         group.muted = !muted;
     }
 }
@@ -289,7 +320,9 @@ pub(super) fn delete_current_status(s: &mut AppUiState) {
 }
 
 pub fn retry_status_media(s: &mut AppUiState, id: MessageId) {
-    if let Some(item) = s.status.statuses
+    if let Some(item) = s
+        .status
+        .statuses
         .iter_mut()
         .flat_map(|group| group.items.iter_mut())
         .find(|item| item.id == id)

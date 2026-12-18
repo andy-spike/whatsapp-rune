@@ -41,7 +41,11 @@ pub fn event_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f
                         .child(
                             text(if *canceled { "Canceled" } else { "Event" })
                                 .font(typo::META)
-                                .color(if *canceled { t.danger } else { t.text_secondary }),
+                                .color(if *canceled {
+                                    t.danger
+                                } else {
+                                    t.text_secondary
+                                }),
                         ),
                 ),
         )
@@ -50,7 +54,10 @@ pub fn event_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f
                 .font(typo::CAPTION_STRONG)
                 .color(t.text),
         );
-    if let Some(description) = description.as_deref().filter(|text| !text.trim().is_empty()) {
+    if let Some(description) = description
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+    {
         card = card.child(
             text(description.to_owned())
                 .font(typo::BODY)
@@ -81,10 +88,7 @@ pub fn event_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f
                 ),
         );
     }
-    if let Some(link) = join_link
-        .clone()
-        .filter(|link| !link.trim().is_empty())
-    {
+    if let Some(link) = join_link.clone().filter(|link| !link.trim().is_empty()) {
         let target = link.clone();
         card = card.child(
             row()

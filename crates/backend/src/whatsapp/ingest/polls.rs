@@ -40,13 +40,9 @@ pub fn decrypt_poll_choice(
     };
     for creator in creators {
         for voter in voters {
-            let Ok(hashes) = decrypt_poll_vote_with_secret(
-                ciphertext,
-                secret,
-                target,
-                creator,
-                voter,
-            ) else {
+            let Ok(hashes) =
+                decrypt_poll_vote_with_secret(ciphertext, secret, target, creator, voter)
+            else {
                 continue;
             };
             let selected = hashes
@@ -54,7 +50,9 @@ pub fn decrypt_poll_choice(
                 .filter_map(|hash| {
                     options
                         .iter()
-                        .find(|option| compute_option_hash(&option.name).as_slice() == hash.as_slice())
+                        .find(|option| {
+                            compute_option_hash(&option.name).as_slice() == hash.as_slice()
+                        })
                         .map(|option| option.name.clone())
                 })
                 .collect();

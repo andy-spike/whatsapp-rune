@@ -12,7 +12,7 @@ use crate::storage::ChatStore;
 use crate::whatsapp::core::Core;
 use crate::whatsapp::{ingest, jid};
 
-use super::store::MemStore;
+use super::store_data::MemStore;
 
 pub(crate) const ANA: &str = "15550001111@s.whatsapp.net";
 
@@ -275,11 +275,7 @@ pub(crate) fn event_response(
     payload.timestamp_ms = Some(timestamp_ms);
     payload.extra_guest_count = Some(guests);
     let (enc, iv) = whatsapp_rust::wacore::event::encrypt_event_response_with_secret(
-        &payload,
-        secret,
-        target,
-        creator,
-        responder,
+        &payload, secret, target, creator, responder,
     )
     .unwrap();
     let mut outer = wa::message::EncEventResponseMessage::default();

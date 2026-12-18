@@ -29,11 +29,13 @@ pub(super) fn common_groups(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId)
             ),
     );
     if groups.is_empty() {
-        return Some(card.child(
-            text("No groups in common")
-                .font(META)
-                .color(t.text_secondary),
-        ));
+        return Some(
+            card.child(
+                text("No groups in common")
+                    .font(META)
+                    .color(t.text_secondary),
+            ),
+        );
     }
     for group in groups {
         let summary = s.chat_list.chats.iter().find(|chat| chat.id == group.id);
@@ -97,7 +99,9 @@ pub(super) fn shared_media(
     chat_id: &ChatId,
     width: f32,
 ) -> Option<El> {
-    let messages = s.media.gallery_cache
+    let messages = s
+        .media
+        .gallery_cache
         .get(chat_id)
         .map(Vec::as_slice)
         .unwrap_or_else(|| s.active_messages());

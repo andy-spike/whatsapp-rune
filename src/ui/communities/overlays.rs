@@ -47,7 +47,8 @@ pub(super) fn create_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
         .label("Community name")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.communities.create_community_dialog
+            s.communities
+                .create_community_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.name)
         })
@@ -60,7 +61,8 @@ pub(super) fn create_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
         .width(None)
         .auto_grow(2, 4)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.communities.create_community_dialog
+            s.communities
+                .create_community_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.description)
         })
@@ -81,10 +83,7 @@ pub(super) fn create_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
         .w_full()
         .gap(12.0)
         .child(field(t, "Community name", name_input).key("create-community-name-field"))
-        .child(
-            field(t, "Description", description_input)
-                .key("create-community-description-field"),
-        )
+        .child(field(t, "Description", description_input).key("create-community-description-field"))
         .child(general_toggle);
     let can_create = !dialog.name.text.trim().is_empty();
     let footer = row()
@@ -122,7 +121,9 @@ pub(super) fn deactivate_community_overlay(s: &AppUiState, t: &WhatsAppTheme, la
         return;
     };
     let k = &t.kit;
-    let name = s.communities.items
+    let name = s
+        .communities
+        .items
         .iter()
         .find(|summary| &summary.id == community)
         .map(|summary| summary.subject.clone())
@@ -175,7 +176,8 @@ pub(super) fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
         .label("Group name")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.communities.create_subgroup_dialog
+            s.communities
+                .create_subgroup_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.name)
         })
@@ -190,7 +192,8 @@ pub(super) fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
         .text_style(typo::BODY)
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.communities.create_subgroup_dialog
+            s.communities
+                .create_subgroup_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.query)
         })
@@ -227,7 +230,14 @@ pub(super) fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
         let mark = el()
             .size(18.0, 18.0)
             .radius(5.0)
-            .border(1.5, if selected { t.accent } else { t.text.alpha(0.28) })
+            .border(
+                1.5,
+                if selected {
+                    t.accent
+                } else {
+                    t.text.alpha(0.28)
+                },
+            )
             .fill(if selected {
                 t.accent
             } else {
@@ -386,16 +396,13 @@ pub(super) fn link_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
                 .w_full(),
         )
         .child(list.scroll_bar(k));
-    let footer = row()
-        .w_full()
-        .justify_end()
-        .child(
-            Button::new("Cancel")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut AppUiState| s.close_link_subgroup())
-                .build(k)
-                .key("link-subgroup-cancel"),
-        );
+    let footer = row().w_full().justify_end().child(
+        Button::new("Cancel")
+            .variant(ButtonVariant::Ghost)
+            .on_press(|s: &mut AppUiState| s.close_link_subgroup())
+            .build(k)
+            .key("link-subgroup-cancel"),
+    );
     Dialog::new("link-subgroup", "Link existing group")
         .open(true)
         .width(440.0)

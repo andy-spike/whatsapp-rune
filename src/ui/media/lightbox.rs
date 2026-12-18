@@ -37,7 +37,10 @@ fn lightbox_image(s: &AppUiState, lb: &LightboxState) -> LightboxImage {
         return LightboxImage::Placeholder(image.clone());
     }
     let pending = |image: &Option<Image>| image.as_ref().is_some_and(|i| i.error().is_none());
-    if pending(&full) || pending(&fallback) || (s.runtime.image_cache.is_none() && lb.path.is_file()) {
+    if pending(&full)
+        || pending(&fallback)
+        || (s.runtime.image_cache.is_none() && lb.path.is_file())
+    {
         LightboxImage::Loading
     } else {
         LightboxImage::Failed
@@ -132,9 +135,14 @@ fn gallery_entry(
 }
 
 fn gallery_entries(s: &AppUiState, chat_id: &ChatId) -> Vec<(MessageId, PathBuf, Option<String>)> {
-    s.chat.messages
+    s.chat
+        .messages
         .get(chat_id)
-        .map(|list| list.iter().filter_map(|msg| gallery_entry(s, msg)).collect())
+        .map(|list| {
+            list.iter()
+                .filter_map(|msg| gallery_entry(s, msg))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -144,7 +152,9 @@ pub(crate) fn lightbox_gallery_position(
 ) -> Option<(usize, usize)> {
     let id = lb.message_id.as_ref()?;
     let entries = gallery_entries(s, &lb.chat_id);
-    let index = entries.iter().position(|(message_id, _, _)| message_id == id)?;
+    let index = entries
+        .iter()
+        .position(|(message_id, _, _)| message_id == id)?;
     Some((index + 1, entries.len()))
 }
 
@@ -235,22 +245,25 @@ fn lightbox_footer(
                 ..FileDialogOptions::default()
             }
             .filter("Images", &["png", "jpg", "jpeg", "webp", "gif"]);
-            tx.save_file(options, move |s: &mut AppUiState, result, _tx| match result {
-                Ok(Some(dest)) => {
-                    if dest == source {
-                        s.push_toast("Choose a different file name or folder", true);
-                        return;
-                    }
-                    match std::fs::copy(&source, &dest) {
-                        Ok(_) => s.push_toast("Image saved", false),
-                        Err(error) => {
-                            s.push_toast(format!("Couldn't save image: {error}"), true);
+            tx.save_file(
+                options,
+                move |s: &mut AppUiState, result, _tx| match result {
+                    Ok(Some(dest)) => {
+                        if dest == source {
+                            s.push_toast("Choose a different file name or folder", true);
+                            return;
+                        }
+                        match std::fs::copy(&source, &dest) {
+                            Ok(_) => s.push_toast("Image saved", false),
+                            Err(error) => {
+                                s.push_toast(format!("Couldn't save image: {error}"), true);
+                            }
                         }
                     }
-                }
-                Ok(None) => {}
-                Err(error) => s.push_toast(format!("Couldn't save image: {error}"), true),
-            });
+                    Ok(None) => {}
+                    Err(error) => s.push_toast(format!("Couldn't save image: {error}"), true),
+                },
+            );
         })
         .build(&t.kit);
     let open_button = Button::new("Open in app")
@@ -259,11 +272,7 @@ fn lightbox_footer(
         .on_press(move |s: &mut AppUiState| open_external(s, &open_path))
         .build(&t.kit);
 
-    let mut footer = row()
-        .key("lightbox-footer")
-        .w_full()
-        .center_y()
-        .gap(6.0);
+    let mut footer = row().key("lightbox-footer").w_full().center_y().gap(6.0);
     if let Some((index, total)) = position.filter(|(_, total)| *total > 1) {
         footer = footer
             .child(

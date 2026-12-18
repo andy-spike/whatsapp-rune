@@ -1,6 +1,6 @@
+use super::*;
 use crate::whatsapp::test_support::*;
 use crate::whatsapp::{actions, ingest};
-use super::*;
 
 #[tokio::test]
 async fn call_actions_decline_silence_delete_clear_and_resolve_names() {
@@ -29,9 +29,11 @@ async fn call_actions_decline_silence_delete_clear_and_resolve_names() {
         BackendEvent::IncomingCallEnded { call_id, reason }
             if call_id == "decline-1" && reason == "declined"
     )));
-    assert!(events
-        .iter()
-        .any(|event| matches!(event, BackendEvent::CallLogsLoaded(_))));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, BackendEvent::CallLogsLoaded(_)))
+    );
 
     ingest::handle(
         &rig.core,
@@ -47,9 +49,11 @@ async fn call_actions_decline_silence_delete_clear_and_resolve_names() {
         BackendEvent::IncomingCallEnded { call_id, reason }
             if call_id == "silence-1" && reason == "silenced"
     )));
-    assert!(!events
-        .iter()
-        .any(|event| matches!(event, BackendEvent::CallLogsLoaded(_))));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, BackendEvent::CallLogsLoaded(_)))
+    );
     let ongoing = rig
         .store
         .list_call_logs(10)
@@ -71,17 +75,20 @@ async fn call_actions_decline_silence_delete_clear_and_resolve_names() {
             _ => None,
         })
         .expect("loaded call logs");
-    assert!(loaded
-        .iter()
-        .any(|record| record.call_id == "silence-1" && record.peer_name == "Ana Lovelace"));
+    assert!(
+        loaded
+            .iter()
+            .any(|record| record.call_id == "silence-1" && record.peer_name == "Ana Lovelace")
+    );
 
     actions::delete_call_log(&rig.core, "silence-1".into());
-    assert!(rig
-        .store
-        .list_call_logs(10)
-        .unwrap()
-        .iter()
-        .all(|record| record.call_id != "silence-1"));
+    assert!(
+        rig.store
+            .list_call_logs(10)
+            .unwrap()
+            .iter()
+            .all(|record| record.call_id != "silence-1")
+    );
     rig.events();
     actions::clear_call_logs(&rig.core);
     assert!(rig.store.list_call_logs(10).unwrap().is_empty());

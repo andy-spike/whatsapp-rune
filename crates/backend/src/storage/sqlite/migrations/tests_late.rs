@@ -100,14 +100,7 @@ fn migrate_v13_to_v14_adds_message_receipts_and_preserves_messages() {
     let user = UserId::new("ana@s.whatsapp.net");
     assert!(
         reopened
-            .record_message_receipt(
-                &c(),
-                &m("old"),
-                &user,
-                ReceiptState::Delivered,
-                false,
-                123,
-            )
+            .record_message_receipt(&c(), &m("old"), &user, ReceiptState::Delivered, false, 123,)
             .unwrap()
     );
     let receipts = reopened.list_message_receipts(&c(), &m("old")).unwrap();
@@ -167,13 +160,21 @@ fn migrate_v12_to_v13_adds_chat_and_message_meta() {
     assert_eq!(old.link_preview, None);
 
     assert!(reopened.set_chat_ephemeral(&cid, 86_400).unwrap());
-    assert!(reopened
-        .set_chat_pinned_message(&cid, Some(&MessageId::new("old")), Some(500))
-        .unwrap());
-    assert!(reopened.set_message_kept(&cid, &MessageId::new("old"), true).unwrap());
-    assert!(reopened
-        .mark_view_once_opened(&cid, &MessageId::new("old"))
-        .unwrap());
+    assert!(
+        reopened
+            .set_chat_pinned_message(&cid, Some(&MessageId::new("old")), Some(500))
+            .unwrap()
+    );
+    assert!(
+        reopened
+            .set_message_kept(&cid, &MessageId::new("old"), true)
+            .unwrap()
+    );
+    assert!(
+        reopened
+            .mark_view_once_opened(&cid, &MessageId::new("old"))
+            .unwrap()
+    );
     let updated = reopened.get_chat(&cid).unwrap().unwrap();
     assert_eq!(updated.ephemeral_expiration, 86_400);
     assert_eq!(updated.pinned_message_id, Some(MessageId::new("old")));
@@ -209,10 +210,20 @@ fn migrate_v11_to_v12_creates_message_secrets_and_preserves_messages() {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(reopened.get_message(&c(), &m("m1")).unwrap().unwrap().kind, MessageKind::Text("keep me".into()));
+    assert_eq!(
+        reopened.get_message(&c(), &m("m1")).unwrap().unwrap().kind,
+        MessageKind::Text("keep me".into())
+    );
     let secret = vec![7u8; 32];
-    assert!(reopened.set_message_secret(&c(), &m("m1"), &secret).unwrap());
-    assert_eq!(reopened.get_message_secret(&c(), &m("m1")).unwrap(), Some(secret));
+    assert!(
+        reopened
+            .set_message_secret(&c(), &m("m1"), &secret)
+            .unwrap()
+    );
+    assert_eq!(
+        reopened.get_message_secret(&c(), &m("m1")).unwrap(),
+        Some(secret)
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 #[test]
@@ -688,5 +699,84 @@ fn migrate_v18_to_v19_adds_media_sha256_index_and_resets_stale_failures() {
     assert_eq!(siblings.len(), 1);
     assert_eq!(siblings[0].message_id, m("ready"));
     drop(rerun);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn migrate_v19_to_v20_backfills_last_mentions() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v20-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    let keep = ChatId::new("keep");
+    let deleted = ChatId::new("deleted");
+    let mention = Mention {
+        token: "888000".into(),
+        user: Some(UserId::new("888000@lid")),
+        wire: Some("888000@lid".into()),
+    };
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        let mut keep_chat = chat("keep", 20);
+        keep_chat.last_mentions = vec![mention.clone()];
+        store.upsert_chat(&keep_chat).unwrap();
+        let mut older = text("old", 10, "old");
+        older.chat_id = keep.clone();
+        store.upsert_message(&older).unwrap();
+        let mut latest = text("new", 20, "@888000 hi");
+        latest.chat_id = keep.clone();
+        latest.mentions = vec![mention.clone()];
+        store.upsert_message(&latest).unwrap();
+
+        let mut deleted_chat = chat("deleted", 30);
+        deleted_chat.last_mentions = vec![mention.clone()];
+        store.upsert_chat(&deleted_chat).unwrap();
+        let mut gone = text("gone", 30, "@888000 hi");
+        gone.chat_id = deleted.clone();
+        gone.mentions = vec![mention.clone()];
+        gone.deleted = true;
+        store.upsert_message(&gone).unwrap();
+
+        store
+            .conn()
+            .execute_batch(
+                "ALTER TABLE chats DROP COLUMN last_mentions_json;
+                 PRAGMA user_version = 19;",
+            )
+            .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    {
+        let conn = reopened.conn();
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let column: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name = 'last_mentions_json')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(column);
+    }
+    let keep_summary = reopened.get_chat(&keep).unwrap().unwrap();
+    assert_eq!(keep_summary.last_mentions, vec![mention.clone()]);
+    let deleted_summary = reopened.get_chat(&deleted).unwrap().unwrap();
+    assert!(deleted_summary.last_mentions.is_empty());
+
+    let roundtrip = Mention {
+        token: "15550001111".into(),
+        user: Some(UserId::new("15550001111@s.whatsapp.net")),
+        wire: Some("15550001111@s.whatsapp.net".into()),
+    };
+    let mut saved = keep_summary;
+    saved.last_mentions = vec![roundtrip.clone()];
+    reopened.upsert_chat(&saved).unwrap();
+    assert_eq!(
+        reopened.get_chat(&keep).unwrap().unwrap().last_mentions,
+        vec![roundtrip]
+    );
+    drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }

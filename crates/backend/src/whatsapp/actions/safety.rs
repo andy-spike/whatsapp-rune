@@ -239,7 +239,9 @@ pub fn build_spam_report(
             } else {
                 request.from_jid = Some(chat_jid.to_non_ad());
             }
-            request.raw_message = core.checked(core.store.get_raw_message(&chat, id)).flatten();
+            request.raw_message = core
+                .checked(core.store.get_raw_message(&chat, id))
+                .flatten();
             request.media_type = spam_media_type(&message.kind).map(str::to_owned);
             request.local_message_type = Some(spam_local_type(&message.kind).to_owned());
         }
@@ -279,21 +281,20 @@ pub async fn report_spam(
                 is_error: false,
             });
             if block_after && !chat.as_str().ends_with("@g.us") {
-                set_blocked(core.clone(), Some(client), UserId::new(chat.0.clone()), true).await;
+                set_blocked(
+                    core.clone(),
+                    Some(client),
+                    UserId::new(chat.0.clone()),
+                    true,
+                )
+                .await;
             }
         }
-        Err(error) => core.error(
-            Some(chat),
-            format!("Could not report to WhatsApp: {error}"),
-        ),
+        Err(error) => core.error(Some(chat), format!("Could not report to WhatsApp: {error}")),
     }
 }
 
-pub async fn fetch_security_code(
-    core: Arc<Core>,
-    client: Option<Arc<Client>>,
-    user: UserId,
-) {
+pub async fn fetch_security_code(core: Arc<Core>, client: Option<Arc<Client>>, user: UserId) {
     let fail = |core: &Core, message: String| {
         core.error(
             Some(ChatId::new(user.0.clone())),
@@ -348,7 +349,10 @@ pub async fn fetch_security_code(
         Ok(raw_digits) => {
             let digits: String = raw_digits.chars().filter(char::is_ascii_digit).collect();
             if digits.len() != 60 {
-                fail(&core, "WhatsApp returned an unexpected security code".to_owned());
+                fail(
+                    &core,
+                    "WhatsApp returned an unexpected security code".to_owned(),
+                );
                 return;
             }
             core.emit(BackendEvent::SecurityCodeLoaded {

@@ -23,6 +23,7 @@ pub fn summary(id: &str, kind: ChatKind, title: &str) -> ChatSummary {
         avatar_path: None,
         initials: "T".into(),
         last_message_preview: String::new(),
+        last_mentions: Vec::new(),
         last_sender: None,
         last_media: None,
         last_message_ts: 1,
@@ -115,12 +116,17 @@ pub fn spam_report_builds_direct_and_group_requests_with_raw_message() {
     );
     photo.timestamp = 1_700_000_222;
     store.upsert_message(&photo).unwrap();
-    store.set_raw_message(&direct, &photo.id, &[1, 2, 3]).unwrap();
+    store
+        .set_raw_message(&direct, &photo.id, &[1, 2, 3])
+        .unwrap();
     let request = build_spam_report(&core, &direct, Some(&photo.id)).unwrap();
     assert_eq!(request.spam_flow, SpamFlow::MessageMenu);
     assert_eq!(request.message_id, "M1");
     assert_eq!(request.message_timestamp, 1_700_000_222);
-    assert_eq!(request.from_jid.as_ref().map(|j| j.to_non_ad_string()), Some(direct.0.clone()));
+    assert_eq!(
+        request.from_jid.as_ref().map(|j| j.to_non_ad_string()),
+        Some(direct.0.clone())
+    );
     assert_eq!(request.raw_message.as_deref(), Some(&[1u8, 2, 3][..]));
     assert_eq!(request.media_type.as_deref(), Some("image"));
     assert_eq!(request.local_message_type.as_deref(), Some("image"));
@@ -130,7 +136,10 @@ pub fn spam_report_builds_direct_and_group_requests_with_raw_message() {
     assert_eq!(contact_request.spam_flow, SpamFlow::ContactInfo);
     assert!(contact_request.message_id.is_empty());
     assert_eq!(
-        contact_request.from_jid.as_ref().map(|j| j.to_non_ad_string()),
+        contact_request
+            .from_jid
+            .as_ref()
+            .map(|j| j.to_non_ad_string()),
         Some(direct.0.clone())
     );
     assert!(contact_request.raw_message.is_none());
@@ -153,7 +162,10 @@ pub fn spam_report_builds_direct_and_group_requests_with_raw_message() {
     let group_request = build_spam_report(&core, &group, Some(&doc.id)).unwrap();
     assert_eq!(group_request.spam_flow, SpamFlow::MessageMenu);
     assert_eq!(
-        group_request.group_jid.as_ref().map(|j| j.to_non_ad_string()),
+        group_request
+            .group_jid
+            .as_ref()
+            .map(|j| j.to_non_ad_string()),
         Some(group.0.clone())
     );
     assert_eq!(group_request.group_subject.as_deref(), Some("Team"));

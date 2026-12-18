@@ -409,7 +409,12 @@ fn recover_staged_chunks_ingests_persisted_chunk_on_startup() {
         ..key
     };
     store
-        .stage_history_chunk(&bad_key, &meta, b"not a zlib payload", crate::whatsapp::core::now())
+        .stage_history_chunk(
+            &bad_key,
+            &meta,
+            b"not a zlib payload",
+            crate::whatsapp::core::now(),
+        )
         .unwrap();
     crate::whatsapp::worker::recover_staged_chunks(&core);
     assert!(
@@ -463,9 +468,6 @@ fn history_sync_ingests_ephemeral_timers_and_pin_keep_actions() {
     sync.conversations = vec![conversation];
     ingest::history(&rig.core, &sync);
     assert_eq!(rig.chat(ANA).ephemeral_expiration, 86_400);
-    assert_eq!(
-        rig.chat(ANA).pinned_message_id,
-        Some(MessageId::new("H1"))
-    );
+    assert_eq!(rig.chat(ANA).pinned_message_id, Some(MessageId::new("H1")));
     assert!(rig.stored(ANA, "H1").unwrap().kept);
 }

@@ -1,6 +1,6 @@
+use super::*;
 use crate::whatsapp::test_support::*;
 use crate::whatsapp::{actions, ingest, jid};
-use super::*;
 
 #[test]
 fn contact_removed_and_number_changed_update_and_merge_chats() {
@@ -235,12 +235,7 @@ async fn save_and_remove_contact_update_local_contact_and_chat() {
             .as_deref(),
         Some("Ana Via Lid")
     );
-    assert!(
-        rig.store
-            .get_contact(&UserId::new(lid))
-            .unwrap()
-            .is_none()
-    );
+    assert!(rig.store.get_contact(&UserId::new(lid)).unwrap().is_none());
 
     let unknown_lid = UserId::new("999999@lid");
     actions::save_contact(

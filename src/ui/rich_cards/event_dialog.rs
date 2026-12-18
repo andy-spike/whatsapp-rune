@@ -10,7 +10,10 @@ pub(super) fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         .label("Event name")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.composer.create_event_dialog.as_mut().map(|dialog| &mut dialog.name)
+            s.composer
+                .create_event_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.name)
         })
         .build(k)
         .key("event-dialog-name");
@@ -20,7 +23,8 @@ pub(super) fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         .width(None)
         .auto_grow(2, 4)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.composer.create_event_dialog
+            s.composer
+                .create_event_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.description)
         })
@@ -31,7 +35,10 @@ pub(super) fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         .label("Start")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.composer.create_event_dialog.as_mut().map(|dialog| &mut dialog.start)
+            s.composer
+                .create_event_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.start)
         })
         .build(k)
         .key("event-dialog-start");
@@ -40,7 +47,10 @@ pub(super) fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         .label("End")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.composer.create_event_dialog.as_mut().map(|dialog| &mut dialog.end)
+            s.composer
+                .create_event_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.end)
         })
         .build(k)
         .key("event-dialog-end");
@@ -49,7 +59,8 @@ pub(super) fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         .label("Location")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.composer.create_event_dialog
+            s.composer
+                .create_event_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.location)
         })
@@ -60,7 +71,8 @@ pub(super) fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         .label("Join link")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.composer.create_event_dialog
+            s.composer
+                .create_event_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.join_link)
         })

@@ -135,7 +135,10 @@ pub(super) fn merge_chat_atomic(
         let merged = merge_chat_summaries(old, existing_target, into, dup_unread);
         write_chat(tx, &merged)?;
         tx.execute("DELETE FROM message_secrets WHERE chat_id = ?1", [&from.0])?;
-        tx.execute("DELETE FROM message_reactions WHERE chat_id = ?1", [&from.0])?;
+        tx.execute(
+            "DELETE FROM message_reactions WHERE chat_id = ?1",
+            [&from.0],
+        )?;
         tx.execute("DELETE FROM message_receipts WHERE chat_id = ?1", [&from.0])?;
         tx.execute("DELETE FROM messages_fts WHERE chat_id = ?1", [&from.0])?;
         tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&from.0])?;
@@ -290,6 +293,7 @@ pub(super) fn merge_chat_summaries(
             if old.last_message_ts > chat.last_message_ts {
                 chat.last_message_ts = old.last_message_ts;
                 chat.last_message_preview = old.last_message_preview.clone();
+                chat.last_mentions = old.last_mentions.clone();
                 chat.last_sender = old.last_sender.clone();
                 chat.last_media = old.last_media;
                 chat.last_message_outgoing = old.last_message_outgoing;
@@ -324,6 +328,7 @@ pub(super) fn merge_chat_summaries(
         }
         None => ChatSummary {
             id: into.clone(),
+            last_mentions: old.last_mentions.clone(),
             ..old
         },
     }

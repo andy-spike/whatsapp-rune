@@ -7,11 +7,13 @@ pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
 
 pub(super) fn contact_name_for(s: &AppUiState, user: &UserId) -> String {
     let chat_id = ChatId::new(user.0.clone());
-    s.contacts.items
+    s.contacts
+        .items
         .get(user)
         .map(ContactInfo::display_name)
         .or_else(|| {
-            s.chat_list.chats
+            s.chat_list
+                .chats
                 .iter()
                 .find(|chat| chat.id == chat_id)
                 .map(|chat| chat.title.clone())
@@ -25,19 +27,15 @@ pub(super) fn block_confirm_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
     };
     let k = &t.kit;
     let name = contact_name_for(s, user);
-    let body = col()
-        .key("confirm-block-body")
-        .w_full()
-        .gap(12.0)
-        .child(
-            text(format!(
-                "Block {name}? They won't be able to send you messages or call you.",
-            ))
-            .font(BODY)
-            .color(t.text)
-            .wrap()
-            .w_full(),
-        );
+    let body = col().key("confirm-block-body").w_full().gap(12.0).child(
+        text(format!(
+            "Block {name}? They won't be able to send you messages or call you.",
+        ))
+        .font(BODY)
+        .color(t.text)
+        .wrap()
+        .w_full(),
+    );
     let footer = row()
         .w_full()
         .gap(8.0)

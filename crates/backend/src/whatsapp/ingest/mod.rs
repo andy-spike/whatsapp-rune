@@ -1,3 +1,14 @@
+use super::convert::{self, Content};
+use super::core::{ChatFlags, Core, LinkingEvent, PendingAction, now, set_last};
+use super::jid;
+use crate::bridge::BackendEvent;
+use crate::domain::{
+    AuthPrompt, CallDirection, CallOutcome, CallRecord, ChatId, ChatKind, ChatLabel, ChatSummary,
+    CommentItem, ConnectionState, EventRsvp, EventRsvpStatus, GroupParticipant, IncomingCallAlert,
+    Mention, MessageId, MessageItem, MessageKind, NotificationPayload, PollOption, PollVote,
+    PresenceState, QuotedMessage, Reaction, ReceiptState, StatusItem, UserId,
+};
+use crate::storage::{HistoryExistingUpdate, PendingMutation, PendingMutationKind};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use whatsapp_rust::Jid;
@@ -17,20 +28,9 @@ use whatsapp_rust::wacore::poll::{
 use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::waproto::protobuf::Message as _;
-use super::convert::{self, Content};
-use super::core::{ChatFlags, Core, LinkingEvent, PendingAction, now, set_last};
-use super::jid;
-use crate::bridge::BackendEvent;
-use crate::domain::{
-    AuthPrompt, CallDirection, CallOutcome, CallRecord, ChatId, ChatKind, ChatLabel, ChatSummary,
-    CommentItem, ConnectionState, EventRsvp, EventRsvpStatus, GroupParticipant, IncomingCallAlert,
-    MessageId, Mention, MessageItem, MessageKind, NotificationPayload, PollOption, PollVote,
-    PresenceState, QuotedMessage, Reaction, ReceiptState, StatusItem, UserId,
-};
-use crate::storage::{HistoryExistingUpdate, PendingMutation, PendingMutationKind};
 
-use super::core;
 use super::actions;
+use super::core;
 use super::outgoing;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -168,27 +168,27 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
     Vec::new()
 }
 
-mod calls;
-mod call_events;
 mod app_state;
-mod connection;
-mod receipts;
+mod call_events;
+mod calls;
 mod chats;
+mod connection;
+mod history;
 mod messages;
 mod mutations;
 mod polls;
-mod history;
+mod receipts;
 
-pub use self::calls::*;
-pub use self::call_events::*;
 pub use self::app_state::*;
-pub use self::connection::*;
-pub use self::receipts::*;
+pub use self::call_events::*;
+pub use self::calls::*;
 pub use self::chats::*;
+pub use self::connection::*;
+pub use self::history::*;
 pub use self::messages::*;
 pub use self::mutations::*;
 pub use self::polls::*;
-pub use self::history::*;
+pub use self::receipts::*;
 
 #[cfg(test)]
 mod tests;

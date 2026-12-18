@@ -1,5 +1,5 @@
-use crate::whatsapp::test_support::*;
 use super::*;
+use crate::whatsapp::test_support::*;
 
 #[test]
 pub(super) fn device_props_advertise_full_sync_and_on_demand_history() {
@@ -73,6 +73,7 @@ fn worker_serves_message_loads_and_search_asynchronously() {
             avatar_path: None,
             initials: "A".into(),
             last_message_preview: "hello searchable world".into(),
+            last_mentions: Vec::new(),
             last_sender: None,
             last_media: None,
             last_message_ts: 100,
@@ -261,8 +262,7 @@ fn session_replay_runs_once_per_session() {
         step_session_replay(SessionReplay::Fresh, SessionReplayEvent::SocketConnected);
     assert_eq!(phase, SessionReplay::Replayed);
     assert!(replay);
-    let (phase, replay) =
-        step_session_replay(phase, SessionReplayEvent::SocketConnected);
+    let (phase, replay) = step_session_replay(phase, SessionReplayEvent::SocketConnected);
     assert_eq!(phase, SessionReplay::Replayed);
     assert!(!replay);
 }
@@ -356,7 +356,10 @@ fn history_sync_machine_times_out_initial_sync_and_active_sync() {
     );
     assert_eq!(SyncPhase::Syncing.idle_timeout(), Some(SYNC_IDLE));
     assert_eq!(SyncPhase::Idle.idle_timeout(), None);
-    assert_eq!(SyncPhase::AwaitingInitialSyncDisconnected.idle_timeout(), None);
+    assert_eq!(
+        SyncPhase::AwaitingInitialSyncDisconnected.idle_timeout(),
+        None
+    );
     for phase in [SyncPhase::AwaitingInitialSync, SyncPhase::Syncing] {
         let (next, effects) = step_history_sync(phase, SyncEvent::IdleTimeout);
         assert_eq!(next, SyncPhase::Idle);
@@ -420,8 +423,7 @@ fn remote_history_machine_matches_session_and_timeouts() {
         },
     );
     assert_eq!(outcome, RemoteHistoryOutcome::Complete);
-    let (_, outcome) =
-        step_remote_history(phase, RemoteHistoryEvent::Failed);
+    let (_, outcome) = step_remote_history(phase, RemoteHistoryEvent::Failed);
     assert_eq!(outcome, RemoteHistoryOutcome::Complete);
     let (_, outcome) = step_remote_history(
         RemoteHistoryPhase::Requesting,

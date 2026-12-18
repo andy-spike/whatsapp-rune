@@ -108,10 +108,7 @@ struct InlineStyles {
 impl InlineStyles {
     fn with_marker(self, marker: char) -> Self {
         match marker {
-            '*' => Self {
-                bold: true,
-                ..self
-            },
+            '*' => Self { bold: true, ..self },
             '_' => Self {
                 italic: true,
                 ..self
@@ -215,11 +212,7 @@ fn numbered_prefix(line: &str) -> Option<(u32, &str)> {
     (number > 0).then_some((number, body))
 }
 
-fn flush_paragraph(
-    blocks: &mut Vec<FormattedBlock>,
-    paragraph: &mut String,
-    open: &mut bool,
-) {
+fn flush_paragraph(blocks: &mut Vec<FormattedBlock>, paragraph: &mut String, open: &mut bool) {
     if *open {
         blocks.push(FormattedBlock::Paragraph(parse_whatsapp_text(
             std::mem::take(paragraph).as_str(),

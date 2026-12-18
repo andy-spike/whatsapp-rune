@@ -1,36 +1,41 @@
 use super::*;
 
 pub(super) fn filter_pill(t: &WhatsAppTheme, filter: CallFilter, active: bool) -> El {
-    el().key(format!("calls-filter-{}", filter.label().to_ascii_lowercase()))
-        .role("button")
-        .label(format!("{} calls", filter.label()))
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .px(12.0)
-        .py(5.0)
-        .radius(14.0)
-        .fill(if active {
-            t.accent.alpha(if t.dark { 0.18 } else { 0.12 })
+    el().key(format!(
+        "calls-filter-{}",
+        filter.label().to_ascii_lowercase()
+    ))
+    .role("button")
+    .label(format!("{} calls", filter.label()))
+    .focusable(true)
+    .press_on_return()
+    .cursor(Cursor::Pointer)
+    .px(12.0)
+    .py(5.0)
+    .radius(14.0)
+    .fill(if active {
+        t.accent.alpha(if t.dark { 0.18 } else { 0.12 })
+    } else {
+        Color::default()
+    })
+    .border(
+        1.0,
+        if active {
+            t.accent.alpha(0.6)
         } else {
-            Color::default()
-        })
-        .border(
-            1.0,
-            if active {
-                t.accent.alpha(0.6)
-            } else {
-                t.separator
-            },
-        )
-        .hover(t.tok.hover)
-        .press(t.tok.press)
-        .on_press(move |s: &mut AppUiState| { s.calls_step(CallEvent::SetFilter(filter)); })
-        .child(
-            text(filter.label().to_owned())
-                .font(typo::CAPTION_STRONG)
-                .color(if active { t.accent } else { t.text_secondary }),
-        )
+            t.separator
+        },
+    )
+    .hover(t.tok.hover)
+    .press(t.tok.press)
+    .on_press(move |s: &mut AppUiState| {
+        s.calls_step(CallEvent::SetFilter(filter));
+    })
+    .child(
+        text(filter.label().to_owned())
+            .font(typo::CAPTION_STRONG)
+            .color(if active { t.accent } else { t.text_secondary }),
+    )
 }
 
 pub(super) fn call_row(s: &AppUiState, t: &WhatsAppTheme, record: &CallRecord, scale: f32) -> El {
@@ -102,14 +107,15 @@ pub(super) fn call_row(s: &AppUiState, t: &WhatsAppTheme, record: &CallRecord, s
                         .min_w(0.0)
                         .truncate(),
                 )
-                .child(
-                    text(timestamp)
-                        .font(typo::META)
-                        .color(if missed { t.danger } else { t.text_secondary }),
-                ),
+                .child(text(timestamp).font(typo::META).color(if missed {
+                    t.danger
+                } else {
+                    t.text_secondary
+                })),
         )
         .child(meta);
-    row().key(format!("call-row-{}", record.call_id))
+    row()
+        .key(format!("call-row-{}", record.call_id))
         .role("button")
         .label(name_for_label)
         .focusable(true)
@@ -157,11 +163,7 @@ pub(super) fn empty_sidebar(t: &WhatsAppTheme, title: &str, subtitle: &str) -> E
                 .fill(t.row_selected)
                 .child(icon(&CALLS_ICON, 22.0).color(t.accent)),
         )
-        .child(
-            text(title.to_owned())
-                .font(typo::HEADING)
-                .color(t.text),
-        )
+        .child(text(title.to_owned()).font(typo::HEADING).color(t.text))
         .child(
             text(subtitle.to_owned())
                 .font(typo::UI)
@@ -172,11 +174,7 @@ pub(super) fn empty_sidebar(t: &WhatsAppTheme, title: &str, subtitle: &str) -> E
         )
 }
 
-pub fn calls_sidebar_view(
-    s: &AppUiState,
-    t: &WhatsAppTheme,
-    cx: &mut Cx<AppUiState>,
-) -> El {
+pub fn calls_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) -> El {
     let scale = cx.env().scale;
     let k = &t.kit;
     let mut header = row()
@@ -222,11 +220,7 @@ pub fn calls_sidebar_view(
                 "Voice and video calls synced from your phone will appear here.",
             )
         } else {
-            empty_sidebar(
-                t,
-                "Loading calls…",
-                "Your call history will appear here.",
-            )
+            empty_sidebar(t, "Loading calls…", "Your call history will appear here.")
         }
     } else {
         let calls = s.filtered_calls();

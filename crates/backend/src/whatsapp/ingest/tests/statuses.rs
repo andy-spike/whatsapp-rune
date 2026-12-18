@@ -108,10 +108,7 @@ fn status_broadcast_ingests_statuses_without_creating_chats_and_handles_revoke_m
         video_status,
     );
     let active = rig.store.list_active_statuses(0).unwrap();
-    let image = active
-        .iter()
-        .find(|item| item.id.as_str() == "S2")
-        .unwrap();
+    let image = active.iter().find(|item| item.id.as_str() == "S2").unwrap();
     let StatusContent::Image { media, caption } = &image.content else {
         panic!("image status");
     };
@@ -121,12 +118,14 @@ fn status_broadcast_ingests_statuses_without_creating_chats_and_handles_revoke_m
     assert_eq!(media.height, Some(600));
     assert_eq!(media.remote_ref.as_deref(), Some("/direct/image"));
     assert_eq!(media.status, MediaStatus::NotDownloaded);
-    assert!(media.thumbnail_path.as_ref().is_some_and(|path| path.is_file()));
+    assert!(
+        media
+            .thumbnail_path
+            .as_ref()
+            .is_some_and(|path| path.is_file())
+    );
     assert_eq!(caption.as_deref(), Some("Sunset"));
-    let video = active
-        .iter()
-        .find(|item| item.id.as_str() == "S3")
-        .unwrap();
+    let video = active.iter().find(|item| item.id.as_str() == "S3").unwrap();
     let StatusContent::Video {
         media,
         caption,

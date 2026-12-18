@@ -143,8 +143,7 @@ impl VideoPlayback {
     }
 
     fn release_track(&mut self) {
-        if let TrackSlot::Loaded(mut track) =
-            std::mem::replace(&mut self.slot, TrackSlot::Empty)
+        if let TrackSlot::Loaded(mut track) = std::mem::replace(&mut self.slot, TrackSlot::Empty)
             && let VideoAudioTrack::File(path) =
                 std::mem::replace(&mut track.audio, VideoAudioTrack::None)
         {

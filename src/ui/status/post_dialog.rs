@@ -48,7 +48,8 @@ pub(super) fn text_status_editor(
         .clear_button()
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.status.status_post_dialog
+            s.status
+                .status_post_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.text_input)
         })
@@ -231,15 +232,11 @@ pub(super) fn media_status_editor(
         .fill(t.tok.card)
         .border(1.0, t.separator)
         .child(
-            icon(
-                if is_video {
-                    &VIDEO_ICON
-                } else {
-                    &IMAGE_ICON
-                },
-                26.0,
-            )
-            .color(if has_file { t.accent } else { t.text_secondary }),
+            icon(if is_video { &VIDEO_ICON } else { &IMAGE_ICON }, 26.0).color(if has_file {
+                t.accent
+            } else {
+                t.text_secondary
+            }),
         )
         .child(
             text(filename)
@@ -256,7 +253,8 @@ pub(super) fn media_status_editor(
         .label("Caption")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.status.status_post_dialog
+            s.status
+                .status_post_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.caption_input)
         })

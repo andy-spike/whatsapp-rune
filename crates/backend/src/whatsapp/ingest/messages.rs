@@ -132,7 +132,9 @@ pub fn sender_name(core: &Core, user: &str, from_me: bool, push_name: &str) -> S
     if from_me {
         return "You".to_owned();
     }
-    core.contact(user)
+    let canonical = core.canonical_str(user);
+    core.contact(&canonical)
+        .or_else(|| core.contact(user))
         .and_then(|c| c.name)
         .or_else(|| (!push_name.is_empty()).then(|| push_name.to_owned()))
         .unwrap_or_else(|| core.name_of(user))
@@ -235,10 +237,7 @@ pub fn ingest_new_message(
                 if saved.timestamp >= summary.last_message_ts {
                     set_last(summary, saved);
                 }
-                if !replacing_placeholder
-                    && (!recovered || recent_recovered)
-                    && !already_read
-                {
+                if !replacing_placeholder && (!recovered || recent_recovered) && !already_read {
                     summary.unread_count = summary.unread_count.saturating_add(1);
                 }
             }
@@ -301,10 +300,7 @@ pub fn announce_committed(core: &Core, batch: &[InboundMessage]) -> Vec<Signal> 
     let mut signals = Vec::new();
     for inbound in batch {
         if inbound.info.source.is_from_me
-            || !matches!(
-                convert::classify(&inbound.message),
-                Content::Message { .. }
-            )
+            || !matches!(convert::classify(&inbound.message), Content::Message { .. })
         {
             continue;
         }
@@ -403,14 +399,16 @@ pub fn undecryptable(core: &Core, event: &UndecryptableMessage) {
         None,
     );
     let from_me = author.from_me;
-    if let Some((saved, _)) = core.insert_message_with_chat(placeholder, None, false, |summary, saved| {
-        if saved.timestamp >= summary.last_message_ts {
-            set_last(summary, saved);
-        }
-        if !from_me {
-            summary.unread_count = summary.unread_count.saturating_add(1);
-        }
-    }) && info.source.chat.is_group()
+    if let Some((saved, _)) =
+        core.insert_message_with_chat(placeholder, None, false, |summary, saved| {
+            if saved.timestamp >= summary.last_message_ts {
+                set_last(summary, saved);
+            }
+            if !from_me {
+                summary.unread_count = summary.unread_count.saturating_add(1);
+            }
+        })
+        && info.source.chat.is_group()
         && !from_me
     {
         core.remember_wire_sender(&saved.chat_id, &saved.id, &info.source.sender);
@@ -421,10 +419,7 @@ pub fn status_message(core: &Core, inbound: &InboundMessage) {
     let info = &inbound.info;
     let source = &info.source;
     if let Content::Revoke { target } = convert::classify(&inbound.message) {
-        if core
-            .checked(core.store.delete_status(&MessageId::new(target)))
-            == Some(true)
-        {
+        if core.checked(core.store.delete_status(&MessageId::new(target))) == Some(true) {
             super::actions::load_statuses(core);
         }
         return;
@@ -442,7 +437,9 @@ pub fn status_message(core: &Core, inbound: &InboundMessage) {
     let (ts, _, _) = resolve_inbound_timestamp(inbound);
     let ts = if ts > 0 { ts } else { now() };
     if let Some(thumbnail) = convert::thumbnail(&inbound.message) {
-        let path = core.status_media_path(&id, "jpg").with_extension("thumb.jpg");
+        let path = core
+            .status_media_path(&id, "jpg")
+            .with_extension("thumb.jpg");
         if std::fs::create_dir_all(&core.media_dir)
             .and_then(|()| std::fs::write(&path, thumbnail))
             .is_ok()

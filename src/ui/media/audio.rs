@@ -141,26 +141,25 @@ pub(super) fn audio_card(
             .role("slider")
             .label("Seek audio")
             .cursor(rune::Cursor::Pointer)
-            .on_drag(move |s: &mut AppUiState, d: &mut rune::Drag, _tx: &mut Tx| {
-                if d.w <= 0.0 || matches!(d.phase, rune::Phase::Up) {
-                    return;
-                }
-                let fraction = (d.x / d.w).clamp(0.0, 1.0);
-                let target = (wave_chat.clone(), wave_id.clone());
-                if s.audio.is_playing_target(&target.0, &target.1) {
-                    s.seek_audio(fraction);
-                } else if s
-                    .message(&target.0, &target.1)
-                    .is_some_and(|m| {
+            .on_drag(
+                move |s: &mut AppUiState, d: &mut rune::Drag, _tx: &mut Tx| {
+                    if d.w <= 0.0 || matches!(d.phase, rune::Phase::Up) {
+                        return;
+                    }
+                    let fraction = (d.x / d.w).clamp(0.0, 1.0);
+                    let target = (wave_chat.clone(), wave_id.clone());
+                    if s.audio.is_playing_target(&target.0, &target.1) {
+                        s.seek_audio(fraction);
+                    } else if s.message(&target.0, &target.1).is_some_and(|m| {
                         m.kind
                             .media()
                             .is_some_and(|media| media.status == MediaStatus::Ready)
-                    })
-                {
-                    s.start_playback(target);
-                    s.seek_audio(fraction);
-                }
-            });
+                    }) {
+                        s.start_playback(target);
+                        s.seek_audio(fraction);
+                    }
+                },
+            );
     }
 
     let length = if is_active {
@@ -258,20 +257,23 @@ fn save_document_file(source: PathBuf, file_name: String, s: &mut AppUiState, tx
         file_name: Some(save_name),
         ..FileDialogOptions::default()
     };
-    tx.save_file(options, move |s: &mut AppUiState, result, _tx| match result {
-        Ok(Some(dest)) => {
-            if dest == source {
-                s.push_toast("Choose a different file name or folder", true);
-                return;
+    tx.save_file(
+        options,
+        move |s: &mut AppUiState, result, _tx| match result {
+            Ok(Some(dest)) => {
+                if dest == source {
+                    s.push_toast("Choose a different file name or folder", true);
+                    return;
+                }
+                match std::fs::copy(&source, &dest) {
+                    Ok(_) => s.push_toast("File saved", false),
+                    Err(error) => s.push_toast(format!("Couldn't save file: {error}"), true),
+                }
             }
-            match std::fs::copy(&source, &dest) {
-                Ok(_) => s.push_toast("File saved", false),
-                Err(error) => s.push_toast(format!("Couldn't save file: {error}"), true),
-            }
-        }
-        Ok(None) => {}
-        Err(error) => s.push_toast(format!("Couldn't save file: {error}"), true),
-    });
+            Ok(None) => {}
+            Err(error) => s.push_toast(format!("Couldn't save file: {error}"), true),
+        },
+    );
 }
 
 pub(super) fn document_card(
@@ -440,10 +442,12 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     )
     .on_press(|s: &mut AppUiState| end_recording(s, VoiceRecordingAction::Cancel));
 
-    let timer = text(format_duration(s.audio.recording.elapsed_secs.max(0.0) as u32))
-        .key("voice-time")
-        .font(TIMER)
-        .color(t.text);
+    let timer = text(format_duration(
+        s.audio.recording.elapsed_secs.max(0.0) as u32
+    ))
+    .key("voice-time")
+    .font(TIMER)
+    .color(t.text);
 
     let send = icon_disc(
         VOICE_SEND_KEY,

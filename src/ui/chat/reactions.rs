@@ -69,11 +69,7 @@ pub(super) fn reactions_row(
             .cursor(rune::Cursor::Pointer)
             .child(text(emoji.clone()).font(TextStyle::new(13.0, 400.0)))
             .on_press(move |s: &mut AppUiState| {
-                s.open_reaction_details(
-                    chat.clone(),
-                    message_id.clone(),
-                    Some(filter.clone()),
-                );
+                s.open_reaction_details(chat.clone(), message_id.clone(), Some(filter.clone()));
             });
         if count > 1 {
             pill = pill.child(text(count.to_string()).font(META).color(t.text_secondary));

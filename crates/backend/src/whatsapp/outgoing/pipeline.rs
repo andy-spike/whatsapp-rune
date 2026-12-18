@@ -30,19 +30,16 @@ pub fn step_delivery(
         (DeliveryPhase::Queued, DeliveryEvent::MessageMissing) => {
             (DeliveryPhase::Dismissed, vec![DeliveryEffect::ClearSending])
         }
-        (DeliveryPhase::Queued, DeliveryEvent::BeginSend) => {
-            (DeliveryPhase::Sending, Vec::new())
-        }
+        (DeliveryPhase::Queued, DeliveryEvent::BeginSend) => (DeliveryPhase::Sending, Vec::new()),
         (DeliveryPhase::Sending, DeliveryEvent::SendSucceeded) => (
             DeliveryPhase::Sent,
             vec![DeliveryEffect::ClearSending, DeliveryEffect::MarkSent],
         ),
         (DeliveryPhase::Sending, DeliveryEvent::SendFailed { error }) => (
-            DeliveryPhase::Failed { error: error.clone() },
-            vec![
-                DeliveryEffect::ClearSending,
-                DeliveryEffect::Fail { error },
-            ],
+            DeliveryPhase::Failed {
+                error: error.clone(),
+            },
+            vec![DeliveryEffect::ClearSending, DeliveryEffect::Fail { error }],
         ),
         (phase, _) => (phase, Vec::new()),
     }
@@ -72,10 +69,7 @@ pub enum UploadEffect {
     RawReady,
 }
 
-pub fn step_upload(
-    phase: UploadPhase,
-    event: UploadEvent,
-) -> (UploadPhase, Vec<UploadEffect>) {
+pub fn step_upload(phase: UploadPhase, event: UploadEvent) -> (UploadPhase, Vec<UploadEffect>) {
     match (phase, event) {
         (UploadPhase::Preparing, UploadEvent::UploadStarted) => {
             (UploadPhase::Uploading, Vec::new())

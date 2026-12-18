@@ -69,7 +69,9 @@ fn contains_mention(text: &str, label: &str) -> bool {
 pub fn label_mentions(input: &str, mentions: &[MentionLabel]) -> String {
     replace_mention_tokens(
         input,
-        mentions.iter().map(|m| (m.token.as_str(), m.label.as_str())),
+        mentions
+            .iter()
+            .map(|m| (m.token.as_str(), m.label.as_str())),
     )
 }
 
@@ -80,7 +82,11 @@ pub fn mention_query(text: &str, caret: usize) -> Option<(usize, &str)> {
     if query.chars().any(char::is_whitespace) || query.chars().count() > 40 {
         return None;
     }
-    if before[..at].chars().next_back().is_some_and(|c| !c.is_whitespace()) {
+    if before[..at]
+        .chars()
+        .next_back()
+        .is_some_and(|c| !c.is_whitespace())
+    {
         return None;
     }
     Some((at, query))
@@ -96,7 +102,8 @@ pub fn encode_mentions<T: Clone>(text: &str, picked: &[(String, String, T)]) -> 
         if label.is_empty() || !contains_mention(&encoded, label) {
             continue;
         }
-        encoded = replace_mention_tokens(&encoded, std::iter::once((label.as_str(), token.as_str())));
+        encoded =
+            replace_mention_tokens(&encoded, std::iter::once((label.as_str(), token.as_str())));
         if seen.insert(token.clone()) {
             used.push(value.clone());
         }

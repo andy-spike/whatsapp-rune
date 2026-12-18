@@ -86,8 +86,7 @@ impl DesktopNotifier {
 
     pub fn take_activation_token(&self) -> Option<String> {
         let mut state = lock(&self.activation_token);
-        let (next, token) =
-            transition_activation_token(state.clone(), ActivationTokenEvent::Take);
+        let (next, token) = transition_activation_token(state.clone(), ActivationTokenEvent::Take);
         *state = next;
         token
     }
@@ -122,9 +121,7 @@ impl DesktopNotifier {
         }
         let effects = {
             let mut posted = lock(&self.posted);
-            let current = posted
-                .remove(&payload.chat_id)
-                .unwrap_or_default();
+            let current = posted.remove(&payload.chat_id).unwrap_or_default();
             let (state, effects) =
                 transition_notification(current, NotificationEvent::Posted { id });
             if state != NotificationState::Empty {

@@ -84,6 +84,7 @@ impl Core {
         let chat = self.resolve_merged(&item.chat_id);
         lock(&self.deleted_chats).remove(&chat);
         item.chat_id = chat.clone();
+        self.canonicalize_message(&mut item);
         let mut summary = self
             .checked(self.store.get_chat(&chat))?
             .unwrap_or_else(|| self.blank_chat(&chat));
@@ -137,8 +138,7 @@ impl Core {
             if let Some(old_watermark) = eph.read_watermarks.remove(from) {
                 let entry = eph.read_watermarks.entry(into.clone()).or_default();
                 entry.inclusive_ts = entry.inclusive_ts.max(old_watermark.inclusive_ts);
-                entry.strict_before_ts =
-                    entry.strict_before_ts.max(old_watermark.strict_before_ts);
+                entry.strict_before_ts = entry.strict_before_ts.max(old_watermark.strict_before_ts);
             }
         }
         {
@@ -214,6 +214,9 @@ impl Core {
                 let has_more = messages.len() > 50;
                 if has_more {
                     messages.drain(..messages.len() - 50);
+                }
+                for message in &mut messages {
+                    self.canonicalize_message(message);
                 }
                 self.emit(BackendEvent::MessagesLoaded {
                     chat: into.clone(),
@@ -356,4 +359,3 @@ impl Core {
         message.sender_id.0.clone()
     }
 }
-

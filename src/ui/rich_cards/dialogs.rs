@@ -92,10 +92,7 @@ pub(super) fn submit_poll_dialog(s: &mut AppUiState) {
         return;
     }
     let correct_option = if dialog.is_quiz {
-        let Some(index) = dialog
-            .correct_option
-            .filter(|index| *index < options.len())
-        else {
+        let Some(index) = dialog.correct_option.filter(|index| *index < options.len()) else {
             s.push_toast("Pick the correct answer", true);
             return;
         };
@@ -140,7 +137,9 @@ pub(crate) fn parse_local_datetime(input: &str) -> Option<i64> {
         "%Y-%m-%d"
     };
     let datetime = jiff::civil::DateTime::strptime(pattern, normalized).ok()?;
-    let zoned = datetime.to_zoned_datetime(jiff::tz::TimeZone::system()).ok()?;
+    let zoned = datetime
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .ok()?;
     Some(zoned.timestamp().as_second())
 }
 

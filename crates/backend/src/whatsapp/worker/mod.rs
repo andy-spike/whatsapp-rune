@@ -1,3 +1,14 @@
+use super::WorkerConfig;
+use super::core::{ChatFlags, Core, LinkingEffect, LinkingEvent, lock};
+use super::ingest::{self, Signal};
+use super::voip::VoipManager;
+use super::{actions, outgoing};
+use super::{core, jid};
+use crate::bridge::{BackendEvent, OutgoingMediaKind, UiCommand, WorkerBridge};
+use crate::domain::{
+    AuthPrompt, ChatFilter, ChatId, ConnectionState, MessageCursor, MessageId, full_avatar_path,
+};
+use crate::storage::{ChatStore, StagedHistoryKey, StagedHistoryMeta};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -15,17 +26,6 @@ use whatsapp_rust::types::events::{Event, EventHandler, InboundMessage};
 use whatsapp_rust::wacore::store::device::{DevicePropsOverride, default_history_sync_config};
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::{HistorySyncDurabilityHook, HistorySyncKey, HistorySyncMetadata};
-use super::WorkerConfig;
-use super::core::{ChatFlags, Core, LinkingEvent, LinkingEffect, lock};
-use super::ingest::{self, Signal};
-use super::voip::VoipManager;
-use super::{actions, outgoing};
-use super::{core, jid};
-use crate::bridge::{BackendEvent, OutgoingMediaKind, UiCommand, WorkerBridge};
-use crate::domain::{
-    AuthPrompt, ChatFilter, ChatId, ConnectionState, MessageCursor, MessageId, full_avatar_path,
-};
-use crate::storage::{ChatStore, StagedHistoryKey, StagedHistoryMeta};
 
 const SYNC_IDLE: Duration = Duration::from_secs(20);
 const INITIAL_SYNC_IDLE: Duration = Duration::from_secs(45);
@@ -36,7 +36,6 @@ const AVATAR_CONCURRENCY: usize = 4;
 const DOWNLOAD_CONCURRENCY: usize = 3;
 const PRIORITY_CONCURRENCY: usize = 4;
 const AVATAR_BATCH_LIMIT: usize = 80;
-
 
 mod commands;
 mod durability;
@@ -84,7 +83,6 @@ struct Worker {
     open_chat: Option<ChatId>,
     voip: VoipManager,
 }
-
 
 pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bridge: WorkerBridge) {
     let core = Arc::new(Core::new(store, bridge.sink(), config.media_cache_dir));
@@ -176,7 +174,6 @@ pub(crate) fn backfill_media_sha256(core: &Core) {
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests;

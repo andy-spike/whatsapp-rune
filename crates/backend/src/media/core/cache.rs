@@ -59,9 +59,9 @@ fn never_prune(path: &Path) -> bool {
     name.ends_with(".thumb.jpg")
         || name.ends_with(".part")
         || name == super::stickers::STICKERS_FILE
-        || path.components().any(|c| {
-            c.as_os_str() == "avatars" || c.as_os_str() == super::stickers::STICKERS_DIR
-        })
+        || path
+            .components()
+            .any(|c| c.as_os_str() == "avatars" || c.as_os_str() == super::stickers::STICKERS_DIR)
 }
 
 pub fn prune_cache_paths(

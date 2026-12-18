@@ -58,9 +58,8 @@ fn privacy_scope_at(kind: PrivacySettingKind, index: usize) -> Option<PrivacySco
 }
 
 fn privacy_index(kind: PrivacySettingKind, scope: &PrivacyScope) -> Option<usize> {
-    (0..privacy_labels(kind).len()).find(|index| {
-        privacy_scope_at(kind, *index).as_ref() == Some(scope)
-    })
+    (0..privacy_labels(kind).len())
+        .find(|index| privacy_scope_at(kind, *index).as_ref() == Some(scope))
 }
 
 fn privacy_note(kind: PrivacySettingKind, scope: Option<&PrivacyScope>) -> Option<String> {
@@ -92,19 +91,17 @@ fn privacy_choice_row(
         .as_ref()
         .and_then(|scope| privacy_index(kind, scope));
     let labels = privacy_labels(kind);
-    let picker = el()
-        .key(format!("{key}-picker"))
-        .child(
-            SegmentedControl::new(labels, selected)
-                .label(title)
-                .fit()
-                .on_pick(move |s: &mut AppUiState, index: usize, _tx| {
-                    if let Some(scope) = privacy_scope_at(kind, index) {
-                        dispatch_privacy_scope(s, kind, scope);
-                    }
-                })
-                .build(&t.kit),
-        );
+    let picker = el().key(format!("{key}-picker")).child(
+        SegmentedControl::new(labels, selected)
+            .label(title)
+            .fit()
+            .on_pick(move |s: &mut AppUiState, index: usize, _tx| {
+                if let Some(scope) = privacy_scope_at(kind, index) {
+                    dispatch_privacy_scope(s, kind, scope);
+                }
+            })
+            .build(&t.kit),
+    );
     let mut container = col().w_full().gap(6.0).child(
         row()
             .key(key)
@@ -121,7 +118,11 @@ fn privacy_choice_row(
 }
 
 fn privacy_read_receipts_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let current = s.settings_ui.privacy.scope(PrivacySettingKind::ReadReceipts).cloned();
+    let current = s
+        .settings_ui
+        .privacy
+        .scope(PrivacySettingKind::ReadReceipts)
+        .cloned();
     let on = !matches!(current, Some(PrivacyScope::Nobody));
     let mut container = col().w_full().gap(6.0).child(setting_row(
         t,
@@ -129,7 +130,11 @@ fn privacy_read_receipts_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
         "Read receipts",
         Some("Let others see when you've read their messages"),
         Toggle::new(on).on_toggle(|s: &mut AppUiState| {
-            let current = s.settings_ui.privacy.scope(PrivacySettingKind::ReadReceipts).cloned();
+            let current = s
+                .settings_ui
+                .privacy
+                .scope(PrivacySettingKind::ReadReceipts)
+                .cloned();
             let next = if matches!(current, Some(PrivacyScope::Nobody)) {
                 PrivacyScope::Everyone
             } else {
@@ -148,19 +153,17 @@ fn disappearing_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let selected = DISAPPEARING_SECS
         .iter()
         .position(|secs| *secs == s.settings_ui.privacy.default_disappearing_secs);
-    let picker = el()
-        .key("set-disappearing-picker")
-        .child(
-            SegmentedControl::new(DISAPPEARING_LABELS, selected)
-                .label("Default disappearing messages")
-                .fit()
-                .on_pick(|s: &mut AppUiState, index: usize, _tx| {
-                    if let Some(secs) = DISAPPEARING_SECS.get(index).copied() {
-                        let _ = s.settings_step(SettingsEvent::SetDefaultDisappearingSecs(secs));
-                    }
-                })
-                .build(&t.kit),
-        );
+    let picker = el().key("set-disappearing-picker").child(
+        SegmentedControl::new(DISAPPEARING_LABELS, selected)
+            .label("Default disappearing messages")
+            .fit()
+            .on_pick(|s: &mut AppUiState, index: usize, _tx| {
+                if let Some(secs) = DISAPPEARING_SECS.get(index).copied() {
+                    let _ = s.settings_step(SettingsEvent::SetDefaultDisappearingSecs(secs));
+                }
+            })
+            .build(&t.kit),
+    );
     row()
         .key("set-disappearing")
         .w_full()
@@ -301,7 +304,12 @@ fn blocked_label(s: &AppUiState, user: &UserId) -> String {
     if let Some(contact) = s.contacts.items.get(user) {
         return contact.display_name();
     }
-    if let Some(chat) = s.chat_list.chats.iter().find(|chat| chat.id.as_str() == user.as_str()) {
+    if let Some(chat) = s
+        .chat_list
+        .chats
+        .iter()
+        .find(|chat| chat.id.as_str() == user.as_str())
+    {
         return chat.title.clone();
     }
     match user.as_str().split_once('@') {
@@ -318,16 +326,12 @@ fn blocked_contacts(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .to_lowercase()
             .cmp(&blocked_label(s, b).to_lowercase())
     });
-    let mut header = row()
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .child(
-            text("Blocked contacts")
-                .font(HEADING)
-                .color(t.text_secondary)
-                .grow(1.0),
-        );
+    let mut header = row().w_full().center_y().gap(8.0).child(
+        text("Blocked contacts")
+            .font(HEADING)
+            .color(t.text_secondary)
+            .grow(1.0),
+    );
     if loaded {
         let count_text = match users.len() {
             0 => "Nobody is blocked".to_owned(),
@@ -381,12 +385,15 @@ fn blocked_contacts(s: &AppUiState, t: &WhatsAppTheme) -> El {
                         .truncate(),
                 )
                 .child(
-                    el().key(format!("blocklist-unblock-{}", user.as_str())).child(
-                        Button::new("Unblock")
-                            .variant(ButtonVariant::Ghost)
-                            .on_press(move |s: &mut AppUiState| s.unblock_contact(target.clone()))
-                            .build(&t.kit),
-                    ),
+                    el().key(format!("blocklist-unblock-{}", user.as_str()))
+                        .child(
+                            Button::new("Unblock")
+                                .variant(ButtonVariant::Ghost)
+                                .on_press(move |s: &mut AppUiState| {
+                                    s.unblock_contact(target.clone())
+                                })
+                                .build(&t.kit),
+                        ),
                 ),
         );
     }

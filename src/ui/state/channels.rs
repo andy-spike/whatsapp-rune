@@ -91,7 +91,8 @@ impl AppUiState {
     }
 
     pub fn channel_oldest_server_id(&self, channel: &ChatId) -> Option<u64> {
-        self.channels.channel_posts
+        self.channels
+            .channel_posts
             .get(channel)
             .and_then(|posts| posts.iter().map(|post| post.server_id).min())
     }
@@ -102,14 +103,21 @@ impl AppUiState {
     }
 
     pub fn set_channel_muted_local(&mut self, channel: &ChatId, muted: bool) {
-        if let Some(summary) = self.channels.items.iter_mut().find(|summary| &summary.id == channel) {
+        if let Some(summary) = self
+            .channels
+            .items
+            .iter_mut()
+            .find(|summary| &summary.id == channel)
+        {
             summary.muted = muted;
         }
     }
 
     pub fn toggle_channel_reaction(&mut self, channel: ChatId, server_id: u64, emoji: &str) {
         let mut outgoing = emoji.to_owned();
-        if let Some(post) = self.channels.channel_posts
+        if let Some(post) = self
+            .channels
+            .channel_posts
             .get_mut(&channel)
             .and_then(|posts| posts.iter_mut().find(|post| post.server_id == server_id))
         {
@@ -154,7 +162,9 @@ impl AppUiState {
         server_id: u64,
         option_names: Vec<String>,
     ) {
-        if let Some(post) = self.channels.channel_posts
+        if let Some(post) = self
+            .channels
+            .channel_posts
             .get_mut(&channel)
             .and_then(|posts| posts.iter_mut().find(|post| post.server_id == server_id))
             && let ChannelPostKind::Poll {
@@ -180,7 +190,6 @@ impl AppUiState {
         });
     }
 }
-
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChannelFeedPhase {

@@ -14,8 +14,8 @@ use crate::domain::{ChatId, MediaMeta, MediaStatus, MessageId, MessageItem, Mess
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{
     DOCUMENT_ICON, DOWNLOAD_ICON, EXPAND_ICON, IMAGE_ICON, MESSAGE_TEXT, MentionLabel, PAUSE_ICON,
-    PLAY_ICON, RETRY_ICON, SEND_ICON, SPEAKER_ICON, SPEAKER_MUTE_ICON, VIDEO_ICON,
-    format_duration, format_file_size,
+    PLAY_ICON, RETRY_ICON, SEND_ICON, SPEAKER_ICON, SPEAKER_MUTE_ICON, VIDEO_ICON, format_duration,
+    format_file_size,
 };
 use crate::ui::state::{
     AppUiState, AudioEvent, LightboxPreview, LightboxState, VideoLightboxState,
@@ -89,13 +89,7 @@ pub fn rich_media_body_scaled(
             } else {
                 image_frame(msg, s, t, media, caption, scale, img_max)
             };
-            with_caption(
-                t,
-                body,
-                caption,
-                &mention_labels(s, msg),
-                img_max,
-            )
+            with_caption(t, body, caption, &mention_labels(s, msg), img_max)
         }
         MessageKind::Video {
             media,
@@ -108,13 +102,7 @@ pub fn rich_media_body_scaled(
             } else {
                 video_frame(msg, s, t, media, *duration_secs, scale, img_max)
             };
-            with_caption(
-                t,
-                body,
-                caption,
-                &mention_labels(s, msg),
-                img_max,
-            )
+            with_caption(t, body, caption, &mention_labels(s, msg), img_max)
         }
         MessageKind::Audio {
             media,
@@ -145,18 +133,10 @@ pub fn rich_media_body_scaled(
         MessageKind::Text(body) | MessageKind::System(body) => {
             formatted_body(t, body, &mention_labels(s, msg))
         }
-        MessageKind::Poll { .. } => {
-            crate::ui::rich_cards::poll_card(msg, s, t, card_w)
-        }
-        MessageKind::Event { .. } => {
-            crate::ui::rich_cards::event_card(msg, s, t, card_w)
-        }
-        MessageKind::Location { .. } => {
-            crate::ui::rich_cards::location_card(msg, s, t, card_w)
-        }
-        MessageKind::ContactCard { .. } => {
-            crate::ui::rich_cards::contact_card(msg, s, t, card_w)
-        }
+        MessageKind::Poll { .. } => crate::ui::rich_cards::poll_card(msg, s, t, card_w),
+        MessageKind::Event { .. } => crate::ui::rich_cards::event_card(msg, s, t, card_w),
+        MessageKind::Location { .. } => crate::ui::rich_cards::location_card(msg, s, t, card_w),
+        MessageKind::ContactCard { .. } => crate::ui::rich_cards::contact_card(msg, s, t, card_w),
         MessageKind::GroupInvite { .. } => {
             crate::ui::rich_cards::group_invite_card(msg, s, t, card_w)
         }

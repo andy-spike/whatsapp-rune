@@ -362,9 +362,9 @@ pub fn is_custom_label_action(
     action: &whatsapp_rust::prelude::wa::sync_action_value::LabelEditAction,
 ) -> bool {
     match action.r#type {
-        Some(whatsapp_rust::prelude::wa::sync_action_value::label_edit_action::ListType::CUSTOM) => {
-            true
-        }
+        Some(
+            whatsapp_rust::prelude::wa::sync_action_value::label_edit_action::ListType::CUSTOM,
+        ) => true,
         Some(whatsapp_rust::prelude::wa::sync_action_value::label_edit_action::ListType::NONE) => {
             action.predefined_id.is_none()
         }

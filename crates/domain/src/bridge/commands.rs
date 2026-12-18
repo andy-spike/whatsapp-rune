@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
 use crate::domain::{
-    AppSettings, ChatFilter, ChatId, EventRsvpStatus, GroupParticipantAction, Mention, MessageCursor,
-    MessageId, OutgoingMediaKind, PresenceState, PrivacyScope, PrivacySettingKind, SearchMediaFilter,
-    UserId,
+    AppSettings, ChatFilter, ChatId, EventRsvpStatus, GroupParticipantAction, Mention,
+    MessageCursor, MessageId, OutgoingMediaKind, PresenceState, PrivacyScope, PrivacySettingKind,
+    SearchMediaFilter, UserId,
 };
 
 #[derive(Clone, Debug, PartialEq)]

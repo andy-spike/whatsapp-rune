@@ -98,9 +98,7 @@ fn ingests_pins_keeps_ephemeral_view_once_and_link_previews() {
         wa::Message::text_with_context("disappearing", context),
     );
     assert_eq!(
-        rig.stored(ANA, "EPH2")
-            .unwrap()
-            .ephemeral_expiration,
+        rig.stored(ANA, "EPH2").unwrap().ephemeral_expiration,
         86_400
     );
 

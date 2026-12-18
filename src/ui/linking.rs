@@ -85,7 +85,11 @@ fn brand(t: &WhatsAppTheme) -> El {
                 .radius(14.0)
                 .center()
                 .fill(t.accent)
-                .child(text("W").font(TextStyle::new(15.0, 800.0)).color(t.on_accent)),
+                .child(
+                    text("W")
+                        .font(TextStyle::new(15.0, 800.0))
+                        .color(t.on_accent),
+                ),
         )
         .child(
             text("WhatsApp")
@@ -171,7 +175,9 @@ fn qr_mode(s: &AppUiState, t: &WhatsAppTheme) -> El {
             None => error_panel("Couldn't draw the QR code.", t),
         },
         AuthPrompt::Error(message) => error_panel(message, t),
-        AuthPrompt::None | AuthPrompt::PairingCode { .. } => waiting_panel(&s.session.connection, t),
+        AuthPrompt::None | AuthPrompt::PairingCode { .. } => {
+            waiting_panel(&s.session.connection, t)
+        }
     };
     col()
         .key("qr-mode")
@@ -239,7 +245,9 @@ fn waiting_panel(connection: &ConnectionState, t: &WhatsAppTheme) -> El {
             el().key("qr-retry").child(
                 Button::new("Try again")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut AppUiState| { s.session_step(SessionEvent::Connect); })
+                    .on_press(|s: &mut AppUiState| {
+                        s.session_step(SessionEvent::Connect);
+                    })
                     .build(&t.kit),
             ),
         )
@@ -274,7 +282,11 @@ fn error_panel(message: &str, t: &WhatsAppTheme) -> El {
 }
 
 pub fn normalize_phone(input: &str) -> String {
-    input.chars().filter(char::is_ascii_digit).take(15).collect()
+    input
+        .chars()
+        .filter(char::is_ascii_digit)
+        .take(15)
+        .collect()
 }
 
 pub fn sanitize_phone_input(input: &str) -> String {
@@ -349,11 +361,14 @@ fn pairing_code_panel(s: &AppUiState, code: &str, t: &WhatsAppTheme) -> El {
         )
         .child(pairing_code_tiles(code, t))
         .child(
-            text(format!("Linking +{}", normalize_phone(&s.session.phone_input.text)))
-                .font(typo::UI)
-                .color(t.text_secondary)
-                .w_full()
-                .truncate(),
+            text(format!(
+                "Linking +{}",
+                normalize_phone(&s.session.phone_input.text)
+            ))
+            .font(typo::UI)
+            .color(t.text_secondary)
+            .w_full()
+            .truncate(),
         )
 }
 
@@ -363,7 +378,11 @@ fn phone_entry_panel(s: &AppUiState, auth: &AuthPrompt, t: &WhatsAppTheme) -> El
     let input = TextInput::new(&s.session.phone_input)
         .placeholder("Country code and number")
         .label("Phone number")
-        .leading(text("+").font(TextStyle::new(15.0, 500.0)).color(t.text_secondary))
+        .leading(
+            text("+")
+                .font(TextStyle::new(15.0, 500.0))
+                .color(t.text_secondary),
+        )
         .large()
         .width(None)
         .invalid(matches!(auth, AuthPrompt::Error(_)))

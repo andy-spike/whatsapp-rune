@@ -10,7 +10,9 @@ pub async fn sync_link_previews(client: Arc<Client>, disabled: bool) {
     }
 }
 
-pub fn privacy_category(kind: PrivacySettingKind) -> whatsapp_rust::privacy_settings::PrivacyCategory {
+pub fn privacy_category(
+    kind: PrivacySettingKind,
+) -> whatsapp_rust::privacy_settings::PrivacyCategory {
     use whatsapp_rust::privacy_settings::PrivacyCategory;
     match kind {
         PrivacySettingKind::LastSeen => PrivacyCategory::Last,
@@ -25,7 +27,9 @@ pub fn privacy_category(kind: PrivacySettingKind) -> whatsapp_rust::privacy_sett
     }
 }
 
-pub fn privacy_kind(category: &whatsapp_rust::privacy_settings::PrivacyCategory) -> Option<PrivacySettingKind> {
+pub fn privacy_kind(
+    category: &whatsapp_rust::privacy_settings::PrivacyCategory,
+) -> Option<PrivacySettingKind> {
     use whatsapp_rust::privacy_settings::PrivacyCategory;
     match category {
         PrivacyCategory::Last => Some(PrivacySettingKind::LastSeen),

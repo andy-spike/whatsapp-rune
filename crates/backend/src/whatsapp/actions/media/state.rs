@@ -31,12 +31,20 @@ pub enum DownloadEvent {
         oversize: bool,
     },
     PrimarySucceeded,
-    PrimaryFailed { failure: DownloadFailure },
+    PrimaryFailed {
+        failure: DownloadFailure,
+    },
     RecoverySucceeded,
-    RecoveryFailed { failure: DownloadFailure },
+    RecoveryFailed {
+        failure: DownloadFailure,
+    },
     SoundSucceeded,
-    Finished { sticker: bool },
-    Failed { failure: DownloadFailure },
+    Finished {
+        sticker: bool,
+    },
+    Failed {
+        failure: DownloadFailure,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,7 +174,10 @@ pub fn step_download(
             if files_present || already_downloading || oversize {
                 (DownloadPhase::Idle, Vec::new())
             } else {
-                (DownloadPhase::Downloading, vec![DownloadEffect::MarkDownloading])
+                (
+                    DownloadPhase::Downloading,
+                    vec![DownloadEffect::MarkDownloading],
+                )
             }
         }
         (
@@ -181,7 +192,10 @@ pub fn step_download(
             } else if oversize {
                 (DownloadPhase::Skipped, Vec::new())
             } else {
-                (DownloadPhase::Downloading, vec![DownloadEffect::MarkDownloading])
+                (
+                    DownloadPhase::Downloading,
+                    vec![DownloadEffect::MarkDownloading],
+                )
             }
         }
         (DownloadPhase::Downloading, DownloadEvent::PrimarySucceeded) => {
@@ -206,9 +220,7 @@ pub fn step_download(
             (DownloadPhase::Finishing, Vec::new())
         }
         (
-            DownloadPhase::Downloading
-            | DownloadPhase::FetchingSound
-            | DownloadPhase::Finishing,
+            DownloadPhase::Downloading | DownloadPhase::FetchingSound | DownloadPhase::Finishing,
             DownloadEvent::Finished { sticker },
         ) => {
             let mut effects = vec![DownloadEffect::MarkReady];
@@ -307,8 +319,7 @@ mod tests {
         assert_eq!(phase, DownloadPhase::FetchingSound);
         let (phase, _) = step_download(phase, DownloadEvent::SoundSucceeded);
         assert_eq!(phase, DownloadPhase::Finishing);
-        let (phase, effects) =
-            step_download(phase, DownloadEvent::Finished { sticker: true });
+        let (phase, effects) = step_download(phase, DownloadEvent::Finished { sticker: true });
         assert_eq!(phase, DownloadPhase::Ready);
         assert_eq!(
             effects,
@@ -439,8 +450,12 @@ mod tests {
             DownloadFailure::Transient("Couldn't download".into())
         );
         for failure in [
-            classify_primary_error("every media host failed: MediaFailure { media_validation: true }"),
-            classify_download_error("every media host failed: MediaFailure { media_validation: true }"),
+            classify_primary_error(
+                "every media host failed: MediaFailure { media_validation: true }",
+            ),
+            classify_download_error(
+                "every media host failed: MediaFailure { media_validation: true }",
+            ),
         ] {
             if let DownloadFailure::Transient(message) = failure {
                 assert!(!message.contains("MediaFailure {"));
@@ -455,8 +470,12 @@ mod tests {
             DownloadFailure::Transient("Couldn't download".into())
         );
         assert!(!is_recoverable_error(NOT_CONNECTED));
-        assert!(!is_recoverable_error("local media writer failed: Permission denied"));
+        assert!(!is_recoverable_error(
+            "local media writer failed: Permission denied"
+        ));
         assert!(is_recoverable_error("MissingDirectPath"));
-        assert!(is_recoverable_error("every media host failed: MediaFailure { http_status: Some(410) }"));
+        assert!(is_recoverable_error(
+            "every media host failed: MediaFailure { http_status: Some(410) }"
+        ));
     }
 }

@@ -239,12 +239,12 @@ impl MessageKind {
 
     pub fn quote_thumbnail(&self) -> Option<PathBuf> {
         match self {
-            Self::Image { media, .. }
-            | Self::Video { media, .. }
-            | Self::Sticker { media, .. } => media
-                .thumbnail_path
-                .clone()
-                .or_else(|| media.local_path.clone()),
+            Self::Image { media, .. } | Self::Video { media, .. } | Self::Sticker { media, .. } => {
+                media
+                    .thumbnail_path
+                    .clone()
+                    .or_else(|| media.local_path.clone())
+            }
             Self::Document { media, .. } => media.thumbnail_path.clone(),
             _ => None,
         }
@@ -286,11 +286,16 @@ impl MessageKind {
                 location_address,
                 ..
             } => {
-                let parts = [Some(name.clone()), description.clone(), location_name.clone(), location_address.clone()]
-                    .into_iter()
-                    .flatten()
-                    .filter(|part| !part.trim().is_empty())
-                    .collect::<Vec<_>>();
+                let parts = [
+                    Some(name.clone()),
+                    description.clone(),
+                    location_name.clone(),
+                    location_address.clone(),
+                ]
+                .into_iter()
+                .flatten()
+                .filter(|part| !part.trim().is_empty())
+                .collect::<Vec<_>>();
                 (!parts.is_empty()).then(|| parts.join("\n"))
             }
             Self::Location { name, address, .. } => {
@@ -318,7 +323,9 @@ impl MessageKind {
                 (!parts.is_empty()).then(|| parts.join("\n"))
             }
             Self::GroupInvite {
-                group_name, caption, ..
+                group_name,
+                caption,
+                ..
             } => {
                 let parts = [Some(group_name.clone()), caption.clone()]
                     .into_iter()
@@ -327,10 +334,7 @@ impl MessageKind {
                     .collect::<Vec<_>>();
                 (!parts.is_empty()).then(|| parts.join("\n"))
             }
-            Self::Audio { .. }
-            | Self::Sticker { .. }
-            | Self::System(_)
-            | Self::Unavailable => None,
+            Self::Audio { .. } | Self::Sticker { .. } | Self::System(_) | Self::Unavailable => None,
         }
     }
 

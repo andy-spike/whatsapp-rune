@@ -36,7 +36,8 @@ pub(super) fn join_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         .clear_button()
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.channels.channel_join_dialog
+            s.channels
+                .channel_join_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.input)
         })
@@ -111,7 +112,8 @@ pub(super) fn channel_editor_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &
         .label("Channel name")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.channels.channel_editor_dialog
+            s.channels
+                .channel_editor_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.name)
         })
@@ -123,7 +125,8 @@ pub(super) fn channel_editor_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &
         .label("Description")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.channels.channel_editor_dialog
+            s.channels
+                .channel_editor_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.description)
         })
@@ -151,12 +154,16 @@ pub(super) fn channel_editor_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &
                 .key("channel-editor-cancel"),
         )
         .child(
-            Button::new(if editing { "Save changes" } else { "Create channel" })
-                .variant(ButtonVariant::Submit)
-                .disabled(!can_save)
-                .on_press(submit_channel_editor)
-                .build(k)
-                .key("channel-editor-submit"),
+            Button::new(if editing {
+                "Save changes"
+            } else {
+                "Create channel"
+            })
+            .variant(ButtonVariant::Submit)
+            .disabled(!can_save)
+            .on_press(submit_channel_editor)
+            .build(k)
+            .key("channel-editor-submit"),
         );
     Dialog::new(
         "channel-editor",
@@ -186,7 +193,8 @@ pub(super) fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         .label("Question")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.channels.channel_poll_dialog
+            s.channels
+                .channel_poll_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.question)
         })
@@ -201,7 +209,8 @@ pub(super) fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
             .text_style(typo::BODY)
             .width(None)
             .on_edit_opt(move |s: &mut AppUiState| {
-                s.channels.channel_poll_dialog
+                s.channels
+                    .channel_poll_dialog
                     .as_mut()
                     .and_then(|dialog| dialog.options.get_mut(index))
             })
@@ -307,7 +316,11 @@ pub(super) fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         .build(k, layer);
 }
 
-pub(super) fn confirm_leave_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+pub(super) fn confirm_leave_channel_overlay(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    layer: &mut Vec<El>,
+) {
     let Some(channel) = s.channels.confirm_leave_channel.as_ref() else {
         return;
     };
@@ -351,7 +364,11 @@ pub(super) fn confirm_leave_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, l
         .build(k, layer);
 }
 
-pub(super) fn confirm_delete_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+pub(super) fn confirm_delete_channel_overlay(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    layer: &mut Vec<El>,
+) {
     let Some(channel) = s.channels.confirm_delete_channel.as_ref() else {
         return;
     };
@@ -409,18 +426,14 @@ pub(super) fn channel_info_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
     };
     let k = &t.kit;
     let initials = initials_of(&channel.name);
-    let mut name_row = row()
-        .w_full()
-        .gap(6.0)
-        .center_y()
-        .child(
-            text(channel.name.clone())
-                .font(typo::HEADING)
-                .color(t.text)
-                .shrink()
-                .min_w(0.0)
-                .truncate(),
-        );
+    let mut name_row = row().w_full().gap(6.0).center_y().child(
+        text(channel.name.clone())
+            .font(typo::HEADING)
+            .color(t.text)
+            .shrink()
+            .min_w(0.0)
+            .truncate(),
+    );
     if channel.verified {
         name_row = name_row.child(icon(&VERIFIED_ICON, 16.0).color(t.accent));
     }
@@ -455,28 +468,24 @@ pub(super) fn channel_info_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         .clone()
         .filter(|description| !description.trim().is_empty())
         .unwrap_or_else(|| "No description".to_owned());
-    let mut body = col()
-        .w_full()
-        .gap(14.0)
-        .child(header)
-        .child(
-            col()
-                .w_full()
-                .gap(4.0)
-                .child(
-                    text("Description")
-                        .font(typo::CAPTION_STRONG)
-                        .color(t.text_secondary),
-                )
-                .child(
-                    text(description)
-                        .key("channel-info-description")
-                        .font(typo::BODY)
-                        .color(t.text)
-                        .wrap()
-                        .w_full(),
-                ),
-        );
+    let mut body = col().w_full().gap(14.0).child(header).child(
+        col()
+            .w_full()
+            .gap(4.0)
+            .child(
+                text("Description")
+                    .font(typo::CAPTION_STRONG)
+                    .color(t.text_secondary),
+            )
+            .child(
+                text(description)
+                    .key("channel-info-description")
+                    .font(typo::BODY)
+                    .color(t.text)
+                    .wrap()
+                    .w_full(),
+            ),
+    );
     if let Some(link) = channel.invite_link() {
         let copy_link = link.clone();
         body = body.child(
@@ -494,8 +503,7 @@ pub(super) fn channel_info_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                         .gap(8.0)
                         .center_y()
                         .child(
-                            el()
-                                .grow(1.0)
+                            el().grow(1.0)
                                 .shrink()
                                 .min_w(0.0)
                                 .px(10.0)
@@ -523,16 +531,13 @@ pub(super) fn channel_info_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                 ),
         );
     }
-    let footer = row()
-        .w_full()
-        .justify_end()
-        .child(
-            Button::new("Close")
-                .variant(ButtonVariant::Ghost)
-                .on_press(close_channel_info)
-                .build(k)
-                .key("channel-info-close"),
-        );
+    let footer = row().w_full().justify_end().child(
+        Button::new("Close")
+            .variant(ButtonVariant::Ghost)
+            .on_press(close_channel_info)
+            .build(k)
+            .key("channel-info-close"),
+    );
     Dialog::new("channel-info", "Channel info")
         .open(true)
         .width(460.0)

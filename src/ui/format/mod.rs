@@ -19,6 +19,6 @@ pub use mentions::{
 pub use phone::phone_display;
 pub use render::render_formatted_text;
 pub use time::{
-    format_chat_timestamp, format_date_divider, format_duration, format_file_size, format_last_seen,
-    format_time, local_day_start, now_ts, parse_date_input, same_local_day,
+    format_chat_timestamp, format_date_divider, format_duration, format_file_size,
+    format_last_seen, format_time, local_day_start, now_ts, parse_date_input, same_local_day,
 };

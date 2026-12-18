@@ -262,7 +262,10 @@ fn parses_extended_text_link_previews() {
     let parsed = link_preview(&message).unwrap();
     assert_eq!(parsed.preview.url, "https://example.com");
     assert_eq!(parsed.preview.title.as_deref(), Some("Example"));
-    assert_eq!(parsed.preview.description.as_deref(), Some("An example page"));
+    assert_eq!(
+        parsed.preview.description.as_deref(),
+        Some("An example page")
+    );
     assert_eq!(parsed.thumbnail, Some(vec![9, 8, 7]));
     assert_eq!(link_preview(&wa::Message::text("plain")), None);
 }
@@ -358,6 +361,7 @@ fn redacts_and_suppresses_notifications() {
         avatar_path: None,
         initials: "A".into(),
         last_message_preview: String::new(),
+        last_mentions: Vec::new(),
         last_sender: None,
         last_media: None,
         last_message_ts: 0,

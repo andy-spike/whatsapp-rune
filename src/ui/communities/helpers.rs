@@ -1,7 +1,11 @@
 use super::*;
 
-pub(super) fn community_subgroups(s: &AppUiState, community: &CommunitySummary) -> Vec<CommunitySubgroup> {
-    s.communities.community_subgroups
+pub(super) fn community_subgroups(
+    s: &AppUiState,
+    community: &CommunitySummary,
+) -> Vec<CommunitySubgroup> {
+    s.communities
+        .community_subgroups
         .get(&community.id)
         .cloned()
         .unwrap_or_else(|| community.subgroups.clone())
@@ -11,7 +15,8 @@ pub(super) fn linked_subgroup_ids(s: &AppUiState, community: &ChatId) -> Vec<Cha
     if let Some(list) = s.communities.community_subgroups.get(community) {
         return list.iter().map(|subgroup| subgroup.id.clone()).collect();
     }
-    s.communities.items
+    s.communities
+        .items
         .iter()
         .find(|summary| &summary.id == community)
         .map(|summary| {
@@ -24,16 +29,27 @@ pub(super) fn linked_subgroup_ids(s: &AppUiState, community: &ChatId) -> Vec<Cha
         .unwrap_or_default()
 }
 
-pub(super) fn link_candidates<'a>(s: &'a AppUiState, community: &ChatId) -> Vec<&'a crate::domain::ChatSummary> {
+pub(super) fn link_candidates<'a>(
+    s: &'a AppUiState,
+    community: &ChatId,
+) -> Vec<&'a crate::domain::ChatSummary> {
     let linked = linked_subgroup_ids(s, community);
-    let mut candidates: Vec<&crate::domain::ChatSummary> = s.chat_list.chats
+    let mut candidates: Vec<&crate::domain::ChatSummary> = s
+        .chat_list
+        .chats
         .iter()
         .filter(|chat| chat.kind == ChatKind::Group)
         .filter(|chat| &chat.id != community)
         .filter(|chat| !linked.contains(&chat.id))
-        .filter(|chat| !s.communities.items.iter().any(|summary| summary.id == chat.id))
         .filter(|chat| {
-            s.groups.group_info
+            !s.communities
+                .items
+                .iter()
+                .any(|summary| summary.id == chat.id)
+        })
+        .filter(|chat| {
+            s.groups
+                .group_info
                 .get(&chat.id)
                 .is_none_or(|group| group_admin::is_group_admin(s, group))
         })

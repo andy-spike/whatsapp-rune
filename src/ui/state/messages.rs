@@ -89,7 +89,9 @@ impl AppUiState {
 
     pub fn request_jump_to_date(&mut self, chat: ChatId, timestamp: i64) {
         self.chat.pending_jump.step(PendingJumpEvent::ClearAround);
-        self.chat.pending_jump.step(PendingJumpEvent::DateJump { chat: chat.clone() });
+        self.chat
+            .pending_jump
+            .step(PendingJumpEvent::DateJump { chat: chat.clone() });
         self.clear_scroll_bottom();
         self.search.chat_search.date_popover = DateJumpPhase::Closed;
         self.search.chat_search.date_input = TextEdit::default();
@@ -116,18 +118,24 @@ impl AppUiState {
     }
 
     pub fn message(&self, chat_id: &ChatId, id: &MessageId) -> Option<&MessageItem> {
-        self.chat.messages.get(chat_id)?.iter().find(|m| &m.id == id)
+        self.chat
+            .messages
+            .get(chat_id)?
+            .iter()
+            .find(|m| &m.id == id)
     }
 
     pub fn message_mut(&mut self, chat_id: &ChatId, id: &MessageId) -> Option<&mut MessageItem> {
-        self.chat.messages
+        self.chat
+            .messages
             .get_mut(chat_id)?
             .iter_mut()
             .find(|m| &m.id == id)
     }
 
     pub fn active_messages(&self) -> &[MessageItem] {
-        self.chat.active_chat
+        self.chat
+            .active_chat
             .id()
             .and_then(|id| self.chat.messages.get(id))
             .map(Vec::as_slice)
@@ -154,7 +162,9 @@ impl AppUiState {
         if self.chat.has_more.get(chat_id).copied() == Some(false) {
             return;
         }
-        let before = self.chat.messages
+        let before = self
+            .chat
+            .messages
             .get(chat_id)
             .and_then(|list| list.first())
             .map(MessageItem::cursor);
@@ -173,7 +183,9 @@ impl AppUiState {
         {
             return;
         }
-        let Some(oldest) = self.chat.messages
+        let Some(oldest) = self
+            .chat
+            .messages
             .get(chat_id)
             .and_then(|list| list.first())
             .map(|m| (m.id.clone(), m.outgoing, m.timestamp))
@@ -240,8 +252,7 @@ impl AppUiState {
             && !is_older_page
             && self.runtime.window.is_focused()
             && self.runtime.window.is_visible()
-            && (self.chat.timeline.is_at_bottom()
-                || self.chat.requests.scroll_bottom.is_pending())
+            && (self.chat.timeline.is_at_bottom() || self.chat.requests.scroll_bottom.is_pending())
         {
             let effect = self.chat.timeline.step(TimelineEvent::MarkAtBottom);
             self.apply_effect(effect);
@@ -267,11 +278,15 @@ impl AppUiState {
             return false;
         }
         self.note_own_from_messages(&messages);
-        let chat_last_ts = self.chat_list.chats
+        let chat_last_ts = self
+            .chat_list
+            .chats
             .iter()
             .find(|c| c.id == chat)
             .map_or(0, |c| c.last_message_ts);
-        let prev_tail_ts = self.chat.messages
+        let prev_tail_ts = self
+            .chat
+            .messages
             .get(&chat)
             .and_then(|l| l.last())
             .map_or(0, |m| m.timestamp);
@@ -316,7 +331,8 @@ impl AppUiState {
         let visible = self.chat.active_chat.id() == Some(&msg.chat_id);
         let incoming = !msg.outgoing;
         let chat_id = msg.chat_id.clone();
-        if msg.outgoing && self.session.own_user_id.is_none() && !msg.sender_id.as_str().is_empty() {
+        if msg.outgoing && self.session.own_user_id.is_none() && !msg.sender_id.as_str().is_empty()
+        {
             self.session.own_user_id = Some(msg.sender_id.clone());
         }
         if msg.deleted {
@@ -328,8 +344,11 @@ impl AppUiState {
             {
                 self.close_video_lightbox();
             }
-            self.media.inline_gif_cache.remove_message(&chat_id, &msg.id);
-            self.media.inline_gif_attempted
+            self.media
+                .inline_gif_cache
+                .remove_message(&chat_id, &msg.id);
+            self.media
+                .inline_gif_attempted
                 .retain(|(c, m, _)| !(c == &chat_id && m == &msg.id));
             self.chat.selection.step(SelectionEvent::MessageRemoved {
                 chat: chat_id.clone(),

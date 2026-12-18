@@ -4,15 +4,18 @@ use rusqlite::{Connection, params};
 use crate::domain::{ChatId, ChatLabel, ChatSummary};
 use crate::storage::Result;
 
-pub(super) fn set_chat_favorite(store: &SqliteChatStore, chat: &ChatId, favorite: bool) -> Result<bool> {
+pub(super) fn set_chat_favorite(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    favorite: bool,
+) -> Result<bool> {
     store.update_chat_column("is_favorite", chat, favorite)
 }
 
 pub(super) fn replace_favorite_chats(store: &SqliteChatStore, chats: &[ChatId]) -> Result<()> {
     store.with_tx(|tx| {
         tx.execute("UPDATE chats SET is_favorite = 0", [])?;
-        let mut stmt =
-            tx.prepare_cached("UPDATE chats SET is_favorite = 1 WHERE id = ?1")?;
+        let mut stmt = tx.prepare_cached("UPDATE chats SET is_favorite = 1 WHERE id = ?1")?;
         for chat in chats {
             stmt.execute([&chat.0])?;
         }
@@ -20,7 +23,11 @@ pub(super) fn replace_favorite_chats(store: &SqliteChatStore, chats: &[ChatId]) 
     })
 }
 
-pub(super) fn set_chat_locked(store: &SqliteChatStore, chat: &ChatId, locked: bool) -> Result<bool> {
+pub(super) fn set_chat_locked(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    locked: bool,
+) -> Result<bool> {
     store.update_chat_column("is_locked", chat, locked)
 }
 
@@ -42,12 +49,18 @@ pub(super) fn list_labels(store: &SqliteChatStore) -> Result<Vec<ChatLabel>> {
 }
 
 pub(super) fn upsert_label(store: &SqliteChatStore, label: &ChatLabel) -> Result<()> {
-    store.conn()
+    store
+        .conn()
         .prepare_cached(
             "INSERT OR REPLACE INTO labels (id, name, color, order_index)
              VALUES (?1, ?2, ?3, ?4)",
         )?
-        .execute(params![label.id, label.name, label.color, label.order_index])?;
+        .execute(params![
+            label.id,
+            label.name,
+            label.color,
+            label.order_index
+        ])?;
     Ok(())
 }
 
@@ -59,18 +72,23 @@ pub(super) fn delete_label(store: &SqliteChatStore, label_id: &str) -> Result<()
     })
 }
 
-pub(super) fn set_chat_label(store: &SqliteChatStore, chat: &ChatId, label_id: &str, labeled: bool) -> Result<()> {
+pub(super) fn set_chat_label(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    label_id: &str,
+    labeled: bool,
+) -> Result<()> {
     if labeled {
-        store.conn()
+        store
+            .conn()
             .prepare_cached(
                 "INSERT OR IGNORE INTO chat_labels (chat_id, label_id) VALUES (?1, ?2)",
             )?
             .execute(params![&chat.0, label_id])?;
     } else {
-        store.conn()
-            .prepare_cached(
-                "DELETE FROM chat_labels WHERE chat_id = ?1 AND label_id = ?2",
-            )?
+        store
+            .conn()
+            .prepare_cached("DELETE FROM chat_labels WHERE chat_id = ?1 AND label_id = ?2")?
             .execute(params![&chat.0, label_id])?;
     }
     Ok(())
@@ -158,13 +176,7 @@ mod tests {
         summary_g.archived = true;
         summary_g.label_ids = vec!["work".into()];
         for item in [
-            &summary_a,
-            &summary_b,
-            &summary_c,
-            &summary_d,
-            &summary_e,
-            &summary_f,
-            &summary_g,
+            &summary_a, &summary_b, &summary_c, &summary_d, &summary_e, &summary_f, &summary_g,
         ] {
             store.upsert_chat(item).unwrap();
         }
@@ -223,10 +235,7 @@ mod tests {
             ids_for(ChatFilter::Archived),
             ["c".to_owned(), "g".to_owned()]
         );
-        assert_eq!(
-            ids_for(ChatFilter::Label("work".into())),
-            ["d".to_owned()]
-        );
+        assert_eq!(ids_for(ChatFilter::Label("work".into())), ["d".to_owned()]);
         assert_eq!(ids_for(ChatFilter::Groups), ["e".to_owned()]);
         assert_eq!(ids_for(ChatFilter::Unread), Vec::<String>::new());
         let saved = store.get_chat(&b).unwrap().unwrap();

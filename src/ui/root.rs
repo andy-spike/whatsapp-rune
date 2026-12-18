@@ -4,8 +4,8 @@ use rune_kit::{IconButton, IconButtonVariant};
 use crate::domain::{AppSettings, AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::nav_rail;
-use crate::ui::state::{AppUiState, CallEvent, ComposerEvent, NavSection, SettingsEvent};
 pub use crate::ui::nav_rail::NAV_RAIL_WIDTH;
+use crate::ui::state::{AppUiState, CallEvent, ComposerEvent, NavSection, SettingsEvent};
 use crate::ui::{
     active_call, calls, channels, chat, communities, composer, contacts, gallery, group_admin,
     info_drawer, labels, linking, media, menus, profile, rich_cards, search, settings, sidebar,
@@ -106,7 +106,12 @@ fn drawer_resize_handle(t: &WhatsAppTheme, current: f32, settings: &AppSettings,
 
 fn sidebar_resize_handle(t: &WhatsAppTheme, current: f32, win_w: f32) -> El {
     el().key("sidebar-resize")
-        .pin(Some(NAV_RAIL_WIDTH + 1.0 + current - 4.0), Some(0.0), None, Some(0.0))
+        .pin(
+            Some(NAV_RAIL_WIDTH + 1.0 + current - 4.0),
+            Some(0.0),
+            None,
+            Some(0.0),
+        )
         .w(9.0)
         .role("separator")
         .label("Resize sidebar")
@@ -491,7 +496,9 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         info_drawer::close_info_drawer(s);
     } else if s.chat.selection.is_active() {
         s.cancel_message_selection();
-    } else if s.chat_list.filter == crate::domain::ChatFilter::Locked && !s.locked_chats_accessible() {
+    } else if s.chat_list.filter == crate::domain::ChatFilter::Locked
+        && !s.locked_chats_accessible()
+    {
         sidebar::set_filter(s, crate::domain::ChatFilter::All);
     } else if s.calls.active.is_active() && s.calls.active.is_expanded() {
         s.calls_step(CallEvent::SetExpanded(false));
@@ -506,9 +513,11 @@ fn step_active_chat(s: &mut AppUiState, delta: isize) {
     if order.is_empty() {
         return;
     }
-    let current = s.chat.active_chat
-        .as_ref()
-        .and_then(|active| order.iter().position(|&i| &s.chat_list.chats[i].id == active));
+    let current = s.chat.active_chat.as_ref().and_then(|active| {
+        order
+            .iter()
+            .position(|&i| &s.chat_list.chats[i].id == active)
+    });
     let next = match current {
         Some(pos) => (pos as isize + delta).clamp(0, order.len() as isize - 1) as usize,
         None => 0,

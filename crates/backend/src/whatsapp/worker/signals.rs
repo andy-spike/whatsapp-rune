@@ -44,7 +44,8 @@ impl Worker {
                     None => false,
                 };
                 if replay
-                    && let Some(started_at) = self.session.as_ref().map(|session| session.started_at)
+                    && let Some(started_at) =
+                        self.session.as_ref().map(|session| session.started_at)
                 {
                     let core = self.core.clone();
                     let client = client.clone();
@@ -249,4 +250,3 @@ impl Worker {
         });
     }
 }
-

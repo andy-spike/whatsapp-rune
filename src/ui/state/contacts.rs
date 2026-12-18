@@ -116,9 +116,7 @@ impl AppUiState {
         if self.contacts.common_groups_loaded.insert(user.clone()) {
             self.dispatch(UiCommand::LoadCommonGroups { user: user.clone() });
         }
-        if !self.contacts.blocklist_load.is_loaded()
-            && !self.contacts.blocklist_load.is_loading()
-        {
+        if !self.contacts.blocklist_load.is_loaded() && !self.contacts.blocklist_load.is_loading() {
             self.contacts.blocklist_load = LoadState::Loading;
             self.dispatch(UiCommand::LoadBlocklist);
         }

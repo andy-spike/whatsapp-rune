@@ -1,3 +1,21 @@
+use super::core::{
+    ChatFlags, Core, OwnStatusMeta, PendingAction, PendingReadBatches, jid_of, lock, now, set_last,
+};
+use super::jid;
+use super::outgoing::{NOT_CONNECTED, encode_group_avatar, raw_message};
+use super::{convert, core, ingest, outgoing};
+use crate::bridge::{BackendEvent, OutgoingMediaKind};
+use crate::domain::{
+    CHANNEL_PAGE_SIZE, CallOutcome, CallRecord, ChannelPollOption, ChannelPost, ChannelPostKind,
+    ChannelReactionCount, ChannelRole, ChannelSummary, ChatFilter, ChatId, ChatKind, ChatLabel,
+    ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ContactInfo, EventRsvp,
+    EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipant, GroupParticipantAction,
+    MUTED_FOREVER, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind, OwnProfile,
+    PollOption, PollVote, PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings,
+    Reaction, ReceiptState, STATUS_TTL_SECS, SearchMediaFilter, StatusAuthorGroup, StatusContent,
+    StatusItem, UserId, full_avatar_path,
+};
+use crate::media::StickerCatalog;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::{Seek, SeekFrom, Write};
@@ -5,44 +23,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use whatsapp_rust::download::MediaType;
 use whatsapp_rust::download::{DownloadLimits, DownloadParams, DownloadWriter, Downloadable};
 use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::types::message::{EditAttribute, MessageInfo, MessageSource};
-use whatsapp_rust::wacore::poll::compute_option_hash;
 use whatsapp_rust::upload::UploadOptions;
+use whatsapp_rust::wacore::poll::compute_option_hash;
 use whatsapp_rust::wacore_binary::JidExt;
+use whatsapp_rust::waproto::protobuf::{Enumeration as _, MessageField};
 use whatsapp_rust::{
     BlockingError, ClearChatOptions, CommunityError, CreateCommunityOptions, CreateSubgroupOptions,
     EditRequest, EventCreationParams, EventResponseType, GroupCreateOptions, GroupDescription,
     GroupError, GroupHierarchy, GroupParticipantOptions, GroupSubject, Jid, JoinGroupResult,
     MediaRetryResult, MediaReuploadRequest, MemberAddMode, MembershipApprovalMode, MessageRef,
     NewsletterMediaType, NewsletterMessage, NewsletterMessageType, NewsletterMetadata,
-    NewsletterMyAddOns, NewsletterRole, NewsletterVerification, PinDuration, PreviousDescription, ProfilePictureLookup, ProfilePictureRequest,
-    ProfilePictureTarget, ProfilePictureType, PushNameOutcome, SecurityCodeVersion, SpamFlow,
-    SpamReportRequest, StarredMessages, StatusPrivacySetting, StatusSendOptions, SubgroupKind,
-    TextStatusExpiry,
-};
-use whatsapp_rust::download::MediaType;
-use whatsapp_rust::waproto::protobuf::{Enumeration as _, MessageField};
-use super::core::{
-    ChatFlags, Core, OwnStatusMeta, PendingAction, PendingReadBatches, jid_of, lock, now, set_last,
-};
-use super::jid;
-use super::{convert, core, ingest, outgoing};
-use super::outgoing::{NOT_CONNECTED, encode_group_avatar, raw_message};
-use crate::media::StickerCatalog;
-use crate::bridge::{BackendEvent, OutgoingMediaKind};
-use crate::domain::{
-    CHANNEL_PAGE_SIZE, CallOutcome, CallRecord, ChannelPollOption, ChannelPost, ChannelPostKind,
-    ChannelReactionCount, ChannelRole, ChannelSummary, ChatFilter, ChatId, ChatKind, ChatLabel,
-    ChatSummary, CommentItem, CommunitySubgroup,
-    CommunitySummary, ContactInfo, EventRsvp, EventRsvpStatus, GroupInfo, GroupJoinRequest,
-    GroupParticipant, GroupParticipantAction, MUTED_FOREVER, MediaMeta, MediaStatus, MessageId,
-    MessageItem, MessageKind, OwnProfile, PollOption, PollVote, PresenceState, PrivacyScope,
-    PrivacySettingKind, PrivacySettings, Reaction, ReceiptState, STATUS_TTL_SECS,
-    SearchMediaFilter, StatusAuthorGroup, StatusContent, StatusItem, UserId,
-    full_avatar_path,
+    NewsletterMyAddOns, NewsletterRole, NewsletterVerification, PinDuration, PreviousDescription,
+    ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType,
+    PushNameOutcome, SecurityCodeVersion, SpamFlow, SpamReportRequest, StarredMessages,
+    StatusPrivacySetting, StatusSendOptions, SubgroupKind, TextStatusExpiry,
 };
 
 mod calls;

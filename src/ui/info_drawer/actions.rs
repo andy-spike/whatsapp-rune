@@ -54,8 +54,7 @@ pub(super) fn quick_actions(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId)
             "info-lock",
             "Lock chat",
             None,
-            Toggle::new(locked)
-                .on_toggle(move |s: &mut AppUiState| set_locked(s, &e, !locked)),
+            Toggle::new(locked).on_toggle(move |s: &mut AppUiState| set_locked(s, &e, !locked)),
         ))
 }
 
@@ -108,11 +107,7 @@ pub(super) fn disappearing(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) 
     }
     section(t, "info-disappearing")
         .gap(10.0)
-        .child(
-            text("Disappearing messages")
-                .font(BODY)
-                .color(t.text),
-        )
+        .child(text("Disappearing messages").font(BODY).color(t.text))
         .child(
             text("New messages disappear after the selected time")
                 .font(META)
@@ -376,11 +371,7 @@ pub(super) fn contact_actions(
         "Report spam",
         true,
         move |s| {
-            s.open_report_dialog(
-                report_chat.clone(),
-                None,
-                report_name.clone(),
-            );
+            s.open_report_dialog(report_chat.clone(), None, report_name.clone());
         },
     ));
     card

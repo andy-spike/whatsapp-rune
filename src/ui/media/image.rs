@@ -34,7 +34,11 @@ pub(super) fn view_once_card(msg: &MessageItem, t: &WhatsAppTheme, card_w: f32) 
     } else {
         t.accent
     };
-    let glyph = if opened { &glyphs::EYE_OFF } else { &glyphs::EYE };
+    let glyph = if opened {
+        &glyphs::EYE_OFF
+    } else {
+        &glyphs::EYE
+    };
     let card = row()
         .key(format!("view-once/{}", msg.id))
         .w(card_w)
@@ -48,7 +52,10 @@ pub(super) fn view_once_card(msg: &MessageItem, t: &WhatsAppTheme, card_w: f32) 
             el().size(38.0, 38.0)
                 .radius(19.0)
                 .center()
-                .fill(t.accent.alpha(if opened || msg.outgoing { 0.08 } else { 0.15 }))
+                .fill(
+                    t.accent
+                        .alpha(if opened || msg.outgoing { 0.08 } else { 0.15 }),
+                )
                 .child(icon(glyph, 18.0).color(ink)),
         )
         .child(
@@ -58,12 +65,7 @@ pub(super) fn view_once_card(msg: &MessageItem, t: &WhatsAppTheme, card_w: f32) 
                 .min_w(0.0)
                 .gap(2.0)
                 .child(text(label.clone()).font(FILE_NAME).color(t.text).truncate())
-                .child(
-                    text(subtitle)
-                        .font(META)
-                        .color(t.bubble_meta)
-                        .truncate(),
-                ),
+                .child(text(subtitle).font(META).color(t.bubble_meta).truncate()),
         );
     if opened || msg.outgoing {
         card
@@ -105,7 +107,6 @@ pub(super) fn toggle_playback(msg: &MessageItem) -> impl Fn(&mut AppUiState) + '
         s.toggle_audio_playback(this.clone());
     }
 }
-
 
 pub(crate) fn load_image_scaled(
     s: &AppUiState,

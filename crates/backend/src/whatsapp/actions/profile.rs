@@ -309,7 +309,10 @@ pub fn save_own_avatar(core: &Core, id: &UserId, bytes: &[u8]) -> Option<PathBuf
 }
 
 pub async fn load_own_profile(core: Arc<Core>, client: Option<Arc<Client>>) {
-    if let Some(client) = client.as_ref().filter(|client| client.is_socket_connected()) {
+    if let Some(client) = client
+        .as_ref()
+        .filter(|client| client.is_socket_connected())
+    {
         match client.mex().get_username().await {
             Ok(found) => core.set_own_username(found.and_then(|username| username.username)),
             Err(error) => tracing::debug!(%error, "could not load own username"),
@@ -390,13 +393,9 @@ pub async fn set_own_text_status(
     if let Some(id) = own_user_id(&core, Some(&client)) {
         apply_own_about(&core, &id, Some(&about));
     }
-    let expires_at = duration_secs.map(|secs| {
-        now().saturating_add(i64::try_from(secs).unwrap_or(i64::MAX))
-    });
-    core.set_own_status_meta(OwnStatusMeta {
-        emoji,
-        expires_at,
-    });
+    let expires_at =
+        duration_secs.map(|secs| now().saturating_add(i64::try_from(secs).unwrap_or(i64::MAX)));
+    core.set_own_status_meta(OwnStatusMeta { emoji, expires_at });
     core.emit(BackendEvent::Toast {
         message: "Status updated".to_owned(),
         is_error: false,
@@ -423,11 +422,7 @@ pub async fn clear_own_text_status(core: Arc<Core>, client: Option<Arc<Client>>)
     emit_own_profile(&core, Some(&client));
 }
 
-pub async fn set_own_profile_picture(
-    core: Arc<Core>,
-    client: Option<Arc<Client>>,
-    path: PathBuf,
-) {
+pub async fn set_own_profile_picture(core: Arc<Core>, client: Option<Arc<Client>>, path: PathBuf) {
     let Some(client) = online_client(&core, client, "change your profile photo") else {
         return;
     };
@@ -435,12 +430,11 @@ pub async fn set_own_profile_picture(
         core.error(None, "Could not read that photo");
         return;
     };
-    if let Err(error) = client
-        .profile()
-        .set_profile_picture(bytes.clone())
-        .await
-    {
-        core.error(None, format!("Could not change your profile photo: {error}"));
+    if let Err(error) = client.profile().set_profile_picture(bytes.clone()).await {
+        core.error(
+            None,
+            format!("Could not change your profile photo: {error}"),
+        );
         return;
     }
     if let Some(id) = own_user_id(&core, Some(&client)) {
@@ -461,7 +455,10 @@ pub async fn remove_own_profile_picture(core: Arc<Core>, client: Option<Arc<Clie
         return;
     };
     if let Err(error) = client.profile().remove_profile_picture().await {
-        core.error(None, format!("Could not remove your profile photo: {error}"));
+        core.error(
+            None,
+            format!("Could not remove your profile photo: {error}"),
+        );
         return;
     }
     if let Some(id) = own_user_id(&core, Some(&client)) {

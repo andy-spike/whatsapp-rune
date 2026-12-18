@@ -60,12 +60,8 @@ pub fn status_recipients_filter_allow_deny_and_canonical_aliases() {
     assert!(recipients.contains(&"15550009999@s.whatsapp.net".to_owned()));
     assert!(!recipients.contains(&"15550002222@s.whatsapp.net".to_owned()));
 
-    let close_friends = privacy_action(
-        Some(Mode::CLOSE_FRIENDS),
-        &["15550002222@s.whatsapp.net"],
-    );
-    let (privacy, recipients) =
-        status_recipients(own, &contacts, Some(&close_friends), &canonical);
+    let close_friends = privacy_action(Some(Mode::CLOSE_FRIENDS), &["15550002222@s.whatsapp.net"]);
+    let (privacy, recipients) = status_recipients(own, &contacts, Some(&close_friends), &canonical);
     assert_eq!(privacy, StatusPrivacySetting::AllowList);
     assert_eq!(
         recipients,
@@ -96,20 +92,11 @@ pub fn status_core() -> (Arc<Core>, Arc<SqliteChatStore>, bridge::AppBridge) {
         worker.sink(),
         std::env::temp_dir().join("whatsapp-rune-status-tests"),
     ));
-    core.set_own(
-        jid::parse("15559999999@s.whatsapp.net").as_ref(),
-        None,
-    );
+    core.set_own(jid::parse("15559999999@s.whatsapp.net").as_ref(), None);
     (core, store, app)
 }
 
-pub fn item(
-    id: &str,
-    author: &str,
-    timestamp: i64,
-    outgoing: bool,
-    viewed: bool,
-) -> StatusItem {
+pub fn item(id: &str, author: &str, timestamp: i64, outgoing: bool, viewed: bool) -> StatusItem {
     StatusItem {
         id: MessageId::new(id),
         author: UserId::new(author),
@@ -158,10 +145,7 @@ pub async fn load_statuses_groups_orders_prunes_and_resolves_contacts() {
         .unwrap();
     let now = now();
     store
-        .upsert_status(
-            &item("own-1", own, now - 500, true, true),
-            Some(&[1]),
-        )
+        .upsert_status(&item("own-1", own, now - 500, true, true), Some(&[1]))
         .unwrap();
     store
         .upsert_status(&item("ana-2", ana, now - 100, false, false), None)
@@ -176,11 +160,12 @@ pub async fn load_statuses_groups_orders_prunes_and_resolves_contacts() {
         .upsert_status(&item("mia-1", mia, now - 900, false, false), None)
         .unwrap();
     store
-        .upsert_status(&item("dave-old", dave, now - STATUS_TTL_SECS - 10, false, false), None)
+        .upsert_status(
+            &item("dave-old", dave, now - STATUS_TTL_SECS - 10, false, false),
+            None,
+        )
         .unwrap();
-    store
-        .set_status_muted(&UserId::new(mia), true)
-        .unwrap();
+    store.set_status_muted(&UserId::new(mia), true).unwrap();
     load_statuses(&core);
     let mut events = Vec::new();
     app.drain_events(&mut events);
@@ -217,20 +202,16 @@ pub async fn load_statuses_groups_orders_prunes_and_resolves_contacts() {
     assert_eq!(groups[2].unviewed_count, 0);
     assert!(groups[3].muted);
     assert_eq!(groups[3].unviewed_count, 1);
-    assert!(store
-        .list_active_statuses(0)
-        .unwrap()
-        .iter()
-        .all(|item| item.id.as_str() != "dave-old"));
+    assert!(
+        store
+            .list_active_statuses(0)
+            .unwrap()
+            .iter()
+            .all(|item| item.id.as_str() != "dave-old")
+    );
 
     let first_ana = ana_group.items[0].clone();
-    mark_status_viewed(
-        core,
-        None,
-        first_ana.id.clone(),
-        first_ana.author.clone(),
-    )
-    .await;
+    mark_status_viewed(core, None, first_ana.id.clone(), first_ana.author.clone()).await;
     let mut events = Vec::new();
     app.drain_events(&mut events);
     let updated = events

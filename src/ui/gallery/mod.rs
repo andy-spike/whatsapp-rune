@@ -1,6 +1,4 @@
-use rune::{
-    Color, Cursor, El, Icon, ScrollSpec, SurfaceFit, TextStyle, col, el, icon, row, text,
-};
+use rune::{Color, Cursor, El, Icon, ScrollSpec, SurfaceFit, TextStyle, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, ScrollBar, Spinner, glyphs};
 
 use crate::domain::{
@@ -213,14 +211,8 @@ fn empty_panel(t: &WhatsAppTheme, key: &str, title: &str, detail: &str) -> El {
         )
 }
 
-fn jump_button(
-    t: &WhatsAppTheme,
-    key: String,
-    chat: ChatId,
-    message_id: MessageId,
-) -> El {
-    el()
-        .key(key)
+fn jump_button(t: &WhatsAppTheme, key: String, chat: ChatId, message_id: MessageId) -> El {
+    el().key(key)
         .size(28.0, 28.0)
         .radius(14.0)
         .center()

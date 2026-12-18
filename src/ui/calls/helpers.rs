@@ -56,12 +56,14 @@ pub(super) fn call_name(record: &CallRecord) -> String {
 
 pub(super) fn call_avatar_path(s: &AppUiState, record: &CallRecord) -> Option<PathBuf> {
     let chat_id = record.chat_target();
-    s.chat_list.chats
+    s.chat_list
+        .chats
         .iter()
         .find(|chat| chat.id == chat_id)
         .and_then(|chat| chat.avatar_path.clone())
         .or_else(|| {
-            s.contacts.items
+            s.contacts
+                .items
                 .get(&record.peer_id)
                 .and_then(|contact| contact.avatar_path.clone())
         })

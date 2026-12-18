@@ -49,7 +49,12 @@ impl AppUiState {
         }
         let mut quote = QuotedMessage::from_message(&msg, msg.sender_name.clone());
         quote.remote_jid = Some(chat.clone());
-        if !self.chat_list.chats.iter().any(|summary| summary.id == target_chat) {
+        if !self
+            .chat_list
+            .chats
+            .iter()
+            .any(|summary| summary.id == target_chat)
+        {
             let contact = self.contacts.items.get(&msg.sender_id).cloned();
             let participant_name = self
                 .groups
@@ -68,9 +73,7 @@ impl AppUiState {
                 .map(ContactInfo::display_name)
                 .filter(|name| !name.trim().is_empty())
                 .or(participant_name)
-                .or_else(|| {
-                    (!msg.sender_name.trim().is_empty()).then(|| msg.sender_name.clone())
-                })
+                .or_else(|| (!msg.sender_name.trim().is_empty()).then(|| msg.sender_name.clone()))
                 .unwrap_or_else(|| {
                     target_chat
                         .as_str()
@@ -88,6 +91,7 @@ impl AppUiState {
                 avatar_path,
                 initials,
                 last_message_preview: String::new(),
+                last_mentions: Vec::new(),
                 last_sender: None,
                 last_media: None,
                 last_message_ts: 0,
@@ -137,7 +141,8 @@ impl AppUiState {
                 existing.view_once = false;
             }
         }
-        let caption = if self.composer.pending_attachments.is_empty() && !self.composer.is_editing() {
+        let caption = if self.composer.pending_attachments.is_empty() && !self.composer.is_editing()
+        {
             self.composer.composer_draft.text.clone()
         } else {
             String::new()

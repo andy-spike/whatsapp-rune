@@ -11,8 +11,8 @@ use image::imageops::FilterType;
 use sha2::{Digest, Sha256};
 
 use super::cache::unique_path;
-use crate::media::{MediaError, Result};
 use crate::domain::{ChatId, MessageId, WakeFn};
+use crate::media::{MediaError, Result};
 
 pub const GIF_MAX_DIM: u32 = 480;
 pub const GIF_MAX_FRAMES: usize = 160;
@@ -127,7 +127,8 @@ pub fn spawn_video_decode(
         .name("media-decode".into())
         .spawn(move || {
             let result = if job.gif_file {
-                decode_gif_frames(&job.path, job.max_dim, job.max_frames).map(DecodedMedia::Animation)
+                decode_gif_frames(&job.path, job.max_dim, job.max_frames)
+                    .map(DecodedMedia::Animation)
             } else {
                 decode_video_preview(
                     &job.path,
@@ -179,11 +180,7 @@ pub fn sanitize_frame_delay(delay_secs: f64) -> f64 {
     }
 }
 
-pub fn decode_gif_frames(
-    path: &Path,
-    max_dim: u32,
-    max_frames: usize,
-) -> Result<DecodedAnimation> {
+pub fn decode_gif_frames(path: &Path, max_dim: u32, max_frames: usize) -> Result<DecodedAnimation> {
     if !path.is_file() {
         return Err(MediaError::Io(io::Error::new(
             io::ErrorKind::NotFound,
@@ -425,9 +422,7 @@ pub fn video_poster_cache_path(cache_dir: &Path, source: &Path) -> PathBuf {
         name.push(HEX[(byte >> 4) as usize] as char);
         name.push(HEX[(byte & 0x0f) as usize] as char);
     }
-    cache_dir
-        .join(VIDEO_POSTER_DIR)
-        .join(format!("{name}.jpg"))
+    cache_dir.join(VIDEO_POSTER_DIR).join(format!("{name}.jpg"))
 }
 
 fn read_frame(stdout: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {
@@ -443,11 +438,7 @@ fn read_frame(stdout: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {
     Ok(true)
 }
 
-fn extract_video_audio(
-    input: &Path,
-    cache_dir: &Path,
-    max_secs: f64,
-) -> Option<PathBuf> {
+fn extract_video_audio(input: &Path, cache_dir: &Path, max_secs: f64) -> Option<PathBuf> {
     if fs::create_dir_all(cache_dir).is_err() {
         return None;
     }
@@ -455,7 +446,17 @@ fn extract_video_audio(
     let output = Command::new("ffmpeg")
         .args(["-nostdin", "-y", "-loglevel", "error", "-i"])
         .arg(input)
-        .args(["-t", &format!("{max_secs:.3}"), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
+        .args([
+            "-t",
+            &format!("{max_secs:.3}"),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "pcm_s16le",
+        ])
         .arg(&temp)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -489,9 +490,8 @@ pub fn decode_video_preview(
             "video file not found",
         )));
     }
-    let probe = probe_video(&input).ok_or_else(|| {
-        MediaError::Video("could not read video information".into())
-    })?;
+    let probe = probe_video(&input)
+        .ok_or_else(|| MediaError::Video("could not read video information".into()))?;
     let max_dim = if max_dim == 0 {
         VIDEO_PREVIEW_MAX_DIM
     } else {
@@ -508,8 +508,8 @@ pub fn decode_video_preview(
     } else {
         VIDEO_PREVIEW_MAX_SECS
     };
-    let max_frames = ((max_secs * f64::from(effective_fps)).ceil() as usize)
-        .clamp(1, VIDEO_PREVIEW_MAX_FRAMES);
+    let max_frames =
+        ((max_secs * f64::from(effective_fps)).ceil() as usize).clamp(1, VIDEO_PREVIEW_MAX_FRAMES);
     let (out_w, out_h) = scaled_dimensions(probe.width, probe.height, max_dim);
     if out_w == 0 || out_h == 0 {
         return Err(MediaError::Video("video has invalid dimensions".into()));

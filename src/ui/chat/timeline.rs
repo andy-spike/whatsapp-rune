@@ -9,9 +9,7 @@ use crate::bridge::UiCommand;
 use crate::domain::{ChatId, ConnectionState, MessageId, MessageItem, MessageKind};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{now_ts, same_local_day};
-use crate::ui::state::{
-    AppUiState, DEFAULT_MESSAGE_PAGE_SIZE, PendingJumpEvent, TimelineEvent,
-};
+use crate::ui::state::{AppUiState, DEFAULT_MESSAGE_PAGE_SIZE, PendingJumpEvent, TimelineEvent};
 use crate::ui::typo;
 
 use super::album::{album_message_row, album_row_version};
@@ -30,7 +28,12 @@ pub(super) fn timeline(
     bubble_max_w: f32,
     media_max_w: f32,
 ) -> El {
-    let msgs = s.chat.messages.get(chat_id).map(Vec::as_slice).unwrap_or(&[]);
+    let msgs = s
+        .chat
+        .messages
+        .get(chat_id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     let is_group = s.is_active_chat_group();
     let own = Rc::new(s.session.own_user_id.clone().or_else(|| own_user_id(msgs)));
     let now = now_ts();
@@ -93,7 +96,8 @@ pub(super) fn timeline(
         });
         let mut version_hasher = std::collections::hash_map::DefaultHasher::new();
         chat_id.hash(&mut version_hasher);
-        s.chat.messages_version
+        s.chat
+            .messages_version
             .get(chat_id)
             .copied()
             .unwrap_or(0)
@@ -122,7 +126,12 @@ pub(super) fn timeline(
                 .virtual_rows_version(version)
                 .on_visible_rows(move |s: &mut AppUiState, range| {
                     let ids: Vec<MessageId> = {
-                        let list = s.chat.messages.get(&older_chat).map(Vec::as_slice).unwrap_or(&[]);
+                        let list = s
+                            .chat
+                            .messages
+                            .get(&older_chat)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
                         range
                             .clone()
                             .filter_map(|row_index| visible_rows.get(row_index))
@@ -138,7 +147,10 @@ pub(super) fn timeline(
                         && !s.chat.timeline.is_at_bottom()
                         && s.chat.has_more.get(&older_chat).copied() == Some(true)
                         && !s.chat.loading_older.contains(&older_chat)
-                        && s.chat.messages.get(&older_chat).is_some_and(|l| l.len() >= 15)
+                        && s.chat
+                            .messages
+                            .get(&older_chat)
+                            .is_some_and(|l| l.len() >= 15)
                     {
                         s.request_older_messages(&older_chat);
                         return true;
@@ -158,7 +170,9 @@ pub(super) fn timeline(
                                 indices.first().copied().unwrap_or(0)
                             }
                         };
-                        match s.chat.messages
+                        match s
+                            .chat
+                            .messages
                             .get(&key_chat)
                             .and_then(|list| list.get(message_index))
                         {
@@ -189,8 +203,8 @@ pub(super) fn timeline(
                                     return el().h(64.0);
                                 };
                                 let prev = index.checked_sub(1).and_then(|j| list.get(j));
-                                let new_day =
-                                    prev.is_none_or(|p| !same_local_day(p.timestamp, msg.timestamp));
+                                let new_day = prev
+                                    .is_none_or(|p| !same_local_day(p.timestamp, msg.timestamp));
                                 let continued = !new_day
                                     && prev.is_some_and(|p| {
                                         p.sender_id == msg.sender_id
@@ -214,9 +228,8 @@ pub(super) fn timeline(
                                 };
                                 let first_index = indices.first().copied().unwrap_or(0);
                                 let prev = first_index.checked_sub(1).and_then(|j| list.get(j));
-                                let new_day = prev.is_none_or(|p| {
-                                    !same_local_day(p.timestamp, first.timestamp)
-                                });
+                                let new_day = prev
+                                    .is_none_or(|p| !same_local_day(p.timestamp, first.timestamp));
                                 let continued = !new_day
                                     && prev.is_some_and(|p| {
                                         p.sender_id == first.sender_id
@@ -227,9 +240,7 @@ pub(super) fn timeline(
                                 let row_version =
                                     album_row_version(s, &selected, &ctx, new_day, continued);
                                 memo(format!("album/{}", first.id), row_version, || {
-                                    album_message_row(
-                                        s, first, &selected, &ctx, new_day, continued,
-                                    )
+                                    album_message_row(s, first, &selected, &ctx, new_day, continued)
                                 })
                             }
                         }
@@ -277,11 +288,15 @@ pub(super) fn timeline(
                 let _ = s.chat.timeline.step(TimelineEvent::ClearUnseen);
                 s.set_highlighted_message(None);
                 let was_around = s.leave_viewing_around(&jump_chat);
-                let latest_ts = s.chat_list.chats
+                let latest_ts = s
+                    .chat_list
+                    .chats
                     .iter()
                     .find(|c| c.id == jump_chat)
                     .map_or(0, |c| c.last_message_ts);
-                let tail_ts = s.chat.messages
+                let tail_ts = s
+                    .chat
+                    .messages
                     .get(&jump_chat)
                     .and_then(|l| l.last())
                     .map_or(0, |m| m.timestamp);
@@ -382,18 +397,24 @@ fn encryption_notice(t: &WhatsAppTheme) -> El {
 pub fn jump_to_message(s: &mut AppUiState, tx: &mut Tx, chat: &ChatId, message_id: &MessageId) {
     s.set_highlighted_message(Some(message_id.clone()));
     let _ = s.chat.pending_jump.step(PendingJumpEvent::ClearAround);
-    let loaded = s.chat.messages
+    let loaded = s
+        .chat
+        .messages
         .get(chat)
         .is_some_and(|list| list.iter().any(|m| &m.id == message_id));
     if loaded {
-        let target = s.chat.messages
+        let target = s
+            .chat
+            .messages
             .get(chat)
             .and_then(|list| {
                 let index = list.iter().position(|m| &m.id == message_id)?;
-                let row = group_timeline_rows(list).into_iter().find(|row| match row {
-                    TimelineRowModel::Single(i) => *i == index,
-                    TimelineRowModel::Album(indices) => indices.contains(&index),
-                })?;
+                let row = group_timeline_rows(list)
+                    .into_iter()
+                    .find(|row| match row {
+                        TimelineRowModel::Single(i) => *i == index,
+                        TimelineRowModel::Album(indices) => indices.contains(&index),
+                    })?;
                 let first = match row {
                     TimelineRowModel::Single(i) => i,
                     TimelineRowModel::Album(indices) => *indices.first()?,

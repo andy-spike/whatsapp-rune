@@ -226,10 +226,10 @@ impl DesktopRuntime {
                 }
                 match self.recorder.finish() {
                     Ok(note) => {
-                        let (reply_to, reply_chat) =
-                            s.composer.take_reply().map_or((None, None), |q| {
-                                (Some(q.message_id), q.remote_jid)
-                            });
+                        let (reply_to, reply_chat) = s
+                            .composer
+                            .take_reply()
+                            .map_or((None, None), |q| (Some(q.message_id), q.remote_jid));
                         s.prepare_for_send(&chat);
                         s.dispatch(UiCommand::SendVoiceNote {
                             chat,
@@ -253,4 +253,3 @@ impl DesktopRuntime {
         true
     }
 }
-

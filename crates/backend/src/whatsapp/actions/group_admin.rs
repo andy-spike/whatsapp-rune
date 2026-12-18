@@ -47,24 +47,20 @@ pub async fn fetch_group_invite_link(
             update_group_cache(&core, &chat, |group| group.invite_link = Some(link.clone()));
             core.emit(BackendEvent::GroupInviteLinkLoaded { chat, link });
         }
-        Err(error) => core.error(Some(chat), format!("Could not get the invite link: {error}")),
+        Err(error) => core.error(
+            Some(chat),
+            format!("Could not get the invite link: {error}"),
+        ),
     }
 }
 
-pub async fn join_group_by_link(
-    core: Arc<Core>,
-    client: Option<Arc<Client>>,
-    code_or_url: String,
-) {
+pub async fn join_group_by_link(core: Arc<Core>, client: Option<Arc<Client>>, code_or_url: String) {
     let Some(code) = parse_group_invite_code(&code_or_url) else {
         core.error(None, "Enter a valid WhatsApp group invite link or code");
         return;
     };
     let Some(client) = client else {
-        core.error(
-            None,
-            format!("Could not join the group: {NOT_CONNECTED}"),
-        );
+        core.error(None, format!("Could not join the group: {NOT_CONNECTED}"));
         return;
     };
     match client.groups().join_with_invite_code(&code).await {
@@ -97,11 +93,7 @@ pub async fn set_group_settings(
     approval: Option<bool>,
     member_add_all: Option<bool>,
 ) {
-    if announce.is_none()
-        && locked.is_none()
-        && approval.is_none()
-        && member_add_all.is_none()
-    {
+    if announce.is_none() && locked.is_none() && approval.is_none() && member_add_all.is_none() {
         return;
     }
     let Some(client) = client else {
@@ -117,14 +109,16 @@ pub async fn set_group_settings(
     };
     let mut error = None;
     if let Some(announce) = announce {
-        match client.groups().set_announce(address.clone(), announce).await {
+        match client
+            .groups()
+            .set_announce(address.clone(), announce)
+            .await
+        {
             Ok(()) => {
                 update_group_cache(&core, &chat, |group| group.admins_only = announce);
             }
             Err(e) => {
-                error.get_or_insert_with(|| {
-                    format!("Could not change who can send messages: {e}")
-                });
+                error.get_or_insert_with(|| format!("Could not change who can send messages: {e}"));
             }
         }
     }
@@ -176,9 +170,7 @@ pub async fn set_group_settings(
                 });
             }
             Err(e) => {
-                error.get_or_insert_with(|| {
-                    format!("Could not change who can add members: {e}")
-                });
+                error.get_or_insert_with(|| format!("Could not change who can add members: {e}"));
             }
         }
     }
@@ -187,11 +179,7 @@ pub async fn set_group_settings(
     }
 }
 
-pub async fn fetch_group_join_requests(
-    core: Arc<Core>,
-    client: Option<Arc<Client>>,
-    chat: ChatId,
-) {
+pub async fn fetch_group_join_requests(core: Arc<Core>, client: Option<Arc<Client>>, chat: ChatId) {
     let Some(client) = client else {
         offline(&core, &chat, "load join requests");
         return;
@@ -216,10 +204,7 @@ pub async fn fetch_group_join_requests(
                     GroupJoinRequest {
                         user_id: UserId::new(id),
                         name,
-                        requested_at: request
-                            .request_time
-                            .unwrap_or(0)
-                            .min(i64::MAX as u64) as i64,
+                        requested_at: request.request_time.unwrap_or(0).min(i64::MAX as u64) as i64,
                     }
                 })
                 .collect();
@@ -238,7 +223,15 @@ pub async fn handle_group_join_request(
 ) {
     let action = if approve { "approve" } else { "reject" };
     let Some(client) = client else {
-        offline(&core, &chat, if approve { "approve the join request" } else { "reject the join request" });
+        offline(
+            &core,
+            &chat,
+            if approve {
+                "approve the join request"
+            } else {
+                "reject the join request"
+            },
+        );
         return;
     };
     let address = match jid_of(chat.as_str()) {
@@ -296,7 +289,10 @@ pub async fn handle_group_join_request(
             } else {
                 core.error(
                     Some(chat),
-                    format!("Could not {action} the join request for {}", failures.join(", ")),
+                    format!(
+                        "Could not {action} the join request for {}",
+                        failures.join(", ")
+                    ),
                 );
             }
         }

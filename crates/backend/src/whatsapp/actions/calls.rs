@@ -58,11 +58,7 @@ pub async fn decline_incoming_call(core: Arc<Core>, client: Option<Arc<Client>>,
     }
     let existing = core
         .checked(core.store.list_call_logs(usize::MAX))
-        .and_then(|records| {
-            records
-                .into_iter()
-                .find(|record| record.call_id == call_id)
-        });
+        .and_then(|records| records.into_iter().find(|record| record.call_id == call_id));
     if let Some(mut record) = existing
         && (incoming.is_some() || record.outcome == CallOutcome::Ongoing)
     {

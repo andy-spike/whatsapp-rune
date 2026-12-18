@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 19;
+pub(super) const SCHEMA_VERSION: u32 = 20;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -21,7 +21,8 @@ CREATE TABLE chats (
     pinned_message_id     TEXT,
     pinned_until          INTEGER,
     is_favorite           INTEGER NOT NULL DEFAULT 0,
-    is_locked             INTEGER NOT NULL DEFAULT 0
+    is_locked             INTEGER NOT NULL DEFAULT 0,
+    last_mentions_json    TEXT
 );
 CREATE INDEX chats_order ON chats (archived, pinned DESC, last_message_ts DESC, id);
 
@@ -196,7 +197,7 @@ CREATE INDEX call_logs_started_at ON call_logs(started_at DESC);
 pub(super) const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \
      last_message_ts, last_message_outgoing, last_receipt, unread_count, pinned, muted_until, \
      archived, last_sender, last_media, ephemeral_expiration, pinned_message_id, pinned_until, \
-     is_favorite, is_locked";
+     is_favorite, is_locked, last_mentions_json";
 
 pub(super) const MESSAGE_COLUMNS: &str = "chat_id, id, timestamp, sender_id, sender_name, outgoing, \
      kind_json, reply_json, receipt, edited, deleted, starred, media_local_path, \
@@ -205,4 +206,3 @@ pub(super) const MESSAGE_COLUMNS: &str = "chat_id, id, timestamp, sender_id, sen
 
 pub(super) const MARK_START: char = '\u{1}';
 pub(super) const MARK_END: char = '\u{2}';
-

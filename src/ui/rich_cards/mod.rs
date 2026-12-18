@@ -1,14 +1,10 @@
 use std::collections::HashSet;
 
 use rune::{Cursor, El, Icon, TextEdit, col, el, icon, row, text};
-use rune_kit::{
-    Button, ButtonVariant, Dialog, SegmentedControl, TextArea, TextInput, glyphs,
-};
+use rune_kit::{Button, ButtonVariant, Dialog, SegmentedControl, TextArea, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
-use crate::domain::{
-    EventRsvpStatus, MessageItem, MessageKind, PollVote, SharedContact,
-};
+use crate::domain::{EventRsvpStatus, MessageItem, MessageKind, PollVote, SharedContact};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{PERSON_ICON, now_ts, open_link, phone_display};
 use crate::ui::state::{

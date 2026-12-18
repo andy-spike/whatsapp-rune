@@ -186,7 +186,6 @@ impl AppUiState {
     }
 }
 
-
 #[derive(Default)]
 pub struct DialogsState {
     pub report_dialog: DialogSlot<ReportSpamState>,
@@ -195,4 +194,3 @@ pub struct DialogsState {
     pub forward_dialog: DialogSlot<ForwardDialogState>,
     pub message_info: DialogSlot<MessageInfoState>,
 }
-

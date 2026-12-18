@@ -7,8 +7,8 @@ use crate::domain::{
     ReceiptState, SearchHit, SearchMediaFilter, StatusItem, UserId,
 };
 use crate::storage::{
-    ChatStore, HistoryExistingUpdate, MediaShaSibling, PendingMutation, Result,
-    StagedHistoryChunk, StagedHistoryKey, StagedHistoryMeta, StagedHistoryNotification,
+    ChatStore, HistoryExistingUpdate, MediaShaSibling, PendingMutation, Result, StagedHistoryChunk,
+    StagedHistoryKey, StagedHistoryMeta, StagedHistoryNotification,
 };
 
 use super::SqliteChatStore;
@@ -150,7 +150,14 @@ impl ChatStore for SqliteChatStore {
         raw: &[(MessageId, Vec<u8>)],
         wire_senders: &[(MessageId, String)],
     ) -> Result<Vec<MessageId>> {
-        super::messages::commit_history_conversation(self, chat, existing_updates, messages, raw, wire_senders)
+        super::messages::commit_history_conversation(
+            self,
+            chat,
+            existing_updates,
+            messages,
+            raw,
+            wire_senders,
+        )
     }
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         super::messages::delete_message(self, chat, id)
@@ -302,11 +309,7 @@ impl ChatStore for SqliteChatStore {
     fn list_chat_gallery(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>> {
         super::message_state::list_chat_gallery(self, chat, limit)
     }
-    fn find_message_on_or_after(
-        &self,
-        chat: &ChatId,
-        timestamp: i64,
-    ) -> Result<Option<MessageId>> {
+    fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>> {
         super::message_state::find_message_on_or_after(self, chat, timestamp)
     }
     fn upsert_status(&self, item: &StatusItem, raw_proto: Option<&[u8]>) -> Result<()> {
@@ -404,7 +407,13 @@ impl ChatStore for SqliteChatStore {
         notification: &[u8],
         created_at: i64,
     ) -> Result<()> {
-        super::history_staging::stage_history_notification(self, key, meta, notification, created_at)
+        super::history_staging::stage_history_notification(
+            self,
+            key,
+            meta,
+            notification,
+            created_at,
+        )
     }
     fn stage_history_chunk(
         &self,

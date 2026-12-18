@@ -36,7 +36,9 @@ impl SearchFilter {
 pub enum GlobalSearchPhase {
     #[default]
     Closed,
-    Active { request_id: u64 },
+    Active {
+        request_id: u64,
+    },
 }
 
 impl GlobalSearchPhase {
@@ -172,17 +174,30 @@ impl QuickSwitcherState {
 }
 
 pub enum SearchEvent {
-    Trigger { query: String, chat: Option<ChatId> },
+    Trigger {
+        query: String,
+        chat: Option<ChatId>,
+    },
     TypeQuery(String),
     Blur,
     ToggleFilter(SearchMediaFilter),
-    Results { request_id: u64, hits: Vec<SearchHit> },
+    Results {
+        request_id: u64,
+        hits: Vec<SearchHit>,
+    },
     Clear,
     ChatOpen,
     ChatClose,
-    ChatTrigger { chat: ChatId },
-    ChatResults { request_id: u64, hits: Vec<SearchHit> },
-    ChatStep { delta: isize },
+    ChatTrigger {
+        chat: ChatId,
+    },
+    ChatResults {
+        request_id: u64,
+        hits: Vec<SearchHit>,
+    },
+    ChatStep {
+        delta: isize,
+    },
     ChatDateToggle,
     ClearChatQuery,
 }
@@ -325,7 +340,8 @@ impl SearchState {
                 if len == 0 || !self.chat_search.is_open() {
                     return Effect::none();
                 }
-                let next = (self.chat_search.index as isize + delta).rem_euclid(len as isize) as usize;
+                let next =
+                    (self.chat_search.index as isize + delta).rem_euclid(len as isize) as usize;
                 self.chat_search.index = next;
                 Effect::changed(true)
             }
@@ -410,8 +426,8 @@ impl AppUiState {
     }
 
     pub(crate) fn on_search_results(&mut self, request_id: u64, hits: Vec<SearchHit>) -> bool {
-        let chat_match = self.search.chat_search.is_open()
-            && request_id == self.search.chat_search.request_id;
+        let chat_match =
+            self.search.chat_search.is_open() && request_id == self.search.chat_search.request_id;
         if chat_match {
             self.search_step(SearchEvent::ChatResults { request_id, hits });
             if let Some(first) = self.search.chat_search.hits.first().cloned() {

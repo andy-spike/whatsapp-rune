@@ -53,7 +53,6 @@ impl DesktopRuntime {
         changed
     }
 
-
     fn sync_typing(&mut self, s: &mut AppUiState, tx: &mut Tx) {
         let (chat, last_edit, last_sent) = match &s.typing.phase {
             TypingPhase::Composing {
@@ -84,7 +83,6 @@ impl DesktopRuntime {
         let next_refresh = TYPING_REFRESH_INTERVAL.saturating_sub(since_sent);
         tx.wake_after(next_idle.min(next_refresh).max(Duration::from_millis(100)));
     }
-
 
     fn drain_backend(&mut self, s: &mut AppUiState) -> bool {
         let Some(app_bridge) = &s.runtime.bridge else {
@@ -127,7 +125,6 @@ impl DesktopRuntime {
         changed
     }
 
-
     fn drain_notifications(&mut self, s: &mut AppUiState) -> bool {
         let Some(rx) = &self.notify_rx else {
             return false;
@@ -167,7 +164,6 @@ impl DesktopRuntime {
         changed
     }
 
-
     fn drain_tray(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
         let Some(rx) = &self.tray_rx else {
             return false;
@@ -198,7 +194,6 @@ impl DesktopRuntime {
         changed
     }
 
-
     fn sync_tray(&mut self, s: &AppUiState) {
         let connected = matches!(
             s.session.connection,
@@ -217,5 +212,4 @@ impl DesktopRuntime {
             n.set_badge(next.0);
         }
     }
-
 }

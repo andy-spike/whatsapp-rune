@@ -21,8 +21,8 @@ use super::jid::{self, LidMap};
 use crate::bridge::{BackendEvent, EventSink};
 
 use crate::domain::{
-    AppSettings, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel,
-    ChatSummary, CommentItem, ContactInfo, MessageId, MessageItem, PresenceState, PrivacySettings,
+    AppSettings, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary,
+    CommentItem, ContactInfo, Mention, MessageId, MessageItem, PresenceState, PrivacySettings,
     ReceiptState, StickerEntry, UserId,
 };
 
@@ -227,7 +227,6 @@ pub struct Core {
     incoming_calls: Mutex<HashMap<String, IncomingCall>>,
 }
 
-
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -330,12 +329,16 @@ impl Core {
     }
 }
 
-
 pub fn set_last(chat: &mut ChatSummary, message: &MessageItem) {
     chat.last_message_preview = if message.deleted {
         "This message was deleted".to_owned()
     } else {
         message.kind.preview()
+    };
+    chat.last_mentions = if message.deleted {
+        Vec::new()
+    } else {
+        message.mentions.clone()
     };
     chat.last_sender = crate::domain::last_sender_of(message);
     chat.last_media = crate::domain::MediaPreview::of(message);
@@ -354,4 +357,3 @@ pub use self::paths::jid_of;
 
 #[cfg(test)]
 mod tests;
-

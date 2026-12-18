@@ -8,6 +8,7 @@ pub(super) fn chat(id: &str, kind: ChatKind, title: &str, preview: &str, ago: i6
         avatar_path: None,
         initials: crate::ui::widgets::initials_of(title),
         last_message_preview: preview.into(),
+        last_mentions: Vec::new(),
         last_sender: None,
         last_media: None,
         last_message_ts: now_ts() - ago,
@@ -81,4 +82,3 @@ pub(super) fn participant(id: &str, name: &str, admin: bool) -> GroupParticipant
         wire: None,
     }
 }
-

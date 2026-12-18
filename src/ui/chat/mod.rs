@@ -18,6 +18,7 @@ mod header;
 mod reactions;
 mod rows;
 mod search;
+mod sender;
 mod timeline;
 
 pub use crate::ui::widgets::identity_color;
@@ -38,7 +39,7 @@ pub const SEARCH_FOCUS_KEY: &str = "sidebar-search";
 pub const CHAT_SEARCH_INPUT_KEY: &str = "chat/search-input";
 
 const BUBBLE_MAX_W: f32 = 560.0;
-const PANE_PX: f32 = 56.0;
+const PANE_PX: f32 = 24.0;
 
 pub(crate) static REPLY_ICON: Icon = Icon {
     name: "wa-reply",
@@ -73,11 +74,12 @@ pub fn chat_pane_view(
     };
     let scale = cx.env().scale;
     let (win_w, _) = cx.window_size();
-    let drawer_take = if s.chat.info_drawer.is_open() && is_drawer_inline(s.settings.sidebar_width, win_w) {
-        drawer_width(&s.settings, win_w) + 1.0
-    } else {
-        0.0
-    };
+    let drawer_take =
+        if s.chat.info_drawer.is_open() && is_drawer_inline(s.settings.sidebar_width, win_w) {
+            drawer_width(&s.settings, win_w) + 1.0
+        } else {
+            0.0
+        };
     let chat_w = (win_w
         - NAV_RAIL_WIDTH
         - sidebar_width(s.settings.sidebar_width, win_w)
@@ -87,11 +89,17 @@ pub fn chat_pane_view(
     let pane_px = if chat_w < 520.0 {
         16.0
     } else if chat_w < 680.0 {
-        28.0
+        20.0
     } else {
         PANE_PX
     };
-    let bubble_max_w = (chat_w - pane_px * 2.0 - 96.0).clamp(180.0, BUBBLE_MAX_W);
+    let is_group = s.is_active_chat_group();
+    let avatar_gutter = if is_group {
+        bubbles::GROUP_AVATAR_SLOT_W + 6.0
+    } else {
+        0.0
+    };
+    let bubble_max_w = (chat_w - pane_px * 2.0 - 96.0 - avatar_gutter).clamp(180.0, BUBBLE_MAX_W);
     let media_max_w = (bubble_max_w - 22.0).clamp(160.0, 340.0);
 
     let summary = s.active_chat_summary();
@@ -117,16 +125,8 @@ pub fn chat_pane_view(
         composer_view(s, t, cx, layer)
     };
     pane.child(
-        timeline(
-            s,
-            t,
-            &chat_id,
-            scale,
-            pane_px,
-            bubble_max_w,
-            media_max_w,
-        )
-        .key("chat/timeline-host"),
+        timeline(s, t, &chat_id, scale, pane_px, bubble_max_w, media_max_w)
+            .key("chat/timeline-host"),
     )
     .child(bottom)
 }
@@ -226,9 +226,7 @@ fn syncing_empty_state(connection: &ConnectionState, t: &WhatsAppTheme) -> El {
     let stage_label = match connection {
         ConnectionState::Connecting => "Connecting…",
         ConnectionState::Syncing { progress: None } => "Waiting for chat history…",
-        ConnectionState::Syncing {
-            progress: Some(_),
-        } => "Downloading chats",
+        ConnectionState::Syncing { progress: Some(_) } => "Downloading chats",
         _ => "Waiting for chat history…",
     };
     let badge = el()

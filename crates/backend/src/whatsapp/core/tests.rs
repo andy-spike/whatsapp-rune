@@ -3,8 +3,8 @@ use crate::whatsapp::test_support::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::paths::cache_hash;
 use super::Core;
+use super::paths::cache_hash;
 use crate::bridge;
 use crate::domain::{ChatId, MessageId};
 use crate::storage::SqliteChatStore;
@@ -117,9 +117,7 @@ fn merge_chats_with_pending_reads_and_deferred_flags_does_not_deadlock() {
 
 #[test]
 fn linking_machine_suppresses_qr_while_awaiting_pairing_code() {
-    use super::linking::{
-        LinkingEffect, LinkingEvent, LinkingPhase, QrVisibility, step_linking,
-    };
+    use super::linking::{LinkingEffect, LinkingEvent, LinkingPhase, QrVisibility, step_linking};
     use crate::domain::AuthPrompt;
 
     let (phase, effects) = step_linking(LinkingPhase::Idle, LinkingEvent::RequestCode, 100);
@@ -183,15 +181,42 @@ fn linking_machine_suppresses_qr_while_awaiting_pairing_code() {
             code: "ABCD-1234".into()
         })]
     );
-    let (_, effects) = step_linking(LinkingPhase::CodeAwaiting { pending_qr: None }, LinkingEvent::RequestCode, 120);
+    let (_, effects) = step_linking(
+        LinkingPhase::CodeAwaiting { pending_qr: None },
+        LinkingEvent::RequestCode,
+        120,
+    );
     assert_eq!(effects, vec![LinkingEffect::CodeRejected]);
-    let (_, effects) = step_linking(LinkingPhase::CodeAwaiting { pending_qr: None }, LinkingEvent::CodeFailed { already_linked: true }, 120);
+    let (_, effects) = step_linking(
+        LinkingPhase::CodeAwaiting { pending_qr: None },
+        LinkingEvent::CodeFailed {
+            already_linked: true,
+        },
+        120,
+    );
     assert!(effects.is_empty());
-    let (phase, effects) = step_linking(phase, LinkingEvent::CodeFailed { already_linked: true }, 120);
-    assert_eq!(phase, LinkingPhase::CodeSettled { pending_qr: Some(("qr-2".into(), 300)) });
+    let (phase, effects) = step_linking(
+        phase,
+        LinkingEvent::CodeFailed {
+            already_linked: true,
+        },
+        120,
+    );
+    assert_eq!(
+        phase,
+        LinkingPhase::CodeSettled {
+            pending_qr: Some(("qr-2".into(), 300))
+        }
+    );
     assert!(effects.is_empty());
     let (phase, effects) = step_linking(phase, LinkingEvent::CancelCode, 130);
-    assert_eq!(phase, LinkingPhase::Qr { data: "qr-2".into(), expires_at: 300 });
+    assert_eq!(
+        phase,
+        LinkingPhase::Qr {
+            data: "qr-2".into(),
+            expires_at: 300
+        }
+    );
     assert_eq!(
         effects,
         vec![LinkingEffect::EmitAuth(AuthPrompt::QrCode {
@@ -203,7 +228,9 @@ fn linking_machine_suppresses_qr_while_awaiting_pairing_code() {
         LinkingPhase::CodeAwaiting {
             pending_qr: Some(("qr-old".into(), 50)),
         },
-        LinkingEvent::CodeFailed { already_linked: false },
+        LinkingEvent::CodeFailed {
+            already_linked: false,
+        },
         100,
     );
     assert_eq!(phase, LinkingPhase::Idle);

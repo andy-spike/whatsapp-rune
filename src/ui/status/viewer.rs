@@ -64,11 +64,7 @@ pub fn status_center_view(_s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .fill(t.accent.alpha(0.12))
                 .child(icon(&STATUS_GLYPH, 40.0).color(t.accent)),
         )
-        .child(
-            text("Status updates")
-                .font(typo::DISPLAY)
-                .color(t.text),
-        )
+        .child(text("Status updates").font(typo::DISPLAY).color(t.text))
         .child(
             text("Click on a contact to view their status updates")
                 .font(typo::UI)
@@ -95,7 +91,12 @@ pub fn status_viewer_overlay(
     let Some(viewer) = s.status.status_viewer.as_ref() else {
         return;
     };
-    let Some(group) = s.status.statuses.iter().find(|group| group.author == viewer.author) else {
+    let Some(group) = s
+        .status
+        .statuses
+        .iter()
+        .find(|group| group.author == viewer.author)
+    else {
         return;
     };
     let Some(item) = group.items.get(viewer.item_index) else {
@@ -125,11 +126,7 @@ pub fn status_viewer_overlay(
             .clip_rounded(1.5)
             .fill(Color::WHITE.alpha(0.28));
         if fraction > 0.0 {
-            track = track.child(
-                el().h_full()
-                    .w_frac(fraction)
-                    .fill(Color::WHITE),
-            );
+            track = track.child(el().h_full().w_frac(fraction).fill(Color::WHITE));
         }
         bars = bars.child(track);
     }
@@ -185,7 +182,11 @@ pub fn status_viewer_overlay(
             } else {
                 &PAUSE_ICON
             },
-            if viewer.playback.is_paused() { "Play" } else { "Pause" },
+            if viewer.playback.is_paused() {
+                "Play"
+            } else {
+                "Pause"
+            },
             |s: &mut AppUiState| toggle_viewer_pause(s),
         ))
         .child(glass_icon_button(
@@ -264,7 +265,11 @@ pub fn status_viewer_overlay(
                     .on_press(move |s: &mut AppUiState| {
                         react_to_current(s, &emoji_copy);
                     })
-                    .child(text((*emoji).to_owned()).font(typo::EMOJI_LARGE).color(Color::WHITE)),
+                    .child(
+                        text((*emoji).to_owned())
+                            .font(typo::EMOJI_LARGE)
+                            .color(Color::WHITE),
+                    ),
             );
         }
         let reply_input = TextInput::new(&viewer.reply_input)
@@ -273,7 +278,10 @@ pub fn status_viewer_overlay(
             .plain()
             .width(None)
             .on_edit_opt(|s: &mut AppUiState| {
-                s.status.status_viewer.as_mut().map(|viewer| &mut viewer.reply_input)
+                s.status
+                    .status_viewer
+                    .as_mut()
+                    .map(|viewer| &mut viewer.reply_input)
             })
             .on_submit(|s: &mut AppUiState, _tx| submit_status_reply(s))
             .build(&t.kit)

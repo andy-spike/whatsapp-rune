@@ -15,8 +15,7 @@ impl Worker {
                 self.tasks.spawn(actions::contact_info(core, client, user));
             }
             UiCommand::LoadOwnProfile => {
-                self.tasks
-                    .spawn(actions::load_own_profile(core, client));
+                self.tasks.spawn(actions::load_own_profile(core, client));
             }
             UiCommand::SetOwnPushName { name } => {
                 self.tasks
@@ -75,14 +74,12 @@ impl Worker {
                     .spawn(actions::load_privacy_settings(core, client));
             }
             UiCommand::SetPrivacySetting { kind, scope } => {
-                self.tasks.spawn(actions::set_privacy_setting(
-                    core, client, kind, scope,
-                ));
+                self.tasks
+                    .spawn(actions::set_privacy_setting(core, client, kind, scope));
             }
             UiCommand::SetDefaultDisappearingTimer { secs } => {
-                self.tasks.spawn(actions::set_default_disappearing_timer(
-                    core, client, secs,
-                ));
+                self.tasks
+                    .spawn(actions::set_default_disappearing_timer(core, client, secs));
             }
             UiCommand::SetKeepChatsArchived(keep_archived) => {
                 self.tasks.spawn(actions::set_keep_chats_archived(
@@ -183,12 +180,10 @@ impl Worker {
                     max_selections,
                 ));
             }
-            UiCommand::RevokeChannelPost {
-                channel,
-                server_id,
-            } => {
-                self.tasks
-                    .spawn(actions::revoke_channel_post(core, client, channel, server_id));
+            UiCommand::RevokeChannelPost { channel, server_id } => {
+                self.tasks.spawn(actions::revoke_channel_post(
+                    core, client, channel, server_id,
+                ));
             }
             UiCommand::LoadCallLogs => {
                 self.spawn_blocking_read(move || actions::load_call_logs(&core));

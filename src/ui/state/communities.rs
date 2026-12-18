@@ -47,7 +47,9 @@ impl CommentsDialogState {
 
 impl AppUiState {
     pub fn select_community(&mut self, community: ChatId) {
-        self.communities.selected_community.select(community.clone());
+        self.communities
+            .selected_community
+            .select(community.clone());
         self.dispatch(UiCommand::LoadCommunitySubgroups { community });
     }
 
@@ -59,11 +61,13 @@ impl AppUiState {
     pub fn open_create_community(&mut self) {
         let mut name = TextEdit::default();
         name.focused = true;
-        self.communities.create_community_dialog.open(CreateCommunityDialogState {
-            name,
-            description: TextEdit::default(),
-            create_general_chat: true,
-        });
+        self.communities
+            .create_community_dialog
+            .open(CreateCommunityDialogState {
+                name,
+                description: TextEdit::default(),
+                create_general_chat: true,
+            });
     }
 
     pub fn close_create_community(&mut self) {
@@ -93,7 +97,9 @@ impl AppUiState {
     }
 
     pub fn request_deactivate_community(&mut self, community: ChatId) {
-        self.communities.confirm_deactivate_community.open(community);
+        self.communities
+            .confirm_deactivate_community
+            .open(community);
     }
 
     pub fn cancel_deactivate_community(&mut self) {
@@ -114,12 +120,14 @@ impl AppUiState {
     pub fn open_create_subgroup(&mut self, community: ChatId) {
         let mut name = TextEdit::default();
         name.focused = true;
-        self.communities.create_subgroup_dialog.open(CreateSubgroupDialogState {
-            community,
-            name,
-            query: TextEdit::default(),
-            selected: HashSet::new(),
-        });
+        self.communities
+            .create_subgroup_dialog
+            .open(CreateSubgroupDialogState {
+                community,
+                name,
+                query: TextEdit::default(),
+                selected: HashSet::new(),
+            });
         self.dispatch(UiCommand::LoadContacts);
     }
 
@@ -137,7 +145,9 @@ impl AppUiState {
             return;
         }
         let community = dialog.community.clone();
-        let mut participants: Vec<UserId> = self.contacts.contact_directory
+        let mut participants: Vec<UserId> = self
+            .contacts
+            .contact_directory
             .iter()
             .filter(|contact| dialog.selected.contains(&contact.id))
             .map(|contact| contact.id.clone())
@@ -159,7 +169,9 @@ impl AppUiState {
     }
 
     pub fn open_link_subgroup(&mut self, community: ChatId) {
-        self.communities.link_subgroup_dialog.open(LinkSubgroupDialogState { community });
+        self.communities
+            .link_subgroup_dialog
+            .open(LinkSubgroupDialogState { community });
     }
 
     pub fn close_link_subgroup(&mut self) {
@@ -168,15 +180,24 @@ impl AppUiState {
 
     pub fn link_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
         self.communities.link_subgroup_dialog.close();
-        self.dispatch(UiCommand::LinkCommunitySubgroup { community, subgroup });
+        self.dispatch(UiCommand::LinkCommunitySubgroup {
+            community,
+            subgroup,
+        });
     }
 
     pub fn unlink_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
-        self.dispatch(UiCommand::UnlinkCommunitySubgroup { community, subgroup });
+        self.dispatch(UiCommand::UnlinkCommunitySubgroup {
+            community,
+            subgroup,
+        });
     }
 
     pub fn join_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
-        self.dispatch(UiCommand::JoinCommunitySubgroup { community, subgroup });
+        self.dispatch(UiCommand::JoinCommunitySubgroup {
+            community,
+            subgroup,
+        });
     }
 
     pub fn open_comments(&mut self, chat: ChatId, parent_message_id: MessageId) {
@@ -224,13 +245,13 @@ impl AppUiState {
     }
 
     pub fn comment_count(&self, chat: &ChatId, message_id: &MessageId) -> usize {
-        self.communities.comment_counts
+        self.communities
+            .comment_counts
             .get(&(chat.clone(), message_id.clone()))
             .copied()
             .unwrap_or(0)
     }
 }
-
 
 pub struct CommunitiesState {
     pub items: Vec<CommunitySummary>,

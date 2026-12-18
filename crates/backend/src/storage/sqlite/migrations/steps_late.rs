@@ -50,9 +50,7 @@ pub(super) fn migrate_v11_to_v12_chat_and_message_meta(tx: &Transaction<'_>) -> 
         )?)
     };
     if !has_message_column("view_once")? {
-        tx.execute_batch(
-            "ALTER TABLE messages ADD COLUMN view_once INTEGER NOT NULL DEFAULT 0;",
-        )?;
+        tx.execute_batch("ALTER TABLE messages ADD COLUMN view_once INTEGER NOT NULL DEFAULT 0;")?;
     }
     if !has_message_column("view_once_opened")? {
         tx.execute_batch(
@@ -98,9 +96,7 @@ pub(super) fn migrate_v14_to_v15_favorites_labels_lock(tx: &Transaction<'_>) -> 
         )?)
     };
     if !has_chat_column("is_favorite")? {
-        tx.execute_batch(
-            "ALTER TABLE chats ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0;",
-        )?;
+        tx.execute_batch("ALTER TABLE chats ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0;")?;
     }
     if !has_chat_column("is_locked")? {
         tx.execute_batch("ALTER TABLE chats ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0;")?;
@@ -184,6 +180,27 @@ pub(super) fn migrate_v18_to_v19_media_sha256_index(tx: &Transaction<'_>) -> Res
          UPDATE messages SET media_status_json = '\"NotDownloaded\"'
              WHERE media_local_path IS NULL
                AND media_status_json LIKE '{\"Failed\":%';",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v19_to_v20(tx: &Transaction<'_>) -> Result<()> {
+    let has_chat_column: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name = 'last_mentions_json')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_chat_column {
+        tx.execute_batch("ALTER TABLE chats ADD COLUMN last_mentions_json TEXT;")?;
+    }
+    tx.execute_batch(
+        "UPDATE chats SET last_mentions_json = (
+             SELECT CASE WHEN m.deleted THEN NULL ELSE m.mentions_json END
+             FROM messages m
+             WHERE m.chat_id = chats.id
+             ORDER BY m.timestamp DESC, m.id DESC
+             LIMIT 1
+         );",
     )?;
     Ok(())
 }

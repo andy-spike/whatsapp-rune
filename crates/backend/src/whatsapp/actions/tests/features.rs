@@ -1,11 +1,14 @@
+use super::*;
 use crate::whatsapp::test_support::*;
 use crate::whatsapp::{actions, ingest, jid, outgoing};
-use super::*;
 
 #[tokio::test]
 async fn offline_comment_send_reports_clean_error_and_persists_nothing() {
     let rig = Rig::new();
-    rig.receive(from("POST1", GROUP, ANA), wa::Message::text("Community post"));
+    rig.receive(
+        from("POST1", GROUP, ANA),
+        wa::Message::text("Community post"),
+    );
     let _ = rig.events();
     let chat = ChatId::new(GROUP);
     let parent = MessageId::new("POST1");
@@ -177,14 +180,13 @@ fn outgoing_contact_card_builds_vcard_and_saves_locally() {
         .contact_message
         .as_option()
         .expect("contact message");
-    assert_eq!(contact_message.display_name.as_deref(), Some("Ada Lovelace"));
-    assert!(
-        contact_message
-            .vcard
-            .as_deref()
-            .is_some_and(|vcard| vcard.contains("VERSION:3.0")
-                && vcard.contains("TEL;TYPE=CELL:+15551234567"))
+    assert_eq!(
+        contact_message.display_name.as_deref(),
+        Some("Ada Lovelace")
     );
+    assert!(contact_message.vcard.as_deref().is_some_and(
+        |vcard| vcard.contains("VERSION:3.0") && vcard.contains("TEL;TYPE=CELL:+15551234567")
+    ));
     let stored = rig.stored(ANA, delivery.id.as_str()).unwrap();
     let MessageKind::ContactCard { contacts } = &stored.kind else {
         panic!("contact card");

@@ -88,7 +88,10 @@ pub(super) fn delete_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<bool
             [&chat.0],
         )?;
         tx.execute("DELETE FROM message_secrets WHERE chat_id = ?1", [&chat.0])?;
-        tx.execute("DELETE FROM message_reactions WHERE chat_id = ?1", [&chat.0])?;
+        tx.execute(
+            "DELETE FROM message_reactions WHERE chat_id = ?1",
+            [&chat.0],
+        )?;
         tx.execute("DELETE FROM message_receipts WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM chat_labels WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&chat.0])?;
@@ -137,7 +140,11 @@ pub(super) fn set_pinned(store: &SqliteChatStore, chat: &ChatId, pinned: bool) -
     store.update_chat_column("pinned", chat, pinned)
 }
 
-pub(super) fn set_muted_until(store: &SqliteChatStore, chat: &ChatId, until: Option<i64>) -> Result<bool> {
+pub(super) fn set_muted_until(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    until: Option<i64>,
+) -> Result<bool> {
     store.update_chat_column("muted_until", chat, until)
 }
 
@@ -149,7 +156,11 @@ pub(super) fn set_unread_count(store: &SqliteChatStore, chat: &ChatId, count: u3
     store.update_chat_column("unread_count", chat, count)
 }
 
-pub(super) fn set_chat_ephemeral(store: &SqliteChatStore, chat: &ChatId, secs: u32) -> Result<bool> {
+pub(super) fn set_chat_ephemeral(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    secs: u32,
+) -> Result<bool> {
     store.update_chat_column("ephemeral_expiration", chat, secs)
 }
 
@@ -159,10 +170,10 @@ pub(super) fn set_chat_pinned_message(
     id: Option<&MessageId>,
     until: Option<i64>,
 ) -> Result<bool> {
-    let updated = store.conn().prepare_cached(
-        "UPDATE chats SET pinned_message_id = ?2, pinned_until = ?3 WHERE id = ?1",
-    )?
-    .execute(params![chat.0, id.map(MessageId::as_str), until])?;
+    let updated = store
+        .conn()
+        .prepare_cached("UPDATE chats SET pinned_message_id = ?2, pinned_until = ?3 WHERE id = ?1")?
+        .execute(params![chat.0, id.map(MessageId::as_str), until])?;
     Ok(updated > 0)
 }
 
@@ -192,6 +203,7 @@ pub(super) fn chat_from_row(row: &Row<'_>) -> Result<ChatSummary> {
         pinned_until: row.get(17)?,
         favorite: row.get(18)?,
         locked: row.get(19)?,
+        last_mentions: from_json_opt(row.get(20)?)?.unwrap_or_default(),
         label_ids: Vec::new(),
     })
 }
@@ -199,7 +211,7 @@ pub(super) fn chat_from_row(row: &Row<'_>) -> Result<ChatSummary> {
 pub(super) fn write_chat(conn: &Connection, chat: &ChatSummary) -> Result<()> {
     let sql = format!(
         "INSERT OR REPLACE INTO chats ({CHAT_COLUMNS})
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
     );
     conn.prepare_cached(&sql)?.execute(params![
         chat.id.0,
@@ -222,6 +234,9 @@ pub(super) fn write_chat(conn: &Connection, chat: &ChatSummary) -> Result<()> {
         chat.pinned_until,
         chat.favorite,
         chat.locked,
+        (!chat.last_mentions.is_empty())
+            .then(|| to_json(&chat.last_mentions))
+            .transpose()?,
     ])?;
     Ok(())
 }
@@ -290,7 +305,11 @@ mod tests {
         ] {
             let mut expected: Vec<_> = all.iter().filter(|c| filter.matches(c)).cloned().collect();
             expected.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-            assert_eq!(store.list_chats(filter.clone()).unwrap(), expected, "{filter:?}");
+            assert_eq!(
+                store.list_chats(filter.clone()).unwrap(),
+                expected,
+                "{filter:?}"
+            );
         }
         assert_eq!(store.get_chat(&pinned.id).unwrap(), Some(pinned));
         assert_eq!(store.get_chat(&ChatId::new("none")).unwrap(), None);

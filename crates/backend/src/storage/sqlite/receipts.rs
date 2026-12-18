@@ -5,7 +5,12 @@ use super::sql::{query_rows, to_json};
 use crate::domain::{ChatId, MessageId, MessageReceiptEntry, ReceiptState, UserId};
 use crate::storage::Result;
 
-pub(super) fn update_receipt(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, receipt: ReceiptState) -> Result<bool> {
+pub(super) fn update_receipt(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    receipt: ReceiptState,
+) -> Result<bool> {
     store.with_tx(|tx| update_receipt_in_tx(tx, chat, id, receipt))
 }
 
@@ -33,8 +38,7 @@ pub(super) fn record_message_receipt(
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let (mut delivered_at, mut read_at, mut played_at) =
-            existing.unwrap_or((None, None, None));
+        let (mut delivered_at, mut read_at, mut played_at) = existing.unwrap_or((None, None, None));
         match receipt {
             ReceiptState::Delivered => {
                 delivered_at = earlier_receipt(delivered_at, at);
@@ -62,14 +66,7 @@ pub(super) fn record_message_receipt(
                  delivered_at = excluded.delivered_at,
                  read_at = excluded.read_at,
                  played_at = excluded.played_at",
-            params![
-                &chat.0,
-                &id.0,
-                &user.0,
-                delivered_at,
-                read_at,
-                played_at
-            ],
+            params![&chat.0, &id.0, &user.0, delivered_at, read_at, played_at],
         )?;
         Ok(true)
     })
@@ -80,7 +77,8 @@ pub(super) fn list_message_receipts(
     chat: &ChatId,
     id: &MessageId,
 ) -> Result<Vec<MessageReceiptEntry>> {
-    query_rows(&store.conn(),
+    query_rows(
+        &store.conn(),
         "SELECT user_id, delivered_at, read_at, played_at FROM message_receipts
          WHERE chat_id = ?1 AND message_id = ?2 ORDER BY user_id",
         [&chat.0, &id.0],
@@ -96,7 +94,11 @@ pub(super) fn list_message_receipts(
     )
 }
 
-pub(super) fn set_receipt_failed(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
+pub(super) fn set_receipt_failed(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<bool> {
     let pending_json = to_json(&ReceiptState::Pending)?;
     let sent_json = to_json(&ReceiptState::Sent)?;
     let failed_json = to_json(&ReceiptState::Failed)?;
@@ -230,38 +232,55 @@ mod tests {
         store.upsert_chat(&chat("c", 9)).unwrap();
         store.upsert_message(&text("m1", 9, "hello")).unwrap();
         let user = UserId::new("bob@s.whatsapp.net");
-        assert!(store
-            .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Delivered, false, 200)
-            .unwrap());
-        assert!(store
-            .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Delivered, false, 150)
-            .unwrap());
-        assert!(store
-            .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Delivered, false, 180)
-            .unwrap());
-        assert!(store
-            .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Read, false, 220)
-            .unwrap());
-        assert!(store
-            .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Read, true, 205)
-            .unwrap());
+        assert!(
+            store
+                .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Delivered, false, 200)
+                .unwrap()
+        );
+        assert!(
+            store
+                .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Delivered, false, 150)
+                .unwrap()
+        );
+        assert!(
+            store
+                .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Delivered, false, 180)
+                .unwrap()
+        );
+        assert!(
+            store
+                .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Read, false, 220)
+                .unwrap()
+        );
+        assert!(
+            store
+                .record_message_receipt(&c(), &m("m1"), &user, ReceiptState::Read, true, 205)
+                .unwrap()
+        );
         let receipts = store.list_message_receipts(&c(), &m("m1")).unwrap();
         assert_eq!(receipts.len(), 1);
         assert_eq!(receipts[0].delivered_at, Some(150));
         assert_eq!(receipts[0].read_at, Some(205));
         assert_eq!(receipts[0].played_at, Some(205));
 
-        assert!(!store
-            .record_message_receipt(
-                &c(),
-                &m("missing"),
-                &user,
-                ReceiptState::Delivered,
-                false,
-                100,
-            )
-            .unwrap());
-        assert!(store.list_message_receipts(&c(), &m("missing")).unwrap().is_empty());
+        assert!(
+            !store
+                .record_message_receipt(
+                    &c(),
+                    &m("missing"),
+                    &user,
+                    ReceiptState::Delivered,
+                    false,
+                    100,
+                )
+                .unwrap()
+        );
+        assert!(
+            store
+                .list_message_receipts(&c(), &m("missing"))
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(count(&store, "message_receipts"), 1);
     }
     #[test]
@@ -274,14 +293,7 @@ mod tests {
         let user = UserId::new("ana@s.whatsapp.net");
         for id in ["old", "new"] {
             store
-                .record_message_receipt(
-                    &c(),
-                    &m(id),
-                    &user,
-                    ReceiptState::Delivered,
-                    false,
-                    100,
-                )
+                .record_message_receipt(&c(), &m(id), &user, ReceiptState::Delivered, false, 100)
                 .unwrap();
         }
         assert_eq!(store.clear_messages_before(&c(), 10, true).unwrap(), 1);

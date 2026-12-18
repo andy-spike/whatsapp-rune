@@ -27,14 +27,16 @@ pub(super) fn media_label(media_type: &str) -> String {
         "video" | "ptv" | "motion_video" | "motion_photo" => "Video".to_owned(),
         "audio" | "ptt" => "Audio".to_owned(),
         "document" => "Document".to_owned(),
-        "sticker" | "1p_sticker" | "avatar_sticker" | "genai_sticker"
-        | "user_created_sticker" => "Sticker".to_owned(),
+        "sticker" | "1p_sticker" | "avatar_sticker" | "genai_sticker" | "user_created_sticker" => {
+            "Sticker".to_owned()
+        }
         other => other.replace('_', " ").to_uppercase(),
     }
 }
 
 pub(super) fn channel_name(s: &AppUiState, channel: &ChatId) -> String {
-    s.channels.items
+    s.channels
+        .items
         .iter()
         .find(|summary| &summary.id == channel)
         .map(|summary| summary.name.clone())

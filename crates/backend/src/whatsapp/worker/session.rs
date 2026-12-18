@@ -150,10 +150,8 @@ impl Worker {
                 }
             }
             Err(error) => {
-                let (next, effects) = step_worker(
-                    self.lifecycle,
-                    WorkerEvent::SessionFailed { reason: error },
-                );
+                let (next, effects) =
+                    step_worker(self.lifecycle, WorkerEvent::SessionFailed { reason: error });
                 self.lifecycle = next;
                 for effect in effects {
                     match effect {
@@ -296,4 +294,3 @@ impl Worker {
         }
     }
 }
-

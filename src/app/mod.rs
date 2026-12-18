@@ -1,5 +1,5 @@
-mod dev_state;
 pub mod demo;
+mod dev_state;
 mod playback;
 mod recording;
 mod runtime;
@@ -115,6 +115,7 @@ pub fn start(handle: AppHandle<AppUiState>) {
             s.dispatch(UiCommand::LoadStickers);
             s.dispatch(UiCommand::LoadOwnProfile);
             s.dispatch(UiCommand::LoadLabels);
+            s.dispatch(UiCommand::LoadContacts);
             s.dispatch(UiCommand::LoadCallLogs);
             s.dispatch(UiCommand::SetOnline(s.runtime.window.is_focused()));
             if s.chat_list.filter != ChatFilter::All {
@@ -276,4 +277,3 @@ fn shutdown(s: &mut AppUiState) {
         s.dispatch(UiCommand::Shutdown);
     }
 }
-

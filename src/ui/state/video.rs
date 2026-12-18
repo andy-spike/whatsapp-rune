@@ -14,10 +14,7 @@ impl AppUiState {
     }
 
     pub fn close_video_lightbox(&mut self) {
-        let effect = self
-            .media
-            .video_lightbox
-            .step(VideoLightboxEvent::Close);
+        let effect = self.media.video_lightbox.step(VideoLightboxEvent::Close);
         self.apply_effect(effect);
         self.stop_video_playback();
     }
@@ -33,7 +30,12 @@ impl AppUiState {
         self.apply_effect(effect);
     }
 
-    pub(crate) fn set_video_error_for(&mut self, chat_id: &ChatId, message_id: &MessageId, error: String) {
+    pub(crate) fn set_video_error_for(
+        &mut self,
+        chat_id: &ChatId,
+        message_id: &MessageId,
+        error: String,
+    ) {
         let effect = self
             .media
             .video_lightbox
@@ -50,7 +52,10 @@ impl AppUiState {
         let message_id = state.message_id.clone();
         let path = state.path.clone();
         let is_gif = state.is_gif;
-        let active = self.media.video_playback.is_active_for(&chat_id, &message_id);
+        let active = self
+            .media
+            .video_playback
+            .is_active_for(&chat_id, &message_id);
         let effect = self
             .media
             .video_lightbox
@@ -73,16 +78,25 @@ impl AppUiState {
         path: PathBuf,
         is_gif: bool,
     ) {
-        if self.media.video_playback.is_active_for(&chat_id, &message_id) {
+        if self
+            .media
+            .video_playback
+            .is_active_for(&chat_id, &message_id)
+        {
             self.media.video_playback.play();
             self.clear_video_error_for(&chat_id, &message_id);
             return;
         }
-        if self.media.pending_video_decode.pending().is_some_and(|pending| {
-            pending.purpose == VideoDecodePurpose::Playback
-                && pending.job.chat_id == chat_id
-                && pending.job.message_id == message_id
-        }) {
+        if self
+            .media
+            .pending_video_decode
+            .pending()
+            .is_some_and(|pending| {
+                pending.purpose == VideoDecodePurpose::Playback
+                    && pending.job.chat_id == chat_id
+                    && pending.job.message_id == message_id
+            })
+        {
             return;
         }
         self.stop_audio_playback();
@@ -119,11 +133,14 @@ impl AppUiState {
             }
             return;
         }
-        let cache_dir = self.media.media_cache_dir
+        let cache_dir = self
+            .media
+            .media_cache_dir
             .clone()
             .unwrap_or_else(std::env::temp_dir);
         let gif_file = is_gif_file(
-            self.message(&chat_id, &message_id).and_then(|msg| msg.kind.media()),
+            self.message(&chat_id, &message_id)
+                .and_then(|msg| msg.kind.media()),
             &path,
         );
         let job = VideoDecodeJob {
@@ -144,7 +161,9 @@ impl AppUiState {
             extract_audio: !is_gif,
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        let waker = self.media.video_waker
+        let waker = self
+            .media
+            .video_waker
             .clone()
             .unwrap_or_else(|| std::sync::Arc::new(|| {}));
         match crate::media::spawn_video_decode(waker, job.clone(), tx) {
@@ -171,7 +190,11 @@ impl AppUiState {
         path: PathBuf,
         is_gif: bool,
     ) {
-        if self.media.video_playback.is_active_for(&chat_id, &message_id) {
+        if self
+            .media
+            .video_playback
+            .is_active_for(&chat_id, &message_id)
+        {
             self.media.video_playback.toggle_play();
             return;
         }
@@ -182,17 +205,23 @@ impl AppUiState {
         let Some(lightbox) = self.media.video_lightbox.clone_state() else {
             return;
         };
-        if self.media.video_playback
+        if self
+            .media
+            .video_playback
             .is_active_for(&lightbox.chat_id, &lightbox.message_id)
         {
             self.media.video_playback.toggle_play();
             return;
         }
-        let loading_same = self.media.pending_video_decode.pending().is_some_and(|pending| {
-            pending.purpose == VideoDecodePurpose::Playback
-                && pending.job.chat_id == lightbox.chat_id
-                && pending.job.message_id == lightbox.message_id
-        });
+        let loading_same = self
+            .media
+            .pending_video_decode
+            .pending()
+            .is_some_and(|pending| {
+                pending.purpose == VideoDecodePurpose::Playback
+                    && pending.job.chat_id == lightbox.chat_id
+                    && pending.job.message_id == lightbox.message_id
+            });
         if loading_same && lightbox.error.is_none() {
             return;
         }
@@ -215,11 +244,14 @@ impl AppUiState {
     }
 
     pub fn video_is_loading(&self, chat_id: &ChatId, message_id: &MessageId) -> bool {
-        self.media.pending_video_decode.pending().is_some_and(|pending| {
-            pending.purpose == VideoDecodePurpose::Playback
-                && &pending.job.chat_id == chat_id
-                && &pending.job.message_id == message_id
-        })
+        self.media
+            .pending_video_decode
+            .pending()
+            .is_some_and(|pending| {
+                pending.purpose == VideoDecodePurpose::Playback
+                    && &pending.job.chat_id == chat_id
+                    && &pending.job.message_id == message_id
+            })
     }
 
     pub fn video_lightbox_error(&self) -> Option<&str> {
@@ -388,7 +420,11 @@ impl AppUiState {
                 if pending.purpose == VideoDecodePurpose::Playback {
                     let message = "Couldn't play video: decoding stopped".to_owned();
                     self.push_toast(message.clone(), true);
-                    self.set_video_error_for(&pending.job.chat_id, &pending.job.message_id, message);
+                    self.set_video_error_for(
+                        &pending.job.chat_id,
+                        &pending.job.message_id,
+                        message,
+                    );
                     true
                 } else {
                     false
@@ -421,8 +457,11 @@ impl AppUiState {
                     return None;
                 }
                 if self.media.inline_gif_cache.contains(&chat_id, &msg.id)
-                    || self.media.inline_gif_attempted
-                        .contains(&(chat_id.clone(), msg.id.clone(), path.clone()))
+                    || self.media.inline_gif_attempted.contains(&(
+                        chat_id.clone(),
+                        msg.id.clone(),
+                        path.clone(),
+                    ))
                     || self.media.video_playback.is_active_for(&chat_id, &msg.id)
                 {
                     return None;
@@ -434,9 +473,12 @@ impl AppUiState {
         let Some((message_id, path, gif_file)) = candidate else {
             return false;
         };
-        self.media.inline_gif_attempted
+        self.media
+            .inline_gif_attempted
             .insert((chat_id.clone(), message_id.clone(), path.clone()));
-        let cache_dir = self.media.media_cache_dir
+        let cache_dir = self
+            .media
+            .media_cache_dir
             .clone()
             .unwrap_or_else(std::env::temp_dir);
         let job = VideoDecodeJob {
@@ -453,7 +495,9 @@ impl AppUiState {
             extract_audio: false,
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        let waker = self.media.video_waker
+        let waker = self
+            .media
+            .video_waker
             .clone()
             .unwrap_or_else(|| std::sync::Arc::new(|| {}));
         match crate::media::spawn_video_decode(waker, job.clone(), tx) {

@@ -54,16 +54,13 @@ pub fn collect_gallery_links(messages: &[MessageItem]) -> Vec<GalleryLink> {
         }
         let urls = message_urls(message);
         for url in urls {
-            let preview = message
-                .link_preview
-                .as_ref()
-                .filter(|preview| {
-                    urls_match(&preview.url, &url)
-                        || preview
-                            .canonical_url
-                            .as_deref()
-                            .is_some_and(|canonical| urls_match(canonical, &url))
-                });
+            let preview = message.link_preview.as_ref().filter(|preview| {
+                urls_match(&preview.url, &url)
+                    || preview
+                        .canonical_url
+                        .as_deref()
+                        .is_some_and(|canonical| urls_match(canonical, &url))
+            });
             let title = preview
                 .and_then(|preview| preview.title.clone())
                 .map(|title| title.trim().to_owned())
@@ -120,10 +117,7 @@ fn link_row(
     now: i64,
 ) -> El {
     let url = link.url.clone();
-    let title = link
-        .title
-        .clone()
-        .unwrap_or_else(|| link.domain.clone());
+    let title = link.title.clone().unwrap_or_else(|| link.domain.clone());
     let mut top = row()
         .w_full()
         .gap(6.0)
@@ -178,15 +172,11 @@ fn link_row(
         );
     }
     body = body.child(
-        text(format!(
-            "{} · {}",
-            link.sender,
-            {
-                let date = format_date_divider(link.timestamp, now);
-                let time = format_time(link.timestamp);
-                format!("{date} · {time}")
-            }
-        ))
+        text(format!("{} · {}", link.sender, {
+            let date = format_date_divider(link.timestamp, now);
+            let time = format_time(link.timestamp);
+            format!("{date} · {time}")
+        }))
         .font(typo::META)
         .color(t.text_secondary)
         .truncate(),

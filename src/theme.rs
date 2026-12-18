@@ -1,6 +1,6 @@
 use std::sync::OnceLock;
 
-use rune::{Anim, Color, Spring, oklch, oklcha, tok};
+use rune::{Anim, Color, Spring, TextStyle, oklch, oklcha, tok};
 use rune_kit::{ControlSize, DialogMetrics, FocusRingMetrics, Kit, PaletteFocus, PaletteSeed};
 
 use crate::domain::ThemePreference;
@@ -13,6 +13,7 @@ pub struct WhatsAppTheme {
     pub kit: Kit,
 
     pub accent: Color,
+    pub accent_ink: Color,
     pub on_accent: Color,
     pub sidebar: Color,
     pub header: Color,
@@ -53,6 +54,11 @@ impl WhatsAppTheme {
             pick(oklch(0.86, 0.15, 154.0), oklch(0.38, 0.14, 156.0))
         } else {
             pick(oklch(0.74, 0.16, 154.0), oklch(0.47, 0.14, 156.0))
+        };
+        let accent_ink = if hi {
+            accent
+        } else {
+            pick(accent, oklch(0.41, 0.13, 156.0))
         };
         let on_accent = if hi {
             pick(oklch(0.15, 0.03, 160.0), oklch(0.99, 0.0, 0.0))
@@ -128,6 +134,7 @@ impl WhatsAppTheme {
         };
         let seed = PaletteSeed { bg, fg: kit_fg, accent };
         let mut kit = Kit::from_palette_focus(seed, PaletteFocus::Accent);
+        kit.c.bg_icon_button_contrast = accent;
         kit.c.submit_fg = on_accent;
         kit.c.submit_icon = on_accent;
         kit.c.knob_on = pick(kit.c.knob_on, on_accent);
@@ -138,6 +145,15 @@ impl WhatsAppTheme {
         };
         let mut dialog = DialogMetrics::kit(&kit);
         dialog.close_button_size = Some(ControlSize::Regular);
+        dialog.radius = 12.0;
+        dialog.padding = 18.0;
+        dialog.title = Some(TextStyle::new(16.0, 600.0).tracking(-0.15).lh(22.0));
+        dialog.border_width = 1.0;
+        dialog.border_color = Some(if hi {
+            separator
+        } else {
+            pick(oklcha(1.0, 0.0, 0.0, 0.08), oklcha(0.2, 0.02, 235.0, 0.10))
+        });
         kit.metrics.dialog = Some(dialog);
         kit.motion.control = Spring::NONE;
         kit.motion.overlay = Spring::NONE;
@@ -163,6 +179,7 @@ impl WhatsAppTheme {
             increase_contrast,
             tok,
             accent,
+            accent_ink,
             on_accent,
             sidebar: panel,
             header: panel,

@@ -39,8 +39,8 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
             ),
         );
     }
-    section(t, "settings-media", "Media & storage")
-        .child(setting_row(
+    let downloads = group(t, "settings-media-downloads", "Automatic downloads", vec![
+        setting_row(
             t,
             "set-autodl",
             "Auto-download media",
@@ -48,8 +48,8 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
             Toggle::new(autodl).on_toggle(|s: &mut AppUiState| {
                 update_settings(s, |st| st.auto_download_images = !st.auto_download_images)
             }),
-        ))
-        .child(setting_row(
+        ),
+        setting_row(
             t,
             "set-autodl-photos",
             "Photos",
@@ -63,8 +63,8 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
                         });
                     }
                 }),
-        ))
-        .child(setting_row(
+        ),
+        setting_row(
             t,
             "set-autodl-audio",
             "Voice messages & audio",
@@ -78,8 +78,8 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
                         });
                     }
                 }),
-        ))
-        .child(setting_row(
+        ),
+        setting_row(
             t,
             "set-autodl-videos",
             "Videos & GIFs",
@@ -93,8 +93,8 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
                         });
                     }
                 }),
-        ))
-        .child(setting_row(
+        ),
+        setting_row(
             t,
             "set-autodl-docs",
             "Documents",
@@ -108,8 +108,9 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
                         });
                     }
                 }),
-        ))
-        .child(
+        ),
+    ]);
+    let storage = group(t, "settings-media-storage", "Storage", vec![
             row()
                 .key("set-download-dir")
                 .w_full()
@@ -133,5 +134,11 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
                         ),
                 )
                 .child(dir_buttons),
-        )
+    ]);
+    col()
+        .key("settings-media")
+        .w_full()
+        .gap(TAB_GAP)
+        .child(downloads)
+        .child(storage)
 }

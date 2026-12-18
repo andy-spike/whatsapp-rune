@@ -169,6 +169,8 @@ pub(super) fn status_overlay(
             .role("button")
             .label("Retry download")
             .cursor(rune::Cursor::Pointer)
+            .hover(Color::BLACK.alpha(0.62))
+            .press(Color::BLACK.alpha(0.72))
             .child(icon(&RETRY_ICON, 18.0).color(Color::WHITE))
             .on_press(download(msg)),
         MediaStatus::Unavailable => media_disc(format!("media-retry/{}", msg.id))
@@ -182,6 +184,8 @@ pub(super) fn status_overlay(
             .role("button")
             .label("Download")
             .cursor(rune::Cursor::Pointer)
+            .hover(Color::BLACK.alpha(0.62))
+            .press(Color::BLACK.alpha(0.72))
             .child(icon(&DOWNLOAD_ICON, 18.0).color(Color::WHITE))
             .on_press(download(msg)),
     };

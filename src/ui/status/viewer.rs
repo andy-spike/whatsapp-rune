@@ -62,7 +62,7 @@ pub fn status_center_view(_s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .radius(44.0)
                 .center()
                 .fill(t.accent.alpha(0.12))
-                .child(icon(&STATUS_GLYPH, 40.0).color(t.accent)),
+                .child(icon(&STATUS_GLYPH, 40.0).color(t.accent_ink)),
         )
         .child(
             text("Status updates")

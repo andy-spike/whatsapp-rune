@@ -200,7 +200,7 @@ pub(super) fn audio_card(
                 .child(
                     text(format!("{}x", s.audio.speed))
                         .font(META)
-                        .color(t.accent),
+                        .color(t.accent_ink),
                 ),
         );
     }
@@ -292,16 +292,20 @@ pub(super) fn document_card(
     }
     meta.push(ext.clone());
     let ready = ready_path(s, media).cloned();
+    let disc_fill = t.text.alpha(if t.dark { 0.08 } else { 0.06 });
     let action_btn = |key: String, label: &str, glyph: &'static Icon, color: Color| {
-        icon_disc(key, 34.0, label, glyph, 16.0, color).border(1.5, color.alpha(0.55))
+        icon_disc(key, 32.0, label, glyph, 16.0, color)
+            .fill(disc_fill)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
     };
     let trailing = match &media.status {
         MediaStatus::Downloading(_) => el()
             .key(format!("media-loading/{}", msg.id))
-            .size(34.0, 34.0)
-            .radius(17.0)
+            .size(32.0, 32.0)
+            .radius(16.0)
             .center()
-            .border(1.5, t.text_secondary.alpha(0.55))
+            .fill(disc_fill)
             .label("Downloading")
             .child(
                 Spinner::new()
@@ -321,16 +325,17 @@ pub(super) fn document_card(
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
-                .h(28.0)
-                .px(10.0)
-                .center_y()
-                .radius(14.0)
-                .fill(t.accent.alpha(0.16))
-                .hover(t.accent.alpha(0.24))
-                .press(t.accent.alpha(0.32))
+                .grow(1.0)
+                .w(0.0)
+                .h(30.0)
+                .center()
+                .radius(8.0)
+                .fill(t.accent.alpha(if t.dark { 0.16 } else { 0.12 }))
+                .hover(t.accent.alpha(if t.dark { 0.24 } else { 0.18 }))
+                .press(t.accent.alpha(if t.dark { 0.32 } else { 0.24 }))
                 .on_press(move |s: &mut AppUiState| open_external(s, &open_path))
-                .child(text("Open").font(PILL).color(t.accent));
-            let save_btn = el()
+                .child(text("Open").font(PILL).color(t.accent_ink));
+            let save_btn = row()
                 .key(format!("document-save/{}", msg.id))
                 .role("button")
                 .label(format!("Download {file_name}"))
@@ -338,20 +343,25 @@ pub(super) fn document_card(
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)
-                .size(28.0, 28.0)
-                .radius(14.0)
+                .grow(1.0)
+                .w(0.0)
+                .h(30.0)
+                .gap(6.0)
                 .center()
-                .fill(t.text.alpha(if t.dark { 0.08 } else { 0.06 }))
+                .radius(8.0)
+                .fill(disc_fill)
                 .hover(t.tok.hover)
                 .press(t.tok.press)
                 .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
                     save_document_file(save_path.clone(), save_name.clone(), s, tx);
                 })
-                .child(icon(&DOWNLOAD_ICON, 15.0).color(t.text_secondary));
+                .child(icon(&DOWNLOAD_ICON, 14.0).color(t.text_secondary))
+                .child(text("Save as…").font(PILL).color(t.text_secondary).a11y_hidden());
             row()
                 .key(format!("document-actions/{}", msg.id))
+                .w_full()
                 .center_y()
-                .gap(6.0)
+                .gap(8.0)
                 .child(open_btn)
                 .child(save_btn)
         }
@@ -379,13 +389,12 @@ pub(super) fn document_card(
     };
     let badge = col()
         .size(38.0, 46.0)
-        .radius(6.0)
+        .radius(8.0)
         .center()
-        .gap(2.0)
-        .fill(t.accent.alpha(0.14))
-        .border(1.0, t.accent.alpha(0.22))
-        .child(icon(&DOCUMENT_ICON, 18.0).color(t.accent))
-        .child(text(ext).font(BADGE).color(t.accent));
+        .gap(1.0)
+        .fill(t.accent.alpha(if t.dark { 0.16 } else { 0.12 }))
+        .child(icon(&DOCUMENT_ICON, 18.0).color(t.accent_ink))
+        .child(text(ext).font(BADGE).color(t.accent_ink));
     let info = col()
         .grow(1.0)
         .shrink()
@@ -406,19 +415,35 @@ pub(super) fn document_card(
         .center_y()
         .child(badge)
         .child(info);
+    let is_ready = ready.is_some();
     if let Some(path) = ready {
         main = main
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut AppUiState| open_external(s, &path));
     }
+    let fill = t.text.alpha(if t.dark { 0.07 } else { 0.05 });
+    if is_ready {
+        return col()
+            .key(format!("document/{}", msg.id))
+            .w(card_w)
+            .gap(9.0)
+            .padding(9.0)
+            .radius(FRAME_RADIUS)
+            .fill(fill)
+            .border(1.0, t.bubble_border)
+            .child(main.w_full())
+            .child(trailing);
+    }
     row()
         .key(format!("document/{}", msg.id))
         .w(card_w)
-        .gap(10.0)
+        .gap(12.0)
         .center_y()
-        .padding(9.0)
+        .py(9.0)
+        .pl(9.0)
+        .pr(12.0)
         .radius(FRAME_RADIUS)
-        .fill(t.text.alpha(if t.dark { 0.07 } else { 0.05 }))
+        .fill(fill)
         .border(1.0, t.bubble_border)
         .child(main)
         .child(trailing)

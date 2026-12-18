@@ -201,7 +201,7 @@ pub(super) fn channel_post_card(
                             .child(
                                 text(media_label(media_type))
                                     .font(typo::CAPTION_STRONG)
-                                    .color(t.accent),
+                                    .color(t.accent_ink),
                             ),
                     )
                     .child(

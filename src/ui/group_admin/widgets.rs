@@ -165,7 +165,7 @@ pub(super) fn selected_chips(
                 .child(
                     text(name)
                         .font(typo::CAPTION_STRONG)
-                        .color(t.accent)
+                        .color(t.accent_ink)
                         .truncate(),
                 )
                 .child(icon(&glyphs::CLOSE, 12.0).color(t.accent)),

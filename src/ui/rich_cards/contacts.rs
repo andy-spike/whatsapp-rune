@@ -40,7 +40,7 @@ pub fn location_card(msg: &MessageItem, _s: &AppUiState, t: &WhatsAppTheme, max_
                         .radius(19.0)
                         .center()
                         .fill(t.accent.alpha(if t.dark { 0.18 } else { 0.12 }))
-                        .child(icon(&LOCATION_ICON, 20.0).color(t.accent)),
+                        .child(icon(&LOCATION_ICON, 20.0).color(t.accent_ink)),
                 )
                 .child(
                     col()
@@ -231,7 +231,7 @@ pub fn group_invite_card(
                         .radius(20.0)
                         .center()
                         .fill(t.accent.alpha(if t.dark { 0.18 } else { 0.12 }))
-                        .child(icon(&GROUP_ICON, 21.0).color(t.accent)),
+                        .child(icon(&GROUP_ICON, 21.0).color(t.accent_ink)),
                 )
                 .child(
                     col()

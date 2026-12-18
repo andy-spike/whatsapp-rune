@@ -48,7 +48,7 @@ pub(super) fn channel_row(s: &AppUiState, t: &WhatsAppTheme, channel: &ChannelSu
                 .child(
                     text(channel.role.label().to_owned())
                         .font(typo::BADGE)
-                        .color(t.accent),
+                        .color(t.accent_ink),
                 ),
         );
     }

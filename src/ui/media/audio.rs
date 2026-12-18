@@ -240,6 +240,40 @@ pub fn extension_badge(file_name: &str, mime: &str) -> String {
         .unwrap_or_else(|| "FILE".into())
 }
 
+fn save_document_file(source: PathBuf, file_name: String, s: &mut AppUiState, tx: &mut Tx) {
+    let save_name = Path::new(&file_name)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            source
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|name| !name.is_empty())
+        })
+        .unwrap_or_else(|| "file".to_owned());
+    let options = FileDialogOptions {
+        title: "Save file".into(),
+        directory: s.settings.download_dir.clone(),
+        file_name: Some(save_name),
+        ..FileDialogOptions::default()
+    };
+    tx.save_file(options, move |s: &mut AppUiState, result, _tx| match result {
+        Ok(Some(dest)) => {
+            if dest == source {
+                s.push_toast("Choose a different file name or folder", true);
+                return;
+            }
+            match std::fs::copy(&source, &dest) {
+                Ok(_) => s.push_toast("File saved", false),
+                Err(error) => s.push_toast(format!("Couldn't save file: {error}"), true),
+            }
+        }
+        Ok(None) => {}
+        Err(error) => s.push_toast(format!("Couldn't save file: {error}"), true),
+    });
+}
+
 pub(super) fn document_card(
     s: &AppUiState,
     msg: &MessageItem,
@@ -275,14 +309,52 @@ pub(super) fn document_card(
                     .color(t.text_secondary)
                     .build(&t.kit),
             ),
-        _ if ready.is_some() => row()
-            .key(format!("document-open/{}", msg.id))
-            .h(28.0)
-            .px(10.0)
-            .center_y()
-            .radius(14.0)
-            .fill(t.accent.alpha(0.16))
-            .child(text("Open").font(PILL).color(t.accent)),
+        _ if ready.is_some() => {
+            let path = ready.clone().unwrap_or_default();
+            let open_path = path.clone();
+            let save_path = path;
+            let save_name = file_name.to_owned();
+            let open_btn = row()
+                .key(format!("document-open/{}", msg.id))
+                .role("button")
+                .label(format!("Open {file_name}"))
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .h(28.0)
+                .px(10.0)
+                .center_y()
+                .radius(14.0)
+                .fill(t.accent.alpha(0.16))
+                .hover(t.accent.alpha(0.24))
+                .press(t.accent.alpha(0.32))
+                .on_press(move |s: &mut AppUiState| open_external(s, &open_path))
+                .child(text("Open").font(PILL).color(t.accent));
+            let save_btn = el()
+                .key(format!("document-save/{}", msg.id))
+                .role("button")
+                .label(format!("Download {file_name}"))
+                .help("Save as…")
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .size(28.0, 28.0)
+                .radius(14.0)
+                .center()
+                .fill(t.text.alpha(if t.dark { 0.08 } else { 0.06 }))
+                .hover(t.tok.hover)
+                .press(t.tok.press)
+                .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+                    save_document_file(save_path.clone(), save_name.clone(), s, tx);
+                })
+                .child(icon(&DOWNLOAD_ICON, 15.0).color(t.text_secondary));
+            row()
+                .key(format!("document-actions/{}", msg.id))
+                .center_y()
+                .gap(6.0)
+                .child(open_btn)
+                .child(save_btn)
+        }
         MediaStatus::Failed(_) => action_btn(
             format!("media-retry/{}", msg.id),
             "Retry download",
@@ -326,7 +398,20 @@ pub(super) fn document_card(
                 .truncate_middle(),
         )
         .child(text(meta.join(" · ")).font(META).color(t.bubble_meta));
-    let mut card = row()
+    let mut main = row()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(10.0)
+        .center_y()
+        .child(badge)
+        .child(info);
+    if let Some(path) = ready {
+        main = main
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut AppUiState| open_external(s, &path));
+    }
+    row()
         .key(format!("document/{}", msg.id))
         .w(card_w)
         .gap(10.0)
@@ -335,17 +420,8 @@ pub(super) fn document_card(
         .radius(FRAME_RADIUS)
         .fill(t.text.alpha(if t.dark { 0.07 } else { 0.05 }))
         .border(1.0, t.bubble_border)
-        .child(badge)
-        .child(info)
-        .child(trailing);
-    if let Some(path) = ready {
-        card = card
-            .role("button")
-            .label(format!("Open {file_name}"))
-            .cursor(rune::Cursor::Pointer)
-            .on_press(move |s: &mut AppUiState| open_external(s, &path));
-    }
-    card
+        .child(main)
+        .child(trailing)
 }
 
 fn end_recording(s: &mut AppUiState, action: VoiceRecordingAction) {

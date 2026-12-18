@@ -1,13 +1,17 @@
-use rune::{Cursor, El, ScrollSpec, col, el, icon, row, text};
+use rune::{Cursor, El, ScrollSpec, TextEdit, col, el, icon, row, text};
 use rune_kit::{Dialog, ScrollBar, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
-use crate::domain::ContactInfo;
+use crate::domain::{ChatId, ContactInfo};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::phone_display;
 use crate::ui::state::AppUiState;
 use crate::ui::typo;
 use crate::ui::widgets::{initials_of, photo_avatar};
+
+fn digits_of(text: &str) -> String {
+    text.chars().filter(char::is_ascii_digit).collect()
+}
 
 pub fn looks_like_phone(query: &str) -> Option<String> {
     let trimmed = query.trim();
@@ -16,20 +20,45 @@ pub fn looks_like_phone(query: &str) -> Option<String> {
     }
     if !trimmed
         .chars()
-        .all(|c| c.is_ascii_digit() || "+-() .".contains(c))
+        .all(|c| c.is_ascii_digit() || "+-() ".contains(c))
     {
         return None;
     }
-    let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
+    let digits = digits_of(trimmed);
     (digits.len() >= 7).then_some(digits)
+}
+
+fn contact_phone_digits(contact: &ContactInfo) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(phone) = &contact.phone {
+        out.push(digits_of(phone));
+    }
+    if let Some(local) = contact.id.as_str().split('@').next() {
+        out.push(digits_of(local));
+    }
+    out.push(digits_of(&contact.display_name()));
+    out.retain(|digits| !digits.is_empty());
+    out
+}
+
+fn contact_matches_phone_digits(contact: &ContactInfo, digits: &str) -> bool {
+    contact_phone_digits(contact)
+        .iter()
+        .any(|candidate| candidate.contains(digits))
+}
+
+fn contact_has_exact_phone(contact: &ContactInfo, digits: &str) -> bool {
+    contact_phone_digits(contact)
+        .iter()
+        .any(|candidate| candidate == digits)
 }
 
 pub fn filtered_contacts<'a>(contacts: &'a [ContactInfo], query: &str) -> Vec<&'a ContactInfo> {
     let q = query.trim().to_lowercase();
-    let digits: String = q.chars().filter(char::is_ascii_digit).collect();
+    let digits = digits_of(&q);
     let phone_query = !digits.is_empty()
         && q.chars()
-            .all(|c| c.is_ascii_digit() || "+-() .".contains(c));
+            .all(|c| c.is_ascii_digit() || "+-() ".contains(c));
     let mut list: Vec<&ContactInfo> = contacts
         .iter()
         .filter(|contact| {
@@ -46,31 +75,7 @@ pub fn filtered_contacts<'a>(contacts: &'a [ContactInfo], query: &str) -> Vec<&'
             {
                 return true;
             }
-            if phone_query {
-                let phone_digits: String = contact
-                    .phone
-                    .as_deref()
-                    .unwrap_or("")
-                    .chars()
-                    .filter(char::is_ascii_digit)
-                    .collect();
-                if phone_digits.contains(&digits) {
-                    return true;
-                }
-                let id_digits: String = contact
-                    .id
-                    .as_str()
-                    .split('@')
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .filter(char::is_ascii_digit)
-                    .collect();
-                if id_digits.contains(&digits) {
-                    return true;
-                }
-            }
-            false
+            phone_query && contact_matches_phone_digits(contact, &digits)
         })
         .collect();
     list.sort_by(|a, b| {
@@ -85,6 +90,7 @@ pub fn filtered_contacts<'a>(contacts: &'a [ContactInfo], query: &str) -> Vec<&'
 }
 
 pub fn open_new_chat(s: &mut AppUiState) {
+    crate::ui::root::close_transient_popovers(s);
     s.open_new_chat();
 }
 
@@ -93,7 +99,18 @@ pub fn close_new_chat(s: &mut AppUiState) {
 }
 
 fn start_chat_with_phone(s: &mut AppUiState, phone: String) {
+    let digits = digits_of(&phone);
+    let phone = if digits.is_empty() { phone } else { digits };
+    let id = ChatId::new(format!("{phone}@s.whatsapp.net"));
     s.close_new_chat();
+    if let Some(existing) = s.chat_list.chats
+        .iter()
+        .find(|chat| chat.id == id)
+        .map(|chat| chat.id.clone())
+    {
+        s.select_chat(existing);
+        return;
+    }
     s.dispatch(UiCommand::StartChatByPhone { phone });
 }
 
@@ -169,8 +186,18 @@ fn start_chat_with_self(s: &mut AppUiState) {
 
 fn submit_new_chat(s: &mut AppUiState) {
     let query = s.contacts.new_chat_query.text.trim().to_owned();
+    if query.is_empty() {
+        return;
+    }
     if let Some(digits) = looks_like_phone(&query) {
-        start_chat_with_phone(s, digits);
+        if let Some(contact) = s.contacts.contact_directory.iter()
+            .find(|contact| contact_has_exact_phone(contact, &digits))
+            .cloned()
+        {
+            start_chat_with_contact(s, contact);
+        } else {
+            start_chat_with_phone(s, digits);
+        }
         return;
     }
     let matches: Vec<ContactInfo> = filtered_contacts(&s.contacts.contact_directory, &query)
@@ -182,6 +209,12 @@ fn submit_new_chat(s: &mut AppUiState) {
     {
         start_chat_with_contact(s, contact);
     }
+}
+
+fn clear_new_chat_query(s: &mut AppUiState) {
+    let focused = s.contacts.new_chat_query.focused;
+    s.contacts.new_chat_query = TextEdit::default();
+    s.contacts.new_chat_query.focused = focused;
 }
 
 fn self_entry_visible(s: &AppUiState, query: &str) -> bool {
@@ -325,7 +358,7 @@ fn group_action_row(
 }
 
 fn phone_row(digits: &str, t: &WhatsAppTheme) -> El {
-    let label = phone_display(&format!("+{digits}"));
+    let label = format!("Start chat with +{digits}");
     let icon_el = el()
         .size(38.0, 38.0)
         .radius(19.0)
@@ -334,8 +367,8 @@ fn phone_row(digits: &str, t: &WhatsAppTheme) -> El {
         .child(icon(&glyphs::PLUS, 18.0).color(t.accent));
     let phone = digits.to_owned();
     entry_row(
-        "new-chat-phone".to_owned(),
-        format!("Start chat with {label}"),
+        "new-chat-phone-row".to_owned(),
+        label,
         Some("Check this number on WhatsApp".to_owned()),
         icon_el,
         true,
@@ -386,6 +419,8 @@ pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .text_style(typo::BODY)
         .width(None)
         .on_edit(|s: &mut AppUiState| &mut s.contacts.new_chat_query)
+        .on_change(|_s: &mut AppUiState, _tx| {})
+        .on_action(|s: &mut AppUiState, _tx| clear_new_chat_query(s))
         .on_submit(|s: &mut AppUiState, _tx| submit_new_chat(s))
         .on_key(|s: &mut AppUiState, key, _tx| match key.key {
             rune::Key::Escape => {
@@ -440,7 +475,14 @@ pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
     if show_self {
         list = list.child(self_row(s, t));
     }
-    if let Some(digits) = &phone_query {
+    let exact_phone_contact = phone_query.as_deref().is_some_and(|digits| {
+        s.contacts.contact_directory
+            .iter()
+            .any(|contact| contact_has_exact_phone(contact, digits))
+    });
+    if let Some(digits) = &phone_query
+        && !exact_phone_contact
+    {
         list = list.child(phone_row(digits, t));
     }
     if !contacts.is_empty() {

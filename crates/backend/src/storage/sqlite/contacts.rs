@@ -13,6 +13,23 @@ pub(super) fn upsert_contact(store: &SqliteChatStore, contact: &ContactInfo) -> 
     Ok(())
 }
 
+pub(super) fn upsert_contacts_batch(
+    store: &SqliteChatStore,
+    contacts: &[ContactInfo],
+) -> Result<()> {
+    if contacts.is_empty() {
+        return Ok(());
+    }
+    store.with_tx(|tx| {
+        let mut stmt =
+            tx.prepare_cached("INSERT OR REPLACE INTO contacts (id, json) VALUES (?1, ?2)")?;
+        for contact in contacts {
+            stmt.execute(params![contact.id.0, to_json(contact)?])?;
+        }
+        Ok(())
+    })
+}
+
 pub(super) fn get_contact(store: &SqliteChatStore, id: &UserId) -> Result<Option<ContactInfo>> {
     read_json(
         &store.read_conn(),
@@ -110,6 +127,45 @@ mod tests {
             ]
         );
         assert!(store.list_contacts().unwrap().contains(&zoe));
+    }
+    #[test]
+    fn upsert_contacts_batch_writes_and_overwrites_contacts() {
+        let store = store();
+        let contact = |id: &str, name: Option<&str>, push: Option<&str>| ContactInfo {
+            id: UserId::new(id),
+            name: name.map(str::to_owned),
+            push_name: push.map(str::to_owned),
+            phone: None,
+            about: None,
+            avatar_path: None,
+        };
+        store
+            .upsert_contact(&contact("ana@s.whatsapp.net", Some("Old"), None))
+            .unwrap();
+        store
+            .upsert_contacts_batch(&[
+                contact("ana@s.whatsapp.net", Some("Ana"), Some("Ana Push")),
+                contact("bob@s.whatsapp.net", None, Some("Bob Push")),
+            ])
+            .unwrap();
+        assert_eq!(
+            store
+                .get_contact(&UserId::new("ana@s.whatsapp.net"))
+                .unwrap(),
+            Some(contact(
+                "ana@s.whatsapp.net",
+                Some("Ana"),
+                Some("Ana Push")
+            ))
+        );
+        assert_eq!(
+            store
+                .get_contact(&UserId::new("bob@s.whatsapp.net"))
+                .unwrap(),
+            Some(contact("bob@s.whatsapp.net", None, Some("Bob Push")))
+        );
+        store.upsert_contacts_batch(&[]).unwrap();
+        assert_eq!(count(&store, "contacts"), 2);
     }
     #[test]
     fn contacts_groups_settings_and_clear() {

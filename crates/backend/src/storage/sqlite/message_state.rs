@@ -2,12 +2,14 @@ use super::SqliteChatStore;
 use rusqlite::{OptionalExtension, params};
 
 use super::media::message_in_gallery;
-use super::message_query::query_messages;
+use super::message_query::{attach_reactions, message_from_row};
 use super::message_write::write_reaction;
 use super::schema::MESSAGE_COLUMNS;
-use super::sql::sql_limit;
+use super::sql::{query_rows, sql_limit};
 use crate::domain::{ChatId, MessageId, MessageItem, Reaction};
 use crate::storage::Result;
+
+const GALLERY_FILTER_SQL: &str = "(m.kind_json LIKE '{\"Image\"%' OR m.kind_json LIKE '{\"Video\"%' OR m.kind_json LIKE '{\"Document\"%' OR m.link_preview_json IS NOT NULL OR m.kind_json LIKE '%.%')";
 
 pub(super) fn set_reaction(
     store: &SqliteChatStore,
@@ -185,24 +187,27 @@ pub(super) fn list_chat_gallery(
     let mut before: Option<(i64, String)> = None;
     loop {
         let rows = match &before {
-            Some((timestamp, id)) => query_messages(
+            Some((timestamp, id)) => query_rows(
                 &conn,
                 &format!(
-                    "SELECT {MESSAGE_COLUMNS} FROM messages
-                     WHERE chat_id = ?1 AND deleted = 0
-                       AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))
-                     ORDER BY timestamp DESC, id DESC LIMIT ?4"
+                    "SELECT {MESSAGE_COLUMNS} FROM messages m
+                     WHERE m.chat_id = ?1 AND m.deleted = 0
+                       AND (m.timestamp < ?2 OR (m.timestamp = ?2 AND m.id < ?3))
+                       AND {GALLERY_FILTER_SQL}
+                     ORDER BY m.timestamp DESC, m.id DESC LIMIT ?4"
                 ),
                 params![chat.0, timestamp, id, sql_limit(batch)],
+                message_from_row,
             )?,
-            None => query_messages(
+            None => query_rows(
                 &conn,
                 &format!(
-                    "SELECT {MESSAGE_COLUMNS} FROM messages
-                     WHERE chat_id = ?1 AND deleted = 0
-                     ORDER BY timestamp DESC, id DESC LIMIT ?2"
+                    "SELECT {MESSAGE_COLUMNS} FROM messages m
+                     WHERE m.chat_id = ?1 AND m.deleted = 0 AND {GALLERY_FILTER_SQL}
+                     ORDER BY m.timestamp DESC, m.id DESC LIMIT ?2"
                 ),
                 params![chat.0, sql_limit(batch)],
+                message_from_row,
             )?,
         };
         if rows.is_empty() {
@@ -218,6 +223,7 @@ pub(super) fn list_chat_gallery(
             }
             out.push(message);
             if out.len() >= limit {
+                attach_reactions(&conn, &mut out)?;
                 return Ok(out);
             }
         }
@@ -225,6 +231,7 @@ pub(super) fn list_chat_gallery(
             break;
         }
     }
+    attach_reactions(&conn, &mut out)?;
     Ok(out)
 }
 

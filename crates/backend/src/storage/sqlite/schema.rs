@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 21;
+pub(super) const SCHEMA_VERSION: u32 = 22;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -70,6 +70,7 @@ CREATE TABLE messages (
     UNIQUE (chat_id, id)
 );
 CREATE INDEX messages_page ON messages (chat_id, timestamp, id);
+CREATE INDEX messages_active_ts ON messages (timestamp DESC, id DESC) WHERE deleted = 0;
 CREATE INDEX messages_irreplaceable_media
     ON messages (media_local_path)
     WHERE media_local_path IS NOT NULL AND raw_proto IS NULL;

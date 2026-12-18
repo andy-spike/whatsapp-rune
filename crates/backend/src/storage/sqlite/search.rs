@@ -48,17 +48,34 @@ pub(super) fn search_messages_filtered(
     };
     let conn = store.read_conn();
     let trimmed = query.trim();
+    let predicate = media_filter_sql(filter);
     if trimmed.is_empty() {
         let mut hits = Vec::new();
-        let mut stmt = conn.prepare_cached(
-            "SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
-                    m.kind_json, m.link_preview_json
-             FROM messages m
-             LEFT JOIN chats c ON c.id = m.chat_id
-             WHERE m.deleted = 0 AND (?1 IS NULL OR m.chat_id = ?1)
-             ORDER BY m.timestamp DESC, m.id DESC",
-        )?;
-        let mut rows = stmt.query(params![chat.map(ChatId::as_str)])?;
+        let sql = if chat.is_some() {
+            format!(
+                "SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
+                        m.kind_json, m.link_preview_json
+                 FROM messages m
+                 LEFT JOIN chats c ON c.id = m.chat_id
+                 WHERE m.chat_id = ?1 AND m.deleted = 0 AND {predicate}
+                 ORDER BY m.timestamp DESC, m.id DESC"
+            )
+        } else {
+            format!(
+                "SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
+                        m.kind_json, m.link_preview_json
+                 FROM messages m
+                 LEFT JOIN chats c ON c.id = m.chat_id
+                 WHERE m.deleted = 0 AND {predicate}
+                 ORDER BY m.timestamp DESC, m.id DESC"
+            )
+        };
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let mut rows = if let Some(chat) = chat {
+            stmt.query(params![chat.as_str()])?
+        } else {
+            stmt.query([])?
+        };
         while let Some(row) = rows.next()? {
             let kind: MessageKind = serde_json::from_str(&row.get::<_, String>(5)?)?;
             let preview: Option<LinkPreview> = from_json_opt(row.get(6)?)?;
@@ -84,7 +101,7 @@ pub(super) fn search_messages_filtered(
         return Ok(Vec::new());
     };
     let mut hits = Vec::new();
-    let mut stmt = conn.prepare_cached(
+    let sql = format!(
         "SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
                 snippet(messages_fts, 2, char(1), char(2), '…', 12),
                 m.kind_json, m.link_preview_json
@@ -92,8 +109,10 @@ pub(super) fn search_messages_filtered(
          JOIN messages m ON m.row_id = messages_fts.rowid
          LEFT JOIN chats c ON c.id = m.chat_id
          WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2) AND m.deleted = 0
-         ORDER BY m.timestamp DESC, m.id DESC",
-    )?;
+           AND {predicate}
+         ORDER BY m.timestamp DESC, m.id DESC"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = stmt.query(params![expression, chat.map(ChatId::as_str)])?;
     while let Some(row) = rows.next()? {
         let kind: MessageKind = serde_json::from_str(&row.get::<_, String>(6)?)?;
@@ -116,6 +135,22 @@ pub(super) fn search_messages_filtered(
         }
     }
     Ok(hits)
+}
+
+fn media_filter_sql(filter: SearchMediaFilter) -> &'static str {
+    match filter {
+        SearchMediaFilter::Photos => "m.kind_json LIKE '{\"Image\"%'",
+        SearchMediaFilter::Videos => {
+            "m.kind_json LIKE '{\"Video\"%' AND m.kind_json NOT LIKE '%\"gif_playback\":true%'"
+        }
+        SearchMediaFilter::Gifs => {
+            "((m.kind_json LIKE '{\"Video\"%' AND (m.kind_json LIKE '%\"gif_playback\":true%' OR m.kind_json LIKE '%\"mime_type\":\"image/gif\"%')) OR (m.kind_json LIKE '{\"Image\"%' AND m.kind_json LIKE '%\"mime_type\":\"image/gif\"%'))"
+        }
+        SearchMediaFilter::Audio => "m.kind_json LIKE '{\"Audio\"%'",
+        SearchMediaFilter::Documents => "m.kind_json LIKE '{\"Document\"%'",
+        SearchMediaFilter::Polls => "m.kind_json LIKE '{\"Poll\"%'",
+        SearchMediaFilter::Links => "(m.link_preview_json IS NOT NULL OR m.kind_json LIKE '%.%')",
+    }
 }
 
 pub(super) fn list_starred_messages(
@@ -448,5 +483,90 @@ mod tests {
             .search_messages_filtered("", None, Some(SearchMediaFilter::Photos), 0)
             .unwrap();
         assert!(limited.is_empty());
+    }
+    #[test]
+    fn filtered_search_preserves_gif_mime_and_bare_domain_link_matches() {
+        let store = store();
+        let mut image_gif = text("img-gif", 100, "");
+        image_gif.kind = MessageKind::Image {
+            media: MediaMeta {
+                mime_type: "image/gif".into(),
+                ..MediaMeta::default()
+            },
+            caption: None,
+        };
+        let mut video_gif_mime = text("vid-gif", 200, "");
+        video_gif_mime.kind = MessageKind::Video {
+            media: MediaMeta {
+                mime_type: "image/gif".into(),
+                ..MediaMeta::default()
+            },
+            caption: None,
+            duration_secs: None,
+            gif_playback: false,
+        };
+        let mut video_gif_playback = text("vid-play", 300, "");
+        video_gif_playback.kind = MessageKind::Video {
+            media: MediaMeta {
+                mime_type: "video/mp4".into(),
+                ..MediaMeta::default()
+            },
+            caption: None,
+            duration_secs: None,
+            gif_playback: true,
+        };
+        let mut photo = text("photo", 400, "");
+        photo.kind = MessageKind::Image {
+            media: MediaMeta {
+                mime_type: "image/jpeg".into(),
+                ..MediaMeta::default()
+            },
+            caption: None,
+        };
+        let mut video = text("video", 500, "");
+        video.kind = MessageKind::Video {
+            media: MediaMeta {
+                mime_type: "video/mp4".into(),
+                ..MediaMeta::default()
+            },
+            caption: None,
+            duration_secs: None,
+            gif_playback: false,
+        };
+        let domain = text("domain", 600, "look at github.com/org/repo");
+        let mut preview = text("preview", 700, "no url in body");
+        preview.link_preview = Some(LinkPreview {
+            url: "https://example.com/news".into(),
+            title: None,
+            description: None,
+            canonical_url: None,
+            thumbnail_path: None,
+        });
+        store
+            .upsert_messages(&[
+                image_gif,
+                video_gif_mime,
+                video_gif_playback,
+                photo,
+                video,
+                domain,
+                preview,
+            ])
+            .unwrap();
+        let ids_of = |filter: SearchMediaFilter| {
+            store
+                .search_messages_filtered("", None, Some(filter), 10)
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.message_id.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids_of(SearchMediaFilter::Gifs),
+            ["vid-play", "vid-gif", "img-gif"]
+        );
+        assert_eq!(ids_of(SearchMediaFilter::Photos), ["photo"]);
+        assert_eq!(ids_of(SearchMediaFilter::Videos), ["video"]);
+        assert_eq!(ids_of(SearchMediaFilter::Links), ["preview", "domain"]);
     }
 }

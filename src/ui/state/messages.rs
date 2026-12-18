@@ -1,6 +1,32 @@
 use super::*;
 
 impl AppUiState {
+    pub fn leave_viewing_around(&mut self, chat: &ChatId) -> bool {
+        self.chat.viewing_around.remove(chat)
+    }
+
+    pub fn set_message_starred(&mut self, chat: &ChatId, id: &MessageId, starred: bool) {
+        if let Some(msg) = self.message_mut(chat, id) {
+            msg.starred = starred;
+        }
+        self.dispatch(UiCommand::SetStarred {
+            chat: chat.clone(),
+            message_id: id.clone(),
+            starred,
+        });
+    }
+
+    pub fn set_message_kept(&mut self, chat: &ChatId, id: &MessageId, keep: bool) {
+        if let Some(msg) = self.message_mut(chat, id) {
+            msg.kept = keep;
+        }
+        self.dispatch(UiCommand::KeepMessage {
+            chat: chat.clone(),
+            message_id: id.clone(),
+            keep,
+        });
+    }
+
     pub fn prepare_for_send(&mut self, chat: &ChatId) {
         self.chat_list.manually_marked_unread.remove(chat);
         if let Some(summary) = self.chat_list.chats.iter_mut().find(|c| &c.id == chat)

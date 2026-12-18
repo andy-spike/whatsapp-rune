@@ -109,9 +109,61 @@ impl AppUiState {
         }
         self.select_chat(target_chat);
         self.composer.set_reply(quote);
-        self.composer.composer_draft.focused = true;
         self.request_focus_composer();
         true
+    }
+
+    pub fn stage_attachment_with(
+        &mut self,
+        path: PathBuf,
+        temp_file: bool,
+        kind: OutgoingMediaKind,
+        gif_playback: bool,
+    ) -> bool {
+        if self.chat.active_chat.is_none() {
+            if temp_file {
+                let _ = std::fs::remove_file(&path);
+            }
+            return false;
+        }
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("attachment")
+            .to_owned();
+        if !self.composer.pending_attachments.is_empty() {
+            for existing in &mut self.composer.pending_attachments {
+                existing.view_once = false;
+            }
+        }
+        let caption = if self.composer.pending_attachments.is_empty() && !self.composer.is_editing() {
+            self.composer.composer_draft.text.clone()
+        } else {
+            String::new()
+        };
+        self.composer.pending_attachments.push(PendingAttachment {
+            path,
+            kind,
+            file_name,
+            temp_file,
+            view_once: false,
+            caption,
+            hd: false,
+            send_as_document: false,
+            gif_playback,
+        });
+        if self.composer.pending_attachments.len() == 1 {
+            self.composer_step(ComposerEvent::AttachmentForceSelect(0));
+        }
+        self.request_focus_composer();
+        true
+    }
+
+    pub fn take_pending_attachments(&mut self) -> Vec<PendingAttachment> {
+        let attachments = std::mem::take(&mut self.composer.pending_attachments);
+        self.composer_step(ComposerEvent::AttachmentClear);
+        attachments
     }
 
     pub fn clear_pending_attachments(&mut self) -> bool {

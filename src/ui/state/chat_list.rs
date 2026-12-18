@@ -105,6 +105,95 @@ impl AppUiState {
         }
     }
 
+    pub fn pin_message(&mut self, chat: &ChatId, id: &MessageId, duration_secs: u32) {
+        if let Some(summary) = self.chat_mut(chat) {
+            summary.pinned_message_id = Some(id.clone());
+            summary.pinned_until = Some(crate::ui::format::now_ts().saturating_add(i64::from(duration_secs)));
+        }
+        self.dispatch(UiCommand::PinMessage {
+            chat: chat.clone(),
+            message_id: id.clone(),
+            duration_secs,
+        });
+    }
+
+    pub fn unpin_message(&mut self, chat: &ChatId, id: &MessageId) {
+        if let Some(summary) = self.chat_mut(chat) {
+            summary.pinned_message_id = None;
+            summary.pinned_until = None;
+        }
+        self.dispatch(UiCommand::UnpinMessage {
+            chat: chat.clone(),
+            message_id: id.clone(),
+        });
+    }
+
+    pub fn set_pinned(&mut self, chat: &ChatId, pinned: bool) {
+        if let Some(c) = self.chat_mut(chat) {
+            c.pinned = pinned;
+        }
+        self.sort_chats();
+        self.dispatch(UiCommand::SetPinned {
+            chat: chat.clone(),
+            pinned,
+        });
+    }
+
+    pub fn set_muted(&mut self, chat: &ChatId, until: Option<i64>) {
+        if let Some(c) = self.chat_mut(chat) {
+            c.muted_until = until;
+        }
+        self.dispatch(UiCommand::SetMuted {
+            chat: chat.clone(),
+            until,
+        });
+    }
+
+    pub fn set_archived(&mut self, chat: &ChatId, archived: bool) {
+        if let Some(c) = self.chat_mut(chat) {
+            c.archived = archived;
+        }
+        self.dispatch(UiCommand::SetArchived {
+            chat: chat.clone(),
+            archived,
+        });
+    }
+
+    pub fn set_favorite(&mut self, chat: &ChatId, favorite: bool) {
+        if let Some(c) = self.chat_mut(chat) {
+            c.favorite = favorite;
+        }
+        self.bump_chats_version();
+        self.dispatch(UiCommand::SetFavorite {
+            chat: chat.clone(),
+            favorite,
+        });
+    }
+
+    pub fn set_locked(&mut self, chat: &ChatId, locked: bool) {
+        if let Some(c) = self.chat_mut(chat) {
+            c.locked = locked;
+        }
+        self.bump_chats_version();
+        self.dispatch(UiCommand::SetChatLocked {
+            chat: chat.clone(),
+            locked,
+        });
+    }
+
+    pub fn mark_chat_read(&mut self, id: &ChatId) {
+        self.chat_list.manually_marked_unread.remove(id);
+        if let Some(c) = self.chat_mut(id) {
+            c.unread_count = 0;
+        }
+        self.dispatch(UiCommand::MarkRead { chat: id.clone() });
+    }
+
+    pub fn mark_chat_unread(&mut self, id: &ChatId) {
+        self.chat_list.manually_marked_unread.insert(id.clone());
+        self.dispatch(UiCommand::MarkUnread { chat: id.clone() });
+    }
+
     pub(crate) fn bump_chats_version(&mut self) {
         self.chat_list.chats_version = self.chat_list.chats_version.wrapping_add(1);
     }

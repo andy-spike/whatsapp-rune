@@ -1,0 +1,308 @@
+use super::SqliteChatStore;
+use std::collections::HashMap;
+
+use rusqlite::{OptionalExtension, params};
+
+use super::chats::write_chat;
+use super::message_query::{
+    attach_reactions, mark_deleted_in_tx, message_from_row, older_than, query_messages,
+    read_message, update_message_timestamp_in_tx,
+};
+use super::message_write::{
+    apply_body_edit, reindex, take_media_columns, write_message, write_message_as, WriteMode,
+};
+use super::receipts::update_receipt_in_tx;
+use super::schema::MESSAGE_COLUMNS;
+use super::sql::{path_text, query_rows, sql_limit, to_json};
+use crate::domain::{ChatId, ChatSummary, MessageCursor, MessageId, MessageItem, MessageKind};
+use crate::storage::{HistoryExistingUpdate, Result};
+
+pub(super) fn upsert_messages_with_raw(
+    store: &SqliteChatStore,
+    messages: &[MessageItem],
+    raw: &[(MessageId, Vec<u8>)],
+) -> Result<()> {
+    store.with_tx(|tx| {
+        for message in messages {
+            write_message(tx, message)?;
+        }
+        if let Some(chat) = messages.first().map(|m| &m.chat_id) {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+            )?;
+            for (id, bytes) in raw {
+                stmt.execute(params![chat.0, id.0, bytes])?;
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn save_message_with_chat(
+    store: &SqliteChatStore,
+    message: &MessageItem,
+    raw: Option<&[u8]>,
+    chat: &ChatSummary,
+) -> Result<()> {
+    store.with_tx(|tx| {
+        write_message(tx, message)?;
+        if let Some(raw) = raw {
+            tx.prepare_cached(
+                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+            )?
+            .execute(params![message.chat_id.0, message.id.0, raw])?;
+        }
+        write_chat(tx, chat)
+    })
+}
+
+pub(super) fn upsert_message(store: &SqliteChatStore, message: &MessageItem) -> Result<()> {
+    upsert_messages(store, std::slice::from_ref(message))
+}
+
+pub(super) fn replace_message(store: &SqliteChatStore, message: &MessageItem) -> Result<()> {
+    store.with_tx(|tx| write_message_as(tx, message, WriteMode::Replace))
+}
+
+pub(super) fn upsert_messages(store: &SqliteChatStore, messages: &[MessageItem]) -> Result<()> {
+    store.with_tx(|tx| {
+        for message in messages {
+            write_message(tx, message)?;
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn list_messages(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    before: Option<&MessageCursor>,
+    limit: usize,
+) -> Result<Vec<MessageItem>> {
+    older_than(&store.conn(), chat, before, limit)
+}
+
+pub(super) fn list_messages_around(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    limit: usize,
+) -> Result<Vec<MessageItem>> {
+    let conn = store.conn();
+    let Some(target) = read_message(&conn, chat, id)? else {
+        return Ok(Vec::new());
+    };
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let cursor = target.cursor();
+    let mut older = older_than(&conn, chat, Some(&cursor), limit - 1)?;
+    let mut newer = query_messages(
+        &conn,
+        &format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages
+             WHERE chat_id = ?1 AND (timestamp, id) > (?2, ?3)
+             ORDER BY timestamp, id LIMIT ?4"
+        ),
+        params![chat.0, cursor.timestamp, cursor.id.0, sql_limit(limit - 1)],
+    )?;
+    let half = (limit - 1) / 2;
+    let take_older = older.len().min(half.max(limit - 1 - newer.len()));
+    newer.truncate(limit - 1 - take_older);
+    let mut page = older.split_off(older.len() - take_older);
+    page.push(target);
+    page.append(&mut newer);
+    Ok(page)
+}
+
+pub(super) fn get_message(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>> {
+    read_message(&store.conn(), chat, id)
+}
+
+pub(super) fn get_messages_by_ids(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    ids: &[MessageId],
+) -> Result<HashMap<MessageId, MessageItem>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let conn = store.conn();
+    let mut out = HashMap::new();
+    for chunk in ids.chunks(400) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages
+             WHERE chat_id = ? AND id IN ({placeholders})"
+        );
+        let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+        params_vec.push(&chat.0);
+        for id in chunk {
+            params_vec.push(&id.0);
+        }
+        let mut messages = query_rows(
+            &conn,
+            &sql,
+            rusqlite::params_from_iter(params_vec),
+            message_from_row,
+        )?;
+        attach_reactions(&conn, &mut messages)?;
+        for message in messages {
+            out.insert(message.id.clone(), message);
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn commit_history_conversation(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    existing_updates: &[HistoryExistingUpdate],
+    messages: &[MessageItem],
+    raw: &[(MessageId, Vec<u8>)],
+    wire_senders: &[(MessageId, String)],
+) -> Result<Vec<MessageId>> {
+    store.with_tx(|tx| {
+        let mut changed = Vec::new();
+        {
+            let mut star_stmt = tx.prepare_cached(
+                "UPDATE messages SET starred = 1 WHERE chat_id = ?1 AND id = ?2",
+            )?;
+            for update in existing_updates {
+                let mut did_change = false;
+                if let Some(timestamp) = update.timestamp {
+                    did_change |=
+                        update_message_timestamp_in_tx(tx, chat, &update.id, timestamp)?;
+                }
+                if update.mark_deleted {
+                    did_change |= mark_deleted_in_tx(tx, chat, &update.id)?;
+                }
+                if update.mark_starred {
+                    did_change |= star_stmt.execute(params![&chat.0, &update.id.0])? > 0;
+                }
+                if let Some(receipt) = update.receipt {
+                    did_change |= update_receipt_in_tx(tx, chat, &update.id, receipt)?;
+                }
+                if did_change {
+                    changed.push(update.id.clone());
+                }
+            }
+        }
+        for message in messages {
+            write_message(tx, message)?;
+        }
+        if !raw.is_empty() {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+            )?;
+            for (id, bytes) in raw {
+                stmt.execute(params![chat.0, id.0, bytes])?;
+            }
+        }
+        if !wire_senders.is_empty() {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE messages SET wire_sender = ?3 WHERE chat_id = ?1 AND id = ?2",
+            )?;
+            for (id, sender) in wire_senders {
+                stmt.execute(params![chat.0, id.0, sender])?;
+            }
+        }
+        Ok(changed)
+    })
+}
+
+pub(super) fn delete_message(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
+    store.with_tx(|tx| {
+        tx.execute(
+            "DELETE FROM message_secrets WHERE chat_id = ?1 AND message_id = ?2",
+            [&chat.0, &id.0],
+        )?;
+        tx.execute(
+            "DELETE FROM message_reactions WHERE chat_id = ?1 AND message_id = ?2",
+            [&chat.0, &id.0],
+        )?;
+        tx.execute(
+            "DELETE FROM message_receipts WHERE chat_id = ?1 AND message_id = ?2",
+            [&chat.0, &id.0],
+        )?;
+        let changed = tx.execute(
+            "DELETE FROM messages WHERE chat_id = ?1 AND id = ?2",
+            [&chat.0, &id.0],
+        )?;
+        Ok(changed > 0)
+    })
+}
+
+pub(super) fn mark_deleted(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
+    store.with_tx(|tx| mark_deleted_in_tx(tx, chat, id))
+}
+
+pub(super) fn update_body(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool> {
+    store.with_tx(|tx| {
+        let stored: Option<(i64, String, bool)> = tx
+            .query_row(
+                "SELECT row_id, kind_json, deleted FROM messages WHERE chat_id = ?1 AND id = ?2",
+                [&chat.0, &id.0],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((row_id, kind_json, deleted)) = stored else {
+            return Ok(false);
+        };
+        let mut kind: MessageKind = serde_json::from_str(&kind_json)?;
+        if !apply_body_edit(&mut kind, body) {
+            return Ok(true);
+        }
+        tx.execute(
+            "UPDATE messages SET kind_json = ?2, edited = 1 WHERE row_id = ?1",
+            params![row_id, to_json(&kind)?],
+        )?;
+        reindex(tx, row_id, chat, id, &kind, deleted)?;
+        Ok(true)
+    })
+}
+
+pub(super) fn update_message_kind(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    kind: &MessageKind,
+) -> Result<bool> {
+    store.with_tx(|tx| {
+        let stored: Option<(i64, bool)> = tx
+            .query_row(
+                "SELECT row_id, deleted FROM messages WHERE chat_id = ?1 AND id = ?2",
+                [&chat.0, &id.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((row_id, deleted)) = stored else {
+            return Ok(false);
+        };
+        let mut kind = kind.clone();
+        let media = take_media_columns(&mut kind);
+        tx.execute(
+            "UPDATE messages SET kind_json = ?2,
+                 media_local_path = COALESCE(?3, media_local_path),
+                 media_thumbnail_path = COALESCE(?4, media_thumbnail_path),
+                 media_status_json = COALESCE(?5, media_status_json)
+             WHERE row_id = ?1",
+            params![
+                row_id,
+                to_json(&kind)?,
+                path_text(media.local_path.as_deref())?,
+                path_text(media.thumbnail_path.as_deref())?,
+                media.status.as_ref().map(to_json).transpose()?,
+            ],
+        )?;
+        reindex(tx, row_id, chat, id, &kind, deleted)?;
+        Ok(true)
+    })
+}
+
+pub(super) fn set_message_timestamp(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, timestamp: i64) -> Result<bool> {
+    store.with_tx(|tx| update_message_timestamp_in_tx(tx, chat, id, timestamp))
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,330 @@
+use super::*;
+use crate::domain::*;
+use crate::storage::sqlite::test_support::*;
+#[test]
+fn same_second_cursor_pagination() {
+    let store = store();
+    let batch: Vec<_> = [("e", 7), ("c", 5), ("a", 5), ("d", 5), ("b", 5), ("0", 1)]
+        .into_iter()
+        .map(|(id, ts)| text(id, ts, id))
+        .collect();
+    store.upsert_messages(&batch).unwrap();
+
+    let mut cursor = None;
+    let mut pages = Vec::new();
+    loop {
+        let page = store.list_messages(&c(), cursor.as_ref(), 2).unwrap();
+        let Some(first) = page.first() else { break };
+        cursor = Some(first.cursor());
+        pages.push(ids(&page).join(""));
+    }
+    assert_eq!(pages, ["de", "bc", "0a"]);
+    assert!(store.list_messages(&c(), None, 0).unwrap().is_empty());
+}
+#[test]
+fn pages_around_a_message() {
+    let store = store();
+    for (ts, id) in (1..).zip(["a", "b", "c", "d", "e", "f", "g"]) {
+        store.upsert_message(&text(id, ts, id)).unwrap();
+    }
+    let around = |id: &str, limit| {
+        ids(&store.list_messages_around(&c(), &m(id), limit).unwrap()).join("")
+    };
+    assert_eq!(around("d", 5), "bcdef");
+    assert_eq!(around("d", 4), "cdef");
+    assert_eq!(around("a", 4), "abcd");
+    assert_eq!(around("g", 4), "defg");
+    assert_eq!(around("b", 5), "abcde");
+    assert_eq!(around("d", 1), "d");
+    assert_eq!(around("d", 100), "abcdefg");
+    assert_eq!(around("d", 0), "");
+    assert_eq!(around("missing", 5), "");
+}
+#[test]
+fn messages_round_trip() {
+    let store = store();
+    let mut item = image("1", "look");
+    item.reply_to = Some(QuotedMessage {
+        message_id: m("0"),
+        sender_name: "Bo".into(),
+        preview: "yo".into(),
+        thumbnail_path: None,
+        remote_jid: None,
+    });
+    item.reactions = vec![reaction("a", "👍"), reaction("b", "🎉")];
+    let media = item.kind.media_mut().unwrap();
+    media.local_path = Some("/m/full.jpg".into());
+    media.status = MediaStatus::Ready;
+    store.upsert_message(&item).unwrap();
+    assert_eq!(store.get_message(&c(), &m("1")).unwrap(), Some(item));
+    assert_eq!(store.get_message(&c(), &m("none")).unwrap(), None);
+}
+#[test]
+fn upserts_never_undo_deletes_edits_stars_or_downgrade_content() {
+    let store = store();
+    let mut original = text("1", 1, "hello");
+    original.starred = true;
+    store.upsert_message(&original).unwrap();
+    assert!(store.update_body(&c(), &m("1"), "edited").unwrap());
+    let mut stale = text("1", 1, "hello");
+    stale.starred = false;
+    store.upsert_message(&stale).unwrap();
+    let after = store.get_message(&c(), &m("1")).unwrap().unwrap();
+    assert_eq!(after.kind, MessageKind::Text("edited".into()));
+    assert!(after.edited && after.starred);
+
+    let mut placeholder = text("1", 1, "");
+    placeholder.kind = MessageKind::Unavailable;
+    store.upsert_message(&placeholder).unwrap();
+    let kept = store.get_message(&c(), &m("1")).unwrap().unwrap();
+    assert_eq!(kept.kind, MessageKind::Text("edited".into()));
+
+    assert!(store.mark_deleted(&c(), &m("1")).unwrap());
+    store.upsert_message(&text("1", 1, "hello")).unwrap();
+    assert!(store.get_message(&c(), &m("1")).unwrap().unwrap().deleted);
+}
+#[test]
+fn placeholders_are_replaced_by_the_real_message() {
+    let store = store();
+    let mut placeholder = text("p", 1, "");
+    placeholder.kind = MessageKind::Unavailable;
+    store.upsert_message(&placeholder).unwrap();
+    store.upsert_message(&text("p", 1, "arrived")).unwrap();
+    let real = store.get_message(&c(), &m("p")).unwrap().unwrap();
+    assert_eq!(real.kind, MessageKind::Text("arrived".into()));
+    assert_eq!(store.search_messages("arrived", None, 10).unwrap().len(), 1);
+}
+#[test]
+fn edits_and_deletes_follow_the_index() {
+    let store = store();
+    store.upsert_message(&text("1", 1, "apple")).unwrap();
+    store.upsert_message(&image("2", "banana")).unwrap();
+    store.upsert_message(&text("2", 1, "banana")).unwrap();
+    store.upsert_message(&image("3", "banana")).unwrap();
+
+    assert!(store.update_body(&c(), &m("1"), "cherry").unwrap());
+    assert!(store.update_body(&c(), &m("3"), "mango").unwrap());
+    assert!(hits(&store, "apple").is_empty());
+    assert_eq!(hits(&store, "cherry"), ["1"]);
+    assert_eq!(hits(&store, "mango"), ["3"]);
+    let edited = store.get_message(&c(), &m("1")).unwrap().unwrap();
+    assert!(edited.edited);
+    assert_eq!(edited.kind, MessageKind::Text("cherry".into()));
+    assert!(!store.update_body(&c(), &m("none"), "x").unwrap());
+
+    assert!(store.mark_deleted(&c(), &m("1")).unwrap());
+    assert!(hits(&store, "cherry").is_empty());
+    let tombstone = store.get_message(&c(), &m("1")).unwrap().unwrap();
+    assert!(tombstone.deleted);
+    store.update_body(&c(), &m("1"), "cherry").unwrap();
+    store.upsert_message(&tombstone).unwrap();
+    assert!(hits(&store, "cherry").is_empty());
+    assert!(!store.mark_deleted(&c(), &m("none")).unwrap());
+
+    assert!(store.delete_message(&c(), &m("2")).unwrap());
+    assert!(!store.delete_message(&c(), &m("2")).unwrap());
+    assert!(hits(&store, "banana").is_empty());
+    assert_eq!(count(&store, "messages_fts"), 1);
+}
+#[test]
+fn get_messages_by_ids_and_commit_history_conversation_are_atomic_and_complete() {
+    let store = store();
+    let cid = c();
+    store.upsert_chat(&chat("c", 1000)).unwrap();
+
+    let mut origin = text("origin", 100, "original");
+    origin.receipt = ReceiptState::Pending;
+    store.upsert_message(&origin).unwrap();
+    let mut reply = text("reply", 50, "quoted");
+    reply.reply_to = Some(QuotedMessage {
+        message_id: m("origin"),
+        sender_name: "Ana".into(),
+        preview: "original".into(),
+        thumbnail_path: None,
+        remote_jid: None,
+    });
+    store.upsert_message(&reply).unwrap();
+    store
+        .upsert_message(&text("doomed", 60, "vanishword"))
+        .unwrap();
+    store.upsert_message(&text("plain", 70, "plain")).unwrap();
+    let mut reacted = text("reacted", 80, "with reactions");
+    reacted.reactions = vec![reaction("a", "👍"), reaction("b", "🎉")];
+    store.upsert_message(&reacted).unwrap();
+
+    let found = store
+        .get_messages_by_ids(&cid, &[m("origin"), m("reacted"), m("missing")])
+        .unwrap();
+    assert_eq!(found.len(), 2);
+    assert!(found.contains_key(&m("origin")));
+    assert!(!found.contains_key(&m("missing")));
+    assert_eq!(
+        found.get(&m("reacted")).unwrap().reactions,
+        vec![reaction("a", "👍"), reaction("b", "🎉")]
+    );
+    assert!(store.get_messages_by_ids(&cid, &[]).unwrap().is_empty());
+
+    let updates = vec![
+        HistoryExistingUpdate {
+            id: m("origin"),
+            timestamp: Some(1_000),
+            mark_deleted: false,
+            mark_starred: true,
+            receipt: Some(ReceiptState::Delivered),
+        },
+        HistoryExistingUpdate {
+            id: m("doomed"),
+            timestamp: None,
+            mark_deleted: true,
+            mark_starred: false,
+            receipt: None,
+        },
+        HistoryExistingUpdate {
+            id: m("plain"),
+            timestamp: None,
+            mark_deleted: false,
+            mark_starred: true,
+            receipt: None,
+        },
+        HistoryExistingUpdate {
+            id: m("missing"),
+            timestamp: Some(1),
+            mark_deleted: true,
+            mark_starred: true,
+            receipt: Some(ReceiptState::Read),
+        },
+    ];
+    let mut incoming = text("incoming", 90, "fresh");
+    incoming.chat_id = cid.clone();
+    let mut wire_msg = text("wired", 95, "wired");
+    wire_msg.chat_id = cid.clone();
+    let raw_bytes = vec![9u8, 8, 7];
+    let changed = store
+        .commit_history_conversation(
+            &cid,
+            &updates,
+            &[incoming, wire_msg],
+            &[(m("incoming"), raw_bytes.clone())],
+            &[(m("wired"), "999@lid".to_owned())],
+        )
+        .unwrap();
+    assert_eq!(changed.len(), 3);
+    assert!(changed.contains(&m("origin")));
+    assert!(changed.contains(&m("doomed")));
+    assert!(changed.contains(&m("plain")));
+    assert!(!changed.contains(&m("missing")));
+
+    let origin = store.get_message(&cid, &m("origin")).unwrap().unwrap();
+    assert_eq!(origin.timestamp, 49);
+    assert!(origin.starred);
+    assert_eq!(origin.receipt, ReceiptState::Delivered);
+    assert!(hits(&store, "vanishword").is_empty());
+    assert!(
+        store
+            .get_message(&cid, &m("doomed"))
+            .unwrap()
+            .unwrap()
+            .deleted
+    );
+    assert!(
+        store
+            .get_message(&cid, &m("plain"))
+            .unwrap()
+            .unwrap()
+            .starred
+    );
+    assert_eq!(
+        store.get_raw_message(&cid, &m("incoming")).unwrap(),
+        Some(raw_bytes)
+    );
+    assert_eq!(
+        store.get_wire_sender(&cid, &m("wired")).unwrap(),
+        Some("999@lid".to_owned())
+    );
+    let incoming = store.get_message(&cid, &m("incoming")).unwrap().unwrap();
+    assert_eq!(incoming.kind, MessageKind::Text("fresh".into()));
+    let wired = store.get_message(&cid, &m("wired")).unwrap().unwrap();
+    assert_eq!(wired.timestamp, 95);
+    assert!(store.get_message(&cid, &m("missing")).unwrap().is_none());
+}
+#[test]
+fn update_message_kind_persists_poll_votes_without_touching_media_columns() {
+    let store = store();
+    store.upsert_chat(&chat("c", 1)).unwrap();
+    let mut item = text("p1", 1, "placeholder");
+    item.kind = MessageKind::Poll {
+        question: "Lunch?".into(),
+        options: vec![
+            crate::domain::PollOption { name: "Yes".into() },
+            crate::domain::PollOption { name: "No".into() },
+        ],
+        selectable_count: 1,
+        is_quiz: false,
+        correct_option: None,
+        votes: vec![],
+    };
+    store.upsert_message(&item).unwrap();
+    let mut updated = item.kind.clone();
+    assert!(updated.apply_poll_vote(crate::domain::PollVote {
+        voter_id: crate::domain::UserId::new("bob"),
+        voter_name: Some("Bob".into()),
+        selected: vec!["Yes".into()],
+        timestamp: 42,
+    }));
+    assert!(store.update_message_kind(&c(), &m("p1"), &updated).unwrap());
+    assert!(!store.update_message_kind(&c(), &m("missing"), &updated).unwrap());
+    let saved = store.get_message(&c(), &m("p1")).unwrap().unwrap();
+    assert_eq!(saved.kind, updated);
+    let MessageKind::Poll { votes, .. } = &saved.kind else {
+        panic!("expected poll");
+    };
+    assert_eq!(votes.len(), 1);
+    assert_eq!(votes[0].selected, vec!["Yes".to_owned()]);
+}
+#[test]
+fn jump_to_date_finds_earliest_after_or_latest_before_and_skips_deleted() {
+    let store = store();
+    for (id, ts) in [("m1", 100), ("m2", 200), ("m3", 300)] {
+        store.upsert_message(&text(id, ts, id)).unwrap();
+    }
+    let mut deleted = text("deleted", 250, "gone");
+    deleted.deleted = true;
+    store.upsert_message(&deleted).unwrap();
+
+    assert_eq!(
+        store.find_message_on_or_after(&c(), 50).unwrap(),
+        Some(m("m1"))
+    );
+    assert_eq!(
+        store.find_message_on_or_after(&c(), 100).unwrap(),
+        Some(m("m1"))
+    );
+    assert_eq!(
+        store.find_message_on_or_after(&c(), 150).unwrap(),
+        Some(m("m2"))
+    );
+    assert_eq!(
+        store.find_message_on_or_after(&c(), 250).unwrap(),
+        Some(m("m3"))
+    );
+    assert_eq!(
+        store.find_message_on_or_after(&c(), 1000).unwrap(),
+        Some(m("m3"))
+    );
+    assert_eq!(
+        store
+            .find_message_on_or_after(&ChatId::new("missing"), 100)
+            .unwrap(),
+        None
+    );
+    let mut only_deleted = text("d2", 400, "gone");
+    only_deleted.chat_id = ChatId::new("empty");
+    only_deleted.deleted = true;
+    store.upsert_message(&only_deleted).unwrap();
+    assert_eq!(
+        store
+            .find_message_on_or_after(&ChatId::new("empty"), 100)
+            .unwrap(),
+        None
+    );
+}

@@ -1,0 +1,480 @@
+use super::SqliteChatStore;
+use rusqlite::{OptionalExtension, params};
+
+use super::media::message_in_gallery;
+use super::message_query::query_messages;
+use super::message_write::write_reaction;
+use super::schema::MESSAGE_COLUMNS;
+use super::sql::sql_limit;
+use crate::domain::{ChatId, MessageId, MessageItem, Reaction};
+use crate::storage::Result;
+
+pub(super) fn set_reaction(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, reaction: &Reaction) -> Result<bool> {
+    store.with_tx(|tx| {
+        let exists = tx
+            .prepare_cached("SELECT 1 FROM messages WHERE chat_id = ?1 AND id = ?2")?
+            .exists([&chat.0, &id.0])?;
+        if !exists {
+            return Ok(false);
+        }
+        if reaction.emoji.is_empty() {
+            tx.execute(
+                "DELETE FROM message_reactions
+                 WHERE chat_id = ?1 AND message_id = ?2 AND sender_id = ?3",
+                [&chat.0, &id.0, &reaction.sender_id.0],
+            )?;
+        } else {
+            write_reaction(tx, chat, id, reaction)?;
+        }
+        Ok(true)
+    })
+}
+
+pub(super) fn set_starred(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool> {
+    store.update_message_column("starred", chat, id, starred)
+}
+
+pub(super) fn set_message_kept(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, kept: bool) -> Result<bool> {
+    store.update_message_column("kept", chat, id, kept)
+}
+
+pub(super) fn mark_view_once_opened(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
+    store.update_message_column("view_once_opened", chat, id, true)
+}
+
+pub(super) fn set_raw_message(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool> {
+    store.update_message_column("raw_proto", chat, id, raw)
+}
+
+pub(super) fn get_raw_message(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>> {
+    let raw: Option<Option<Vec<u8>>> = store.conn()
+        .query_row(
+            "SELECT raw_proto FROM messages WHERE chat_id = ?1 AND id = ?2",
+            [&chat.0, &id.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(raw.flatten())
+}
+
+pub(super) fn set_message_secret(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, secret: &[u8]) -> Result<bool> {
+    let changed = store.conn().execute(
+        "INSERT INTO message_secrets (chat_id, message_id, secret) VALUES (?1, ?2, ?3)
+         ON CONFLICT (chat_id, message_id) DO UPDATE SET secret = excluded.secret",
+        params![&chat.0, &id.0, secret],
+    )?;
+    Ok(changed > 0)
+}
+
+pub(super) fn get_message_secret(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>> {
+    let secret: Option<Vec<u8>> = store.conn()
+        .query_row(
+            "SELECT secret FROM message_secrets WHERE chat_id = ?1 AND message_id = ?2",
+            [&chat.0, &id.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(secret)
+}
+
+pub(super) fn upsert_lid_pn(store: &SqliteChatStore, lid: &str, pn: &str) -> Result<()> {
+    store.conn().execute(
+        "INSERT INTO lid_pn_map (lid, pn) VALUES (?1, ?2)
+         ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
+        params![lid, pn],
+    )?;
+    Ok(())
+}
+
+pub(super) fn load_lid_pn_map(store: &SqliteChatStore) -> Result<Vec<(String, String)>> {
+    let conn = store.conn();
+    let mut stmt = conn.prepare_cached("SELECT lid, pn FROM lid_pn_map")?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn set_wire_sender(store: &SqliteChatStore, chat: &ChatId, id: &MessageId, sender: &str) -> Result<bool> {
+    store.update_message_column("wire_sender", chat, id, sender)
+}
+
+pub(super) fn get_wire_sender(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<Option<String>> {
+    let sender: Option<Option<String>> = store.conn()
+        .query_row(
+            "SELECT wire_sender FROM messages WHERE chat_id = ?1 AND id = ?2",
+            [&chat.0, &id.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(sender.flatten())
+}
+
+pub(super) fn list_chat_gallery(store: &SqliteChatStore, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let conn = store.conn();
+    let batch = 256usize;
+    let mut out = Vec::new();
+    let mut before: Option<(i64, String)> = None;
+    loop {
+        let rows = match &before {
+            Some((timestamp, id)) => query_messages(
+                &conn,
+                &format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM messages
+                     WHERE chat_id = ?1 AND deleted = 0
+                       AND (timestamp < ?2 OR (timestamp = ?2 AND id < ?3))
+                     ORDER BY timestamp DESC, id DESC LIMIT ?4"
+                ),
+                params![chat.0, timestamp, id, sql_limit(batch)],
+            )?,
+            None => query_messages(
+                &conn,
+                &format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM messages
+                     WHERE chat_id = ?1 AND deleted = 0
+                     ORDER BY timestamp DESC, id DESC LIMIT ?2"
+                ),
+                params![chat.0, sql_limit(batch)],
+            )?,
+        };
+        if rows.is_empty() {
+            break;
+        }
+        let fetched = rows.len();
+        if let Some(last) = rows.last() {
+            before = Some((last.timestamp, last.id.0.clone()));
+        }
+        for message in rows {
+            if !message_in_gallery(&message) {
+                continue;
+            }
+            out.push(message);
+            if out.len() >= limit {
+                return Ok(out);
+            }
+        }
+        if fetched < batch {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn find_message_on_or_after(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    timestamp: i64,
+) -> Result<Option<MessageId>> {
+    let conn = store.conn();
+    let after: Option<String> = conn
+        .prepare_cached(
+            "SELECT id FROM messages
+             WHERE chat_id = ?1 AND deleted = 0 AND timestamp >= ?2
+             ORDER BY timestamp ASC, id ASC LIMIT 1",
+        )?
+        .query_row(params![chat.0, timestamp], |row| row.get(0))
+        .optional()?;
+    if let Some(id) = after {
+        return Ok(Some(MessageId(id)));
+    }
+    let before: Option<String> = conn
+        .prepare_cached(
+            "SELECT id FROM messages
+             WHERE chat_id = ?1 AND deleted = 0 AND timestamp < ?2
+             ORDER BY timestamp DESC, id DESC LIMIT 1",
+        )?
+        .query_row(params![chat.0, timestamp], |row| row.get(0))
+        .optional()?;
+    Ok(before.map(MessageId))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::domain::*;
+    use crate::storage::sqlite::test_support::*;
+    #[test]
+    fn lid_map_and_wire_sender_persist_survive_upsert_and_merge() {
+        let store = store();
+        let pn = ChatId::new("1555@s.whatsapp.net");
+        let lid = ChatId::new("123@lid");
+        store.upsert_chat(&chat("1555@s.whatsapp.net", 10)).unwrap();
+        store.upsert_chat(&chat("123@lid", 20)).unwrap();
+
+        let mut target_msg = text("dup", 20, "target");
+        target_msg.chat_id = pn.clone();
+        target_msg.sender_id = UserId::new(pn.as_str());
+        target_msg.outgoing = false;
+        store.upsert_message(&target_msg).unwrap();
+        assert_eq!(store.get_wire_sender(&pn, &m("dup")).unwrap(), None);
+
+        let mut source_msg = text("dup", 20, "source");
+        source_msg.chat_id = lid.clone();
+        source_msg.sender_id = UserId::new(lid.as_str());
+        source_msg.outgoing = false;
+        store.upsert_message(&source_msg).unwrap();
+        assert!(store.set_wire_sender(&lid, &m("dup"), "123@lid").unwrap());
+
+        let mut kept = text("m1", 5, "hello");
+        kept.chat_id = pn.clone();
+        store.upsert_message(&kept).unwrap();
+        assert!(store.set_wire_sender(&pn, &m("m1"), "999@lid").unwrap());
+        kept.starred = true;
+        store.upsert_message(&kept).unwrap();
+        assert_eq!(
+            store.get_wire_sender(&pn, &m("m1")).unwrap(),
+            Some("999@lid".to_owned())
+        );
+
+        store.merge_chat_atomic(&lid, &pn).unwrap().unwrap();
+        assert_eq!(
+            store.get_wire_sender(&pn, &m("dup")).unwrap(),
+            Some("123@lid".to_owned())
+        );
+
+        store
+            .upsert_lid_pn("123@lid", "1555@s.whatsapp.net")
+            .unwrap();
+        store
+            .upsert_lid_pn("456@lid", "1666@s.whatsapp.net")
+            .unwrap();
+        let mut map = store.load_lid_pn_map().unwrap();
+        map.sort();
+        assert_eq!(
+            map,
+            vec![
+                ("123@lid".to_owned(), "1555@s.whatsapp.net".to_owned()),
+                ("456@lid".to_owned(), "1666@s.whatsapp.net".to_owned()),
+            ]
+        );
+
+        store.clear_account_data().unwrap();
+        assert!(store.load_lid_pn_map().unwrap().is_empty());
+        assert_eq!(store.get_wire_sender(&pn, &m("m1")).unwrap(), None);
+        assert_eq!(store.get_wire_sender(&pn, &m("dup")).unwrap(), None);
+    }
+    #[test]
+    fn reactions_add_replace_remove() {
+        let store = store();
+        let item = text("1", 1, "hi");
+        store.upsert_message(&item).unwrap();
+        let set = |r: Reaction| store.set_reaction(&c(), &m("1"), &r).unwrap();
+        let current = || store.get_message(&c(), &m("1")).unwrap().unwrap().reactions;
+
+        assert!(set(reaction("a", "👍")));
+        assert!(set(reaction("b", "🎉")));
+        assert!(set(reaction("a", "❤️")));
+        assert_eq!(current(), [reaction("a", "❤️"), reaction("b", "🎉")]);
+        assert!(set(reaction("a", "")));
+        assert_eq!(current(), [reaction("b", "🎉")]);
+        assert!(
+            !store
+                .set_reaction(&c(), &m("none"), &reaction("a", "👍"))
+                .unwrap()
+        );
+
+        let mut merged = item.clone();
+        merged.reactions = vec![reaction("z", "🔥"), reaction("b", "")];
+        store.upsert_message(&merged).unwrap();
+        assert_eq!(current(), [reaction("z", "🔥")]);
+        set(reaction("b", "🎉"));
+        let mut replaced = item;
+        replaced.reactions = vec![reaction("y", "👀")];
+        store.replace_message(&replaced).unwrap();
+        assert_eq!(current(), [reaction("y", "👀")]);
+        assert!(store.delete_message(&c(), &m("1")).unwrap());
+        assert_eq!(count(&store, "message_reactions"), 0);
+    }
+    #[test]
+    fn raw_message_and_star_survive_upsert() {
+        let store = store();
+        let mut item = text("1", 1, "hi");
+        assert!(!store.set_raw_message(&c(), &m("1"), &[1]).unwrap());
+        store.upsert_message(&item).unwrap();
+        assert_eq!(store.get_raw_message(&c(), &m("1")).unwrap(), None);
+        assert!(store.set_raw_message(&c(), &m("1"), &[0, 255, 7]).unwrap());
+        item.starred = true;
+        store.upsert_message(&item).unwrap();
+        assert_eq!(
+            store.get_raw_message(&c(), &m("1")).unwrap(),
+            Some(vec![0, 255, 7])
+        );
+        assert_eq!(store.get_raw_message(&c(), &m("none")).unwrap(), None);
+
+        assert!(store.set_starred(&c(), &m("1"), false).unwrap());
+        assert!(!store.get_message(&c(), &m("1")).unwrap().unwrap().starred);
+        assert!(!store.set_starred(&c(), &m("none"), true).unwrap());
+    }
+    #[test]
+    fn stores_chat_and_message_meta_and_preserves_opened_and_kept() {
+        let store = store();
+        let mut summary = chat("c", 10);
+        summary.ephemeral_expiration = 86_400;
+        summary.pinned_message_id = Some(m("pin"));
+        summary.pinned_until = Some(900);
+        store.upsert_chat(&summary).unwrap();
+        assert_eq!(store.get_chat(&c()).unwrap(), Some(summary));
+
+        let mut item = text("m1", 10, "secret");
+        item.view_once = true;
+        item.ephemeral_expiration = 604_800;
+        item.kept = true;
+        item.link_preview = Some(LinkPreview {
+            url: "https://example.com".into(),
+            title: Some("Example".into()),
+            description: Some("Desc".into()),
+            canonical_url: Some("https://example.com".into()),
+            thumbnail_path: Some("/tmp/link.jpg".into()),
+        });
+        store.upsert_message(&item).unwrap();
+        let loaded = store.get_message(&c(), &m("m1")).unwrap().unwrap();
+        assert!(loaded.view_once);
+        assert_eq!(loaded.ephemeral_expiration, 604_800);
+        assert!(loaded.kept);
+        assert_eq!(loaded.link_preview, item.link_preview);
+        assert!(store.mark_view_once_opened(&c(), &m("m1")).unwrap());
+
+        let mut resent = item.clone();
+        resent.kept = false;
+        resent.ephemeral_expiration = 0;
+        resent.link_preview = None;
+        store.upsert_message(&resent).unwrap();
+        let merged = store.get_message(&c(), &m("m1")).unwrap().unwrap();
+        assert!(merged.view_once_opened);
+        assert!(merged.kept);
+        assert_eq!(merged.ephemeral_expiration, 604_800);
+        assert!(merged.link_preview.is_some());
+    }
+    #[test]
+    fn batched_reactions_preserve_order_across_large_page() {
+        let store = store();
+        let mut expected = Vec::new();
+        let mut batch = Vec::new();
+        for i in 0..60 {
+            let id = format!("m{i:02}");
+            let mut item = text(&id, i as i64 + 1, &id);
+            item.reactions = if i % 7 == 0 {
+                vec![
+                    reaction("a", "👍"),
+                    reaction("b", "🎉"),
+                    reaction("c", "🔥"),
+                ]
+            } else if i % 3 == 0 {
+                vec![reaction("b", "🎉"), reaction("a", "👍")]
+            } else {
+                Vec::new()
+            };
+            expected.push((id, item.reactions.clone()));
+            batch.push(item);
+        }
+        store.upsert_messages(&batch).unwrap();
+        let page = store.list_messages(&c(), None, 60).unwrap();
+        assert_eq!(page.len(), 60);
+        for message in page {
+            let (_, reactions) = expected
+                .iter()
+                .find(|(id, _)| id == message.id.as_str())
+                .unwrap();
+            assert_eq!(&message.reactions, reactions, "{}", message.id.0);
+        }
+    }
+    #[test]
+    fn message_secrets_follow_merge_and_disappear_on_delete_and_wipe() {
+        let store = store();
+        let secret = vec![9u8; 32];
+        store.upsert_chat(&chat("c", 1)).unwrap();
+        store.upsert_message(&text("m1", 1, "hello")).unwrap();
+        assert!(store.set_message_secret(&c(), &m("m1"), &secret).unwrap());
+        assert_eq!(store.get_message_secret(&c(), &m("m1")).unwrap(), Some(secret.clone()));
+        assert!(store.set_message_secret(&c(), &m("m1"), &[1u8; 32]).unwrap());
+        assert_eq!(store.get_message_secret(&c(), &m("m1")).unwrap(), Some(vec![1u8; 32]));
+
+        assert!(store.delete_chat(&c()).unwrap());
+        assert_eq!(store.get_message_secret(&c(), &m("m1")).unwrap(), None);
+
+        let from = ChatId::new("from");
+        let into = ChatId::new("into");
+        let mut from_chat = chat("from", 5);
+        from_chat.id = from.clone();
+        let mut into_chat = chat("into", 1);
+        into_chat.id = into.clone();
+        store.upsert_chat(&from_chat).unwrap();
+        store.upsert_chat(&into_chat).unwrap();
+        let mut message = text("m2", 5, "move me");
+        message.chat_id = from.clone();
+        store.upsert_message(&message).unwrap();
+        store.set_message_secret(&from, &m("m2"), &secret).unwrap();
+        assert!(store.merge_chat_atomic(&from, &into).unwrap().is_some());
+        assert_eq!(store.get_message_secret(&from, &m("m2")).unwrap(), None);
+        assert_eq!(store.get_message_secret(&into, &m("m2")).unwrap(), Some(secret.clone()));
+
+        store.set_message_secret(&into, &m("m2"), &secret).unwrap();
+        store.clear_account_data().unwrap();
+        assert_eq!(store.get_message_secret(&into, &m("m2")).unwrap(), None);
+        assert_eq!(count(&store, "message_secrets"), 0);
+    }
+    #[test]
+    fn list_chat_gallery_returns_media_docs_and_links_newest_first() {
+        let store = store();
+        let mut image = text("img", 100, "photo");
+        image.kind = MessageKind::Image {
+            media: MediaMeta::default(),
+            caption: Some("look".into()),
+        };
+        let mut video = text("vid", 200, "video");
+        video.kind = MessageKind::Video {
+            media: MediaMeta {
+                mime_type: "video/mp4".into(),
+                ..MediaMeta::default()
+            },
+            caption: None,
+            duration_secs: Some(4),
+            gif_playback: false,
+        };
+        let mut doc = text("doc", 300, "report.pdf");
+        doc.kind = MessageKind::Document {
+            media: MediaMeta::default(),
+            file_name: "report.pdf".into(),
+            caption: None,
+        };
+        let link = text("link", 400, "see https://example.com/news today");
+        let mut preview = text("preview", 500, "https://preview.test");
+        preview.link_preview = Some(LinkPreview {
+            url: "https://preview.test/article".into(),
+            title: Some("Preview".into()),
+            description: None,
+            canonical_url: None,
+            thumbnail_path: None,
+        });
+        let plain = text("plain", 600, "just words");
+        let mut deleted = text("deleted", 700, "https://deleted.test");
+        deleted.kind = MessageKind::Image {
+            media: MediaMeta::default(),
+            caption: None,
+        };
+        deleted.deleted = true;
+        let mut other = text("other", 800, "https://other.test");
+        other.chat_id = ChatId::new("other");
+        store
+            .upsert_messages(&[
+                image, video, doc, link, preview, plain, deleted, other,
+            ])
+            .unwrap();
+        let gallery = store.list_chat_gallery(&c(), 10).unwrap();
+        assert_eq!(
+            ids(&gallery),
+            ["preview", "link", "doc", "vid", "img"]
+        );
+        assert_eq!(
+            ids(&store.list_chat_gallery(&c(), 2).unwrap()),
+            ["preview", "link"]
+        );
+        assert!(store.list_chat_gallery(&c(), 0).unwrap().is_empty());
+        assert!(
+            store
+                .list_chat_gallery(&ChatId::new("missing"), 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

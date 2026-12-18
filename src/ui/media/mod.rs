@@ -22,7 +22,9 @@ use crate::ui::state::{
     VoiceRecordingAction,
 };
 use crate::ui::typo;
-use crate::ui::widgets::{fnv1a, formatted_body, icon_disc, mention_labels, open_external};
+use crate::ui::widgets::{
+    fnv1a, formatted_body, icon_disc, mention_labels, open_external, path_is_file_cached,
+};
 
 pub const IMAGE_MAX: (f32, f32) = (340.0, 320.0);
 pub const STICKER_MAX: f32 = 190.0;
@@ -35,6 +37,24 @@ const PILL: TextStyle = typo::LABEL;
 const FILE_NAME: TextStyle = typo::UI_STRONG;
 const BADGE: TextStyle = TextStyle::new(8.5, 700.0);
 const TIMER: TextStyle = TextStyle::new(15.0, 500.0);
+
+pub(crate) fn spawn_media_copy(source: PathBuf, dest: PathBuf) {
+    if let Err(error) = std::thread::Builder::new()
+        .name("save-media-copy".into())
+        .spawn(move || {
+            if let Err(error) = std::fs::copy(&source, &dest) {
+                tracing::warn!(
+                    %error,
+                    source = %source.display(),
+                    dest = %dest.display(),
+                    "could not save media file"
+                );
+            }
+        })
+    {
+        tracing::warn!(%error, "could not spawn media save thread");
+    }
+}
 
 pub const LIGHTBOX_KEY: &str = "lightbox";
 pub const LIGHTBOX_OPEN_KEY: &str = "lightbox-open";
@@ -198,7 +218,7 @@ fn ready_path<'a>(s: &AppUiState, media: &'a MediaMeta) -> Option<&'a PathBuf> {
         MediaStatus::Ready => media
             .local_path
             .as_ref()
-            .filter(|p| s.runtime.bridge.is_none() || p.is_file()),
+            .filter(|p| s.runtime.bridge.is_none() || path_is_file_cached(p)),
         _ => None,
     }
 }

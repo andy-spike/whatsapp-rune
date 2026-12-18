@@ -1,4 +1,7 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use rune::{ClipboardContent, FileDialogOptions, Tx};
 
@@ -302,6 +305,52 @@ pub fn send_sticker(s: &mut AppUiState, entry: &StickerEntry) -> bool {
     true
 }
 
+const GIF_SCAN_TTL: Duration = Duration::from_secs(2);
+const GIF_SCAN_CACHE_MAX: usize = 32;
+
+type GifScanEntry = (SystemTime, PathBuf);
+type GifScanCache = RefCell<HashMap<PathBuf, (Vec<GifScanEntry>, Instant)>>;
+
+thread_local! {
+    static GIF_SCAN_CACHE: GifScanCache = RefCell::new(HashMap::new());
+}
+
+fn scan_gif_dir(dir: &Path) -> Vec<(SystemTime, PathBuf)> {
+    GIF_SCAN_CACHE.with(|cache| {
+        let now = Instant::now();
+        if let Some((entries, scanned_at)) = cache.borrow().get(dir)
+            && now.duration_since(*scanned_at) < GIF_SCAN_TTL
+        {
+            return entries.clone();
+        }
+        let mut extra: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|entry| {
+                        let path = entry.path();
+                        let is_gif = path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+                        if !is_gif {
+                            return None;
+                        }
+                        Some((entry.metadata().ok()?.modified().ok()?, path))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        extra.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        let mut entries = cache.borrow_mut();
+        if entries.len() >= GIF_SCAN_CACHE_MAX {
+            entries.clear();
+        }
+        entries.insert(dir.to_path_buf(), (extra.clone(), now));
+        extra
+    })
+}
+
 pub fn recent_gif_paths(s: &AppUiState) -> Vec<PathBuf> {
     let mut found: Vec<(i64, PathBuf)> = Vec::new();
     for list in s.chat.messages.values() {
@@ -315,7 +364,7 @@ pub fn recent_gif_paths(s: &AppUiState) -> Vec<PathBuf> {
             let Some(path) = media.local_path.clone() else {
                 continue;
             };
-            if !(s.runtime.bridge.is_none() || path.is_file()) {
+            if !(s.runtime.bridge.is_none() || crate::ui::widgets::path_is_file_cached(&path)) {
                 continue;
             }
             if found.iter().any(|(_, existing)| existing == &path) {
@@ -328,25 +377,7 @@ pub fn recent_gif_paths(s: &AppUiState) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = found.into_iter().take(12).map(|(_, path)| path).collect();
     if let Some(cache_dir) = &s.media.media_cache_dir {
         for dir in [cache_dir.clone(), cache_dir.join("wa")] {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut extra: Vec<(std::time::SystemTime, PathBuf)> = entries
-                .flatten()
-                .filter_map(|entry| {
-                    let path = entry.path();
-                    let is_gif = path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
-                    if !is_gif || paths.contains(&path) {
-                        return None;
-                    }
-                    Some((entry.metadata().ok()?.modified().ok()?, path))
-                })
-                .collect();
-            extra.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-            for (_, path) in extra {
+            for (_, path) in scan_gif_dir(&dir) {
                 if paths.len() >= 12 {
                     break;
                 }

@@ -1,8 +1,11 @@
-use std::path::Path;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, Icon, SurfaceFit, col, el, icon, oklch, row, text};
-use std::rc::Rc;
 
 use rune_kit::headless;
 
@@ -17,6 +20,34 @@ use crate::ui::typo;
 
 const ROW_BODY: TextStyle = typo::BODY;
 const ROW_NOTE: TextStyle = typo::CAPTION;
+const FILE_EXISTS_TTL: Duration = Duration::from_secs(2);
+const FILE_EXISTS_CACHE_MAX: usize = 512;
+
+thread_local! {
+    static FILE_EXISTS_CACHE: RefCell<HashMap<PathBuf, (bool, Instant)>> =
+        RefCell::new(HashMap::new());
+}
+
+pub(crate) fn path_is_file_cached(path: &Path) -> bool {
+    FILE_EXISTS_CACHE.with(|cache| {
+        let now = Instant::now();
+        {
+            let entries = cache.borrow();
+            if let Some(&(exists, checked_at)) = entries.get(path)
+                && now.duration_since(checked_at) < FILE_EXISTS_TTL
+            {
+                return exists;
+            }
+        }
+        let exists = path.is_file();
+        let mut entries = cache.borrow_mut();
+        if entries.len() >= FILE_EXISTS_CACHE_MAX {
+            entries.clear();
+        }
+        entries.insert(path.to_path_buf(), (exists, now));
+        exists
+    })
+}
 
 pub(crate) fn fnv1a(seed: &str) -> u64 {
     seed.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
@@ -46,6 +77,17 @@ pub fn identity_color(t: &WhatsAppTheme, id: &str) -> Color {
     }
 }
 
+fn warm_phone_formatter() {
+    static WARM: std::sync::Once = std::sync::Once::new();
+    WARM.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("warm-phone-format".into())
+            .spawn(|| {
+                let _ = phone_display("+447911123456");
+            });
+    });
+}
+
 pub(crate) fn photo_avatar(
     s: &AppUiState,
     t: &WhatsAppTheme,
@@ -55,6 +97,7 @@ pub(crate) fn photo_avatar(
     size: f32,
     scale: f32,
 ) -> El {
+    warm_phone_formatter();
     let hue = (fnv1a(id) % 360) as f32;
     let (fill, ink) = if t.dark {
         (oklch(0.40, 0.08, hue), oklch(0.93, 0.03, hue))
@@ -62,9 +105,15 @@ pub(crate) fn photo_avatar(
         (oklch(0.88, 0.06, hue), oklch(0.36, 0.09, hue))
     };
     let face = if initials.chars().any(char::is_alphabetic) {
-        text(initials.chars().take(2).collect::<String>().to_uppercase())
-            .font(TextStyle::new((size * 0.36).round(), 600.0))
-            .color(ink)
+        text(
+            initials
+                .chars()
+                .take(2)
+                .flat_map(char::to_uppercase)
+                .collect::<String>(),
+        )
+        .font(TextStyle::new((size * 0.36).round(), 600.0))
+        .color(ink)
     } else {
         icon(&PERSON_ICON, (size * 0.56).round()).color(ink)
     };
@@ -96,7 +145,7 @@ pub(crate) fn previewable_avatar(
     avatar_path: Option<&Path>,
     title: &str,
 ) -> El {
-    let Some(preview) = avatar_path.filter(|p| p.is_file()) else {
+    let Some(preview) = avatar_path.filter(|p| path_is_file_cached(p)) else {
         return avatar;
     };
     let (chat, preview, name) = (chat.clone(), preview.to_path_buf(), title.to_owned());
@@ -185,6 +234,9 @@ pub(crate) fn mention_labels_for(
     chat: &ChatId,
     mentions: &[Mention],
 ) -> Vec<MentionLabel> {
+    if mentions.is_empty() {
+        return Vec::new();
+    }
     mentions
         .iter()
         .map(|m| MentionLabel {

@@ -9,6 +9,49 @@ pub(super) fn profile(
     contact: Option<&ContactInfo>,
 ) -> El {
     let summary = s.active_chat_summary();
+    let avatar_path = summary
+        .and_then(|c| c.avatar_path.as_deref())
+        .or_else(|| contact.and_then(|c| c.avatar_path.as_deref()));
+    let version = version_of(|h| {
+        hash_theme(t, h);
+        chat_id.hash(h);
+        is_group.hash(h);
+        (now_ts() / 60).hash(h);
+        s.runtime.image_cache.is_some().hash(h);
+        if let Some(summary) = summary {
+            summary.title.hash(h);
+            summary.initials.hash(h);
+            summary.avatar_path.hash(h);
+        }
+        if let Some(path) = avatar_path {
+            crate::ui::widgets::path_is_file_cached(path).hash(h);
+        }
+        if let Some(group) = group {
+            group.subject.hash(h);
+            group.created_at.hash(h);
+            group.participants.len().hash(h);
+        }
+        if let Some(contact) = contact {
+            contact.name.hash(h);
+            contact.push_name.hash(h);
+            contact.phone.hash(h);
+            contact.avatar_path.hash(h);
+        }
+    });
+    rune::memo("info-profile", version, || {
+        profile_body(s, t, chat_id, is_group, group, contact)
+    })
+}
+
+fn profile_body(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    chat_id: &ChatId,
+    is_group: bool,
+    group: Option<&GroupInfo>,
+    contact: Option<&ContactInfo>,
+) -> El {
+    let summary = s.active_chat_summary();
     let title = summary
         .map(|c| c.title.clone())
         .filter(|t| !t.is_empty())

@@ -11,7 +11,7 @@ use crate::ui::format::{
 };
 use crate::ui::state::{AppUiState, GalleryTab, LightboxState};
 use crate::ui::typo;
-use crate::ui::widgets::open_external;
+use crate::ui::widgets::{open_external, path_is_file_cached};
 
 pub const GALLERY_LIMIT: usize = 200;
 const GALLERY_WIDTH: f32 = 640.0;
@@ -73,7 +73,7 @@ fn ready_local_path(s: &AppUiState, media: &MediaMeta) -> Option<std::path::Path
         return None;
     }
     let path = media.local_path.as_ref()?;
-    (s.runtime.bridge.is_none() || path.is_file()).then(|| path.clone())
+    (s.runtime.bridge.is_none() || path_is_file_cached(path)).then(|| path.clone())
 }
 
 fn jump_to_message(s: &mut AppUiState, chat: ChatId, message_id: MessageId) {

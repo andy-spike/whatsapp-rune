@@ -265,10 +265,8 @@ fn save_document_file(source: PathBuf, file_name: String, s: &mut AppUiState, tx
                     s.push_toast("Choose a different file name or folder", true);
                     return;
                 }
-                match std::fs::copy(&source, &dest) {
-                    Ok(_) => s.push_toast("File saved", false),
-                    Err(error) => s.push_toast(format!("Couldn't save file: {error}"), true),
-                }
+                s.push_toast(format!("Saving {file_name}…"), false);
+                spawn_media_copy(source, dest);
             }
             Ok(None) => {}
             Err(error) => s.push_toast(format!("Couldn't save file: {error}"), true),

@@ -15,7 +15,7 @@ enum LightboxImage {
 
 fn lightbox_image(s: &AppUiState, lb: &LightboxState) -> LightboxImage {
     let decoded = |path: &Path| {
-        if !path.is_file() {
+        if !crate::ui::widgets::path_is_file_cached(path) {
             return None;
         }
         load_image_full(s, path)
@@ -39,7 +39,7 @@ fn lightbox_image(s: &AppUiState, lb: &LightboxState) -> LightboxImage {
     let pending = |image: &Option<Image>| image.as_ref().is_some_and(|i| i.error().is_none());
     if pending(&full)
         || pending(&fallback)
-        || (s.runtime.image_cache.is_none() && lb.path.is_file())
+        || (s.runtime.image_cache.is_none() && crate::ui::widgets::path_is_file_cached(&lb.path))
     {
         LightboxImage::Loading
     } else {
@@ -253,12 +253,8 @@ fn lightbox_footer(
                             s.push_toast("Choose a different file name or folder", true);
                             return;
                         }
-                        match std::fs::copy(&source, &dest) {
-                            Ok(_) => s.push_toast("Image saved", false),
-                            Err(error) => {
-                                s.push_toast(format!("Couldn't save image: {error}"), true);
-                            }
-                        }
+                        s.push_toast("Saving image…", false);
+                        spawn_media_copy(source, dest);
                     }
                     Ok(None) => {}
                     Err(error) => s.push_toast(format!("Couldn't save image: {error}"), true),
@@ -323,7 +319,7 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], lay
         return;
     };
     let shown_path = match &lb.fallback {
-        Some(fallback) if !lb.path.is_file() => fallback.as_path(),
+        Some(fallback) if !crate::ui::widgets::path_is_file_cached(&lb.path) => fallback.as_path(),
         _ => lb.path.as_path(),
     };
     let caption = lb.caption.as_deref().filter(|c| !c.trim().is_empty());
@@ -336,7 +332,7 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], lay
     let image = lightbox_image(s, lb);
     s.media.lightbox.set_waiting(match &image {
         LightboxImage::Loading => true,
-        LightboxImage::Placeholder(_) => lb.path.is_file(),
+        LightboxImage::Placeholder(_) => crate::ui::widgets::path_is_file_cached(&lb.path),
         LightboxImage::Ready(_) | LightboxImage::Failed => false,
     });
     let natural = match (lb.natural, &image) {

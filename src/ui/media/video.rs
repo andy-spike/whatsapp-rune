@@ -60,7 +60,7 @@ fn video_poster_source(s: &AppUiState, media: &MediaMeta) -> Option<PathBuf> {
     let cache_dir = s.media.media_cache_dir.as_ref()?;
     let local = ready_path(s, media)?;
     let poster = crate::media::video_poster_cache_path(cache_dir, local);
-    poster.is_file().then_some(poster)
+    crate::ui::widgets::path_is_file_cached(&poster).then_some(poster)
 }
 
 fn video_display_size(media: &MediaMeta, image: Option<&Image>, max_w: f32) -> (f32, f32) {

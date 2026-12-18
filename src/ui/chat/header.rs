@@ -1,3 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use rune::{El, Tx, col, icon, row, text};
 use rune_kit::{IconButton, IconButtonVariant, glyphs};
 
@@ -9,7 +12,7 @@ use crate::ui::info_drawer::drawer_commit_motion;
 use crate::ui::sidebar::PIN;
 use crate::ui::state::{AppUiState, InfoDrawerEvent};
 use crate::ui::typo;
-use crate::ui::widgets::{initials_of, photo_avatar, previewable_avatar};
+use crate::ui::widgets::{initials_of, path_is_file_cached, photo_avatar, previewable_avatar};
 
 use super::bubbles::formatted_preview;
 use super::search::{close_chat_search, open_chat_search};
@@ -23,7 +26,6 @@ pub(super) fn header(
     summary: Option<&ChatSummary>,
     scale: f32,
 ) -> El {
-    let k = &t.kit;
     let title = summary.map_or_else(
         || chat_id.as_str().split('@').next().unwrap_or("").to_owned(),
         |c| phone_display(&c.title),
@@ -31,127 +33,155 @@ pub(super) fn header(
     let initials = summary.map_or_else(|| initials_of(&title), |c| c.initials.clone());
     let is_group = s.is_active_chat_group();
     let (subtitle, live) = header_subtitle(s, chat_id, summary, is_group);
-
-    let mut info = col()
-        .grow(1.0)
-        .shrink()
-        .gap(1.0)
-        .child(text(title.clone()).font(TITLE).color(t.text).truncate());
-    if !subtitle.is_empty() {
-        info = info.child(
-            text(subtitle)
-                .key("chat/subtitle")
-                .font(SUBTITLE)
-                .color(if live { t.accent } else { t.text_secondary })
-                .truncate(),
-        );
-    }
-    let toggle_info = move |s: &mut AppUiState, tx: &mut Tx| {
-        drawer_commit_motion(tx, !s.chat.info_drawer.is_open());
-        toggle_info_drawer(s, is_group);
-    };
     let avatar_path = summary.and_then(|c| c.avatar_path.as_deref());
-    let identity = row()
-        .key("chat/identity")
-        .grow(1.0)
-        .shrink()
-        .center_y()
-        .gap(12.0)
-        .cursor(rune::Cursor::Pointer)
-        .on_press(toggle_info)
-        .child(previewable_avatar(
-            photo_avatar(s, t, chat_id.as_str(), &initials, avatar_path, 40.0, scale)
-                .key("chat/avatar"),
-            chat_id,
-            avatar_path,
-            &title,
-        ))
-        .child(info);
-
+    let ephemeral_expiration = summary.map_or(0, |c| c.ephemeral_expiration);
     let call_disabled = s.calls.active.is_active()
         || !matches!(
             s.session.connection,
             ConnectionState::Connected | ConnectionState::Syncing { .. }
         );
-    let voice_call_chat = chat_id.clone();
-    let voice_call = IconButton::new(&crate::ui::active_call::VOICE_CALL_ICON)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Voice call")
-        .help("Voice call")
-        .disabled(call_disabled)
-        .on_press(move |s: &mut AppUiState| {
-            if s.calls.active.is_active()
-                || !matches!(
-                    s.session.connection,
-                    ConnectionState::Connected | ConnectionState::Syncing { .. }
-                )
-            {
-                return;
-            }
-            s.dispatch(UiCommand::StartVoiceCall {
-                chat: voice_call_chat.clone(),
-            });
-        })
-        .build(k)
-        .key("chat-voice-call");
-    let search = IconButton::new(&glyphs::SEARCH)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Search in chat")
-        .pressed(s.search.chat_search.is_open())
-        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
-            if s.search.chat_search.is_open() {
-                close_chat_search(s);
-            } else {
-                open_chat_search(s, tx);
-            }
-        })
-        .build(k)
-        .key("chat/search");
-    let info_button = IconButton::new(&INFO_ICON)
-        .variant(IconButtonVariant::GhostMuted)
-        .label(if is_group {
-            "Group info"
-        } else {
-            "Contact info"
-        })
-        .pressed(s.chat.info_drawer.is_open())
-        .on_press(toggle_info)
-        .build(k)
-        .key("chat/info-toggle");
+    let search_open = s.search.chat_search.is_open();
+    let drawer_open = s.chat.info_drawer.is_open();
+    let version = {
+        let mut h = DefaultHasher::new();
+        chat_id.hash(&mut h);
+        title.hash(&mut h);
+        initials.hash(&mut h);
+        is_group.hash(&mut h);
+        subtitle.hash(&mut h);
+        live.hash(&mut h);
+        avatar_path.hash(&mut h);
+        if let Some(path) = avatar_path {
+            path_is_file_cached(path).hash(&mut h);
+        }
+        ephemeral_expiration.hash(&mut h);
+        call_disabled.hash(&mut h);
+        search_open.hash(&mut h);
+        drawer_open.hash(&mut h);
+        t.dark.hash(&mut h);
+        t.increase_contrast.hash(&mut h);
+        scale.to_bits().hash(&mut h);
+        s.runtime.image_cache.is_some().hash(&mut h);
+        h.finish()
+    };
 
-    let mut bar = row()
-        .key("chat/header")
-        .w_full()
-        .h(60.0)
-        .px(16.0)
-        .gap(6.0)
-        .center_y()
-        .fill(t.header)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.separator)
-        .child(identity);
-    if let Some(summary) = summary.filter(|summary| summary.ephemeral_expiration > 0) {
-        let secs = summary.ephemeral_expiration;
-        let human = ephemeral_human(secs);
-        let indicator = row()
-            .key("chat/ephemeral")
-            .h(24.0)
-            .px(8.0)
-            .gap(4.0)
-            .center_y()
-            .radius(12.0)
-            .fill(t.text.alpha(0.06))
-            .role("status")
-            .label(format!("Disappearing messages: {human}"))
-            .help(format!("Disappearing messages: {human}"))
-            .child(icon(&glyphs::CLOCK, 13.0).color(t.text_secondary))
-            .child(
-                text(ephemeral_label(secs))
-                    .font(PILL)
-                    .color(t.text_secondary),
+    rune::memo("chat/header", version, || {
+        let k = &t.kit;
+        let mut info = col()
+            .grow(1.0)
+            .shrink()
+            .gap(1.0)
+            .child(text(title.clone()).font(TITLE).color(t.text).truncate());
+        if !subtitle.is_empty() {
+            info = info.child(
+                text(subtitle)
+                    .key("chat/subtitle")
+                    .font(SUBTITLE)
+                    .color(if live { t.accent } else { t.text_secondary })
+                    .truncate(),
             );
-        bar = bar.child(indicator);
-    }
-    bar.child(voice_call).child(search).child(info_button)
+        }
+        let toggle_info = move |s: &mut AppUiState, tx: &mut Tx| {
+            drawer_commit_motion(tx, !s.chat.info_drawer.is_open());
+            toggle_info_drawer(s, is_group);
+        };
+        let identity = row()
+            .key("chat/identity")
+            .grow(1.0)
+            .shrink()
+            .center_y()
+            .gap(12.0)
+            .cursor(rune::Cursor::Pointer)
+            .on_press(toggle_info)
+            .child(previewable_avatar(
+                photo_avatar(s, t, chat_id.as_str(), &initials, avatar_path, 40.0, scale)
+                    .key("chat/avatar"),
+                chat_id,
+                avatar_path,
+                &title,
+            ))
+            .child(info);
+
+        let voice_call_chat = chat_id.clone();
+        let voice_call = IconButton::new(&crate::ui::active_call::VOICE_CALL_ICON)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Voice call")
+            .help("Voice call")
+            .disabled(call_disabled)
+            .on_press(move |s: &mut AppUiState| {
+                if s.calls.active.is_active()
+                    || !matches!(
+                        s.session.connection,
+                        ConnectionState::Connected | ConnectionState::Syncing { .. }
+                    )
+                {
+                    return;
+                }
+                s.dispatch(UiCommand::StartVoiceCall {
+                    chat: voice_call_chat.clone(),
+                });
+            })
+            .build(k)
+            .key("chat-voice-call");
+        let search = IconButton::new(&glyphs::SEARCH)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Search in chat")
+            .pressed(search_open)
+            .on_press(|s: &mut AppUiState, tx: &mut Tx| {
+                if s.search.chat_search.is_open() {
+                    close_chat_search(s);
+                } else {
+                    open_chat_search(s, tx);
+                }
+            })
+            .build(k)
+            .key("chat/search");
+        let info_button = IconButton::new(&INFO_ICON)
+            .variant(IconButtonVariant::GhostMuted)
+            .label(if is_group {
+                "Group info"
+            } else {
+                "Contact info"
+            })
+            .pressed(drawer_open)
+            .on_press(toggle_info)
+            .build(k)
+            .key("chat/info-toggle");
+
+        let mut bar = row()
+            .key("chat/header")
+            .w_full()
+            .h(60.0)
+            .px(16.0)
+            .gap(6.0)
+            .center_y()
+            .fill(t.header)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.separator)
+            .child(identity);
+        if ephemeral_expiration > 0 {
+            let secs = ephemeral_expiration;
+            let human = ephemeral_human(secs);
+            let indicator = row()
+                .key("chat/ephemeral")
+                .h(24.0)
+                .px(8.0)
+                .gap(4.0)
+                .center_y()
+                .radius(12.0)
+                .fill(t.text.alpha(0.06))
+                .role("status")
+                .label(format!("Disappearing messages: {human}"))
+                .help(format!("Disappearing messages: {human}"))
+                .child(icon(&glyphs::CLOCK, 13.0).color(t.text_secondary))
+                .child(
+                    text(ephemeral_label(secs))
+                        .font(PILL)
+                        .color(t.text_secondary),
+                );
+            bar = bar.child(indicator);
+        }
+        bar.child(voice_call).child(search).child(info_button)
+    })
 }
 
 pub fn ephemeral_label(secs: u32) -> String {
@@ -309,26 +339,23 @@ fn group_subtitle(s: &AppUiState, chat_id: &ChatId) -> String {
     let Some(info) = s.groups.group_info.get(chat_id) else {
         return String::new();
     };
-    let mut names: Vec<String> = info
-        .participants
-        .iter()
-        .take(5)
-        .map(|p| {
-            p.name
-                .clone()
-                .unwrap_or_else(|| p.id.as_str().split('@').next().unwrap_or("").to_owned())
-        })
-        .collect();
-    if info.participants.len() > 5 {
-        names.push(format!("+{} more", info.participants.len() - 5));
+    let count = info.participants.len();
+    if count == 0 {
+        return "No participants".into();
     }
-    if names.is_empty() {
-        "No participants".into()
-    } else {
-        format!(
-            "{} participants · {}",
-            info.participants.len(),
-            names.join(", ")
-        )
+    let mut out = format!("{count} participants · ");
+    for (index, participant) in info.participants.iter().take(5).enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        let name = participant
+            .name
+            .as_deref()
+            .unwrap_or_else(|| participant.id.as_str().split('@').next().unwrap_or(""));
+        out.push_str(name);
     }
+    if count > 5 {
+        out.push_str(&format!(", +{} more", count - 5));
+    }
+    out
 }

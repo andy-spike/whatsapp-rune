@@ -40,6 +40,9 @@ fn replace_mention_tokens<'a>(
     input: &str,
     pairs: impl Iterator<Item = (&'a str, &'a str)> + Clone,
 ) -> String {
+    if !input.contains('@') {
+        return input.to_owned();
+    }
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
     'scan: while let Some(ch) = input[i..].chars().next() {

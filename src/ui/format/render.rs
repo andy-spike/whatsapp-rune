@@ -188,6 +188,25 @@ fn render_block(
     }
 }
 
+fn is_plain_text(input: &str) -> bool {
+    !input.is_empty()
+        && !input.bytes().any(|b| {
+            matches!(
+                b,
+                b'\n' | b'*' | b'_' | b'~' | b'`' | b'>' | b'-' | b'.' | b':'
+            )
+        })
+        && !input.starts_with("• ")
+}
+
+fn render_plain_text(input: &str, text_color: Color) -> El {
+    rich(input, Vec::new())
+        .font(MESSAGE_TEXT)
+        .color(text_color)
+        .wrap_anywhere()
+        .selectable(true)
+}
+
 pub fn render_formatted_text(
     input: &str,
     text_color: Color,
@@ -196,6 +215,9 @@ pub fn render_formatted_text(
     mentions: &[MentionLabel],
     mention_color: Color,
 ) -> El {
+    if mentions.is_empty() && is_plain_text(input) {
+        return render_plain_text(input, text_color);
+    }
     let labelled;
     let input = if mentions.is_empty() {
         input

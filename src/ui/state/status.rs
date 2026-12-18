@@ -67,6 +67,43 @@ pub struct StatusViewerState {
     pub reply_input: TextEdit,
 }
 
+pub enum StatusViewerEvent {
+    ShowItem {
+        index: usize,
+    },
+    ShowAuthor {
+        author: UserId,
+        item_index: usize,
+    },
+    TogglePlayback,
+}
+
+impl StatusViewerState {
+    pub fn step(&mut self, event: StatusViewerEvent) -> Effect {
+        match event {
+            StatusViewerEvent::ShowItem { index } => {
+                let changed = self.item_index != index || !self.reply_input.text.is_empty();
+                self.item_index = index;
+                self.reply_input = TextEdit::default();
+                Effect::changed(changed)
+            }
+            StatusViewerEvent::ShowAuthor { author, item_index } => {
+                let changed = self.author != author
+                    || self.item_index != item_index
+                    || !self.reply_input.text.is_empty();
+                self.author = author;
+                self.item_index = item_index;
+                self.reply_input = TextEdit::default();
+                Effect::changed(changed)
+            }
+            StatusViewerEvent::TogglePlayback => {
+                self.playback = self.playback.toggle();
+                Effect::changed(true)
+            }
+        }
+    }
+}
+
 impl AppUiState {
     pub fn status_unviewed_count(&self) -> usize {
         self.status.statuses

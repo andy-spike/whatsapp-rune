@@ -122,8 +122,8 @@ pub use settings::{
 };
 pub use starred::{StarredEvent, StarredPhase, StarredState};
 pub use status::{
-    StatusPostDialogState, StatusPostTab, StatusState, StatusViewerPlayback, StatusViewerState,
-    ViewerClock,
+    StatusPostDialogState, StatusPostTab, StatusState, StatusViewerEvent, StatusViewerPlayback,
+    StatusViewerState, ViewerClock,
 };
 pub use toasts::{ToastEntry, ToastState};
 pub use typing::{TypingEvent, TypingPhase, TypingState, TypingStep};

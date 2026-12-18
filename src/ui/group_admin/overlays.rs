@@ -1,0 +1,465 @@
+use super::*;
+
+pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    participant_menu_overlay(s, t, layer);
+    create_group_overlay(s, t, layer);
+    join_group_overlay(s, t, layer);
+    add_participants_overlay(s, t, layer);
+    confirm_leave_overlay(s, t, layer);
+}
+
+pub(super) fn create_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(dialog) = s.groups.create_group_dialog.as_ref() else {
+        return;
+    };
+    let k = &t.kit;
+    let name_input = TextInput::new(&dialog.name)
+        .placeholder("Group name")
+        .label("Group name")
+        .width(None)
+        .on_edit_opt(|s: &mut AppUiState| {
+            s.groups.create_group_dialog.as_mut().map(|dialog| &mut dialog.name)
+        })
+        .on_submit(|s: &mut AppUiState, _tx| submit_create_group(s))
+        .build(k)
+        .key("create-group-name");
+    let query_input = TextInput::new(&dialog.query)
+        .placeholder("Search contacts")
+        .label("Search contacts")
+        .clear_button()
+        .plain()
+        .text_style(typo::BODY)
+        .width(None)
+        .on_edit_opt(|s: &mut AppUiState| {
+            s.groups.create_group_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.query)
+        })
+        .build(k)
+        .key("create-group-search");
+    let photo_label = dialog
+        .avatar_path
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
+    let photo_button_label = if photo_label.is_some() {
+        "Change photo"
+    } else {
+        "Choose photo"
+    };
+    let mut photo_row = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            Button::new(photo_button_label)
+                .variant(ButtonVariant::Outline)
+                .on_press(|_s: &mut AppUiState, tx: &mut Tx| open_create_avatar_picker(tx))
+                .build(k)
+                .key("create-group-photo"),
+        );
+    if let Some(label) = photo_label {
+        photo_row = photo_row
+            .child(
+                text(label)
+                    .key("create-group-photo-label")
+                    .font(typo::CAPTION)
+                    .color(t.text_secondary)
+                    .truncate()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(
+                Button::new("Remove")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut AppUiState| {
+                        if let Some(dialog) = s.groups.create_group_dialog.as_mut() {
+                            dialog.avatar_path = None;
+                        }
+                    })
+                    .build(k)
+                    .key("create-group-photo-remove"),
+            );
+    }
+    let contacts = selectable_contacts(
+        &s.contacts.contact_directory,
+        &dialog.query.text,
+        None,
+        s.session.own_user_id.as_ref(),
+    );
+    let list = checklist_list(
+        s,
+        t,
+        contacts,
+        &dialog.selected,
+        "create-group-contact",
+        SelectionTarget::CreateGroup,
+    );
+    let mut body = col()
+        .w_full()
+        .gap(12.0)
+        .child(field(t, "Group name", name_input).key("create-group-name-field"))
+        .child(photo_row.key("create-group-photo-row"));
+    if let Some(chips) = selected_chips(
+        s,
+        t,
+        &dialog.selected,
+        "create-group",
+        SelectionTarget::CreateGroup,
+    ) {
+        body = body.child(chips);
+    }
+    body = body.child(
+        field(
+            t,
+            "Participants",
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(query_input)
+                .child(list.key("create-group-contact-list")),
+        )
+        .key("create-group-participants-field"),
+    );
+    let can_create = !dialog.name.text.trim().is_empty() && !dialog.selected.is_empty();
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_create_group)
+                .build(k)
+                .key("create-group-cancel"),
+        )
+        .child(
+            Button::new("Create group")
+                .variant(ButtonVariant::Submit)
+                .disabled(!can_create)
+                .on_press(submit_create_group)
+                .build(k)
+                .key("create-group-submit"),
+        );
+    Dialog::new("create-group", "New group")
+        .open(true)
+        .width(460.0)
+        .fit()
+        .body_padded(true)
+        .body_scrollable(true)
+        .child(body)
+        .footer(footer)
+        .on_close(close_create_group)
+        .build(k, layer);
+}
+
+pub(super) fn join_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(dialog) = s.groups.join_group_dialog.as_ref() else {
+        return;
+    };
+    let k = &t.kit;
+    let input = TextInput::new(&dialog.input)
+        .placeholder("https://chat.whatsapp.com/...")
+        .label("Invite link or code")
+        .clear_button()
+        .width(None)
+        .on_edit_opt(|s: &mut AppUiState| {
+            s.groups.join_group_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.input)
+        })
+        .on_submit(|s: &mut AppUiState, _tx| submit_join_group(s))
+        .on_key(|s: &mut AppUiState, key, _tx| match key.key {
+            Key::Escape => {
+                close_join_group(s);
+                true
+            }
+            _ => false,
+        })
+        .build(k)
+        .key("join-group-input");
+    let body = col()
+        .w_full()
+        .gap(10.0)
+        .child(field(t, "Invite link or code", input).key("join-group-input-field"))
+        .child(
+            text("Paste a WhatsApp group invite link or enter its invite code")
+                .key("join-group-hint")
+                .font(typo::CAPTION)
+                .color(t.text_secondary)
+                .wrap()
+                .w_full(),
+        );
+    let can_join = !dialog.input.text.trim().is_empty();
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_join_group)
+                .build(k)
+                .key("join-group-cancel"),
+        )
+        .child(
+            Button::new("Join group")
+                .variant(ButtonVariant::Submit)
+                .disabled(!can_join)
+                .on_press(submit_join_group)
+                .build(k)
+                .key("join-group-submit"),
+        );
+    Dialog::new("join-group", "Join group by link")
+        .open(true)
+        .width(440.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(close_join_group)
+        .build(k, layer);
+}
+
+pub(super) fn add_participants_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(dialog) = s.groups.add_participants_dialog.as_ref() else {
+        return;
+    };
+    let k = &t.kit;
+    let group = s.groups.group_info.get(&dialog.chat);
+    let query_input = TextInput::new(&dialog.query)
+        .placeholder("Search contacts")
+        .label("Search contacts")
+        .clear_button()
+        .plain()
+        .text_style(typo::BODY)
+        .width(None)
+        .on_edit_opt(|s: &mut AppUiState| {
+            s.groups.add_participants_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.query)
+        })
+        .build(k)
+        .key("add-participants-search");
+    let contacts = selectable_contacts(
+        &s.contacts.contact_directory,
+        &dialog.query.text,
+        group,
+        s.session.own_user_id.as_ref(),
+    );
+    let list = checklist_list(
+        s,
+        t,
+        contacts,
+        &dialog.selected,
+        "add-participants-contact",
+        SelectionTarget::AddParticipants,
+    );
+    let mut body = col()
+        .w_full()
+        .gap(10.0)
+        .child(field(t, "Search", query_input).key("add-participants-search-field"));
+    if let Some(chips) = selected_chips(
+        s,
+        t,
+        &dialog.selected,
+        "add-participants",
+        SelectionTarget::AddParticipants,
+    ) {
+        body = body.child(chips);
+    }
+    body = body.child(list.key("add-participants-contact-list"));
+    let can_add = !dialog.selected.is_empty();
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_add_participants)
+                .build(k)
+                .key("add-participants-cancel"),
+        )
+        .child(
+            Button::new("Add")
+                .variant(ButtonVariant::Submit)
+                .disabled(!can_add)
+                .on_press(submit_add_participants)
+                .build(k)
+                .key("add-participants-submit"),
+        );
+    Dialog::new("add-participants", "Add participants")
+        .open(true)
+        .width(440.0)
+        .fit()
+        .body_padded(true)
+        .body_scrollable(true)
+        .child(body)
+        .footer(footer)
+        .on_close(close_add_participants)
+        .build(k, layer);
+}
+
+pub(super) fn confirm_leave_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(chat) = s.groups.confirm_leave_group.as_ref() else {
+        return;
+    };
+    let k = &t.kit;
+    let name = s.groups.group_info
+        .get(chat)
+        .map(|group| group.subject.clone())
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| {
+            s.chat_list.chats
+                .iter()
+                .find(|summary| &summary.id == chat)
+                .map(|summary| summary.title.clone())
+        })
+        .unwrap_or_else(|| "this group".to_owned());
+    let body = col().w_full().gap(8.0).child(
+        text(format!(
+            "Leave \"{name}\"? You won't receive new messages from this group."
+        ))
+        .font(typo::BODY)
+        .color(t.text)
+        .wrap()
+        .w_full(),
+    );
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_leave_group)
+                .build(k)
+                .key("leave-group-cancel"),
+        )
+        .child(
+            Button::new("Leave group")
+                .variant(ButtonVariant::Danger)
+                .on_press(confirm_leave_group)
+                .build(k)
+                .key("leave-group-confirm"),
+        );
+    Dialog::new("leave-group", "Leave group")
+        .open(true)
+        .width(400.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(close_leave_group)
+        .build(k, layer);
+}
+
+pub(super) fn participant_menu_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some((chat, user)) = s.groups.participant_menu.as_ref() else {
+        return;
+    };
+    let Some(group) = s.groups.group_info.get(chat) else {
+        return;
+    };
+    let Some(participant) = group.participants.iter().find(|p| &p.id == user) else {
+        return;
+    };
+    let admin = is_group_admin(s, group);
+    let own = is_own_participant(s, participant);
+    let target_admin = participant.is_admin || participant.is_super_admin;
+    let owner = participant.is_super_admin || group.owner.as_ref() == Some(&participant.id);
+    let mut body = col().w_full().gap(2.0);
+    let user_message = user.clone();
+    body = body.child(menu_action_row(
+        t,
+        "participant-action-message",
+        "Message",
+        false,
+        move |s| {
+            s.groups.participant_menu.close();
+            open_dm_with_participant(s, &user_message);
+        },
+    ));
+    if admin && !own {
+        if target_admin && !owner {
+            let chat = chat.clone();
+            let user = user.clone();
+            body = body.child(menu_action_row(
+                t,
+                "participant-action-admin",
+                "Dismiss as admin",
+                false,
+                move |s| {
+                    s.groups.participant_menu.close();
+                    apply_participant_action(
+                        s,
+                        &chat,
+                        GroupParticipantAction::Demote,
+                        std::slice::from_ref(&user),
+                    );
+                    s.dispatch(UiCommand::UpdateGroupParticipants {
+                        chat: chat.clone(),
+                        action: GroupParticipantAction::Demote,
+                        users: vec![user.clone()],
+                    });
+                },
+            ));
+        } else if !target_admin {
+            let chat = chat.clone();
+            let user = user.clone();
+            body = body.child(menu_action_row(
+                t,
+                "participant-action-admin",
+                "Make admin",
+                false,
+                move |s| {
+                    s.groups.participant_menu.close();
+                    apply_participant_action(
+                        s,
+                        &chat,
+                        GroupParticipantAction::Promote,
+                        std::slice::from_ref(&user),
+                    );
+                    s.dispatch(UiCommand::UpdateGroupParticipants {
+                        chat: chat.clone(),
+                        action: GroupParticipantAction::Promote,
+                        users: vec![user.clone()],
+                    });
+                },
+            ));
+        }
+        let chat = chat.clone();
+        let user = user.clone();
+        body = body.child(menu_action_row(
+            t,
+            "participant-action-remove",
+            "Remove from group",
+            true,
+            move |s| {
+                s.groups.participant_menu.close();
+                apply_participant_action(
+                    s,
+                    &chat,
+                    GroupParticipantAction::Remove,
+                    std::slice::from_ref(&user),
+                );
+                s.dispatch(UiCommand::UpdateGroupParticipants {
+                    chat: chat.clone(),
+                    action: GroupParticipantAction::Remove,
+                    users: vec![user.clone()],
+                });
+            },
+        ));
+    }
+    Popover::new("participant-menu")
+        .open(true)
+        .anchor_key(format!("participant-{}", participant.id))
+        .placement(Placement::BottomStart)
+        .min_width(200.0)
+        .label("Participant actions")
+        .on_close(|s: &mut AppUiState| { s.groups.participant_menu.close(); })
+        .child(body)
+        .build_overlay(&t.kit, layer);
+}

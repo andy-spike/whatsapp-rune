@@ -1,0 +1,300 @@
+use super::*;
+
+pub(super) fn ready_path(msg: &MessageItem) -> Option<std::path::PathBuf> {
+    let media = msg.kind.media()?;
+    match media.status {
+        MediaStatus::Ready => media.local_path.clone(),
+        _ => None,
+    }
+}
+
+pub(super) fn common_groups(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> Option<El> {
+    let user = UserId::new(chat_id.as_str());
+    let groups = s.contacts.common_groups.get(&user)?;
+    let mut card = section(t, "info-common-groups").child(
+        row()
+            .w_full()
+            .center_y()
+            .child(
+                text("Groups in common")
+                    .font(LABEL)
+                    .color(t.text_secondary)
+                    .grow(1.0),
+            )
+            .child(
+                text(groups.len().to_string())
+                    .key("info-common-groups-count")
+                    .font(LABEL)
+                    .color(t.text_secondary),
+            ),
+    );
+    if groups.is_empty() {
+        return Some(card.child(
+            text("No groups in common")
+                .font(META)
+                .color(t.text_secondary),
+        ));
+    }
+    for group in groups {
+        let summary = s.chat_list.chats.iter().find(|chat| chat.id == group.id);
+        let title = summary
+            .map(|chat| chat.title.clone())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| group.subject.clone());
+        let display = phone_display(&title);
+        let initials = summary
+            .map(|chat| chat.initials.clone())
+            .filter(|initials| !initials.trim().is_empty())
+            .unwrap_or_else(|| initials_of(&display));
+        let avatar_path = summary.and_then(|chat| chat.avatar_path.as_deref());
+        let target = group.id.clone();
+        card = card.child(
+            row()
+                .key(format!("info-common-group-{}", group.id))
+                .role("button")
+                .label(display.clone())
+                .focusable(true)
+                .press_on_return()
+                .press_on_down()
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .py(6.0)
+                .px(4.0)
+                .gap(10.0)
+                .center_y()
+                .radius(8.0)
+                .hover(t.tok.hover)
+                .press(t.tok.press)
+                .on_press(move |s: &mut AppUiState| {
+                    s.select_chat(target.clone());
+                })
+                .child(photo_avatar(
+                    s,
+                    t,
+                    group.id.as_str(),
+                    &initials,
+                    avatar_path,
+                    32.0,
+                    2.0,
+                ))
+                .child(
+                    text(display)
+                        .font(BODY)
+                        .color(t.text)
+                        .truncate()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                ),
+        );
+    }
+    Some(card)
+}
+
+pub(super) fn shared_media(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    chat_id: &ChatId,
+    width: f32,
+) -> Option<El> {
+    let messages = s.media.gallery_cache
+        .get(chat_id)
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| s.active_messages());
+    let visual: Vec<&MessageItem> = messages
+        .iter()
+        .rev()
+        .filter(|m| {
+            !m.deleted
+                && matches!(
+                    m.kind,
+                    MessageKind::Image { .. } | MessageKind::Video { .. }
+                )
+        })
+        .collect();
+    let docs: Vec<&MessageItem> = messages
+        .iter()
+        .rev()
+        .filter(|m| !m.deleted && matches!(m.kind, MessageKind::Document { .. }))
+        .collect();
+    let total = visual.len() + docs.len();
+    if total == 0 && !s.media.gallery_cache.contains_key(chat_id) {
+        return None;
+    }
+    let open_chat = chat_id.clone();
+    let see_all = row()
+        .key("info-media-see-all")
+        .role("button")
+        .label("See all media, links and docs")
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .px(6.0)
+        .py(2.0)
+        .radius(6.0)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .on_press(move |s: &mut AppUiState| gallery::open_gallery(s, open_chat.clone()))
+        .child(text("See all").font(LABEL).color(t.accent));
+
+    let mut card = section(t, "info-media").child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(4.0)
+            .child(
+                text("Media and docs")
+                    .font(LABEL)
+                    .color(t.text_secondary)
+                    .grow(1.0),
+            )
+            .child(
+                text(total.to_string())
+                    .key("info-media-count")
+                    .font(LABEL)
+                    .color(t.text_secondary),
+            )
+            .child(see_all),
+    );
+
+    if !visual.is_empty() {
+        let gap = 6.0;
+        let tile = ((width - 1.0 - 2.0 * SECTION_PX - 2.0 * gap) / 3.0).floor();
+        let mut grid = col().w_full().gap(gap);
+        for chunk in visual
+            .iter()
+            .take(MEDIA_TILES)
+            .collect::<Vec<_>>()
+            .chunks(3)
+        {
+            let mut line = row().gap(gap);
+            for msg in chunk {
+                line = line.child(media_tile(s, t, msg, tile));
+            }
+            grid = grid.child(line);
+        }
+        card = card.child(grid);
+    }
+
+    for msg in docs.iter().take(DOC_ROWS) {
+        card = card.child(doc_row(t, msg));
+    }
+    if total == 0 {
+        card = card.child(
+            text("No media in this chat yet")
+                .font(META)
+                .color(t.text_secondary),
+        );
+    }
+    Some(card)
+}
+
+pub(super) fn media_tile(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem, size: f32) -> El {
+    let video = matches!(msg.kind, MessageKind::Video { .. });
+    let glyph = if video {
+        &glyphs::TRIANGLE_RIGHT
+    } else {
+        &glyphs::FILE_IMAGE
+    };
+    let mut tile = el()
+        .key(format!("info-media-{}", msg.id))
+        .size(size, size)
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .center()
+        .fill(t.text.alpha(0.07));
+    let thumbnail = msg
+        .kind
+        .media()
+        .and_then(|media| gallery::thumbnail_layer(s, media, size, 2.0));
+    let has_image = thumbnail.is_some();
+    match thumbnail {
+        Some(layer) => tile = tile.child(layer),
+        None => tile = tile.child(icon(glyph, 22.0).color(t.text_secondary.alpha(0.7))),
+    }
+    if video && has_image {
+        tile = tile.child(
+            el().absolute((size - 24.0) / 2.0, (size - 24.0) / 2.0)
+                .size(24.0, 24.0)
+                .radius(12.0)
+                .center()
+                .fill(rune::Color::BLACK.alpha(0.5))
+                .child(icon(&glyphs::TRIANGLE_RIGHT, 12.0).color(rune::Color::WHITE)),
+        );
+    }
+    if let Some(path) = ready_path(msg) {
+        let caption = match &msg.kind {
+            MessageKind::Image { caption, .. } | MessageKind::Video { caption, .. } => {
+                caption.clone()
+            }
+            _ => None,
+        };
+        let base = LightboxState::for_message(msg, path.clone(), caption);
+        tile = tile
+            .role("button")
+            .label(if video { "Play video" } else { "View photo" })
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover(t.text.alpha(0.12))
+            .on_press(move |s: &mut AppUiState| {
+                if video {
+                    open_external(s, &path);
+                } else {
+                    let mut state = base.clone();
+                    if let Some(size) = crate::ui::media::displayed_dimensions(&state.path) {
+                        state.natural = Some(size);
+                    }
+                    s.open_lightbox(state);
+                }
+            });
+    } else {
+        tile = tile.label(if video { "Video" } else { "Photo" });
+    }
+    tile
+}
+
+pub(super) fn doc_row(t: &WhatsAppTheme, msg: &MessageItem) -> El {
+    let (file_name, size) = match &msg.kind {
+        MessageKind::Document {
+            file_name, media, ..
+        } => (file_name.clone(), media.size_bytes),
+        _ => (String::new(), None),
+    };
+    let mut line = row()
+        .key(format!("info-doc-{}", msg.id))
+        .w_full()
+        .py(6.0)
+        .px(6.0)
+        .gap(10.0)
+        .radius(6.0)
+        .center_y()
+        .child(icon(&glyphs::FILE, 18.0).color(t.text_secondary))
+        .child(
+            text(file_name.clone())
+                .font(BODY)
+                .color(t.text)
+                .truncate()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        );
+    if let Some(bytes) = size {
+        line = line.child(
+            text(format_file_size(bytes))
+                .font(META)
+                .color(t.text_secondary),
+        );
+    }
+    if let Some(path) = ready_path(msg) {
+        line = line
+            .role("button")
+            .label(format!("Open {file_name}"))
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover(t.tok.hover)
+            .on_press(move |s: &mut AppUiState| open_external(s, &path));
+    }
+    line
+}

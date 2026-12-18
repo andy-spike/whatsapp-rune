@@ -1,0 +1,384 @@
+use super::*;
+
+pub(super) fn dialog_field(t: &WhatsAppTheme, label: &str, input: El) -> El {
+    col()
+        .w_full()
+        .gap(5.0)
+        .child(
+            text(label.to_owned())
+                .font(typo::CAPTION_STRONG)
+                .color(t.text_secondary),
+        )
+        .child(input)
+}
+
+pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    join_channel_overlay(s, t, layer);
+    channel_editor_overlay(s, t, layer);
+    channel_poll_overlay(s, t, layer);
+    confirm_leave_channel_overlay(s, t, layer);
+    confirm_delete_channel_overlay(s, t, layer);
+}
+
+pub(super) fn join_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(dialog) = s.channels.channel_join_dialog.as_ref() else {
+        return;
+    };
+    let k = &t.kit;
+    let input = TextInput::new(&dialog.input)
+        .placeholder("https://whatsapp.com/channel/...")
+        .label("Invite link or code")
+        .clear_button()
+        .width(None)
+        .on_edit_opt(|s: &mut AppUiState| {
+            s.channels.channel_join_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.input)
+        })
+        .on_submit(|s: &mut AppUiState, _tx| submit_join_channel(s))
+        .on_key(|s: &mut AppUiState, key, _tx| match key.key {
+            Key::Escape => {
+                close_join_channel_dialog(s);
+                true
+            }
+            _ => false,
+        })
+        .build(k)
+        .key("channel-join-input");
+    let body = col()
+        .w_full()
+        .gap(10.0)
+        .child(dialog_field(t, "Invite link or code", input).key("channel-join-input-field"))
+        .child(
+            text("Paste a https://whatsapp.com/channel/... invite link or enter its invite code. WhatsApp's linked-device API has no public channel directory search.")
+                .key("channel-join-hint")
+                .font(typo::CAPTION)
+                .color(t.text_secondary)
+                .wrap()
+                .w_full(),
+        );
+    let can_join = !dialog.input.text.trim().is_empty();
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_join_channel_dialog)
+                .build(k)
+                .key("channel-join-cancel"),
+        )
+        .child(
+            Button::new("Follow channel")
+                .variant(ButtonVariant::Submit)
+                .disabled(!can_join)
+                .on_press(submit_join_channel)
+                .build(k)
+                .key("channel-join-submit"),
+        );
+    Dialog::new("channel-join", "Follow channel by link")
+        .open(true)
+        .width(450.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(close_join_channel_dialog)
+        .build(k, layer);
+}
+
+pub(super) fn channel_editor_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(dialog) = s.channels.channel_editor_dialog.as_ref() else {
+        return;
+    };
+    let k = &t.kit;
+    let editing = dialog.target.is_existing();
+    let name_input = TextInput::new(&dialog.name)
+        .placeholder("Channel name")
+        .label("Channel name")
+        .width(None)
+        .on_edit_opt(|s: &mut AppUiState| {
+            s.channels.channel_editor_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.name)
+        })
+        .on_submit(|s: &mut AppUiState, _tx| submit_channel_editor(s))
+        .build(k)
+        .key("channel-editor-name");
+    let description_input = TextInput::new(&dialog.description)
+        .placeholder("Description (optional)")
+        .label("Description")
+        .width(None)
+        .on_edit_opt(|s: &mut AppUiState| {
+            s.channels.channel_editor_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.description)
+        })
+        .on_submit(|s: &mut AppUiState, _tx| submit_channel_editor(s))
+        .build(k)
+        .key("channel-editor-description");
+    let body = col()
+        .w_full()
+        .gap(10.0)
+        .child(dialog_field(t, "Channel name", name_input).key("channel-editor-name-field"))
+        .child(
+            dialog_field(t, "Description", description_input)
+                .key("channel-editor-description-field"),
+        );
+    let can_save = !dialog.name.text.trim().is_empty();
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_channel_editor)
+                .build(k)
+                .key("channel-editor-cancel"),
+        )
+        .child(
+            Button::new(if editing { "Save changes" } else { "Create channel" })
+                .variant(ButtonVariant::Submit)
+                .disabled(!can_save)
+                .on_press(submit_channel_editor)
+                .build(k)
+                .key("channel-editor-submit"),
+        );
+    Dialog::new(
+        "channel-editor",
+        if editing {
+            "Edit channel"
+        } else {
+            "New channel"
+        },
+    )
+    .open(true)
+    .width(440.0)
+    .fit()
+    .body_padded(true)
+    .child(body)
+    .footer(footer)
+    .on_close(close_channel_editor)
+    .build(k, layer);
+}
+
+pub(super) fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(dialog) = s.channels.channel_poll_dialog.as_ref() else {
+        return;
+    };
+    let k = &t.kit;
+    let question_input = TextInput::new(&dialog.question)
+        .placeholder("Question")
+        .label("Question")
+        .width(None)
+        .on_edit_opt(|s: &mut AppUiState| {
+            s.channels.channel_poll_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.question)
+        })
+        .build(k)
+        .key("channel-poll-question");
+    let mut options = col().w_full().gap(6.0);
+    for index in 0..dialog.options.len() {
+        let option_input = TextInput::new(&dialog.options[index])
+            .placeholder(format!("Option {}", index + 1))
+            .label(format!("Option {}", index + 1))
+            .plain()
+            .text_style(typo::BODY)
+            .width(None)
+            .on_edit_opt(move |s: &mut AppUiState| {
+                s.channels.channel_poll_dialog
+                    .as_mut()
+                    .and_then(|dialog| dialog.options.get_mut(index))
+            })
+            .build(k)
+            .key(format!("channel-poll-option-{index}"));
+        let mut option_row = row()
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .child(el().grow(1.0).shrink().min_w(0.0).child(option_input));
+        if dialog.options.len() > 2 {
+            option_row = option_row.child(
+                el().key(format!("channel-poll-option-remove-{index}"))
+                    .size(28.0, 28.0)
+                    .radius(14.0)
+                    .center()
+                    .role("button")
+                    .label(format!("Remove option {}", index + 1))
+                    .focusable(true)
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .hover(t.tok.hover)
+                    .press(t.tok.press)
+                    .on_press(move |s: &mut AppUiState| {
+                        if let Some(dialog) = s.channels.channel_poll_dialog.as_mut()
+                            && index < dialog.options.len()
+                        {
+                            dialog.options.remove(index);
+                        }
+                    })
+                    .child(icon(&glyphs::CLOSE, 14.0).color(t.text_secondary)),
+            );
+        }
+        options = options.child(option_row);
+    }
+    let mut body = col()
+        .w_full()
+        .gap(10.0)
+        .child(dialog_field(t, "Question", question_input).key("channel-poll-question-field"))
+        .child(dialog_field(t, "Options", options).key("channel-poll-options-field"));
+    if dialog.options.len() < 12 {
+        body = body.child(
+            Button::new("Add option")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut AppUiState| {
+                    if let Some(dialog) = s.channels.channel_poll_dialog.as_mut()
+                        && dialog.options.len() < 12
+                    {
+                        dialog.options.push(TextEdit::default());
+                    }
+                })
+                .build(k)
+                .key("channel-poll-add"),
+        );
+    }
+    let multiple = dialog.multiple;
+    body = body.child(setting_row(
+        t,
+        "channel-poll-multiple",
+        "Allow multiple answers",
+        None,
+        Toggle::new(multiple).on_toggle(|s: &mut AppUiState| {
+            if let Some(dialog) = s.channels.channel_poll_dialog.as_mut() {
+                dialog.multiple = !dialog.multiple;
+            }
+        }),
+    ));
+    let can_publish = !dialog.question.text.trim().is_empty()
+        && dialog
+            .options
+            .iter()
+            .filter(|option| !option.text.trim().is_empty())
+            .count()
+            >= 2;
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_channel_poll_dialog)
+                .build(k)
+                .key("channel-poll-cancel"),
+        )
+        .child(
+            Button::new("Publish poll")
+                .variant(ButtonVariant::Submit)
+                .disabled(!can_publish)
+                .on_press(submit_channel_poll)
+                .build(k)
+                .key("channel-poll-submit"),
+        );
+    Dialog::new("channel-poll", "New channel poll")
+        .open(true)
+        .width(460.0)
+        .fit()
+        .body_padded(true)
+        .body_scrollable(true)
+        .child(body)
+        .footer(footer)
+        .on_close(close_channel_poll_dialog)
+        .build(k, layer);
+}
+
+pub(super) fn confirm_leave_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(channel) = s.channels.confirm_leave_channel.as_ref() else {
+        return;
+    };
+    let k = &t.kit;
+    let name = channel_name(s, channel);
+    let body = col().w_full().gap(8.0).child(
+        text(format!(
+            "Unfollow \"{name}\"? You won't see new posts from this channel."
+        ))
+        .font(typo::BODY)
+        .color(t.text)
+        .wrap()
+        .w_full(),
+    );
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_leave_channel)
+                .build(k)
+                .key("channel-leave-cancel"),
+        )
+        .child(
+            Button::new("Unfollow")
+                .variant(ButtonVariant::Danger)
+                .on_press(confirm_leave_channel)
+                .build(k)
+                .key("channel-leave-confirm"),
+        );
+    Dialog::new("channel-leave", "Unfollow channel")
+        .open(true)
+        .width(400.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(close_leave_channel)
+        .build(k, layer);
+}
+
+pub(super) fn confirm_delete_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(channel) = s.channels.confirm_delete_channel.as_ref() else {
+        return;
+    };
+    let k = &t.kit;
+    let name = channel_name(s, channel);
+    let body = col().w_full().gap(8.0).child(
+        text(format!(
+            "Delete \"{name}\"? This permanently deletes the channel for all followers."
+        ))
+        .font(typo::BODY)
+        .color(t.text)
+        .wrap()
+        .w_full(),
+    );
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_delete_channel)
+                .build(k)
+                .key("channel-delete-cancel"),
+        )
+        .child(
+            Button::new("Delete channel")
+                .variant(ButtonVariant::Danger)
+                .on_press(confirm_delete_channel)
+                .build(k)
+                .key("channel-delete-confirm"),
+        );
+    Dialog::new("channel-delete", "Delete channel")
+        .open(true)
+        .width(400.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(close_delete_channel)
+        .build(k, layer);
+}

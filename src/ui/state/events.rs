@@ -7,18 +7,21 @@ impl AppUiState {
                 if matches!(state, ConnectionState::Connected) {
                     self.media.auto_retried_media.clear();
                 }
-                let cleared_remote = matches!(
+                let disconnected = matches!(
                     state,
                     ConnectionState::Disconnected { .. } | ConnectionState::Unlinked
-                ) && !self.chat.fetching_remote_history.is_empty();
-                if matches!(
-                    state,
-                    ConnectionState::Disconnected { .. } | ConnectionState::Unlinked
-                ) {
+                );
+                let cleared_remote = disconnected && !self.chat.fetching_remote_history.is_empty();
+                if disconnected {
                     self.chat.fetching_remote_history.clear();
                 }
                 let changed = self.session_step(SessionEvent::ConnectionChanged(state));
-                changed || cleared_remote
+                let cleared_incoming = if disconnected {
+                    self.calls_step(CallEvent::ClearIncoming)
+                } else {
+                    false
+                };
+                changed || cleared_remote || cleared_incoming
             }
             BackendEvent::Auth(prompt) => self.session_step(SessionEvent::AuthUpdated(prompt)),
             BackendEvent::OwnUserLoaded(user) => {
@@ -27,7 +30,9 @@ impl AppUiState {
             BackendEvent::OwnProfileLoaded(profile) => self.apply_own_profile(profile),
             BackendEvent::LoggedOut => {
                 self.media.auto_retried_media.clear();
-                self.session_step(SessionEvent::LoggedOut)
+                let changed = self.session_step(SessionEvent::LoggedOut);
+                let cleared_incoming = self.calls_step(CallEvent::ClearIncoming);
+                changed || cleared_incoming
             }
             BackendEvent::ChatsLoaded { filter, chats } => {
                 if filter == ChatFilter::All || self.chat_list.chats.is_empty() {

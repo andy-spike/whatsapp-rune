@@ -24,6 +24,7 @@ pub enum NotificationAction {
 
 pub struct DesktopNotifier {
     posted: Mutex<HashMap<ChatId, NotificationState>>,
+    call_notifications: Mutex<HashMap<String, String>>,
     activation_token: Arc<Mutex<ActivationTokenState>>,
 }
 
@@ -79,6 +80,7 @@ impl DesktopNotifier {
 
         let notifier = Self {
             posted: Mutex::default(),
+            call_notifications: Mutex::default(),
             activation_token,
         };
         (notifier, rx)
@@ -110,12 +112,33 @@ impl DesktopNotifier {
         if !Self::should_notify(payload, active_chat, window_focused, settings) {
             return false;
         }
+        let message_id = payload.message_id.as_str();
         let id = format!("{}/{}", payload.chat_id, payload.message_id);
-        let notification = Notification::new(id.clone(), payload.title.clone())
+        if let Some(call_id) = message_id.strip_prefix("call-ringing-") {
+            if let Some(previous) = lock(&self.call_notifications).remove(call_id) {
+                remove_notifications(&[previous]);
+            }
+            let notification = Notification::new(id.clone(), payload.title.clone())
+                .body(payload.body.clone())
+                .info(CHAT_KEY, payload.chat_id.as_str())
+                .sound(true);
+            if !rune_notify::post(&notification) {
+                return false;
+            }
+            lock(&self.call_notifications).insert(call_id.to_owned(), id);
+            return true;
+        }
+        if let Some(call_id) = message_id.strip_prefix("call-missed-") {
+            self.clear_call(call_id);
+        }
+        let is_call = message_id.starts_with("call-missed-");
+        let mut notification = Notification::new(id.clone(), payload.title.clone())
             .body(payload.body.clone())
             .info(CHAT_KEY, payload.chat_id.as_str())
-            .reply(REPLY_ID, "Message", "Send")
             .sound(true);
+        if !is_call {
+            notification = notification.reply(REPLY_ID, "Message", "Send");
+        }
         if !rune_notify::post(&notification) {
             return false;
         }
@@ -146,6 +169,22 @@ impl DesktopNotifier {
             ids.extend(removed);
         }
         remove_notifications(&ids);
+    }
+
+    pub fn clear_call(&self, call_id: &str) {
+        if let Some(id) = lock(&self.call_notifications).remove(call_id) {
+            remove_notifications(&[id]);
+        }
+    }
+
+    pub fn clear_all_calls(&self) {
+        let ids: Vec<String> = lock(&self.call_notifications)
+            .drain()
+            .map(|(_, id)| id)
+            .collect();
+        if !ids.is_empty() {
+            remove_notifications(&ids);
+        }
     }
 
     pub fn set_badge(&self, total_unread: u32) -> bool {

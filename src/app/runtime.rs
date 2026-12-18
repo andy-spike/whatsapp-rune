@@ -17,6 +17,7 @@ pub struct DesktopRuntime {
     pub(super) events: Vec<BackendEvent>,
     pub(super) tray_state: Option<(u32, bool, bool)>,
     pub(super) last_active_chat: Option<ChatId>,
+    pub(super) last_ringing_call: Option<String>,
     pub(super) playing: Option<(ChatId, MessageId)>,
     pub(super) audio_paused: bool,
     pub(super) download_requested: Option<(ChatId, MessageId)>,
@@ -29,6 +30,15 @@ pub struct DesktopRuntime {
 impl DesktopRuntime {
     pub(super) fn poll(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
         let mut changed = self.drain_backend(s);
+        let ringing_call = s.calls.incoming.alert().map(|alert| alert.call_id.clone());
+        if self.last_ringing_call != ringing_call {
+            if let Some(old) = self.last_ringing_call.take()
+                && let Some(n) = &self.notifier
+            {
+                n.clear_call(&old);
+            }
+            self.last_ringing_call = ringing_call;
+        }
         changed |= self.drain_notifications(s);
         changed |= self.drain_tray(s, tx);
         changed |= self.sync_playback(s, tx);
@@ -109,6 +119,18 @@ impl DesktopRuntime {
                     }
                     BackendEvent::ChatRemoved(chat) => {
                         n.clear_chat(chat);
+                    }
+                    BackendEvent::IncomingCallEnded { call_id, .. } => {
+                        n.clear_call(call_id);
+                    }
+                    BackendEvent::ActiveCallUpdated(Some(active)) => {
+                        n.clear_call(&active.call_id);
+                    }
+                    BackendEvent::ConnectionChanged(
+                        ConnectionState::Disconnected { .. } | ConnectionState::Unlinked,
+                    )
+                    | BackendEvent::LoggedOut => {
+                        n.clear_all_calls();
                     }
                     _ => {}
                 }

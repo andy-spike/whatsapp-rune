@@ -1,3 +1,4 @@
+use super::core::{INCOMING_CALL_TIMEOUT_SECS, INCOMING_CALL_WAKE_KEY};
 use super::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -171,6 +172,8 @@ pub enum CallEvent {
         reason: String,
         in_calls_section: bool,
     },
+    IncomingTimeout,
+    ClearIncoming,
     AcceptIncoming,
     SilenceIncoming,
     DeclineIncoming,
@@ -196,6 +199,7 @@ pub struct CallsState {
     pub selected: CallSelection,
     pub call_filter: CallFilter,
     pub incoming: IncomingCallPhase,
+    pub incoming_started_clock: Option<f64>,
     pub missed: MissedCallsBadge,
     pub confirm_clear: ConfirmPhase,
 }
@@ -210,6 +214,7 @@ impl Default for CallsState {
             selected: CallSelection::default(),
             call_filter: CallFilter::All,
             incoming: IncomingCallPhase::default(),
+            incoming_started_clock: None,
             missed: MissedCallsBadge::default(),
             confirm_clear: ConfirmPhase::default(),
         }
@@ -309,6 +314,7 @@ impl CallsState {
                             && alert.call_id == active.call_id
                         {
                             self.incoming = IncomingCallPhase::Idle;
+                            self.incoming_started_clock = None;
                         }
                         self.active = ActiveCallPhase::Active {
                             call: active,
@@ -343,6 +349,7 @@ impl CallsState {
             },
             CallEvent::IncomingRinging(alert) => {
                 self.incoming = IncomingCallPhase::Ringing(alert);
+                self.incoming_started_clock = None;
                 Effect::changed(true)
             }
             CallEvent::IncomingEnded {
@@ -354,6 +361,7 @@ impl CallsState {
                 if matches!(&self.incoming, IncomingCallPhase::Ringing(alert) if alert.call_id == call_id)
                 {
                     self.incoming = IncomingCallPhase::Idle;
+                    self.incoming_started_clock = None;
                     changed = true;
                 }
                 if reason == "missed" && !in_calls_section && !self.missed.is_unseen() {
@@ -362,30 +370,48 @@ impl CallsState {
                 }
                 Effect::changed(changed)
             }
-            CallEvent::AcceptIncoming => match std::mem::take(&mut self.incoming) {
-                IncomingCallPhase::Idle => Effect::none(),
-                IncomingCallPhase::Ringing(alert) => {
-                    Effect::changed(true).command(UiCommand::AcceptCall {
-                        call_id: alert.call_id,
-                    })
+            CallEvent::IncomingTimeout | CallEvent::ClearIncoming => {
+                if self.incoming.is_ringing() {
+                    self.incoming = IncomingCallPhase::Idle;
+                    self.incoming_started_clock = None;
+                    Effect::changed(true)
+                } else {
+                    Effect::none()
                 }
-            },
-            CallEvent::SilenceIncoming => match std::mem::take(&mut self.incoming) {
-                IncomingCallPhase::Idle => Effect::none(),
-                IncomingCallPhase::Ringing(alert) => {
-                    Effect::changed(true).command(UiCommand::SilenceIncomingCall {
-                        call_id: alert.call_id,
-                    })
+            }
+            CallEvent::AcceptIncoming => {
+                self.incoming_started_clock = None;
+                match std::mem::take(&mut self.incoming) {
+                    IncomingCallPhase::Idle => Effect::none(),
+                    IncomingCallPhase::Ringing(alert) => {
+                        Effect::changed(true).command(UiCommand::AcceptCall {
+                            call_id: alert.call_id,
+                        })
+                    }
                 }
-            },
-            CallEvent::DeclineIncoming => match std::mem::take(&mut self.incoming) {
-                IncomingCallPhase::Idle => Effect::none(),
-                IncomingCallPhase::Ringing(alert) => {
-                    Effect::changed(true).command(UiCommand::DeclineIncomingCall {
-                        call_id: alert.call_id,
-                    })
+            }
+            CallEvent::SilenceIncoming => {
+                self.incoming_started_clock = None;
+                match std::mem::take(&mut self.incoming) {
+                    IncomingCallPhase::Idle => Effect::none(),
+                    IncomingCallPhase::Ringing(alert) => {
+                        Effect::changed(true).command(UiCommand::SilenceIncomingCall {
+                            call_id: alert.call_id,
+                        })
+                    }
                 }
-            },
+            }
+            CallEvent::DeclineIncoming => {
+                self.incoming_started_clock = None;
+                match std::mem::take(&mut self.incoming) {
+                    IncomingCallPhase::Idle => Effect::none(),
+                    IncomingCallPhase::Ringing(alert) => {
+                        Effect::changed(true).command(UiCommand::DeclineIncomingCall {
+                            call_id: alert.call_id,
+                        })
+                    }
+                }
+            }
             CallEvent::RequestClearLogs => {
                 let changed = !self.confirm_clear.is_open();
                 self.confirm_clear = ConfirmPhase::Confirming;
@@ -528,5 +554,19 @@ impl AppUiState {
             tx.cancel_wake(CALL_TIMER_WAKE_KEY);
             had_elapsed
         }
+    }
+
+    pub fn poll_incoming_call(&mut self, t: f64, tx: &mut Tx) -> bool {
+        if !self.calls.incoming.is_ringing() || self.runtime.bridge.is_none() {
+            tx.cancel_wake(INCOMING_CALL_WAKE_KEY);
+            return false;
+        }
+        let started = *self.calls.incoming_started_clock.get_or_insert(t);
+        if t - started >= INCOMING_CALL_TIMEOUT_SECS {
+            tx.cancel_wake(INCOMING_CALL_WAKE_KEY);
+            return self.calls_step(CallEvent::IncomingTimeout);
+        }
+        tx.wake_at_key(INCOMING_CALL_WAKE_KEY, started + INCOMING_CALL_TIMEOUT_SECS);
+        false
     }
 }

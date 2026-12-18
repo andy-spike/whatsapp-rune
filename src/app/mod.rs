@@ -93,6 +93,7 @@ pub fn start(handle: AppHandle<AppUiState>) {
             events: Vec::new(),
             tray_state: None,
             last_active_chat: None,
+            last_ringing_call: None,
             playing: None,
             audio_paused: false,
             download_requested: None,
@@ -154,6 +155,7 @@ pub fn poll(s: &mut AppUiState, t: f64, tx: &mut Tx) -> bool {
     changed |= s.expire_highlight(t, tx);
     changed |= s.poll_status_viewer(t, tx);
     changed |= s.poll_active_call(t, tx);
+    changed |= s.poll_incoming_call(t, tx);
     changed |= s.poll_video_playback(t, tx);
     changed |= s.media.lightbox.waiting();
     changed |= with_runtime(|rt| rt.poll(s, tx)).unwrap_or(false);

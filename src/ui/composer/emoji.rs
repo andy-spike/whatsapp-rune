@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+use std::sync::OnceLock;
+
 use rune::tok::TextStyle;
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{TextInput, glyphs};
@@ -147,7 +150,12 @@ pub(super) fn emoji_picker_content(
         .build(&t.kit)
         .key(format!("{prefix}/emoji-search"));
 
-    let query = emoji_search_field(s, target).text.trim().to_lowercase();
+    let raw_query = emoji_search_field(s, target).text.trim();
+    let query: Cow<'_, str> = if raw_query.is_empty() {
+        Cow::Borrowed("")
+    } else {
+        Cow::Owned(raw_query.to_lowercase())
+    };
     let category = emoji_category_index(s, target).min(EMOJI_CATEGORIES.len() - 1);
     let heading = if query.is_empty() {
         EMOJI_CATEGORIES[category].0
@@ -183,7 +191,13 @@ pub(super) fn emoji_picker_content(
                 .scroll(rune::ScrollSpec::default())
                 .child(rune::memo(
                     grid_content_key,
-                    (prefix, query.as_str(), category, t.dark),
+                    (
+                        category,
+                        query.as_ref(),
+                        target,
+                        t.dark,
+                        t.increase_contrast,
+                    ),
                     || emoji_grid(&query, category, t, target),
                 )),
         )
@@ -225,10 +239,27 @@ fn emoji_tabs(
     tabs
 }
 
+fn category_emojis(category: usize) -> &'static [&'static emojis::Emoji] {
+    static CATEGORY_EMOJIS: OnceLock<Vec<Vec<&'static emojis::Emoji>>> = OnceLock::new();
+    let groups = CATEGORY_EMOJIS.get_or_init(|| {
+        let mut groups = vec![Vec::new(); EMOJI_CATEGORIES.len()];
+        for emoji in emojis::iter() {
+            if let Some(index) = EMOJI_CATEGORIES
+                .iter()
+                .position(|(_, _, group)| *group == emoji.group())
+            {
+                groups[index].push(emoji);
+            }
+        }
+        groups
+    });
+    &groups[category.min(EMOJI_CATEGORIES.len() - 1)]
+}
+
 fn emoji_list(query: &str, category: usize) -> Vec<&'static emojis::Emoji> {
     let category = category.min(EMOJI_CATEGORIES.len() - 1);
     if query.is_empty() {
-        EMOJI_CATEGORIES[category].2.emojis().collect()
+        category_emojis(category).to_vec()
     } else {
         emojis::iter()
             .filter(|e| e.name().contains(query) || e.shortcodes().any(|c| c.contains(query)))

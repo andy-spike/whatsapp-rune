@@ -97,6 +97,12 @@ opt-level = 3
 [profile.rune-hot.package.fdeflate]
 opt-level = 3
 
+[profile.rune-hot.package.whatsapp-rune-backend]
+opt-level = 2
+
+[profile.rune-hot.package.whatsapp-rune-domain]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

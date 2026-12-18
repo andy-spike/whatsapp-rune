@@ -637,7 +637,7 @@ fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
         el().key("set-download-dir-choose").child(
             Button::new("Choose folder…")
                 .variant(ButtonVariant::Outline)
-                .on_press_tx(|s: &mut AppUiState, tx: &mut Tx| {
+                .on_press(|s: &mut AppUiState, tx: &mut Tx| {
                     let options = FileDialogOptions {
                         title: "Choose download folder".into(),
                         directory: s.settings.download_dir.clone(),

@@ -946,7 +946,7 @@ fn attach_menu(_s: &AppUiState, t: &WhatsAppTheme) -> El {
         .cursor(rune::Cursor::Pointer)
         .hover(t.tok.hover)
         .press(t.tok.press)
-        .on_press_tx(|s: &mut AppUiState, tx| {
+        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
             s.attach_menu_open = false;
             open_attach_dialog(s, tx);
         })
@@ -1022,7 +1022,7 @@ fn emoji_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label("Emoji")
         .pressed(s.emoji_picker_open)
-        .on_press_tx(|s: &mut AppUiState, tx| {
+        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
             if s.emoji_picker_open {
                 s.emoji_picker_open = false;
             } else if s
@@ -1305,12 +1305,12 @@ fn send_or_mic_action(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .fill(t.accent)
             .hover(t.accent.alpha(0.88))
             .press_scale(0.94)
-            .on_press_tx(submit_and_focus)
+            .on_press(submit_and_focus)
     } else {
         IconButton::new(&glyphs::MIC)
             .variant(IconButtonVariant::GhostMuted)
             .label("Record voice message")
-            .on_press_tx(|s: &mut AppUiState, tx| {
+            .on_press(|s: &mut AppUiState, tx: &mut Tx| {
                 if s.last_send_clock
                     .is_some_and(|at| (tx.clock() - at).abs() < SEND_TO_MIC_COOLDOWN_SECS)
                 {
@@ -1529,7 +1529,7 @@ fn stickers_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let import = el().key(STICKER_IMPORT_KEY).child(
         Button::new("Import sticker (.webp)")
             .variant(ButtonVariant::Ghost)
-            .on_press_tx(|s, tx| open_sticker_dialog(s, tx))
+            .on_press(|s: &mut AppUiState, tx: &mut Tx| open_sticker_dialog(s, tx))
             .build(&t.kit),
     );
     col().key("composer/stickers-panel")
@@ -1656,7 +1656,7 @@ fn gifs_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let attach = el().key(GIF_ATTACH_KEY).child(
         Button::new("Attach GIF (.gif / .mp4)")
             .variant(ButtonVariant::Ghost)
-            .on_press_tx(|s, tx| open_gif_dialog(s, tx))
+            .on_press(|s: &mut AppUiState, tx: &mut Tx| open_gif_dialog(s, tx))
             .build(&t.kit),
     );
     col().key("composer/gifs-panel")

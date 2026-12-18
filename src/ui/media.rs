@@ -1661,7 +1661,7 @@ fn lightbox_footer(
     let open_path = path.to_path_buf();
     let copy_button = Button::new("Copy image")
         .variant(ButtonVariant::Ghost)
-        .on_press_tx(move |s: &mut AppUiState, tx: &mut Tx| {
+        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
             let Some(image) = copy_image.clone() else {
                 s.push_toast("This photo isn't ready to copy yet", true);
                 return;
@@ -1680,7 +1680,7 @@ fn lightbox_footer(
         .unwrap_or_else(|| "photo".to_owned());
     let save_button = Button::new("Save as…")
         .variant(ButtonVariant::Ghost)
-        .on_press_tx(move |s: &mut AppUiState, tx: &mut Tx| {
+        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
             let source = save_source.clone();
             let options = FileDialogOptions {
                 title: "Save image".into(),

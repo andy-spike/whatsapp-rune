@@ -203,7 +203,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                             Button::new("Copy")
                                 .variant(ButtonVariant::Outline)
                                 .icon(&glyphs::COPY)
-                                .on_press_tx(move |_s: &mut AppUiState, tx: &mut Tx| {
+                                .on_press(move |_s: &mut AppUiState, tx: &mut Tx| {
                                     tx.copy(copy_url.clone());
                                 })
                                 .build(k)

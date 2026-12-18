@@ -3,7 +3,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{
-    Color, Cx, El, GrowthSpec, Icon, PointerPress, ScrollSpec, TextEdit, col, el, icon, memo,
+    Color, Cx, El, GrowthSpec, Icon, PointerPress, ScrollSpec, TextEdit, Tx, col, el, icon, memo,
     oklch, row, text,
 };
 use rune_kit::{
@@ -132,7 +132,7 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .label("Jump to chat")
         .help("Jump to chat")
         .shortcut("mod+k")
-        .on_press_tx(|s: &mut AppUiState, tx| {
+        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
             open_quick_switcher(s);
         })
@@ -143,7 +143,7 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .help("New chat")
         .shortcut("mod+n")
         .pressed(s.new_chat_open)
-        .on_press_tx(|s: &mut AppUiState, tx| {
+        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
             crate::ui::contacts::open_new_chat(s);
         })
@@ -153,7 +153,7 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .label("Starred messages")
         .help("Starred messages")
         .pressed(s.starred_open && s.starred_chat.is_none())
-        .on_press_tx(|s: &mut AppUiState, tx| {
+        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
             if s.starred_open && s.starred_chat.is_none() {
                 crate::ui::starred::close_starred(s);
@@ -167,7 +167,7 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .label("Settings")
         .help("Settings")
         .pressed(s.settings_open)
-        .on_press_tx(|s: &mut AppUiState, tx| {
+        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
             s.settings_open = !s.settings_open;
         })
@@ -488,7 +488,7 @@ fn locked_header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label("Back to chats")
         .help("Back to chats")
-        .on_press_tx(|s: &mut AppUiState, tx| {
+        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
             set_filter(s, ChatFilter::All);
         })
@@ -602,7 +602,7 @@ fn archived_header(t: &WhatsAppTheme) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label("Back to chats")
         .help("Back to chats")
-        .on_press_tx(|s: &mut AppUiState, tx| {
+        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
             set_filter(s, ChatFilter::All);
         })
@@ -662,7 +662,7 @@ fn locked_entry(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
             .px(10.0)
             .center_y()
             .child(line)
-            .on_press_tx(|s: &mut AppUiState, tx| {
+            .on_press(|s: &mut AppUiState, tx: &mut Tx| {
                 tx.instant();
                 set_filter(s, ChatFilter::Locked);
             }),
@@ -730,7 +730,7 @@ fn archived_entry(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
             .px(10.0)
             .center_y()
             .child(line)
-            .on_press_tx(|s: &mut AppUiState, tx| {
+            .on_press(|s: &mut AppUiState, tx: &mut Tx| {
                 tx.instant();
                 set_filter(s, ChatFilter::Archived);
             }),
@@ -1101,7 +1101,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
                         .child(bottom),
                 ),
         )
-        .on_press_tx(move |s: &mut AppUiState, tx| {
+        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
             s.select_chat(id.clone());
         })

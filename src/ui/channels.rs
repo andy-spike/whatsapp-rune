@@ -587,7 +587,7 @@ fn channel_header(s: &AppUiState, t: &WhatsAppTheme, channel: &ChannelSummary, s
         actions = actions.child(
             Button::new("Copy invite link")
                 .variant(ButtonVariant::Ghost)
-                .on_press_tx(move |_s: &mut AppUiState, tx: &mut Tx| {
+                .on_press(move |_s: &mut AppUiState, tx: &mut Tx| {
                     tx.copy(link.clone());
                 })
                 .build(k)

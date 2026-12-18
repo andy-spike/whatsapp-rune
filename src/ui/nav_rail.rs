@@ -1,4 +1,4 @@
-use rune::{Color, Cursor, Cx, El, Icon, col, el, icon, row, text};
+use rune::{Color, Cursor, Cx, El, Icon, Side, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, glyphs};
 
 use crate::domain::{ChatFilter, ContactInfo};
@@ -109,6 +109,7 @@ fn rail_button(
         .role("button")
         .label(a11y)
         .help(label.to_owned())
+        .help_side(Side::Right)
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
@@ -251,6 +252,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
         .role("button")
         .label("Your profile")
         .help("Profile")
+        .help_side(Side::Right)
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
@@ -302,6 +304,7 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
                 if s.settings_ui.is_open() {
                     s.close_settings();
                 } else {
+                    crate::ui::root::close_transient_popovers(s);
                     s.open_settings();
                 }
             },

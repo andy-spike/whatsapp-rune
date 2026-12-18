@@ -1,7 +1,7 @@
 use std::hash::{Hash, Hasher};
 
 use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
-use rune_kit::{Dialog, ScrollBar, TextInput, glyphs};
+use rune_kit::{Button, ButtonVariant, Dialog, ScrollBar, TextInput, glyphs};
 
 use crate::domain::{ChatId, ChatKind, ChatSummary, MessageId, SearchHit, SearchMediaFilter};
 use crate::theme::WhatsAppTheme;
@@ -10,7 +10,6 @@ use crate::ui::sidebar::{clear_search, short_timestamp, unread_badge};
 use crate::ui::state::AppUiState;
 use crate::ui::typo;
 use crate::ui::widgets::{chat_avatar, row_surface};
-
 const SWITCHER_LIMIT: usize = 50;
 const CHAT_MATCH_LIMIT: usize = 8;
 const AVATAR_SCALE: f32 = 2.0;
@@ -36,8 +35,7 @@ pub fn filter_chats_for_switcher<'a>(
     let q = trimmed.to_lowercase();
     let ascii_q = q.is_ascii();
     let digits: String = q.chars().filter(char::is_ascii_digit).collect();
-    let phone_query =
-        !digits.is_empty() && q.chars().all(|c| c.is_ascii_digit() || "+-() ".contains(c));
+    let phone_query = !digits.is_empty() && q.chars().all(|c| c.is_ascii_digit() || "+-() ".contains(c));
 
     let mut ranked: Vec<(u8, &ChatSummary)> = chats
         .iter()
@@ -62,13 +60,8 @@ fn starts_with_ignore_ascii_case(haystack: &str, needle_lower: &str) -> bool {
 }
 
 fn contains_ignore_ascii_case(haystack: &str, needle_lower: &str) -> bool {
-    let hay = haystack.as_bytes();
-    let needle = needle_lower.as_bytes();
-    if needle.len() > hay.len() {
-        return false;
-    }
-    hay.windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
+    let (hay, needle) = (haystack.as_bytes(), needle_lower.as_bytes());
+    needle.len() <= hay.len() && hay.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
 }
 
 fn rank_ascii(chat: &ChatSummary, q: &str, phone_query: bool, digits: &str) -> Option<u8> {
@@ -182,8 +175,7 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let query = s.search.search_input.text.trim().to_owned();
     let now = now_ts();
     let chats = chat_matches(s, &query);
-    let cursor = s.search.search_cursor
-        .min((chats.len() + s.search.search_hits.len()).saturating_sub(1));
+    let cursor = s.search.search_cursor.min((chats.len() + s.search.search_hits.len()).saturating_sub(1));
 
     let mut list = col().key("search-results").w_full().py(4.0);
 
@@ -195,37 +187,45 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
     }
 
     list = list.child(section_label("Messages", t));
+    let active_filter = s.search.search_filter.value();
     if s.search.search_hits.is_empty() {
         let detail = if query.is_empty() {
-            match s.search.search_filter.value() {
+            match active_filter {
                 Some(filter) => format!("No {} found in your chats yet.", filter.label().to_lowercase()),
                 None => "Type to search messages.".to_owned(),
             }
         } else {
             format!("Nothing matches “{query}” yet.")
         };
-        list = list.child(
-            col()
-                .key("search-no-messages")
-                .w_full()
-                .px(24.0)
-                .py(20.0)
-                .gap(4.0)
-                .center()
-                .child(
-                    text("No messages found")
-                        .font(typo::HEADING)
-                        .color(t.text_secondary),
-                )
-                .child(
-                    text(detail)
-                        .font(typo::UI)
-                        .color(t.text_secondary)
-                        .wrap_anywhere()
-                        .w_full()
-                        .align(rune::Align::Center),
-                ),
-        );
+        let mut empty = col()
+            .key("search-no-messages")
+            .w_full()
+            .px(24.0)
+            .py(20.0)
+            .gap(4.0)
+            .center()
+            .child(text("No messages found").font(typo::HEADING).color(t.text_secondary))
+            .child(
+                text(detail)
+                    .font(typo::UI)
+                    .color(t.text_secondary)
+                    .wrap_anywhere()
+                    .w_full()
+                    .align(rune::Align::Center),
+            );
+        if let Some(filter) = active_filter {
+            let button = Button::new("Clear filter")
+                .variant(ButtonVariant::Outline)
+                .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+                    tx.blur();
+                    s.search.search_input.focused = false;
+                    s.toggle_search_filter(filter);
+                })
+                .build(&t.kit)
+                .key("search-clear-filter");
+            empty = empty.child(el().pt(10.0).child(button));
+        }
+        list = list.child(empty);
     } else {
         let offset = chats.len();
         for (i, hit) in s.search.search_hits.iter().enumerate() {

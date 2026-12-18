@@ -113,9 +113,8 @@ pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) 
             .child(el().w_full().h(1.0).fill(t.separator))
             .child(body);
     }
-    let search_mode = s.search.search_input.focused
-        || !s.search.search_input.text.trim().is_empty()
-        || s.search.search_filter.is_set();
+    let search_mode =
+        !s.search.search_input.text.trim().is_empty() || s.search.search_filter.is_set();
     sidebar
         .child(search_bar(s, t))
         .child(if search_mode {
@@ -171,6 +170,9 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .pressed(s.settings_ui.is_open())
         .on_press(|s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
+            if !s.settings_ui.is_open() {
+                crate::ui::root::close_transient_popovers(s);
+            }
             let _ = s.settings_step(SettingsEvent::ToggleOpen);
         })
         .build(k);
@@ -193,6 +195,7 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
 }
 
 pub(crate) fn open_quick_switcher(s: &mut AppUiState) {
+    crate::ui::root::close_transient_popovers(s);
     s.open_quick_switcher();
 }
 

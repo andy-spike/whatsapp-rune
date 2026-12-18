@@ -2,14 +2,7 @@ use super::*;
 
 pub fn visible_chat_indices(s: &AppUiState) -> Vec<usize> {
     let mut order: Vec<usize> = (0..s.chat_list.chats.len())
-        .filter(|&i| {
-            let chat = &s.chat_list.chats[i];
-            s.chat_list.filter.matches(chat)
-                || (s.chat_list.filter == ChatFilter::Unread
-                    && !chat.archived
-                    && !chat.locked
-                    && s.chat.active_chat.id() == Some(&chat.id))
-        })
+        .filter(|&i| s.chat_list.filter.matches(&s.chat_list.chats[i]))
         .collect();
     if !order.is_sorted_by(|&a, &b| s.chat_list.chats[a].sort_key() <= s.chat_list.chats[b].sort_key()) {
         order.sort_by(|&a, &b| s.chat_list.chats[a].sort_key().cmp(&s.chat_list.chats[b].sort_key()));
@@ -35,9 +28,6 @@ pub(super) fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
         label.id.hash(&mut hasher);
         label.name.hash(&mut hasher);
         label.color.hash(&mut hasher);
-    }
-    if s.chat_list.filter == ChatFilter::Unread {
-        s.chat.active_chat.hash(&mut hasher);
     }
     let version = hasher.finish();
 

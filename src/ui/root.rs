@@ -21,6 +21,7 @@ pub const DRAWER_MIN_WIDTH: f32 = 280.0;
 pub const DRAWER_MAX_WIDTH: f32 = 560.0;
 const DRAWER_OVERLAY_MARGIN: f32 = 48.0;
 pub const DROP_ZONE_KEY: &str = "chat-drop-zone";
+pub(crate) const SHELL_HOST_KEY: &str = "shell-host";
 
 pub fn sidebar_width(preferred: Option<u32>, win_w: f32) -> f32 {
     let max = (win_w - NAV_RAIL_WIDTH - 2.0 - MIN_INLINE_CHAT_WIDTH)
@@ -159,8 +160,8 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     };
 
     settings::settings_overlay(s, t, &mut layer);
-    search::quick_switcher_overlay(s, t, &mut layer);
     menus::overlays_view(s, t, cx, &mut layer);
+    search::quick_switcher_overlay(s, t, &mut layer);
     contacts::new_chat_overlay(s, t, &mut layer);
     starred::starred_overlay(s, t, &mut layer);
     gallery::gallery_overlay(s, t, &mut layer);
@@ -180,6 +181,18 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     status::status_viewer_overlay(s, t, cx, &mut layer);
     active_call::active_call_overlay(s, t, &mut layer);
     active_call::overlays(s, t, &mut layer);
+    let mut toast_layer = Vec::new();
+    menus::toast_overlay(s, t, &mut toast_layer);
+
+    let mut host = col()
+        .key(SHELL_HOST_KEY)
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(body);
+    for overlay in layer {
+        host = host.child(scope_modals(overlay));
+    }
 
     col()
         .key("root")
@@ -189,8 +202,33 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         .fill(t.chat_bg)
         .instant_changes()
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
-        .child(body)
-        .children(layer)
+        .child(host)
+        .children(toast_layer)
+}
+
+fn scope_modals(el: El) -> El {
+    let mut el = el.modal_scope(SHELL_HOST_KEY);
+    let children = std::mem::take(&mut el.children);
+    el.children = children.into_iter().map(scope_modals).collect();
+    el
+}
+
+pub(crate) fn close_transient_popovers(s: &mut AppUiState) {
+    s.dialogs.context_menu.close();
+    s.dialogs.pin_picker_for.close();
+    s.groups.participant_menu.close();
+    if s.composer.attach_menu.is_open() {
+        s.composer_step(ComposerEvent::CloseAttachMenu);
+    }
+    if s.composer.emoji_picker.is_open() {
+        s.composer_step(ComposerEvent::CloseEmojiPicker);
+    }
+    if s.composer.reaction.has_picker() {
+        s.close_reaction_picker();
+    }
+    if s.composer.reaction.has_details() {
+        s.close_reaction_details();
+    }
 }
 
 fn linking_screen(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) -> El {
@@ -199,7 +237,12 @@ fn linking_screen(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) ->
         .label("Settings")
         .help("Settings")
         .pressed(s.settings_ui.is_open())
-        .on_press(|s: &mut AppUiState| { s.settings_step(SettingsEvent::ToggleOpen); })
+        .on_press(|s: &mut AppUiState| {
+            if !s.settings_ui.is_open() {
+                close_transient_popovers(s);
+            }
+            s.settings_step(SettingsEvent::ToggleOpen);
+        })
         .build(&t.kit);
     col()
         .key("linking-root")
@@ -321,6 +364,7 @@ fn toggle_settings(s: &mut AppUiState) {
     if s.settings_ui.is_open() {
         settings::close(s);
     } else {
+        close_transient_popovers(s);
         search::close_switcher(s);
         s.settings_step(SettingsEvent::Open);
     }

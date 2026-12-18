@@ -18,21 +18,20 @@ pub(super) fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
             tx.instant();
             submit_search(s);
         })
-        .on_action(|s: &mut AppUiState, _tx| clear_search(s))
+        .on_action(|s: &mut AppUiState, tx| {
+            clear_search(s);
+            exit_search(s, tx);
+        })
         .on_key(|s: &mut AppUiState, key, tx| match key.key {
             rune::Key::Escape
                 if !s.search.search_input.text.is_empty() || s.search.search_filter.is_set() =>
             {
                 clear_search(s);
+                exit_search(s, tx);
                 true
             }
             rune::Key::Escape => {
-                let _ = s.search_step(SearchEvent::Blur);
-                if s.chat.active_chat.is_some() {
-                    s.request_focus_composer();
-                } else {
-                    s.clear_focus_composer();
-                }
+                exit_search(s, tx);
                 true
             }
             rune::Key::Down if s.search.is_active() => {
@@ -87,8 +86,44 @@ pub(crate) fn clear_search(s: &mut AppUiState) {
     s.search_step(SearchEvent::Clear);
 }
 
+fn exit_search(s: &mut AppUiState, tx: &mut Tx) {
+    let _ = s.search_step(SearchEvent::Blur);
+    tx.blur();
+    if s.chat.active_chat.is_some() {
+        s.request_focus_composer();
+    } else {
+        s.clear_focus_composer();
+    }
+}
+
 pub fn set_filter(s: &mut AppUiState, filter: ChatFilter) {
     s.set_chat_filter(filter);
+}
+
+fn filter_entries(s: &AppUiState) -> Vec<(ChatFilter, String)> {
+    let mut entries: Vec<(ChatFilter, String)> = FILTERS
+        .iter()
+        .map(|(filter, _, key)| (filter.clone(), (*key).to_owned()))
+        .collect();
+    for label in &s.labels.items {
+        entries.push((
+            ChatFilter::Label(label.id.clone()),
+            format!("filter-label-{}", label.id),
+        ));
+    }
+    entries
+}
+
+fn move_filter(s: &mut AppUiState, current: &ChatFilter, delta: isize, tx: &mut Tx) -> bool {
+    let entries = filter_entries(s);
+    let Some(pos) = entries.iter().position(|(filter, _)| filter == current) else {
+        return false;
+    };
+    let next = (pos as isize + delta).rem_euclid(entries.len() as isize) as usize;
+    let (filter, key) = entries[next].clone();
+    set_filter(s, filter);
+    tx.focus(key, true);
+    true
 }
 
 pub(super) fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
@@ -121,11 +156,14 @@ pub(super) fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
         } else {
             (t.sidebar, t.text_secondary, t.separator)
         };
+        let current = filter.clone();
         let mut pill = row()
             .key(key)
             .role("tab")
             .label(a11y)
+            .a11y_selected(selected)
             .focusable(true)
+            .press_on_return()
             .h(30.0)
             .px(10.0)
             .gap(5.0)
@@ -138,6 +176,11 @@ pub(super) fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .press(t.tok.press)
             .press_on_down()
             .on_press(move |s: &mut AppUiState| set_filter(s, filter.clone()))
+            .on_key(move |s: &mut AppUiState, key: &rune::KeyEvent, tx: &mut Tx| match key.key {
+                rune::Key::Left => move_filter(s, &current, -1, tx),
+                rune::Key::Right => move_filter(s, &current, 1, tx),
+                _ => false,
+            })
             .child(text(label).font(typo::LABEL).color(ink));
         if let Some(n) = count {
             let badge_fill = if selected { ink } else { t.accent };
@@ -171,11 +214,14 @@ pub(super) fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
             (t.sidebar, t.text_secondary, t.separator)
         };
         let id = label.id.clone();
+        let current = filter.clone();
         let pill = row()
             .key(format!("filter-label-{}", label.id))
             .role("tab")
             .label(label.name.clone())
+            .a11y_selected(selected)
             .focusable(true)
+            .press_on_return()
             .h(30.0)
             .px(10.0)
             .gap(6.0)
@@ -188,6 +234,11 @@ pub(super) fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .press(t.tok.press)
             .press_on_down()
             .on_press(move |s: &mut AppUiState| set_filter(s, ChatFilter::Label(id.clone())))
+            .on_key(move |s: &mut AppUiState, key: &rune::KeyEvent, tx: &mut Tx| match key.key {
+                rune::Key::Left => move_filter(s, &current, -1, tx),
+                rune::Key::Right => move_filter(s, &current, 1, tx),
+                _ => false,
+            })
             .child(
                 el().size(8.0, 8.0)
                     .radius(4.0)

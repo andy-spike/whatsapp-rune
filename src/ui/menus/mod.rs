@@ -1,4 +1,4 @@
-use rune::{Cx, El, icon};
+use rune::{Cx, El, Tx, icon};
 use rune_kit::{Toast, ToastRegion, glyphs};
 
 use crate::theme::WhatsAppTheme;
@@ -29,10 +29,27 @@ pub fn overlays_view(
     confirms::pin_picker_overlay(s, t, layer);
     confirms::delete_confirm_overlays(s, t, layer);
     crate::ui::message_info::overlay(s, t, layer);
-    toast_overlay(s, t, layer);
 }
 
-fn toast_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+fn attach_toast_close(el: El, id: u64) -> El {
+    let mut el = el;
+    if el.key_ref() == Some("close") {
+        el = el
+            .press_on_return()
+            .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+                tx.blur();
+                s.dismiss_toast(id);
+            });
+    }
+    let children = std::mem::take(&mut el.children);
+    el.children = children
+        .into_iter()
+        .map(|child| attach_toast_close(child, id))
+        .collect();
+    el
+}
+
+pub fn toast_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     if s.toasts.entries.is_empty() {
         return;
     }
@@ -50,9 +67,9 @@ fn toast_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             .wrap_title(true)
             .width(340.0)
             .lead(icon(glyph, 16.0).color(tint))
-            .on_close(move |s: &mut AppUiState| s.dismiss_toast(id))
+            .closable()
             .build(k);
-        region = region.toast(toast);
+        region = region.toast(attach_toast_close(toast, id));
     }
     layer.push(region.build(k));
 }

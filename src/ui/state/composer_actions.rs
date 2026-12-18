@@ -246,10 +246,10 @@ impl AppUiState {
     }
 
     pub fn toggle_poll_votes(&mut self, chat: &ChatId, message_id: &MessageId) {
-        let key = (chat.clone(), message_id.clone());
-        if !self.composer.poll_votes_open.remove(&key) {
-            self.composer.poll_votes_open.insert(key);
-        }
+        self.composer_step(ComposerEvent::TogglePollVotes {
+            chat: chat.clone(),
+            message_id: message_id.clone(),
+        });
     }
 
     pub(crate) fn append_to_active_draft(&mut self, extra: String) {

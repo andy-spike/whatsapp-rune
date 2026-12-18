@@ -173,6 +173,8 @@ impl QuickSwitcherState {
 
 pub enum SearchEvent {
     Trigger { query: String, chat: Option<ChatId> },
+    TypeQuery(String),
+    Blur,
     ToggleFilter(SearchMediaFilter),
     Results { request_id: u64, hits: Vec<SearchHit> },
     Clear,
@@ -243,6 +245,15 @@ impl SearchState {
     pub fn step(&mut self, event: SearchEvent) -> Effect {
         match event {
             SearchEvent::Trigger { query, chat } => self.trigger_global(query, chat),
+            SearchEvent::TypeQuery(query) => {
+                self.search_cursor = 0;
+                self.trigger_global(query, None)
+            }
+            SearchEvent::Blur => {
+                let changed = self.search_input.focused;
+                self.search_input.focused = false;
+                Effect::changed(changed)
+            }
             SearchEvent::ToggleFilter(filter) => {
                 self.search_filter = self.search_filter.toggle(filter);
                 self.search_cursor = 0;

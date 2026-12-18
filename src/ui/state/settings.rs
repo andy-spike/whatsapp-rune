@@ -75,6 +75,11 @@ pub enum SettingsEvent {
     SyncOverlay,
     MountOverlay,
     PrivacyLoaded(PrivacySettings),
+    SetPrivacyScope {
+        kind: PrivacySettingKind,
+        scope: PrivacyScope,
+    },
+    SetDefaultDisappearingSecs(u32),
     RequestLogout,
     CancelLogout,
     RequestDeleteChat(ChatId),
@@ -192,6 +197,14 @@ impl SettingsUiState {
                 self.privacy_load = LoadState::Loaded;
                 Effect::changed(changed)
             }
+            SettingsEvent::SetPrivacyScope { kind, scope } => {
+                self.privacy.set_scope(kind, Some(scope.clone()));
+                Effect::changed(true).command(UiCommand::SetPrivacySetting { kind, scope })
+            }
+            SettingsEvent::SetDefaultDisappearingSecs(secs) => {
+                self.privacy.default_disappearing_secs = secs;
+                Effect::changed(true).command(UiCommand::SetDefaultDisappearingTimer { secs })
+            }
             SettingsEvent::RequestLogout => {
                 self.confirm_logout.step(ConfirmEvent::Request)
             }
@@ -270,6 +283,17 @@ impl AppUiState {
         self.settings_ui.privacy_load = LoadState::Loading;
         self.dispatch(UiCommand::LoadPrivacySettings);
         self.dispatch(UiCommand::LoadBlocklist);
+    }
+
+    pub fn update_app_settings(&mut self, f: impl FnOnce(&mut AppSettings)) {
+        f(&mut self.settings);
+        let settings = self.settings.clone();
+        self.dispatch(UiCommand::UpdateSettings(settings));
+    }
+
+    pub fn set_keep_chats_archived(&mut self, keep: bool) {
+        self.settings.keep_chats_archived = keep;
+        self.dispatch(UiCommand::SetKeepChatsArchived(keep));
     }
 
     pub fn request_clear_chat(&mut self, chat: ChatId) {

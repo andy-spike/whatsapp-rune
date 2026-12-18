@@ -47,8 +47,8 @@ use crate::domain::{
     ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState,
     ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaMeta, MediaStatus, Mention,
     MessageId, MessageItem, MessageKind, MessageReceiptEntry, OwnProfile, PresenceState,
-    PrivacySettings, QuotedMessage, SearchHit, SearchMediaFilter, StatusAuthorGroup, StatusContent,
-    StatusItem, StickerEntry, TextStatusDuration, UserId,
+    PrivacyScope, PrivacySettingKind, PrivacySettings, QuotedMessage, SearchHit, SearchMediaFilter,
+    StatusAuthorGroup, StatusContent, StatusItem, StickerEntry, TextStatusDuration, UserId,
 };
 
 pub use audio::{

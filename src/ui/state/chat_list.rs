@@ -80,6 +80,19 @@ impl AppUiState {
         }
     }
 
+    pub fn set_chat_filter(&mut self, filter: ChatFilter) {
+        if self.chat_list.filter == filter {
+            return;
+        }
+        if filter != ChatFilter::Locked {
+            self.lock_chat_access();
+        }
+        self.chat_list.filter = filter;
+        self.dispatch(UiCommand::LoadChats {
+            filter: self.chat_list.filter.clone(),
+        });
+    }
+
     pub fn toggle_archived_chats(&mut self) {
         self.chat_list.nav_section = NavSection::Chats;
         let _ = self.labels.lock_access.step(LockAccessEvent::Lock);

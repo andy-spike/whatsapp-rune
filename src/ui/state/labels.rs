@@ -164,6 +164,12 @@ impl AppUiState {
         }
         verified
     }
+
+    pub fn lock_chat_access(&mut self) {
+        let effect = self.labels.lock_access.step(LockAccessEvent::Lock);
+        self.apply_effect(effect);
+        self.labels.lock_gate_input = TextEdit::default();
+    }
 }
 
 

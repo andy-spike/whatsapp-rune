@@ -1,6 +1,7 @@
 use crate::domain::{
-    AppSettings, ChatSummary, EventRsvp, LinkPreview, MUTED_FOREVER, MediaMeta, MessageKind,
-    PollOption, PollVote, SharedContact, StatusContent, StickerSound, extract_vcard_phones,
+    AppSettings, CallOutcome, ChatSummary, EventRsvp, LinkPreview, MUTED_FOREVER, MediaMeta,
+    MessageKind, PollOption, PollVote, SharedContact, StatusContent, StickerSound,
+    extract_vcard_phones,
 };
 use whatsapp_rust::prelude::{MessageExt, wa};
 
@@ -347,7 +348,35 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
             caption: non_empty(&m.caption),
         });
     }
+    if let Some(m) = base.call_log_messsage.as_option() {
+        return Some(call_log_kind(m));
+    }
     placeholder(base).map(MessageKind::System)
+}
+fn call_log_kind(m: &wa::message::CallLogMessage) -> MessageKind {
+    use wa::message::call_log_message::CallOutcome as ProtoOutcome;
+    let outcome = match m.call_outcome {
+        Some(ProtoOutcome::CONNECTED) => CallOutcome::Connected,
+        Some(ProtoOutcome::MISSED) => CallOutcome::Missed,
+        Some(ProtoOutcome::FAILED) => CallOutcome::Unavailable,
+        Some(ProtoOutcome::REJECTED) => CallOutcome::Declined,
+        Some(ProtoOutcome::ACCEPTED_ELSEWHERE) => CallOutcome::AcceptedElsewhere,
+        Some(ProtoOutcome::ONGOING) => CallOutcome::Ongoing,
+        Some(ProtoOutcome::SILENCED_BY_DND)
+        | Some(ProtoOutcome::SILENCED_UNKNOWN_CALLER) => CallOutcome::Silenced,
+        None => CallOutcome::Missed,
+        _ => CallOutcome::Missed,
+    };
+    let duration_secs = m
+        .duration_secs
+        .and_then(|d| (d > 0 && d <= i64::from(u32::MAX)).then_some(d as u32));
+    MessageKind::Call {
+        call_id: None,
+        is_video: m.is_video.unwrap_or(false),
+        is_group: m.participants.len() > 2,
+        outcome,
+        duration_secs,
+    }
 }
 fn poll_creation(base: &wa::Message) -> Option<&wa::message::PollCreationMessage> {
     if let Some(m) = base.poll_creation_message.as_option() {

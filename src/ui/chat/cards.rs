@@ -1,7 +1,12 @@
-use rune::{El, SurfaceFit, Tx, col, el, row, text};
+use rune::{Cursor, El, SurfaceFit, Tx, col, el, icon, row, text};
 
-use crate::domain::{ChatId, LinkPreview, MessageId, MessageItem, QuotedMessage};
+use crate::bridge::UiCommand;
+use crate::domain::{
+    CallOutcome, ChatId, LinkPreview, MessageId, MessageItem, MessageKind, QuotedMessage,
+    format_call_duration,
+};
 use crate::theme::WhatsAppTheme;
+use crate::ui::active_call::{VIDEO_CALL_ICON, VOICE_CALL_ICON};
 use crate::ui::format::{open_link, phone_display};
 use crate::ui::state::AppUiState;
 use crate::ui::typo;
@@ -169,4 +174,125 @@ pub(super) fn quote_card(
         );
     }
     card
+}
+
+pub(crate) fn call_card(msg: &MessageItem, t: &WhatsAppTheme, max_w: f32) -> El {
+    let MessageKind::Call {
+        is_video,
+        is_group,
+        outcome,
+        duration_secs,
+        ..
+    } = &msg.kind
+    else {
+        return el();
+    };
+    let (noun_cap, noun_lower) = match (*is_group, *is_video) {
+        (true, true) => ("Group video call", "group video call"),
+        (true, false) => ("Group voice call", "group voice call"),
+        (false, true) => ("Video call", "video call"),
+        (false, false) => ("Voice call", "voice call"),
+    };
+    let title = match (msg.outgoing, outcome) {
+        (false, CallOutcome::Missed) => format!("Missed {noun_lower}"),
+        (false, CallOutcome::Silenced) => format!("Silenced {noun_lower}"),
+        _ => noun_cap.to_owned(),
+    };
+    let duration = duration_secs.filter(|&value| value > 0);
+    let subtitle = match outcome {
+        CallOutcome::AcceptedElsewhere => match duration {
+            Some(value) => format!(
+                "{} · Answered on another device",
+                format_call_duration(value)
+            ),
+            None => "Answered on another device".to_owned(),
+        },
+        CallOutcome::RejectedElsewhere => "Declined on another device".to_owned(),
+        CallOutcome::Connected => match duration {
+            Some(value) => format_call_duration(value),
+            None => "Answered".to_owned(),
+        },
+        CallOutcome::Missed => {
+            if msg.outgoing {
+                "No answer".to_owned()
+            } else {
+                "Click to call back".to_owned()
+            }
+        }
+        CallOutcome::Declined => "Declined".to_owned(),
+        CallOutcome::Cancelled => "Cancelled".to_owned(),
+        CallOutcome::Unavailable => "Unavailable".to_owned(),
+        CallOutcome::Ongoing => "Ongoing".to_owned(),
+        CallOutcome::Silenced => "Silenced".to_owned(),
+    };
+    let negative = matches!(
+        outcome,
+        CallOutcome::Missed
+            | CallOutcome::Declined
+            | CallOutcome::RejectedElsewhere
+            | CallOutcome::Cancelled
+            | CallOutcome::Unavailable
+            | CallOutcome::Silenced
+    );
+    let (icon_bg, icon_fg) = if negative {
+        (
+            t.danger.alpha(if t.dark { 0.18 } else { 0.12 }),
+            t.danger,
+        )
+    } else {
+        (
+            t.accent.alpha(if t.dark { 0.18 } else { 0.12 }),
+            t.accent,
+        )
+    };
+    let glyph = if *is_video {
+        &VIDEO_CALL_ICON
+    } else {
+        &VOICE_CALL_ICON
+    };
+    let chat = msg.chat_id.clone();
+    row()
+        .key(format!("call-card/{}", msg.id))
+        .min_w(210.0)
+        .max_w(max_w.min(280.0))
+        .gap(10.0)
+        .center_y()
+        .px(4.0)
+        .py(3.0)
+        .radius(8.0)
+        .role("button")
+        .label(format!("{title} — {subtitle}"))
+        .cursor(Cursor::Pointer)
+        .hover(t.text.alpha(0.05))
+        .press(t.text.alpha(0.09))
+        .help("Click to call back")
+        .on_press(move |s: &mut AppUiState| {
+            s.dispatch(UiCommand::StartVoiceCall { chat: chat.clone() });
+        })
+        .child(
+            el().size(36.0, 36.0)
+                .radius(18.0)
+                .center()
+                .fill(icon_bg)
+                .child(icon(glyph, 17.0).color(icon_fg)),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(title)
+                        .font(typo::UI_STRONG)
+                        .color(t.text)
+                        .truncate(),
+                )
+                .child(
+                    text(subtitle)
+                        .font(typo::CAPTION)
+                        .color(t.text_secondary)
+                        .truncate(),
+                ),
+        )
 }

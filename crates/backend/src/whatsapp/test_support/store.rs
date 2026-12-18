@@ -210,6 +210,31 @@ impl ChatStore for MemStore {
             .get(&(chat.clone(), id.clone()))
             .cloned())
     }
+    fn has_nearby_call_message(
+        &self,
+        chat_id: &ChatId,
+        timestamp: i64,
+        is_video: bool,
+        outgoing: bool,
+    ) -> Result<bool> {
+        let lower = timestamp.saturating_sub(15);
+        let upper = timestamp.saturating_add(15);
+        let data = self.data();
+        Ok(data.messages.values().any(|message| {
+            &message.chat_id == chat_id
+                && !message.deleted
+                && message.outgoing == outgoing
+                && message.timestamp >= lower
+                && message.timestamp <= upper
+                && matches!(
+                    &message.kind,
+                    MessageKind::Call {
+                        is_video: existing,
+                        ..
+                    } if *existing == is_video
+                )
+        }))
+    }
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         let key = (chat.clone(), id.clone());
         let mut data = self.data();

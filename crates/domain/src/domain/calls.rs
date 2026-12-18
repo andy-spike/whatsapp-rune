@@ -93,6 +93,9 @@ pub enum CallOutcome {
     Cancelled,
     Unavailable,
     Ongoing,
+    AcceptedElsewhere,
+    RejectedElsewhere,
+    Silenced,
 }
 
 impl CallOutcome {
@@ -104,6 +107,9 @@ impl CallOutcome {
             Self::Cancelled => "cancelled",
             Self::Unavailable => "unavailable",
             Self::Ongoing => "ongoing",
+            Self::AcceptedElsewhere => "accepted_elsewhere",
+            Self::RejectedElsewhere => "rejected_elsewhere",
+            Self::Silenced => "silenced",
         }
     }
 
@@ -115,6 +121,9 @@ impl CallOutcome {
             "cancelled" => Some(Self::Cancelled),
             "unavailable" => Some(Self::Unavailable),
             "ongoing" => Some(Self::Ongoing),
+            "accepted_elsewhere" => Some(Self::AcceptedElsewhere),
+            "rejected_elsewhere" => Some(Self::RejectedElsewhere),
+            "silenced" => Some(Self::Silenced),
             _ => None,
         }
     }
@@ -127,7 +136,24 @@ impl CallOutcome {
             Self::Cancelled => "Cancelled",
             Self::Unavailable => "Unavailable",
             Self::Ongoing => "Ongoing",
+            Self::AcceptedElsewhere => "Answered on another device",
+            Self::RejectedElsewhere => "Declined on another device",
+            Self::Silenced => "Silenced",
         }
+    }
+}
+
+pub fn format_call_duration(secs: u32) -> String {
+    if secs >= 3600 {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+    } else if secs >= 60 {
+        if secs.is_multiple_of(60) {
+            format!("{}m", secs / 60)
+        } else {
+            format!("{}m {}s", secs / 60, secs % 60)
+        }
+    } else {
+        format!("{secs}s")
     }
 }
 

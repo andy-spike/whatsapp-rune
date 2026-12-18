@@ -1,5 +1,80 @@
 use super::*;
 
+use crate::domain::{CallOutcome, CallRecord};
+
+pub(super) fn record_finished_call(core: &Core, active: &ActiveCall, local_hangup: bool) {
+    let Some(chat_id) = active.state.peer_chat.clone() else {
+        return;
+    };
+    let call_id = active.state.call_id.trim().to_owned();
+    if call_id.is_empty() {
+        return;
+    }
+    let (outcome, duration_secs) = if let Some(connected_at) = active.state.connected_at {
+        (
+            CallOutcome::Connected,
+            Some(now().saturating_sub(connected_at).max(0) as u32),
+        )
+    } else if active.direction == CallDirection::Outgoing {
+        (
+            if local_hangup {
+                CallOutcome::Cancelled
+            } else {
+                CallOutcome::Missed
+            },
+            None,
+        )
+    } else {
+        (CallOutcome::Missed, None)
+    };
+    let existing = crate::whatsapp::ingest::stored_call_log(core, &call_id);
+    let mut record = existing.unwrap_or_else(|| {
+        let peer_id = if active.state.is_group {
+            active
+                .state
+                .participants
+                .iter()
+                .find(|participant| !core.own().is(participant.user_id.as_str()))
+                .map(|participant| participant.user_id.clone())
+                .unwrap_or_else(|| UserId::new(chat_id.as_str()))
+        } else {
+            UserId::new(chat_id.as_str())
+        };
+        CallRecord {
+            call_id: call_id.clone(),
+            peer_id,
+            peer_name: active.state.title.clone(),
+            chat_id: Some(chat_id.clone()),
+            direction: active.direction,
+            is_video: active.state.is_video,
+            is_group: active.state.is_group,
+            outcome,
+            started_at: active.started_at,
+            duration_secs,
+            participants: active
+                .state
+                .participants
+                .iter()
+                .map(|participant| participant.user_id.clone())
+                .collect(),
+        }
+    });
+    record.chat_id = Some(chat_id);
+    if record.started_at <= 0 {
+        record.started_at = active.started_at;
+    }
+    if record.peer_name.trim().is_empty() {
+        record.peer_name = active.state.title.clone();
+    }
+    record.is_video = record.is_video || active.state.is_video;
+    record.is_group = record.is_group || active.state.is_group;
+    record.outcome = outcome;
+    record.duration_secs = duration_secs;
+    let _ = core.checked(core.store.upsert_call_log(&record));
+    crate::whatsapp::actions::load_call_logs(core);
+    crate::whatsapp::ingest::sync_call_to_chat_message(core, &record, true);
+}
+
 pub(super) fn lock_voip(inner: &Mutex<VoipInner>) -> MutexGuard<'_, VoipInner> {
     inner.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -117,8 +192,13 @@ pub(super) fn close_reason_toast(reason: &MediaCloseReason) -> String {
     match reason {
         MediaCloseReason::Local => "Call ended".to_owned(),
         MediaCloseReason::RelayDisconnected => "Call ended: connection lost".to_owned(),
-        MediaCloseReason::SendFailed(error) | MediaCloseReason::SetupFailed(error) => {
-            format!("Call ended: {error}")
+        MediaCloseReason::SendFailed(error) => {
+            tracing::warn!(%error, "call media send failed");
+            "Call ended: connection lost".to_owned()
+        }
+        MediaCloseReason::SetupFailed(error) => {
+            tracing::warn!(%error, "call media setup failed");
+            "Call ended: couldn't connect the call".to_owned()
         }
         _ => "Call ended".to_owned(),
     }

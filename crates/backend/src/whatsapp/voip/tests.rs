@@ -40,7 +40,7 @@ fn call_link_and_phase_helpers_map_expected_values() {
     );
     assert_eq!(
         close_reason_toast(&MediaCloseReason::SetupFailed("relay".into())),
-        "Call ended: relay"
+        "Call ended: couldn't connect the call"
     );
     assert_eq!(close_reason_toast(&MediaCloseReason::Local), "Call ended");
 }

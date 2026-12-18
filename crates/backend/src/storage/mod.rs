@@ -218,6 +218,13 @@ pub trait ChatStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<MessageItem>>;
     fn get_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>>;
+    fn has_nearby_call_message(
+        &self,
+        chat_id: &ChatId,
+        timestamp: i64,
+        is_video: bool,
+        outgoing: bool,
+    ) -> Result<bool>;
     fn get_messages_by_ids(
         &self,
         chat: &ChatId,

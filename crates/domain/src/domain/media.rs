@@ -12,6 +12,8 @@ pub enum MediaPreview {
     Audio,
     Document,
     Sticker,
+    VoiceCall,
+    VideoCall,
 }
 
 impl MediaPreview {
@@ -26,6 +28,10 @@ impl MediaPreview {
             MessageKind::Audio { .. } => Some(Self::Audio),
             MessageKind::Document { .. } => Some(Self::Document),
             MessageKind::Sticker { .. } => Some(Self::Sticker),
+            MessageKind::Call { is_video: true, .. } => Some(Self::VideoCall),
+            MessageKind::Call {
+                is_video: false, ..
+            } => Some(Self::VoiceCall),
             MessageKind::Text(_)
             | MessageKind::Poll { .. }
             | MessageKind::Event { .. }
@@ -45,6 +51,8 @@ impl MediaPreview {
             Self::Audio => "audio",
             Self::Document => "document",
             Self::Sticker => "sticker",
+            Self::VoiceCall => "voice_call",
+            Self::VideoCall => "video_call",
         }
     }
 
@@ -56,6 +64,8 @@ impl MediaPreview {
             Self::Audio,
             Self::Document,
             Self::Sticker,
+            Self::VoiceCall,
+            Self::VideoCall,
         ]
         .into_iter()
         .find(|kind| kind.as_str() == value)

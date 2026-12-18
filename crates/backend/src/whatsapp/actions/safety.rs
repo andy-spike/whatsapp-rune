@@ -214,6 +214,7 @@ pub fn spam_local_type(kind: &MessageKind) -> &'static str {
         MessageKind::GroupInvite { .. } => "group_invite",
         MessageKind::System(_) => "system",
         MessageKind::Unavailable => "unavailable",
+        MessageKind::Call { .. } => "call",
     }
 }
 

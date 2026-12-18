@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::calls::{CallOutcome, format_call_duration};
 use super::contacts::SharedContact;
 use super::ids::{ChatId, MessageId, UserId};
 use super::media::{MediaMeta, StickerSound};
@@ -144,6 +145,17 @@ pub enum MessageKind {
     },
     System(String),
     Unavailable,
+    Call {
+        #[serde(default)]
+        call_id: Option<String>,
+        #[serde(default)]
+        is_video: bool,
+        #[serde(default)]
+        is_group: bool,
+        outcome: CallOutcome,
+        #[serde(default)]
+        duration_secs: Option<u32>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,7 +187,8 @@ impl MessageKind {
             | Self::ContactCard { .. }
             | Self::GroupInvite { .. }
             | Self::System(_)
-            | Self::Unavailable => None,
+            | Self::Unavailable
+            | Self::Call { .. } => None,
         }
     }
 
@@ -193,7 +206,8 @@ impl MessageKind {
             | Self::ContactCard { .. }
             | Self::GroupInvite { .. }
             | Self::System(_)
-            | Self::Unavailable => None,
+            | Self::Unavailable
+            | Self::Call { .. } => None,
         }
     }
 
@@ -334,7 +348,11 @@ impl MessageKind {
                     .collect::<Vec<_>>();
                 (!parts.is_empty()).then(|| parts.join("\n"))
             }
-            Self::Audio { .. } | Self::Sticker { .. } | Self::System(_) | Self::Unavailable => None,
+            Self::Audio { .. }
+            | Self::Sticker { .. }
+            | Self::System(_)
+            | Self::Unavailable
+            | Self::Call { .. } => None,
         }
     }
 
@@ -376,6 +394,47 @@ impl MessageKind {
             }
             Self::GroupInvite { .. } => "Group invite".into(),
             Self::Unavailable => UNAVAILABLE_TEXT.into(),
+            Self::Call {
+                is_video,
+                is_group,
+                outcome,
+                duration_secs,
+                ..
+            } => {
+                let (noun_cap, noun_lower) = match (*is_group, *is_video) {
+                    (true, true) => ("Group video call", "group video call"),
+                    (true, false) => ("Group voice call", "group voice call"),
+                    (false, true) => ("Video call", "video call"),
+                    (false, false) => ("Voice call", "voice call"),
+                };
+                match outcome {
+                    CallOutcome::Missed => format!("Missed {noun_lower}"),
+                    CallOutcome::AcceptedElsewhere => {
+                        match duration_secs.filter(|&duration| duration > 0) {
+                            Some(duration) => {
+                                format!("{noun_cap} · {}", format_call_duration(duration))
+                            }
+                            None => format!("{noun_cap} · Answered on another device"),
+                        }
+                    }
+                    CallOutcome::RejectedElsewhere => {
+                        format!("{noun_cap} · Declined on another device")
+                    }
+                    CallOutcome::Declined => format!("Declined {noun_lower}"),
+                    CallOutcome::Cancelled => format!("Cancelled {noun_lower}"),
+                    CallOutcome::Silenced => format!("Silenced {noun_lower}"),
+                    CallOutcome::Unavailable => format!("Unavailable {noun_lower}"),
+                    CallOutcome::Ongoing => format!("Ongoing {noun_lower}"),
+                    CallOutcome::Connected => {
+                        match duration_secs.filter(|&duration| duration > 0) {
+                            Some(duration) => {
+                                format!("{noun_cap} · {}", format_call_duration(duration))
+                            }
+                            None => noun_cap.to_owned(),
+                        }
+                    }
+                }
+            }
         };
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }

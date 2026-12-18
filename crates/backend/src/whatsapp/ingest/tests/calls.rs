@@ -38,10 +38,10 @@ fn call_log_sync_uses_from_me_for_direction_and_resolves_peer() {
         vec![UserId::new(own), UserId::new(ANA)]
     );
     let events = rig.events();
-    assert!(matches!(
-        events.as_slice(),
-        [BackendEvent::CallLogsLoaded(list)] if list.len() == 1
-    ));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::CallLogsLoaded(list) if list.len() == 1
+    )));
 
     let mut incoming = call_proto_record(
         "call-in",
@@ -237,7 +237,7 @@ fn incoming_call_alert_missed_and_ended_elsewhere_update_log_and_core() {
         .into_iter()
         .find(|record| record.call_id == "ring-2")
         .unwrap();
-    assert_eq!(record.outcome, CallOutcome::Connected);
+    assert_eq!(record.outcome, CallOutcome::AcceptedElsewhere);
     let events = rig.events();
     assert!(events.iter().any(|event| matches!(
         event,
@@ -256,12 +256,12 @@ fn offer_rings_and_terminate_outcomes_finalize_without_rerering() {
         (Some("timeout"), CallOutcome::Missed, "missed"),
         (
             Some("accepted_elsewhere"),
-            CallOutcome::Connected,
+            CallOutcome::AcceptedElsewhere,
             "accepted_elsewhere",
         ),
         (
             Some("rejected_elsewhere"),
-            CallOutcome::Declined,
+            CallOutcome::RejectedElsewhere,
             "rejected_elsewhere",
         ),
         (Some("cancelled"), CallOutcome::Cancelled, "cancelled"),

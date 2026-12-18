@@ -4,9 +4,33 @@ use std::sync::Arc;
 use whatsapp_rust::prelude::wa;
 use whatsapp_rust::types::events::Event;
 use whatsapp_rust::types::message::MessageSource;
+use whatsapp_rust::waproto::protobuf::MessageField;
 
 use crate::domain::*;
 use crate::whatsapp::jid;
+
+pub(crate) fn call_log_message(
+    outcome: wa::message::call_log_message::CallOutcome,
+    is_video: bool,
+    duration_secs: Option<i64>,
+    participants: &[&str],
+) -> wa::Message {
+    let mut log = wa::message::CallLogMessage::default();
+    log.is_video = Some(is_video);
+    log.call_outcome = Some(outcome);
+    log.duration_secs = duration_secs;
+    log.participants = participants
+        .iter()
+        .map(|jid| {
+            let mut participant = wa::message::call_log_message::CallParticipant::default();
+            participant.jid = Some((*jid).to_owned());
+            participant
+        })
+        .collect();
+    let mut message = wa::Message::default();
+    message.call_log_messsage = MessageField::some(log);
+    message
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn call_proto_record(

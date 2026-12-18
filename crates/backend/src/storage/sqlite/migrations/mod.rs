@@ -47,6 +47,7 @@ pub(super) enum MigrationStep {
     LastMentions,
     StartupPartialIndexes,
     ActiveTimestampIndex,
+    BackfillCallMessages,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -71,6 +72,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::LastMentions,
     MigrationStep::StartupPartialIndexes,
     MigrationStep::ActiveTimestampIndex,
+    MigrationStep::BackfillCallMessages,
 ];
 
 impl MigrationStep {
@@ -97,6 +99,7 @@ impl MigrationStep {
             Self::LastMentions => 20,
             Self::StartupPartialIndexes => 21,
             Self::ActiveTimestampIndex => 22,
+            Self::BackfillCallMessages => 23,
         }
     }
 
@@ -125,6 +128,7 @@ impl MigrationStep {
             Self::LastMentions => steps_late::migrate_v19_to_v20(tx),
             Self::StartupPartialIndexes => steps_late::migrate_v20_to_v21(tx),
             Self::ActiveTimestampIndex => steps_late::migrate_v21_to_v22(tx),
+            Self::BackfillCallMessages => steps_late::migrate_v22_to_v23(tx),
         }
     }
 }

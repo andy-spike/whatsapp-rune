@@ -2,8 +2,39 @@ use super::SqliteChatStore;
 use rusqlite::{Row, params};
 
 use super::sql::{query_rows, sql_limit, to_json};
-use crate::domain::{CallDirection, CallOutcome, CallRecord, ChatId, UserId};
+use crate::domain::{
+    CallDirection, CallOutcome, CallRecord, ChatId, MessageKind, UserId,
+};
 use crate::storage::{Result, StorageError};
+
+pub(super) fn has_nearby_call_message(
+    store: &SqliteChatStore,
+    chat_id: &ChatId,
+    timestamp: i64,
+    is_video: bool,
+    outgoing: bool,
+) -> Result<bool> {
+    let lower = timestamp.saturating_sub(15);
+    let upper = timestamp.saturating_add(15);
+    let matches = query_rows(
+        &store.read_conn(),
+        "SELECT kind_json FROM messages
+         WHERE chat_id = ?1 AND deleted = 0 AND outgoing = ?2
+           AND timestamp BETWEEN ?3 AND ?4
+           AND kind_json LIKE '{\"Call\":%'",
+        params![chat_id.0, outgoing, lower, upper],
+        |row| Ok(row.get::<_, String>(0)?),
+    )?;
+    Ok(matches.iter().any(|kind_json| {
+        matches!(
+            serde_json::from_str::<MessageKind>(kind_json),
+            Ok(MessageKind::Call {
+                is_video: existing,
+                ..
+            }) if existing == is_video
+        )
+    }))
+}
 
 pub(super) fn upsert_call_log(store: &SqliteChatStore, record: &CallRecord) -> Result<()> {
     let participants = to_json(&record.participants)?;
@@ -196,6 +227,56 @@ mod tests {
         store.upsert_call_log(&newest).unwrap();
         store.clear_account_data().unwrap();
         assert!(store.list_call_logs(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn nearby_call_message_matches_window_direction_and_video() {
+        let store = store();
+        let chat = c();
+        let mut call = message(
+            "call-1",
+            1_000,
+            MessageKind::Call {
+                call_id: Some("call-1".into()),
+                is_video: true,
+                is_group: false,
+                outcome: CallOutcome::Connected,
+                duration_secs: Some(30),
+            },
+        );
+        call.outgoing = false;
+        call.receipt = ReceiptState::Read;
+        store.upsert_message(&call).unwrap();
+        assert!(
+            store
+                .has_nearby_call_message(&chat, 985, true, false)
+                .unwrap()
+        );
+        assert!(
+            store
+                .has_nearby_call_message(&chat, 1_015, true, false)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_nearby_call_message(&chat, 984, true, false)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_nearby_call_message(&chat, 1_016, true, false)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_nearby_call_message(&chat, 1_000, false, false)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_nearby_call_message(&chat, 1_000, true, true)
+                .unwrap()
+        );
     }
 
     #[test]

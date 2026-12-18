@@ -192,6 +192,32 @@ pub fn workspace(s: &mut AppUiState) {
         canonical_url: Some("https://github.com/example/app/pull/482".into()),
         thumbnail_path: None,
     });
+    let accepted_call = msg(Msg {
+        id: "m_call_1",
+        from: ADA,
+        name: "Ada",
+        ago: 90,
+        kind: MessageKind::Call {
+            call_id: Some("demo-call-1".into()),
+            is_video: false,
+            is_group: true,
+            outcome: CallOutcome::AcceptedElsewhere,
+            duration_secs: Some(134),
+        },
+    });
+    let video_call = msg(Msg {
+        id: "m_call_2",
+        from: ME,
+        name: "You",
+        ago: 8 * 60,
+        kind: MessageKind::Call {
+            call_id: Some("demo-call-2".into()),
+            is_video: true,
+            is_group: true,
+            outcome: CallOutcome::Connected,
+            duration_secs: Some(495),
+        },
+    });
     let m_sticker = msg(Msg {
         id: "m6s",
         from: ADA,
@@ -242,7 +268,19 @@ pub fn workspace(s: &mut AppUiState) {
     ];
     s.chat.messages.insert(
         ChatId::new(TEAM),
-        vec![m1, m2, m3, m4, m5, m6, m_sticker, m7, m8],
+        vec![
+            m1,
+            m2,
+            m3,
+            m4,
+            m5,
+            m6,
+            video_call,
+            m_sticker,
+            m7,
+            accepted_call,
+            m8,
+        ],
     );
     s.chat.has_more.insert(ChatId::new(TEAM), false);
 

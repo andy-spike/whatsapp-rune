@@ -1,0 +1,215 @@
+use super::*;
+
+pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
+    if ack.class.as_deref().is_some_and(|class| class != "message") {
+        return;
+    }
+    if let Some(code) = &ack.error
+        && let Some(action) = core.record_nack(&ack.id, code)
+    {
+        rollback_action(core, action, code);
+        return;
+    }
+    let chat = super::core::lock(&core.sending)
+        .remove(&ack.id)
+        .or_else(|| ack.from.as_ref().map(|from| chat_id(core, from)))
+        .map(|c| core.resolve_merged(&c));
+    if let Some(chat) = chat {
+        let msg_id = MessageId::new(ack.id.as_str());
+        if let Some(code) = &ack.error {
+            if core.checked(core.store.set_receipt_failed(&chat, &msg_id)) == Some(true) {
+                core.emit_message_and_preview(&chat, &msg_id);
+                core.error(
+                    Some(chat.clone()),
+                    format!("Message rejected by server (code {code})"),
+                );
+            }
+            return;
+        }
+        if let Some(ts) = ack.timestamp {
+            let secs = ts.as_secs();
+            if secs > 0
+                && core.checked(core.store.set_message_timestamp(&chat, &msg_id, secs))
+                    == Some(true)
+            {
+                core.emit_message_and_preview(&chat, &msg_id);
+            }
+        }
+        core.receipts(&chat, &[msg_id], ReceiptState::Sent);
+    }
+}
+
+pub fn rollback_action(core: &Core, action: PendingAction, code: &str) {
+    match action {
+        PendingAction::Edit {
+            chat,
+            id,
+            old_body,
+            old_raw,
+        } => {
+            let (chat, updated) = {
+                let _guard = super::core::lock(&core.writes);
+                let chat = core.resolve_merged(&chat);
+                let updated = core.get_chat(&chat).is_some()
+                    && core.checked(core.store.update_body(&chat, &id, &old_body)) == Some(true);
+                if updated && let Some(raw) = old_raw {
+                    let _ = core.checked(core.store.set_raw_message(&chat, &id, &raw));
+                }
+                (chat, updated)
+            };
+            if updated {
+                core.emit_message_and_preview(&chat, &id);
+            }
+            core.error(
+                Some(chat),
+                format!("Could not edit message (server code {code})"),
+            );
+        }
+        PendingAction::Revoke {
+            chat,
+            id,
+            mut old_item,
+        } => {
+            let (chat, updated) = {
+                let _guard = super::core::lock(&core.writes);
+                let chat = core.resolve_merged(&chat);
+                old_item.chat_id = chat.clone();
+                let updated = core.get_chat(&chat).is_some()
+                    && core
+                        .checked(core.store.replace_message(&old_item))
+                        .is_some();
+                (chat, updated)
+            };
+            if updated {
+                core.emit_message_and_preview(&chat, &id);
+            }
+            core.error(
+                Some(chat),
+                format!("Could not delete message for everyone (server code {code})"),
+            );
+        }
+        PendingAction::React {
+            chat,
+            id,
+            previous,
+            own_sender,
+        } => {
+            let restore = previous.unwrap_or(Reaction {
+                emoji: String::new(),
+                sender_id: own_sender,
+                sender_name: Some("You".to_owned()),
+            });
+            let (chat, updated) = {
+                let _guard = super::core::lock(&core.writes);
+                let chat = core.resolve_merged(&chat);
+                let updated = core.get_chat(&chat).is_some()
+                    && core.checked(core.store.set_reaction(&chat, &id, &restore)) == Some(true);
+                (chat, updated)
+            };
+            if updated {
+                core.emit_message(&chat, &id);
+            }
+            core.error(Some(chat), format!("Could not react (server code {code})"));
+        }
+    }
+}
+
+pub fn receipt(core: &Core, update: &Receipt) -> Option<Signal> {
+    let source = &update.source;
+    let alt = if source.is_from_me {
+        source.recipient_alt.as_ref()
+    } else {
+        source.sender_alt.as_ref()
+    };
+    if !source.chat.is_group()
+        && let Some(alt) = alt
+    {
+        core.learn(&source.chat, alt);
+    }
+    if let Some(alt) = source.sender_alt.as_ref() {
+        core.learn(&source.sender, alt);
+    }
+    let chat = ChatId::new(if source.chat.is_group() {
+        source.chat.to_non_ad_string()
+    } else {
+        core.canonical(&source.chat, alt)
+    });
+    let ids: Vec<MessageId> = update
+        .message_ids
+        .iter()
+        .map(|id| MessageId::new(id.as_str()))
+        .collect();
+    let at = update.timestamp.as_secs();
+    let actor = || UserId::new(core.canonical(&source.sender, source.sender_alt.as_ref()));
+    match update.r#type {
+        ReceiptType::ReadSelf | ReceiptType::PlayedSelf => read_elsewhere(core, &chat, &ids),
+        ReceiptType::Read | ReceiptType::Played if source.is_from_me => {
+            read_elsewhere(core, &chat, &ids);
+        }
+        ReceiptType::Delivered if !source.is_from_me => {
+            record_receipts(
+                core,
+                &chat,
+                &ids,
+                &actor(),
+                ReceiptState::Delivered,
+                false,
+                at,
+            );
+            core.receipts(&chat, &ids, ReceiptState::Delivered);
+        }
+        ReceiptType::Read | ReceiptType::Played => {
+            let played = update.r#type == ReceiptType::Played;
+            let reader = actor();
+            record_receipts(core, &chat, &ids, &reader, ReceiptState::Read, played, at);
+            if source.chat.is_group() {
+                let (read, need_group_info) = core.group_reads(&chat, &ids, &reader);
+                core.receipts(&chat, &ids, ReceiptState::Delivered);
+                core.receipts(&chat, &read, ReceiptState::Read);
+                if need_group_info {
+                    return Some(Signal::FetchGroupInfo(chat));
+                }
+            } else {
+                core.receipts(&chat, &ids, ReceiptState::Read);
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+pub fn record_receipts(
+    core: &Core,
+    chat: &ChatId,
+    ids: &[MessageId],
+    user: &UserId,
+    receipt: ReceiptState,
+    played: bool,
+    at: i64,
+) {
+    if user.0.is_empty() || (chat.as_str().ends_with("@g.us") && user.0 == chat.0) {
+        return;
+    }
+    for id in ids {
+        if core
+            .get_message(chat, id)
+            .is_some_and(|message| message.outgoing)
+        {
+            let _ = core.checked(core.store.record_message_receipt(
+                chat, id, user, receipt, played, at,
+            ));
+        }
+    }
+}
+
+pub fn read_elsewhere(core: &Core, chat: &ChatId, ids: &[MessageId]) {
+    for id in ids {
+        core.checked(core.store.update_receipt(chat, id, ReceiptState::Read));
+    }
+    let _ = core.checked(core.store.mark_incoming_read(chat));
+    core.update_chat(chat, |summary| {
+        let changed = summary.unread_count != 0;
+        summary.unread_count = 0;
+        changed
+    });
+}

@@ -1,0 +1,258 @@
+use super::*;
+
+impl Worker {
+    #[allow(unused_variables)]
+    pub(super) async fn command_messages(
+        &mut self,
+        command: UiCommand,
+        core: Arc<Core>,
+        client: Option<Arc<Client>>,
+    ) {
+        match command {
+            UiCommand::SendText {
+                chat,
+                text,
+                reply_to,
+                reply_chat,
+                mentions,
+            } => {
+                self.prepare_then_send(outgoing::text_with_preview(
+                    core, chat, text, reply_to, reply_chat, mentions,
+                ));
+            }
+            UiCommand::SendMedia {
+                chat,
+                path,
+                kind,
+                caption,
+                reply_to,
+                reply_chat,
+                view_once,
+                hd,
+                gif_playback,
+            } => self.prepare_then_send(outgoing::attachment(
+                core,
+                client,
+                outgoing::Attachment {
+                    chat,
+                    path,
+                    kind,
+                    caption,
+                    reply_to,
+                    reply_chat,
+                    voice: None,
+                    view_once,
+                    hd,
+                    gif_playback,
+                },
+            )),
+            UiCommand::SendVoiceNote {
+                chat,
+                path,
+                duration_secs,
+                waveform,
+                reply_to,
+                reply_chat,
+            } => self.prepare_then_send(outgoing::attachment(
+                core,
+                client,
+                outgoing::Attachment {
+                    chat,
+                    path,
+                    kind: OutgoingMediaKind::Audio,
+                    caption: None,
+                    reply_to,
+                    reply_chat,
+                    voice: Some((duration_secs, waveform)),
+                    view_once: false,
+                    hd: false,
+                    gif_playback: false,
+                },
+            )),
+            UiCommand::RetrySend { chat, message_id } => {
+                self.prepare_then_send(outgoing::retry(core, client, chat, message_id));
+            }
+            UiCommand::CreatePoll {
+                chat,
+                question,
+                options,
+                selectable_count,
+                correct_option,
+            } => {
+                self.tasks.spawn(actions::create_poll(
+                    core,
+                    client,
+                    chat,
+                    question,
+                    options,
+                    selectable_count,
+                    correct_option,
+                ));
+            }
+            UiCommand::VotePoll {
+                chat,
+                message_id,
+                selected_options,
+            } => {
+                self.tasks.spawn(actions::vote_poll(
+                    core,
+                    client,
+                    chat,
+                    message_id,
+                    selected_options,
+                ));
+            }
+            UiCommand::CreateEvent {
+                chat,
+                name,
+                description,
+                start_time,
+                end_time,
+                location_name,
+                join_link,
+            } => {
+                self.tasks.spawn(actions::create_event(
+                    core,
+                    client,
+                    chat,
+                    name,
+                    description,
+                    start_time,
+                    end_time,
+                    location_name,
+                    join_link,
+                ));
+            }
+            UiCommand::RespondEvent {
+                chat,
+                message_id,
+                status,
+            } => {
+                self.tasks.spawn(actions::respond_event(
+                    core, client, chat, message_id, status,
+                ));
+            }
+            UiCommand::SendContactCard {
+                chat,
+                display_name,
+                phone,
+            } => {
+                let delivery = outgoing::contact_card(&core, &chat, display_name, phone);
+                self.send(delivery);
+            }
+            UiCommand::JoinGroupInvite {
+                chat,
+                message_id,
+                group_jid,
+                invite_code,
+                expiration,
+            } => {
+                self.tasks.spawn(actions::join_group_invite(
+                    core,
+                    client,
+                    chat,
+                    message_id,
+                    group_jid,
+                    invite_code,
+                    expiration,
+                ));
+            }
+            UiCommand::React {
+                chat,
+                message_id,
+                emoji,
+            } => self.enqueue(actions::react(core, client, chat, message_id, emoji)),
+            UiCommand::EditMessage {
+                chat,
+                message_id,
+                text,
+            } => self.enqueue(actions::edit(core, client, chat, message_id, text)),
+            UiCommand::DeleteMessage {
+                chat,
+                message_id,
+                for_everyone,
+            } => self.enqueue(actions::delete_message(
+                core,
+                client,
+                chat,
+                message_id,
+                for_everyone,
+            )),
+            UiCommand::ForwardMessages {
+                from,
+                message_ids,
+                to,
+            } => {
+                for delivery in outgoing::forward(&core, &from, &message_ids, &to) {
+                    self.send(Some(delivery));
+                }
+            }
+            UiCommand::SetStarred {
+                chat,
+                message_id,
+                starred,
+            } => self.enqueue(actions::set_starred(
+                core, client, chat, message_id, starred,
+            )),
+            UiCommand::PinMessage {
+                chat,
+                message_id,
+                duration_secs,
+            } => self.enqueue(actions::pin_message(
+                core,
+                client,
+                chat,
+                message_id,
+                duration_secs,
+            )),
+            UiCommand::UnpinMessage { chat, message_id } => {
+                self.enqueue(actions::unpin_message(core, client, chat, message_id));
+            }
+            UiCommand::SetDisappearingTimer { chat, duration_secs } => {
+                self.enqueue(actions::set_disappearing_timer(
+                    core,
+                    client,
+                    chat,
+                    duration_secs,
+                ));
+            }
+            UiCommand::KeepMessage {
+                chat,
+                message_id,
+                keep,
+            } => self.enqueue(actions::keep_message(
+                core, client, chat, message_id, keep,
+            )),
+            UiCommand::MarkViewOnceOpened { chat, message_id } => {
+                self.enqueue(actions::mark_view_once_opened(core, chat, message_id));
+            }
+
+            UiCommand::MarkRead { chat } => {
+                self.enqueue(actions::mark_read(core, client, chat));
+            }
+            UiCommand::MarkAudioPlayed { chat, message_id } => {
+                self.enqueue(actions::mark_audio_played(core, client, chat, message_id));
+            }
+            UiCommand::MarkUnread { chat } => {
+                self.enqueue(actions::mark_unread(core, client, chat));
+            }
+            UiCommand::SetPinned { chat, pinned } => {
+                self.enqueue(actions::set_flags(
+                    core,
+                    client,
+                    chat,
+                    ChatFlags::pinned(pinned),
+                ));
+            }
+            UiCommand::SetMuted { chat, until } => {
+                self.enqueue(actions::set_flags(
+                    core,
+                    client,
+                    chat,
+                    ChatFlags::muted(until),
+                ));
+            }
+            other => self.command_groups(other, core, client).await,
+        }
+    }
+}

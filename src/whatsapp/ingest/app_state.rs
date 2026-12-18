@@ -1,0 +1,367 @@
+use super::*;
+
+pub fn newsletter_live_update(
+    core: &Core,
+    update: &whatsapp_rust::types::events::NewsletterLiveUpdate,
+) -> Vec<Signal> {
+    let channel = ChatId::new(update.newsletter_jid.to_non_ad_string());
+    let mut cached = core.channel_posts(&channel);
+    let posts = super::actions::apply_channel_live_update(&mut cached, &update.messages);
+    if posts.is_empty() {
+        return Vec::new();
+    }
+    core.set_channel_posts(&channel, cached);
+    core.emit(BackendEvent::ChannelLiveUpdated { channel, posts });
+    Vec::new()
+}
+
+pub fn chat_presence(core: &Core, update: &whatsapp_rust::types::events::ChatPresenceUpdate) {
+    let source = &update.source;
+    if source.is_from_me {
+        return;
+    }
+    if let Some(alt) = source.sender_alt.as_ref() {
+        if !source.is_group {
+            core.learn(&source.chat, alt);
+        }
+        core.learn(&source.sender, alt);
+    }
+    let chat = if source.is_group {
+        source.chat.to_non_ad_string()
+    } else {
+        core.canonical(&source.chat, source.sender_alt.as_ref())
+    };
+    let user = core.canonical(&source.sender, source.sender_alt.as_ref());
+    let chat = ChatId::new(chat);
+    let user = UserId::new(user);
+    match update.state {
+        ChatActivity::Typing => core.set_presence(&chat, &user, PresenceState::Composing),
+        ChatActivity::RecordingAudio => core.set_presence(&chat, &user, PresenceState::Recording),
+        _ => core.stopped_typing(&chat, &user),
+    }
+}
+
+pub fn user_presence(core: &Core, update: &whatsapp_rust::types::events::PresenceUpdate) {
+    let user = core.canonical(&update.from, None);
+    let presence = match (&update.status, update.last_seen) {
+        (PresenceStatus::Available, _) => PresenceState::Available,
+        (_, Some(seen)) => PresenceState::LastSeen(seen.as_secs()),
+        _ => PresenceState::Unavailable,
+    };
+    core.set_presence(
+        &ChatId::new(user.as_str()),
+        &UserId::new(user.as_str()),
+        presence,
+    );
+}
+
+pub fn handle_app_state_event(core: &Core, event: &Event) {
+    match event {
+        Event::PinUpdate(update) => core.set_flags(
+            &chat_id(core, &update.jid),
+            ChatFlags::pinned(update.action.pinned.unwrap_or(false)),
+        ),
+        Event::MuteUpdate(update) => core.set_flags(
+            &chat_id(core, &update.jid),
+            ChatFlags::muted(convert::muted_until(
+                update.action.muted,
+                update.action.mute_end_timestamp,
+            )),
+        ),
+        Event::ArchiveUpdate(update) => core.set_flags(
+            &chat_id(core, &update.jid),
+            ChatFlags::archived(update.action.archived.unwrap_or(false)),
+        ),
+        Event::LockChatUpdate(update) => core.set_chat_locked(
+            &chat_id(core, &update.jid),
+            update.action.locked.unwrap_or(false),
+        ),
+        Event::FavoritesUpdate(update) => {
+            let mut ids: Vec<ChatId> = Vec::new();
+            for favorite in &update.action.favorites {
+                let Some(raw) = favorite.id.as_deref() else {
+                    continue;
+                };
+                if let Some(chat) = jid::canonical_chat(core, raw)
+                    && !ids.contains(&chat)
+                {
+                    ids.push(chat);
+                }
+            }
+            if core
+                .checked(core.store.replace_favorite_chats(&ids))
+                .is_some()
+            {
+                core.refresh_all_chats();
+            }
+        }
+        Event::LabelEditUpdate(update) => {
+            let action = &update.action;
+            let deleted = action.deleted.unwrap_or(false);
+            if deleted {
+                if core
+                    .checked(core.store.delete_label(&update.label_id))
+                    .is_some()
+                {
+                    core.emit_labels();
+                    core.refresh_all_chats();
+                }
+            } else if is_custom_label_action(action) {
+                let existing = core
+                    .labels()
+                    .into_iter()
+                    .find(|label| label.id == update.label_id);
+                let label = ChatLabel {
+                    id: update.label_id.clone(),
+                    name: action
+                        .name
+                        .clone()
+                        .filter(|name| !name.trim().is_empty())
+                        .or_else(|| existing.as_ref().map(|label| label.name.clone()))
+                        .unwrap_or_else(|| "List".to_owned()),
+                    color: action
+                        .color
+                        .or_else(|| existing.as_ref().map(|label| label.color))
+                        .unwrap_or(0),
+                    order_index: action
+                        .order_index
+                        .or_else(|| existing.as_ref().map(|label| label.order_index))
+                        .unwrap_or_else(|| {
+                            core.labels()
+                                .iter()
+                                .map(|label| label.order_index)
+                                .max()
+                                .unwrap_or(-1)
+                                .saturating_add(1)
+                        }),
+                };
+                if core.checked(core.store.upsert_label(&label)).is_some() {
+                    core.emit_labels();
+                }
+            }
+        }
+        Event::LabelAssociationUpdate(update) => {
+            let chat = chat_id(core, &update.chat_jid);
+            if core
+                .checked(core.store.set_chat_label(
+                    &chat,
+                    &update.label_id,
+                    update.action.labeled.unwrap_or(false),
+                ))
+                .is_some()
+            {
+                core.refresh_chat(&chat);
+            }
+        }
+        Event::MarkChatAsReadUpdate(update) => {
+            let read = update.action.read.unwrap_or(true);
+            core.update_chat(&chat_id(core, &update.jid), |chat| {
+                chat.unread_count = if read { 0 } else { chat.unread_count.max(1) };
+                true
+            });
+        }
+        Event::StarUpdate(update) => {
+            let chat = chat_id(core, &update.chat_jid);
+            let id = MessageId::new(update.message_id.as_str());
+            let starred = update.action.starred.unwrap_or(false);
+            if core.checked(core.store.set_starred(&chat, &id, starred)) == Some(true) {
+                core.emit_message(&chat, &id);
+            }
+        }
+        Event::DeleteMessageForMeUpdate(update) => {
+            let chat = chat_id(core, &update.chat_jid);
+            remove_message(core, &chat, &MessageId::new(update.message_id.as_str()));
+        }
+        Event::DeleteChatUpdate(update) => {
+            let at = update
+                .action
+                .message_range
+                .as_option()
+                .and_then(|r| r.last_message_timestamp)
+                .and_then(|ts| normalize_secs(ts.max(0) as u64))
+                .unwrap_or_else(|| {
+                    update
+                        .action_timestamp
+                        .unwrap_or(update.timestamp)
+                        .as_secs()
+                });
+            remove_chat(core, &chat_id(core, &update.jid), at, false, true);
+        }
+        Event::ClearChatUpdate(update) => {
+            let at = update
+                .action
+                .message_range
+                .as_option()
+                .and_then(|r| r.last_message_timestamp)
+                .and_then(|ts| normalize_secs(ts.max(0) as u64))
+                .unwrap_or_else(|| {
+                    update
+                        .action_timestamp
+                        .unwrap_or(update.timestamp)
+                        .as_secs()
+                });
+            remove_chat(
+                core,
+                &chat_id(core, &update.jid),
+                at,
+                true,
+                update.delete_starred,
+            );
+        }
+        Event::ContactUpdate(update) => {
+            let alias = |value: &Option<String>| value.as_deref().and_then(jid::parse);
+            for other in [alias(&update.action.lid_jid), alias(&update.action.pn_jid)]
+                .into_iter()
+                .flatten()
+            {
+                core.learn(&update.jid, &other);
+            }
+            let user = core.canonical(&update.jid, alias(&update.action.pn_jid).as_ref());
+            let name = update
+                .action
+                .full_name
+                .as_deref()
+                .or(update.action.first_name.as_deref());
+            core.update_contact(&user, name, None);
+        }
+        Event::ContactRemoved(update) => {
+            core.forget_contact_name(&chat_id(core, &update.jid).0);
+        }
+        Event::ContactNumberChanged(update) => {
+            for (pn, lid) in [
+                (&update.old_jid, update.old_lid.as_ref()),
+                (&update.new_jid, update.new_lid.as_ref()),
+            ] {
+                if let Some(lid) = lid {
+                    core.learn(pn, lid);
+                }
+            }
+            core.move_number(
+                &chat_id(core, &update.old_jid),
+                &chat_id(core, &update.new_jid),
+            );
+        }
+        Event::OfflineSyncInterrupted(update) => {
+            tracing::warn!(
+                total = update.total,
+                delivered = update.delivered,
+                "the offline message backlog was interrupted; the rest arrives after reconnecting"
+            );
+        }
+        Event::AppStateSyncFailed(update) => {
+            tracing::warn!(
+                fatal = update.fatal.len(),
+                retryable = update.retryable.len(),
+                skipped = update.skipped.len(),
+                "syncing chat settings with the phone failed"
+            );
+            if !update.fatal.is_empty() {
+                core.error(
+                    None,
+                    "Some chat settings (pins, mutes, archives, stars) couldn't sync with your phone",
+                );
+            }
+        }
+        Event::DisableLinkPreviewsUpdate(update) => {
+            let mut settings = core.settings();
+            if settings.disable_link_previews != update.previews_disabled {
+                settings.disable_link_previews = update.previews_disabled;
+                core.set_settings(settings);
+            }
+        }
+        Event::UnarchiveChatsSettingUpdate(update) => {
+            let keep_archived = !update.unarchive_chats;
+            let mut settings = core.settings();
+            if settings.keep_chats_archived != keep_archived {
+                settings.keep_chats_archived = keep_archived;
+                core.set_settings(settings);
+            }
+        }
+        Event::FavoriteStickerUpdate(update) => {
+            let favorite = update.action.is_favorite.unwrap_or(false);
+            let timestamp = update.timestamp.as_secs();
+            let filehash = update.filehash.clone();
+            let width = update.action.width;
+            let height = update.action.height;
+            let has_path = core
+                .sticker_entries()
+                .iter()
+                .any(|entry| entry.filehash == filehash && !entry.path.as_os_str().is_empty());
+            let path = if favorite && !has_path {
+                find_local_sticker(core, &filehash)
+            } else {
+                None
+            };
+            core.update_sticker_catalog(|catalog| {
+                catalog.set_favorite(&filehash, favorite, timestamp, path, width, height)
+            });
+        }
+        Event::RemoveRecentStickerUpdate(update) => {
+            let cutoff = update.action.last_sticker_sent_ts.map(sync_ts_to_secs);
+            let filehash = update.filehash.clone();
+            core.update_sticker_catalog(|catalog| catalog.remove_recent(&filehash, cutoff));
+        }
+        Event::UserStatusMuteUpdate(update) => {
+            let user = UserId::new(core.canonical(&update.jid, None));
+            let muted = update.action.muted.unwrap_or(false);
+            if core
+                .checked(core.store.set_status_muted(&user, muted))
+                .is_some()
+            {
+                super::actions::load_statuses(core);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn is_custom_label_action(
+    action: &whatsapp_rust::prelude::wa::sync_action_value::LabelEditAction,
+) -> bool {
+    match action.r#type {
+        Some(whatsapp_rust::prelude::wa::sync_action_value::label_edit_action::ListType::CUSTOM) => {
+            true
+        }
+        Some(whatsapp_rust::prelude::wa::sync_action_value::label_edit_action::ListType::NONE) => {
+            action.predefined_id.is_none()
+        }
+        Some(_) => false,
+        None => action.predefined_id.is_none(),
+    }
+}
+
+pub fn sync_ts_to_secs(raw: i64) -> i64 {
+    if raw >= 100_000_000_000 {
+        raw / 1000
+    } else {
+        raw
+    }
+}
+
+pub fn find_local_sticker(core: &Core, filehash: &str) -> Option<PathBuf> {
+    pub fn scan(dir: &Path, filehash: &str) -> Option<PathBuf> {
+        let entries = std::fs::read_dir(dir).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(found) = scan(&path, filehash) {
+                    return Some(found);
+                }
+            } else if path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("webp"))
+                && crate::media::sticker_filehash_of_path(&path).as_deref() == Some(filehash)
+            {
+                return Some(path);
+            }
+        }
+        None
+    }
+    scan(&core.media_dir, filehash).or_else(|| {
+        scan(
+            &core.cache_dir.join(crate::media::stickers::STICKERS_DIR),
+            filehash,
+        )
+    })
+}

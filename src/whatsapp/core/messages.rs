@@ -1,0 +1,321 @@
+use super::*;
+
+impl Core {
+    pub fn resolve_merged(&self, chat: &ChatId) -> ChatId {
+        let map = lock(&self.merged_to);
+        let mut cur = chat.clone();
+        for _ in 0..8 {
+            if let Some(next) = map.get(&cur) {
+                if next == &cur {
+                    break;
+                }
+                cur = next.clone();
+            } else {
+                break;
+            }
+        }
+        cur
+    }
+
+    pub fn record_nack(&self, stanza_id: &str, code: &str) -> Option<PendingAction> {
+        let mut eph = lock(&self.ephemeral);
+        if let Some(action) = eph.pending_actions.remove(stanza_id) {
+            return Some(action);
+        }
+        if eph.nacked_ids.len() >= 256 {
+            eph.nacked_ids.clear();
+        }
+        eph.nacked_ids.insert(stanza_id.to_owned(), code.to_owned());
+        None
+    }
+
+    pub fn take_nack_or_register(
+        &self,
+        stanza_id: String,
+        action: PendingAction,
+    ) -> Option<String> {
+        let mut eph = lock(&self.ephemeral);
+        if let Some(code) = eph.nacked_ids.remove(&stanza_id) {
+            return Some(code);
+        }
+        if eph.pending_actions.len() >= 256 {
+            eph.pending_actions.clear();
+        }
+        eph.pending_actions.insert(stanza_id, action);
+        None
+    }
+
+    pub fn insert_message_with_chat(
+        &self,
+        mut item: MessageItem,
+        raw: Option<&[u8]>,
+        track_sending: bool,
+        change: impl FnOnce(&mut ChatSummary, &MessageItem),
+    ) -> Option<(MessageItem, ChatSummary)> {
+        let _guard = lock(&self.writes);
+        let chat = self.resolve_merged(&item.chat_id);
+        lock(&self.deleted_chats).remove(&chat);
+        item.chat_id = chat.clone();
+        let mut summary = self
+            .checked(self.store.get_chat(&chat))?
+            .unwrap_or_else(|| self.blank_chat(&chat));
+        change(&mut summary, &item);
+        self.checked(self.store.save_message_with_chat(&item, raw, &summary))?;
+        if track_sending {
+            lock(&self.sending).insert(item.id.0.clone(), chat.clone());
+        }
+        drop(_guard);
+        self.emit(BackendEvent::MessageUpserted(item.clone()));
+        self.emit_chat(summary.clone());
+        Some((item, summary))
+    }
+
+    pub fn canonical(&self, jid: &Jid, alt: Option<&Jid>) -> String {
+        lock(&self.lids).canonical(jid, alt)
+    }
+
+    pub fn canonical_str(&self, jid: &str) -> String {
+        lock(&self.lids).canonical_str(jid)
+    }
+
+    pub fn swap_user(&self, jid: &str) -> Option<String> {
+        lock(&self.lids).swap(jid)
+    }
+
+    pub fn knows_lid(&self, lid: &str) -> bool {
+        lock(&self.lids).pn_for(lid).is_some()
+    }
+
+    pub fn learn(&self, a: &Jid, b: &Jid) {
+        let learned = {
+            let mut lids = lock(&self.lids);
+            lids.learn(a, b)
+                .and_then(|lid| lids.pn_for(&lid).map(|pn| (lid.clone(), pn.to_owned())))
+        };
+        if let Some((lid, pn)) = learned {
+            let _ = self.checked(self.store.upsert_lid_pn(&lid, &pn));
+            self.merge_chats(&ChatId::new(lid), &ChatId::new(pn));
+        }
+    }
+
+    pub fn merge_chats(&self, from: &ChatId, into: &ChatId) {
+        if from == into {
+            return;
+        }
+        let _guard = lock(&self.writes);
+        lock(&self.merged_to).insert(from.clone(), into.clone());
+        {
+            let mut deferred = lock(&self.deferred);
+            if let Some(old_flags) = deferred.remove(from) {
+                let entry = deferred.entry(into.clone()).or_default();
+                if entry.pinned.is_none() {
+                    entry.pinned = old_flags.pinned;
+                }
+                if entry.muted_until.is_none() {
+                    entry.muted_until = old_flags.muted_until;
+                }
+                if entry.archived.is_none() {
+                    entry.archived = old_flags.archived;
+                }
+                if entry.favorite.is_none() {
+                    entry.favorite = old_flags.favorite;
+                }
+                if entry.locked.is_none() {
+                    entry.locked = old_flags.locked;
+                }
+            }
+        }
+        let outcome = self
+            .checked(self.store.merge_chat_atomic(from, into))
+            .flatten();
+        if outcome.is_some() {
+            for chat in lock(&self.sending).values_mut() {
+                if chat == from {
+                    *chat = into.clone();
+                }
+            }
+            {
+                let mut pending_reads = lock(&self.pending_reads);
+                if let Some(batches) = pending_reads.remove(from) {
+                    pending_reads
+                        .entry(into.clone())
+                        .or_default()
+                        .extend(batches);
+                }
+            }
+            {
+                let mut pending_unreads = lock(&self.pending_unreads);
+                if pending_unreads.remove(from) {
+                    pending_unreads.insert(into.clone());
+                }
+            }
+            {
+                let mut eph = lock(&self.ephemeral);
+                let moved: Vec<(MessageId, String)> = eph
+                    .wire_senders
+                    .iter()
+                    .filter(|((chat, _), _)| chat == from)
+                    .map(|((_, id), sender)| (id.clone(), sender.clone()))
+                    .collect();
+                for (id, sender) in moved {
+                    eph.wire_senders.remove(&(from.clone(), id.clone()));
+                    eph.wire_senders.entry((into.clone(), id)).or_insert(sender);
+                }
+            }
+        }
+        drop(_guard);
+        if let Some((chat, moved_any)) = outcome {
+            self.emit(BackendEvent::ChatMerged {
+                from: from.clone(),
+                into: chat,
+            });
+            self.refresh_preview(into);
+            if moved_any
+                && let Some(mut messages) = self.checked(self.store.list_messages(into, None, 51))
+            {
+                let has_more = messages.len() > 50;
+                if has_more {
+                    messages.drain(..messages.len() - 50);
+                }
+                self.emit(BackendEvent::MessagesLoaded {
+                    chat: into.clone(),
+                    before: None,
+                    messages,
+                    has_more,
+                });
+            }
+        }
+    }
+
+    pub fn receipts(&self, chat: &ChatId, ids: &[MessageId], receipt: ReceiptState) {
+        let mut changed = Vec::new();
+        let mut newest = 0;
+        for id in ids {
+            let Some(message) = self.get_message(chat, id) else {
+                continue;
+            };
+            if !message.outgoing || message.receipt.advance(receipt) == message.receipt {
+                continue;
+            }
+            if self
+                .checked(self.store.update_receipt(chat, id, receipt))
+                .is_some()
+            {
+                newest = newest.max(message.timestamp);
+                changed.push(id.clone());
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        self.emit(BackendEvent::ReceiptChanged {
+            chat: chat.clone(),
+            message_ids: changed,
+            receipt,
+        });
+        if newest < self.get_chat(chat).map_or(0, |c| c.last_message_ts) {
+            return;
+        }
+        self.update_chat(chat, |summary| {
+            let latest = self
+                .checked(self.store.list_messages(chat, None, 1))
+                .and_then(|mut page| page.pop());
+            let Some(latest) = latest.filter(|m| m.outgoing) else {
+                return false;
+            };
+            let changed = summary.last_receipt != Some(latest.receipt);
+            summary.last_receipt = Some(latest.receipt);
+            changed
+        });
+    }
+
+    pub fn group_reads(
+        &self,
+        chat: &ChatId,
+        ids: &[MessageId],
+        reader: &UserId,
+    ) -> (Vec<MessageId>, bool) {
+        let group = self.get_group(chat);
+        let mut eph = lock(&self.ephemeral);
+        if eph.readers.len() > 2048 {
+            eph.readers.retain(|(c, _), _| c == chat);
+        }
+        for id in ids {
+            eph.readers
+                .entry((chat.clone(), id.clone()))
+                .or_default()
+                .insert(reader.clone());
+        }
+        let Some(group) = group else {
+            return (Vec::new(), true);
+        };
+        let needed = group.participants.len().saturating_sub(1).max(1);
+        let ready = ids
+            .iter()
+            .filter(|id| {
+                eph.readers
+                    .get(&(chat.clone(), (*id).clone()))
+                    .is_some_and(|seen| seen.len() >= needed)
+            })
+            .cloned()
+            .collect();
+        (ready, false)
+    }
+
+    pub fn evaluate_group_reads(&self, chat: &ChatId) {
+        let Some(group) = self.get_group(chat) else {
+            return;
+        };
+        let needed = group.participants.len().saturating_sub(1).max(1);
+        let ready: Vec<MessageId> = {
+            let eph = lock(&self.ephemeral);
+            eph.readers
+                .iter()
+                .filter(|((c, _), seen)| c == chat && seen.len() >= needed)
+                .map(|((_, id), _)| id.clone())
+                .collect()
+        };
+        if !ready.is_empty() {
+            self.receipts(chat, &ready, ReceiptState::Read);
+        }
+    }
+
+    pub fn remember_wire_sender(&self, chat: &ChatId, id: &MessageId, sender: &Jid) {
+        let wire = sender.to_non_ad_string();
+        {
+            let mut eph = lock(&self.ephemeral);
+            if eph.wire_senders.len() >= 4096 {
+                eph.wire_senders.retain(|(c, _), _| c == chat);
+            }
+            eph.wire_senders
+                .insert((chat.clone(), id.clone()), wire.clone());
+        }
+        let _ = self.checked(self.store.set_wire_sender(chat, id, &wire));
+    }
+
+    pub fn wire_sender(&self, message: &MessageItem) -> String {
+        let key = (message.chat_id.clone(), message.id.clone());
+        let cached = {
+            let eph = lock(&self.ephemeral);
+            eph.wire_senders.get(&key).cloned()
+        };
+        if let Some(sender) = cached {
+            return sender;
+        }
+        if let Some(sender) = self
+            .checked(self.store.get_wire_sender(&message.chat_id, &message.id))
+            .flatten()
+        {
+            {
+                let mut eph = lock(&self.ephemeral);
+                if eph.wire_senders.len() >= 4096 {
+                    eph.wire_senders.retain(|(c, _), _| c == &message.chat_id);
+                }
+                eph.wire_senders.insert(key, sender.clone());
+            }
+            return sender;
+        }
+        message.sender_id.0.clone()
+    }
+}
+

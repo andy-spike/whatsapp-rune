@@ -1,0 +1,252 @@
+use super::*;
+
+impl Worker {
+    #[allow(unused_variables)]
+    pub(super) async fn command_groups(
+        &mut self,
+        command: UiCommand,
+        core: Arc<Core>,
+        client: Option<Arc<Client>>,
+    ) {
+        match command {
+            UiCommand::SetArchived { chat, archived } => {
+                self.enqueue(actions::set_flags(
+                    core,
+                    client,
+                    chat,
+                    ChatFlags::archived(archived),
+                ));
+            }
+            UiCommand::SetFavorite { chat, favorite } => {
+                self.enqueue(actions::set_favorite(core, client, chat, favorite));
+            }
+            UiCommand::SetChatLocked { chat, locked } => {
+                self.enqueue(actions::set_chat_locked(core, client, chat, locked));
+            }
+            UiCommand::LoadLabels => {
+                self.tasks
+                    .spawn(actions::load_labels(core, client));
+            }
+            UiCommand::SaveLabel { id, name, color } => {
+                self.tasks
+                    .spawn(actions::save_label(core, client, id, name, color));
+            }
+            UiCommand::DeleteLabel { id } => {
+                self.tasks
+                    .spawn(actions::delete_label(core, client, id));
+            }
+            UiCommand::SetChatLabel {
+                chat,
+                label_id,
+                labeled,
+            } => {
+                self.tasks.spawn(actions::set_chat_label(
+                    core, client, chat, label_id, labeled,
+                ));
+            }
+            UiCommand::DeleteChat { chat } => {
+                self.enqueue(actions::delete_chat(core, client, chat));
+            }
+            UiCommand::ClearChat {
+                chat,
+                delete_starred,
+            } => {
+                self.enqueue(actions::clear_chat(core, client, chat, delete_starred));
+            }
+
+            UiCommand::SetTyping { chat, state } => {
+                if let Some(client) = client {
+                    self.tasks.spawn(actions::set_typing(client, chat, state));
+                }
+            }
+            UiCommand::SetOnline(online) => {
+                self.online = online;
+                if let Some(client) = client {
+                    self.tasks.spawn(actions::set_online(client, online));
+                }
+            }
+
+            UiCommand::DownloadMedia { chat, message_id } => self.download(chat, message_id, false),
+            UiCommand::RetryPlaceholder { chat, message_id } => {
+                self.enqueue(actions::retry_placeholder(core, client, chat, message_id));
+            }
+            UiCommand::FetchGroupInfo { chat } => {
+                self.queue_avatar(chat.clone(), true, false);
+                let signals = self.signals.clone();
+                let generation = self.generation;
+                self.tasks.spawn(async move {
+                    let members = |core: &Core| {
+                        core.get_group(&chat).map(|group| {
+                            group
+                                .participants
+                                .into_iter()
+                                .map(|p| ChatId::new(p.id.0))
+                                .collect::<Vec<_>>()
+                        })
+                    };
+                    if let Some(members) = members(&core) {
+                        let _ = signals.send((generation, Signal::FetchAvatars(members)));
+                    }
+                    actions::group_info(core.clone(), client.clone(), chat.clone()).await;
+                    if let Some(members) = members(&core) {
+                        let _ = signals.send((generation, Signal::FetchAvatars(members)));
+                    }
+                    let Some(client) = client else {
+                        return;
+                    };
+                    if actions::resolve_group_lids(core.clone(), client, chat.clone()).await
+                        && let Some(members) = members(&core)
+                    {
+                        let _ = signals.send((generation, Signal::FetchAvatars(members)));
+                    }
+                });
+            }
+            UiCommand::CreateGroup {
+                subject,
+                participants,
+                avatar_path,
+            } => {
+                self.tasks.spawn(actions::create_group(
+                    core,
+                    client,
+                    subject,
+                    participants,
+                    avatar_path,
+                ));
+            }
+            UiCommand::SetGroupSubject { chat, subject } => {
+                self.tasks
+                    .spawn(actions::set_subject(core, client, chat, subject));
+            }
+            UiCommand::SetGroupDescription { chat, description } => {
+                self.tasks
+                    .spawn(actions::set_description(core, client, chat, description));
+            }
+            UiCommand::SetGroupAvatar { chat, path } => {
+                self.tasks
+                    .spawn(actions::set_group_avatar(core, client, chat, path));
+            }
+            UiCommand::UpdateGroupParticipants {
+                chat,
+                action,
+                users,
+            } => {
+                self.tasks.spawn(actions::update_group_participants(
+                    core, client, chat, action, users,
+                ));
+            }
+            UiCommand::LeaveGroup { chat } => {
+                self.tasks
+                    .spawn(actions::leave_group(core, client, chat));
+            }
+            UiCommand::FetchGroupInviteLink { chat, reset } => {
+                self.tasks
+                    .spawn(actions::fetch_group_invite_link(core, client, chat, reset));
+            }
+            UiCommand::JoinGroupByLink { code_or_url } => {
+                self.tasks
+                    .spawn(actions::join_group_by_link(core, client, code_or_url));
+            }
+            UiCommand::SetGroupSettings {
+                chat,
+                announce,
+                locked,
+                approval,
+                member_add_all,
+            } => {
+                self.tasks.spawn(actions::set_group_settings(
+                    core,
+                    client,
+                    chat,
+                    announce,
+                    locked,
+                    approval,
+                    member_add_all,
+                ));
+            }
+            UiCommand::FetchGroupJoinRequests { chat } => {
+                self.tasks
+                    .spawn(actions::fetch_group_join_requests(core, client, chat));
+            }
+            UiCommand::HandleGroupJoinRequest { chat, user, approve } => {
+                self.tasks.spawn(actions::handle_group_join_request(
+                    core, client, chat, user, approve,
+                ));
+            }
+            UiCommand::LoadCommunities => {
+                self.tasks
+                    .spawn(actions::load_communities(core, client));
+            }
+            UiCommand::LoadCommunitySubgroups { community } => {
+                self.tasks.spawn(actions::load_community_subgroups(
+                    core, client, community,
+                ));
+            }
+            UiCommand::CreateCommunity {
+                name,
+                description,
+                create_general_chat,
+            } => {
+                self.tasks.spawn(actions::create_community(
+                    core,
+                    client,
+                    name,
+                    description,
+                    create_general_chat,
+                ));
+            }
+            UiCommand::DeactivateCommunity { community } => {
+                self.tasks
+                    .spawn(actions::deactivate_community(core, client, community));
+            }
+            UiCommand::CreateCommunitySubgroup {
+                community,
+                name,
+                participants,
+            } => {
+                self.tasks.spawn(actions::create_community_subgroup(
+                    core,
+                    client,
+                    community,
+                    name,
+                    participants,
+                ));
+            }
+            UiCommand::LinkCommunitySubgroup { community, subgroup } => {
+                self.tasks.spawn(actions::link_community_subgroup(
+                    core, client, community, subgroup,
+                ));
+            }
+            UiCommand::UnlinkCommunitySubgroup { community, subgroup } => {
+                self.tasks.spawn(actions::unlink_community_subgroup(
+                    core, client, community, subgroup,
+                ));
+            }
+            UiCommand::JoinCommunitySubgroup { community, subgroup } => {
+                self.tasks.spawn(actions::join_community_subgroup(
+                    core, client, community, subgroup,
+                ));
+            }
+            UiCommand::LoadMessageComments {
+                chat,
+                parent_message_id,
+            } => {
+                self.spawn_blocking_read(move || {
+                    actions::load_message_comments(&core, chat, parent_message_id);
+                });
+            }
+            UiCommand::SendMessageComment {
+                chat,
+                parent_message_id,
+                text,
+            } => self.enqueue(actions::send_message_comment(
+                core,
+                client,
+                chat,
+                parent_message_id,
+                text,
+            )),
+            other => self.command_channels(other, core, client).await,
+        }
+    }
+}

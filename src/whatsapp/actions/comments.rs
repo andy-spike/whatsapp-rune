@@ -1,0 +1,104 @@
+use super::*;
+
+pub fn load_message_comments(core: &Core, chat: ChatId, parent_message_id: MessageId) {
+    let chat = core.resolve_merged(&chat);
+    let comments = core.comments(&chat, &parent_message_id);
+    core.emit(BackendEvent::MessageCommentsLoaded {
+        chat,
+        parent_message_id,
+        comments,
+    });
+}
+
+pub fn load_comment_counts(core: &Core, chat: ChatId) {
+    let chat = core.resolve_merged(&chat);
+    let counts = core.comment_counts(&chat);
+    core.emit(BackendEvent::CommentCountsUpdated { chat, counts });
+}
+
+pub async fn send_message_comment(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    parent_message_id: MessageId,
+    text: String,
+) {
+    let text = text.trim().to_owned();
+    if text.is_empty() {
+        return;
+    }
+    let chat = core.resolve_merged(&chat);
+    let Some(client) = client else {
+        core.error(Some(chat), format!("Could not comment: {NOT_CONNECTED}"));
+        return;
+    };
+    let Some(parent) = core.get_message(&chat, &parent_message_id) else {
+        core.error(Some(chat), "That post is no longer available");
+        return;
+    };
+    let chat_jid = match jid_of(chat.as_str()) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(Some(chat), error);
+            return;
+        }
+    };
+    if !chat_jid.is_group() {
+        core.error(
+            Some(chat),
+            "Comments are only available on community announcement posts",
+        );
+        return;
+    }
+    let parent_id = match whatsapp_rust::MessageId::new(parent_message_id.as_str()) {
+        Ok(id) => id,
+        Err(error) => {
+            core.error(Some(chat), error.to_string());
+            return;
+        }
+    };
+    let sender = if parent.outgoing {
+        None
+    } else {
+        jid::parse(&core.wire_sender(&parent))
+    };
+    let parent_ref = match MessageRef::new(&chat_jid, parent_id, sender.as_ref(), parent.outgoing) {
+        Ok(parent_ref) => parent_ref,
+        Err(error) => {
+            core.error(Some(chat), format!("Could not comment: {error}"));
+            return;
+        }
+    };
+    let comments = client.comments();
+    match comments.send_text(&parent_ref, &text).await {
+        Ok(result) => {
+            let comment = CommentItem {
+                id: MessageId::new(result.message_id.as_str()),
+                chat_id: chat.clone(),
+                parent_message_id: parent_message_id.clone(),
+                sender_id: UserId::new(core.own().id()),
+                sender_name: "You".to_owned(),
+                outgoing: true,
+                timestamp: now(),
+                text,
+            };
+            core.upsert_comment(comment);
+            load_message_comments(&core, chat.clone(), parent_message_id);
+            load_comment_counts(&core, chat);
+        }
+        Err(error) => {
+            let detail = error.to_string();
+            let lower = detail.to_ascii_lowercase();
+            let message = if lower.contains("messagesecret")
+                || lower.contains("message secret")
+            {
+                "This post can't be commented on because its key is missing".to_owned()
+            } else if lower.contains("not logged in") || lower.contains("not connected") {
+                format!("Could not comment: {NOT_CONNECTED}")
+            } else {
+                format!("Could not comment: {detail}")
+            };
+            core.error(Some(chat), message);
+        }
+    }
+}

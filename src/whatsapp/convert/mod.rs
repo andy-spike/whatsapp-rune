@@ -1,0 +1,617 @@
+use whatsapp_rust::prelude::{MessageExt, wa};
+use crate::domain::{
+    AppSettings, ChatSummary, EventRsvp, LinkPreview, MUTED_FOREVER, MediaMeta, MessageKind,
+    PollOption, PollVote, SharedContact, StatusContent, StickerSound, extract_vcard_phones,
+};
+
+#[derive(Debug, PartialEq)]
+pub enum Content {
+    Message { kind: MessageKind, view_once: bool },
+    Edit { target: String, body: String },
+    Revoke { target: String },
+    Reaction { target: String, emoji: String },
+    PollVote {
+        target: String,
+        enc_payload: Vec<u8>,
+        enc_iv: Vec<u8>,
+    },
+    EventResponse {
+        target: String,
+        enc_payload: Vec<u8>,
+        enc_iv: Vec<u8>,
+    },
+    Pin {
+        target: String,
+        pin: bool,
+        duration_secs: u32,
+    },
+    Keep {
+        target: String,
+        keep: bool,
+    },
+    EphemeralSetting {
+        duration_secs: u32,
+    },
+    Ignore,
+}
+pub const DEFAULT_PIN_DURATION_SECS: u32 = 7 * 86_400;
+pub const DEFAULT_STATUS_BACKGROUND: u32 = 0xFF1E6E4F;
+pub fn status_content(message: &wa::Message) -> Option<StatusContent> {
+    let base = message.get_base_message();
+    if let Some(m) = base.image_message.as_option() {
+        return Some(StatusContent::Image {
+            media: media(&m.mimetype, m.file_length, m.width, m.height, &m.direct_path),
+            caption: non_empty(&m.caption),
+        });
+    }
+    if let Some(m) = base
+        .video_message
+        .as_option()
+        .or_else(|| base.ptv_message.as_option())
+    {
+        return Some(StatusContent::Video {
+            media: media(&m.mimetype, m.file_length, m.width, m.height, &m.direct_path),
+            caption: non_empty(&m.caption),
+            duration_secs: m.seconds,
+        });
+    }
+    if let Some(ext) = base.extended_text_message.as_option()
+        && let Some(text) = non_empty(&ext.text)
+    {
+        return Some(StatusContent::Text {
+            text,
+            background_argb: ext.background_argb.unwrap_or(DEFAULT_STATUS_BACKGROUND),
+            font: ext.font.map_or(0, |font| font as i32),
+        });
+    }
+    if let Some(text) = base
+        .conversation
+        .as_deref()
+        .filter(|text| !text.is_empty())
+    {
+        return Some(StatusContent::Text {
+            text: text.to_owned(),
+            background_argb: DEFAULT_STATUS_BACKGROUND,
+            font: 0,
+        });
+    }
+    None
+}
+pub fn classify(message: &wa::Message) -> Content {
+    use wa::message::protocol_message::Type;
+
+    let view_once = message.is_view_once();
+    let base = message.get_base_message();
+    if let Some(protocol) = base.protocol_message.as_option() {
+        let target = protocol.key.as_option().and_then(|key| key.id.clone());
+        return match (protocol.r#type, target) {
+            (Some(Type::REVOKE), Some(target)) => Content::Revoke { target },
+            (Some(Type::MESSAGE_EDIT), Some(target)) => protocol
+                .edited_message
+                .as_option()
+                .and_then(edited_body)
+                .map_or(Content::Ignore, |body| Content::Edit { target, body }),
+            (Some(Type::EPHEMERAL_SETTING), _) => Content::EphemeralSetting {
+                duration_secs: protocol.ephemeral_expiration.unwrap_or(0),
+            },
+            _ => Content::Ignore,
+        };
+    }
+    if let Some(reaction) = base.reaction_message.as_option() {
+        return match reaction.key.as_option().and_then(|key| key.id.clone()) {
+            Some(target) => Content::Reaction {
+                target,
+                emoji: reaction.text.clone().unwrap_or_default(),
+            },
+            None => Content::Ignore,
+        };
+    }
+    if let Some(update) = base.poll_update_message.as_option() {
+        let Some(target) = update
+            .poll_creation_message_key
+            .as_option()
+            .and_then(|key| key.id.clone())
+            .filter(|id| !id.is_empty())
+        else {
+            return Content::Ignore;
+        };
+        let (enc_payload, enc_iv) = update
+            .vote
+            .as_option()
+            .map(|vote| {
+                (
+                    vote.enc_payload.clone().unwrap_or_default(),
+                    vote.enc_iv.clone().unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default();
+        return Content::PollVote {
+            target,
+            enc_payload,
+            enc_iv,
+        };
+    }
+    if let Some(response) = base.enc_event_response_message.as_option() {
+        let Some(target) = response
+            .event_creation_message_key
+            .as_option()
+            .and_then(|key| key.id.clone())
+            .filter(|id| !id.is_empty())
+        else {
+            return Content::Ignore;
+        };
+        return Content::EventResponse {
+            target,
+            enc_payload: response.enc_payload.clone().unwrap_or_default(),
+            enc_iv: response.enc_iv.clone().unwrap_or_default(),
+        };
+    }
+    if let Some(pin) = base.pin_in_chat_message.as_option() {
+        let target = pin.key.as_option().and_then(|key| key.id.clone());
+        let pin = match pin.r#type {
+            Some(wa::message::pin_in_chat_message::Type::PinForAll) => Some(true),
+            Some(wa::message::pin_in_chat_message::Type::UnpinForAll) => Some(false),
+            _ => None,
+        };
+        if let (Some(target), Some(pin)) = (target, pin) {
+            let duration_secs = message
+                .message_context_info
+                .as_option()
+                .or_else(|| base.message_context_info.as_option())
+                .and_then(|info| info.message_add_on_duration_in_secs)
+                .filter(|secs| *secs > 0)
+                .unwrap_or(DEFAULT_PIN_DURATION_SECS);
+            return Content::Pin {
+                target,
+                pin,
+                duration_secs,
+            };
+        }
+        return Content::Ignore;
+    }
+    if let Some(keep) = base.keep_in_chat_message.as_option() {
+        let target = keep.key.as_option().and_then(|key| key.id.clone());
+        let keep = match keep.keep_type {
+            Some(wa::KeepType::KeepForAll) => Some(true),
+            Some(wa::KeepType::UndoKeepForAll) => Some(false),
+            _ => None,
+        };
+        if let (Some(target), Some(keep)) = (target, keep) {
+            return Content::Keep { target, keep };
+        }
+        return Content::Ignore;
+    }
+    kind_of(base).map_or(Content::Ignore, |kind| Content::Message { kind, view_once })
+}
+fn edited_body(message: &wa::Message) -> Option<String> {
+    message
+        .text_content()
+        .or_else(|| message.get_caption())
+        .map(str::to_owned)
+}
+fn non_empty(text: &Option<String>) -> Option<String> {
+    text.as_ref().filter(|t| !t.is_empty()).cloned()
+}
+fn media(
+    mime: &Option<String>,
+    size: Option<u64>,
+    width: Option<u32>,
+    height: Option<u32>,
+    direct_path: &Option<String>,
+) -> MediaMeta {
+    MediaMeta {
+        mime_type: mime
+            .clone()
+            .unwrap_or_else(|| "application/octet-stream".to_owned()),
+        size_bytes: size,
+        width: width.filter(|w| *w > 0),
+        height: height.filter(|h| *h > 0),
+        remote_ref: direct_path.clone(),
+        ..MediaMeta::default()
+    }
+}
+pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
+    if let Some(text) = base.text_content() {
+        return Some(MessageKind::Text(text.to_owned()));
+    }
+    if let Some(m) = base.image_message.as_option() {
+        return Some(MessageKind::Image {
+            media: media(
+                &m.mimetype,
+                m.file_length,
+                m.width,
+                m.height,
+                &m.direct_path,
+            ),
+            caption: non_empty(&m.caption),
+        });
+    }
+    if let Some(m) = base
+        .video_message
+        .as_option()
+        .or_else(|| base.ptv_message.as_option())
+    {
+        return Some(MessageKind::Video {
+            media: media(
+                &m.mimetype,
+                m.file_length,
+                m.width,
+                m.height,
+                &m.direct_path,
+            ),
+            caption: non_empty(&m.caption),
+            duration_secs: m.seconds,
+            gif_playback: m.gif_playback.unwrap_or(false),
+        });
+    }
+    if let Some(m) = base.audio_message.as_option() {
+        return Some(MessageKind::Audio {
+            media: media(&m.mimetype, m.file_length, None, None, &m.direct_path),
+            duration_secs: m.seconds,
+            ptt: m.ptt.unwrap_or(false),
+            waveform: m
+                .waveform
+                .as_ref()
+                .map(|w| w.iter().map(|v| (*v).min(100)).collect())
+                .unwrap_or_default(),
+        });
+    }
+    if let Some(m) = base.document_message.as_option() {
+        return Some(MessageKind::Document {
+            media: media(&m.mimetype, m.file_length, None, None, &m.direct_path),
+            file_name: non_empty(&m.file_name)
+                .or_else(|| non_empty(&m.title))
+                .unwrap_or_else(|| "Document".to_owned()),
+            caption: non_empty(&m.caption),
+        });
+    }
+    if let Some(m) = base.sticker_message.as_option() {
+        return Some(MessageKind::Sticker {
+            media: media(
+                &m.mimetype,
+                m.file_length,
+                m.width,
+                m.height,
+                &m.direct_path,
+            ),
+            sound: sticker_sound(m),
+        });
+    }
+    if let Some(m) = poll_creation(base) {
+        return Some(poll_kind(m));
+    }
+    if let Some(m) = base.event_message.as_option() {
+        return Some(event_kind(m));
+    }
+    if let Some(m) = base.event_invite_message.as_option() {
+        return Some(event_invite_kind(m));
+    }
+    if let Some(m) = base.location_message.as_option() {
+        return Some(MessageKind::Location {
+            latitude: m.degrees_latitude.unwrap_or(0.0),
+            longitude: m.degrees_longitude.unwrap_or(0.0),
+            name: non_empty(&m.name),
+            address: non_empty(&m.address),
+            live: false,
+        });
+    }
+    if let Some(m) = base.live_location_message.as_option() {
+        return Some(MessageKind::Location {
+            latitude: m.degrees_latitude.unwrap_or(0.0),
+            longitude: m.degrees_longitude.unwrap_or(0.0),
+            name: None,
+            address: None,
+            live: true,
+        });
+    }
+    if let Some(m) = base.contact_message.as_option() {
+        return Some(MessageKind::ContactCard {
+            contacts: vec![shared_contact(m, None)],
+        });
+    }
+    if let Some(m) = base.contacts_array_message.as_option() {
+        let fallback = non_empty(&m.display_name);
+        return Some(MessageKind::ContactCard {
+            contacts: m
+                .contacts
+                .iter()
+                .map(|contact| shared_contact(contact, fallback.as_deref()))
+                .collect(),
+        });
+    }
+    if let Some(m) = base.group_invite_message.as_option() {
+        return Some(MessageKind::GroupInvite {
+            group_jid: m.group_jid.clone().unwrap_or_default(),
+            group_name: m.group_name.clone().unwrap_or_default(),
+            invite_code: m.invite_code.clone().unwrap_or_default(),
+            expiration: m.invite_expiration.filter(|expiration| *expiration > 0),
+            caption: non_empty(&m.caption),
+        });
+    }
+    placeholder(base).map(MessageKind::System)
+}
+fn poll_creation(base: &wa::Message) -> Option<&wa::message::PollCreationMessage> {
+    if let Some(m) = base.poll_creation_message.as_option() {
+        return Some(m);
+    }
+    if let Some(m) = base.poll_creation_message_v2.as_option() {
+        return Some(m);
+    }
+    if let Some(m) = base.poll_creation_message_v3.as_option() {
+        return Some(m);
+    }
+    if let Some(inner) = base
+        .poll_creation_message_v4
+        .as_option()
+        .and_then(|wrapper| wrapper.message.as_option())
+    {
+        let inner = inner.get_base_message();
+        if let Some(m) = inner.poll_creation_message_v3.as_option() {
+            return Some(m);
+        }
+        if let Some(m) = inner.poll_creation_message.as_option() {
+            return Some(m);
+        }
+    }
+    if let Some(m) = base.poll_creation_message_v5.as_option() {
+        return Some(m);
+    }
+    if let Some(m) = base.poll_creation_message_v6.as_option() {
+        return Some(m);
+    }
+    None
+}
+fn poll_kind(m: &wa::message::PollCreationMessage) -> MessageKind {
+    let options: Vec<PollOption> = m
+        .options
+        .iter()
+        .filter_map(|option| non_empty(&option.option_name))
+        .map(|name| PollOption { name })
+        .collect();
+    let correct_option = m
+        .correct_answer
+        .as_option()
+        .and_then(|answer| non_empty(&answer.option_name));
+    let is_quiz =
+        m.poll_type == Some(wa::message::PollType::QUIZ) || correct_option.is_some();
+    let selectable_count = match m.selectable_options_count.unwrap_or(1) {
+        0 => 1,
+        count => count,
+    };
+    MessageKind::Poll {
+        question: m.name.clone().unwrap_or_default(),
+        options,
+        selectable_count,
+        is_quiz,
+        correct_option,
+        votes: Vec::<PollVote>::new(),
+    }
+}
+fn event_kind(m: &wa::message::EventMessage) -> MessageKind {
+    let (location_name, location_address) = m
+        .location
+        .as_option()
+        .map(|location| (non_empty(&location.name), non_empty(&location.address)))
+        .unwrap_or((None, None));
+    MessageKind::Event {
+        name: m.name.clone().unwrap_or_default(),
+        description: non_empty(&m.description),
+        start_time: m.start_time.unwrap_or(0),
+        end_time: m.end_time.filter(|time| *time > 0),
+        location_name,
+        location_address,
+        join_link: non_empty(&m.join_link),
+        canceled: m.is_canceled.unwrap_or(false),
+        extra_guests_allowed: m.extra_guests_allowed.unwrap_or(false),
+        responses: Vec::<EventRsvp>::new(),
+    }
+}
+fn event_invite_kind(m: &wa::message::EventInviteMessage) -> MessageKind {
+    MessageKind::Event {
+        name: m.event_title.clone().unwrap_or_default(),
+        description: non_empty(&m.caption),
+        start_time: m.start_time.unwrap_or(0),
+        end_time: m.end_time.filter(|time| *time > 0),
+        location_name: non_empty(&m.location_name),
+        location_address: None,
+        join_link: non_empty(&m.call_link),
+        canceled: m.is_canceled.unwrap_or(false),
+        extra_guests_allowed: false,
+        responses: Vec::<EventRsvp>::new(),
+    }
+}
+fn shared_contact(
+    contact: &wa::message::ContactMessage,
+    fallback_name: Option<&str>,
+) -> SharedContact {
+    let vcard = contact.vcard.clone().unwrap_or_default();
+    let display_name = non_empty(&contact.display_name)
+        .or_else(|| fallback_name.filter(|name| !name.is_empty()).map(str::to_owned))
+        .unwrap_or_default();
+    let phones = extract_vcard_phones(&vcard);
+    SharedContact {
+        display_name,
+        vcard,
+        phones,
+    }
+}
+fn sticker_sound(sticker: &wa::message::StickerMessage) -> Option<StickerSound> {
+    let Some(wa::message::sticker_message::Audio::AudioMessage(audio)) = sticker.audio.as_ref()
+    else {
+        return None;
+    };
+    Some(StickerSound {
+        mime_type: non_empty(&audio.mimetype)
+            .unwrap_or_else(|| "audio/ogg; codecs=opus".to_owned()),
+        duration_secs: audio.seconds,
+    })
+}
+fn placeholder(base: &wa::Message) -> Option<String> {
+    if base.scheduled_call_creation_message.is_set() {
+        Some("Scheduled call".to_owned())
+    } else if base.buttons_message.is_set()
+        || base.interactive_message.is_set()
+        || base.list_message.is_set()
+        || base.template_message.is_set()
+    {
+        Some("Interactive message (open on your phone)".to_owned())
+    } else if base.buttons_response_message.is_set()
+        || base.interactive_response_message.is_set()
+        || base.list_response_message.is_set()
+        || base.template_button_reply_message.is_set()
+    {
+        Some("Selected an option".to_owned())
+    } else if base.product_message.is_set() {
+        Some("Product".to_owned())
+    } else if base.order_message.is_set() {
+        Some("Order".to_owned())
+    } else if base.request_phone_number_message.is_set() {
+        Some("Asked for your phone number".to_owned())
+    } else {
+        None
+    }
+}
+pub fn thumbnail(message: &wa::Message) -> Option<&[u8]> {
+    let base = message.get_base_message();
+    let bytes = if let Some(m) = base.image_message.as_option() {
+        m.jpeg_thumbnail.as_deref()
+    } else if let Some(m) = base.video_message.as_option() {
+        m.jpeg_thumbnail.as_deref()
+    } else if let Some(m) = base.document_message.as_option() {
+        m.jpeg_thumbnail.as_deref()
+    } else {
+        None
+    };
+    bytes.filter(|b| !b.is_empty())
+}
+pub fn quote(message: &wa::Message) -> Option<(String, Option<String>, String)> {
+    let context = message.context_info()?;
+    let id = context.stanza_id.clone().filter(|id| !id.is_empty())?;
+    let preview = context
+        .quoted_message
+        .as_option()
+        .and_then(|quoted| kind_of(quoted.get_base_message()))
+        .map(|kind| kind.preview())
+        .unwrap_or_default();
+    Some((id, context.participant.clone(), preview))
+}
+pub fn mentioned(message: &wa::Message) -> (Vec<String>, bool) {
+    message.context_info().map_or((Vec::new(), false), |context| {
+        (
+            context.mentioned_jid.clone(),
+            context.non_jid_mentions.unwrap_or(0) > 0,
+        )
+    })
+}
+pub fn is_forwarded(message: &wa::Message) -> bool {
+    message.context_info().is_some_and(|context| {
+        context.is_forwarded.unwrap_or(false) || context.forwarding_score.unwrap_or(0) > 0
+    })
+}
+pub fn message_secret(message: &wa::Message) -> Option<Vec<u8>> {
+    let base = message.get_base_message();
+    [message, base].into_iter().find_map(|message| {
+        message
+            .message_context_info
+            .as_option()
+            .and_then(|context| context.message_secret.as_ref())
+            .filter(|secret| secret.len() == 32)
+            .cloned()
+    })
+}
+#[derive(Debug, PartialEq)]
+pub struct ParsedLinkPreview {
+    pub preview: LinkPreview,
+    pub thumbnail: Option<Vec<u8>>,
+}
+pub fn first_url(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let (start, scheme_len) = if let Some(at) = lower.find("https://") {
+        (at, "https://".len())
+    } else {
+        let at = lower.find("http://")?;
+        (at, "http://".len())
+    };
+    let tail = &text[start..];
+    let end = tail
+        .char_indices()
+        .find(|(_, c)| {
+            c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | ')' | ']' | '}')
+        })
+        .map_or(tail.len(), |(at, _)| at);
+    let mut url = &tail[..end];
+    while url.ends_with(['.', ',', ';', ':', '!', '?']) {
+        url = &url[..url.len() - 1];
+    }
+    (url.len() > scheme_len).then(|| url.to_owned())
+}
+pub fn first_https_url(text: &str) -> Option<String> {
+    first_url(text).filter(|url| url.to_ascii_lowercase().starts_with("https://"))
+}
+pub fn link_preview(message: &wa::Message) -> Option<ParsedLinkPreview> {
+    let base = message.get_base_message();
+    let ext = base.extended_text_message.as_option()?;
+    let matched = non_empty(&ext.matched_text)
+        .or_else(|| first_url(base.text_content().unwrap_or_default()));
+    let title = non_empty(&ext.title)
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    let description = non_empty(&ext.description)
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    let thumbnail = ext
+        .jpeg_thumbnail
+        .as_deref()
+        .filter(|bytes| !bytes.is_empty())
+        .map(<[u8]>::to_vec);
+    let url = matched?;
+    if title.is_none() && description.is_none() && thumbnail.is_none() {
+        return None;
+    }
+    Some(ParsedLinkPreview {
+        preview: LinkPreview {
+            url,
+            title,
+            description,
+            canonical_url: None,
+            thumbnail_path: None,
+        },
+        thumbnail,
+    })
+}
+pub fn muted_until(muted: Option<bool>, end_ms: Option<i64>) -> Option<i64> {
+    if !muted.unwrap_or(false) {
+        return None;
+    }
+    match end_ms {
+        Some(ms) if ms > 0 => Some(ms / 1000),
+        _ => Some(MUTED_FOREVER),
+    }
+}
+pub fn history_muted_until(end: Option<u64>) -> Option<i64> {
+    match end? {
+        0 => None,
+        end if end >= i64::MAX as u64 => Some(MUTED_FOREVER),
+        end if end >= 100_000_000_000 => Some((end / 1000) as i64),
+        end => Some(end as i64),
+    }
+}
+pub fn notification_body(
+    settings: &AppSettings,
+    chat: &ChatSummary,
+    sender: Option<&str>,
+    kind: &MessageKind,
+    now: i64,
+) -> Option<String> {
+    if !settings.notifications_enabled || chat.is_muted(now) {
+        return None;
+    }
+    Some(match (settings.notification_preview, sender) {
+        (false, _) => "New message".to_owned(),
+        (true, Some(sender)) => format!("{sender}: {}", kind.preview()),
+        (true, None) => kind.preview(),
+    })
+}
+
+#[cfg(test)]
+mod tests;

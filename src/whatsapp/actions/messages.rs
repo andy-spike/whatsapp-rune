@@ -1,0 +1,456 @@
+use super::*;
+
+pub async fn run_remote<F, Fut>(
+    core: &Core,
+    client: Option<Arc<Client>>,
+    chat: &ChatId,
+    what: &'static str,
+    call: F,
+) -> bool
+where
+    F: FnOnce(Arc<Client>) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
+    let Some(client) = client else {
+        offline(core, chat, what);
+        return false;
+    };
+    match call(client).await {
+        Ok(()) => true,
+        Err(error) => {
+            core.error(Some(chat.clone()), format!("Could not {what}: {error}"));
+            false
+        }
+    }
+}
+
+pub fn offline(core: &Core, chat: &ChatId, what: &str) {
+    core.error(
+        Some(chat.clone()),
+        format!("Could not {what}: {NOT_CONNECTED}"),
+    );
+}
+
+pub fn load_messages(
+    core: &Core,
+    chat: ChatId,
+    before: Option<crate::domain::MessageCursor>,
+    limit: usize,
+) {
+    let chat = core.resolve_merged(&chat);
+    let Some(mut messages) = core.checked(core.store.list_messages(
+        &chat,
+        before.as_ref(),
+        limit.saturating_add(1),
+    )) else {
+        return;
+    };
+    let has_more = messages.len() > limit;
+    if has_more {
+        messages.drain(..messages.len() - limit);
+    }
+    core.emit(BackendEvent::MessagesLoaded {
+        chat,
+        before,
+        messages,
+        has_more,
+    });
+}
+
+pub fn load_around(core: &Core, chat: ChatId, anchor: MessageId, limit: usize) {
+    let chat = core.resolve_merged(&chat);
+    let Some(messages) = core.checked(core.store.list_messages_around(&chat, &anchor, limit))
+    else {
+        return;
+    };
+    if messages.is_empty() {
+        core.error(Some(chat), "That message is no longer available");
+        return;
+    }
+    core.emit(BackendEvent::MessagesAroundLoaded {
+        chat,
+        anchor,
+        messages,
+    });
+}
+
+pub async fn fetch_remote_history(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    oldest_id: MessageId,
+    oldest_from_me: bool,
+    oldest_timestamp: i64,
+    count: u32,
+) -> Option<String> {
+    let chat = core.resolve_merged(&chat);
+    let Some(client) = client else {
+        offline(&core, &chat, "load older messages");
+        core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+        return None;
+    };
+    let chat_jid = match jid_of(chat.as_str()) {
+        Ok(jid) => jid,
+        Err(error) => {
+            core.error(
+                Some(chat.clone()),
+                format!("Could not load older messages: {error}"),
+            );
+            core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+            return None;
+        }
+    };
+    let count = if count == 0 { 50 } else { count.clamp(1, 100) };
+    let oldest_timestamp_ms = oldest_timestamp.saturating_mul(1000);
+    match client
+        .fetch_message_history(
+            &chat_jid,
+            oldest_id.as_str(),
+            oldest_from_me,
+            oldest_timestamp_ms,
+            count as i32,
+        )
+        .await
+    {
+        Ok(request_id) => Some(request_id),
+        Err(error) => {
+            core.error(
+                Some(chat.clone()),
+                format!("Could not load older messages: {error}"),
+            );
+            core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+            None
+        }
+    }
+}
+
+pub fn search(
+    core: &Core,
+    request_id: u64,
+    query: &str,
+    chat: Option<&ChatId>,
+    filter: Option<SearchMediaFilter>,
+    limit: usize,
+) {
+    let resolved = chat.map(|c| core.resolve_merged(c));
+    if let Some(hits) = core.checked(core.store.search_messages_filtered(
+        query,
+        resolved.as_ref(),
+        filter,
+        limit,
+    )) {
+        core.emit(BackendEvent::SearchResults { request_id, hits });
+    }
+}
+
+pub fn jump_to_date(core: &Core, chat: ChatId, timestamp: i64) {
+    let chat = core.resolve_merged(&chat);
+    let Some(found) = core.checked(core.store.find_message_on_or_after(&chat, timestamp)) else {
+        return;
+    };
+    match found {
+        Some(anchor) => load_around(core, chat, anchor, 50),
+        None => core.emit(BackendEvent::Toast {
+            message: "No messages on or after that date".to_owned(),
+            is_error: false,
+        }),
+    }
+}
+
+pub fn load_gallery(core: &Core, chat: ChatId, limit: usize) {
+    let chat = core.resolve_merged(&chat);
+    let limit = if limit == 0 { 200 } else { limit.min(500) };
+    if let Some(messages) = core.checked(core.store.list_chat_gallery(&chat, limit)) {
+        core.emit(BackendEvent::ChatGalleryLoaded { chat, messages });
+    }
+}
+
+pub fn load_common_groups(core: &Core, user: UserId) {
+    let canonical = core.canonical_str(user.as_str());
+    if let Some(groups) = core.checked(core.store.list_common_groups(&UserId::new(canonical))) {
+        core.emit(BackendEvent::CommonGroupsLoaded { user, groups });
+    }
+}
+
+pub fn load_starred(core: &Core, chat: Option<ChatId>, limit: usize) {
+    let chat = chat.map(|c| core.resolve_merged(&c));
+    let limit = limit.min(500);
+    if let Some(messages) = core.checked(core.store.list_starred_messages(chat.as_ref(), limit)) {
+        core.emit(BackendEvent::StarredMessagesLoaded { chat, messages });
+    }
+}
+
+pub fn load_message_info(core: &Core, chat: ChatId, message_id: MessageId) {
+    let chat = core.resolve_merged(&chat);
+    let mut receipts = match core
+        .checked(core.store.list_message_receipts(&chat, &message_id))
+    {
+        Some(receipts) => receipts,
+        None => return,
+    };
+    let group = core.get_group(&chat);
+    for entry in &mut receipts {
+        let id = entry.user_id.as_str();
+        let canonical = core.canonical_str(id);
+        let group_name = group.as_ref().and_then(|group| {
+            group
+                .participants
+                .iter()
+                .find(|participant| {
+                    participant.id.as_str() == id
+                        || participant.id.as_str() == canonical.as_str()
+                        || participant.wire.as_deref() == Some(id)
+                })
+                .and_then(|participant| participant.name.clone())
+                .filter(|name| !name.trim().is_empty())
+        });
+        let contact_name = core
+            .contact(id)
+            .map(|contact| contact.display_name())
+            .filter(|name| !name.trim().is_empty());
+        let name = group_name.or(contact_name).unwrap_or_else(|| core.name_of(id));
+        entry.user_name = (!name.trim().is_empty()).then_some(name);
+    }
+    core.emit(BackendEvent::MessageInfoLoaded {
+        chat,
+        message_id,
+        receipts,
+    });
+}
+
+pub struct Target {
+    pub chat: Jid,
+    pub id: whatsapp_rust::MessageId,
+    pub sender: Option<Jid>,
+    pub from_me: bool,
+}
+
+impl Target {
+    pub fn of(core: &Core, message: &MessageItem) -> Result<Self, String> {
+        let chat = jid_of(message.chat_id.as_str())?;
+        let sender = if message.outgoing {
+            None
+        } else {
+            jid::parse(&core.wire_sender(message))
+        };
+        Ok(Self {
+            chat,
+            id: whatsapp_rust::MessageId::new(message.id.as_str()).map_err(|e| e.to_string())?,
+            sender,
+            from_me: message.outgoing,
+        })
+    }
+
+    pub fn as_ref(&self) -> Result<MessageRef<'_>, String> {
+        MessageRef::new(
+            &self.chat,
+            self.id.clone(),
+            self.sender.as_ref(),
+            self.from_me,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+pub const EDIT_WINDOW_SECS: i64 = 15 * 60;
+
+pub const REVOKE_WINDOW_SECS: i64 = 48 * 60 * 60;
+
+pub const SETTING_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub fn pin_duration(secs: u32) -> Option<PinDuration> {
+    match secs {
+        86_400 => Some(PinDuration::Hours24),
+        604_800 => Some(PinDuration::Days7),
+        2_592_000 => Some(PinDuration::Days30),
+        _ => None,
+    }
+}
+
+pub fn target_for_id(core: &Core, chat: &ChatId, id: &MessageId) -> Result<Target, String> {
+    if let Some(message) = core.get_message(chat, id) {
+        return Target::of(core, &message);
+    }
+    let address = jid_of(chat.as_str())?;
+    let message_id = whatsapp_rust::MessageId::new(id.as_str()).map_err(|e| e.to_string())?;
+    if address.is_group() {
+        return Err("The message is no longer available".to_owned());
+    }
+    Ok(Target {
+        chat: address,
+        id: message_id,
+        sender: None,
+        from_me: false,
+    })
+}
+
+pub async fn pin_message(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    id: MessageId,
+    duration_secs: u32,
+) {
+    let chat = core.resolve_merged(&chat);
+    let Some(duration) = pin_duration(duration_secs) else {
+        return core.error(Some(chat), "Unsupported pin duration");
+    };
+    let target = match target_for_id(&core, &chat, &id) {
+        Ok(target) => target,
+        Err(error) => return core.error(Some(chat), error),
+    };
+    let until = now().saturating_add(i64::from(duration_secs));
+    core.set_chat_pinned_message(&chat, Some(&id), Some(until));
+    let Some(client) = client else {
+        return offline(&core, &chat, "pin the message");
+    };
+    let sent = async {
+        let reference = target.as_ref()?;
+        client
+            .pin_message(&reference, duration)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    if let Err(error) = sent {
+        core.error(Some(chat), format!("Could not pin the message: {error}"));
+    }
+}
+
+pub async fn unpin_message(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    id: MessageId,
+) {
+    let chat = core.resolve_merged(&chat);
+    let target = target_for_id(&core, &chat, &id);
+    core.set_chat_pinned_message(&chat, None, None);
+    let target = match target {
+        Ok(target) => target,
+        Err(error) => return core.error(Some(chat), error),
+    };
+    let Some(client) = client else {
+        return offline(&core, &chat, "unpin the message");
+    };
+    let sent = async {
+        let reference = target.as_ref()?;
+        client
+            .unpin_message(&reference)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    if let Err(error) = sent {
+        core.error(Some(chat), format!("Could not unpin the message: {error}"));
+    }
+}
+
+pub async fn set_disappearing_timer(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    duration_secs: u32,
+) {
+    let chat = core.resolve_merged(&chat);
+    let is_group = chat.as_str().ends_with("@g.us")
+        || core
+            .get_chat(&chat)
+            .is_some_and(|summary| summary.kind == ChatKind::Group);
+    core.set_chat_ephemeral(&chat, duration_secs);
+    if is_group
+        && let Some(mut group) = core.get_group(&chat)
+    {
+        group.ephemeral_expiration = duration_secs;
+        if core.checked(core.store.upsert_group(&group)).is_some() {
+            core.emit(BackendEvent::GroupInfoLoaded(group));
+        }
+    }
+    let Some(client) = client else {
+        return offline(&core, &chat, "change disappearing messages");
+    };
+    let result = async {
+        let address = jid_of(chat.as_str())?;
+        let call = async {
+            if is_group {
+                client
+                    .groups()
+                    .set_ephemeral(address, duration_secs)
+                    .await
+                    .map_err(|e| e.to_string())
+            } else {
+                client
+                    .set_chat_disappearing_timer(address, duration_secs)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
+        };
+        tokio::time::timeout(SETTING_TIMEOUT, call)
+            .await
+            .map_err(|_| "timed out".to_owned())?
+    }
+    .await;
+    if let Err(error) = result {
+        core.error(
+            Some(chat),
+            format!("Could not change disappearing messages: {error}"),
+        );
+    }
+}
+
+pub async fn keep_message(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    id: MessageId,
+    keep: bool,
+) {
+    let chat = core.resolve_merged(&chat);
+    let Some(message) = core.get_message(&chat, &id) else {
+        return;
+    };
+    if core.checked(core.store.set_message_kept(&chat, &id, keep)) == Some(true) {
+        core.emit_message(&chat, &id);
+    }
+    let Some(client) = client else {
+        return offline(
+            &core,
+            &chat,
+            if keep {
+                "keep the message"
+            } else {
+                "unkeep the message"
+            },
+        );
+    };
+    let sent = async {
+        let target = Target::of(&core, &message)?;
+        let reference = target.as_ref()?;
+        client
+            .keep_message(&reference, keep)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    if let Err(error) = sent {
+        core.error(
+            Some(chat),
+            if keep {
+                format!("Could not keep the message: {error}")
+            } else {
+                format!("Could not unkeep the message: {error}")
+            },
+        );
+    }
+}
+
+pub async fn mark_view_once_opened(core: Arc<Core>, chat: ChatId, id: MessageId) {
+    let chat = core.resolve_merged(&chat);
+    if core.checked(core.store.mark_view_once_opened(&chat, &id)) == Some(true) {
+        core.emit_message(&chat, &id);
+    }
+}

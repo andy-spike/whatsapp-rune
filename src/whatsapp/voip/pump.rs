@@ -1,0 +1,52 @@
+use super::*;
+
+pub(super) async fn run_call_pump(
+    mut events: Option<CallEvents>,
+    handle: CallHandle,
+    seq: u64,
+    inner: Arc<Mutex<VoipInner>>,
+    core: Arc<Core>,
+) {
+    sync_call_phase(&handle, seq, &inner, &core);
+    let mut ticker = tokio::time::interval(Duration::from_millis(250));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticker.tick().await;
+    let mut ended = false;
+    let mut end_toast = "Call ended".to_owned();
+    loop {
+        let next_event = async {
+            match events.as_mut() {
+                Some(events) => match events.recv().await {
+                    Ok(event) => Some(Ok(event)),
+                    Err(_) => Some(Err(())),
+                },
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = handle.wait_ended() => {
+                ended = true;
+                break;
+            }
+            received = next_event => {
+                match received {
+                    Some(Ok(CallEvent::Closed(reason))) => {
+                        end_toast = close_reason_toast(&reason);
+                        ended = true;
+                        break;
+                    }
+                    Some(Ok(event)) => apply_call_event(&core, &inner, seq, event),
+                    Some(Err(())) => break,
+                    None => {}
+                }
+            }
+            _ = ticker.tick() => {
+                sync_call_phase(&handle, seq, &inner, &core);
+            }
+        }
+    }
+    finish_call(&inner, &core, seq, Some(end_toast));
+    if !ended {
+        let _ = handle.terminate().await;
+    }
+}

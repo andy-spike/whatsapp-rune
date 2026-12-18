@@ -1,0 +1,600 @@
+use super::*;
+
+pub struct Author {
+    pub id: String,
+    pub from_me: bool,
+}
+
+impl Author {
+    pub fn wrote(&self, core: &Core, target: &MessageItem) -> bool {
+        if self.from_me {
+            target.outgoing
+        } else {
+            !target.outgoing && core.canonical_str(target.sender_id.as_str()) == self.id
+        }
+    }
+}
+
+pub fn quoted(core: &Core, chat: &ChatId, message: &wa::Message) -> Option<QuotedMessage> {
+    let (id, participant, preview) = convert::quote(message)?;
+    let id = MessageId::new(id);
+    let original = core.get_message(chat, &id);
+    let sender_name = match (participant, &original) {
+        (Some(participant), _) => {
+            let participant = core.canonical_str(&participant);
+            if core.own().is(&participant) {
+                "You".to_owned()
+            } else {
+                core.name_of(&participant)
+            }
+        }
+        (None, Some(original)) => original.sender_name.clone(),
+        (None, None) => String::new(),
+    };
+    let preview = if preview.is_empty() {
+        original
+            .as_ref()
+            .map(|o| o.kind.preview())
+            .unwrap_or_default()
+    } else {
+        preview
+    };
+    let thumbnail_path = original.and_then(|o| o.kind.quote_thumbnail());
+    Some(QuotedMessage {
+        message_id: id,
+        sender_name,
+        preview,
+        thumbnail_path,
+        remote_jid: None,
+    })
+}
+
+pub const EVERYONE_TOKENS: [&str; 2] = ["all", "everyone"];
+
+pub fn mentions(core: &Core, message: &wa::Message, body: &str) -> Vec<Mention> {
+    let (jids, everyone) = convert::mentioned(message);
+    let mut out: Vec<Mention> = jids
+        .iter()
+        .filter_map(|raw| jid::parse(raw))
+        .filter(|address| !address.user.is_empty())
+        .map(|address| Mention {
+            token: address.user.to_string(),
+            user: Some(UserId::new(core.canonical(&address, None))),
+            wire: Some(address.to_non_ad_string()),
+        })
+        .collect();
+    if everyone {
+        out.extend(
+            EVERYONE_TOKENS
+                .iter()
+                .filter(|token| body.contains(&format!("@{token}")))
+                .map(|token| Mention::everyone(token)),
+        );
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn item(
+    core: &Core,
+    chat: &ChatId,
+    id: MessageId,
+    sender: (&str, &str),
+    outgoing: bool,
+    timestamp: i64,
+    kind: MessageKind,
+    message: Option<&wa::Message>,
+) -> MessageItem {
+    let mentions = message
+        .map(|m| mentions(core, m, &kind.preview()))
+        .unwrap_or_default();
+    let mut item = MessageItem {
+        id,
+        chat_id: chat.clone(),
+        sender_id: UserId::new(sender.0),
+        sender_name: sender.1.to_owned(),
+        outgoing,
+        timestamp,
+        kind,
+        reply_to: message.and_then(|m| quoted(core, chat, m)),
+        reactions: Vec::new(),
+        receipt: if outgoing {
+            ReceiptState::Sent
+        } else {
+            ReceiptState::Pending
+        },
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: message.is_some_and(convert::is_forwarded),
+        mentions,
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: message
+            .and_then(|m| m.get_ephemeral_expiration())
+            .unwrap_or(0),
+        link_preview: None,
+    };
+    if let Some(bytes) = message.and_then(convert::thumbnail) {
+        core.save_thumbnail(&mut item, bytes);
+    }
+    if let Some(parsed) = message.and_then(convert::link_preview) {
+        item.link_preview = Some(parsed.preview);
+        if let Some(bytes) = parsed.thumbnail {
+            core.save_link_preview_thumbnail(&mut item, &bytes);
+        }
+    }
+    item
+}
+
+pub fn sender_name(core: &Core, user: &str, from_me: bool, push_name: &str) -> String {
+    if from_me {
+        return "You".to_owned();
+    }
+    core.contact(user)
+        .and_then(|c| c.name)
+        .or_else(|| (!push_name.is_empty()).then(|| push_name.to_owned()))
+        .unwrap_or_else(|| core.name_of(user))
+}
+
+pub fn resolve_inbound_timestamp(inbound: &InboundMessage) -> (i64, bool, bool) {
+    let info = &inbound.info;
+    let recovered = info.unavailable_request_id.is_some();
+    let raw_ts = if recovered {
+        info.server_timestamp_us
+            .map(|us| us / 1_000_000)
+            .filter(|&secs| secs > 0)
+            .unwrap_or_else(|| info.timestamp.as_secs())
+    } else {
+        info.timestamp.as_secs()
+    };
+    let ts = normalize_secs(raw_ts.max(0) as u64).unwrap_or(raw_ts);
+    let recent_recovered = recovered && (now() - ts).abs() <= 86_400;
+    (ts, recovered, recent_recovered)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn ingest_new_message(
+    core: &Core,
+    inbound: &InboundMessage,
+    chat: &ChatId,
+    id: MessageId,
+    author: &Author,
+    kind: MessageKind,
+    view_once: bool,
+    ts: i64,
+    recovered: bool,
+    recent_recovered: bool,
+    effective_live: bool,
+) -> Option<Signal> {
+    let info = &inbound.info;
+    let source = &info.source;
+    let group = source.chat.is_group();
+    let from_me = author.from_me;
+
+    let existing = core.checked(core.store.get_message(chat, &id))?;
+    let replacing_placeholder = existing
+        .as_ref()
+        .is_some_and(|m| m.kind == MessageKind::Unavailable);
+    if let Some(existing) = existing.filter(|_| !replacing_placeholder) {
+        if from_me
+            && !recovered
+            && ts > 0
+            && existing.timestamp != ts
+            && core.checked(core.store.set_message_timestamp(chat, &id, ts)) == Some(true)
+        {
+            core.emit_message_and_preview(chat, &id);
+        }
+        return None;
+    }
+
+    let name = sender_name(core, &author.id, from_me, info.push_name.as_str());
+    let mut new = item(
+        core,
+        chat,
+        id,
+        (&author.id, &name),
+        from_me,
+        ts,
+        kind,
+        Some(&inbound.message),
+    );
+    new.view_once = view_once;
+    if new.ephemeral_expiration == 0 {
+        new.ephemeral_expiration = inbound.ephemeral_expiration.unwrap_or(0);
+    }
+    let raw_bytes = inbound.message.get_base_message().encode_to_vec();
+    let (new, summary) =
+        core.insert_message_with_chat(new, Some(&raw_bytes), false, |summary, saved| {
+            if saved.timestamp >= summary.last_message_ts {
+                set_last(summary, saved);
+            }
+            if !replacing_placeholder && (!recovered || recent_recovered) {
+                summary.unread_count = if from_me {
+                    0
+                } else {
+                    summary.unread_count.saturating_add(1)
+                };
+            }
+        })?;
+    apply_pending_mutations(core, &new.chat_id, &new.id);
+    let chat = new.chat_id.clone();
+    if !from_me
+        && (group
+            || matches!(
+                &new.kind,
+                MessageKind::Poll { .. }
+                    | MessageKind::Event { .. }
+                    | MessageKind::GroupInvite { .. }
+            ))
+    {
+        core.remember_wire_sender(&chat, &new.id, &source.sender);
+    }
+    core.stopped_typing(&chat, &new.sender_id);
+    if from_me || !effective_live {
+        return None;
+    }
+    match core.get_message(&chat, &new.id) {
+        Some(updated) if updated.deleted => None,
+        Some(updated) => announce_new(core, &summary, &updated, &name),
+        None => announce_new(core, &summary, &new, &name),
+    }
+}
+
+pub fn announce_new(
+    core: &Core,
+    summary: &ChatSummary,
+    new: &MessageItem,
+    name: &str,
+) -> Option<Signal> {
+    let who = (summary.kind == ChatKind::Group).then_some(name);
+    let settings = core.settings();
+    if let Some(body) = convert::notification_body(&settings, summary, who, &new.kind, now()) {
+        core.emit(BackendEvent::Notify(NotificationPayload {
+            chat_id: new.chat_id.clone(),
+            message_id: new.id.clone(),
+            title: summary.title.clone(),
+            body,
+            avatar_path: summary.avatar_path.clone(),
+        }));
+    }
+    (!new.view_once && settings.should_auto_download(&new.kind))
+        .then(|| Signal::AutoDownload(new.chat_id.clone(), new.id.clone()))
+}
+
+pub fn persist_batch(core: &Core, batch: &[InboundMessage]) {
+    for inbound in batch {
+        let _ = message(core, inbound, false);
+    }
+}
+
+pub fn announce_committed(core: &Core, batch: &[InboundMessage]) -> Vec<Signal> {
+    let mut signals = Vec::new();
+    for inbound in batch {
+        if inbound.info.source.is_from_me
+            || !matches!(
+                convert::classify(&inbound.message),
+                Content::Message { .. }
+            )
+        {
+            continue;
+        }
+        let (_, recovered, recent_recovered) = resolve_inbound_timestamp(inbound);
+        if recovered && !recent_recovered {
+            continue;
+        }
+        let Some((chat, _)) = resolve_origin(core, &inbound.info) else {
+            continue;
+        };
+        let chat = core.resolve_merged(&chat);
+        let id = MessageId::new(inbound.info.id.as_str());
+        let (Some(stored), Some(summary)) = (core.get_message(&chat, &id), core.get_chat(&chat))
+        else {
+            continue;
+        };
+        if stored.kind == MessageKind::Unavailable {
+            continue;
+        }
+        let name = stored.sender_name.clone();
+        signals.extend(announce_new(core, &summary, &stored, &name));
+    }
+    signals
+}
+
+pub fn resolve_origin(core: &Core, info: &MessageInfo) -> Option<(ChatId, Author)> {
+    let source = &info.source;
+    if !jid::is_chat(&source.chat) {
+        return None;
+    }
+    let group = source.chat.is_group();
+    let from_me = source.is_from_me;
+    let chat_alt = if group {
+        None
+    } else if from_me {
+        source.recipient_alt.as_ref()
+    } else {
+        source.sender_alt.as_ref()
+    };
+    if let Some(alt) = chat_alt {
+        core.learn(&source.chat, alt);
+    }
+    if let Some(alt) = &source.sender_alt {
+        core.learn(&source.sender, alt);
+    }
+    let chat = ChatId::new(core.canonical(&source.chat, chat_alt));
+    let own = core.own();
+    let sender = if from_me && !own.id().is_empty() {
+        own.id()
+    } else {
+        core.canonical(&source.sender, source.sender_alt.as_ref())
+    };
+    if !from_me {
+        core.update_contact(&sender, None, Some(info.push_name.as_str()));
+    }
+    Some((
+        chat,
+        Author {
+            id: sender,
+            from_me,
+        },
+    ))
+}
+
+pub fn undecryptable(core: &Core, event: &UndecryptableMessage) {
+    let info = &event.info;
+    tracing::warn!(
+        message_id = %info.id,
+        unavailable = event.is_unavailable,
+        unavailable_type = ?event.unavailable_type,
+        decrypt_fail_mode = ?event.decrypt_fail_mode,
+        "a message could not be decrypted; storing a placeholder until it is resent"
+    );
+    let Some((chat, author)) = resolve_origin(core, info) else {
+        return;
+    };
+    let id = MessageId::new(info.id.as_str());
+    if core
+        .checked(core.store.get_message(&chat, &id))
+        .flatten()
+        .is_some()
+    {
+        return;
+    }
+    let raw_ts = info.timestamp.as_secs();
+    let ts = normalize_secs(raw_ts.max(0) as u64).unwrap_or(raw_ts);
+    let name = sender_name(core, &author.id, author.from_me, info.push_name.as_str());
+    let placeholder = item(
+        core,
+        &chat,
+        id,
+        (&author.id, &name),
+        author.from_me,
+        ts,
+        MessageKind::Unavailable,
+        None,
+    );
+    let from_me = author.from_me;
+    if let Some((saved, _)) = core.insert_message_with_chat(placeholder, None, false, |summary, saved| {
+        if saved.timestamp >= summary.last_message_ts {
+            set_last(summary, saved);
+        }
+        if !from_me {
+            summary.unread_count = summary.unread_count.saturating_add(1);
+        }
+    }) && info.source.chat.is_group()
+        && !from_me
+    {
+        core.remember_wire_sender(&saved.chat_id, &saved.id, &info.source.sender);
+    }
+}
+
+pub fn status_message(core: &Core, inbound: &InboundMessage) {
+    let info = &inbound.info;
+    let source = &info.source;
+    if let Content::Revoke { target } = convert::classify(&inbound.message) {
+        if core
+            .checked(core.store.delete_status(&MessageId::new(target)))
+            == Some(true)
+        {
+            super::actions::load_statuses(core);
+        }
+        return;
+    }
+    let Some(mut content) = convert::status_content(&inbound.message) else {
+        return;
+    };
+    if let Some(alt) = &source.sender_alt {
+        core.learn(&source.sender, alt);
+    }
+    let from_me = source.is_from_me;
+    let author = core.canonical(&source.sender, source.sender_alt.as_ref());
+    let author_name = sender_name(core, &author, from_me, info.push_name.as_str());
+    let id = MessageId::new(info.id.as_str());
+    let (ts, _, _) = resolve_inbound_timestamp(inbound);
+    let ts = if ts > 0 { ts } else { now() };
+    if let Some(thumbnail) = convert::thumbnail(&inbound.message) {
+        let path = core.status_media_path(&id, "jpg").with_extension("thumb.jpg");
+        if std::fs::create_dir_all(&core.media_dir)
+            .and_then(|()| std::fs::write(&path, thumbnail))
+            .is_ok()
+            && let Some(media) = content.media_mut()
+        {
+            media.thumbnail_path = Some(path);
+        }
+    }
+    let raw_bytes = inbound.message.get_base_message().encode_to_vec();
+    let item = StatusItem {
+        id,
+        author: UserId::new(author),
+        author_name,
+        wire_author: Some(source.sender.to_non_ad_string()),
+        outgoing: from_me,
+        timestamp: ts,
+        content,
+        viewed: from_me,
+        raw_proto: None,
+    };
+    if core
+        .checked(core.store.upsert_status(&item, Some(&raw_bytes)))
+        .is_some()
+    {
+        super::actions::load_statuses(core);
+    }
+}
+
+pub fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> {
+    let info = &inbound.info;
+    let source = &info.source;
+    if source.chat.is_status_broadcast() {
+        status_message(core, inbound);
+        return None;
+    }
+    if !jid::is_chat(&source.chat) {
+        return None;
+    }
+    let group = source.chat.is_group();
+
+    let (chat, author) = resolve_origin(core, info)?;
+    let id = MessageId::new(info.id.as_str());
+    let (ts, recovered, recent_recovered) = resolve_inbound_timestamp(inbound);
+    let effective_live = live && (!recovered || recent_recovered);
+    let wire = source.sender.to_non_ad_string();
+    if let Some(target) = inbound.comment_target.as_deref()
+        && let Some(parent) = target.id.as_deref().filter(|id| !id.is_empty())
+    {
+        ingest_comment(core, inbound, &chat, &author, parent, ts);
+        return None;
+    }
+    if let Some(secret) = convert::message_secret(&inbound.message) {
+        let _ = core.checked(core.store.set_message_secret(&chat, &id, &secret));
+    }
+
+    match convert::classify(&inbound.message) {
+        Content::Message { kind, view_once } => ingest_new_message(
+            core,
+            inbound,
+            &chat,
+            id,
+            &author,
+            kind,
+            view_once,
+            ts,
+            recovered,
+            recent_recovered,
+            effective_live,
+        ),
+        Content::Edit { target, body } => {
+            edit(core, &chat, &MessageId::new(target), &author, &body, ts);
+            None
+        }
+        Content::Revoke { target } => {
+            let admin = group && info.edit == EditAttribute::AdminRevoke;
+            revoke(core, &chat, &MessageId::new(target), &author, admin, ts);
+            None
+        }
+        Content::Reaction { target, emoji } => {
+            react(core, &chat, &MessageId::new(target), &author, emoji, ts);
+            None
+        }
+        Content::PollVote {
+            target,
+            enc_payload,
+            enc_iv,
+        } => {
+            poll_vote(
+                core,
+                &chat,
+                &MessageId::new(target),
+                &author,
+                &wire,
+                &enc_payload,
+                &enc_iv,
+                ts,
+            );
+            None
+        }
+        Content::EventResponse {
+            target,
+            enc_payload,
+            enc_iv,
+        } => {
+            event_response(
+                core,
+                &chat,
+                &MessageId::new(target),
+                &author,
+                &wire,
+                &enc_payload,
+                &enc_iv,
+                ts,
+            );
+            None
+        }
+        Content::Pin {
+            target,
+            pin,
+            duration_secs,
+        } => {
+            pin_changed(core, &chat, &MessageId::new(target), pin, duration_secs);
+            None
+        }
+        Content::Keep { target, keep } => {
+            keep_changed(core, &chat, &MessageId::new(target), keep);
+            None
+        }
+        Content::EphemeralSetting { duration_secs } => {
+            core.set_chat_ephemeral(&chat, duration_secs);
+            None
+        }
+        Content::Ignore => None,
+    }
+}
+
+pub fn ingest_comment(
+    core: &Core,
+    inbound: &InboundMessage,
+    chat: &ChatId,
+    author: &Author,
+    parent: &str,
+    ts: i64,
+) {
+    let Content::Message { kind, .. } = convert::classify(&inbound.message) else {
+        return;
+    };
+    let text = match &kind {
+        MessageKind::Text(body) => body.trim().to_owned(),
+        _ => kind.searchable_text().unwrap_or_else(|| kind.preview()),
+    };
+    if text.trim().is_empty() {
+        return;
+    }
+    let parent_message_id = MessageId::new(parent);
+    let name = sender_name(
+        core,
+        &author.id,
+        author.from_me,
+        inbound.info.push_name.as_str(),
+    );
+    let comment = CommentItem {
+        id: MessageId::new(inbound.info.id.as_str()),
+        chat_id: chat.clone(),
+        parent_message_id: parent_message_id.clone(),
+        sender_id: UserId::new(author.id.as_str()),
+        sender_name: name,
+        outgoing: author.from_me,
+        timestamp: ts,
+        text,
+    };
+    if core.upsert_comment(comment) {
+        core.emit(BackendEvent::MessageCommentsLoaded {
+            chat: chat.clone(),
+            parent_message_id: parent_message_id.clone(),
+            comments: core.comments(chat, &parent_message_id),
+        });
+        core.emit(BackendEvent::CommentCountsUpdated {
+            chat: chat.clone(),
+            counts: core.comment_counts(chat),
+        });
+    }
+}

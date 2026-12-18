@@ -123,7 +123,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         priority_download_permits: Arc::new(Semaphore::new(PRIORITY_CONCURRENCY)),
         online: false,
         open_chat: None,
-        voip: VoipManager::new(),
+        voip: VoipManager::with_audio(config.voip_audio),
     };
     loop {
         tokio::select! {

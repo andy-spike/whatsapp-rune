@@ -171,7 +171,7 @@ pub fn normalize_gif_delay_ms(ms: f64) -> f64 {
     }
 }
 
-pub(crate) fn sanitize_frame_delay(delay_secs: f64) -> f64 {
+pub fn sanitize_frame_delay(delay_secs: f64) -> f64 {
     if !delay_secs.is_finite() || delay_secs <= 0.0 {
         0.1
     } else {

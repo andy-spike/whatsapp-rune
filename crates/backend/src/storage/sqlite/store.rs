@@ -19,7 +19,7 @@ impl SqliteChatStore {
             std::fs::create_dir_all(parent)?;
         }
         let store = Self::init(Connection::open(path)?)?;
-        crate::desktop::restrict_database_files(path);
+        crate::domain::platform_fs::restrict_database_files(path);
         Ok(store)
     }
 

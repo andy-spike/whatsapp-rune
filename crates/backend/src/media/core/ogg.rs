@@ -31,7 +31,7 @@ fn opus_error(error: impl std::fmt::Display) -> MediaError {
     MediaError::Encode(format!("Opus encoder error: {error}"))
 }
 
-pub(crate) fn encode_ogg_opus(samples: &[f32], input_rate: u32) -> Result<Vec<u8>> {
+pub fn encode_ogg_opus(samples: &[f32], input_rate: u32) -> Result<Vec<u8>> {
     if samples.is_empty() {
         return Err(MediaError::Encode("no audio to encode".into()));
     }

@@ -1,5 +1,6 @@
 # Agent Development Rules (`whatsapp-rune`)
 
+- **Workspace layout:** This is a 3-crate Cargo workspace. Edit `src/ui/**`, `src/app/**`, `src/desktop/**`, `src/theme.rs`, and `src/media/rune_backed/**` in the root `whatsapp-rune` package for UI and Rune-backed behavior. Edit `crates/backend` (`whatsapp-rune-backend`) for SQLite storage, WhatsApp protocol/worker logic, and Rune-free media core. Edit `crates/domain` (`whatsapp-rune-domain`) for shared domain types and bridge commands/events. Keep Rune dependencies in the root package only; the backend and domain crates must stay Rune-free.
 - **Live watch-and-reload loop:** Whenever actively developing or iterating on this application, keep `rune dev --no-interactive` running as a background daemon (`IsDaemon: true`) so the user can see live UI/behavior updates on their desktop as changes are made.
   - Set `RUNE_DEV_JOBS=10` for faster rebuilds.
   - In headless agent shells where `WAYLAND_DISPLAY` and `DISPLAY` are unset, pass the active Wayland socket from `${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/wayland-*` (for example `WAYLAND_DISPLAY=wayland-1 DISPLAY=:0 RUNE_DEV_JOBS=10 rune dev --no-interactive`) so the window opens on the desktop.
@@ -10,8 +11,8 @@
   - `target/debug/whatsapp-rune --snap <path.png> --scene <name> --settle`
   - `target/debug/whatsapp-rune --tree <path.json> --scene <name> --settle`
 - **No comments in code:** Do not write comments of any kind (`//`, `/* ... */`, `///`, or `//!`) anywhere in the codebase. Code is the documentation; keep names, types, and structure self-explanatory instead.
-- **Testing philosophy:** Tests exist only for the WhatsApp protocol layer (`src/whatsapp/`), storage, and SQLite migrations (`src/storage/`). Do not add UI, app, media, desktop, formatting, or end-to-end tests. Verify visual and interactive UI behavior with Rune's `--snap` / `--tree` / `--script` tooling instead.
-- **Verification before finishing changes:** Keep `rune check --pins-only`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` green.
+- **Testing philosophy:** Tests exist only for the WhatsApp protocol layer (`crates/backend/src/whatsapp/`), storage, and SQLite migrations (`crates/backend/src/storage/`). Do not add UI, app, media, desktop, formatting, or end-to-end tests. Verify visual and interactive UI behavior with Rune's `--snap` / `--tree` / `--script` tooling instead. `cargo test -p whatsapp-rune-backend` runs all tests without compiling the UI.
+- **Verification before finishing changes:** Keep `rune check --pins-only`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` green.
 - **Core invariants:**
   - Never log `UiCommand`, `BackendEvent`, or `AuthPrompt` with `{:?}` (contains message text and pairing secrets).
   - All `i64` timestamps in domain/storage are Unix **seconds** (convert `whatsapp-rust` millisecond mute times to seconds / `MUTED_FOREVER`).

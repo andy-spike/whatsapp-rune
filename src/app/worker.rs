@@ -57,6 +57,7 @@ pub(super) fn init_worker_and_cache(wake: &rune::Waker) -> (Option<AppBridge>, P
                 WorkerConfig {
                     session_db_path: paths.session_db,
                     media_cache_dir: paths.media_cache_dir.clone(),
+                    voip_audio: Arc::new(crate::media::RuneVoipAudio),
                 },
                 store,
                 worker_end,

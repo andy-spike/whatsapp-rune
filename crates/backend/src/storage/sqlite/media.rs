@@ -75,7 +75,6 @@ pub(super) fn message_in_gallery(message: &MessageItem) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::*;
     use crate::storage::sqlite::test_support::*;
     #[test]
     fn media_paths_survive_replacement_and_update() {

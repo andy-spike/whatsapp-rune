@@ -83,14 +83,17 @@ fn resample_clip(clip: &AudioClip, speed: f32) -> Result<AudioClip> {
             samples.push(first + (second - first) * fraction);
         }
     }
-    AudioClip::from_pcm_f32(clip.sample_rate(), clip.channels(), samples).map_err(MediaError::from)
+    AudioClip::from_pcm_f32(clip.sample_rate(), clip.channels(), samples)
+        .map_err(|error| MediaError::Decode(error.to_string()))
 }
 
 fn open_player(clip: AudioClip, silent: bool) -> Result<AudioClipPlayer> {
     if silent {
-        AudioClipPlayer::open_silent(clip).map_err(MediaError::from)
+        AudioClipPlayer::open_silent(clip)
+            .map_err(|error| MediaError::Output(error.to_string()))
     } else {
-        AudioClipPlayer::open(clip).map_err(MediaError::from)
+        AudioClipPlayer::open(clip)
+            .map_err(|error| MediaError::Output(error.to_string()))
     }
 }
 
@@ -143,7 +146,8 @@ impl AudioPlayback {
                 message_id,
                 path,
             } => {
-                let clip = AudioClip::from_file(&path)?;
+                let clip = AudioClip::from_file(&path)
+                    .map_err(|error| MediaError::Decode(error.to_string()))?;
                 let duration_secs = clip.duration().as_secs_f32();
                 let playback_clip = resample_clip(&clip, self.speed)?;
                 let player = open_player(playback_clip, self.silent)?;

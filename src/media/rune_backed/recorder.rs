@@ -406,7 +406,8 @@ fn read_note(path: &Path, seconds: f64) -> Result<RecordedVoiceNote> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
-    let clip = AudioClip::from_file(path)?;
+    let clip = AudioClip::from_file(path)
+        .map_err(|error| MediaError::Decode(error.to_string()))?;
     Ok(RecordedVoiceNote {
         path: path.to_path_buf(),
         duration_secs: whole_secs(seconds),

@@ -4,15 +4,12 @@ version = "0.1.0"
 edition = "2024"
 description = "Native, high-performance desktop WhatsApp client built with Rune and Rust."
 
-[features]
-hot = ["rune/hot"]
+[workspace]
+members = ["crates/*"]
+resolver = "3"
 
-[dependencies]
+[workspace.dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "88755652cd7e495d87e7ba2af0199b80e148bd85", features = ["audio-decode", "native-file-dialog", "ogg-audio"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "88755652cd7e495d87e7ba2af0199b80e148bd85", default-features = false }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "88755652cd7e495d87e7ba2af0199b80e148bd85" }
-
 whatsapp-rust = { version = "0.8", features = ["voip-libopus", "voip-relay-native"] }
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
@@ -31,6 +28,45 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 phonenumber = "0.3"
 audiopus = "0.3.0-rc.0"
 ogg = "0.9"
+whatsapp-rune-domain = { path = "crates/domain" }
+whatsapp-rune-backend = { path = "crates/backend" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints]
+workspace = true
+
+[features]
+hot = ["rune/hot"]
+
+[dependencies]
+image = { workspace = true }
+rune = { git = "https://github.com/anomalyco/rune", rev = "88755652cd7e495d87e7ba2af0199b80e148bd85", features = ["audio-decode", "native-file-dialog", "ogg-audio"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "88755652cd7e495d87e7ba2af0199b80e148bd85", default-features = false }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "88755652cd7e495d87e7ba2af0199b80e148bd85" }
+
+whatsapp-rust = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+rusqlite = { workspace = true }
+qrcode = { workspace = true }
+jiff = { workspace = true }
+sha2 = { workspace = true }
+emojis = { workspace = true }
+linkify = { workspace = true }
+open = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+phonenumber = { workspace = true }
+audiopus = { workspace = true }
+ogg = { workspace = true }
+whatsapp-rune-domain = { workspace = true }
+whatsapp-rune-backend = { workspace = true }
 
 # Cargo does not inherit [patch.crates-io] from git dependencies.
 # Keep every Rune dependency and patch on the exact same URL and rev.
@@ -65,7 +101,3 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-
-[lints.rust]
-unsafe_code = "deny"
-unused_must_use = "deny"

@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use super::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,7 +46,7 @@ impl AppUiState {
             .chat_list
             .chats
             .iter()
-            .filter(|c| !c.archived)
+            .filter(|c| !c.archived && !c.locked)
             .take(PREFETCH_CHATS)
             .filter(|c| !self.chat.history_loaded.contains(&c.id))
             .filter(|c| !self.chat.history_prefetched.contains(&c.id))
@@ -85,9 +87,16 @@ impl AppUiState {
         ) {
             let _ = self.labels.lock_access.step(LockAccessEvent::Lock);
             self.chat_list.filter = ChatFilter::All;
-            self.dispatch(UiCommand::LoadChats {
-                filter: ChatFilter::All,
-            });
+            if self
+                .chat_list
+                .chats
+                .iter()
+                .all(|c| c.archived || c.locked)
+            {
+                self.dispatch(UiCommand::LoadChats {
+                    filter: ChatFilter::All,
+                });
+            }
         }
     }
 
@@ -98,10 +107,14 @@ impl AppUiState {
         if filter != ChatFilter::Locked {
             self.lock_chat_access();
         }
+        let needs_load = self.chat_list.chats.is_empty()
+            || matches!(filter, ChatFilter::Archived | ChatFilter::Locked);
         self.chat_list.filter = filter;
-        self.dispatch(UiCommand::LoadChats {
-            filter: self.chat_list.filter.clone(),
-        });
+        if needs_load {
+            self.dispatch(UiCommand::LoadChats {
+                filter: self.chat_list.filter.clone(),
+            });
+        }
     }
 
     pub fn toggle_archived_chats(&mut self) {
@@ -116,8 +129,17 @@ impl AppUiState {
         self.dispatch(UiCommand::LoadChats { filter });
     }
 
+    pub fn chat_by_id(&self, id: &ChatId) -> Option<&ChatSummary> {
+        self.chat_by_str(id.as_str())
+    }
+
+    pub fn chat_by_str(&self, id: &str) -> Option<&ChatSummary> {
+        let index = self.chat_list.chat_index_of(id)?;
+        self.chat_list.chats.get(index)
+    }
+
     pub fn chat_mut(&mut self, chat_id: &ChatId) -> Option<&mut ChatSummary> {
-        let index = self.chat_list.chats.iter().position(|c| &c.id == chat_id)?;
+        let index = self.chat_list.chat_index_of(chat_id.as_str())?;
         self.bump_chats_version();
         self.chat_list.chats.get_mut(index)
     }
@@ -133,6 +155,7 @@ impl AppUiState {
                 .sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
             self.bump_chats_version();
         }
+        self.chat_list.rebuild_chat_index();
     }
 
     pub fn pin_message(&mut self, chat: &ChatId, id: &MessageId, duration_secs: u32) {
@@ -241,6 +264,7 @@ impl AppUiState {
 
     pub(crate) fn on_chat_merged(&mut self, from: ChatId, into: ChatSummary) {
         self.chat_list.chats.retain(|c| c.id != from);
+        self.chat.timeline_rows_cache.borrow_mut().take();
         let into_id = into.id.clone();
         upsert_chat_vec(&mut self.chat_list.chats, into);
         self.sort_chats();
@@ -462,14 +486,15 @@ impl AppUiState {
         }
         let new_matches = self.chat_list.filter.matches(&chat);
         let new_unread = !chat.archived && chat.unread_count > 0;
-        if let Some(existing) = self.chat_list.chats.iter().find(|c| c.id == chat.id) {
+        if let Some(existing) = self.chat_by_id(&chat.id) {
             let prev_matches = self.chat_list.filter.matches(existing);
             let prev_unread = !existing.archived && existing.unread_count > 0;
             let mut compared = chat.clone();
             if compared.typing_users.is_empty() {
                 compared.typing_users = existing.typing_users.clone();
             }
-            if existing == &compared {
+            let unchanged = existing == &compared;
+            if unchanged {
                 return false;
             }
             upsert_chat_vec(&mut self.chat_list.chats, chat);
@@ -488,8 +513,10 @@ impl AppUiState {
         self.chat_list.chats.retain(|c| c.id != chat_id);
         let removed = self.chat_list.chats.len() != before;
         if removed {
+            self.chat_list.rebuild_chat_index();
             self.bump_chats_version();
         }
+        self.chat.timeline_rows_cache.borrow_mut().take();
         self.chat.messages.remove(&chat_id);
         self.chat.messages_version.remove(&chat_id);
         self.chat.history_loaded.remove(&chat_id);
@@ -619,9 +646,35 @@ impl AppUiState {
 pub struct ChatListState {
     pub chats: Vec<ChatSummary>,
     pub chats_version: u64,
+    pub chat_index: HashMap<String, usize>,
+    pub visible_cache: RefCell<Option<(u64, Rc<Vec<usize>>)>>,
     pub manually_marked_unread: HashSet<ChatId>,
     pub filter: ChatFilter,
     pub nav_section: NavSection,
+}
+
+impl ChatListState {
+    pub fn rebuild_chat_index(&mut self) {
+        self.chat_index.clear();
+        self.chat_index.reserve(self.chats.len());
+        for (index, chat) in self.chats.iter().enumerate() {
+            self.chat_index.insert(chat.id.0.clone(), index);
+        }
+    }
+
+    pub fn chat_index_of(&self, id: &str) -> Option<usize> {
+        if let Some(&index) = self.chat_index.get(id)
+            && self
+                .chats
+                .get(index)
+                .is_some_and(|chat| chat.id.as_str() == id)
+        {
+            return Some(index);
+        }
+        self.chats
+            .iter()
+            .position(|chat| chat.id.as_str() == id)
+    }
 }
 
 impl Default for ChatListState {
@@ -629,6 +682,8 @@ impl Default for ChatListState {
         Self {
             chats: Vec::new(),
             chats_version: 0,
+            chat_index: HashMap::new(),
+            visible_cache: RefCell::new(None),
             manually_marked_unread: HashSet::new(),
             filter: ChatFilter::All,
             nav_section: NavSection::Chats,

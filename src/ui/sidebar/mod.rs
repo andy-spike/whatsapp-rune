@@ -329,4 +329,6 @@ pub(crate) use filters::clear_search;
 pub use filters::set_filter;
 pub(crate) use list::chat_row_key;
 pub(crate) use list::unread_badge;
-pub use list::{short_timestamp, typing_label, visible_chat_indices};
+pub use list::{
+    short_timestamp, typing_label, visible_chat_indices, visible_chat_indices_rc,
+};

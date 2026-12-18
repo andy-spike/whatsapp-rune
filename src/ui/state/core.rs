@@ -2,7 +2,7 @@ use super::*;
 
 pub const DEFAULT_MESSAGE_PAGE_SIZE: usize = 50;
 
-pub(crate) const PREFETCH_CHATS: usize = 8;
+pub(crate) const PREFETCH_CHATS: usize = 20;
 
 pub const TOAST_LIFETIME_SECS: f64 = 4.0;
 

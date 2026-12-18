@@ -116,9 +116,11 @@ pub(super) fn message_row_version(
         r.sender_id.hash(&mut h);
     }
     hash_message_kind(&msg.kind, &mut h);
-    for m in mention_labels(s, msg) {
-        m.label.hash(&mut h);
-        m.target.hash(&mut h);
+    if !msg.mentions.is_empty() {
+        for m in mention_labels(s, msg) {
+            m.label.hash(&mut h);
+            m.target.hash(&mut h);
+        }
     }
     ctx.is_group.hash(&mut h);
     new_day.hash(&mut h);
@@ -126,10 +128,14 @@ pub(super) fn message_row_version(
     ctx.own.hash(&mut h);
     (s.chat.highlight.is_highlighted(&msg.id)).hash(&mut h);
     (s.chat.highlight.is_fading(&msg.id)).hash(&mut h);
-    s.composer
-        .poll_votes_open
-        .contains(&(msg.chat_id.clone(), msg.id.clone()))
-        .hash(&mut h);
+    if !s.composer.poll_votes_open.is_empty() && matches!(msg.kind, MessageKind::Poll { .. }) {
+        s.composer
+            .poll_votes_open
+            .contains(&(msg.chat_id.clone(), msg.id.clone()))
+            .hash(&mut h);
+    } else {
+        false.hash(&mut h);
+    }
     s.session.own_user_id.hash(&mut h);
     s.composer
         .reaction

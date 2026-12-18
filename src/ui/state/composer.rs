@@ -224,7 +224,7 @@ impl Drop for ComposerState {
             .flat_map(|(_, (attachments, _))| attachments);
         for attachment in self.pending_attachments.drain(..).chain(stashed) {
             if attachment.temp_file {
-                let _ = std::fs::remove_file(&attachment.path);
+                remove_file_async(attachment.path);
             }
         }
     }

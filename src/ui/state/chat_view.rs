@@ -1,3 +1,7 @@
+use std::rc::Rc;
+
+use crate::ui::chat::TimelineRowModel;
+
 use super::*;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -474,18 +478,11 @@ impl AppUiState {
             return false;
         }
         let had_unread = self
-            .chat_list
-            .chats
-            .iter_mut()
-            .find(|c| c.id == chat_id)
-            .is_some_and(|c| {
-                if c.unread_count > 0 {
-                    c.unread_count = 0;
-                    true
-                } else {
-                    false
-                }
-            });
+            .chat_by_id(&chat_id)
+            .is_some_and(|c| c.unread_count > 0);
+        if had_unread && let Some(c) = self.chat_mut(&chat_id) {
+            c.unread_count = 0;
+        }
         if had_unread {
             self.dispatch(UiCommand::MarkRead { chat: chat_id });
         }
@@ -540,7 +537,7 @@ impl AppUiState {
                     .insert(prev.clone(), (attachments, focus))
                 {
                     for attachment in old.into_iter().filter(|item| item.temp_file) {
-                        let _ = std::fs::remove_file(&attachment.path);
+                        remove_file_async(attachment.path);
                     }
                 }
                 self.composer.drafts.remove(&prev);
@@ -589,16 +586,26 @@ impl AppUiState {
             .active_chat
             .step(ActiveChatEvent::Open(chat_id.clone()));
 
-        if let Some(chat) = self.chat_list.chats.iter_mut().find(|c| c.id == chat_id) {
-            if chat.unread_count > 0 {
-                chat.unread_count = 0;
-                self.dispatch(UiCommand::MarkRead {
-                    chat: chat_id.clone(),
-                });
-            }
-        } else {
+        let had_unread = self
+            .chat_by_id(&chat_id)
+            .is_none_or(|c| c.unread_count > 0);
+        if had_unread && let Some(chat) = self.chat_mut(&chat_id) {
+            chat.unread_count = 0;
+        }
+        if had_unread {
             self.dispatch(UiCommand::MarkRead {
                 chat: chat_id.clone(),
+            });
+        }
+
+        if !self.chat.history_loaded.contains(&chat_id)
+            || self.chat.viewing_around.contains(&chat_id)
+        {
+            self.chat.viewing_around.remove(&chat_id);
+            self.dispatch(UiCommand::LoadMessages {
+                chat: chat_id.clone(),
+                before: None,
+                limit: DEFAULT_MESSAGE_PAGE_SIZE,
             });
         }
 
@@ -619,22 +626,12 @@ impl AppUiState {
             self.request_gallery_preview(&chat_id);
         }
 
-        if !self.chat.history_loaded.contains(&chat_id)
-            || self.chat.viewing_around.contains(&chat_id)
-        {
-            self.chat.viewing_around.remove(&chat_id);
-            self.dispatch(UiCommand::LoadMessages {
-                chat: chat_id,
-                before: None,
-                limit: DEFAULT_MESSAGE_PAGE_SIZE,
-            });
-        }
         let _ = self.schedule_gif_prefetch();
     }
 
     pub fn active_chat_summary(&self) -> Option<&ChatSummary> {
         let id = self.chat.active_chat.id()?;
-        self.chat_list.chats.iter().find(|c| &c.id == id)
+        self.chat_by_id(id)
     }
 
     pub fn is_active_chat_group(&self) -> bool {
@@ -647,6 +644,9 @@ impl AppUiState {
             })
     }
 }
+
+pub type TimelineRowsCache =
+    RefCell<Option<(ChatId, u64, usize, bool, Rc<Vec<TimelineRowModel>>)>>;
 
 #[derive(Default)]
 pub struct ChatState {
@@ -664,6 +664,7 @@ pub struct ChatState {
     pub highlight: HighlightPhase,
     pub requests: ViewRequests,
     pub timeline: TimelineState,
+    pub timeline_rows_cache: TimelineRowsCache,
     pub selection: SelectionState,
     pub info_drawer: InfoDrawerPhase,
 }

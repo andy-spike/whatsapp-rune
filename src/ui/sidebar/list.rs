@@ -1,6 +1,33 @@
 use super::*;
 
-pub fn visible_chat_indices(s: &AppUiState) -> Vec<usize> {
+fn labels_hash(s: &AppUiState) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for label in &s.labels.items {
+        label.id.hash(&mut h);
+        label.name.hash(&mut h);
+        label.color.hash(&mut h);
+    }
+    h.finish()
+}
+
+pub fn visible_chat_indices_rc(s: &AppUiState) -> Rc<Vec<usize>> {
+    let mut key_hasher = std::collections::hash_map::DefaultHasher::new();
+    s.chat_list.chats_version.hash(&mut key_hasher);
+    s.chat_list.chats.len().hash(&mut key_hasher);
+    s.chat_list.filter.discriminant().hash(&mut key_hasher);
+    if let ChatFilter::Label(id) = &s.chat_list.filter {
+        id.hash(&mut key_hasher);
+    }
+    let key = key_hasher.finish();
+    let cached = {
+        let cache = s.chat_list.visible_cache.borrow();
+        cache.as_ref().and_then(|(cached_key, order)| {
+            (*cached_key == key).then(|| Rc::clone(order))
+        })
+    };
+    if let Some(order) = cached {
+        return order;
+    }
     let mut order: Vec<usize> = (0..s.chat_list.chats.len())
         .filter(|&i| s.chat_list.filter.matches(&s.chat_list.chats[i]))
         .collect();
@@ -13,11 +40,17 @@ pub fn visible_chat_indices(s: &AppUiState) -> Vec<usize> {
                 .cmp(&s.chat_list.chats[b].sort_key())
         });
     }
+    let order = Rc::new(order);
+    *s.chat_list.visible_cache.borrow_mut() = Some((key, Rc::clone(&order)));
     order
 }
 
+pub fn visible_chat_indices(s: &AppUiState) -> Vec<usize> {
+    visible_chat_indices_rc(s).as_ref().clone()
+}
+
 pub(super) fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
-    let order = visible_chat_indices(s);
+    let order = visible_chat_indices_rc(s);
     let archived = archived_entry(s, t);
     let locked = locked_entry(s, t);
     if order.is_empty() && archived.is_none() && locked.is_none() {
@@ -33,21 +66,17 @@ pub(super) fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
         return empty_state(s, t);
     }
 
+    let labels_hash = labels_hash(s);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     s.chat_list.chats_version.hash(&mut hasher);
     s.chat_list.filter.discriminant().hash(&mut hasher);
     if let ChatFilter::Label(id) = &s.chat_list.filter {
         id.hash(&mut hasher);
     }
-    for label in &s.labels.items {
-        label.id.hash(&mut hasher);
-        label.name.hash(&mut hasher);
-        label.color.hash(&mut hasher);
-    }
+    labels_hash.hash(&mut hasher);
     let version = hasher.finish();
 
     let count = order.len();
-    let order = Rc::new(order);
     let theme: &'static WhatsAppTheme =
         WhatsAppTheme::cached_with_prefs(t.dark, t.increase_contrast);
     let key_order = Rc::clone(&order);
@@ -84,7 +113,8 @@ pub(super) fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
                     {
                         Some(chat) => {
                             let row_key = chat_row_key(chat);
-                            let row_version = chat_row_version(s, chat, theme, scale, now);
+                            let row_version =
+                                chat_row_version(s, chat, theme, scale, now, labels_hash);
                             memo(row_key, row_version, || {
                                 chat_row(s, chat, theme, scale, now)
                             })
@@ -102,6 +132,7 @@ fn chat_row_version(
     t: &WhatsAppTheme,
     scale: f32,
     now: i64,
+    labels_hash: u64,
 ) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     chat.id.hash(&mut h);
@@ -124,11 +155,7 @@ fn chat_row_version(
     chat.favorite.hash(&mut h);
     chat.locked.hash(&mut h);
     chat.label_ids.hash(&mut h);
-    for label in &s.labels.items {
-        label.id.hash(&mut h);
-        label.name.hash(&mut h);
-        label.color.hash(&mut h);
-    }
+    labels_hash.hash(&mut h);
     chat.typing_users.hash(&mut h);
     let is_active = s.chat.active_chat.id() == Some(&chat.id);
     is_active.hash(&mut h);
@@ -138,6 +165,7 @@ fn chat_row_version(
         s.composer.drafts.get(&chat.id).hash(&mut h);
     }
     t.dark.hash(&mut h);
+    t.increase_contrast.hash(&mut h);
     scale.to_bits().hash(&mut h);
     s.runtime.image_cache.is_some().hash(&mut h);
     (now / 60).hash(&mut h);

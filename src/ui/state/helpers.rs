@@ -1,5 +1,11 @@
 use super::*;
 
+pub(crate) fn remove_file_async(path: PathBuf) {
+    let _ = std::thread::spawn(move || {
+        let _ = std::fs::remove_file(path);
+    });
+}
+
 pub(crate) fn merge_draft_strings(a: String, b: String) -> String {
     match (a.is_empty(), b.is_empty()) {
         (true, _) => b,

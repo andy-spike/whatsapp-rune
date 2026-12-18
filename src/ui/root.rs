@@ -509,7 +509,7 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
 }
 
 fn step_active_chat(s: &mut AppUiState, delta: isize) {
-    let order = sidebar::visible_chat_indices(s);
+    let order = sidebar::visible_chat_indices_rc(s);
     if order.is_empty() {
         return;
     }
@@ -628,7 +628,7 @@ fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             (digit @ '1'..='9', false) if !s.search.quick_switcher.is_open() => {
                 let n = digit as usize - '1' as usize;
-                let order = sidebar::visible_chat_indices(s);
+                let order = sidebar::visible_chat_indices_rc(s);
                 if let Some(&i) = order.get(n) {
                     let target = s.chat_list.chats[i].id.clone();
                     s.select_chat(target);

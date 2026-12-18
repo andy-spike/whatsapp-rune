@@ -247,6 +247,7 @@ pub struct ChannelsState {
     pub channel_poll_dialog: DialogSlot<ChannelPollDialogState>,
     pub confirm_leave_channel: DialogSlot<ChatId>,
     pub confirm_delete_channel: DialogSlot<ChatId>,
+    pub channel_info_dialog: DialogSlot<ChatId>,
 }
 
 impl Default for ChannelsState {
@@ -263,6 +264,7 @@ impl Default for ChannelsState {
             channel_poll_dialog: DialogSlot::default(),
             confirm_leave_channel: DialogSlot::default(),
             confirm_delete_channel: DialogSlot::default(),
+            channel_info_dialog: DialogSlot::default(),
         }
     }
 }

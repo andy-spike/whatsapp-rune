@@ -69,7 +69,7 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
     let contact = s.contacts.items.get(&UserId::new(chat_id.as_str()));
 
     let mut body = col()
-        .key("info-body")
+        .key(format!("info-body/{chat_id}"))
         .w_full()
         .grow(1.0)
         .shrink()
@@ -194,6 +194,7 @@ pub fn close_info_drawer(s: &mut AppUiState) {
     let _ = s.groups.group_description_editing.step(EditEvent::Stop);
     s.groups.group_description_input = rune::TextEdit::default();
     s.groups.participant_menu.close();
+    s.groups.confirm_remove_participant.close();
     s.groups.confirm_leave_group.close();
     s.groups.add_participants_dialog.close();
 }

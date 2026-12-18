@@ -6,6 +6,11 @@ pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     join_group_overlay(s, t, layer);
     add_participants_overlay(s, t, layer);
     confirm_leave_overlay(s, t, layer);
+    confirm_remove_participant_overlay(s, t, layer);
+}
+
+pub fn close_remove_participant(s: &mut AppUiState) {
+    s.groups.confirm_remove_participant.close();
 }
 
 pub(super) fn create_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
@@ -34,6 +39,13 @@ pub(super) fn create_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
             s.groups.create_group_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.query)
+        })
+        .on_action(|s: &mut AppUiState, _tx| {
+            if let Some(dialog) = s.groups.create_group_dialog.as_mut() {
+                let focused = dialog.query.focused;
+                dialog.query = TextEdit::default();
+                dialog.query.focused = focused;
+            }
         })
         .build(k)
         .key("create-group-search");
@@ -169,6 +181,13 @@ pub(super) fn join_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut 
                 .as_mut()
                 .map(|dialog| &mut dialog.input)
         })
+        .on_action(|s: &mut AppUiState, _tx| {
+            if let Some(dialog) = s.groups.join_group_dialog.as_mut() {
+                let focused = dialog.input.focused;
+                dialog.input = TextEdit::default();
+                dialog.input.focused = focused;
+            }
+        })
         .on_submit(|s: &mut AppUiState, _tx| submit_join_group(s))
         .on_key(|s: &mut AppUiState, key, _tx| match key.key {
             Key::Escape => {
@@ -239,6 +258,13 @@ pub(super) fn add_participants_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
             s.groups.add_participants_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.query)
+        })
+        .on_action(|s: &mut AppUiState, _tx| {
+            if let Some(dialog) = s.groups.add_participants_dialog.as_mut() {
+                let focused = dialog.query.focused;
+                dialog.query = TextEdit::default();
+                dialog.query.focused = focused;
+            }
         })
         .build(k)
         .key("add-participants-search");
@@ -356,6 +382,68 @@ pub(super) fn confirm_leave_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
         .build(k, layer);
 }
 
+pub(super) fn confirm_remove_participant_overlay(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    layer: &mut Vec<El>,
+) {
+    let Some((_, _, name)) = s.groups.confirm_remove_participant.as_ref() else {
+        return;
+    };
+    let k = &t.kit;
+    let body = col().w_full().gap(8.0).child(
+        text(format!("Remove {name} from this group?"))
+            .font(typo::BODY)
+            .color(t.text)
+            .wrap()
+            .w_full(),
+    );
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_remove_participant)
+                .build(k)
+                .key("remove-participant-cancel"),
+        )
+        .child(
+            Button::new("Remove")
+                .variant(ButtonVariant::Danger)
+                .on_press(confirm_remove_participant)
+                .build(k)
+                .key("remove-participant-confirm"),
+        );
+    Dialog::new("remove-participant", "Remove participant")
+        .open(true)
+        .width(400.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(close_remove_participant)
+        .build(k, layer);
+}
+
+fn confirm_remove_participant(s: &mut AppUiState) {
+    let Some((chat, user, _)) = s.groups.confirm_remove_participant.take() else {
+        return;
+    };
+    apply_participant_action(
+        s,
+        &chat,
+        GroupParticipantAction::Remove,
+        std::slice::from_ref(&user),
+    );
+    s.dispatch(UiCommand::UpdateGroupParticipants {
+        chat,
+        action: GroupParticipantAction::Remove,
+        users: vec![user],
+    });
+}
+
 pub(super) fn participant_menu_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     let Some((chat, user)) = s.groups.participant_menu.as_ref() else {
         return;
@@ -430,28 +518,25 @@ pub(super) fn participant_menu_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
                 },
             ));
         }
-        let chat = chat.clone();
-        let user = user.clone();
-        body = body.child(menu_action_row(
-            t,
-            "participant-action-remove",
-            "Remove from group",
-            true,
-            move |s| {
-                s.groups.participant_menu.close();
-                apply_participant_action(
-                    s,
-                    &chat,
-                    GroupParticipantAction::Remove,
-                    std::slice::from_ref(&user),
-                );
-                s.dispatch(UiCommand::UpdateGroupParticipants {
-                    chat: chat.clone(),
-                    action: GroupParticipantAction::Remove,
-                    users: vec![user.clone()],
-                });
-            },
-        ));
+        if !owner {
+            let chat = chat.clone();
+            let user = user.clone();
+            let display_name = user_display_name(s, &user, participant.name.as_deref());
+            body = body.child(menu_action_row(
+                t,
+                "participant-action-remove",
+                "Remove from group",
+                true,
+                move |s| {
+                    s.groups.participant_menu.close();
+                    s.groups.confirm_remove_participant.open((
+                        chat.clone(),
+                        user.clone(),
+                        display_name.clone(),
+                    ));
+                },
+            ));
+        }
     }
     Popover::new("participant-menu")
         .open(true)

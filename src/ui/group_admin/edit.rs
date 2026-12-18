@@ -1,5 +1,15 @@
 use super::*;
 
+const MAX_GROUP_SUBJECT_CHARS: usize = 100;
+
+fn save_group_subject_checked(s: &mut AppUiState) {
+    if s.groups.group_subject_input.text.trim().chars().count() > MAX_GROUP_SUBJECT_CHARS {
+        s.push_toast("Group name must be 100 characters or fewer", true);
+        return;
+    }
+    save_group_subject(s);
+}
+
 pub fn edit_section(
     s: &AppUiState,
     t: &WhatsAppTheme,
@@ -43,7 +53,7 @@ pub fn edit_section(
             .label("Group name")
             .width(None)
             .on_edit_opt(|s: &mut AppUiState| Some(&mut s.groups.group_subject_input))
-            .on_submit(|s: &mut AppUiState, _tx| save_group_subject(s))
+            .on_submit(|s: &mut AppUiState, _tx| save_group_subject_checked(s))
             .build(k)
             .key("group-subject-input");
         let buttons = row()
@@ -65,7 +75,7 @@ pub fn edit_section(
                 Button::new("Save")
                     .variant(ButtonVariant::Submit)
                     .disabled(s.groups.group_subject_input.text.trim().is_empty())
-                    .on_press(save_group_subject)
+                    .on_press(save_group_subject_checked)
                     .build(k)
                     .key("group-subject-save"),
             );

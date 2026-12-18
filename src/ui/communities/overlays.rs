@@ -194,6 +194,13 @@ pub(super) fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
                 .as_mut()
                 .map(|dialog| &mut dialog.query)
         })
+        .on_action(|s: &mut AppUiState, _tx| {
+            if let Some(dialog) = s.communities.create_subgroup_dialog.as_mut() {
+                let focused = dialog.query.focused;
+                dialog.query = rune::TextEdit::default();
+                dialog.query.focused = focused;
+            }
+        })
         .build(k)
         .key("create-subgroup-search");
     let contacts = filtered_contacts(&s.contacts.contact_directory, &dialog.query.text);

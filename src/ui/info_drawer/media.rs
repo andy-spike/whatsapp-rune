@@ -249,7 +249,24 @@ pub(super) fn media_tile(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem, s
                 }
             });
     } else {
-        tile = tile.label(if video { "Video" } else { "Photo" });
+        let chat = msg.chat_id.clone();
+        let message_id = msg.id.clone();
+        tile = tile
+            .role("button")
+            .label(if video {
+                "Download video"
+            } else {
+                "Download photo"
+            })
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover(t.text.alpha(0.12))
+            .press(t.tok.press)
+            .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+                let _ = s.request_media_download(chat.clone(), message_id.clone());
+                crate::ui::chat::jump_to_message(s, tx, &chat, &message_id);
+            });
     }
     tile
 }
@@ -295,6 +312,21 @@ pub(super) fn doc_row(t: &WhatsAppTheme, msg: &MessageItem) -> El {
             .cursor(Cursor::Pointer)
             .hover(t.tok.hover)
             .on_press(move |s: &mut AppUiState| open_external(s, &path));
+    } else {
+        let chat = msg.chat_id.clone();
+        let message_id = msg.id.clone();
+        line = line
+            .role("button")
+            .label(format!("Download {file_name}"))
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+                let _ = s.request_media_download(chat.clone(), message_id.clone());
+                crate::ui::chat::jump_to_message(s, tx, &chat, &message_id);
+            });
     }
     line
 }

@@ -43,6 +43,7 @@ pub use feed::{
 };
 pub use overlays::{
     overlays,
+    close_channel_info,
 };
 pub use sidebar::{
     channels_sidebar_view,

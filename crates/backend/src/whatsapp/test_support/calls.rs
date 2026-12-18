@@ -78,6 +78,52 @@ pub(crate) fn call_history_event(
     )
 }
 
+pub(crate) fn incoming_call_action_event(
+    from: &str,
+    notify: Option<&str>,
+    action: whatsapp_rust::types::call::CallAction,
+    timestamp: i64,
+) -> Event {
+    use whatsapp_rust::types::call::IncomingCall;
+    let from_jid = jid::parse(from).unwrap();
+    let stanza_id = format!("stanza-{}", action.call_id());
+    let incoming = IncomingCall::builder()
+        .from(from_jid)
+        .stanza_id(stanza_id)
+        .maybe_notify(notify.map(str::to_owned))
+        .maybe_timestamp(whatsapp_rust::Timestamp::from_secs(timestamp))
+        .offline(false)
+        .action(action)
+        .build();
+    Event::IncomingCall(Box::new(incoming))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn incoming_offer_event(
+    call_id: &str,
+    from: &str,
+    caller_pn: Option<&str>,
+    notify: Option<&str>,
+    is_video: bool,
+    group_jid: Option<&str>,
+    timestamp: i64,
+) -> Event {
+    use whatsapp_rust::types::call::CallAction;
+    let from_jid = jid::parse(from).unwrap();
+    let action = CallAction::Offer {
+        call_id: call_id.to_owned(),
+        call_creator: from_jid,
+        caller_pn: caller_pn.map(|raw| jid::parse(raw).unwrap()),
+        caller_country_code: None,
+        device_class: None,
+        joinable: false,
+        is_video,
+        audio: Vec::new(),
+        group_jid: group_jid.map(|raw| jid::parse(raw).unwrap()),
+    };
+    incoming_call_action_event(from, notify, action, timestamp)
+}
+
 pub(crate) fn incoming_call_event(
     call_id: &str,
     from: &str,
@@ -86,26 +132,47 @@ pub(crate) fn incoming_call_event(
     group_jid: Option<&str>,
     timestamp: i64,
 ) -> Event {
-    use whatsapp_rust::types::call::{CallAction, IncomingCall};
-    let from_jid = jid::parse(from).unwrap();
-    let action = CallAction::Offer {
-        call_id: call_id.to_owned(),
-        call_creator: from_jid.clone(),
-        caller_pn: None,
-        caller_country_code: None,
-        device_class: None,
-        joinable: false,
-        is_video,
-        audio: Vec::new(),
-        group_jid: group_jid.map(|raw| jid::parse(raw).unwrap()),
-    };
-    let incoming = IncomingCall::builder()
-        .from(from_jid)
-        .stanza_id(format!("stanza-{call_id}"))
-        .maybe_notify(notify.map(str::to_owned))
-        .maybe_timestamp(whatsapp_rust::Timestamp::from_secs(timestamp))
-        .offline(false)
-        .action(action)
-        .build();
-    Event::IncomingCall(Box::new(incoming))
+    incoming_offer_event(call_id, from, None, notify, is_video, group_jid, timestamp)
+}
+
+pub(crate) fn call_terminate_event(
+    call_id: &str,
+    from: &str,
+    reason: Option<&str>,
+    timestamp: i64,
+) -> Event {
+    use whatsapp_rust::types::call::CallAction;
+    let call_creator = jid::parse(from).unwrap();
+    incoming_call_action_event(
+        from,
+        None,
+        CallAction::Terminate {
+            call_id: call_id.to_owned(),
+            call_creator,
+            reason: reason.map(str::to_owned),
+            duration: None,
+            audio_duration: None,
+        },
+        timestamp,
+    )
+}
+
+pub(crate) fn call_reject_event(
+    call_id: &str,
+    from: &str,
+    reason: Option<&str>,
+    timestamp: i64,
+) -> Event {
+    use whatsapp_rust::types::call::CallAction;
+    let call_creator = jid::parse(from).unwrap();
+    incoming_call_action_event(
+        from,
+        None,
+        CallAction::Reject {
+            call_id: call_id.to_owned(),
+            call_creator,
+            reason: reason.map(str::to_owned),
+        },
+        timestamp,
+    )
 }

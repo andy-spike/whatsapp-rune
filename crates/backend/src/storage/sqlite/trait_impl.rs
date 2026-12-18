@@ -400,6 +400,12 @@ impl ChatStore for SqliteChatStore {
     fn list_call_logs(&self, limit: usize) -> Result<Vec<CallRecord>> {
         super::calls::list_call_logs(self, limit)
     }
+    fn get_call_log(&self, call_id: &str) -> Result<Option<CallRecord>> {
+        super::calls::get_call_log(self, call_id)
+    }
+    fn expire_stale_ongoing_calls(&self, older_than_ts: i64) -> Result<usize> {
+        super::calls::expire_stale_ongoing_calls(self, older_than_ts)
+    }
     fn delete_call_log(&self, call_id: &str) -> Result<bool> {
         super::calls::delete_call_log(self, call_id)
     }

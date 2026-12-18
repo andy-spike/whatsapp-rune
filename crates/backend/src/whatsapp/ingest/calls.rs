@@ -56,22 +56,73 @@ pub fn incoming_meta(core: &Core, incoming: &IncomingCall) -> IncomingMeta {
     }
 }
 
+pub fn is_raw_lid_text(jid: &str, text: &str) -> bool {
+    if !jid.ends_with("@lid") {
+        return false;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let local = jid
+        .strip_suffix("@lid")
+        .unwrap_or(jid)
+        .split(':')
+        .next()
+        .unwrap_or("");
+    trimmed == local || trimmed.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 pub fn incoming_caller_name(core: &Core, caller: &UserId, notify: Option<&str>) -> String {
-    if let Some(contact) = core.contact(caller.as_str()) {
-        let name = contact.display_name();
-        if !name.trim().is_empty() {
-            return name;
+    let canonical = core.canonical_str(caller.as_str());
+    let raw_lid =
+        |text: &str| is_raw_lid_text(&canonical, text) || is_raw_lid_text(caller.as_str(), text);
+    let contact = core.contact(&canonical).or_else(|| {
+        (canonical != caller.as_str())
+            .then(|| core.contact(caller.as_str()))
+            .flatten()
+    });
+    if let Some(contact) = contact {
+        if let Some(name) = contact
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && !raw_lid(name))
+        {
+            return name.to_owned();
+        }
+        if let Some(push_name) = contact
+            .push_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && !raw_lid(name))
+        {
+            return push_name.to_owned();
         }
     }
-    if let Some(name) = notify.map(str::trim).filter(|name| !name.is_empty()) {
+    if let Some(name) = notify
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !raw_lid(name))
+    {
         return name.to_owned();
     }
-    let name = core.name_of(caller.as_str());
-    if name.trim().is_empty() {
-        "Unknown caller".to_owned()
-    } else {
-        name
+    let chat = core
+        .get_chat(&ChatId::new(&canonical))
+        .or_else(|| {
+            (canonical != caller.as_str())
+                .then(|| core.get_chat(&ChatId::new(caller.as_str())))
+                .flatten()
+        });
+    if let Some(chat) = chat {
+        let title = chat.title.trim();
+        if !title.is_empty() && !raw_lid(title) {
+            return title.to_owned();
+        }
     }
+    if let Some(phone) = jid::phone_of(&canonical) {
+        return format!("+{phone}");
+    }
+    "Unknown caller".to_owned()
 }
 
 pub fn caller_avatar_path(core: &Core, caller: &UserId) -> Option<PathBuf> {
@@ -116,26 +167,24 @@ pub fn call_display_name(
     chat_id: Option<&ChatId>,
     peer_id: &UserId,
 ) -> String {
-    if is_group && let Some(chat_id) = chat_id {
-        if let Some(group) = core.get_group(chat_id) {
-            let subject = group.subject.trim();
-            if !subject.is_empty() {
-                return subject.to_owned();
+    if is_group {
+        if let Some(chat_id) = chat_id {
+            if let Some(group) = core.get_group(chat_id) {
+                let subject = group.subject.trim();
+                if !subject.is_empty() {
+                    return subject.to_owned();
+                }
+            }
+            if let Some(chat) = core.get_chat(chat_id) {
+                let title = chat.title.trim();
+                if !title.is_empty() {
+                    return title.to_owned();
+                }
             }
         }
-        if let Some(chat) = core.get_chat(chat_id) {
-            let title = chat.title.trim();
-            if !title.is_empty() {
-                return title.to_owned();
-            }
-        }
+        return "Group call".to_owned();
     }
-    let name = core.name_of(peer_id.as_str());
-    if name.trim().is_empty() {
-        "Unknown".to_owned()
-    } else {
-        name
-    }
+    incoming_caller_name(core, peer_id, None)
 }
 
 pub fn call_participants(core: &Core, record: &wa::CallLogRecord) -> Vec<UserId> {
@@ -263,9 +312,7 @@ pub fn call_record_from_proto(
 }
 
 pub fn stored_call_log(core: &Core, call_id: &str) -> Option<CallRecord> {
-    core.checked(core.store.list_call_logs(usize::MAX))?
-        .into_iter()
-        .find(|record| record.call_id == call_id)
+    core.checked(core.store.get_call_log(call_id)).flatten()
 }
 
 pub fn live_call_record(

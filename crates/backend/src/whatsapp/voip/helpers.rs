@@ -43,11 +43,23 @@ pub(super) fn is_video_call_link(input: &str) -> bool {
 pub(super) fn chat_title_opt(core: &Core, chat: &ChatId) -> Option<String> {
     core.get_chat(chat)
         .map(|summary| summary.title)
-        .filter(|title| !title.trim().is_empty())
+        .filter(|title| {
+            !title.trim().is_empty()
+                && !crate::whatsapp::ingest::is_raw_lid_text(chat.as_str(), title)
+        })
 }
 
 pub(super) fn chat_title(core: &Core, chat: &ChatId) -> String {
-    chat_title_opt(core, chat).unwrap_or_else(|| jid::fallback_name(chat.as_str()))
+    let canonical = ChatId::new(core.canonical_str(chat.as_str()));
+    if let Some(title) =
+        chat_title_opt(core, chat).or_else(|| chat_title_opt(core, &canonical))
+    {
+        return title;
+    }
+    if jid::kind_of(canonical.as_str()) == ChatKind::Group {
+        return "Group".to_owned();
+    }
+    crate::whatsapp::ingest::incoming_caller_name(core, &UserId::new(canonical.as_str()), None)
 }
 
 pub(super) fn participant_name(core: &Core, user_id: &UserId) -> String {
@@ -55,10 +67,11 @@ pub(super) fn participant_name(core: &Core, user_id: &UserId) -> String {
     if core.own().is(id) {
         return "You".to_owned();
     }
-    core.contact(id)
-        .map(|contact| contact.display_name())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| core.name_of(id))
+    let canonical = core.canonical_str(id);
+    if core.own().is(&canonical) {
+        return "You".to_owned();
+    }
+    crate::whatsapp::ingest::incoming_caller_name(core, user_id, None)
 }
 
 pub(super) fn map_participants(
@@ -115,7 +128,7 @@ pub(super) fn incoming_metadata(
     core: &Core,
     incoming: &IncomingCall,
 ) -> (String, bool, bool, Option<ChatId>, String) {
-    let (call_id, is_video, group_jid, caller_pn) = match &incoming.action {
+    let (call_id, is_video, group_jid, caller_pn, action_is_group) = match &incoming.action {
         CallAction::Offer {
             call_id,
             is_video,
@@ -127,8 +140,21 @@ pub(super) fn incoming_metadata(
             *is_video,
             group_jid.clone(),
             caller_pn.clone(),
+            group_jid.is_some(),
         ),
-        _ => (incoming.action.call_id().to_owned(), false, None, None),
+        CallAction::OfferNotice {
+            call_id,
+            is_video,
+            is_group,
+            ..
+        } => (call_id.clone(), *is_video, None, None, *is_group),
+        _ => (
+            incoming.action.call_id().to_owned(),
+            false,
+            None,
+            None,
+            false,
+        ),
     };
     let group_jid = group_jid.or_else(|| {
         incoming
@@ -136,13 +162,14 @@ pub(super) fn incoming_metadata(
             .as_ref()
             .and_then(|group| group.group_jid.clone())
     });
-    let is_group = incoming.group.is_some() || group_jid.is_some();
-    let peer_chat = if let Some(group) = group_jid.as_ref() {
-        Some(ChatId::new(core.canonical(group, None)))
+    let is_group = action_is_group || incoming.group.is_some() || group_jid.is_some();
+    let caller = UserId::new(core.canonical(&incoming.from, caller_pn.as_ref()));
+    let peer_chat = if is_group {
+        group_jid
+            .as_ref()
+            .map(|group| ChatId::new(core.canonical(group, None)))
     } else {
-        Some(ChatId::new(
-            core.canonical(&incoming.from, caller_pn.as_ref()),
-        ))
+        Some(ChatId::new(caller.as_str()))
     };
     let title = if is_group {
         peer_chat
@@ -150,18 +177,11 @@ pub(super) fn incoming_metadata(
             .and_then(|chat| chat_title_opt(core, chat))
             .unwrap_or_else(|| "Group call".to_owned())
     } else {
-        incoming
-            .notify
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                peer_chat
-                    .as_ref()
-                    .map(|chat| core.name_of(chat.as_str()))
-                    .unwrap_or_else(|| "Unknown".to_owned())
-            })
+        crate::whatsapp::ingest::incoming_caller_name(
+            core,
+            &caller,
+            incoming.notify.as_deref(),
+        )
     };
     (call_id, is_video, is_group, peer_chat, title)
 }

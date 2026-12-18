@@ -133,6 +133,13 @@ impl Core {
         lock(&self.incoming_calls).remove(call_id)
     }
 
+    pub fn take_all_incoming_calls(&self) -> Vec<String> {
+        let mut pending = lock(&self.incoming_calls);
+        let call_ids: Vec<String> = pending.keys().cloned().collect();
+        pending.clear();
+        call_ids
+    }
+
     pub fn set_settings(&self, settings: AppSettings) {
         if self.checked(self.store.save_settings(&settings)).is_some() {
             *lock(&self.settings) = settings;

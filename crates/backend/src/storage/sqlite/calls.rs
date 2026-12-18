@@ -56,6 +56,33 @@ pub(super) fn list_call_logs(store: &SqliteChatStore, limit: usize) -> Result<Ve
     )
 }
 
+pub(super) fn get_call_log(
+    store: &SqliteChatStore,
+    call_id: &str,
+) -> Result<Option<CallRecord>> {
+    let rows = query_rows(
+        &store.read_conn(),
+        "SELECT call_id, peer_id, peer_name, chat_id, direction, is_video, is_group,
+                outcome, started_at, duration_secs, participants_json
+         FROM call_logs
+         WHERE call_id = ?1",
+        [call_id],
+        call_log_from_row,
+    )?;
+    Ok(rows.into_iter().next())
+}
+
+pub(super) fn expire_stale_ongoing_calls(
+    store: &SqliteChatStore,
+    older_than_ts: i64,
+) -> Result<usize> {
+    let updated = store.conn().execute(
+        "UPDATE call_logs SET outcome = 'missed' WHERE outcome = 'ongoing' AND started_at < ?1",
+        [older_than_ts],
+    )?;
+    Ok(updated)
+}
+
 pub(super) fn delete_call_log(store: &SqliteChatStore, call_id: &str) -> Result<bool> {
     let removed = store
         .conn()
@@ -169,5 +196,36 @@ mod tests {
         store.upsert_call_log(&newest).unwrap();
         store.clear_account_data().unwrap();
         assert!(store.list_call_logs(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn call_logs_get_single_and_expire_stale_ongoing() {
+        let store = store();
+        let mut stale = call_record("stale", "ana@s.whatsapp.net", 100);
+        stale.outcome = CallOutcome::Ongoing;
+        let mut fresh = call_record("fresh", "bob@s.whatsapp.net", 500);
+        fresh.outcome = CallOutcome::Ongoing;
+        let done = call_record("done", "mia@s.whatsapp.net", 50);
+        for record in [&stale, &fresh, &done] {
+            store.upsert_call_log(record).unwrap();
+        }
+        assert_eq!(
+            store.get_call_log("stale").unwrap().unwrap().call_id,
+            "stale"
+        );
+        assert!(store.get_call_log("missing").unwrap().is_none());
+        assert_eq!(store.expire_stale_ongoing_calls(200).unwrap(), 1);
+        assert_eq!(
+            store.get_call_log("stale").unwrap().unwrap().outcome,
+            CallOutcome::Missed
+        );
+        assert_eq!(
+            store.get_call_log("fresh").unwrap().unwrap().outcome,
+            CallOutcome::Ongoing
+        );
+        assert_eq!(
+            store.get_call_log("done").unwrap().unwrap().outcome,
+            CallOutcome::Connected
+        );
     }
 }

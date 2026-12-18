@@ -1,6 +1,6 @@
 use super::*;
 use crate::whatsapp::test_support::*;
-use crate::whatsapp::{actions, ingest};
+use crate::whatsapp::{actions, ingest, jid};
 
 #[tokio::test]
 async fn call_actions_decline_silence_delete_clear_and_resolve_names() {
@@ -97,4 +97,69 @@ async fn call_actions_decline_silence_delete_clear_and_resolve_names() {
         event,
         BackendEvent::CallLogsLoaded(list) if list.is_empty()
     )));
+}
+
+#[test]
+fn resolved_call_record_canonicalizes_lid_and_replaces_raw_digits() {
+    const LID: &str = "123456789012345@lid";
+    const OTHER_LID: &str = "10000000000002@lid";
+    const RAW_DIGITS: &str = "100000000000001";
+    let rig = Rig::new();
+    let record = CallRecord {
+        call_id: "lid-upgrade".into(),
+        peer_id: UserId::new(LID),
+        peer_name: "123456789012345".into(),
+        chat_id: Some(ChatId::new(LID)),
+        direction: CallDirection::Incoming,
+        is_video: false,
+        is_group: false,
+        outcome: CallOutcome::Missed,
+        started_at: 1_700_060_000,
+        duration_secs: None,
+        participants: vec![UserId::new(LID)],
+    };
+    let unresolved = actions::resolved_call_record(&rig.core, record.clone());
+    assert_eq!(unresolved.peer_name, "Unknown caller");
+    let raw_named = CallRecord {
+        call_id: "lid-raw".into(),
+        peer_id: UserId::new(OTHER_LID),
+        peer_name: RAW_DIGITS.into(),
+        chat_id: Some(ChatId::new(OTHER_LID)),
+        direction: CallDirection::Incoming,
+        is_video: false,
+        is_group: false,
+        outcome: CallOutcome::Missed,
+        started_at: 1_700_060_010,
+        duration_secs: None,
+        participants: vec![UserId::new(OTHER_LID)],
+    };
+    let resolved_raw = actions::resolved_call_record(&rig.core, raw_named);
+    assert_eq!(resolved_raw.peer_name, "Unknown caller");
+
+    rig.store.upsert_call_log(&record).unwrap();
+    rig.core.update_contact(LID, Some("Lid Contact"), None);
+    let contact_resolved = actions::resolved_call_record(&rig.core, record.clone());
+    assert_eq!(contact_resolved.peer_name, "Lid Contact");
+
+    rig.core.update_contact(ANA, Some("Ana Lovelace"), None);
+    rig.core
+        .learn(&jid::parse(LID).unwrap(), &jid::parse(ANA).unwrap());
+    rig.events();
+    actions::load_call_logs(&rig.core);
+    let events = rig.events();
+    let loaded = events
+        .into_iter()
+        .find_map(|event| match event {
+            BackendEvent::CallLogsLoaded(records) => Some(records),
+            _ => None,
+        })
+        .expect("loaded call logs");
+    let upgraded = loaded
+        .iter()
+        .find(|entry| entry.call_id == "lid-upgrade")
+        .expect("upgraded call log");
+    assert_eq!(upgraded.peer_id, UserId::new(ANA));
+    assert_eq!(upgraded.chat_id, Some(ChatId::new(ANA)));
+    assert_eq!(upgraded.participants, vec![UserId::new(ANA)]);
+    assert_eq!(upgraded.peer_name, "Ana Lovelace");
 }

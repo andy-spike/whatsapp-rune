@@ -36,10 +36,11 @@ pub fn identity_color(t: &WhatsAppTheme, id: &str) -> Color {
         20.0, 48.0, 85.0, 140.0, 175.0, 205.0, 240.0, 275.0, 310.0, 340.0,
     ];
     let hue = HUES[(fnv1a(id) % HUES.len() as u64) as usize];
-    if t.dark {
-        oklch(0.78, 0.12, hue)
-    } else {
-        oklch(0.50, 0.15, hue)
+    match (t.dark, t.increase_contrast) {
+        (true, true) => oklch(0.92, 0.08, hue),
+        (true, false) => oklch(0.85, 0.11, hue),
+        (false, true) => oklch(0.34, 0.15, hue),
+        (false, false) => oklch(0.44, 0.15, hue),
     }
 }
 
@@ -221,6 +222,8 @@ pub(crate) fn row_surface(t: &WhatsAppTheme, selected: bool) -> (Color, Color) {
 
 const TOGGLE_W: f32 = 36.0;
 const TOGGLE_H: f32 = 20.0;
+const TOGGLE_HIT_W: f32 = 40.0;
+const TOGGLE_HIT_H: f32 = 24.0;
 const TOGGLE_KNOB: f32 = 14.0;
 
 type ToggleAction = Rc<dyn Fn(&mut AppUiState)>;
@@ -262,12 +265,6 @@ impl Toggle {
             .radius(TOGGLE_H / 2.0)
             .fill(track)
             .opacity(if self.disabled { 0.4 } else { 1.0 })
-            .cursor(if self.disabled {
-                Cursor::Default
-            } else {
-                Cursor::Pointer
-            })
-            .focus_ring(2.0, 2.0, t.accent)
             .child(
                 el().key("knob")
                     .size(TOGGLE_KNOB, TOGGLE_KNOB)
@@ -275,7 +272,19 @@ impl Toggle {
                     .absolute(x, inset)
                     .fill(knob),
             );
-        let mut switch = headless::Switch::new(self.on, visual)
+        let ring = if t.increase_contrast { 3.0 } else { 2.0 };
+        let root = el()
+            .size(TOGGLE_HIT_W, TOGGLE_HIT_H)
+            .radius(TOGGLE_HIT_H / 2.0)
+            .center()
+            .cursor(if self.disabled {
+                Cursor::Default
+            } else {
+                Cursor::Pointer
+            })
+            .focus_ring(ring, 2.0, t.accent)
+            .child(visual);
+        let mut switch = headless::Switch::new(self.on, root)
             .label(label)
             .disabled(self.disabled);
         if let Some(action) = self.action {

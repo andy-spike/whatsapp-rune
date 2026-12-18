@@ -1,4 +1,4 @@
-use rune::{Color, Cx, El, TextStyle, col, el, icon, oklch, row, text};
+use rune::{Color, Cx, El, TextEdit, TextStyle, col, el, icon, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, Spinner, TextInput, glyphs};
 
 use crate::domain::{AuthPrompt, ConnectionState};
@@ -277,6 +277,41 @@ pub fn normalize_phone(input: &str) -> String {
     input.chars().filter(char::is_ascii_digit).take(15).collect()
 }
 
+pub fn sanitize_phone_input(input: &str) -> String {
+    let mut out = String::new();
+    let mut digits = 0usize;
+    let mut separator = false;
+    for ch in input.chars() {
+        match ch {
+            '+' => {
+                if out.is_empty() {
+                    out.push('+');
+                }
+            }
+            '0'..='9' => {
+                out.push(ch);
+                digits += 1;
+                separator = false;
+            }
+            ' ' | '-' if digits > 0 && !separator => {
+                out.push(ch);
+                separator = true;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn sanitize_phone_state(s: &mut AppUiState) {
+    let clean = sanitize_phone_input(&s.session.phone_input.text);
+    if clean != s.session.phone_input.text {
+        let focused = s.session.phone_input.focused;
+        s.session.phone_input = TextEdit::new(clean);
+        s.session.phone_input.focused = focused;
+    }
+}
+
 fn submit_phone(s: &mut AppUiState) {
     s.session_step(SessionEvent::SubmitPhone);
 }
@@ -334,6 +369,7 @@ fn phone_entry_panel(s: &AppUiState, auth: &AuthPrompt, t: &WhatsAppTheme) -> El
         .invalid(matches!(auth, AuthPrompt::Error(_)))
         .on_edit(|s: &mut AppUiState| &mut s.session.phone_input)
         .on_change(|s: &mut AppUiState, _tx| {
+            sanitize_phone_state(s);
             s.session_step(SessionEvent::PhoneInputEdited);
         })
         .on_submit(|s: &mut AppUiState, _tx| submit_phone(s))

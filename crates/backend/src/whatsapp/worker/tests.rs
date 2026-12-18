@@ -6,6 +6,11 @@ pub(super) fn device_props_advertise_full_sync_and_on_demand_history() {
     let props = device_props();
     assert_eq!(props.platform_type, Some(PlatformType::UWP));
     assert_eq!(props.require_full_sync, Some(true));
+    let os = props.os.expect("device props os");
+    assert!(
+        whatsapp_rust::pair_code::CompanionOs::classify(&os).is_some(),
+        "device props os must be a recognized OS label, got {os}"
+    );
     let config = props.history_sync_config.expect("history sync config");
     assert_eq!(config.full_sync_days_limit, Some(365));
     assert_eq!(config.on_demand_ready, Some(true));

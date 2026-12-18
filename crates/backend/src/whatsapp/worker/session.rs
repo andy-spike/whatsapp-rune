@@ -1,4 +1,5 @@
 use super::*;
+use whatsapp_rust::pair_code::CompanionOs;
 
 pub(super) struct Session {
     pub(super) client: Arc<Client>,
@@ -11,8 +12,20 @@ pub(super) struct Session {
     pub(super) replay: SessionReplay,
 }
 
+fn platform_os() -> &'static str {
+    let os = match std::env::consts::OS {
+        "macos" => CompanionOs::MacOs,
+        "windows" => CompanionOs::Windows,
+        "android" => CompanionOs::Android,
+        "ios" => CompanionOs::Ios,
+        _ => CompanionOs::Linux,
+    };
+    os.wire_str()
+}
+
 pub(super) fn device_props() -> DevicePropsOverride {
     DevicePropsOverride::new()
+        .with_os(platform_os())
         .with_platform_type(PlatformType::UWP)
         .with_require_full_sync(true)
         .with_history_sync_config(

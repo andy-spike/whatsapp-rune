@@ -1,4 +1,4 @@
-use rune::{Cursor, El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
+use rune::{Color, Cursor, El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, SegmentedControl, TextInput};
 
 use crate::domain::TextStatusDuration;
@@ -98,8 +98,22 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
     let avatar_id = s.session.own_user_id
         .as_ref()
         .map_or("own-profile", |id| id.as_str());
-    let avatar = photo_avatar(s, t, avatar_id, &initials, avatar_path, 96.0, 2.0)
-        .key("profile-avatar");
+    let avatar = el()
+        .key("profile-avatar")
+        .role("button")
+        .label("Change profile photo")
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .radius(54.0)
+        .padding(4.0)
+        .border(2.0, Color::TRANSPARENT)
+        .hover(t.tok.hover)
+        .hover_border(t.accent.alpha(0.55))
+        .press(t.tok.press)
+        .focus_ring(2.0, 2.0, t.accent)
+        .on_press(|_s: &mut AppUiState, tx: &mut Tx| open_avatar_picker(tx))
+        .child(photo_avatar(s, t, avatar_id, &initials, avatar_path, 96.0, 2.0));
     let has_photo = avatar_path.is_some();
 
     let identity = col()
@@ -139,6 +153,10 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         .on_edit(|s: &mut AppUiState| &mut s.profile.own_profile_name_input)
         .on_change(|s: &mut AppUiState, _tx| s.mark_own_profile_dirty())
         .on_submit(|s: &mut AppUiState, _tx| s.submit_own_profile_name())
+        .on_action(|s: &mut AppUiState, _tx| {
+            s.profile.own_profile_name_input = TextEdit::default();
+            s.mark_own_profile_dirty();
+        })
         .build(k)
         .key("profile-name-input");
     let name_section = col()
@@ -174,6 +192,10 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         .on_edit(|s: &mut AppUiState| &mut s.profile.own_profile_about_input)
         .on_change(|s: &mut AppUiState, _tx| s.mark_own_profile_dirty())
         .on_submit(|s: &mut AppUiState, _tx| s.submit_own_text_status())
+        .on_action(|s: &mut AppUiState, _tx| {
+            s.profile.own_profile_about_input = TextEdit::default();
+            s.mark_own_profile_dirty();
+        })
         .build(k)
         .key("profile-about-input");
     let emoji_input = TextInput::new(&s.profile.own_profile_emoji_input)
@@ -184,6 +206,10 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         .on_edit(|s: &mut AppUiState| &mut s.profile.own_profile_emoji_input)
         .on_change(|s: &mut AppUiState, _tx| s.mark_own_profile_dirty())
         .on_submit(|s: &mut AppUiState, _tx| s.submit_own_text_status())
+        .on_action(|s: &mut AppUiState, _tx| {
+            s.profile.own_profile_emoji_input = TextEdit::default();
+            s.mark_own_profile_dirty();
+        })
         .build(k)
         .key("profile-emoji-input");
     let mut emojis = row().w_full().gap(6.0).center_y().child(emoji_input);

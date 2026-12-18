@@ -84,7 +84,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
 
     Dialog::new("settings", "Settings")
         .open(true)
-        .width(520.0)
+        .width(600.0)
         .fit()
         .body_padded(true)
         .body_scrollable(true)

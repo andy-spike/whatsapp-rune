@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let autodl = s.settings.auto_download_images;
     let dir_label = s
         .settings
         .download_dir
@@ -44,7 +45,7 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
             "set-autodl",
             "Auto-download media",
             Some("Download media automatically as it arrives or scrolls into view"),
-            Toggle::new(s.settings.auto_download_images).on_toggle(|s: &mut AppUiState| {
+            Toggle::new(autodl).on_toggle(|s: &mut AppUiState| {
                 update_settings(s, |st| st.auto_download_images = !st.auto_download_images)
             }),
         ))
@@ -53,56 +54,60 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
             "set-autodl-photos",
             "Photos",
             Some("Download photos automatically"),
-            Toggle::new(s.settings.auto_download_photos).on_toggle(|s: &mut AppUiState| {
-                update_settings(s, |st| {
-                    st.auto_download_photos = !st.auto_download_photos;
-                    if st.auto_download_photos {
-                        st.auto_download_images = true;
+            Toggle::new(autodl && s.settings.auto_download_photos)
+                .disabled(!autodl)
+                .on_toggle(|s: &mut AppUiState| {
+                    if s.settings.auto_download_images {
+                        update_settings(s, |st| {
+                            st.auto_download_photos = !st.auto_download_photos;
+                        });
                     }
-                });
-            }),
+                }),
         ))
         .child(setting_row(
             t,
             "set-autodl-audio",
             "Voice messages & audio",
             Some("Download voice notes and audio files automatically"),
-            Toggle::new(s.settings.auto_download_audio).on_toggle(|s: &mut AppUiState| {
-                update_settings(s, |st| {
-                    st.auto_download_audio = !st.auto_download_audio;
-                    if st.auto_download_audio {
-                        st.auto_download_images = true;
+            Toggle::new(autodl && s.settings.auto_download_audio)
+                .disabled(!autodl)
+                .on_toggle(|s: &mut AppUiState| {
+                    if s.settings.auto_download_images {
+                        update_settings(s, |st| {
+                            st.auto_download_audio = !st.auto_download_audio;
+                        });
                     }
-                });
-            }),
+                }),
         ))
         .child(setting_row(
             t,
             "set-autodl-videos",
             "Videos & GIFs",
             Some("Download videos and GIFs automatically"),
-            Toggle::new(s.settings.auto_download_videos).on_toggle(|s: &mut AppUiState| {
-                update_settings(s, |st| {
-                    st.auto_download_videos = !st.auto_download_videos;
-                    if st.auto_download_videos {
-                        st.auto_download_images = true;
+            Toggle::new(autodl && s.settings.auto_download_videos)
+                .disabled(!autodl)
+                .on_toggle(|s: &mut AppUiState| {
+                    if s.settings.auto_download_images {
+                        update_settings(s, |st| {
+                            st.auto_download_videos = !st.auto_download_videos;
+                        });
                     }
-                });
-            }),
+                }),
         ))
         .child(setting_row(
             t,
             "set-autodl-docs",
             "Documents",
             Some("Download documents automatically"),
-            Toggle::new(s.settings.auto_download_documents).on_toggle(|s: &mut AppUiState| {
-                update_settings(s, |st| {
-                    st.auto_download_documents = !st.auto_download_documents;
-                    if st.auto_download_documents {
-                        st.auto_download_images = true;
+            Toggle::new(autodl && s.settings.auto_download_documents)
+                .disabled(!autodl)
+                .on_toggle(|s: &mut AppUiState| {
+                    if s.settings.auto_download_images {
+                        update_settings(s, |st| {
+                            st.auto_download_documents = !st.auto_download_documents;
+                        });
                     }
-                });
-            }),
+                }),
         ))
         .child(
             row()

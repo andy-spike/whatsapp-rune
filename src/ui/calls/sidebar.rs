@@ -1,4 +1,61 @@
+use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use rune::{GrowthSpec, memo};
+
 use super::*;
+
+fn filtered_call_indices(s: &AppUiState) -> Vec<usize> {
+    let mut indices: Vec<usize> = s
+        .calls
+        .records
+        .iter()
+        .enumerate()
+        .filter(|(_, call)| s.calls.call_filter.matches(call))
+        .map(|(index, _)| index)
+        .collect();
+    indices.sort_by(|&a, &b| {
+        let a = &s.calls.records[a];
+        let b = &s.calls.records[b];
+        b.started_at
+            .cmp(&a.started_at)
+            .then_with(|| a.call_id.cmp(&b.call_id))
+    });
+    indices
+}
+
+fn call_row_version(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    record: &CallRecord,
+    scale: f32,
+    now: i64,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    record.call_id.hash(&mut hasher);
+    record.peer_id.as_str().hash(&mut hasher);
+    record.peer_name.hash(&mut hasher);
+    record.chat_id.hash(&mut hasher);
+    record.direction.hash(&mut hasher);
+    record.is_video.hash(&mut hasher);
+    record.is_group.hash(&mut hasher);
+    record.outcome.hash(&mut hasher);
+    record.started_at.hash(&mut hasher);
+    record.duration_secs.hash(&mut hasher);
+    s.calls
+        .selected
+        .is_selected(record.call_id.as_str())
+        .hash(&mut hasher);
+    call_avatar_path(s, record).hash(&mut hasher);
+    t.dark.hash(&mut hasher);
+    t.increase_contrast.hash(&mut hasher);
+    scale.to_bits().hash(&mut hasher);
+    s.runtime.image_cache.is_some().hash(&mut hasher);
+    (now / 60).hash(&mut hasher);
+    hasher.finish()
+}
 
 pub(super) fn filter_pill(t: &WhatsAppTheme, filter: CallFilter, active: bool) -> El {
     el().key(format!(
@@ -38,7 +95,13 @@ pub(super) fn filter_pill(t: &WhatsAppTheme, filter: CallFilter, active: bool) -
     )
 }
 
-pub(super) fn call_row(s: &AppUiState, t: &WhatsAppTheme, record: &CallRecord, scale: f32) -> El {
+pub(super) fn call_row(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    record: &CallRecord,
+    scale: f32,
+    now: i64,
+) -> El {
     let selected = s.calls.selected.is_selected(record.call_id.as_str());
     let name = call_name(record);
     let initials = initials_of(&name);
@@ -46,7 +109,6 @@ pub(super) fn call_row(s: &AppUiState, t: &WhatsAppTheme, record: &CallRecord, s
     let avatar_id = record.chat_target();
     let call_id = record.call_id.clone();
     let name_for_label = name.clone();
-    let now = now_ts();
     let timestamp = relative_time(record.started_at, now);
     let status_color = call_status_color(t, record);
     let status_label = call_status_label(record);
@@ -223,20 +285,68 @@ pub fn calls_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiSt
             empty_sidebar(t, "Loading calls…", "Your call history will appear here.")
         }
     } else {
-        let calls = s.filtered_calls();
+        let calls = filtered_call_indices(s);
         if calls.is_empty() {
             empty_sidebar(t, "No missed calls", "You are all caught up.")
         } else {
-            let mut list = col().key("calls-list").w_full().py(4.0);
-            for call in calls {
-                list = list.child(call_row(s, t, call, scale));
+            let call_count = calls.len();
+            let mut version_hasher = DefaultHasher::new();
+            call_count.hash(&mut version_hasher);
+            (s.calls.call_filter == CallFilter::Missed).hash(&mut version_hasher);
+            for &index in &calls {
+                if let Some(record) = s.calls.records.get(index) {
+                    record.call_id.hash(&mut version_hasher);
+                }
             }
+            let version = version_hasher.finish();
+            let calls = Rc::new(calls);
+            let key_calls = Rc::clone(&calls);
+            let build_calls = calls;
+            let theme: &'static WhatsAppTheme =
+                WhatsAppTheme::cached_with_prefs(t.dark, t.increase_contrast);
+            let now = now_ts();
             col()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(list)
+                .child(
+                    col()
+                        .key("calls-list")
+                        .w_full()
+                        .py(4.0)
+                        .growth(GrowthSpec::default())
+                        .virtual_rows_version(version)
+                        .virtual_rows(
+                            call_count,
+                            60.0,
+                            move |s: &AppUiState, index| -> Cow<'_, str> {
+                                match key_calls
+                                    .get(index)
+                                    .and_then(|&record_index| s.calls.records.get(record_index))
+                                {
+                                    Some(record) => {
+                                        Cow::Owned(format!("call-row-{}", record.call_id))
+                                    }
+                                    None => Cow::Owned(format!("call-row-missing-{index}")),
+                                }
+                            },
+                            move |s: &AppUiState, index| match build_calls
+                                .get(index)
+                                .and_then(|&record_index| s.calls.records.get(record_index))
+                            {
+                                Some(record) => {
+                                    let row_key = format!("call-row-{}", record.call_id);
+                                    let row_version =
+                                        call_row_version(s, theme, record, scale, now);
+                                    memo(row_key, row_version, || {
+                                        call_row(s, theme, record, scale, now)
+                                    })
+                                }
+                                None => el().h(60.0),
+                            },
+                        ),
+                )
                 .scroll_bar(k)
         }
     };

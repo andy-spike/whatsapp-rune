@@ -68,7 +68,7 @@ pub(super) fn context_menu_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
 
 fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
     let mut items = Vec::new();
-    if let Some(c) = s.chat_list.chats.iter().find(|c| &c.id == chat) {
+    if let Some(c) = s.chat_by_id(chat) {
         let id = chat.clone();
         let pinned = c.pinned;
         items.push(Some(
@@ -297,9 +297,8 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
             }),
         ));
 
-        let pinned_here = s.chat_list.chats.iter().any(|summary| {
-            &summary.id == chat
-                && summary.pinned_message_id.as_ref() == Some(id)
+        let pinned_here = s.chat_by_id(chat).is_some_and(|summary| {
+            summary.pinned_message_id.as_ref() == Some(id)
                 && summary.pinned_until.is_none_or(|until| until > now_ts())
         });
         let (c, i) = (chat.clone(), id.clone());

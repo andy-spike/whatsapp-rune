@@ -69,7 +69,7 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
             alert
                 .group_jid
                 .as_ref()
-                .and_then(|group| s.chat_list.chats.iter().find(|chat| &chat.id == group))
+                .and_then(|group| s.chat_by_id(group))
                 .and_then(|chat| chat.avatar_path.clone())
         });
     let group_name = alert
@@ -80,13 +80,7 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
                 .group_info
                 .get(group)
                 .map(|info| info.subject.clone())
-                .or_else(|| {
-                    s.chat_list
-                        .chats
-                        .iter()
-                        .find(|chat| &chat.id == group)
-                        .map(|chat| chat.title.clone())
-                })
+                .or_else(|| s.chat_by_id(group).map(|chat| chat.title.clone()))
         })
         .filter(|name| !name.trim().is_empty());
     let subtitle = if alert.is_video {

@@ -7,6 +7,27 @@ pub(super) fn quick_actions(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId)
     let archived = summary.is_some_and(|c| c.archived);
     let favorite = summary.is_some_and(|c| c.favorite);
     let locked = summary.is_some_and(|c| c.locked);
+    let version = version_of(|h| {
+        hash_theme(t, h);
+        chat_id.hash(h);
+        muted.hash(h);
+        pinned.hash(h);
+        archived.hash(h);
+        favorite.hash(h);
+        locked.hash(h);
+    });
+    rune::memo("info-actions", version, || {
+        quick_actions_body(s, t, chat_id)
+    })
+}
+
+fn quick_actions_body(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
+    let summary = s.active_chat_summary();
+    let muted = summary.is_some_and(|c| c.is_muted(now_ts()));
+    let pinned = summary.is_some_and(|c| c.pinned);
+    let archived = summary.is_some_and(|c| c.archived);
+    let favorite = summary.is_some_and(|c| c.favorite);
+    let locked = summary.is_some_and(|c| c.locked);
 
     let (a, b, c, d, e) = (
         chat_id.clone(),
@@ -66,6 +87,20 @@ pub(super) const EPHEMERAL_OPTIONS: [(&str, &str, u32); 4] = [
 ];
 
 pub(super) fn disappearing(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
+    let current = s
+        .active_chat_summary()
+        .map_or(0, |summary| summary.ephemeral_expiration);
+    let version = version_of(|h| {
+        hash_theme(t, h);
+        chat_id.hash(h);
+        current.hash(h);
+    });
+    rune::memo("info-disappearing", version, || {
+        disappearing_body(s, t, chat_id)
+    })
+}
+
+fn disappearing_body(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
     let current = s
         .active_chat_summary()
         .map_or(0, |summary| summary.ephemeral_expiration);
@@ -156,6 +191,16 @@ pub(super) fn action_row(
 }
 
 pub(super) fn chat_actions(t: &WhatsAppTheme, chat_id: &ChatId) -> El {
+    let version = version_of(|h| {
+        hash_theme(t, h);
+        chat_id.hash(h);
+    });
+    rune::memo("info-chat-actions", version, || {
+        chat_actions_body(t, chat_id)
+    })
+}
+
+fn chat_actions_body(t: &WhatsAppTheme, chat_id: &ChatId) -> El {
     let starred_chat = chat_id.clone();
     let labels_chat = chat_id.clone();
     let clear_chat = chat_id.clone();
@@ -222,6 +267,39 @@ pub(super) fn save_contact_name(s: &mut AppUiState, chat_id: &ChatId) {
 }
 
 pub(super) fn contact_actions(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    chat_id: &ChatId,
+    contact: Option<&ContactInfo>,
+) -> El {
+    let editing = s.contacts.contact_editing.is_editing();
+    let blocked = s
+        .contacts
+        .blocklist
+        .contains(&UserId::new(chat_id.0.clone()));
+    let version = version_of(|h| {
+        hash_theme(t, h);
+        chat_id.hash(h);
+        editing.hash(h);
+        blocked.hash(h);
+        if editing {
+            s.contacts.contact_name_input.hash(h);
+        } else {
+            if let Some(contact) = contact {
+                contact.name.hash(h);
+                contact.push_name.hash(h);
+            }
+            if let Some(summary) = s.active_chat_summary() {
+                summary.title.hash(h);
+            }
+        }
+    });
+    rune::memo("info-contact-actions", version, || {
+        contact_actions_body(s, t, chat_id, contact)
+    })
+}
+
+fn contact_actions_body(
     s: &AppUiState,
     t: &WhatsAppTheme,
     chat_id: &ChatId,

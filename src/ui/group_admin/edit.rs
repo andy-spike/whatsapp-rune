@@ -1,3 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use super::*;
 
 const MAX_GROUP_SUBJECT_CHARS: usize = 100;
@@ -11,6 +14,46 @@ fn save_group_subject_checked(s: &mut AppUiState) {
 }
 
 pub fn edit_section(s: &AppUiState, t: &WhatsAppTheme, chat: &ChatId, group: &GroupInfo) -> El {
+    let version = {
+        let mut h = DefaultHasher::new();
+        t.dark.hash(&mut h);
+        t.increase_contrast.hash(&mut h);
+        chat.hash(&mut h);
+        group.subject.hash(&mut h);
+        group.description.hash(&mut h);
+        group.locked.hash(&mut h);
+        group.owner.hash(&mut h);
+        s.session.own_user_id.hash(&mut h);
+        for p in &group.participants {
+            p.id.hash(&mut h);
+            p.name.hash(&mut h);
+            p.is_admin.hash(&mut h);
+            p.is_super_admin.hash(&mut h);
+        }
+        let subject_editing = s.groups.group_subject_editing.is_editing();
+        subject_editing.hash(&mut h);
+        if subject_editing {
+            s.groups.group_subject_input.hash(&mut h);
+        }
+        let description_editing = s.groups.group_description_editing.is_editing();
+        description_editing.hash(&mut h);
+        if description_editing {
+            s.groups.group_description_input.hash(&mut h);
+        }
+        if let Some(summary) = s.chat_list.chats.iter().find(|summary| &summary.id == chat) {
+            summary.avatar_path.hash(&mut h);
+            if let Some(path) = summary.avatar_path.as_ref() {
+                crate::ui::widgets::path_is_file_cached(path).hash(&mut h);
+            }
+        }
+        h.finish()
+    };
+    rune::memo("group-edit", version, || {
+        edit_section_body(s, t, chat, group)
+    })
+}
+
+fn edit_section_body(s: &AppUiState, t: &WhatsAppTheme, chat: &ChatId, group: &GroupInfo) -> El {
     let k = &t.kit;
     let mut card = panel(t, "group-edit");
     let can_edit = can_edit_group_info(s, group);
@@ -212,7 +255,7 @@ pub fn edit_section(s: &AppUiState, t: &WhatsAppTheme, chat: &ChatId, group: &Gr
         .iter()
         .find(|summary| &summary.id == chat)
         .and_then(|summary| summary.avatar_path.as_ref())
-        .is_some_and(|path| path.is_file());
+        .is_some_and(|path| crate::ui::widgets::path_is_file_cached(path));
     let pick_chat = chat.clone();
     let remove_chat = chat.clone();
     card = card.child(
@@ -255,6 +298,23 @@ pub fn settings_section(
     if !is_group_admin(s, group) {
         return None;
     }
+    let version = {
+        let mut h = DefaultHasher::new();
+        t.dark.hash(&mut h);
+        t.increase_contrast.hash(&mut h);
+        chat.hash(&mut h);
+        group.admins_only.hash(&mut h);
+        group.locked.hash(&mut h);
+        group.membership_approval.hash(&mut h);
+        group.member_add_mode_all.hash(&mut h);
+        h.finish()
+    };
+    Some(rune::memo("group-settings", version, || {
+        settings_section_body(t, chat, group)
+    }))
+}
+
+fn settings_section_body(t: &WhatsAppTheme, chat: &ChatId, group: &GroupInfo) -> El {
     let (announce, locked, approval, member_add_all) = (
         group.admins_only,
         group.locked,
@@ -265,85 +325,83 @@ pub fn settings_section(
     let chat_locked = chat.clone();
     let chat_approval = chat.clone();
     let chat_member_add = chat.clone();
-    Some(
-        panel(t, "group-settings")
-            .child(
-                text("Group settings")
-                    .key("group-settings-label")
-                    .font(typo::SECTION)
-                    .color(t.text_secondary),
-            )
-            .child(setting_row(
-                t,
-                "group-setting-announce",
-                "Only admins can send messages",
-                None,
-                Toggle::new(announce).on_toggle(move |s: &mut AppUiState| {
-                    let next = !announce;
-                    update_cached_group(s, &chat_announce, |group| group.admins_only = next);
-                    s.dispatch(UiCommand::SetGroupSettings {
-                        chat: chat_announce.clone(),
-                        announce: Some(next),
-                        locked: None,
-                        approval: None,
-                        member_add_all: None,
-                    });
-                }),
-            ))
-            .child(setting_row(
-                t,
-                "group-setting-locked",
-                "Only admins can edit group settings",
-                None,
-                Toggle::new(locked).on_toggle(move |s: &mut AppUiState| {
-                    let next = !locked;
-                    update_cached_group(s, &chat_locked, |group| group.locked = next);
-                    s.dispatch(UiCommand::SetGroupSettings {
-                        chat: chat_locked.clone(),
-                        announce: None,
-                        locked: Some(next),
-                        approval: None,
-                        member_add_all: None,
-                    });
-                }),
-            ))
-            .child(setting_row(
-                t,
-                "group-setting-approval",
-                "Approve new members",
-                None,
-                Toggle::new(approval).on_toggle(move |s: &mut AppUiState| {
-                    let next = !approval;
-                    update_cached_group(s, &chat_approval, |group| {
-                        group.membership_approval = next;
-                    });
-                    s.dispatch(UiCommand::SetGroupSettings {
-                        chat: chat_approval.clone(),
-                        announce: None,
-                        locked: None,
-                        approval: Some(next),
-                        member_add_all: None,
-                    });
-                }),
-            ))
-            .child(setting_row(
-                t,
-                "group-setting-member-add",
-                "Allow members to add others",
-                None,
-                Toggle::new(member_add_all).on_toggle(move |s: &mut AppUiState| {
-                    let next = !member_add_all;
-                    update_cached_group(s, &chat_member_add, |group| {
-                        group.member_add_mode_all = next;
-                    });
-                    s.dispatch(UiCommand::SetGroupSettings {
-                        chat: chat_member_add.clone(),
-                        announce: None,
-                        locked: None,
-                        approval: None,
-                        member_add_all: Some(next),
-                    });
-                }),
-            )),
-    )
+    panel(t, "group-settings")
+        .child(
+            text("Group settings")
+                .key("group-settings-label")
+                .font(typo::SECTION)
+                .color(t.text_secondary),
+        )
+        .child(setting_row(
+            t,
+            "group-setting-announce",
+            "Only admins can send messages",
+            None,
+            Toggle::new(announce).on_toggle(move |s: &mut AppUiState| {
+                let next = !announce;
+                update_cached_group(s, &chat_announce, |group| group.admins_only = next);
+                s.dispatch(UiCommand::SetGroupSettings {
+                    chat: chat_announce.clone(),
+                    announce: Some(next),
+                    locked: None,
+                    approval: None,
+                    member_add_all: None,
+                });
+            }),
+        ))
+        .child(setting_row(
+            t,
+            "group-setting-locked",
+            "Only admins can edit group settings",
+            None,
+            Toggle::new(locked).on_toggle(move |s: &mut AppUiState| {
+                let next = !locked;
+                update_cached_group(s, &chat_locked, |group| group.locked = next);
+                s.dispatch(UiCommand::SetGroupSettings {
+                    chat: chat_locked.clone(),
+                    announce: None,
+                    locked: Some(next),
+                    approval: None,
+                    member_add_all: None,
+                });
+            }),
+        ))
+        .child(setting_row(
+            t,
+            "group-setting-approval",
+            "Approve new members",
+            None,
+            Toggle::new(approval).on_toggle(move |s: &mut AppUiState| {
+                let next = !approval;
+                update_cached_group(s, &chat_approval, |group| {
+                    group.membership_approval = next;
+                });
+                s.dispatch(UiCommand::SetGroupSettings {
+                    chat: chat_approval.clone(),
+                    announce: None,
+                    locked: None,
+                    approval: Some(next),
+                    member_add_all: None,
+                });
+            }),
+        ))
+        .child(setting_row(
+            t,
+            "group-setting-member-add",
+            "Allow members to add others",
+            None,
+            Toggle::new(member_add_all).on_toggle(move |s: &mut AppUiState| {
+                let next = !member_add_all;
+                update_cached_group(s, &chat_member_add, |group| {
+                    group.member_add_mode_all = next;
+                });
+                s.dispatch(UiCommand::SetGroupSettings {
+                    chat: chat_member_add.clone(),
+                    announce: None,
+                    locked: None,
+                    approval: None,
+                    member_add_all: Some(next),
+                });
+            }),
+        ))
 }

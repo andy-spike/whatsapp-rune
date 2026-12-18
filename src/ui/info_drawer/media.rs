@@ -11,86 +11,146 @@ pub(super) fn ready_path(msg: &MessageItem) -> Option<std::path::PathBuf> {
 pub(super) fn common_groups(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> Option<El> {
     let user = UserId::new(chat_id.as_str());
     let groups = s.contacts.common_groups.get(&user)?;
-    let mut card = section(t, "info-common-groups").child(
-        row()
-            .w_full()
-            .center_y()
-            .child(
-                text("Groups in common")
-                    .font(LABEL)
-                    .color(t.text_secondary)
-                    .grow(1.0),
-            )
-            .child(
-                text(groups.len().to_string())
-                    .key("info-common-groups-count")
-                    .font(LABEL)
-                    .color(t.text_secondary),
-            ),
-    );
-    if groups.is_empty() {
-        return Some(
-            card.child(
+    let version = version_of(|h| {
+        hash_theme(t, h);
+        chat_id.hash(h);
+        s.runtime.image_cache.is_some().hash(h);
+        for group in groups {
+            group.id.hash(h);
+            group.subject.hash(h);
+            if let Some(summary) = s.chat_list.chats.iter().find(|chat| chat.id == group.id) {
+                summary.title.hash(h);
+                summary.initials.hash(h);
+                summary.avatar_path.hash(h);
+                if let Some(path) = summary.avatar_path.as_ref() {
+                    crate::ui::widgets::path_is_file_cached(path).hash(h);
+                }
+            }
+        }
+    });
+    Some(rune::memo("info-common-groups", version, || {
+        let mut card = section(t, "info-common-groups").child(
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    text("Groups in common")
+                        .font(LABEL)
+                        .color(t.text_secondary)
+                        .grow(1.0),
+                )
+                .child(
+                    text(groups.len().to_string())
+                        .key("info-common-groups-count")
+                        .font(LABEL)
+                        .color(t.text_secondary),
+                ),
+        );
+        if groups.is_empty() {
+            return card.child(
                 text("No groups in common")
                     .font(META)
                     .color(t.text_secondary),
-            ),
-        );
+            );
+        }
+        for group in groups {
+            let summary = s.chat_list.chats.iter().find(|chat| chat.id == group.id);
+            let title = summary
+                .map(|chat| chat.title.clone())
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_else(|| group.subject.clone());
+            let display = phone_display(&title);
+            let initials = summary
+                .map(|chat| chat.initials.clone())
+                .filter(|initials| !initials.trim().is_empty())
+                .unwrap_or_else(|| initials_of(&display));
+            let avatar_path = summary.and_then(|chat| chat.avatar_path.as_deref());
+            let target = group.id.clone();
+            card = card.child(
+                row()
+                    .key(format!("info-common-group-{}", group.id))
+                    .role("button")
+                    .label(display.clone())
+                    .focusable(true)
+                    .press_on_return()
+                    .press_on_down()
+                    .cursor(Cursor::Pointer)
+                    .w_full()
+                    .py(6.0)
+                    .px(4.0)
+                    .gap(10.0)
+                    .center_y()
+                    .radius(8.0)
+                    .hover(t.tok.hover)
+                    .press(t.tok.press)
+                    .on_press(move |s: &mut AppUiState| {
+                        s.select_chat(target.clone());
+                    })
+                    .child(photo_avatar(
+                        s,
+                        t,
+                        group.id.as_str(),
+                        &initials,
+                        avatar_path,
+                        32.0,
+                        2.0,
+                    ))
+                    .child(
+                        text(display)
+                            .font(BODY)
+                            .color(t.text)
+                            .truncate()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0),
+                    ),
+            );
+        }
+        card
+    }))
+}
+
+fn hash_shared_media(media: &MediaMeta, h: &mut DefaultHasher) {
+    (media.status == MediaStatus::Ready).hash(h);
+    media.width.hash(h);
+    media.height.hash(h);
+    media.local_path.hash(h);
+    media.thumbnail_path.hash(h);
+    if let Some(path) = media.local_path.as_ref() {
+        crate::ui::widgets::path_is_file_cached(path).hash(h);
     }
-    for group in groups {
-        let summary = s.chat_list.chats.iter().find(|chat| chat.id == group.id);
-        let title = summary
-            .map(|chat| chat.title.clone())
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| group.subject.clone());
-        let display = phone_display(&title);
-        let initials = summary
-            .map(|chat| chat.initials.clone())
-            .filter(|initials| !initials.trim().is_empty())
-            .unwrap_or_else(|| initials_of(&display));
-        let avatar_path = summary.and_then(|chat| chat.avatar_path.as_deref());
-        let target = group.id.clone();
-        card = card.child(
-            row()
-                .key(format!("info-common-group-{}", group.id))
-                .role("button")
-                .label(display.clone())
-                .focusable(true)
-                .press_on_return()
-                .press_on_down()
-                .cursor(Cursor::Pointer)
-                .w_full()
-                .py(6.0)
-                .px(4.0)
-                .gap(10.0)
-                .center_y()
-                .radius(8.0)
-                .hover(t.tok.hover)
-                .press(t.tok.press)
-                .on_press(move |s: &mut AppUiState| {
-                    s.select_chat(target.clone());
-                })
-                .child(photo_avatar(
-                    s,
-                    t,
-                    group.id.as_str(),
-                    &initials,
-                    avatar_path,
-                    32.0,
-                    2.0,
-                ))
-                .child(
-                    text(display)
-                        .font(BODY)
-                        .color(t.text)
-                        .truncate()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0),
-                ),
-        );
+    if let Some(path) = media.thumbnail_path.as_ref() {
+        crate::ui::widgets::path_is_file_cached(path).hash(h);
     }
-    Some(card)
+}
+
+fn hash_shared_message(msg: &MessageItem, h: &mut DefaultHasher) {
+    msg.id.hash(h);
+    msg.chat_id.hash(h);
+    msg.sender_name.hash(h);
+    msg.outgoing.hash(h);
+    msg.timestamp.hash(h);
+    msg.deleted.hash(h);
+    match &msg.kind {
+        MessageKind::Image { media, caption } => {
+            false.hash(h);
+            caption.hash(h);
+            hash_shared_media(media, h);
+        }
+        MessageKind::Video { media, caption, .. } => {
+            true.hash(h);
+            caption.hash(h);
+            hash_shared_media(media, h);
+        }
+        MessageKind::Document {
+            media, file_name, ..
+        } => {
+            file_name.hash(h);
+            media.size_bytes.hash(h);
+            hash_shared_media(media, h);
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn shared_media(
@@ -125,72 +185,90 @@ pub(super) fn shared_media(
     if total == 0 && !s.media.gallery_cache.contains_key(chat_id) {
         return None;
     }
-    let open_chat = chat_id.clone();
-    let see_all = row()
-        .key("info-media-see-all")
-        .role("button")
-        .label("See all media, links and docs")
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .px(6.0)
-        .py(2.0)
-        .radius(6.0)
-        .hover(t.tok.hover)
-        .press(t.tok.press)
-        .on_press(move |s: &mut AppUiState| gallery::open_gallery(s, open_chat.clone()))
-        .child(text("See all").font(LABEL).color(t.accent));
-
-    let mut card = section(t, "info-media").child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(4.0)
-            .child(
-                text("Media and docs")
-                    .font(LABEL)
-                    .color(t.text_secondary)
-                    .grow(1.0),
-            )
-            .child(
-                text(total.to_string())
-                    .key("info-media-count")
-                    .font(LABEL)
-                    .color(t.text_secondary),
-            )
-            .child(see_all),
-    );
-
-    if !visual.is_empty() {
-        let gap = 6.0;
-        let tile = ((width - 1.0 - 2.0 * SECTION_PX - 2.0 * gap) / 3.0).floor();
-        let mut grid = col().w_full().gap(gap);
-        for chunk in visual
-            .iter()
-            .take(MEDIA_TILES)
-            .collect::<Vec<_>>()
-            .chunks(3)
-        {
-            let mut line = row().gap(gap);
-            for msg in chunk {
-                line = line.child(media_tile(s, t, msg, tile));
-            }
-            grid = grid.child(line);
+    let version = version_of(|h| {
+        hash_theme(t, h);
+        chat_id.hash(h);
+        width.to_bits().hash(h);
+        total.hash(h);
+        (now_ts() / 60).hash(h);
+        s.runtime.image_cache.is_some().hash(h);
+        s.runtime.bridge.is_none().hash(h);
+        s.media.gallery_cache.contains_key(chat_id).hash(h);
+        for msg in visual.iter().take(MEDIA_TILES) {
+            hash_shared_message(msg, h);
         }
-        card = card.child(grid);
-    }
+        for msg in docs.iter().take(DOC_ROWS) {
+            hash_shared_message(msg, h);
+        }
+    });
+    Some(rune::memo("info-media", version, || {
+        let open_chat = chat_id.clone();
+        let see_all = row()
+            .key("info-media-see-all")
+            .role("button")
+            .label("See all media, links and docs")
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .px(6.0)
+            .py(2.0)
+            .radius(6.0)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .on_press(move |s: &mut AppUiState| gallery::open_gallery(s, open_chat.clone()))
+            .child(text("See all").font(LABEL).color(t.accent));
 
-    for msg in docs.iter().take(DOC_ROWS) {
-        card = card.child(doc_row(t, msg));
-    }
-    if total == 0 {
-        card = card.child(
-            text("No media in this chat yet")
-                .font(META)
-                .color(t.text_secondary),
+        let mut card = section(t, "info-media").child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(4.0)
+                .child(
+                    text("Media and docs")
+                        .font(LABEL)
+                        .color(t.text_secondary)
+                        .grow(1.0),
+                )
+                .child(
+                    text(total.to_string())
+                        .key("info-media-count")
+                        .font(LABEL)
+                        .color(t.text_secondary),
+                )
+                .child(see_all),
         );
-    }
-    Some(card)
+
+        if !visual.is_empty() {
+            let gap = 6.0;
+            let tile = ((width - 1.0 - 2.0 * SECTION_PX - 2.0 * gap) / 3.0).floor();
+            let mut grid = col().w_full().gap(gap);
+            for chunk in visual
+                .iter()
+                .take(MEDIA_TILES)
+                .collect::<Vec<_>>()
+                .chunks(3)
+            {
+                let mut line = row().gap(gap);
+                for msg in chunk {
+                    line = line.child(media_tile(s, t, msg, tile));
+                }
+                grid = grid.child(line);
+            }
+            card = card.child(grid);
+        }
+
+        for msg in docs.iter().take(DOC_ROWS) {
+            card = card.child(doc_row(t, msg));
+        }
+        if total == 0 {
+            card = card.child(
+                text("No media in this chat yet")
+                    .font(META)
+                    .color(t.text_secondary),
+            );
+        }
+        card
+    }))
 }
 
 pub(super) fn media_tile(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem, size: f32) -> El {

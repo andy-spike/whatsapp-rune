@@ -11,10 +11,10 @@ use crate::ui::format::{
     EXPAND_ICON, MESSAGE_TEXT, PAUSE_ICON, PLAY_ICON, SPEAKER_ICON, SPEAKER_MUTE_ICON, VIDEO_ICON,
     format_duration,
 };
-use crate::ui::media::load_image_scaled;
+use crate::ui::media::{load_image_scaled, spawn_media_copy};
 use crate::ui::state::AppUiState;
 use crate::ui::typo;
-use crate::ui::widgets::open_external;
+use crate::ui::widgets::{open_external, path_is_file_cached};
 
 pub const VIDEO_LIGHTBOX_KEY: &str = "video-lightbox";
 pub const VIDEO_LB_TOGGLE_KEY: &str = "video-lb-toggle";
@@ -153,7 +153,7 @@ fn poster_for_lightbox(
     let cache_dir = s.media.media_cache_dir.as_ref()?;
     let local = media.local_path.as_ref()?;
     let poster = crate::media::video_poster_cache_path(cache_dir, local);
-    if poster.is_file() {
+    if path_is_file_cached(&poster) {
         load_image_scaled(s, &poster, max_w, 2.0)
     } else {
         None
@@ -262,14 +262,15 @@ fn save_video_button(path: &Path, is_gif: bool) -> El {
                         s.push_toast("Choose a different file name or folder", true);
                         return;
                     }
-                    match std::fs::copy(&source, &dest) {
-                        Ok(_) => {
-                            s.push_toast(if is_gif { "GIF saved" } else { "Video saved" }, false)
-                        }
-                        Err(error) => {
-                            s.push_toast(format!("Couldn't save video: {error}"), true);
-                        }
-                    }
+                    s.push_toast(
+                        if is_gif {
+                            "Saving GIF…"
+                        } else {
+                            "Saving video…"
+                        },
+                        false,
+                    );
+                    spawn_media_copy(source, dest);
                 }
                 Ok(None) => {}
                 Err(error) => s.push_toast(format!("Couldn't save video: {error}"), true),

@@ -46,8 +46,10 @@ pub(super) fn ready_media_path(s: &AppUiState, media: &MediaMeta) -> Option<std:
         return None;
     }
     let path = media.local_path.as_ref()?;
-    (s.runtime.image_cache.is_some() || s.runtime.bridge.is_none() || path.is_file())
-        .then(|| path.clone())
+    (s.runtime.image_cache.is_some()
+        || s.runtime.bridge.is_none()
+        || crate::ui::widgets::path_is_file_cached(path))
+    .then(|| path.clone())
 }
 
 pub(super) fn status_image_body(
@@ -160,7 +162,7 @@ pub(super) fn status_video_body(
         .or(media.local_path.as_ref())
         .and_then(|path| {
             if media.thumbnail_path.as_ref() == Some(path)
-                || path.is_file()
+                || crate::ui::widgets::path_is_file_cached(path)
                 || s.runtime.image_cache.is_some()
             {
                 crate::ui::media::load_image_scaled(s, path, body_w, scale)

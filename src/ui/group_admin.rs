@@ -403,7 +403,7 @@ fn selected_chips(
         .flex_wrap();
     for id in ids {
         let name = user_display_name(s, id, None);
-        let user = id.clone();
+        let user = id.to_owned();
         chips = chips.child(
             row()
                 .key(format!("{key_prefix}-chip-{}", id))
@@ -420,7 +420,7 @@ fn selected_chips(
                 .fill(t.accent.alpha(0.14))
                 .hover(t.tok.hover)
                 .press(t.tok.press)
-                .on_press(move |s| toggle_selection_for(s, target, &user))
+                .on_press(move |s: &mut AppUiState| toggle_selection_for(s, target, &user))
                 .child(
                     text(name)
                         .font(typo::CAPTION_STRONG)
@@ -677,7 +677,7 @@ fn create_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .child(
             Button::new(photo_button_label)
                 .variant(ButtonVariant::Outline)
-                .on_press_tx(|_s: &mut AppUiState, tx: &mut Tx| open_create_avatar_picker(tx))
+                .on_press(|_s: &mut AppUiState, tx: &mut Tx| open_create_avatar_picker(tx))
                 .build(k)
                 .key("create-group-photo"),
         );
@@ -1312,7 +1312,7 @@ pub fn edit_section(
             .child(
                 Button::new("Change photo")
                     .variant(ButtonVariant::Outline)
-                    .on_press_tx(move |_s: &mut AppUiState, tx: &mut Tx| {
+                    .on_press(move |_s: &mut AppUiState, tx: &mut Tx| {
                         open_group_avatar_picker(tx, pick_chat.clone());
                     })
                     .build(k)
@@ -1482,7 +1482,7 @@ pub fn invite_section(
                         .child(
                             Button::new("Copy link")
                                 .variant(ButtonVariant::Outline)
-                                .on_press_tx(move |_s: &mut AppUiState, tx: &mut Tx| {
+                                .on_press(move |_s: &mut AppUiState, tx: &mut Tx| {
                                     tx.copy(copy_link.clone());
                                 })
                                 .build(k)

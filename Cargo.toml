@@ -9,9 +9,9 @@ hot = ["rune/hot"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781", default-features = false }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "88755652cd7e495d87e7ba2af0199b80e148bd85", features = ["audio-decode", "native-file-dialog", "ogg-audio"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "88755652cd7e495d87e7ba2af0199b80e148bd85", default-features = false }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "88755652cd7e495d87e7ba2af0199b80e148bd85" }
 
 whatsapp-rust = { version = "0.8", features = ["voip-libopus", "voip-relay-native"] }
 async-trait = "0.1"
@@ -35,15 +35,6 @@ ogg = "0.9"
 # Cargo does not inherit [patch.crates-io] from git dependencies.
 # Keep every Rune dependency and patch on the exact same URL and rev.
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "4c118ea1a8c826f4e08534c7c63dcc09cac70781" }
 
 # Keep dev builds light on RAM while preserving backtrace file:line info (per Rune's workspace config).
 [profile.dev]

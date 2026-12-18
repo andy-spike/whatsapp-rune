@@ -336,7 +336,7 @@ fn chat_match_row(
     );
     let id = chat.id.clone();
     outer
-        .on_press_tx(move |s: &mut AppUiState, tx| {
+        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
             open_chat_from_search(s, id.clone());
         })
@@ -407,7 +407,7 @@ fn hit_row(hit: &SearchHit, t: &WhatsAppTheme, now: i64, selected: bool) -> El {
         .collect();
 
     outer
-        .on_press_tx(move |s: &mut AppUiState, tx| {
+        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
             open_search_hit(s, chat.clone(), message.clone());
         })
@@ -770,7 +770,7 @@ fn switcher_row(
         .fill(fill)
         .hover(hover)
         .press(t.tok.press)
-        .on_press_tx(move |s: &mut AppUiState, tx| {
+        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
             let pos = filter_chats_for_switcher(&s.chats, &s.quick_switcher_input.text)
                 .iter()

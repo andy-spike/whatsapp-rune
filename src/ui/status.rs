@@ -397,7 +397,7 @@ pub fn retry_status_media(s: &mut AppUiState, id: MessageId) {
 }
 
 fn glass_button(
-    key: impl Into<String>,
+    key: impl rune::IntoMemoKey,
     label: impl Into<String>,
     on_press: impl Fn(&mut AppUiState) + 'static,
 ) -> El {
@@ -419,7 +419,7 @@ fn glass_button(
 }
 
 fn glass_icon_button(
-    key: impl Into<String>,
+    key: impl rune::IntoMemoKey,
     glyph: &'static Icon,
     label: impl Into<String>,
     on_press: impl Fn(&mut AppUiState) + 'static,
@@ -1592,7 +1592,7 @@ fn media_status_editor(
         });
     let choose = Button::new("Choose photo or video")
         .variant(ButtonVariant::Outline)
-        .on_press_tx(|_s: &mut AppUiState, tx: &mut Tx| open_media_picker(tx))
+        .on_press(|_s: &mut AppUiState, tx: &mut Tx| open_media_picker(tx))
         .build(k)
         .key("status-choose-media");
     let file_card = row()

@@ -240,7 +240,7 @@ fn header(
         .center_y()
         .gap(12.0)
         .cursor(rune::Cursor::Pointer)
-        .on_press_tx(toggle_info)
+        .on_press(toggle_info)
         .child(previewable_avatar(
             photo_avatar(s, t, chat_id.as_str(), &initials, avatar_path, 40.0, scale)
                 .key("chat/avatar"),
@@ -280,7 +280,7 @@ fn header(
         .variant(IconButtonVariant::GhostMuted)
         .label("Search in chat")
         .pressed(s.chat_search.open)
-        .on_press_tx(|s: &mut AppUiState, tx| {
+        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
             if s.chat_search.open {
                 close_chat_search(s);
             } else {
@@ -297,7 +297,7 @@ fn header(
             "Contact info"
         })
         .pressed(s.info_drawer_open)
-        .on_press_tx(toggle_info)
+        .on_press(toggle_info)
         .build(k)
         .key("chat/info-toggle");
 
@@ -384,7 +384,7 @@ fn pinned_banner(
         .focusable(true)
         .press_on_return()
         .hover(t.tok.hover)
-        .on_press_tx(move |s: &mut AppUiState, tx: &mut Tx| {
+        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
             jump_to_message(s, tx, &jump_chat, &jump_id);
         })
         .child(icon(&PIN, 14.0).color(t.accent))
@@ -636,7 +636,7 @@ fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label("Previous match")
         .disabled(total == 0)
-        .on_press_tx(|s: &mut AppUiState, tx| step_chat_search(s, -1, tx))
+        .on_press(|s: &mut AppUiState, tx: &mut Tx| step_chat_search(s, -1, tx))
         .build(k)
         .preserve_focus_on_press(true)
         .key("chat/search-prev");
@@ -644,7 +644,7 @@ fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label("Next match")
         .disabled(total == 0)
-        .on_press_tx(|s: &mut AppUiState, tx| step_chat_search(s, 1, tx))
+        .on_press(|s: &mut AppUiState, tx: &mut Tx| step_chat_search(s, 1, tx))
         .build(k)
         .preserve_focus_on_press(true)
         .key("chat/search-next");
@@ -1027,7 +1027,7 @@ fn timeline(
             .focusable(true)
             .press_on_return()
             .preserve_focus_on_press(true)
-            .on_press_tx(move |s: &mut AppUiState, tx| {
+            .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
                 s.unseen_below = 0;
                 s.highlighted_message = None;
                 let was_around = s.viewing_around.remove(&jump_chat);
@@ -1922,8 +1922,8 @@ fn hover_actions(t: &WhatsAppTheme, msg: &MessageItem) -> El {
             ),
         )
         .child(
-            btn(format!("hover-more/{}", msg.id), &MORE_ICON, "More actions").on_press_tx(
-                move |s: &mut AppUiState, tx| {
+            btn(format!("hover-more/{}", msg.id), &MORE_ICON, "More actions").on_press(
+                move |s: &mut AppUiState, tx: &mut Tx| {
                     let at = tx
                         .press_point()
                         .map_or(PointerPress { x: 200.0, y: 200.0 }, |pt| PointerPress {
@@ -2263,7 +2263,7 @@ fn quote_card(
         .clip_rounded(6.0)
         .fill(t.text.alpha(0.06))
         .cursor(rune::Cursor::Pointer)
-        .on_press_tx(move |s: &mut AppUiState, tx| jump_to_message(s, tx, &chat, &target))
+        .on_press(move |s: &mut AppUiState, tx: &mut Tx| jump_to_message(s, tx, &chat, &target))
         .child(el().w(4.0).fill(bar_color))
         .child(
             col()

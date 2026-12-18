@@ -118,7 +118,7 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                 .child(
                     Button::new("Change photo")
                         .variant(ButtonVariant::Outline)
-                        .on_press_tx(|_s: &mut AppUiState, tx: &mut Tx| open_avatar_picker(tx))
+                        .on_press(|_s: &mut AppUiState, tx: &mut Tx| open_avatar_picker(tx))
                         .build(k)
                         .key("profile-change-photo"),
                 )

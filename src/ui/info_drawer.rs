@@ -1,4 +1,4 @@
-use rune::{Cursor, El, ScrollSpec, TextStyle, col, el, icon, row, text};
+use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, ScrollBar,
     Spinner, TextInput, glyphs,
@@ -129,7 +129,7 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
                     .variant(IconButtonVariant::GhostMuted)
                     .label("Close info")
                     .help("Close")
-                    .on_press_tx(|s: &mut AppUiState, tx| {
+                    .on_press(|s: &mut AppUiState, tx: &mut Tx| {
                         drawer_commit_motion(tx, false);
                         close(s);
                     })

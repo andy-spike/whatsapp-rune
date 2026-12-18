@@ -77,7 +77,7 @@ fn glass_text_tx(
         .cursor(Cursor::Pointer)
         .hover(GLASS_BG.alpha(0.22))
         .press(GLASS_BG.alpha(0.3))
-        .on_press_tx(on_press);
+        .on_press(on_press);
     if let Some(glyph) = glyph {
         button = button.child(icon(glyph, 16.0).color(GLASS));
     }

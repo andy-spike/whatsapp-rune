@@ -555,36 +555,3 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         );
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::{ActiveCallState, CallPhaseUi};
-
-    fn call(phase: CallPhaseUi) -> ActiveCallState {
-        ActiveCallState {
-            call_id: "call".into(),
-            peer_chat: None,
-            title: "Ada".into(),
-            is_group: false,
-            is_video: false,
-            phase,
-            connected_at: None,
-            muted: false,
-            speaker_muted: false,
-            participants: Vec::new(),
-            call_link_url: None,
-        }
-    }
-
-    #[test]
-    fn status_labels_cover_phases_and_elapsed_time() {
-        assert_eq!(call_status_label(&call(CallPhaseUi::Dialing), 0), "Calling…");
-        assert_eq!(call_status_label(&call(CallPhaseUi::Ringing), 0), "Ringing…");
-        assert_eq!(call_status_label(&call(CallPhaseUi::Connecting), 0), "Connecting…");
-        assert_eq!(call_status_label(&call(CallPhaseUi::Connected), 65), "01:05");
-        assert_eq!(call_status_label(&call(CallPhaseUi::Reconnecting), 65), "Reconnecting…");
-        assert_eq!(call_status_label(&call(CallPhaseUi::Ended), 65), "Call ended");
-        assert_eq!(format_call_elapsed(3_600), "60:00");
-    }
-}

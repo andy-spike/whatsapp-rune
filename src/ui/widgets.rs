@@ -324,10 +324,7 @@ pub(crate) fn setting_row(
 }
 
 pub(crate) fn open_external(s: &mut AppUiState, path: &Path) {
-    #[cfg(not(test))]
     if let Err(error) = crate::media::open_externally(path) {
         s.push_toast(format!("Couldn't open the file: {error}"), true);
     }
-    #[cfg(test)]
-    let _ = (s, path);
 }

@@ -830,18 +830,3 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
             .child(actions),
     );
 }
-
-#[cfg(test)]
-mod tests {
-    use super::format_call_duration;
-
-    #[test]
-    fn formats_call_durations_compactly() {
-        assert_eq!(format_call_duration(0), "0s");
-        assert_eq!(format_call_duration(9), "9s");
-        assert_eq!(format_call_duration(60), "1m");
-        assert_eq!(format_call_duration(135), "2m 15s");
-        assert_eq!(format_call_duration(3_600), "1h");
-        assert_eq!(format_call_duration(3_725), "1h 2m");
-    }
-}

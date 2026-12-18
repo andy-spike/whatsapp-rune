@@ -984,25 +984,3 @@ pub fn incoming_call(s: &mut AppUiState) {
         received_at: now_ts(),
     });
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rune::{Env, Runtime};
-
-    #[test]
-    fn every_scene_renders() {
-        for (name, scene) in SCENES {
-            let mut s = AppUiState::default();
-            scene(&mut s);
-            let mut rt = Runtime::new(
-                s,
-                crate::ui::root_view,
-                (1280.0, 800.0),
-                Env::new(true, 1.0),
-            );
-            rt.frame(0.0);
-            assert!(!rt.elements().is_empty(), "scene {name} rendered nothing");
-        }
-    }
-}

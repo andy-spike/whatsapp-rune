@@ -114,9 +114,6 @@ pub fn start(handle: AppHandle<AppUiState>) {
             s.dispatch(UiCommand::Connect);
             s.dispatch(UiCommand::LoadStickers);
             s.dispatch(UiCommand::LoadOwnProfile);
-            s.dispatch(UiCommand::LoadLabels);
-            s.dispatch(UiCommand::LoadContacts);
-            s.dispatch(UiCommand::LoadCallLogs);
             s.dispatch(UiCommand::SetOnline(s.runtime.window.is_focused()));
             if s.chat_list.filter != ChatFilter::All {
                 s.dispatch(UiCommand::LoadChats {

@@ -44,6 +44,9 @@ async fn worker_hydrates_offline_then_shuts_down() {
                 filter: ChatFilter::All,
                 chats: Vec::new()
             },
+            BackendEvent::ContactsLoaded(Vec::new()),
+            BackendEvent::LabelsLoaded(Vec::new()),
+            BackendEvent::SettingsLoaded(settings.clone()),
             BackendEvent::ChatsLoaded {
                 filter: ChatFilter::Archived,
                 chats: Vec::new()
@@ -52,10 +55,8 @@ async fn worker_hydrates_offline_then_shuts_down() {
                 filter: ChatFilter::Locked,
                 chats: Vec::new()
             },
-            BackendEvent::LabelsLoaded(Vec::new()),
             BackendEvent::StatusesLoaded(Vec::new()),
             BackendEvent::CallLogsLoaded(Vec::new()),
-            BackendEvent::SettingsLoaded(settings.clone()),
         ]
     );
     assert_eq!(store.load_settings().unwrap(), settings);

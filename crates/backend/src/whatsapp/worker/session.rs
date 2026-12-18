@@ -129,6 +129,9 @@ impl Worker {
         if !start {
             return;
         }
+        if let Some(done) = self.startup_housekeeping.take() {
+            let _ = done.await;
+        }
         self.generation += 1;
         let started = start_session(
             &self.core,

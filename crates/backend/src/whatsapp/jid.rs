@@ -12,17 +12,22 @@ pub struct LidMap {
 
 impl LidMap {
     pub fn learn(&mut self, a: &Jid, b: &Jid) -> Option<String> {
-        let (lid, pn) = match (a.is_lid(), b.is_lid()) {
-            (true, false) if b.is_pn() => (a, b),
-            (false, true) if a.is_pn() => (b, a),
-            _ => return None,
-        };
+        let (lid, pn) = mapping_key(a, b)?;
         let (lid, pn) = (lid.to_non_ad_string(), pn.to_non_ad_string());
         if self.pn_by_lid.get(&lid) == Some(&pn) {
             return None;
         }
         self.pn_by_lid.insert(lid.clone(), pn);
         Some(lid)
+    }
+
+    pub fn has_mapping(&self, a: &Jid, b: &Jid) -> bool {
+        let Some((lid, pn)) = mapping_key(a, b) else {
+            return false;
+        };
+        self.pn_by_lid
+            .get(&lid.to_non_ad_string())
+            .is_some_and(|known| known == &pn.to_non_ad_string())
     }
 
     pub fn seed(&mut self, entries: impl IntoIterator<Item = (String, String)>) {
@@ -69,6 +74,14 @@ impl LidMap {
 
     pub fn canonical_str(&self, jid: &str) -> String {
         parse(jid).map_or_else(|| jid.to_owned(), |jid| self.canonical(&jid, None))
+    }
+}
+
+fn mapping_key<'a>(a: &'a Jid, b: &'a Jid) -> Option<(&'a Jid, &'a Jid)> {
+    match (a.is_lid(), b.is_lid()) {
+        (true, false) if b.is_pn() => Some((a, b)),
+        (false, true) if a.is_pn() => Some((b, a)),
+        _ => None,
     }
 }
 

@@ -115,6 +115,10 @@ impl Core {
         lock(&self.lids).pn_for(lid).is_some()
     }
 
+    pub fn knows_mapping(&self, a: &Jid, b: &Jid) -> bool {
+        lock(&self.lids).has_mapping(a, b)
+    }
+
     pub fn learn(&self, a: &Jid, b: &Jid) {
         let learned = {
             let mut lids = lock(&self.lids);

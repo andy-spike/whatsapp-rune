@@ -20,33 +20,54 @@ impl Worker {
             UiCommand::OpenChat { chat } => {
                 let chat = core.resolve_merged(&chat);
                 self.open_chat = Some(chat.clone());
-                actions::load_comment_counts(&core, chat.clone());
-                if let Some(summary) = core.get_chat(&chat) {
-                    core.emit_chat(summary);
-                }
-                let cached_group = chat
-                    .as_str()
-                    .ends_with("@g.us")
-                    .then(|| core.get_group(&chat))
-                    .flatten();
-                let has_group = cached_group.is_some();
-                if let Some(group) = cached_group {
-                    core.emit(BackendEvent::GroupInfoLoaded(group));
-                }
-                if let Some(client) = client {
+                if let Some(client) = client.clone() {
                     self.tasks
-                        .spawn(actions::subscribe_presence(client.clone(), chat.clone()));
-                    if chat.as_str().ends_with("@g.us") && !has_group {
-                        let core_for_group = core.clone();
-                        let chat_for_group = chat.clone();
-                        self.tasks.spawn(actions::group_info(
-                            core_for_group,
-                            Some(client),
-                            chat_for_group,
-                        ));
-                    }
+                        .spawn(actions::subscribe_presence(client, chat.clone()));
                 }
-                self.queue_avatar(chat, true, false);
+                let signals = self.signals.clone();
+                let generation = self.generation;
+                let task_core = core.clone();
+                self.tasks.spawn(async move {
+                    let read_chat = chat.clone();
+                    let read_core = task_core.clone();
+                    let Ok((summary, group, has_full_avatar)) =
+                        tokio::task::spawn_blocking(move || {
+                            actions::load_comment_counts(&read_core, read_chat.clone());
+                            let summary = read_core.get_chat(&read_chat);
+                            let group = read_chat
+                                .as_str()
+                                .ends_with("@g.us")
+                                .then(|| read_core.get_group(&read_chat))
+                                .flatten();
+                            let has_full_avatar = summary
+                                .as_ref()
+                                .and_then(|summary| summary.avatar_path.as_deref())
+                                .is_some_and(|path| {
+                                    path.is_file() && full_avatar_path(path).is_file()
+                                });
+                            (summary, group, has_full_avatar)
+                        })
+                        .await
+                    else {
+                        return;
+                    };
+                    if let Some(summary) = summary {
+                        task_core.emit_chat(summary);
+                    }
+                    let has_group = group.is_some();
+                    if let Some(group) = group {
+                        task_core.emit(BackendEvent::GroupInfoLoaded(group));
+                    }
+                    if let Some(client) = client {
+                        if !has_full_avatar {
+                            let _ =
+                                signals.send((generation, Signal::FetchFullAvatar(chat.clone())));
+                        }
+                        if chat.as_str().ends_with("@g.us") && !has_group {
+                            actions::group_info(task_core, Some(client), chat).await;
+                        }
+                    }
+                });
             }
             UiCommand::LoadMessages {
                 chat,

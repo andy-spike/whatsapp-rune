@@ -56,6 +56,7 @@ pub enum Signal {
     },
     RefreshAvatars,
     FetchAvatars(Vec<ChatId>),
+    FetchFullAvatar(ChatId),
     FetchGroupInfo(ChatId),
     JoinedGroup {
         chat: ChatId,

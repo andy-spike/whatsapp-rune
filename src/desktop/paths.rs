@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use super::APP_ID;
 
+pub use crate::domain::platform_fs::restrict_database_files;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppPaths {
     pub data_dir: PathBuf,
@@ -52,20 +54,6 @@ impl AppPaths {
             restrict_database_files(db);
         }
         Ok(())
-    }
-}
-
-pub fn restrict_database_files(db: &Path) {
-    let name = db.as_os_str().to_owned();
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let mut file = name.clone();
-        file.push(suffix);
-        let path = PathBuf::from(file);
-        if path.exists()
-            && let Err(error) = fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-        {
-            tracing::warn!(%error, "could not make a database file private");
-        }
     }
 }
 

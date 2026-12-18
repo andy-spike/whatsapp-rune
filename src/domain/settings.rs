@@ -1,0 +1,236 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use super::messages::MessageKind;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrivacyScope {
+    Everyone,
+    Contacts,
+    ContactsExcept,
+    Nobody,
+    MatchLastSeen,
+    Known,
+    Off,
+    OnStandard,
+    Unknown(String),
+}
+
+impl PrivacyScope {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Everyone => "Everyone",
+            Self::Contacts => "Contacts",
+            Self::ContactsExcept => "My contacts except…",
+            Self::Nobody => "Nobody",
+            Self::MatchLastSeen => "Same as last seen",
+            Self::Known => "Known numbers",
+            Self::Off => "Off",
+            Self::OnStandard => "On",
+            Self::Unknown(value) => value.as_str(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PrivacySettingKind {
+    LastSeen,
+    Online,
+    ProfilePhoto,
+    About,
+    GroupAdd,
+    ReadReceipts,
+    CallAdd,
+    Messages,
+    DefenseMode,
+}
+
+impl PrivacySettingKind {
+    pub const ALL: [Self; 9] = [
+        Self::LastSeen,
+        Self::Online,
+        Self::ProfilePhoto,
+        Self::About,
+        Self::GroupAdd,
+        Self::ReadReceipts,
+        Self::CallAdd,
+        Self::Messages,
+        Self::DefenseMode,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LastSeen => "last_seen",
+            Self::Online => "online",
+            Self::ProfilePhoto => "profile_photo",
+            Self::About => "about",
+            Self::GroupAdd => "group_add",
+            Self::ReadReceipts => "read_receipts",
+            Self::CallAdd => "call_add",
+            Self::Messages => "messages",
+            Self::DefenseMode => "defense_mode",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LastSeen => "Last seen",
+            Self::Online => "Online",
+            Self::ProfilePhoto => "Profile photo",
+            Self::About => "About",
+            Self::GroupAdd => "Groups",
+            Self::ReadReceipts => "Read receipts",
+            Self::CallAdd => "Calls",
+            Self::Messages => "Messages",
+            Self::DefenseMode => "Defense mode",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivacySettings {
+    #[serde(default)]
+    pub last_seen: Option<PrivacyScope>,
+    #[serde(default)]
+    pub online: Option<PrivacyScope>,
+    #[serde(default)]
+    pub profile_photo: Option<PrivacyScope>,
+    #[serde(default)]
+    pub about: Option<PrivacyScope>,
+    #[serde(default)]
+    pub group_add: Option<PrivacyScope>,
+    #[serde(default)]
+    pub read_receipts: Option<PrivacyScope>,
+    #[serde(default)]
+    pub call_add: Option<PrivacyScope>,
+    #[serde(default)]
+    pub messages: Option<PrivacyScope>,
+    #[serde(default)]
+    pub defense_mode: Option<PrivacyScope>,
+    #[serde(default)]
+    pub default_disappearing_secs: u32,
+    #[serde(default)]
+    pub loaded: bool,
+}
+
+impl PrivacySettings {
+    pub fn scope(&self, kind: PrivacySettingKind) -> Option<&PrivacyScope> {
+        match kind {
+            PrivacySettingKind::LastSeen => self.last_seen.as_ref(),
+            PrivacySettingKind::Online => self.online.as_ref(),
+            PrivacySettingKind::ProfilePhoto => self.profile_photo.as_ref(),
+            PrivacySettingKind::About => self.about.as_ref(),
+            PrivacySettingKind::GroupAdd => self.group_add.as_ref(),
+            PrivacySettingKind::ReadReceipts => self.read_receipts.as_ref(),
+            PrivacySettingKind::CallAdd => self.call_add.as_ref(),
+            PrivacySettingKind::Messages => self.messages.as_ref(),
+            PrivacySettingKind::DefenseMode => self.defense_mode.as_ref(),
+        }
+    }
+
+    pub fn set_scope(&mut self, kind: PrivacySettingKind, scope: Option<PrivacyScope>) {
+        match kind {
+            PrivacySettingKind::LastSeen => self.last_seen = scope,
+            PrivacySettingKind::Online => self.online = scope,
+            PrivacySettingKind::ProfilePhoto => self.profile_photo = scope,
+            PrivacySettingKind::About => self.about = scope,
+            PrivacySettingKind::GroupAdd => self.group_add = scope,
+            PrivacySettingKind::ReadReceipts => self.read_receipts = scope,
+            PrivacySettingKind::CallAdd => self.call_add = scope,
+            PrivacySettingKind::Messages => self.messages = scope,
+            PrivacySettingKind::DefenseMode => self.defense_mode = scope,
+        }
+    }
+
+    pub fn has_contacts_except(&self) -> bool {
+        PrivacySettingKind::ALL.into_iter().any(|kind| {
+            matches!(self.scope(kind), Some(PrivacyScope::ContactsExcept))
+        })
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_false() -> bool {
+    false
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub theme: ThemePreference,
+    pub notifications_enabled: bool,
+    pub notification_preview: bool,
+    pub keep_running_in_tray: bool,
+    #[serde(default)]
+    pub download_dir: Option<PathBuf>,
+    pub auto_download_images: bool,
+    pub sidebar_width: Option<u32>,
+    pub drawer_width: Option<u32>,
+    #[serde(default)]
+    pub disable_link_previews: bool,
+    #[serde(default = "default_true")]
+    pub auto_download_photos: bool,
+    #[serde(default = "default_true")]
+    pub auto_download_audio: bool,
+    #[serde(default = "default_false")]
+    pub auto_download_videos: bool,
+    #[serde(default = "default_false")]
+    pub auto_download_documents: bool,
+    #[serde(default = "default_true")]
+    pub keep_chats_archived: bool,
+    #[serde(default)]
+    pub chat_lock_passcode_hash: Option<String>,
+    #[serde(default)]
+    pub chat_lock_passcode_salt: Option<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::System,
+            notifications_enabled: true,
+            notification_preview: true,
+            keep_running_in_tray: true,
+            download_dir: None,
+            auto_download_images: true,
+            sidebar_width: None,
+            drawer_width: None,
+            disable_link_previews: false,
+            auto_download_photos: true,
+            auto_download_audio: true,
+            auto_download_videos: false,
+            auto_download_documents: false,
+            keep_chats_archived: true,
+            chat_lock_passcode_hash: None,
+            chat_lock_passcode_salt: None,
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn should_auto_download(&self, kind: &MessageKind) -> bool {
+        if !self.auto_download_images {
+            return false;
+        }
+        match kind {
+            MessageKind::Image { .. } => self.auto_download_photos,
+            MessageKind::Audio { .. } => self.auto_download_audio,
+            MessageKind::Video { .. } => self.auto_download_videos,
+            MessageKind::Document { .. } => self.auto_download_documents,
+            MessageKind::Sticker { .. } => true,
+            _ => false,
+        }
+    }
+}

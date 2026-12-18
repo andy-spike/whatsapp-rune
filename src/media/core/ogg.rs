@@ -4,7 +4,7 @@ use audiopus::coder::Encoder;
 use audiopus::{Application, Bitrate, Channels, SampleRate};
 use ogg::{PacketWriteEndInfo, PacketWriter};
 
-use super::{MediaError, Result};
+use crate::media::{MediaError, Result};
 
 const OPUS_FRAME_MS: u32 = 20;
 const OPUS_GRANULE_RATE: u64 = 48_000;

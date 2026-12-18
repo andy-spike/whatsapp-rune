@@ -1,66 +1,47 @@
 #![forbid(unsafe_code)]
 
-pub mod audio;
-pub mod cache;
-pub(crate) mod ogg;
-pub mod recorder;
-pub mod stickers;
-pub mod video;
-pub mod voip_audio;
+pub mod core;
+pub mod rune_backed;
 
-pub use audio::{AudioPlayback, PlaybackStatus};
-pub use cache::{
-    WAVEFORM_BINS, compute_waveform, infer_outgoing_kind, open_externally, prune_cache,
-    prune_cache_paths, save_temp_attachment, touch,
+mod error;
+
+pub use error::{MediaError, Result};
+
+pub use crate::domain::{OutgoingMediaKind, infer_outgoing_kind};
+pub use core::cache::{
+    open_externally, prune_cache, prune_cache_paths, save_temp_attachment, touch,
 };
-pub use recorder::{
-    RecordedVoiceNote, RecordingPhase, RecordingPreview, RecordingStatus, VoiceRecorder,
-};
-pub use stickers::{
+pub use core::stickers::{
     StickerCatalog, base64_encode, is_webp, sticker_dimensions, sticker_filehash,
     sticker_filehash_of_path,
 };
-pub use video::{
+pub use core::video_decode::{
     DecodedAnimation, DecodedFrame, DecodedMedia, DecodedVideo, GIF_DEFAULT_DELAY_MS,
     GIF_MAX_DELAY_MS, GIF_MAX_DIM, GIF_MAX_FRAMES, GIF_MIN_DELAY_MS, VIDEO_POSTER_DIR,
     VIDEO_PREVIEW_FPS, VIDEO_PREVIEW_MAX_DIM, VIDEO_PREVIEW_MAX_FPS, VIDEO_PREVIEW_MAX_FRAMES,
-    VIDEO_PREVIEW_MAX_SECS, VideoAdvance, VideoDecodeJob, VideoDecodeOutcome, VideoPlayback,
-    VideoPlaybackStatus, VideoProbeInfo, decode_gif_frames, decode_video_preview,
-    extract_video_poster, normalize_gif_delay_ms, probe_video, scaled_dimensions,
-    spawn_video_decode, video_poster_cache_path,
+    VIDEO_PREVIEW_MAX_SECS, VideoDecodeJob, VideoDecodeOutcome, VideoProbeInfo, decode_gif_frames,
+    decode_video_preview, extract_video_poster, normalize_gif_delay_ms, probe_video,
+    scaled_dimensions, spawn_video_decode, video_poster_cache_path,
 };
-pub use voip_audio::{
+pub use core::waveform::{WAVEFORM_BINS, compute_waveform};
+pub use rune_backed::audio::{AudioPlayback, PlaybackStatus};
+pub use rune_backed::recorder::{
+    RecordedVoiceNote, RecordingPhase, RecordingPreview, RecordingStatus, VoiceRecorder,
+};
+pub use rune_backed::video::{VideoAdvance, VideoPlayback, VideoPlaybackStatus};
+pub use rune_backed::voip_audio::{
     VOIP_FRAME_MILLIS, VOIP_FRAME_SAMPLES, VOIP_SAMPLE_RATE, VoipAudioBridge, VoipAudioError,
     VoipAudioSink, VoipAudioSource,
 };
 
-#[derive(Debug, thiserror::Error)]
-pub enum MediaError {
-    #[error("file error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error(transparent)]
-    Decode(#[from] rune::AudioClipError),
-    #[error(transparent)]
-    Output(#[from] rune::AudioOutputError),
-    #[error("couldn't record: {0}")]
-    Record(String),
-    #[error("already recording")]
-    AlreadyRecording,
-    #[error("not recording")]
-    NotRecording,
-    #[error("recording is too short")]
-    TooShort,
-    #[error("couldn't encode audio: {0}")]
-    Encode(String),
-    #[error("couldn't decode video: {0}")]
-    Video(String),
-    #[error("{0} is not available")]
-    VideoTool(String),
-    #[error("this file type could run as a program, so its folder was opened instead")]
-    UnsafeToOpen,
-}
+pub use core::cache;
+pub use core::stickers;
+pub use rune_backed::{audio, recorder, voip_audio};
 
-pub type Result<T> = std::result::Result<T, MediaError>;
+pub mod video {
+    pub use super::core::video_decode::*;
+    pub use super::rune_backed::video::{VideoAdvance, VideoPlayback, VideoPlaybackStatus};
+}
 
 #[cfg(test)]
 pub(crate) mod test_dir {

@@ -31,13 +31,18 @@ impl AppUiState {
             }
             BackendEvent::ChatsLoaded { filter, chats } => {
                 if filter == ChatFilter::All || self.chat_list.chats.is_empty() {
-                    let archived_keep: Vec<ChatSummary> = self
-                        .chat_list
-                        .chats
-                        .iter()
-                        .filter(|c| (c.archived || c.locked) && !chats.iter().any(|n| n.id == c.id))
-                        .cloned()
-                        .collect();
+                    let archived_keep: Vec<ChatSummary> = {
+                        let incoming_ids: HashSet<&ChatId> =
+                            chats.iter().map(|c| &c.id).collect();
+                        self.chat_list
+                            .chats
+                            .iter()
+                            .filter(|c| {
+                                (c.archived || c.locked) && !incoming_ids.contains(&c.id)
+                            })
+                            .cloned()
+                            .collect()
+                    };
                     self.chat_list.chats = chats;
                     self.chat_list.chats.extend(archived_keep);
                 } else {

@@ -35,12 +35,8 @@ pub(crate) fn upsert_message_vec(messages: &mut Vec<MessageItem>, msg: MessageIt
 }
 
 pub(crate) fn sort_contacts(contacts: &mut [ContactInfo]) {
-    contacts.sort_by(|a, b| {
-        let (a_name, b_name) = (a.display_name(), b.display_name());
-        a_name
-            .starts_with('+')
-            .cmp(&b_name.starts_with('+'))
-            .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase()))
-            .then_with(|| a.id.cmp(&b.id))
+    contacts.sort_by_cached_key(|c| {
+        let name = c.display_name();
+        (name.starts_with('+'), name.to_lowercase(), c.id.clone())
     });
 }

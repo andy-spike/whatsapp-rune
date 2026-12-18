@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -142,71 +143,97 @@ pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) 
 }
 
 fn header(s: &AppUiState, t: &WhatsAppTheme, compact_pill: bool) -> El {
-    let k = &t.kit;
-    let switcher = IconButton::new(&JUMP)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Jump to chat")
-        .help("Jump to chat")
-        .shortcut("mod+k")
-        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
-            tx.instant();
-            open_quick_switcher(s);
-        })
-        .build(k);
-    let new_chat = IconButton::new(&NEW_CHAT)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("New chat")
-        .help("New chat")
-        .shortcut("mod+n")
-        .pressed(s.contacts.new_chat_phase.is_open())
-        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
-            tx.instant();
-            crate::ui::contacts::open_new_chat(s);
-        })
-        .build(k);
-    let starred = IconButton::new(&glyphs::STAR)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Starred messages")
-        .help("Starred messages")
-        .pressed(s.starred.is_all())
-        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
-            tx.instant();
-            if s.starred.is_all() {
-                crate::ui::starred::close_starred(s);
-            } else {
-                crate::ui::starred::open_starred(s, None);
+    let version = {
+        let mut h = DefaultHasher::new();
+        match &s.session.connection {
+            ConnectionState::Unlinked => 0u8.hash(&mut h),
+            ConnectionState::Linking => 1u8.hash(&mut h),
+            ConnectionState::Connecting => 2u8.hash(&mut h),
+            ConnectionState::Syncing { progress } => {
+                3u8.hash(&mut h);
+                progress.map(f32::to_bits).hash(&mut h);
             }
-        })
-        .build(k);
-    let settings = IconButton::new(&GEAR)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Settings")
-        .help("Settings")
-        .pressed(s.settings_ui.is_open())
-        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
-            tx.instant();
-            if !s.settings_ui.is_open() {
-                crate::ui::root::close_transient_popovers(s);
+            ConnectionState::Connected => 4u8.hash(&mut h),
+            ConnectionState::Disconnected { reason } => {
+                5u8.hash(&mut h);
+                reason.hash(&mut h);
             }
-            let _ = s.settings_step(SettingsEvent::ToggleOpen);
-        })
-        .build(k);
+        }
+        compact_pill.hash(&mut h);
+        s.contacts.new_chat_phase.is_open().hash(&mut h);
+        s.starred.is_all().hash(&mut h);
+        s.settings_ui.is_open().hash(&mut h);
+        t.dark.hash(&mut h);
+        t.increase_contrast.hash(&mut h);
+        h.finish()
+    };
+    rune::memo("sidebar-header", version, || {
+        let k = &t.kit;
+        let switcher = IconButton::new(&JUMP)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Jump to chat")
+            .help("Jump to chat")
+            .shortcut("mod+k")
+            .on_press(|s: &mut AppUiState, tx: &mut Tx| {
+                tx.instant();
+                open_quick_switcher(s);
+            })
+            .build(k);
+        let new_chat = IconButton::new(&NEW_CHAT)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("New chat")
+            .help("New chat")
+            .shortcut("mod+n")
+            .pressed(s.contacts.new_chat_phase.is_open())
+            .on_press(|s: &mut AppUiState, tx: &mut Tx| {
+                tx.instant();
+                crate::ui::contacts::open_new_chat(s);
+            })
+            .build(k);
+        let starred = IconButton::new(&glyphs::STAR)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Starred messages")
+            .help("Starred messages")
+            .pressed(s.starred.is_all())
+            .on_press(|s: &mut AppUiState, tx: &mut Tx| {
+                tx.instant();
+                if s.starred.is_all() {
+                    crate::ui::starred::close_starred(s);
+                } else {
+                    crate::ui::starred::open_starred(s, None);
+                }
+            })
+            .build(k);
+        let settings = IconButton::new(&GEAR)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Settings")
+            .help("Settings")
+            .pressed(s.settings_ui.is_open())
+            .on_press(|s: &mut AppUiState, tx: &mut Tx| {
+                tx.instant();
+                if !s.settings_ui.is_open() {
+                    crate::ui::root::close_transient_popovers(s);
+                }
+                let _ = s.settings_step(SettingsEvent::ToggleOpen);
+            })
+            .build(k);
 
-    row()
-        .key("sidebar-header")
-        .w_full()
-        .h(56.0)
-        .pl(16.0)
-        .pr(8.0)
-        .gap(6.0)
-        .center_y()
-        .child(text("WhatsApp").font(typo::TITLE).color(t.text))
-        .child(connection_pill(&s.session.connection, t, compact_pill))
-        .child(el().grow(1.0))
-        .child(el().key("open-switcher").child(switcher))
-        .child(el().key("open-new-chat").child(new_chat))
-        .child(el().key("open-starred").child(starred))
-        .child(el().key("open-settings").child(settings))
+        row()
+            .key("sidebar-header")
+            .w_full()
+            .h(56.0)
+            .pl(16.0)
+            .pr(8.0)
+            .gap(6.0)
+            .center_y()
+            .child(text("WhatsApp").font(typo::TITLE).color(t.text))
+            .child(connection_pill(&s.session.connection, t, compact_pill))
+            .child(el().grow(1.0))
+            .child(el().key("open-switcher").child(switcher))
+            .child(el().key("open-new-chat").child(new_chat))
+            .child(el().key("open-starred").child(starred))
+            .child(el().key("open-settings").child(settings))
+    })
 }
 
 pub(crate) fn open_quick_switcher(s: &mut AppUiState) {

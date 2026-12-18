@@ -69,7 +69,7 @@ pub fn mention_candidates(s: &AppUiState) -> Vec<MentionCandidate> {
     };
     let needle = query.to_lowercase();
     let digits: String = query.chars().filter(char::is_ascii_digit).collect();
-    let mut found: Vec<(bool, MentionCandidate)> = group
+    let mut found: Vec<(bool, String, MentionCandidate)> = group
         .participants
         .iter()
         .filter(|p| p.name.as_deref() != Some("You"))
@@ -87,6 +87,7 @@ pub fn mention_candidates(s: &AppUiState) -> Vec<MentionCandidate> {
                 || lower.split_whitespace().any(|w| w.starts_with(&needle));
             Some((
                 starts,
+                lower,
                 MentionCandidate {
                     mention: Mention {
                         token: token.clone(),
@@ -101,13 +102,13 @@ pub fn mention_candidates(s: &AppUiState) -> Vec<MentionCandidate> {
         .collect();
     found.sort_by(|a, b| {
         b.0.cmp(&a.0)
-            .then_with(|| a.1.label.starts_with('+').cmp(&b.1.label.starts_with('+')))
-            .then_with(|| a.1.label.to_lowercase().cmp(&b.1.label.to_lowercase()))
+            .then_with(|| a.2.label.starts_with('+').cmp(&b.2.label.starts_with('+')))
+            .then_with(|| a.1.cmp(&b.1))
     });
     found
         .into_iter()
         .take(MENTION_LIMIT)
-        .map(|(_, c)| c)
+        .map(|(_, _, c)| c)
         .collect()
 }
 

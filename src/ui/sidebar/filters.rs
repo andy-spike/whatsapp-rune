@@ -128,134 +128,152 @@ fn move_filter(s: &mut AppUiState, current: &ChatFilter, delta: isize, tx: &mut 
 
 pub(super) fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let unread_chats = s.unread_chat_count();
-    let mut strip = row()
-        .key("filter-pills")
-        .role("tablist")
-        .label("Chat filters")
-        .w_full()
-        .px(12.0)
-        .pb(12.0)
-        .gap(6.0)
-        .flex_wrap();
-    for (filter, label, key) in FILTERS {
-        let selected = s.chat_list.filter == filter;
-        let count = match filter {
-            ChatFilter::Unread if unread_chats > 0 => Some(unread_chats),
-            _ => None,
-        };
-        let a11y = match count {
-            Some(n) => format!("{label} {n}"),
-            None => label.to_owned(),
-        };
-        let (fill, ink, edge) = if selected {
-            let fill = pill_selected_fill(t);
-            (fill, pill_selected_ink(t), fill)
-        } else {
-            (t.sidebar, t.text_secondary, t.separator)
-        };
-        let current = filter.clone();
-        let mut pill = row()
-            .key(key)
-            .role("tab")
-            .label(a11y)
-            .a11y_selected(selected)
-            .focusable(true)
-            .press_on_return()
-            .h(30.0)
-            .px(10.0)
-            .gap(5.0)
-            .center_y()
-            .radius(15.0)
-            .fill(fill)
-            .border(1.0, edge)
-            .cursor(rune::Cursor::Pointer)
-            .hover(if selected { fill } else { t.tok.hover })
-            .press(t.tok.press)
-            .press_on_down()
-            .on_press(move |s: &mut AppUiState| set_filter(s, filter.clone()))
-            .on_key(
-                move |s: &mut AppUiState, key: &rune::KeyEvent, tx: &mut Tx| match key.key {
-                    rune::Key::Left => move_filter(s, &current, -1, tx),
-                    rune::Key::Right => move_filter(s, &current, 1, tx),
-                    _ => false,
-                },
-            )
-            .child(text(label).font(typo::LABEL).color(ink));
-        if let Some(n) = count {
-            let badge_fill = if selected { ink } else { t.accent };
-            pill = pill.child(
-                el().h(17.0)
-                    .min_w(17.0)
-                    .px(5.0)
-                    .center()
-                    .radius(8.5)
-                    .fill(badge_fill)
-                    .child(
-                        text(if n > 99 {
-                            "99+".to_owned()
-                        } else {
-                            n.to_string()
-                        })
-                        .font(typo::BADGE)
-                        .color(if selected { fill } else { t.sidebar }),
-                    ),
-            );
+    let version = {
+        let mut h = DefaultHasher::new();
+        s.chat_list.filter.discriminant().hash(&mut h);
+        if let ChatFilter::Label(id) = &s.chat_list.filter {
+            id.hash(&mut h);
         }
-        strip = strip.child(pill);
-    }
-    for label in &s.labels.items {
-        let filter = ChatFilter::Label(label.id.clone());
-        let selected = s.chat_list.filter == filter;
-        let (fill, ink, edge) = if selected {
-            let fill = pill_selected_fill(t);
-            (fill, pill_selected_ink(t), fill)
-        } else {
-            (t.sidebar, t.text_secondary, t.separator)
-        };
-        let id = label.id.clone();
-        let current = filter.clone();
-        let pill = row()
-            .key(format!("filter-label-{}", label.id))
-            .role("tab")
-            .label(label.name.clone())
-            .a11y_selected(selected)
-            .focusable(true)
-            .press_on_return()
-            .h(30.0)
-            .px(10.0)
+        unread_chats.hash(&mut h);
+        for label in &s.labels.items {
+            label.id.hash(&mut h);
+            label.name.hash(&mut h);
+            label.color.hash(&mut h);
+        }
+        t.dark.hash(&mut h);
+        t.increase_contrast.hash(&mut h);
+        h.finish()
+    };
+    rune::memo("filter-pills", version, || {
+        let mut strip = row()
+            .key("filter-pills")
+            .role("tablist")
+            .label("Chat filters")
+            .w_full()
+            .px(12.0)
+            .pb(12.0)
             .gap(6.0)
-            .center_y()
-            .radius(15.0)
-            .fill(fill)
-            .border(1.0, edge)
-            .cursor(rune::Cursor::Pointer)
-            .hover(if selected { fill } else { t.tok.hover })
-            .press(t.tok.press)
-            .press_on_down()
-            .on_press(move |s: &mut AppUiState| set_filter(s, ChatFilter::Label(id.clone())))
-            .on_key(
-                move |s: &mut AppUiState, key: &rune::KeyEvent, tx: &mut Tx| match key.key {
-                    rune::Key::Left => move_filter(s, &current, -1, tx),
-                    rune::Key::Right => move_filter(s, &current, 1, tx),
-                    _ => false,
-                },
-            )
-            .child(
-                el().size(8.0, 8.0)
-                    .radius(4.0)
-                    .fill(label_color(t, label.color)),
-            )
-            .child(text(label.name.clone()).font(typo::LABEL).color(ink));
-        strip = strip.child(pill);
-    }
-    let manage = IconButton::new(&LABELS)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Manage labels")
-        .help("Manage labels")
-        .on_press(|s: &mut AppUiState| open_manage_labels(s))
-        .build(&t.kit);
-    strip = strip.child(el().key("manage-labels").child(manage));
-    strip
+            .flex_wrap();
+        for (filter, label, key) in FILTERS {
+            let selected = s.chat_list.filter == filter;
+            let count = match filter {
+                ChatFilter::Unread if unread_chats > 0 => Some(unread_chats),
+                _ => None,
+            };
+            let a11y = match count {
+                Some(n) => format!("{label} {n}"),
+                None => label.to_owned(),
+            };
+            let (fill, ink, edge) = if selected {
+                let fill = pill_selected_fill(t);
+                (fill, pill_selected_ink(t), fill)
+            } else {
+                (t.sidebar, t.text_secondary, t.separator)
+            };
+            let current = filter.clone();
+            let mut pill = row()
+                .key(key)
+                .role("tab")
+                .label(a11y)
+                .a11y_selected(selected)
+                .focusable(true)
+                .press_on_return()
+                .h(30.0)
+                .px(10.0)
+                .gap(5.0)
+                .center_y()
+                .radius(15.0)
+                .fill(fill)
+                .border(1.0, edge)
+                .cursor(rune::Cursor::Pointer)
+                .hover(if selected { fill } else { t.tok.hover })
+                .press(t.tok.press)
+                .press_on_down()
+                .on_press(move |s: &mut AppUiState| set_filter(s, filter.clone()))
+                .on_key(
+                    move |s: &mut AppUiState, key: &rune::KeyEvent, tx: &mut Tx| match key.key {
+                        rune::Key::Left => move_filter(s, &current, -1, tx),
+                        rune::Key::Right => move_filter(s, &current, 1, tx),
+                        _ => false,
+                    },
+                )
+                .child(text(label).font(typo::LABEL).color(ink));
+            if let Some(n) = count {
+                let badge_fill = if selected { ink } else { t.accent };
+                pill = pill.child(
+                    el().h(17.0)
+                        .min_w(17.0)
+                        .px(5.0)
+                        .center()
+                        .radius(8.5)
+                        .fill(badge_fill)
+                        .child(
+                            text(if n > 99 {
+                                "99+".to_owned()
+                            } else {
+                                n.to_string()
+                            })
+                            .font(typo::BADGE)
+                            .color(if selected { fill } else { t.sidebar }),
+                        ),
+                );
+            }
+            strip = strip.child(pill);
+        }
+        for label in &s.labels.items {
+            let filter = ChatFilter::Label(label.id.clone());
+            let selected = s.chat_list.filter == filter;
+            let (fill, ink, edge) = if selected {
+                let fill = pill_selected_fill(t);
+                (fill, pill_selected_ink(t), fill)
+            } else {
+                (t.sidebar, t.text_secondary, t.separator)
+            };
+            let id = label.id.clone();
+            let current = filter.clone();
+            let pill = row()
+                .key(format!("filter-label-{}", label.id))
+                .role("tab")
+                .label(label.name.clone())
+                .a11y_selected(selected)
+                .focusable(true)
+                .press_on_return()
+                .h(30.0)
+                .px(10.0)
+                .gap(6.0)
+                .center_y()
+                .radius(15.0)
+                .fill(fill)
+                .border(1.0, edge)
+                .cursor(rune::Cursor::Pointer)
+                .hover(if selected { fill } else { t.tok.hover })
+                .press(t.tok.press)
+                .press_on_down()
+                .on_press(move |s: &mut AppUiState| set_filter(s, ChatFilter::Label(id.clone())))
+                .on_key(
+                    move |s: &mut AppUiState, key: &rune::KeyEvent, tx: &mut Tx| match key.key {
+                        rune::Key::Left => move_filter(s, &current, -1, tx),
+                        rune::Key::Right => move_filter(s, &current, 1, tx),
+                        _ => false,
+                    },
+                )
+                .child(
+                    el().size(8.0, 8.0)
+                        .radius(4.0)
+                        .fill(label_color(t, label.color)),
+                )
+                .child(text(label.name.clone()).font(typo::LABEL).color(ink));
+            strip = strip.child(pill);
+        }
+        let manage = IconButton::new(&LABELS)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Manage labels")
+            .help("Manage labels")
+            .on_press(|s: &mut AppUiState| open_manage_labels(s))
+            .build(&t.kit);
+        strip = strip.child(el().key("manage-labels").child(manage));
+        strip
+    })
 }
 
 fn pill_selected_fill(t: &WhatsAppTheme) -> Color {

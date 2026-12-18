@@ -40,7 +40,7 @@ pub fn edit_section(s: &AppUiState, t: &WhatsAppTheme, chat: &ChatId, group: &Gr
         if description_editing {
             s.groups.group_description_input.hash(&mut h);
         }
-        if let Some(summary) = s.chat_list.chats.iter().find(|summary| &summary.id == chat) {
+        if let Some(summary) = s.chat_by_id(chat) {
             summary.avatar_path.hash(&mut h);
             if let Some(path) = summary.avatar_path.as_ref() {
                 crate::ui::widgets::path_is_file_cached(path).hash(&mut h);

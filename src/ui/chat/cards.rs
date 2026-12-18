@@ -39,7 +39,7 @@ pub(super) fn link_preview_card(
     let thumbnail = preview
         .thumbnail_path
         .as_ref()
-        .filter(|path| path.is_file())
+        .filter(|path| crate::ui::widgets::path_is_file_cached(path))
         .and_then(|path| crate::ui::media::load_image_scaled(s, path, 64.0, scale))
         .filter(|image| image.size().is_some());
     let title = preview
@@ -117,7 +117,7 @@ pub(super) fn quote_card(
     let thumbnail = quote
         .thumbnail_path
         .as_deref()
-        .filter(|path| path.is_file())
+        .filter(|path| crate::ui::widgets::path_is_file_cached(path))
         .and_then(|path| crate::ui::media::load_image_scaled(s, path, 36.0, scale))
         .filter(|image| image.size().is_some());
     let mut card = row()

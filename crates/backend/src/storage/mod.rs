@@ -45,6 +45,11 @@ pub enum PendingMutationKind {
         enc_iv: Vec<u8>,
         responder_wire: String,
     },
+    Receipt {
+        receipt: ReceiptState,
+        played: bool,
+    },
+    ReadSelf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -265,6 +270,8 @@ pub trait ChatStore: Send + Sync {
     ) -> Result<Vec<MessageReceiptEntry>>;
     fn set_receipt_failed(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn mark_incoming_read(&self, chat: &ChatId) -> Result<usize>;
+    fn mark_incoming_read_up_to(&self, chat: &ChatId, up_to_ts: i64) -> Result<usize>;
+    fn count_unread_incoming_after(&self, chat: &ChatId, after_ts: i64) -> Result<u32>;
     fn fail_all_pending_outgoing(&self) -> Result<usize>;
     fn save_pending_mutation(&self, mutation: &PendingMutation) -> Result<()> {
         let _ = mutation;

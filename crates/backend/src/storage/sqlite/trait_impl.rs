@@ -199,6 +199,12 @@ impl ChatStore for SqliteChatStore {
     fn mark_incoming_read(&self, chat: &ChatId) -> Result<usize> {
         super::receipts::mark_incoming_read(self, chat)
     }
+    fn mark_incoming_read_up_to(&self, chat: &ChatId, up_to_ts: i64) -> Result<usize> {
+        super::receipts::mark_incoming_read_up_to(self, chat, up_to_ts)
+    }
+    fn count_unread_incoming_after(&self, chat: &ChatId, after_ts: i64) -> Result<u32> {
+        super::receipts::count_unread_incoming_after(self, chat, after_ts)
+    }
     fn fail_all_pending_outgoing(&self) -> Result<usize> {
         super::receipts::fail_all_pending_outgoing(self)
     }

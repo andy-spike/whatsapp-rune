@@ -154,11 +154,54 @@ pub fn handle_app_state_event(core: &Core, event: &Event) {
             }
         }
         Event::MarkChatAsReadUpdate(update) => {
+            let chat = core.resolve_merged(&chat_id(core, &update.jid));
             let read = update.action.read.unwrap_or(true);
-            core.update_chat(&chat_id(core, &update.jid), |chat| {
-                chat.unread_count = if read { 0 } else { chat.unread_count.max(1) };
-                true
-            });
+            let range_ts = update
+                .action
+                .message_range
+                .as_option()
+                .and_then(|range| range.last_message_timestamp)
+                .and_then(|ts| normalize_secs(ts.max(0) as u64))
+                .unwrap_or_else(|| {
+                    update
+                        .action_timestamp
+                        .unwrap_or(update.timestamp)
+                        .as_secs()
+                });
+            if read {
+                if range_ts > 0 {
+                    core.record_read_inclusive(&chat, range_ts);
+                    core.checked(core.store.mark_incoming_read_up_to(&chat, range_ts));
+                } else {
+                    core.checked(core.store.mark_incoming_read(&chat));
+                }
+                let remaining = if range_ts > 0 {
+                    core.checked(core.store.count_unread_incoming_after(&chat, range_ts))
+                } else {
+                    None
+                };
+                core.update_chat(&chat, |summary| {
+                    let next = if range_ts == 0 || range_ts >= summary.last_message_ts {
+                        0
+                    } else {
+                        remaining.unwrap_or(summary.unread_count)
+                    };
+                    let changed = summary.unread_count != next;
+                    summary.unread_count = next;
+                    changed
+                });
+            } else {
+                core.update_chat(&chat, |summary| {
+                    if range_ts == 0 || range_ts >= summary.last_message_ts {
+                        let next = summary.unread_count.max(1);
+                        let changed = summary.unread_count != next;
+                        summary.unread_count = next;
+                        changed
+                    } else {
+                        false
+                    }
+                });
+            }
         }
         Event::StarUpdate(update) => {
             let chat = chat_id(core, &update.chat_jid);

@@ -320,6 +320,35 @@ impl ChatStore for MemStore {
         }
         Ok(count)
     }
+    fn mark_incoming_read_up_to(&self, chat: &ChatId, up_to_ts: i64) -> Result<usize> {
+        let mut count = 0;
+        for ((c, _), msg) in &mut self.data().messages {
+            if c == chat
+                && !msg.outgoing
+                && msg.receipt != ReceiptState::Read
+                && msg.timestamp <= up_to_ts
+            {
+                msg.receipt = ReceiptState::Read;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+    fn count_unread_incoming_after(&self, chat: &ChatId, after_ts: i64) -> Result<u32> {
+        let data = self.data();
+        let count = data
+            .messages
+            .values()
+            .filter(|msg| {
+                &msg.chat_id == chat
+                    && !msg.outgoing
+                    && !msg.deleted
+                    && msg.receipt != ReceiptState::Read
+                    && msg.timestamp > after_ts
+            })
+            .count();
+        Ok(count as u32)
+    }
     fn fail_all_pending_outgoing(&self) -> Result<usize> {
         let mut data = self.data();
         let mut count = 0;

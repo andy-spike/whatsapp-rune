@@ -172,8 +172,9 @@ pub fn ingest_new_message(
     let source = &info.source;
     let group = source.chat.is_group();
     let from_me = author.from_me;
+    let chat = core.resolve_merged(chat);
 
-    let existing = core.checked(core.store.get_message(chat, &id))?;
+    let existing = core.checked(core.store.get_message(&chat, &id))?;
     let replacing_placeholder = existing
         .as_ref()
         .is_some_and(|m| m.kind == MessageKind::Unavailable);
@@ -182,17 +183,22 @@ pub fn ingest_new_message(
             && !recovered
             && ts > 0
             && existing.timestamp != ts
-            && core.checked(core.store.set_message_timestamp(chat, &id, ts)) == Some(true)
+            && core.checked(core.store.set_message_timestamp(&chat, &id, ts)) == Some(true)
         {
-            core.emit_message_and_preview(chat, &id);
+            core.emit_message_and_preview(&chat, &id);
         }
         return None;
     }
 
+    if from_me && ts > 0 {
+        core.record_read_inclusive(&chat, ts);
+        core.checked(core.store.mark_incoming_read_up_to(&chat, ts));
+    }
+    let watermarked = !from_me && core.is_read_at(&chat, ts);
     let name = sender_name(core, &author.id, from_me, info.push_name.as_str());
     let mut new = item(
         core,
-        chat,
+        &chat,
         id,
         (&author.id, &name),
         from_me,
@@ -207,15 +213,34 @@ pub fn ingest_new_message(
     let raw_bytes = inbound.message.get_base_message().encode_to_vec();
     let (new, summary) =
         core.insert_message_with_chat(new, Some(&raw_bytes), false, |summary, saved| {
-            if saved.timestamp >= summary.last_message_ts {
-                set_last(summary, saved);
-            }
-            if !replacing_placeholder && (!recovered || recent_recovered) {
-                summary.unread_count = if from_me {
-                    0
-                } else {
-                    summary.unread_count.saturating_add(1)
-                };
+            if from_me {
+                if saved.timestamp >= summary.last_message_ts {
+                    set_last(summary, saved);
+                    summary.unread_count = 0;
+                } else if summary.unread_count > 0 {
+                    let remaining = core
+                        .checked(
+                            core.store
+                                .count_unread_incoming_after(&saved.chat_id, saved.timestamp),
+                        )
+                        .unwrap_or(summary.unread_count);
+                    summary.unread_count = summary.unread_count.min(remaining);
+                }
+            } else {
+                let already_read = watermarked
+                    || (summary.last_message_outgoing && ts > 0 && ts <= summary.last_message_ts);
+                if already_read {
+                    saved.receipt = ReceiptState::Read;
+                }
+                if saved.timestamp >= summary.last_message_ts {
+                    set_last(summary, saved);
+                }
+                if !replacing_placeholder
+                    && (!recovered || recent_recovered)
+                    && !already_read
+                {
+                    summary.unread_count = summary.unread_count.saturating_add(1);
+                }
             }
         })?;
     apply_pending_mutations(core, &new.chat_id, &new.id);

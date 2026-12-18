@@ -67,6 +67,27 @@ impl Rig {
         ingest::handle(&self.core, &event);
     }
 
+    pub(crate) fn receive_at(&self, from: Incoming<'_>, at: i64, message: wa::Message) {
+        let source = MessageSource {
+            chat: jid::parse(from.chat).unwrap(),
+            sender: jid::parse(from.sender).unwrap(),
+            sender_alt: from.sender_alt.and_then(jid::parse),
+            is_from_me: from.from_me,
+            is_group: from.chat.ends_with("@g.us"),
+            ..MessageSource::default()
+        };
+        let info = MessageInfo {
+            source,
+            id: from.id.into(),
+            push_name: "Ana".into(),
+            timestamp: whatsapp_rust::Timestamp::from_secs(at)
+                .unwrap_or(whatsapp_rust::Timestamp::UNIX_EPOCH),
+            ..MessageInfo::default()
+        };
+        let event = batch(message, info);
+        ingest::handle(&self.core, &event);
+    }
+
     pub(crate) fn stored(&self, chat: &str, id: &str) -> Option<MessageItem> {
         self.store
             .get_message(&ChatId::new(chat), &MessageId::new(id))

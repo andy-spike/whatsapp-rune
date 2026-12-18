@@ -40,6 +40,7 @@ pub(super) enum MigrationStep {
     FavoritesLabelsLock,
     StatusTables,
     CallLogs,
+    RepairStaleUnreadAfterOutgoing,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -59,6 +60,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::FavoritesLabelsLock,
     MigrationStep::StatusTables,
     MigrationStep::CallLogs,
+    MigrationStep::RepairStaleUnreadAfterOutgoing,
 ];
 
 impl MigrationStep {
@@ -80,6 +82,7 @@ impl MigrationStep {
             Self::FavoritesLabelsLock => 15,
             Self::StatusTables => 16,
             Self::CallLogs => 17,
+            Self::RepairStaleUnreadAfterOutgoing => 18,
         }
     }
 
@@ -103,6 +106,9 @@ impl MigrationStep {
             }
             Self::StatusTables => steps_late::migrate_v15_to_v16_status_tables(tx),
             Self::CallLogs => steps_late::migrate_v16_to_v17_call_logs(tx),
+            Self::RepairStaleUnreadAfterOutgoing => {
+                steps_late::repair_stale_unread_after_outgoing(tx)
+            }
         }
     }
 }

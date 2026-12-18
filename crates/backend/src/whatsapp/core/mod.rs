@@ -131,6 +131,20 @@ impl ChatFlags {
 
 type MessageKey = (ChatId, MessageId);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadWatermark {
+    pub inclusive_ts: i64,
+    pub strict_before_ts: i64,
+}
+
+impl ReadWatermark {
+    pub fn is_read(&self, ts: i64) -> bool {
+        ts > 0
+            && ((self.inclusive_ts > 0 && ts <= self.inclusive_ts)
+                || (self.strict_before_ts > 0 && ts < self.strict_before_ts))
+    }
+}
+
 pub enum PendingAction {
     Edit {
         chat: ChatId,
@@ -159,6 +173,7 @@ struct EphemeralState {
     pending_actions: HashMap<String, PendingAction>,
     readers: HashMap<MessageKey, HashSet<UserId>>,
     wire_senders: HashMap<MessageKey, String>,
+    read_watermarks: HashMap<ChatId, ReadWatermark>,
 }
 
 impl EphemeralState {
@@ -170,6 +185,7 @@ impl EphemeralState {
             | PendingAction::Revoke { chat: c, .. }
             | PendingAction::React { chat: c, .. } => c != chat,
         });
+        self.read_watermarks.remove(chat);
     }
 
     fn clear(&mut self) {
@@ -177,6 +193,7 @@ impl EphemeralState {
         self.pending_actions.clear();
         self.readers.clear();
         self.wire_senders.clear();
+        self.read_watermarks.clear();
     }
 }
 

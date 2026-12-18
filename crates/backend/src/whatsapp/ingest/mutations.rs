@@ -69,8 +69,45 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
                     mutation.timestamp,
                 );
             }
+            PendingMutationKind::Receipt { receipt, played } => {
+                let _ = apply_peer_receipt(
+                    core,
+                    chat,
+                    std::slice::from_ref(target),
+                    &UserId::new(author.id.as_str()),
+                    receipt,
+                    played,
+                    mutation.timestamp,
+                    chat.as_str().ends_with("@g.us"),
+                );
+            }
+            PendingMutationKind::ReadSelf => replay_read_self(core, chat, target),
         }
     }
+}
+
+fn replay_read_self(core: &Core, chat: &ChatId, target: &MessageId) {
+    let message = core.get_message(chat, target);
+    core.checked(core.store.update_receipt(chat, target, ReceiptState::Read));
+    let Some(message) = message else {
+        return;
+    };
+    if message.timestamp <= 0 {
+        return;
+    }
+    core.record_read_inclusive(chat, message.timestamp);
+    core.checked(core.store.mark_incoming_read_up_to(chat, message.timestamp));
+    let remaining = core
+        .checked(core.store.count_unread_incoming_after(chat, message.timestamp))
+        .unwrap_or(0);
+    core.update_chat(chat, |summary| {
+        if remaining < summary.unread_count {
+            summary.unread_count = remaining;
+            true
+        } else {
+            false
+        }
+    });
 }
 
 pub fn edit(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, body: &str, ts: i64) {

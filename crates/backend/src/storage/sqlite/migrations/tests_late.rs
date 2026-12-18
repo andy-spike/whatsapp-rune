@@ -460,3 +460,109 @@ fn migrate_v15_to_v16_adds_status_tables() {
     drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+#[test]
+fn migrate_v17_to_v18_repairs_stale_unread_after_outgoing_and_keeps_real_unread() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v18-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    let stale = ChatId::new("stale");
+    let newer = ChatId::new("newer");
+    let incoming_last = ChatId::new("incoming_last");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        let mut stale_chat = chat("stale", 200);
+        stale_chat.unread_count = 2;
+        store.upsert_chat(&stale_chat).unwrap();
+        for (id, ts, outgoing, receipt) in [
+            ("s1", 100, false, ReceiptState::Pending),
+            ("s2", 150, false, ReceiptState::Delivered),
+            ("s3", 200, true, ReceiptState::Sent),
+        ] {
+            let mut item = text(id, ts, id);
+            item.chat_id = stale.clone();
+            item.outgoing = outgoing;
+            item.receipt = receipt;
+            store.upsert_message(&item).unwrap();
+        }
+
+        let mut newer_chat = chat("newer", 200);
+        newer_chat.unread_count = 1;
+        store.upsert_chat(&newer_chat).unwrap();
+        for (id, ts, outgoing, receipt) in [
+            ("n1", 150, false, ReceiptState::Pending),
+            ("n2", 200, true, ReceiptState::Sent),
+            ("n3", 250, false, ReceiptState::Pending),
+        ] {
+            let mut item = text(id, ts, id);
+            item.chat_id = newer.clone();
+            item.outgoing = outgoing;
+            item.receipt = receipt;
+            store.upsert_message(&item).unwrap();
+        }
+
+        let mut last_chat = chat("incoming_last", 300);
+        last_chat.last_message_outgoing = false;
+        last_chat.last_receipt = None;
+        last_chat.unread_count = 1;
+        store.upsert_chat(&last_chat).unwrap();
+        for (id, ts) in [("i1", 100), ("i2", 300)] {
+            let mut item = text(id, ts, id);
+            item.chat_id = incoming_last.clone();
+            item.outgoing = false;
+            item.receipt = ReceiptState::Pending;
+            store.upsert_message(&item).unwrap();
+        }
+
+        store
+            .conn()
+            .execute_batch("PRAGMA user_version = 17;")
+            .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    {
+        let version: u32 = reopened
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+    let stale_summary = reopened.get_chat(&stale).unwrap().unwrap();
+    assert_eq!(stale_summary.unread_count, 0);
+    for id in ["s1", "s2"] {
+        let item = reopened
+            .get_message(&stale, &MessageId::new(id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(item.receipt, ReceiptState::Read, "{id}");
+    }
+    let newer_summary = reopened.get_chat(&newer).unwrap().unwrap();
+    assert_eq!(newer_summary.unread_count, 1);
+    assert_eq!(
+        reopened
+            .get_message(&newer, &MessageId::new("n1"))
+            .unwrap()
+            .unwrap()
+            .receipt,
+        ReceiptState::Pending
+    );
+    assert_eq!(
+        reopened
+            .get_message(&newer, &MessageId::new("n3"))
+            .unwrap()
+            .unwrap()
+            .receipt,
+        ReceiptState::Pending
+    );
+    let last_summary = reopened.get_chat(&incoming_last).unwrap().unwrap();
+    assert_eq!(last_summary.unread_count, 1);
+    assert_eq!(
+        reopened
+            .get_message(&incoming_last, &MessageId::new("i1"))
+            .unwrap()
+            .unwrap()
+            .receipt,
+        ReceiptState::Pending
+    );
+    drop(reopened);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

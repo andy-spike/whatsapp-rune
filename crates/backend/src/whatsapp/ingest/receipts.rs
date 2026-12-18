@@ -129,11 +129,11 @@ pub fn receipt(core: &Core, update: &Receipt) -> Option<Signal> {
     if let Some(alt) = source.sender_alt.as_ref() {
         core.learn(&source.sender, alt);
     }
-    let chat = ChatId::new(if source.chat.is_group() {
+    let chat = core.resolve_merged(&ChatId::new(if source.chat.is_group() {
         source.chat.to_non_ad_string()
     } else {
         core.canonical(&source.chat, alt)
-    });
+    }));
     let ids: Vec<MessageId> = update
         .message_ids
         .iter()
@@ -141,39 +141,122 @@ pub fn receipt(core: &Core, update: &Receipt) -> Option<Signal> {
         .collect();
     let at = update.timestamp.as_secs();
     let actor = || UserId::new(core.canonical(&source.sender, source.sender_alt.as_ref()));
+    let is_group = source.chat.is_group();
     match update.r#type {
-        ReceiptType::ReadSelf | ReceiptType::PlayedSelf => read_elsewhere(core, &chat, &ids),
+        ReceiptType::ReadSelf | ReceiptType::PlayedSelf => read_elsewhere(core, &chat, &ids, at),
         ReceiptType::Read | ReceiptType::Played if source.is_from_me => {
-            read_elsewhere(core, &chat, &ids);
+            read_elsewhere(core, &chat, &ids, at);
         }
         ReceiptType::Delivered if !source.is_from_me => {
-            record_receipts(
+            let reader = actor();
+            let existing = stage_missing_receipts(
                 core,
                 &chat,
                 &ids,
-                &actor(),
+                &reader,
+                at,
                 ReceiptState::Delivered,
                 false,
-                at,
             );
-            core.receipts(&chat, &ids, ReceiptState::Delivered);
+            if !existing.is_empty() {
+                apply_peer_receipt(
+                    core,
+                    &chat,
+                    &existing,
+                    &reader,
+                    ReceiptState::Delivered,
+                    false,
+                    at,
+                    is_group,
+                );
+            }
         }
         ReceiptType::Read | ReceiptType::Played => {
             let played = update.r#type == ReceiptType::Played;
             let reader = actor();
-            record_receipts(core, &chat, &ids, &reader, ReceiptState::Read, played, at);
-            if source.chat.is_group() {
-                let (read, need_group_info) = core.group_reads(&chat, &ids, &reader);
-                core.receipts(&chat, &ids, ReceiptState::Delivered);
-                core.receipts(&chat, &read, ReceiptState::Read);
-                if need_group_info {
-                    return Some(Signal::FetchGroupInfo(chat));
-                }
-            } else {
-                core.receipts(&chat, &ids, ReceiptState::Read);
+            let existing = stage_missing_receipts(
+                core,
+                &chat,
+                &ids,
+                &reader,
+                at,
+                ReceiptState::Read,
+                played,
+            );
+            if !existing.is_empty() {
+                apply_peer_receipt(
+                    core,
+                    &chat,
+                    &existing,
+                    &reader,
+                    ReceiptState::Read,
+                    played,
+                    at,
+                    is_group,
+                );
             }
         }
         _ => {}
+    }
+    None
+}
+
+fn stage_missing_receipts(
+    core: &Core,
+    chat: &ChatId,
+    ids: &[MessageId],
+    reader: &UserId,
+    at: i64,
+    receipt: ReceiptState,
+    played: bool,
+) -> Vec<MessageId> {
+    let mut existing = Vec::new();
+    let author = Author {
+        id: reader.0.clone(),
+        from_me: false,
+    };
+    for id in ids {
+        if core.get_message(chat, id).is_some() {
+            existing.push(id.clone());
+        } else {
+            stage_pending_mutation(
+                core,
+                chat,
+                id,
+                &author,
+                at,
+                PendingMutationKind::Receipt { receipt, played },
+            );
+        }
+    }
+    existing
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_peer_receipt(
+    core: &Core,
+    chat: &ChatId,
+    ids: &[MessageId],
+    user: &UserId,
+    receipt: ReceiptState,
+    played: bool,
+    at: i64,
+    is_group: bool,
+) -> Option<Signal> {
+    record_receipts(core, chat, ids, user, receipt, played, at);
+    if receipt == ReceiptState::Delivered {
+        core.receipts(chat, ids, ReceiptState::Delivered);
+        return None;
+    }
+    if is_group {
+        let (read, need_group_info) = core.group_reads(chat, ids, user);
+        core.receipts(chat, ids, ReceiptState::Delivered);
+        core.receipts(chat, &read, ReceiptState::Read);
+        if need_group_info {
+            return Some(Signal::FetchGroupInfo(chat.clone()));
+        }
+    } else {
+        core.receipts(chat, ids, ReceiptState::Read);
     }
     None
 }
@@ -202,14 +285,55 @@ pub fn record_receipts(
     }
 }
 
-pub fn read_elsewhere(core: &Core, chat: &ChatId, ids: &[MessageId]) {
+pub fn read_elsewhere(core: &Core, chat: &ChatId, ids: &[MessageId], at: i64) {
+    let self_author = Author {
+        id: core.own().id(),
+        from_me: true,
+    };
+    let mut max_matched_ts = 0i64;
     for id in ids {
-        core.checked(core.store.update_receipt(chat, id, ReceiptState::Read));
+        match core.get_message(chat, id) {
+            Some(message) => {
+                max_matched_ts = max_matched_ts.max(message.timestamp);
+                core.checked(core.store.update_receipt(chat, id, ReceiptState::Read));
+            }
+            None => {
+                stage_pending_mutation(
+                    core,
+                    chat,
+                    id,
+                    &self_author,
+                    at,
+                    PendingMutationKind::ReadSelf,
+                );
+            }
+        }
     }
-    let _ = core.checked(core.store.mark_incoming_read(chat));
-    core.update_chat(chat, |summary| {
-        let changed = summary.unread_count != 0;
-        summary.unread_count = 0;
-        changed
-    });
+    if max_matched_ts > 0 {
+        core.record_read_inclusive(chat, max_matched_ts);
+    }
+    if at > 0 {
+        core.record_read_strict_before(chat, at);
+    }
+    let Some(summary) = core.get_chat(chat) else {
+        return;
+    };
+    if max_matched_ts > 0 && max_matched_ts < summary.last_message_ts {
+        core.checked(core.store.mark_incoming_read_up_to(chat, max_matched_ts));
+        let remaining = core
+            .checked(core.store.count_unread_incoming_after(chat, max_matched_ts))
+            .unwrap_or(summary.unread_count);
+        core.update_chat(chat, |summary| {
+            let changed = summary.unread_count != remaining;
+            summary.unread_count = remaining;
+            changed
+        });
+    } else {
+        core.checked(core.store.mark_incoming_read(chat));
+        core.update_chat(chat, |summary| {
+            let changed = summary.unread_count != 0;
+            summary.unread_count = 0;
+            changed
+        });
+    }
 }

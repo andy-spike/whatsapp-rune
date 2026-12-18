@@ -17,6 +17,34 @@ impl Core {
         cur
     }
 
+    pub fn record_read_inclusive(&self, chat: &ChatId, ts: i64) {
+        if ts <= 0 {
+            return;
+        }
+        let mut eph = lock(&self.ephemeral);
+        let entry = eph.read_watermarks.entry(chat.clone()).or_default();
+        entry.inclusive_ts = entry.inclusive_ts.max(ts);
+    }
+
+    pub fn record_read_strict_before(&self, chat: &ChatId, ts: i64) {
+        if ts <= 0 {
+            return;
+        }
+        let mut eph = lock(&self.ephemeral);
+        let entry = eph.read_watermarks.entry(chat.clone()).or_default();
+        entry.strict_before_ts = entry.strict_before_ts.max(ts);
+    }
+
+    pub fn is_read_at(&self, chat: &ChatId, ts: i64) -> bool {
+        if ts <= 0 {
+            return false;
+        }
+        lock(&self.ephemeral)
+            .read_watermarks
+            .get(chat)
+            .is_some_and(|watermark| watermark.is_read(ts))
+    }
+
     pub fn record_nack(&self, stanza_id: &str, code: &str) -> Option<PendingAction> {
         let mut eph = lock(&self.ephemeral);
         if let Some(action) = eph.pending_actions.remove(stanza_id) {
@@ -50,7 +78,7 @@ impl Core {
         mut item: MessageItem,
         raw: Option<&[u8]>,
         track_sending: bool,
-        change: impl FnOnce(&mut ChatSummary, &MessageItem),
+        change: impl FnOnce(&mut ChatSummary, &mut MessageItem),
     ) -> Option<(MessageItem, ChatSummary)> {
         let _guard = lock(&self.writes);
         let chat = self.resolve_merged(&item.chat_id);
@@ -59,7 +87,7 @@ impl Core {
         let mut summary = self
             .checked(self.store.get_chat(&chat))?
             .unwrap_or_else(|| self.blank_chat(&chat));
-        change(&mut summary, &item);
+        change(&mut summary, &mut item);
         self.checked(self.store.save_message_with_chat(&item, raw, &summary))?;
         if track_sending {
             lock(&self.sending).insert(item.id.0.clone(), chat.clone());
@@ -104,6 +132,15 @@ impl Core {
         }
         let _guard = lock(&self.writes);
         lock(&self.merged_to).insert(from.clone(), into.clone());
+        {
+            let mut eph = lock(&self.ephemeral);
+            if let Some(old_watermark) = eph.read_watermarks.remove(from) {
+                let entry = eph.read_watermarks.entry(into.clone()).or_default();
+                entry.inclusive_ts = entry.inclusive_ts.max(old_watermark.inclusive_ts);
+                entry.strict_before_ts =
+                    entry.strict_before_ts.max(old_watermark.strict_before_ts);
+            }
+        }
         {
             let mut deferred = lock(&self.deferred);
             if let Some(old_flags) = deferred.remove(from) {
@@ -161,6 +198,7 @@ impl Core {
                     eph.wire_senders.remove(&(from.clone(), id.clone()));
                     eph.wire_senders.entry((into.clone(), id)).or_insert(sender);
                 }
+                eph.readers.retain(|(c, _), _| c != from);
             }
         }
         drop(_guard);

@@ -118,6 +118,36 @@ pub(super) fn mark_incoming_read(store: &SqliteChatStore, chat: &ChatId) -> Resu
     Ok(updated)
 }
 
+pub(super) fn mark_incoming_read_up_to(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    up_to_ts: i64,
+) -> Result<usize> {
+    let read_json = to_json(&ReceiptState::Read)?;
+    let updated = store.conn().execute(
+        "UPDATE messages SET receipt = ?3
+         WHERE chat_id = ?1 AND outgoing = 0 AND receipt != ?3 AND timestamp <= ?2",
+        params![&chat.0, up_to_ts, &read_json],
+    )?;
+    Ok(updated)
+}
+
+pub(super) fn count_unread_incoming_after(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    after_ts: i64,
+) -> Result<u32> {
+    let read_json = to_json(&ReceiptState::Read)?;
+    let count: i64 = store.conn().query_row(
+        "SELECT COUNT(*) FROM messages
+         WHERE chat_id = ?1 AND outgoing = 0 AND deleted = 0
+           AND receipt != ?3 AND timestamp > ?2",
+        params![&chat.0, after_ts, &read_json],
+        |row| row.get(0),
+    )?;
+    Ok(count.max(0) as u32)
+}
+
 pub(super) fn fail_all_pending_outgoing(store: &SqliteChatStore) -> Result<usize> {
     let pending_json = to_json(&ReceiptState::Pending)?;
     let failed_json = to_json(&ReceiptState::Failed)?;

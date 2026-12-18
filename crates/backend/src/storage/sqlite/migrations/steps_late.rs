@@ -165,3 +165,36 @@ pub(super) fn migrate_v16_to_v17_call_logs(tx: &Transaction<'_>) -> Result<()> {
     )?;
     Ok(())
 }
+
+pub(super) fn repair_stale_unread_after_outgoing(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "UPDATE messages SET receipt = '\"Read\"'
+         WHERE outgoing = 0
+           AND receipt != '\"Read\"'
+           AND EXISTS (
+               SELECT 1 FROM chats c
+               WHERE c.id = messages.chat_id
+                 AND c.unread_count > 0
+                 AND c.last_message_outgoing = 1
+                 AND messages.timestamp <= c.last_message_ts
+                 AND NOT EXISTS (
+                     SELECT 1 FROM messages m
+                     WHERE m.chat_id = c.id
+                       AND m.outgoing = 0
+                       AND m.deleted = 0
+                       AND m.timestamp > c.last_message_ts
+                 )
+           );
+         UPDATE chats SET unread_count = 0
+         WHERE unread_count > 0
+           AND last_message_outgoing = 1
+           AND NOT EXISTS (
+               SELECT 1 FROM messages m
+               WHERE m.chat_id = chats.id
+                 AND m.outgoing = 0
+                 AND m.deleted = 0
+                 AND m.timestamp > chats.last_message_ts
+           );",
+    )?;
+    Ok(())
+}

@@ -1,0 +1,334 @@
+use rune::{El, Tx, col, icon, row, text};
+use rune_kit::{IconButton, IconButtonVariant, glyphs};
+
+use crate::bridge::UiCommand;
+use crate::domain::{ChatId, ChatSummary, ConnectionState, PresenceState, UserId};
+use crate::theme::WhatsAppTheme;
+use crate::ui::format::{INFO_ICON, format_last_seen, now_ts, phone_display};
+use crate::ui::info_drawer::drawer_commit_motion;
+use crate::ui::sidebar::PIN;
+use crate::ui::state::{AppUiState, InfoDrawerEvent};
+use crate::ui::typo;
+use crate::ui::widgets::{initials_of, photo_avatar, previewable_avatar};
+
+use super::search::{close_chat_search, open_chat_search};
+use super::timeline::jump_to_message;
+use super::{META, PILL, SUBTITLE, TITLE};
+
+pub(super) fn header(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    chat_id: &ChatId,
+    summary: Option<&ChatSummary>,
+    scale: f32,
+) -> El {
+    let k = &t.kit;
+    let title = summary.map_or_else(
+        || chat_id.as_str().split('@').next().unwrap_or("").to_owned(),
+        |c| phone_display(&c.title),
+    );
+    let initials = summary.map_or_else(|| initials_of(&title), |c| c.initials.clone());
+    let is_group = s.is_active_chat_group();
+    let (subtitle, live) = header_subtitle(s, chat_id, summary, is_group);
+
+    let mut info = col()
+        .grow(1.0)
+        .shrink()
+        .gap(1.0)
+        .child(text(title.clone()).font(TITLE).color(t.text).truncate());
+    if !subtitle.is_empty() {
+        info = info.child(
+            text(subtitle)
+                .key("chat/subtitle")
+                .font(SUBTITLE)
+                .color(if live { t.accent } else { t.text_secondary })
+                .truncate(),
+        );
+    }
+    let toggle_info = move |s: &mut AppUiState, tx: &mut Tx| {
+        drawer_commit_motion(tx, !s.chat.info_drawer.is_open());
+        toggle_info_drawer(s, is_group);
+    };
+    let avatar_path = summary.and_then(|c| c.avatar_path.as_deref());
+    let identity = row()
+        .key("chat/identity")
+        .grow(1.0)
+        .shrink()
+        .center_y()
+        .gap(12.0)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(toggle_info)
+        .child(previewable_avatar(
+            photo_avatar(s, t, chat_id.as_str(), &initials, avatar_path, 40.0, scale)
+                .key("chat/avatar"),
+            chat_id,
+            avatar_path,
+            &title,
+        ))
+        .child(info);
+
+    let call_disabled = s.calls.active.is_active()
+        || !matches!(
+            s.session.connection,
+            ConnectionState::Connected | ConnectionState::Syncing { .. }
+        );
+    let voice_call_chat = chat_id.clone();
+    let voice_call = IconButton::new(&crate::ui::active_call::VOICE_CALL_ICON)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Voice call")
+        .help("Voice call")
+        .disabled(call_disabled)
+        .on_press(move |s: &mut AppUiState| {
+            if s.calls.active.is_active()
+                || !matches!(
+                    s.session.connection,
+                    ConnectionState::Connected | ConnectionState::Syncing { .. }
+                )
+            {
+                return;
+            }
+            s.dispatch(UiCommand::StartVoiceCall {
+                chat: voice_call_chat.clone(),
+            });
+        })
+        .build(k)
+        .key("chat-voice-call");
+    let search = IconButton::new(&glyphs::SEARCH)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Search in chat")
+        .pressed(s.search.chat_search.is_open())
+        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
+            if s.search.chat_search.is_open() {
+                close_chat_search(s);
+            } else {
+                open_chat_search(s, tx);
+            }
+        })
+        .build(k)
+        .key("chat/search");
+    let info_button = IconButton::new(&INFO_ICON)
+        .variant(IconButtonVariant::GhostMuted)
+        .label(if is_group {
+            "Group info"
+        } else {
+            "Contact info"
+        })
+        .pressed(s.chat.info_drawer.is_open())
+        .on_press(toggle_info)
+        .build(k)
+        .key("chat/info-toggle");
+
+    let mut bar = row()
+        .key("chat/header")
+        .w_full()
+        .h(60.0)
+        .px(16.0)
+        .gap(6.0)
+        .center_y()
+        .fill(t.header)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.separator)
+        .child(identity);
+    if let Some(summary) = summary.filter(|summary| summary.ephemeral_expiration > 0) {
+        let secs = summary.ephemeral_expiration;
+        let human = ephemeral_human(secs);
+        let indicator = row()
+            .key("chat/ephemeral")
+            .h(24.0)
+            .px(8.0)
+            .gap(4.0)
+            .center_y()
+            .radius(12.0)
+            .fill(t.text.alpha(0.06))
+            .role("status")
+            .label(format!("Disappearing messages: {human}"))
+            .help(format!("Disappearing messages: {human}"))
+            .child(icon(&glyphs::CLOCK, 13.0).color(t.text_secondary))
+            .child(text(ephemeral_label(secs)).font(PILL).color(t.text_secondary));
+        bar = bar.child(indicator);
+    }
+    bar.child(voice_call).child(search).child(info_button)
+}
+
+pub fn ephemeral_label(secs: u32) -> String {
+    match secs {
+        86_400 => "24h".to_owned(),
+        604_800 => "7d".to_owned(),
+        7_776_000 => "90d".to_owned(),
+        secs if secs >= 86_400 && secs % 86_400 == 0 => format!("{}d", secs / 86_400),
+        secs if secs >= 3_600 && secs % 3_600 == 0 => format!("{}h", secs / 3_600),
+        secs if secs >= 60 && secs % 60 == 0 => format!("{}m", secs / 60),
+        secs => format!("{secs}s"),
+    }
+}
+
+fn ephemeral_human(secs: u32) -> String {
+    match secs {
+        86_400 => "24 hours".to_owned(),
+        604_800 => "7 days".to_owned(),
+        7_776_000 => "90 days".to_owned(),
+        secs => ephemeral_label(secs),
+    }
+}
+
+pub(super) fn pinned_banner(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    chat_id: &ChatId,
+    summary: Option<&ChatSummary>,
+) -> Option<El> {
+    let summary = summary?;
+    let message_id = summary.pinned_message_id.as_ref()?;
+    if summary.pinned_until.is_some_and(|until| until <= now_ts()) {
+        return None;
+    }
+    let preview = s
+        .message(chat_id, message_id)
+        .filter(|message| !message.deleted)
+        .map(|message| message.kind.preview())
+        .unwrap_or_else(|| "Pinned message".to_owned());
+    let jump_chat = chat_id.clone();
+    let jump_id = message_id.clone();
+    let open = row()
+        .key("chat/pinned-open")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(8.0)
+        .center_y()
+        .cursor(rune::Cursor::Pointer)
+        .role("button")
+        .label("Pinned message")
+        .focusable(true)
+        .press_on_return()
+        .hover(t.tok.hover)
+        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+            jump_to_message(s, tx, &jump_chat, &jump_id);
+        })
+        .child(icon(&PIN, 14.0).color(t.accent))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(0.0)
+                .child(
+                    text("Pinned message")
+                        .font(typo::META_STRONG)
+                        .color(t.accent),
+                )
+                .child(
+                    text(preview)
+                        .font(META)
+                        .color(t.text_secondary)
+                        .truncate(),
+                ),
+        );
+    let unpin_chat = chat_id.clone();
+    let unpin_id = message_id.clone();
+    let unpin = IconButton::new(&glyphs::CLOSE)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Unpin message")
+        .help("Unpin")
+        .on_press(move |s: &mut AppUiState| {
+            s.unpin_message(&unpin_chat, &unpin_id);
+        })
+        .build(&t.kit)
+        .key("chat/pinned-unpin");
+    Some(
+        row()
+            .key("chat/pinned")
+            .w_full()
+            .h(42.0)
+            .px(16.0)
+            .gap(8.0)
+            .center_y()
+            .fill(t.header)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.separator)
+            .child(open)
+            .child(unpin),
+    )
+}
+pub fn toggle_info_drawer(s: &mut AppUiState, is_group: bool) {
+    if s.chat.info_drawer.is_open() {
+        crate::ui::info_drawer::close_info_drawer(s);
+        return;
+    }
+    let _ = s.info_drawer_step(InfoDrawerEvent::Open);
+    if let Some(chat) = s.chat.active_chat.id_cloned() {
+        if is_group {
+            s.dispatch(UiCommand::FetchGroupInfo { chat });
+        } else {
+            s.dispatch(UiCommand::FetchContactInfo {
+                user: UserId::new(chat.as_str()),
+            });
+        }
+    }
+}
+
+pub fn header_subtitle(
+    s: &AppUiState,
+    chat_id: &ChatId,
+    summary: Option<&ChatSummary>,
+    is_group: bool,
+) -> (String, bool) {
+    let presence = s.contacts.presences.get(chat_id).copied();
+    let typing = summary.map(|c| c.typing_users.as_slice()).unwrap_or(&[]);
+    if !typing.is_empty() {
+        let verb = if presence == Some(PresenceState::Recording) {
+            "recording audio…"
+        } else {
+            "typing…"
+        };
+        if !is_group {
+            return (verb.into(), true);
+        }
+        let names = match typing {
+            [one] => format!("{one} is"),
+            [a, b] => format!("{a} and {b} are"),
+            [a, rest @ ..] => format!("{a} and {} others are", rest.len()),
+            [] => unreachable!(),
+        };
+        return (format!("{names} {verb}"), true);
+    }
+    match presence {
+        Some(PresenceState::Composing) if !is_group => return ("typing…".into(), true),
+        Some(PresenceState::Recording) if !is_group => return ("recording audio…".into(), true),
+        _ => {}
+    }
+    if is_group {
+        return (group_subtitle(s, chat_id), false);
+    }
+    match presence {
+        Some(PresenceState::Available) => ("online".into(), false),
+        Some(PresenceState::LastSeen(ts)) => (format_last_seen(ts, now_ts()), false),
+        _ => (String::new(), false),
+    }
+}
+
+fn group_subtitle(s: &AppUiState, chat_id: &ChatId) -> String {
+    let Some(info) = s.groups.group_info.get(chat_id) else {
+        return "Click here for group info".into();
+    };
+    let mut names: Vec<String> = info
+        .participants
+        .iter()
+        .take(5)
+        .map(|p| {
+            p.name
+                .clone()
+                .unwrap_or_else(|| p.id.as_str().split('@').next().unwrap_or("").to_owned())
+        })
+        .collect();
+    if info.participants.len() > 5 {
+        names.push(format!("+{} more", info.participants.len() - 5));
+    }
+    if names.is_empty() {
+        "No participants".into()
+    } else {
+        format!(
+            "{} participants · {}",
+            info.participants.len(),
+            names.join(", ")
+        )
+    }
+}

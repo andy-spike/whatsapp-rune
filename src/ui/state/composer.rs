@@ -241,6 +241,23 @@ impl ReactionOverlay {
 pub enum ComposerEvent {
     SetReply(QuotedMessage),
     ClearReply,
+    DraftEdited,
+    MentionPicked {
+        label: String,
+        token: String,
+        mention: Mention,
+    },
+    ResetMentionIndex,
+    MoveMentionIndex {
+        delta: isize,
+        count: usize,
+    },
+    SetMentionDismissal(Option<usize>),
+    ToggleViewOnce,
+    SelectEmojiCategory {
+        reaction: bool,
+        index: usize,
+    },
     StartEdit {
         chat: ChatId,
         message_id: MessageId,
@@ -357,6 +374,7 @@ impl ComposerState {
 
     pub fn set_reply(&mut self, quote: QuotedMessage) {
         self.mode = ComposerMode::Reply(quote);
+        self.composer_draft.focused = true;
     }
 
     fn start_edit(&mut self, chat: ChatId, message_id: MessageId, body: String) {
@@ -437,7 +455,7 @@ impl ComposerState {
     pub fn step(&mut self, event: ComposerEvent) -> Effect {
         match event {
             ComposerEvent::SetReply(quote) => {
-                self.mode = ComposerMode::Reply(quote);
+                self.set_reply(quote);
                 Effect::changed(true)
             }
             ComposerEvent::ClearReply => {
@@ -446,6 +464,68 @@ impl ComposerState {
                     self.mode = ComposerMode::Idle;
                 }
                 Effect::changed(had)
+            }
+            ComposerEvent::DraftEdited => {
+                self.mention_index = 0;
+                if self.mention_dismissal.dismissed_at().is_some()
+                    && crate::ui::format::mention_query(
+                        &self.composer_draft.text,
+                        self.composer_draft.focus,
+                    )
+                    .map(|(at, _)| at)
+                        != self.mention_dismissal.dismissed_at()
+                {
+                    self.mention_dismissal.clear();
+                }
+                Effect::changed(true)
+            }
+            ComposerEvent::MentionPicked {
+                label,
+                token,
+                mention,
+            } => {
+                self.composer_mentions.retain(|(existing, _, _)| existing != &label);
+                self.composer_mentions.push((label, token, mention));
+                self.mention_index = 0;
+                Effect::changed(true)
+            }
+            ComposerEvent::ResetMentionIndex => {
+                let changed = self.mention_index != 0;
+                self.mention_index = 0;
+                Effect::changed(changed)
+            }
+            ComposerEvent::MoveMentionIndex { delta, count } => {
+                if count == 0 {
+                    return Effect::none();
+                }
+                let next = (self.mention_index as isize + delta).rem_euclid(count as isize) as usize;
+                let changed = next != self.mention_index;
+                self.mention_index = next;
+                Effect::changed(changed)
+            }
+            ComposerEvent::SetMentionDismissal(at) => {
+                let changed = self.mention_dismissal.dismissed_at() != at;
+                self.mention_dismissal.set(at);
+                Effect::changed(changed)
+            }
+            ComposerEvent::ToggleViewOnce => {
+                let changed = if let Some(item) = self.pending_attachments.first_mut() {
+                    item.view_once = !item.view_once;
+                    true
+                } else {
+                    false
+                };
+                Effect::changed(changed)
+            }
+            ComposerEvent::SelectEmojiCategory { reaction, index } => {
+                if reaction {
+                    self.reaction_emoji_category = index;
+                    self.reaction_emoji_search.clear();
+                } else {
+                    self.emoji_category = index;
+                    self.emoji_search.clear();
+                }
+                Effect::changed(true)
             }
             ComposerEvent::StartEdit {
                 chat,
@@ -465,9 +545,17 @@ impl ComposerState {
             }
             ComposerEvent::ClearAfterSend => {
                 let changed = !matches!(self.mode, ComposerMode::Idle)
-                    || self.emoji_picker.is_open();
+                    || self.emoji_picker.is_open()
+                    || !self.composer_draft.text.is_empty()
+                    || !self.composer_mentions.is_empty()
+                    || self.mention_index != 0
+                    || self.mention_dismissal.dismissed_at().is_some();
                 self.mode = ComposerMode::Idle;
                 self.emoji_picker = EmojiPickerPhase::Closed;
+                self.composer_draft.clear();
+                self.composer_mentions.clear();
+                self.mention_index = 0;
+                self.mention_dismissal.clear();
                 Effect::changed(changed)
             }
             ComposerEvent::ToggleAttachMenu => {

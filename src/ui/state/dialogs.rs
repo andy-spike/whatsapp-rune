@@ -78,6 +78,14 @@ pub struct ReportSpamState {
 }
 
 impl AppUiState {
+    pub fn toggle_forward_target(&mut self, id: &ChatId) {
+        if let Some(fd) = self.dialogs.forward_dialog.as_mut()
+            && !fd.selected.remove(id)
+        {
+            fd.selected.insert(id.clone());
+        }
+    }
+
     pub fn open_message_info(&mut self, chat: &ChatId, message_id: &MessageId) {
         self.dialogs.message_info.open(MessageInfoState {
             chat: chat.clone(),

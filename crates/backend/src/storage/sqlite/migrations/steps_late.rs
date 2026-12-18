@@ -222,6 +222,15 @@ pub(super) fn migrate_v20_to_v21(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn migrate_v21_to_v22(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_active_ts
+             ON messages (timestamp DESC, id DESC)
+             WHERE deleted = 0;",
+    )?;
+    Ok(())
+}
+
 pub(super) fn repair_stale_unread_after_outgoing(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "UPDATE messages SET receipt = '\"Read\"'

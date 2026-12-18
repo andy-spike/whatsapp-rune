@@ -46,6 +46,7 @@ pub(super) enum MigrationStep {
     MediaSha256Index,
     LastMentions,
     StartupPartialIndexes,
+    ActiveTimestampIndex,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -69,6 +70,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::MediaSha256Index,
     MigrationStep::LastMentions,
     MigrationStep::StartupPartialIndexes,
+    MigrationStep::ActiveTimestampIndex,
 ];
 
 impl MigrationStep {
@@ -94,6 +96,7 @@ impl MigrationStep {
             Self::MediaSha256Index => 19,
             Self::LastMentions => 20,
             Self::StartupPartialIndexes => 21,
+            Self::ActiveTimestampIndex => 22,
         }
     }
 
@@ -121,6 +124,7 @@ impl MigrationStep {
             Self::MediaSha256Index => steps_late::migrate_v18_to_v19_media_sha256_index(tx),
             Self::LastMentions => steps_late::migrate_v19_to_v20(tx),
             Self::StartupPartialIndexes => steps_late::migrate_v20_to_v21(tx),
+            Self::ActiveTimestampIndex => steps_late::migrate_v21_to_v22(tx),
         }
     }
 }

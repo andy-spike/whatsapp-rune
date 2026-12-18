@@ -68,6 +68,66 @@ impl Core {
         }
     }
 
+    pub fn learn_batch(&self, pairs: &[(Jid, Jid)]) {
+        let learned: Vec<(String, String)> = {
+            let mut lids = lock(&self.lids);
+            let mut learned = Vec::new();
+            for (a, b) in pairs {
+                if let Some(pair) = lids.learn(a, b).and_then(|lid| {
+                    lids.pn_for(&lid)
+                        .map(|pn| (lid.clone(), pn.to_owned()))
+                }) {
+                    learned.push(pair);
+                }
+            }
+            learned
+        };
+        if learned.is_empty() {
+            return;
+        }
+        let _ = self.checked(self.store.upsert_lid_pn_batch(&learned));
+        for (lid, pn) in learned {
+            let from = ChatId::new(lid);
+            if self.get_chat(&from).is_some() {
+                self.merge_chats(&from, &ChatId::new(pn));
+            }
+        }
+    }
+
+    pub fn update_pushnames_batch(&self, entries: Vec<(String, String)>) {
+        let mut changed: Vec<ContactInfo> = Vec::new();
+        for (user, name) in entries {
+            if name.is_empty() {
+                continue;
+            }
+            let old = self.contact(&user);
+            let mut contact = old.clone().unwrap_or_else(|| ContactInfo {
+                id: UserId::new(user.clone()),
+                name: None,
+                push_name: None,
+                phone: jid::phone_of(&user),
+                about: None,
+                avatar_path: None,
+            });
+            contact.push_name = Some(name);
+            if old.as_ref() == Some(&contact) {
+                continue;
+            }
+            changed.push(contact);
+        }
+        if changed.is_empty() {
+            return;
+        }
+        if self.checked(self.store.upsert_contacts_batch(&changed)).is_some() {
+            for contact in &changed {
+                self.rename_chat(
+                    &ChatId::new(contact.id.0.clone()),
+                    &contact.display_name(),
+                );
+            }
+        }
+    }
+
     pub fn forget_contact_name(&self, user: &str) {
         let Some(mut contact) = self.contact(user) else {
             return;

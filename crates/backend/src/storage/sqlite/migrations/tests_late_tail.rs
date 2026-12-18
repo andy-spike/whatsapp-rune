@@ -78,3 +78,68 @@ fn migrate_v19_to_v20_backfills_last_mentions() {
     drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+#[test]
+fn migrate_v21_to_v22_adds_active_timestamp_index_for_filtered_search() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v22-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        store
+            .conn()
+            .execute_batch(
+                "DROP INDEX messages_active_ts;
+                 PRAGMA user_version = 21;",
+            )
+            .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    let conn = reopened.conn();
+    let version: u32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let index: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master
+             WHERE type = 'index' AND name = 'messages_active_ts')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(index);
+    let plan = |sql: &str| -> String {
+        conn.prepare(sql)
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("|")
+    };
+    let global = plan(
+        "EXPLAIN QUERY PLAN
+         SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
+                m.kind_json, m.link_preview_json
+         FROM messages m
+         LEFT JOIN chats c ON c.id = m.chat_id
+         WHERE m.deleted = 0 AND m.kind_json LIKE '{\"Image\"%'
+         ORDER BY m.timestamp DESC, m.id DESC",
+    );
+    assert!(global.contains("messages_active_ts"), "{global}");
+    assert!(!global.contains("TEMP B-TREE"), "{global}");
+    let in_chat = plan(
+        "EXPLAIN QUERY PLAN
+         SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
+                m.kind_json, m.link_preview_json
+         FROM messages m
+         LEFT JOIN chats c ON c.id = m.chat_id
+         WHERE m.chat_id = 'c' AND m.deleted = 0 AND m.kind_json LIKE '{\"Image\"%'
+         ORDER BY m.timestamp DESC, m.id DESC",
+    );
+    assert!(in_chat.contains("messages_page"), "{in_chat}");
+    assert!(!in_chat.contains("TEMP B-TREE"), "{in_chat}");
+    drop(conn);
+    drop(reopened);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

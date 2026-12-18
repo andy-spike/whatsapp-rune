@@ -361,6 +361,12 @@ pub trait ChatStore: Send + Sync {
     fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>>;
 
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()>;
+    fn upsert_contacts_batch(&self, contacts: &[ContactInfo]) -> Result<()> {
+        for contact in contacts {
+            self.upsert_contact(contact)?;
+        }
+        Ok(())
+    }
     fn get_contact(&self, id: &UserId) -> Result<Option<ContactInfo>>;
     fn list_contacts(&self) -> Result<Vec<ContactInfo>>;
     fn upsert_group(&self, group: &GroupInfo) -> Result<()>;

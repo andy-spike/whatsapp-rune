@@ -294,6 +294,9 @@ impl ChatStore for SqliteChatStore {
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()> {
         super::contacts::upsert_contact(self, contact)
     }
+    fn upsert_contacts_batch(&self, contacts: &[ContactInfo]) -> Result<()> {
+        super::contacts::upsert_contacts_batch(self, contacts)
+    }
     fn get_contact(&self, id: &UserId) -> Result<Option<ContactInfo>> {
         super::contacts::get_contact(self, id)
     }

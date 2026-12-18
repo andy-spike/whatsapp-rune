@@ -12,7 +12,8 @@ use super::actions::note_draft_changed;
 pub const MENTION_PICKER_KEY: &str = "composer/mentions";
 const MENTION_LIMIT: usize = 8;
 const MENTION_ROW_H: f32 = 44.0;
-const MENTION_VISIBLE_ROWS: f32 = 5.5;
+const MENTION_VISIBLE_ROWS: f32 = 6.0;
+const MENTION_PICKER_PADDING: f32 = 4.0;
 
 #[derive(Clone)]
 pub struct MentionCandidate {
@@ -112,18 +113,28 @@ pub fn pick_mention(s: &mut AppUiState, index: usize) -> bool {
     true
 }
 
-pub(super) fn mention_key(s: &mut AppUiState, key: &rune::KeyEvent) -> bool {
+pub(super) fn mention_key(
+    s: &mut AppUiState,
+    key: &rune::KeyEvent,
+    tx: &mut rune::Tx,
+) -> bool {
     let count = mention_candidates(s).len();
     if count == 0 {
         return false;
     }
     match key.key {
         Key::Down => {
-            s.composer_step(ComposerEvent::MoveMentionIndex { delta: 1, count });
+            if s.composer_step(ComposerEvent::MoveMentionIndex { delta: 1, count }) {
+                let selected = s.composer.mention_index.min(count - 1);
+                tx.scroll_into_view(format!("{MENTION_PICKER_KEY}/{selected}"));
+            }
             true
         }
         Key::Up => {
-            s.composer_step(ComposerEvent::MoveMentionIndex { delta: -1, count });
+            if s.composer_step(ComposerEvent::MoveMentionIndex { delta: -1, count }) {
+                let selected = s.composer.mention_index.min(count - 1);
+                tx.scroll_into_view(format!("{MENTION_PICKER_KEY}/{selected}"));
+            }
             true
         }
         Key::Enter | Key::Tab => pick_mention(s, s.composer.mention_index.min(count - 1)),
@@ -187,7 +198,7 @@ pub(super) fn mention_picker(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
                 ),
         );
     }
-    let max_h = MENTION_ROW_H * MENTION_VISIBLE_ROWS;
+    let max_h = MENTION_ROW_H * MENTION_VISIBLE_ROWS + MENTION_PICKER_PADDING * 2.0;
     Some(
         col()
             .key(MENTION_PICKER_KEY)
@@ -195,7 +206,7 @@ pub(super) fn mention_picker(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
             .label("Mention someone")
             .w_full()
             .max_h(max_h)
-            .padding(4.0)
+            .padding(MENTION_PICKER_PADDING)
             .radius(10.0)
             .fill(t.tok.card)
             .border(1.0, t.separator)

@@ -207,7 +207,7 @@ fn composer_input(s: &AppUiState, t: &WhatsAppTheme) -> El {
             s.composer_step(ComposerEvent::DraftEdited);
             note_draft_changed(s);
         })
-        .on_key_preview(|s: &mut AppUiState, key, _tx| mention_key(s, key))
+        .on_key_preview(|s: &mut AppUiState, key, tx| mention_key(s, key, tx))
         .on_input_paste(handle_composer_paste)
         .on_submit(submit_and_focus)
         .on_key(|s: &mut AppUiState, key, tx| {

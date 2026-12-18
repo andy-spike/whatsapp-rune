@@ -13,7 +13,11 @@ pub fn link_target(raw: &str) -> Option<String> {
 
 pub fn open_link(url: &str) {
     if let Some(target) = link_target(url) {
-        let _ = open::that_detached(target);
+        let _ = std::thread::Builder::new()
+            .name("open-link".into())
+            .spawn(move || {
+                let _ = open::that_detached(target);
+            });
     }
 }
 

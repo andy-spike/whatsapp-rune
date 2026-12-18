@@ -246,8 +246,11 @@ impl AppUiState {
     }
 
     pub fn selected_should_star(&self, chat: &ChatId) -> bool {
-        self.selected_message_ids_in_order(chat)
-            .iter()
+        let ids = self.selected_message_ids_in_order(chat);
+        if ids.is_empty() {
+            return true;
+        }
+        ids.iter()
             .any(|id| self.message(chat, id).is_some_and(|msg| !msg.starred))
     }
 

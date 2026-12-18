@@ -115,6 +115,9 @@ pub(super) fn emoji_picker_content(s: &AppUiState, t: &WhatsAppTheme, target: Em
         .placeholder("Search emoji")
         .leading_icon(&glyphs::SEARCH)
         .clear_button()
+        .on_action(move |s: &mut AppUiState, _tx| {
+            emoji_search_field_mut(s, target).clear();
+        })
         .on_edit(move |s: &mut AppUiState| emoji_search_field_mut(s, target))
         .on_submit(move |s: &mut AppUiState, _tx| {
             let query = emoji_search_field(s, target).text.trim().to_lowercase();

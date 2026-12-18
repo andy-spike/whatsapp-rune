@@ -11,6 +11,7 @@ use crate::ui::state::{AppUiState, InfoDrawerEvent};
 use crate::ui::typo;
 use crate::ui::widgets::{initials_of, photo_avatar, previewable_avatar};
 
+use super::bubbles::formatted_preview;
 use super::search::{close_chat_search, open_chat_search};
 use super::timeline::jump_to_message;
 use super::{META, PILL, SUBTITLE, TITLE};
@@ -184,7 +185,7 @@ pub(super) fn pinned_banner(
     let preview = s
         .message(chat_id, message_id)
         .filter(|message| !message.deleted)
-        .map(|message| message.kind.preview())
+        .map(|message| formatted_preview(s, message))
         .unwrap_or_else(|| "Pinned message".to_owned());
     let jump_chat = chat_id.clone();
     let jump_id = message_id.clone();
@@ -307,7 +308,7 @@ pub fn header_subtitle(
 
 fn group_subtitle(s: &AppUiState, chat_id: &ChatId) -> String {
     let Some(info) = s.groups.group_info.get(chat_id) else {
-        return "Click here for group info".into();
+        return String::new();
     };
     let mut names: Vec<String> = info
         .participants

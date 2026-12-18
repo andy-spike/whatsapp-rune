@@ -134,7 +134,6 @@ pub(super) fn quote_card(
         .filter(|image| image.size().is_some());
     let mut card = row()
         .key(format!("quote/{msg_id}"))
-        .w_full()
         .min_w(0.0)
         .corners([6.0; 4])
         .clip_rounded(6.0)
@@ -144,7 +143,6 @@ pub(super) fn quote_card(
         .child(el().w(4.0).fill(bar_color))
         .child(
             col()
-                .grow(1.0)
                 .shrink()
                 .min_w(0.0)
                 .px(8.0)
@@ -165,20 +163,22 @@ pub(super) fn quote_card(
                 ),
         );
     if let Some(image) = thumbnail {
-        card = card.child(
-            el().key(format!("quote-thumb/{msg_id}"))
-                .size(36.0, 36.0)
-                .radius(6.0)
-                .clip_rounded(6.0)
-                .mr(4.0)
-                .center()
-                .child(
-                    el().absolute(0.0, 0.0)
-                        .w_full()
-                        .h_full()
-                        .pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
-                ),
-        );
+        card = card
+            .child(el().grow(1.0))
+            .child(
+                el().key(format!("quote-thumb/{msg_id}"))
+                    .size(36.0, 36.0)
+                    .radius(6.0)
+                    .clip_rounded(6.0)
+                    .mr(4.0)
+                    .center()
+                    .child(
+                        el().absolute(0.0, 0.0)
+                            .w_full()
+                            .h_full()
+                            .pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
+                    ),
+            );
     }
     card
 }

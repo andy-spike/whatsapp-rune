@@ -60,7 +60,7 @@ fn starred_row(s: &AppUiState, msg: &MessageItem, t: &WhatsAppTheme, now: i64) -
     let title = phone_display(&chat_title(s, &msg.chat_id));
     let sender = sender_label(msg);
     let timestamp = timestamp_label(msg, now);
-    let preview = msg.kind.preview();
+    let preview = crate::ui::chat::formatted_preview(s, msg);
     let open_chat = msg.chat_id.clone();
     let open_message = msg.id.clone();
     let clickable = col()

@@ -3,7 +3,9 @@ use rune_kit::glyphs;
 
 use crate::domain::{MessageItem, MessageKind, QuotedMessage};
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::{EMOJI_ICON, MESSAGE_TEXT, format_date_divider, phone_display};
+use crate::ui::format::{
+    EMOJI_ICON, MESSAGE_TEXT, format_date_divider, label_mentions, phone_display,
+};
 use crate::ui::state::{
     AppUiState, ComposerEvent, ContextMenuState, ContextMenuTarget, message_selectable,
 };
@@ -14,6 +16,10 @@ use super::footer::footer;
 use super::reactions::reactions_row;
 use super::rows::RowContext;
 use super::{META, MORE_ICON, PILL, REPLY_ICON, SENDER, message_key};
+
+pub fn formatted_preview(s: &AppUiState, msg: &MessageItem) -> String {
+    label_mentions(&msg.kind.preview(), &mention_labels(s, msg))
+}
 
 pub(super) fn date_divider(t: &WhatsAppTheme, ts: i64, now: i64) -> El {
     row()
@@ -83,7 +89,7 @@ pub(super) fn message_row(
 
         let reacting = s.composer.reaction.is_picker_for(&msg.chat_id, &msg.id);
         let actions = (!msg.deleted && !selecting).then(|| {
-            let bar = hover_actions(t, msg);
+            let bar = hover_actions(s, t, msg);
             if reacting {
                 bar
             } else {
@@ -160,10 +166,10 @@ pub(super) fn message_row(
         inner.key(key)
     }
 }
-fn hover_actions(t: &WhatsAppTheme, msg: &MessageItem) -> El {
+fn hover_actions(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem) -> El {
     let chat_react = msg.chat_id.clone();
     let id_react = msg.id.clone();
-    let quote = QuotedMessage::from_message(
+    let mut quote = QuotedMessage::from_message(
         msg,
         if msg.outgoing {
             "You"
@@ -171,6 +177,7 @@ fn hover_actions(t: &WhatsAppTheme, msg: &MessageItem) -> El {
             msg.sender_name.as_str()
         },
     );
+    quote.preview = formatted_preview(s, msg);
     let chat_more = msg.chat_id.clone();
     let id_more = msg.id.clone();
 

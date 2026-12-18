@@ -21,6 +21,7 @@ mod search;
 mod timeline;
 
 pub use crate::ui::widgets::identity_color;
+pub use bubbles::formatted_preview;
 pub use header::{ephemeral_label, header_subtitle, toggle_info_drawer};
 pub use reactions::aggregate_reactions;
 pub use rows::{TimelineRowModel, group_timeline_rows, own_user_id};
@@ -115,15 +116,18 @@ pub fn chat_pane_view(
     } else {
         composer_view(s, t, cx, layer)
     };
-    pane.child(timeline(
-        s,
-        t,
-        &chat_id,
-        scale,
-        pane_px,
-        bubble_max_w,
-        media_max_w,
-    ))
+    pane.child(
+        timeline(
+            s,
+            t,
+            &chat_id,
+            scale,
+            pane_px,
+            bubble_max_w,
+            media_max_w,
+        )
+        .key("chat/timeline-host"),
+    )
     .child(bottom)
 }
 

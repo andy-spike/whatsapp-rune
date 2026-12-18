@@ -92,14 +92,8 @@ impl AttachmentFocus {
             Self::None => None,
         }
     }
-
-    pub fn is_none(self) -> bool {
-        matches!(self, Self::None)
-    }
-
-    pub fn is_some(self) -> bool {
-        matches!(self, Self::Selected(_))
-    }
+    pub fn is_none(self) -> bool { matches!(self, Self::None) }
+    pub fn is_some(self) -> bool { matches!(self, Self::Selected(_)) }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -136,19 +130,14 @@ pub enum CooldownPhase {
 }
 
 impl CooldownPhase {
-    pub fn mark(&mut self, now: f64) {
-        *self = Self::Cooling { since: now };
-    }
+    pub fn mark(&mut self, now: f64) { *self = Self::Cooling { since: now }; }
 
     pub fn is_cooling_at(&self, now: f64, duration: f64) -> bool {
         matches!(self, Self::Cooling { since } if (now - since).abs() < duration)
     }
 
     pub fn allows_at(&self, now: f64, duration: f64) -> bool {
-        match self {
-            Self::Ready => true,
-            Self::Cooling { since } => (now - since).abs() >= duration,
-        }
+        match self { Self::Ready => true, Self::Cooling { since } => (now - since).abs() >= duration }
     }
 }
 
@@ -170,12 +159,8 @@ impl MentionDismissal {
             Self::Dismissed(at) => Some(at),
         }
     }
-
     pub fn set(&mut self, at: Option<usize>) {
-        *self = match at {
-            Some(at) => Self::Dismissed(at),
-            None => Self::Active,
-        };
+        *self = at.map_or(Self::Active, Self::Dismissed);
     }
 
     pub fn clear(&mut self) {
@@ -311,6 +296,7 @@ pub struct ComposerState {
     pub composer_draft: TextEdit,
     pub mode: ComposerMode,
     pub pending_attachments: Vec<PendingAttachment>,
+    pub pending_attachments_by_chat: HashMap<ChatId, (Vec<PendingAttachment>, AttachmentFocus)>,
     pub attachment_focus: AttachmentFocus,
     pub attach_menu: AttachMenuPhase,
     pub emoji_picker: EmojiPickerPhase,
@@ -340,6 +326,7 @@ impl Default for ComposerState {
             composer_draft: TextEdit::default(),
             mode: ComposerMode::Idle,
             pending_attachments: Vec::new(),
+            pending_attachments_by_chat: HashMap::new(),
             attachment_focus: AttachmentFocus::None,
             attach_menu: AttachMenuPhase::Closed,
             emoji_picker: EmojiPickerPhase::Closed,
@@ -361,6 +348,20 @@ impl Default for ComposerState {
             reaction: ReactionOverlay::Closed,
             reaction_emoji_search: TextEdit::default(),
             reaction_emoji_category: 0,
+        }
+    }
+}
+
+impl Drop for ComposerState {
+    fn drop(&mut self) {
+        let stashed = self
+            .pending_attachments_by_chat
+            .drain()
+            .flat_map(|(_, (attachments, _))| attachments);
+        for attachment in self.pending_attachments.drain(..).chain(stashed) {
+            if attachment.temp_file {
+                let _ = std::fs::remove_file(&attachment.path);
+            }
         }
     }
 }

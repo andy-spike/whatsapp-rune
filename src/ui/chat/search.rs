@@ -164,7 +164,7 @@ pub(super) fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .on_change(|s: &mut AppUiState, _tx| s.trigger_chat_search())
         .on_submit(|s: &mut AppUiState, tx| step_chat_search(s, 1, tx))
         .on_action(|s: &mut AppUiState, _tx| {
-            s.search_step(SearchEvent::ClearChatQuery);
+            s.search.chat_search.query.clear();
             s.trigger_chat_search();
         })
         .on_key(|s: &mut AppUiState, key, tx| match key.key {
@@ -236,11 +236,9 @@ pub(super) fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .child(prev)
         .child(next)
         .child(close);
-    if !s.search.chat_search.is_date_open() {
-        return bar;
+    let mut panel = col().key("chat/search-panel").w_full().child(bar);
+    if s.search.chat_search.is_date_open() {
+        panel = panel.child(date_jump_popover(s, t));
     }
-    col()
-        .w_full()
-        .child(bar)
-        .child(date_jump_popover(s, t))
+    panel
 }

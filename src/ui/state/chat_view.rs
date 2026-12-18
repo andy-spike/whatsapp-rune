@@ -27,13 +27,8 @@ impl ActiveChat {
         self.id()
     }
 
-    pub fn is_some(&self) -> bool {
-        self.is_open()
-    }
-
-    pub fn is_none(&self) -> bool {
-        !self.is_open()
-    }
+    pub fn is_some(&self) -> bool { self.is_open() }
+    pub fn is_none(&self) -> bool { !self.is_open() }
 
     pub fn open(&mut self, chat_id: ChatId) -> bool {
         let changed = self.id() != Some(&chat_id);
@@ -653,18 +648,47 @@ impl AppUiState {
         }
         self.cancel_voice_recording(true);
         if let Some(prev) = self.chat.active_chat.take() {
-            if let ComposerMode::Editing { stashed_draft, .. } = &mut self.composer.mode {
-                let stashed = std::mem::take(stashed_draft);
-                if stashed.is_empty() {
+            if self.composer.pending_attachments.is_empty() {
+                if let ComposerMode::Editing { stashed_draft, .. } = &mut self.composer.mode {
+                    let stashed = std::mem::take(stashed_draft);
+                    if stashed.is_empty() {
+                        self.composer.drafts.remove(&prev);
+                    } else {
+                        self.composer.drafts.insert(prev.clone(), stashed);
+                    }
+                } else if self.composer.composer_draft.text.is_empty() {
                     self.composer.drafts.remove(&prev);
                 } else {
-                    self.composer.drafts.insert(prev.clone(), stashed);
+                    self.composer
+                        .drafts
+                        .insert(prev.clone(), self.composer.composer_draft.text.clone());
                 }
-            } else if self.composer.composer_draft.text.is_empty() {
-                self.composer.drafts.remove(&prev);
             } else {
-                self.composer.drafts
-                    .insert(prev.clone(), self.composer.composer_draft.text.clone());
+                let editing = self.composer.is_editing();
+                let caption = self.composer.composer_draft.text.clone();
+                if !editing
+                    && let Some(index) = self.composer.attachment_focus.get()
+                    && let Some(attachment) = self.composer.pending_attachments.get_mut(index)
+                {
+                    attachment.caption = caption;
+                }
+                let attachments = std::mem::take(&mut self.composer.pending_attachments);
+                let focus = match self.composer.attachment_focus {
+                    AttachmentFocus::Selected(index) if index < attachments.len() => AttachmentFocus::Selected(index),
+                    _ if attachments.is_empty() => AttachmentFocus::None,
+                    _ => AttachmentFocus::Selected(0),
+                };
+                self.composer.attachment_focus = AttachmentFocus::None;
+                if let Some((old, _)) = self
+                    .composer
+                    .pending_attachments_by_chat
+                    .insert(prev.clone(), (attachments, focus))
+                {
+                    for attachment in old.into_iter().filter(|item| item.temp_file) {
+                        let _ = std::fs::remove_file(&attachment.path);
+                    }
+                }
+                self.composer.drafts.remove(&prev);
             }
             if self.typing.stop_with_chat(&prev) {
                 self.dispatch(UiCommand::SetTyping {
@@ -677,28 +701,36 @@ impl AppUiState {
         let restored = self.composer.drafts.get(&chat_id).cloned().unwrap_or_default();
         self.composer.composer_draft = TextEdit::new(restored);
         self.reset_active_chat_ephemeral();
+        if let Some((attachments, focus)) = self.composer.pending_attachments_by_chat.remove(&chat_id) {
+            self.composer.drafts.remove(&chat_id);
+            let focus = match focus {
+                AttachmentFocus::Selected(index) if index < attachments.len() => AttachmentFocus::Selected(index),
+                _ if attachments.is_empty() => AttachmentFocus::None,
+                _ => AttachmentFocus::Selected(0),
+            };
+            let caption = focus.get().and_then(|index| attachments.get(index)).map(|attachment| attachment.caption.clone()).unwrap_or_default();
+            self.composer.composer_draft = TextEdit::new(caption);
+            self.composer.pending_attachments = attachments;
+            self.composer.attachment_focus = focus;
+        }
         self.request_scroll_bottom();
         self.request_focus_composer();
         self.stop_audio_playback();
         self.close_video_lightbox();
         self.chat.active_chat.step(ActiveChatEvent::Open(chat_id.clone()));
 
-        let mut dispatched_read = false;
         if let Some(chat) = self.chat_list.chats.iter_mut().find(|c| c.id == chat_id) {
             if chat.unread_count > 0 {
                 chat.unread_count = 0;
-                dispatched_read = true;
                 self.dispatch(UiCommand::MarkRead {
                     chat: chat_id.clone(),
                 });
             }
         } else {
-            dispatched_read = true;
             self.dispatch(UiCommand::MarkRead {
                 chat: chat_id.clone(),
             });
         }
-        let _ = dispatched_read;
 
         self.dispatch(UiCommand::OpenChat {
             chat: chat_id.clone(),

@@ -121,8 +121,6 @@ fn render_block(
             false,
         ),
         FormattedBlock::Quote(spans) => row()
-            .w_full()
-            .min_w(0.0)
             .gap(8.0)
             .items_start()
             .child(
@@ -141,13 +139,10 @@ fn render_block(
                     mention_color,
                     true,
                 )
-                .grow(1.0)
                 .shrink()
                 .min_w(0.0),
             ),
         FormattedBlock::Bullet(spans) => row()
-            .w_full()
-            .min_w(0.0)
             .gap(8.0)
             .items_start()
             .child(
@@ -165,13 +160,10 @@ fn render_block(
                     mention_color,
                     false,
                 )
-                .grow(1.0)
                 .shrink()
                 .min_w(0.0),
             ),
         FormattedBlock::Numbered { number, spans } => row()
-            .w_full()
-            .min_w(0.0)
             .gap(8.0)
             .items_start()
             .child(
@@ -189,7 +181,6 @@ fn render_block(
                     mention_color,
                     false,
                 )
-                .grow(1.0)
                 .shrink()
                 .min_w(0.0),
             ),

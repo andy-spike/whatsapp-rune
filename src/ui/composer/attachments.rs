@@ -2,8 +2,10 @@ use rune::{El, col, el, icon, row, text};
 use rune_kit::{IconButton, IconButtonVariant, glyphs};
 
 use crate::bridge::OutgoingMediaKind;
+use crate::domain::QuotedMessage;
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::phone_display;
+use crate::ui::chat::formatted_preview;
+use crate::ui::format::{MentionLabel, label_mentions, phone_display};
 use crate::ui::state::{AppUiState, ComposerEvent, PendingAttachment};
 use crate::ui::typo;
 
@@ -279,6 +281,61 @@ pub(super) fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -
     Some(bar)
 }
 
+fn quote_preview(s: &AppUiState, quote: &QuotedMessage) -> String {
+    let Some(active) = s.chat.active_chat.id() else {
+        return quote.preview.clone();
+    };
+    let source = quote.remote_jid.as_ref().unwrap_or(active);
+    if let Some(message) = s.message(source, &quote.message_id) {
+        return formatted_preview(s, message);
+    }
+    let mut labels: Vec<MentionLabel> = Vec::new();
+    if let Some(group) = s.groups.group_info.get(source) {
+        for participant in &group.participants {
+            let token = participant
+                .wire
+                .as_deref()
+                .unwrap_or_else(|| participant.id.as_str())
+                .split('@')
+                .next()
+                .unwrap_or_default();
+            if token.is_empty() {
+                continue;
+            }
+            let label = participant
+                .name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| {
+                    s.contacts
+                        .items
+                        .get(&participant.id)
+                        .map(|contact| contact.display_name())
+                })
+                .unwrap_or_else(|| {
+                    phone_display(participant.id.as_str().split('@').next().unwrap_or(""))
+                });
+            labels.push(MentionLabel {
+                token: token.to_owned(),
+                label: phone_display(&label),
+                target: None,
+            });
+        }
+    }
+    for (user, contact) in &s.contacts.items {
+        let token = user.as_str().split('@').next().unwrap_or_default();
+        if token.is_empty() || !token.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        labels.push(MentionLabel {
+            token: token.to_owned(),
+            label: phone_display(&contact.display_name()),
+            target: None,
+        });
+    }
+    label_mentions(&quote.preview, &labels)
+}
+
 pub(super) fn banner(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
     let (title, preview) = if s.composer.is_editing() {
         ("Editing message".to_owned(), None)
@@ -286,7 +343,7 @@ pub(super) fn banner(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
         let quote = s.composer.reply()?;
         (
             format!("Replying to {}", phone_display(&quote.sender_name)),
-            Some(quote.preview.clone()),
+            Some(quote_preview(s, quote)),
         )
     };
     let mut body = col()

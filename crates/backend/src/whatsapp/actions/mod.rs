@@ -1,6 +1,7 @@
 use super::core::{
     ChatFlags, Core, OwnStatusMeta, PendingAction, PendingReadBatches, jid_of, lock, now, set_last,
 };
+use super::errors;
 use super::jid;
 use super::outgoing::{NOT_CONNECTED, encode_group_avatar, raw_message};
 use super::{convert, core, ingest, outgoing};

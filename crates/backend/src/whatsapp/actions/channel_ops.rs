@@ -13,7 +13,14 @@ pub async fn load_channels(core: Arc<Core>, client: Option<Arc<Client>>) {
             core.emit(BackendEvent::ChannelsLoaded(channels));
         }
         Err(error) => {
-            core.error(None, format!("Could not load channels: {error}"));
+            tracing::warn!(error = %error, "could not load channels");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't load channels. Try again.",
+                    &error.to_string(),
+                ),
+            );
             let cached = core.channels();
             core.emit(BackendEvent::ChannelsLoaded(cached));
         }
@@ -61,9 +68,13 @@ pub async fn load_channel_posts(
             });
         }
         Err(error) => {
+            tracing::warn!(error = %error, "could not load channel posts");
             core.error(
                 Some(channel.clone()),
-                format!("Could not load channel posts: {error}"),
+                errors::friendly_action_error(
+                    "Couldn't load channel posts. Try again.",
+                    &error,
+                ),
             );
             core.emit(BackendEvent::ChannelPostsLoaded {
                 channel,
@@ -107,7 +118,14 @@ pub async fn join_channel_by_invite(core: Arc<Core>, client: Option<Arc<Client>>
     let metadata = match client.newsletter().get_metadata_by_invite(&code).await {
         Ok(metadata) => metadata,
         Err(error) => {
-            core.error(None, format!("Could not follow the channel: {error}"));
+            tracing::warn!(error = %error, "could not look up channel invite");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't follow the channel. Try again.",
+                    &error.to_string(),
+                ),
+            );
             return;
         }
     };
@@ -124,7 +142,16 @@ pub async fn join_channel_by_invite(core: Arc<Core>, client: Option<Arc<Client>>
             });
             load_channels(core, Some(client)).await;
         }
-        Err(error) => core.error(None, format!("Could not follow the channel: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not join channel");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't follow the channel. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -148,10 +175,16 @@ pub async fn leave_channel(core: Arc<Core>, client: Option<Arc<Client>>, channel
             });
             load_channels(core, Some(client)).await;
         }
-        Err(error) => core.error(
-            Some(channel),
-            format!("Could not unfollow the channel: {error}"),
-        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not leave channel");
+            core.error(
+                Some(channel),
+                errors::friendly_action_error(
+                    "Couldn't unfollow the channel. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -183,10 +216,16 @@ pub async fn set_channel_muted(
             });
             load_channels(core, Some(client)).await;
         }
-        Err(error) => core.error(
-            Some(channel),
-            format!("Could not update channel mute: {error}"),
-        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not update channel mute");
+            core.error(
+                Some(channel),
+                errors::friendly_action_error(
+                    "Couldn't update channel mute. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -212,9 +251,13 @@ pub async fn react_to_channel_post(
         .send_reaction_raw(&jid, server_id, &emoji)
         .await
     {
+        tracing::warn!(error = %error, "could not react to channel post");
         core.error(
             Some(channel),
-            format!("Could not react to the post: {error}"),
+            errors::friendly_action_error(
+                "Couldn't react to the post. Try again.",
+                &error.to_string(),
+            ),
         );
         return;
     }
@@ -251,9 +294,13 @@ pub async fn vote_channel_poll(
         .send_poll_vote_raw(&jid, server_id, &hashes)
         .await
     {
+        tracing::warn!(error = %error, "could not vote in channel poll");
         core.error(
             Some(channel),
-            format!("Could not vote in the poll: {error}"),
+            errors::friendly_action_error(
+                "Couldn't vote in the poll. Try again.",
+                &error.to_string(),
+            ),
         );
         return;
     }

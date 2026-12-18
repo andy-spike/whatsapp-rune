@@ -483,9 +483,7 @@ pub async fn retry_placeholder_reports_offline_only_for_placeholders() {
     app.drain_events(&mut events);
     assert!(events.iter().any(|event| matches!(
         event,
-        BackendEvent::Error { message, .. }
-            if message.contains("Could not request this message again")
-                && message.contains("Not connected to WhatsApp")
+        BackendEvent::Error { message, .. } if message.contains("offline")
     )));
 
     retry_placeholder(core.clone(), None, chat.clone(), MessageId::new("text-1")).await;

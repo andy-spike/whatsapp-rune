@@ -1,4 +1,5 @@
 use super::*;
+use crate::whatsapp::errors;
 
 pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
     if ack.class.as_deref().is_some_and(|class| class != "message") {
@@ -18,10 +19,11 @@ pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
         let msg_id = MessageId::new(ack.id.as_str());
         if let Some(code) = &ack.error {
             if core.checked(core.store.set_receipt_failed(&chat, &msg_id)) == Some(true) {
+                tracing::warn!(code = %code, "message rejected by server");
                 core.emit_message_and_preview(&chat, &msg_id);
                 core.error(
                     Some(chat.clone()),
-                    format!("Message rejected by server (code {code})"),
+                    errors::friendly_send_error(&format!("code={code}")),
                 );
             }
             return;
@@ -60,9 +62,13 @@ pub fn rollback_action(core: &Core, action: PendingAction, code: &str) {
             if updated {
                 core.emit_message_and_preview(&chat, &id);
             }
+            tracing::warn!(code = %code, "message edit rollback after server rejection");
             core.error(
                 Some(chat),
-                format!("Could not edit message (server code {code})"),
+                errors::friendly_action_error(
+                    "Couldn't edit the message. Try again.",
+                    &format!("code={code}"),
+                ),
             );
         }
         PendingAction::Revoke {
@@ -83,9 +89,13 @@ pub fn rollback_action(core: &Core, action: PendingAction, code: &str) {
             if updated {
                 core.emit_message_and_preview(&chat, &id);
             }
+            tracing::warn!(code = %code, "message delete rollback after server rejection");
             core.error(
                 Some(chat),
-                format!("Could not delete message for everyone (server code {code})"),
+                errors::friendly_action_error(
+                    "Couldn't delete the message for everyone. Try again.",
+                    &format!("code={code}"),
+                ),
             );
         }
         PendingAction::React {
@@ -109,7 +119,14 @@ pub fn rollback_action(core: &Core, action: PendingAction, code: &str) {
             if updated {
                 core.emit_message(&chat, &id);
             }
-            core.error(Some(chat), format!("Could not react (server code {code})"));
+            tracing::warn!(code = %code, "reaction rollback after server rejection");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(
+                    "Couldn't react. Try again.",
+                    &format!("code={code}"),
+                ),
+            );
         }
     }
 }

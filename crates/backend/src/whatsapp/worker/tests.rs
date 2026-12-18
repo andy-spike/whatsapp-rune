@@ -233,9 +233,11 @@ fn worker_lifecycle_connects_reconnects_fails_and_logs_out() {
         effects,
         vec![
             WorkerEffect::EmitConnection(ConnectionState::Disconnected {
-                reason: "offline".into()
+                reason: "Connection lost. Reconnecting…".into()
             }),
-            WorkerEffect::EmitError("Could not start WhatsApp: offline".into()),
+            WorkerEffect::EmitError(
+                "You're offline. Check your connection and try again.".into()
+            ),
         ]
     );
     let (phase, effects) = step_worker(WorkerPhase::Offline, WorkerEvent::SocketConnected);

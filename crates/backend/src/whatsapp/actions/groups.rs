@@ -177,11 +177,24 @@ pub async fn group_info(core: Arc<Core>, client: Option<Arc<Client>>, chat: Chat
         {
             Ok(Ok(meta)) => meta,
             Ok(Err(error)) => {
-                return core.error(Some(chat), format!("Could not load group info: {error}"));
+                tracing::warn!(error = %error, chat = %chat, "could not load group info");
+                return core.error(
+                    Some(chat),
+                    errors::friendly_action_error(
+                        "Couldn't load group info. Try again.",
+                        &error.to_string(),
+                    ),
+                );
             }
             Err(_) => {
                 tracing::warn!(chat = %chat, "loading group info timed out");
-                return core.error(Some(chat), "Loading group info timed out".to_owned());
+                return core.error(
+                    Some(chat),
+                    errors::friendly_action_error(
+                        "Couldn't load group info. Try again.",
+                        "timed out",
+                    ),
+                );
             }
         };
     let group = group_info_from_metadata(&core, &chat, &meta);
@@ -207,12 +220,22 @@ pub async fn create_group(
     let subject = match GroupSubject::new(subject) {
         Ok(subject) => subject.into_string(),
         Err(error) => {
-            core.error(None, format!("Could not create the group: {error}"));
+            tracing::warn!(error = %error, "invalid group subject");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't create the group. Try again.",
+                    &error.to_string(),
+                ),
+            );
             return;
         }
     };
     let Some(client) = client else {
-        core.error(None, format!("Could not create the group: {NOT_CONNECTED}"));
+        core.error(
+            None,
+            errors::friendly_action_error("Couldn't create the group. Try again.", NOT_CONNECTED),
+        );
         return;
     };
     let mut options = GroupCreateOptions::new(subject);
@@ -239,7 +262,14 @@ pub async fn create_group(
     let result = match client.groups().create_group(options).await {
         Ok(result) => result,
         Err(error) => {
-            core.error(None, format!("Could not create the group: {error}"));
+            tracing::warn!(error = %error, "could not create group");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't create the group. Try again.",
+                    &error.to_string(),
+                ),
+            );
             return;
         }
     };
@@ -261,10 +291,16 @@ pub async fn create_group(
                 Ok(_) => {
                     fetch_avatar(core.clone(), client.clone(), chat, false).await;
                 }
-                Err(error) => core.error(
-                    Some(chat),
-                    format!("Could not set the group photo: {error}"),
-                ),
+                Err(error) => {
+                    tracing::warn!(error = %error, "could not set group photo");
+                    core.error(
+                        Some(chat),
+                        errors::friendly_action_error(
+                            "Couldn't set the group photo. Try again.",
+                            &error.to_string(),
+                        ),
+                    );
+                }
             },
             None => core.error(Some(chat), "Could not read that photo"),
         }
@@ -285,9 +321,13 @@ pub async fn set_subject(
     let subject = match GroupSubject::new(subject) {
         Ok(subject) => subject,
         Err(error) => {
+            tracing::warn!(error = %error, "invalid group subject");
             core.error(
                 Some(chat),
-                format!("Could not change the group name: {error}"),
+                errors::friendly_action_error(
+                    "Couldn't change the group name. Try again.",
+                    &error.to_string(),
+                ),
             );
             return;
         }
@@ -308,9 +348,13 @@ pub async fn set_subject(
         }
     };
     if let Err(error) = client.groups().set_subject(address, subject).await {
+        tracing::warn!(error = %error, "could not change group name");
         core.error(
             Some(chat),
-            format!("Could not change the group name: {error}"),
+            errors::friendly_action_error(
+                "Couldn't change the group name. Try again.",
+                &error.to_string(),
+            ),
         );
     }
 }
@@ -329,9 +373,13 @@ pub async fn set_description(
     {
         Ok(description) => description,
         Err(error) => {
+            tracing::warn!(error = %error, "invalid group description");
             core.error(
                 Some(chat),
-                format!("Could not change the group description: {error}"),
+                errors::friendly_action_error(
+                    "Couldn't change the group description. Try again.",
+                    &error.to_string(),
+                ),
             );
             return;
         }
@@ -353,10 +401,14 @@ pub async fn set_description(
         .set_description(address, description, PreviousDescription::Resolve)
         .await
     {
+        tracing::warn!(error = %error, "could not change group description");
         let message = if matches!(&error, GroupError::DescriptionConflict) {
             "The group description changed on another device. Try again.".to_owned()
         } else {
-            format!("Could not change the group description: {error}")
+            errors::friendly_action_error(
+                "Couldn't change the group description. Try again.",
+                &error.to_string(),
+            )
         };
         core.error(Some(chat), message);
     }
@@ -394,9 +446,13 @@ pub async fn set_group_avatar(
                     fetch_avatar(core.clone(), client.clone(), chat.clone(), false).await;
                 }
                 Err(error) => {
+                    tracing::warn!(error = %error, "could not change group photo");
                     core.error(
                         Some(chat),
-                        format!("Could not change the group photo: {error}"),
+                        errors::friendly_action_error(
+                            "Couldn't change the group photo. Try again.",
+                            &error.to_string(),
+                        ),
                     );
                 }
             }
@@ -410,9 +466,13 @@ pub async fn set_group_avatar(
                 });
             }
             Err(error) => {
+                tracing::warn!(error = %error, "could not remove group photo");
                 core.error(
                     Some(chat),
-                    format!("Could not remove the group photo: {error}"),
+                    errors::friendly_action_error(
+                        "Couldn't remove the group photo. Try again.",
+                        &error.to_string(),
+                    ),
                 );
             }
         },
@@ -498,12 +558,26 @@ pub async fn update_group_participants(
             });
             let failures = participant_errors(&responses);
             if !failures.is_empty() {
+                let raw = failures.join(", ");
+                tracing::warn!(failures = %raw, what, "group participant action reported failures");
                 core.error(
                     Some(chat),
-                    format!("Could not {what} for {}", failures.join(", ")),
+                    errors::friendly_action_error(
+                        &format!("Couldn't {what}. Try again."),
+                        &raw,
+                    ),
                 );
             }
         }
-        Err(error) => core.error(Some(chat), format!("Could not {what}: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, what, "group participant action failed");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(
+                    &format!("Couldn't {what}. Try again."),
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }

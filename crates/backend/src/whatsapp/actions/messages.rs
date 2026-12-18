@@ -18,7 +18,11 @@ where
     match call(client).await {
         Ok(()) => true,
         Err(error) => {
-            core.error(Some(chat.clone()), format!("Could not {what}: {error}"));
+            tracing::warn!(error = %error, what, "remote action failed");
+            core.error(
+                Some(chat.clone()),
+                errors::friendly_action_error(&format!("Couldn't {what}. Try again."), &error),
+            );
             false
         }
     }
@@ -27,7 +31,7 @@ where
 pub fn offline(core: &Core, chat: &ChatId, what: &str) {
     core.error(
         Some(chat.clone()),
-        format!("Could not {what}: {NOT_CONNECTED}"),
+        errors::friendly_action_error(&format!("Couldn't {what}. Try again."), NOT_CONNECTED),
     );
 }
 
@@ -98,9 +102,13 @@ pub async fn fetch_remote_history(
     let chat_jid = match jid_of(chat.as_str()) {
         Ok(jid) => jid,
         Err(error) => {
+            tracing::warn!(error = %error, "could not resolve chat for history fetch");
             core.error(
                 Some(chat.clone()),
-                format!("Could not load older messages: {error}"),
+                errors::friendly_action_error(
+                    "Couldn't load older messages. Try again.",
+                    &error,
+                ),
             );
             core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
             return None;
@@ -120,9 +128,13 @@ pub async fn fetch_remote_history(
     {
         Ok(request_id) => Some(request_id),
         Err(error) => {
+            tracing::warn!(error = %error, "could not fetch remote history");
             core.error(
                 Some(chat.clone()),
-                format!("Could not load older messages: {error}"),
+                errors::friendly_action_error(
+                    "Couldn't load older messages. Try again.",
+                    &error.to_string(),
+                ),
             );
             core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
             None
@@ -310,7 +322,7 @@ pub async fn pin_message(
     };
     let target = match target_for_id(&core, &chat, &id) {
         Ok(target) => target,
-        Err(error) => return core.error(Some(chat), error),
+        Err(error) => return core.error(Some(chat), errors::sanitize_user_error(&error)),
     };
     let until = now().saturating_add(i64::from(duration_secs));
     core.set_chat_pinned_message(&chat, Some(&id), Some(until));
@@ -327,7 +339,11 @@ pub async fn pin_message(
     }
     .await;
     if let Err(error) = sent {
-        core.error(Some(chat), format!("Could not pin the message: {error}"));
+        tracing::warn!(error = %error, "could not pin the message");
+        core.error(
+            Some(chat),
+            errors::friendly_action_error("Couldn't pin the message. Try again.", &error),
+        );
     }
 }
 
@@ -342,7 +358,7 @@ pub async fn unpin_message(
     core.set_chat_pinned_message(&chat, None, None);
     let target = match target {
         Ok(target) => target,
-        Err(error) => return core.error(Some(chat), error),
+        Err(error) => return core.error(Some(chat), errors::sanitize_user_error(&error)),
     };
     let Some(client) = client else {
         return offline(&core, &chat, "unpin the message");
@@ -357,7 +373,11 @@ pub async fn unpin_message(
     }
     .await;
     if let Err(error) = sent {
-        core.error(Some(chat), format!("Could not unpin the message: {error}"));
+        tracing::warn!(error = %error, "could not unpin the message");
+        core.error(
+            Some(chat),
+            errors::friendly_action_error("Couldn't unpin the message. Try again.", &error),
+        );
     }
 }
 
@@ -405,9 +425,13 @@ pub async fn set_disappearing_timer(
     }
     .await;
     if let Err(error) = result {
+        tracing::warn!(error = %error, "could not change disappearing messages");
         core.error(
             Some(chat),
-            format!("Could not change disappearing messages: {error}"),
+            errors::friendly_action_error(
+                "Couldn't change disappearing messages. Try again.",
+                &error,
+            ),
         );
     }
 }
@@ -448,14 +472,13 @@ pub async fn keep_message(
     }
     .await;
     if let Err(error) = sent {
-        core.error(
-            Some(chat),
-            if keep {
-                format!("Could not keep the message: {error}")
-            } else {
-                format!("Could not unkeep the message: {error}")
-            },
-        );
+        tracing::warn!(error = %error, keep, "could not update message keep state");
+        let fallback = if keep {
+            "Couldn't keep the message. Try again."
+        } else {
+            "Couldn't unkeep the message. Try again."
+        };
+        core.error(Some(chat), errors::friendly_action_error(fallback, &error));
     }
 }
 

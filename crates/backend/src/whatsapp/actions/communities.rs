@@ -242,7 +242,13 @@ pub async fn load_communities(core: Arc<Core>, client: Option<Arc<Client>>) {
             tracing::warn!(%error, "could not list communities");
             let cached = cached_communities(&core);
             if cached.is_empty() {
-                core.error(None, format!("Could not load communities: {error}"));
+                core.error(
+                    None,
+                    errors::friendly_action_error(
+                        "Couldn't load communities. Try again.",
+                        &error.to_string(),
+                    ),
+                );
             }
             core.emit(BackendEvent::CommunitiesLoaded(cached));
             return;
@@ -385,7 +391,7 @@ pub async fn load_community_subgroups(
     let parent_jid = match jid_of(community.as_str()) {
         Ok(jid) => jid,
         Err(error) => {
-            core.error(Some(community.clone()), error);
+            core.error(Some(community.clone()), errors::sanitize_user_error(&error));
             let subgroups = cached_subgroups(&core, &community);
             core.emit(BackendEvent::CommunitySubgroupsLoaded {
                 community,
@@ -425,11 +431,15 @@ pub async fn load_community_subgroups(
             });
         }
         Err(error) => {
+            tracing::warn!(error = %error, "could not load community subgroups");
             let cached = cached_subgroups(&core, &community);
             if cached.is_empty() {
                 core.error(
                     Some(community.clone()),
-                    format!("Could not load groups: {error}"),
+                    errors::friendly_action_error(
+                        "Couldn't load groups. Try again.",
+                        &error.to_string(),
+                    ),
                 );
             }
             core.emit(BackendEvent::CommunitySubgroupsLoaded {

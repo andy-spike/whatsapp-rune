@@ -98,7 +98,10 @@ pub async fn load_privacy_settings(core: Arc<Core>, client: Option<Arc<Client>>)
     let Some(client) = client else {
         core.error(
             None,
-            format!("Could not load privacy settings: {NOT_CONNECTED}"),
+            errors::friendly_action_error(
+                "Couldn't load privacy settings. Try again.",
+                NOT_CONNECTED,
+            ),
         );
         core.emit(BackendEvent::PrivacySettingsLoaded(base));
         return;
@@ -110,7 +113,14 @@ pub async fn load_privacy_settings(core: Arc<Core>, client: Option<Arc<Client>>)
             core.emit(BackendEvent::PrivacySettingsLoaded(mapped));
         }
         Err(error) => {
-            core.error(None, format!("Could not load privacy settings: {error}"));
+            tracing::warn!(error = %error, "could not load privacy settings");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't load privacy settings. Try again.",
+                    &error.to_string(),
+                ),
+            );
             core.emit(BackendEvent::PrivacySettingsLoaded(base));
         }
     }
@@ -135,7 +145,10 @@ pub async fn set_privacy_setting(
     let Some(client) = client else {
         core.error(
             None,
-            format!("Could not update privacy settings: {NOT_CONNECTED}"),
+            errors::friendly_action_error(
+                "Couldn't update privacy settings. Try again.",
+                NOT_CONNECTED,
+            ),
         );
         core.emit(BackendEvent::PrivacySettingsLoaded(core.privacy_settings()));
         return;
@@ -153,7 +166,14 @@ pub async fn set_privacy_setting(
             });
         }
         Err(error) => {
-            core.error(None, format!("Could not update privacy settings: {error}"));
+            tracing::warn!(error = %error, "could not update privacy settings");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't update privacy settings. Try again.",
+                    &error.to_string(),
+                ),
+            );
             core.emit(BackendEvent::PrivacySettingsLoaded(core.privacy_settings()));
         }
     }
@@ -167,7 +187,10 @@ pub async fn set_default_disappearing_timer(
     let Some(client) = client else {
         core.error(
             None,
-            format!("Could not change default disappearing messages: {NOT_CONNECTED}"),
+            errors::friendly_action_error(
+                "Couldn't change default disappearing messages. Try again.",
+                NOT_CONNECTED,
+            ),
         );
         core.emit(BackendEvent::PrivacySettingsLoaded(core.privacy_settings()));
         return;
@@ -188,9 +211,13 @@ pub async fn set_default_disappearing_timer(
             });
         }
         Err(error) => {
+            tracing::warn!(error = %error, "could not change default disappearing messages");
             core.error(
                 None,
-                format!("Could not change default disappearing messages: {error}"),
+                errors::friendly_action_error(
+                    "Couldn't change default disappearing messages. Try again.",
+                    &error.to_string(),
+                ),
             );
             core.emit(BackendEvent::PrivacySettingsLoaded(core.privacy_settings()));
         }
@@ -229,9 +256,13 @@ pub async fn set_keep_chats_archived(
         )
         .await
     {
+        tracing::warn!(error = %error, "could not sync archived chats setting");
         core.error(
             None,
-            format!("Could not sync the archived chats setting: {error}"),
+            errors::friendly_action_error(
+                "Couldn't sync the archived chats setting. Try again.",
+                &error.to_string(),
+            ),
         );
     }
 }

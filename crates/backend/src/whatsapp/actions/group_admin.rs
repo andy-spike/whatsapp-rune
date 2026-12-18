@@ -21,7 +21,16 @@ pub async fn leave_group(core: Arc<Core>, client: Option<Arc<Client>>, chat: Cha
                 is_error: false,
             });
         }
-        Err(error) => core.error(Some(chat), format!("Could not leave the group: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not leave group");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(
+                    "Couldn't leave the group. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -47,10 +56,16 @@ pub async fn fetch_group_invite_link(
             update_group_cache(&core, &chat, |group| group.invite_link = Some(link.clone()));
             core.emit(BackendEvent::GroupInviteLinkLoaded { chat, link });
         }
-        Err(error) => core.error(
-            Some(chat),
-            format!("Could not get the invite link: {error}"),
-        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not get group invite link");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(
+                    "Couldn't get the invite link. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -60,7 +75,10 @@ pub async fn join_group_by_link(core: Arc<Core>, client: Option<Arc<Client>>, co
         return;
     };
     let Some(client) = client else {
-        core.error(None, format!("Could not join the group: {NOT_CONNECTED}"));
+        core.error(
+            None,
+            errors::friendly_action_error("Couldn't join the group. Try again.", NOT_CONNECTED),
+        );
         return;
     };
     match client.groups().join_with_invite_code(&code).await {
@@ -80,7 +98,16 @@ pub async fn join_group_by_link(core: Arc<Core>, client: Option<Arc<Client>>, co
             message: "Join request sent".to_owned(),
             is_error: false,
         }),
-        Err(error) => core.error(None, format!("Could not join the group: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not join group by link");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't join the group. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -118,7 +145,13 @@ pub async fn set_group_settings(
                 update_group_cache(&core, &chat, |group| group.admins_only = announce);
             }
             Err(e) => {
-                error.get_or_insert_with(|| format!("Could not change who can send messages: {e}"));
+                tracing::warn!(error = %e, "could not change group announce setting");
+                error.get_or_insert_with(|| {
+                    errors::friendly_action_error(
+                        "Couldn't change who can send messages. Try again.",
+                        &e.to_string(),
+                    )
+                });
             }
         }
     }
@@ -128,8 +161,12 @@ pub async fn set_group_settings(
                 update_group_cache(&core, &chat, |group| group.locked = locked);
             }
             Err(e) => {
+                tracing::warn!(error = %e, "could not change group locked setting");
                 error.get_or_insert_with(|| {
-                    format!("Could not change who can edit group info: {e}")
+                    errors::friendly_action_error(
+                        "Couldn't change who can edit group info. Try again.",
+                        &e.to_string(),
+                    )
                 });
             }
         }
@@ -149,7 +186,13 @@ pub async fn set_group_settings(
                 update_group_cache(&core, &chat, |group| group.membership_approval = approval);
             }
             Err(e) => {
-                error.get_or_insert_with(|| format!("Could not change member approval: {e}"));
+                tracing::warn!(error = %e, "could not change group member approval");
+                error.get_or_insert_with(|| {
+                    errors::friendly_action_error(
+                        "Couldn't change member approval. Try again.",
+                        &e.to_string(),
+                    )
+                });
             }
         }
     }
@@ -170,7 +213,13 @@ pub async fn set_group_settings(
                 });
             }
             Err(e) => {
-                error.get_or_insert_with(|| format!("Could not change who can add members: {e}"));
+                tracing::warn!(error = %e, "could not change group member add mode");
+                error.get_or_insert_with(|| {
+                    errors::friendly_action_error(
+                        "Couldn't change who can add members. Try again.",
+                        &e.to_string(),
+                    )
+                });
             }
         }
     }
@@ -210,7 +259,16 @@ pub async fn fetch_group_join_requests(core: Arc<Core>, client: Option<Arc<Clien
                 .collect();
             core.emit(BackendEvent::GroupJoinRequestsLoaded { chat, requests });
         }
-        Err(error) => core.error(Some(chat), format!("Could not load join requests: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not load group join requests");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(
+                    "Couldn't load join requests. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -287,19 +345,25 @@ pub async fn handle_group_join_request(
                     is_error: false,
                 });
             } else {
+                let raw = failures.join(", ");
+                tracing::warn!(failures = %raw, action, "group join request action reported failures");
                 core.error(
                     Some(chat),
-                    format!(
-                        "Could not {action} the join request for {}",
-                        failures.join(", ")
+                    errors::friendly_action_error(
+                        &format!("Couldn't {action} the join request. Try again."),
+                        &raw,
                     ),
                 );
             }
         }
         Err(error) => {
+            tracing::warn!(error = %error, action, "group join request action failed");
             core.error(
                 Some(chat),
-                format!("Could not {action} the join request: {error}"),
+                errors::friendly_action_error(
+                    &format!("Couldn't {action} the join request. Try again."),
+                    &error.to_string(),
+                ),
             );
         }
     }

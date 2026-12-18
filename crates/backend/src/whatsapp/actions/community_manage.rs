@@ -15,14 +15,24 @@ pub async fn create_community(
     let Some(client) = client else {
         core.error(
             None,
-            format!("Could not create the community: {NOT_CONNECTED}"),
+            errors::friendly_action_error(
+                "Couldn't create the community. Try again.",
+                NOT_CONNECTED,
+            ),
         );
         return;
     };
     let mut options = match CreateCommunityOptions::new(name) {
         Ok(options) => options,
         Err(error) => {
-            core.error(None, format!("Could not create the community: {error}"));
+            tracing::warn!(error = %error, "invalid community name");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't create the community. Try again.",
+                    &error.to_string(),
+                ),
+            );
             return;
         }
     };
@@ -31,7 +41,14 @@ pub async fn create_community(
         let description = match GroupDescription::new(description) {
             Ok(description) => description,
             Err(error) => {
-                core.error(None, format!("Could not create the community: {error}"));
+                tracing::warn!(error = %error, "invalid community description");
+                core.error(
+                    None,
+                    errors::friendly_action_error(
+                        "Couldn't create the community. Try again.",
+                        &error.to_string(),
+                    ),
+                );
                 return;
             }
         };
@@ -55,7 +72,14 @@ pub async fn create_community(
             if partial {
                 load_communities(core.clone(), Some(client)).await;
             }
-            core.error(None, format!("Could not create the community: {error}"));
+            tracing::warn!(error = %error, "could not create community");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't create the community. Try again.",
+                    &error.to_string(),
+                ),
+            );
         }
     }
 }
@@ -85,10 +109,16 @@ pub async fn deactivate_community(core: Arc<Core>, client: Option<Arc<Client>>, 
                 is_error: false,
             });
         }
-        Err(error) => core.error(
-            Some(community),
-            format!("Could not deactivate the community: {error}"),
-        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not deactivate community");
+            core.error(
+                Some(community),
+                errors::friendly_action_error(
+                    "Couldn't deactivate the community. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -150,10 +180,16 @@ pub async fn create_community_subgroup(
                 is_error: false,
             });
         }
-        Err(error) => core.error(
-            Some(community),
-            format!("Could not create the group: {error}"),
-        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not create community subgroup");
+            core.error(
+                Some(community),
+                errors::friendly_action_error(
+                    "Couldn't create the group. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -190,9 +226,13 @@ pub async fn link_community_subgroup(
     {
         Ok(result) => {
             if let Some(failure) = result.failed_groups.first() {
+                tracing::warn!(code = %failure.code, "could not link group to community");
                 core.error(
                     Some(community),
-                    format!("Could not link the group (code {})", failure.code),
+                    errors::friendly_action_error(
+                        "Couldn't link the group. Try again.",
+                        &format!("code={}", failure.code),
+                    ),
                 );
                 return;
             }
@@ -208,10 +248,16 @@ pub async fn link_community_subgroup(
                 is_error: false,
             });
         }
-        Err(error) => core.error(
-            Some(community),
-            format!("Could not link the group: {error}"),
-        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not link group to community");
+            core.error(
+                Some(community),
+                errors::friendly_action_error(
+                    "Couldn't link the group. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -252,9 +298,13 @@ pub async fn unlink_community_subgroup(
     {
         Ok(result) => {
             if let Some(failure) = result.failed_groups.first() {
+                tracing::warn!(code = %failure.code, "could not unlink group from community");
                 core.error(
                     Some(community),
-                    format!("Could not unlink the group (code {})", failure.code),
+                    errors::friendly_action_error(
+                        "Couldn't unlink the group. Try again.",
+                        &format!("code={}", failure.code),
+                    ),
                 );
                 return;
             }
@@ -272,10 +322,16 @@ pub async fn unlink_community_subgroup(
                 is_error: false,
             });
         }
-        Err(error) => core.error(
-            Some(community),
-            format!("Could not unlink the group: {error}"),
-        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not unlink group from community");
+            core.error(
+                Some(community),
+                errors::friendly_action_error(
+                    "Couldn't unlink the group. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -335,9 +391,15 @@ pub async fn join_community_subgroup(
             message: "Join request sent — waiting for admin approval".to_owned(),
             is_error: false,
         }),
-        Err(error) => core.error(
-            Some(community),
-            format!("Could not join the group: {error}"),
-        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not join community subgroup");
+            core.error(
+                Some(community),
+                errors::friendly_action_error(
+                    "Couldn't join the group. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }

@@ -153,6 +153,7 @@ impl Worker {
                 }
             }
             Err(error) => {
+                tracing::warn!(error = %error, "could not start WhatsApp session");
                 let (next, effects) =
                     step_worker(self.lifecycle, WorkerEvent::SessionFailed { reason: error });
                 self.lifecycle = next;

@@ -82,7 +82,10 @@ pub async fn start_chat_by_phone(core: Arc<Core>, client: Option<Arc<Client>>, p
         return;
     }
     let Some(client) = client else {
-        core.error(None, format!("Could not start chat: {NOT_CONNECTED}"));
+        core.error(
+            None,
+            errors::friendly_action_error("Couldn't start chat. Try again.", NOT_CONNECTED),
+        );
         return;
     };
     let jid = Jid::pn(digits);
@@ -93,7 +96,14 @@ pub async fn start_chat_by_phone(core: Arc<Core>, client: Option<Arc<Client>>, p
     {
         Ok(results) => results.into_iter().find(|result| result.is_registered),
         Err(error) => {
-            core.error(None, format!("Could not check that phone number: {error}"));
+            tracing::warn!(error = %error, "could not check phone number on WhatsApp");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't check that phone number. Try again.",
+                    &error.to_string(),
+                ),
+            );
             return;
         }
     };
@@ -170,7 +180,7 @@ pub async fn save_contact(
     let pn = match contact_pn_jid(&core, client.as_deref(), &user).await {
         Ok(pn) => pn,
         Err(error) => {
-            core.error(None, error);
+            core.error(None, errors::sanitize_user_error(&error));
             return;
         }
     };
@@ -202,7 +212,14 @@ pub async fn save_contact(
         .save_contact(&pn, full, first, true)
         .await
     {
-        core.error(Some(chat), format!("Could not save the contact: {error}"));
+        tracing::warn!(error = %error, "could not save contact");
+        core.error(
+            Some(chat),
+            errors::friendly_action_error(
+                "Couldn't save the contact. Try again.",
+                &error.to_string(),
+            ),
+        );
     }
 }
 
@@ -210,7 +227,7 @@ pub async fn remove_contact(core: Arc<Core>, client: Option<Arc<Client>>, user: 
     let pn = match contact_pn_jid(&core, client.as_deref(), &user).await {
         Ok(pn) => pn,
         Err(error) => {
-            core.error(None, error);
+            core.error(None, errors::sanitize_user_error(&error));
             return;
         }
     };
@@ -257,6 +274,13 @@ pub async fn remove_contact(core: Arc<Core>, client: Option<Arc<Client>>, user: 
         return;
     };
     if let Err(error) = client.chat_actions().remove_contact(&pn).await {
-        core.error(Some(chat), format!("Could not remove the contact: {error}"));
+        tracing::warn!(error = %error, "could not remove contact");
+        core.error(
+            Some(chat),
+            errors::friendly_action_error(
+                "Couldn't remove the contact. Try again.",
+                &error.to_string(),
+            ),
+        );
     }
 }

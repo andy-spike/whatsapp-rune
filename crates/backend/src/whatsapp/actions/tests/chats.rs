@@ -131,7 +131,7 @@ async fn clear_chat_keeps_row_and_respects_starred_policy() {
     assert!(rig.stored(ANA, "keep").is_some());
     assert!(events.iter().any(|event| matches!(
         event,
-        BackendEvent::Error { message, .. } if message.contains("Not connected")
+        BackendEvent::Error { message, .. } if message.contains("offline")
     )));
 
     actions::clear_chat(rig.core.clone(), None, chat_id.clone(), true).await;

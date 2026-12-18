@@ -201,7 +201,7 @@ async fn save_and_remove_contact_update_local_contact_and_chat() {
     )));
     assert!(events.iter().any(|event| matches!(
         event,
-        BackendEvent::Error { message, .. } if message.contains("Not connected")
+        BackendEvent::Error { message, .. } if message.contains("offline")
     )));
     assert_eq!(
         rig.store
@@ -289,7 +289,7 @@ async fn start_chat_by_phone_validates_number_and_requires_connection() {
     let events = rig.events();
     assert!(events.iter().any(|event| matches!(
         event,
-        BackendEvent::Error { message, .. } if message.contains("Not connected")
+        BackendEvent::Error { message, .. } if message.contains("offline")
     )));
     assert!(
         rig.store

@@ -386,6 +386,7 @@ pub async fn download(
             return Err(());
         };
         if let Err(error) = tokio::fs::create_dir_all(&core.media_dir).await {
+            tracing::warn!(error = %error, "could not create media directory");
             fail_early(
                 &mut phase,
                 &mut failure_effects,
@@ -603,20 +604,24 @@ pub async fn fetch_to(
     let file = match download {
         Ok(Ok(writer)) => writer.into_inner(),
         Ok(Err(error)) => {
+            tracing::warn!(error = %error, "media download failed");
             let _ = tokio::fs::remove_file(&partial).await;
             return Err(error.to_string());
         }
         Err(_) => {
+            tracing::warn!("media download timed out");
             let _ = tokio::fs::remove_file(&partial).await;
             return Err("Download timed out".to_owned());
         }
     };
     if let Err(error) = file.sync_all() {
+        tracing::warn!(error = %error, "could not sync downloaded media");
         let _ = tokio::fs::remove_file(&partial).await;
         return Err(error.to_string());
     }
     drop(file);
     if let Err(error) = tokio::fs::rename(&partial, path).await {
+        tracing::warn!(error = %error, "could not finalize downloaded media");
         let _ = tokio::fs::remove_file(&partial).await;
         return Err(error.to_string());
     }

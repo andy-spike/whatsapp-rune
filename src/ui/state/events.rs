@@ -1,5 +1,50 @@
 use super::*;
 
+fn ui_contains(lower: &str, markers: &[&str]) -> bool {
+    markers.iter().any(|marker| lower.contains(marker))
+}
+
+fn ui_looks_technical(message: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "code=", "class=", "backoff=", "text=bad-request", "iq request",
+        "server error response", "os error", "sqlite", "rusqlite",
+        "signalprotocol", "decodeerror", "nosenderkeystate", "hyper::",
+        "reqwest", "wacore", "protobuf", "error=", "(server code",
+        "status 4", "status 5", "http 4", "http 5", ": err(", "panicked",
+    ];
+    let lower = message.to_ascii_lowercase();
+    ui_contains(&lower, MARKERS)
+        || message
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|token| token.eq_ignore_ascii_case("eof"))
+}
+
+fn sanitize_ui_error(message: String) -> String {
+    if !ui_looks_technical(&message) {
+        return message;
+    }
+    let lower = message.to_ascii_lowercase();
+    if ui_contains(&lower, &["not connected", "not_connected", "disconnected", "offline", "socket", "transport", "broken pipe", "connection reset", "connection refused", "connection closed", "channel closed", "not logged in"]) {
+        return "You're offline. Check your connection and try again.".to_owned();
+    }
+    if ui_contains(&lower, &["timed out", "timeout", "deadline exceeded"]) {
+        return "This is taking too long. Check your connection and try again.".to_owned();
+    }
+    if ui_contains(&lower, &["rate limit", "rate-limit", "rate_limit", "code=429", "status 429", "rate-overlimit", "too many"]) {
+        return "Too many requests right now. Please wait a moment and try again.".to_owned();
+    }
+    if ui_contains(&lower, &["permission", "code=401", "code=403", "not-authorized", "not authorized", "unauthorized", "forbidden"]) {
+        return "You don't have permission to do that.".to_owned();
+    }
+    if ui_contains(&lower, &["not found", "code=404", "status 404", "item-not-found"]) {
+        return "That item is no longer available.".to_owned();
+    }
+    if ui_contains(&lower, &["server unavailable", "code=500", "code=502", "code=503", "code=504", "status 500", "status 502", "status 503", "internal-server-error", "service-unavailable"]) {
+        return "WhatsApp is temporarily unavailable. Please try again in a moment.".to_owned();
+    }
+    "Something went wrong. Please try again.".to_owned()
+}
+
 impl AppUiState {
     pub fn apply_event(&mut self, event: BackendEvent) -> bool {
         match event {
@@ -701,11 +746,16 @@ impl AppUiState {
                 if message == "No messages on or after that date" {
                     let _ = self.chat.pending_jump.step(PendingJumpEvent::ClearDateJump);
                 }
+                let message = if is_error {
+                    sanitize_ui_error(message)
+                } else {
+                    message
+                };
                 self.push_toast(message, is_error);
                 true
             }
             BackendEvent::Error { chat: _, message } => {
-                self.push_toast(message, true);
+                self.push_toast(sanitize_ui_error(message), true);
                 true
             }
         }

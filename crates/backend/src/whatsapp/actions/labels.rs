@@ -74,7 +74,10 @@ pub async fn save_label(
         return;
     }
     let Some(client) = client else {
-        core.error(None, format!("Could not save the label: {NOT_CONNECTED}"));
+        core.error(
+            None,
+            errors::friendly_action_error("Couldn't save the label. Try again.", NOT_CONNECTED),
+        );
         return;
     };
     let labels = core.labels();
@@ -114,13 +117,25 @@ pub async fn save_label(
                 });
             }
         }
-        Err(error) => core.error(None, format!("Could not save the label: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not save label");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't save the label. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
 pub async fn delete_label(core: Arc<Core>, client: Option<Arc<Client>>, id: String) {
     let Some(client) = client else {
-        core.error(None, format!("Could not delete the label: {NOT_CONNECTED}"));
+        core.error(
+            None,
+            errors::friendly_action_error("Couldn't delete the label. Try again.", NOT_CONNECTED),
+        );
         return;
     };
     match client.labels().delete_label(&id).await {
@@ -134,7 +149,16 @@ pub async fn delete_label(core: Arc<Core>, client: Option<Arc<Client>>, id: Stri
                 });
             }
         }
-        Err(error) => core.error(None, format!("Could not delete the label: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not delete label");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't delete the label. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -149,7 +173,10 @@ pub async fn set_chat_label(
     let Some(client) = client else {
         core.error(
             Some(chat),
-            format!("Could not update the label: {NOT_CONNECTED}"),
+            errors::friendly_action_error(
+                "Couldn't update the label. Try again.",
+                NOT_CONNECTED,
+            ),
         );
         return;
     };
@@ -174,6 +201,15 @@ pub async fn set_chat_label(
                 core.refresh_chat(&chat);
             }
         }
-        Err(error) => core.error(Some(chat), format!("Could not update the label: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not update chat label");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(
+                    "Couldn't update the label. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }

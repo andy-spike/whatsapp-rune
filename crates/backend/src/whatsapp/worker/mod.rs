@@ -3,7 +3,7 @@ use super::core::{ChatFlags, Core, LinkingEffect, LinkingEvent, lock};
 use super::ingest::{self, Signal};
 use super::voip::VoipManager;
 use super::{actions, outgoing};
-use super::{core, jid};
+use super::{core, errors, jid};
 use crate::bridge::{BackendEvent, OutgoingMediaKind, UiCommand, WorkerBridge};
 use crate::domain::{
     AuthPrompt, ChatFilter, ChatId, ConnectionState, MessageCursor, MessageId, full_avatar_path,

@@ -16,7 +16,7 @@ pub(super) fn empty_channel_pane(t: &WhatsAppTheme) -> El {
                 .radius(44.0)
                 .center()
                 .fill(t.accent.alpha(0.12))
-                .child(icon(&CHANNELS_ICON, 40.0).color(t.accent)),
+                .child(icon(&CHANNELS_ICON, 40.0).color(t.accent_ink)),
         )
         .child(
             text("Select a channel")

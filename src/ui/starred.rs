@@ -123,9 +123,13 @@ fn starred_row(s: &AppUiState, msg: &MessageItem, t: &WhatsAppTheme, now: i64) -
     row()
         .key(format!("starred-row-{}-{}", msg.chat_id, msg.id))
         .w_full()
-        .px(8.0)
+        .pl(12.0)
+        .pr(6.0)
+        .py(10.0)
         .gap(8.0)
         .center_y()
+        .radius(10.0)
+        .hover(t.tok.hover)
         .child(clickable)
         .child(
             el().key(format!("starred-unstar-{}-{}", msg.chat_id, msg.id))
@@ -139,7 +143,7 @@ pub fn starred_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     }
     let k = &t.kit;
     let now = now_ts();
-    let mut list = col().key("starred-list").w_full().gap(4.0).px(8.0).py(10.0);
+    let mut list = col().key("starred-list").w_full().gap(2.0).px(8.0).py(8.0);
     if s.starred.is_loading() && s.starred.messages.is_empty() {
         list = list.child(
             el().key("starred-loading")

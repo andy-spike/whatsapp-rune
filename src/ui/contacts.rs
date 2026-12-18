@@ -344,7 +344,7 @@ fn group_action_row(
         .radius(19.0)
         .center()
         .fill(t.accent.alpha(if t.dark { 0.18 } else { 0.12 }))
-        .child(icon(glyph, 18.0).color(t.accent));
+        .child(icon(glyph, 18.0).color(t.accent_ink));
     entry_row(
         key.to_owned(),
         title.to_owned(),
@@ -363,7 +363,7 @@ fn phone_row(digits: &str, t: &WhatsAppTheme) -> El {
         .radius(19.0)
         .center()
         .fill(t.accent.alpha(if t.dark { 0.18 } else { 0.12 }))
-        .child(icon(&glyphs::PLUS, 18.0).color(t.accent));
+        .child(icon(&glyphs::PLUS, 18.0).color(t.accent_ink));
     let phone = digits.to_owned();
     entry_row(
         "new-chat-phone-row".to_owned(),

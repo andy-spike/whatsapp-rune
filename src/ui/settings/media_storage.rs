@@ -39,77 +39,87 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
             ),
         );
     }
-    section(t, "settings-media", "Media & storage")
-        .child(setting_row(
-            t,
-            "set-autodl",
-            "Auto-download media",
-            Some("Download media automatically as it arrives or scrolls into view"),
-            Toggle::new(autodl).on_toggle(|s: &mut AppUiState| {
-                update_settings(s, |st| st.auto_download_images = !st.auto_download_images)
-            }),
-        ))
-        .child(setting_row(
-            t,
-            "set-autodl-photos",
-            "Photos",
-            Some("Download photos automatically"),
-            Toggle::new(autodl && s.settings.auto_download_photos)
-                .disabled(!autodl)
-                .on_toggle(|s: &mut AppUiState| {
-                    if s.settings.auto_download_images {
-                        update_settings(s, |st| {
-                            st.auto_download_photos = !st.auto_download_photos;
-                        });
-                    }
+    let downloads = group(
+        t,
+        "settings-media-downloads",
+        "Automatic downloads",
+        vec![
+            setting_row(
+                t,
+                "set-autodl",
+                "Auto-download media",
+                Some("Download media automatically as it arrives or scrolls into view"),
+                Toggle::new(autodl).on_toggle(|s: &mut AppUiState| {
+                    update_settings(s, |st| st.auto_download_images = !st.auto_download_images)
                 }),
-        ))
-        .child(setting_row(
-            t,
-            "set-autodl-audio",
-            "Voice messages & audio",
-            Some("Download voice notes and audio files automatically"),
-            Toggle::new(autodl && s.settings.auto_download_audio)
-                .disabled(!autodl)
-                .on_toggle(|s: &mut AppUiState| {
-                    if s.settings.auto_download_images {
-                        update_settings(s, |st| {
-                            st.auto_download_audio = !st.auto_download_audio;
-                        });
-                    }
-                }),
-        ))
-        .child(setting_row(
-            t,
-            "set-autodl-videos",
-            "Videos & GIFs",
-            Some("Download videos and GIFs automatically"),
-            Toggle::new(autodl && s.settings.auto_download_videos)
-                .disabled(!autodl)
-                .on_toggle(|s: &mut AppUiState| {
-                    if s.settings.auto_download_images {
-                        update_settings(s, |st| {
-                            st.auto_download_videos = !st.auto_download_videos;
-                        });
-                    }
-                }),
-        ))
-        .child(setting_row(
-            t,
-            "set-autodl-docs",
-            "Documents",
-            Some("Download documents automatically"),
-            Toggle::new(autodl && s.settings.auto_download_documents)
-                .disabled(!autodl)
-                .on_toggle(|s: &mut AppUiState| {
-                    if s.settings.auto_download_images {
-                        update_settings(s, |st| {
-                            st.auto_download_documents = !st.auto_download_documents;
-                        });
-                    }
-                }),
-        ))
-        .child(
+            ),
+            setting_row(
+                t,
+                "set-autodl-photos",
+                "Photos",
+                Some("Download photos automatically"),
+                Toggle::new(autodl && s.settings.auto_download_photos)
+                    .disabled(!autodl)
+                    .on_toggle(|s: &mut AppUiState| {
+                        if s.settings.auto_download_images {
+                            update_settings(s, |st| {
+                                st.auto_download_photos = !st.auto_download_photos;
+                            });
+                        }
+                    }),
+            ),
+            setting_row(
+                t,
+                "set-autodl-audio",
+                "Voice messages & audio",
+                Some("Download voice notes and audio files automatically"),
+                Toggle::new(autodl && s.settings.auto_download_audio)
+                    .disabled(!autodl)
+                    .on_toggle(|s: &mut AppUiState| {
+                        if s.settings.auto_download_images {
+                            update_settings(s, |st| {
+                                st.auto_download_audio = !st.auto_download_audio;
+                            });
+                        }
+                    }),
+            ),
+            setting_row(
+                t,
+                "set-autodl-videos",
+                "Videos & GIFs",
+                Some("Download videos and GIFs automatically"),
+                Toggle::new(autodl && s.settings.auto_download_videos)
+                    .disabled(!autodl)
+                    .on_toggle(|s: &mut AppUiState| {
+                        if s.settings.auto_download_images {
+                            update_settings(s, |st| {
+                                st.auto_download_videos = !st.auto_download_videos;
+                            });
+                        }
+                    }),
+            ),
+            setting_row(
+                t,
+                "set-autodl-docs",
+                "Documents",
+                Some("Download documents automatically"),
+                Toggle::new(autodl && s.settings.auto_download_documents)
+                    .disabled(!autodl)
+                    .on_toggle(|s: &mut AppUiState| {
+                        if s.settings.auto_download_images {
+                            update_settings(s, |st| {
+                                st.auto_download_documents = !st.auto_download_documents;
+                            });
+                        }
+                    }),
+            ),
+        ],
+    );
+    let storage = group(
+        t,
+        "settings-media-storage",
+        "Storage",
+        vec![
             row()
                 .key("set-download-dir")
                 .w_full()
@@ -133,5 +143,12 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
                         ),
                 )
                 .child(dir_buttons),
-        )
+        ],
+    );
+    col()
+        .key("settings-media")
+        .w_full()
+        .gap(TAB_GAP)
+        .child(downloads)
+        .child(storage)
 }

@@ -79,7 +79,7 @@ pub fn community_detail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppU
                                         .py(2.0)
                                         .radius(8.0)
                                         .fill(t.accent.alpha(0.14))
-                                        .child(text("Admin").font(typo::BADGE).color(t.accent))
+                                        .child(text("Admin").font(typo::BADGE).color(t.accent_ink))
                                 } else {
                                     el()
                                 }),
@@ -269,7 +269,7 @@ pub(super) fn announcements_card(
                         .radius(18.0)
                         .center()
                         .fill(t.accent.alpha(0.14))
-                        .child(icon(&MEGAPHONE_ICON, 20.0).color(t.accent)),
+                        .child(icon(&MEGAPHONE_ICON, 20.0).color(t.accent_ink)),
                 )
                 .child(
                     col()

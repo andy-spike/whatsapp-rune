@@ -13,8 +13,12 @@ use crate::ui::typo;
 use crate::ui::widgets::{Toggle, setting_row};
 
 const HEADING: TextStyle = typo::SECTION;
-const BODY: TextStyle = typo::UI;
+const BODY: TextStyle = typo::BODY;
 const NOTE: TextStyle = typo::CAPTION;
+const CARD_RADIUS: f32 = 10.0;
+const ROW_PAD_X: f32 = 14.0;
+const ROW_PAD_Y: f32 = 11.0;
+const TAB_GAP: f32 = 20.0;
 
 pub fn update_settings(s: &mut AppUiState, f: impl FnOnce(&mut AppSettings)) {
     s.update_app_settings(f);
@@ -34,7 +38,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .position(|tab| *tab == s.settings_ui.settings_tab);
     let tabs = SegmentedControl::new(&labels, selected)
         .label("Settings sections")
-        .width(Some(440.0))
+        .width(None)
         .on_pick(|s: &mut AppUiState, index: usize, _tx| {
             if let Some(tab) = SettingsTab::ALL.get(index).copied() {
                 let _ = s.settings_step(SettingsEvent::SelectTab(tab));
@@ -42,41 +46,23 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         })
         .build(&t.kit);
     let body = match s.settings_ui.settings_tab {
-        SettingsTab::General => col()
-            .key("settings-tab-general")
-            .w_full()
-            .gap(22.0)
+        SettingsTab::General => tab_body("settings-tab-general")
             .child(appearance(s, t))
             .child(notifications(s, t))
             .child(desktop(s, t))
             .child(account(s, t)),
-        SettingsTab::Privacy => col()
-            .key("settings-tab-privacy")
-            .w_full()
-            .gap(22.0)
-            .child(privacy(s, t)),
-        SettingsTab::Media => col()
-            .key("settings-tab-media")
-            .w_full()
-            .gap(22.0)
-            .child(media(s, t)),
-        SettingsTab::Shortcuts => col()
-            .key("settings-tab-shortcuts")
-            .w_full()
-            .gap(22.0)
-            .child(shortcuts(t)),
-        SettingsTab::Account => col()
-            .key("settings-tab-account")
-            .w_full()
-            .gap(22.0)
-            .child(account(s, t)),
+        SettingsTab::Privacy => tab_body("settings-tab-privacy").child(privacy(s, t)),
+        SettingsTab::Media => tab_body("settings-tab-media").child(media(s, t)),
+        SettingsTab::Shortcuts => tab_body("settings-tab-shortcuts").child(shortcuts(t)),
+        SettingsTab::Account => tab_body("settings-tab-account").child(account(s, t)),
     };
     let content = col()
         .key("settings-content")
         .w_full()
-        .gap(18.0)
-        .pb(4.0)
-        .child(el().key("settings-tabs").child(tabs))
+        .gap(20.0)
+        .pt(2.0)
+        .pb(6.0)
+        .child(el().key("settings-tabs").w_full().child(tabs))
         .child(body)
         .on_mount(|s: &mut AppUiState, _tx| {
             let _ = s.settings_step(SettingsEvent::MountOverlay);
@@ -84,7 +70,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
 
     Dialog::new("settings", "Settings")
         .open(true)
-        .width(600.0)
+        .width(620.0)
         .fit()
         .body_padded(true)
         .body_scrollable(true)
@@ -93,12 +79,66 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .build(&t.kit, layer);
 }
 
-fn section(t: &WhatsAppTheme, key: &str, title: &str) -> El {
+fn group_header(t: &WhatsAppTheme, title: &str, trailing: Option<El>) -> El {
+    let mut header = row().w_full().px(4.0).gap(8.0).center_y().child(
+        text(title.to_owned())
+            .font(HEADING)
+            .color(t.text_secondary)
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0),
+    );
+    if let Some(trailing) = trailing {
+        header = header.child(trailing);
+    }
+    header
+}
+
+fn group_card(t: &WhatsAppTheme, rows: Vec<El>) -> El {
+    let mut card = col()
+        .w_full()
+        .radius(CARD_RADIUS)
+        .fill(card_fill(t))
+        .border(1.0, t.separator);
+    for (index, item) in rows.into_iter().enumerate() {
+        if index > 0 {
+            card = card.child(
+                el().w_full()
+                    .h(1.0)
+                    .px(ROW_PAD_X)
+                    .child(el().w_full().h(1.0).fill(t.separator)),
+            );
+        }
+        card = card.child(col().w_full().px(ROW_PAD_X).py(ROW_PAD_Y).child(item));
+    }
+    card
+}
+
+fn card_fill(t: &WhatsAppTheme) -> rune::Color {
+    t.text.alpha(if t.dark { 0.035 } else { 0.022 })
+}
+
+fn group(t: &WhatsAppTheme, key: &str, title: &str, rows: Vec<El>) -> El {
+    group_with(t, key, title, None, rows)
+}
+
+fn group_with(
+    t: &WhatsAppTheme,
+    key: &str,
+    title: &str,
+    trailing: Option<El>,
+    rows: Vec<El>,
+) -> El {
     col()
         .key(key)
         .w_full()
-        .gap(12.0)
-        .child(text(title.to_owned()).font(HEADING).color(t.text_secondary))
+        .gap(8.0)
+        .child(group_header(t, title, trailing))
+        .child(group_card(t, rows))
+}
+
+fn tab_body(key: &str) -> El {
+    col().key(key).w_full().gap(TAB_GAP)
 }
 
 fn label_copy(t: &WhatsAppTheme, title: &str, description: Option<&str>) -> El {
@@ -130,10 +170,11 @@ fn label_copy(t: &WhatsAppTheme, title: &str, description: Option<&str>) -> El {
 fn note_badge(t: &WhatsAppTheme, message: &str) -> El {
     col()
         .w_full()
-        .padding(8.0)
-        .radius(6.0)
-        .fill(t.warning.alpha(0.12))
-        .border(1.0, t.warning.alpha(0.35))
+        .px(10.0)
+        .py(8.0)
+        .radius(8.0)
+        .fill(t.warning.alpha(if t.dark { 0.10 } else { 0.12 }))
+        .border(1.0, t.warning.alpha(0.30))
         .child(
             text(message.to_owned())
                 .font(NOTE)

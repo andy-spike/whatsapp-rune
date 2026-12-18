@@ -75,7 +75,7 @@ pub(super) fn locked_gate(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .radius(26.0)
                 .center()
                 .fill(t.accent.alpha(0.14))
-                .child(icon(&LOCK, 24.0).color(t.accent)),
+                .child(icon(&LOCK, 24.0).color(t.accent_ink)),
         )
         .child(text("Locked chats").font(typo::HEADING).color(t.text))
         .child(

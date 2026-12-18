@@ -157,7 +157,7 @@ fn doc_row(s: &AppUiState, t: &WhatsAppTheme, message: &MessageItem, now: i64) -
                 .child(
                     text(badge)
                         .font(TextStyle::new(10.0, 700.0))
-                        .color(t.accent),
+                        .color(t.accent_ink),
                 ),
         )
         .child(info)

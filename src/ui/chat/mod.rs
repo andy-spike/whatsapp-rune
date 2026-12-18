@@ -145,7 +145,7 @@ fn empty_state(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .radius(44.0)
         .center()
         .fill(t.accent.alpha(0.12))
-        .child(icon(&crate::ui::format::SEND_ICON, 40.0).color(t.accent));
+        .child(icon(&crate::ui::format::SEND_ICON, 40.0).color(t.accent_ink));
     let kbd = |label: &str| {
         el().px(6.0)
             .py(2.0)
@@ -186,7 +186,7 @@ fn empty_state(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .grow(1.0)
         .shrink()
         .fill(t.chat_bg)
-        .border_sides([0.0, 0.0, 6.0, 0.0], t.accent)
+        .border_sides([0.0, 0.0, 3.0, 0.0], t.accent)
         .center()
         .gap(14.0)
         .padding(32.0)
@@ -198,6 +198,7 @@ fn empty_state(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .font(typo::UI)
                 .color(t.text_secondary)
                 .max_w(420.0)
+                .align(rune::Align::Center)
                 .wrap(),
         )
         .child(hint);
@@ -238,7 +239,7 @@ fn syncing_empty_state(connection: &ConnectionState, t: &WhatsAppTheme) -> El {
             el().a11y_hidden().child(
                 Loader::new()
                     .size(32.0)
-                    .color(t.accent)
+                    .color(t.accent_ink)
                     .essential(true)
                     .build(&t.kit),
             ),
@@ -259,7 +260,7 @@ fn syncing_empty_state(connection: &ConnectionState, t: &WhatsAppTheme) -> El {
         .grow(1.0)
         .shrink()
         .fill(t.chat_bg)
-        .border_sides([0.0, 0.0, 6.0, 0.0], t.accent)
+        .border_sides([0.0, 0.0, 3.0, 0.0], t.accent)
         .center()
         .gap(14.0)
         .padding(32.0)

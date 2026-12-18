@@ -13,7 +13,7 @@ pub(super) fn empty_detail(t: &WhatsAppTheme, title: &str, subtitle: &str) -> El
                 .radius(44.0)
                 .center()
                 .fill(t.accent.alpha(0.12))
-                .child(icon(&CALLS_ICON, 40.0).color(t.accent)),
+                .child(icon(&CALLS_ICON, 40.0).color(t.accent_ink)),
         )
         .child(text(title.to_owned()).font(typo::HEADING).color(t.text))
         .child(

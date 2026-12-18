@@ -162,7 +162,7 @@ pub(super) fn community_row(
                 .py(2.0)
                 .radius(6.0)
                 .fill(t.accent.alpha(0.14))
-                .child(text("Admin").font(typo::BADGE).color(t.accent))
+                .child(text("Admin").font(typo::BADGE).color(t.accent_ink))
         } else {
             el()
         })

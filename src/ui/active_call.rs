@@ -181,7 +181,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 .padding(10.0)
                 .radius(10.0)
                 .fill(t.accent.alpha(0.10))
-                .child(text(ready).font(typo::CAPTION_STRONG).color(t.accent))
+                .child(text(ready).font(typo::CAPTION_STRONG).color(t.accent_ink))
                 .child(
                     row()
                         .w_full()
@@ -281,7 +281,7 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         .child(
             text(initials_of(&title))
                 .font(typo::META_STRONG)
-                .color(t.accent),
+                .color(t.accent_ink),
         );
     let muted = call.muted;
     let speaker_muted = call.speaker_muted;

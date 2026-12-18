@@ -200,102 +200,131 @@ fn privacy_status(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
 }
 
 pub(super) fn privacy(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let mut card = section(t, "settings-privacy", "Privacy");
+    let mut body = col().key("settings-privacy").w_full().gap(TAB_GAP);
+    let mut notes = Vec::new();
     if let Some(status) = privacy_status(s, t) {
-        card = card.child(status);
+        notes.push(status);
     }
     if s.settings_ui.privacy.has_contacts_except() {
-        card = card.child(note_badge(
+        notes.push(note_badge(
             t,
             "Some settings use “My contacts except…”. Manage exceptions on your phone; you can switch them here.",
         ));
     }
-    card.child(privacy_choice_row(
-        s,
+    if !notes.is_empty() {
+        let mut stack = col().w_full().gap(8.0).px(4.0);
+        for note in notes {
+            stack = stack.child(note);
+        }
+        body = body.child(stack);
+    }
+    body.child(group(
         t,
-        PrivacySettingKind::LastSeen,
-        "set-privacy-last-seen",
-        "Last seen",
-        "Who can see when you were last online",
+        "settings-privacy-visibility",
+        "Who can see my info",
+        vec![
+            privacy_choice_row(
+                s,
+                t,
+                PrivacySettingKind::LastSeen,
+                "set-privacy-last-seen",
+                "Last seen",
+                "Who can see when you were last online",
+            ),
+            privacy_choice_row(
+                s,
+                t,
+                PrivacySettingKind::Online,
+                "set-privacy-online",
+                "Online",
+                "Who can see when you're online",
+            ),
+            privacy_choice_row(
+                s,
+                t,
+                PrivacySettingKind::ProfilePhoto,
+                "set-privacy-profile",
+                "Profile photo",
+                "Who can see your profile photo",
+            ),
+            privacy_choice_row(
+                s,
+                t,
+                PrivacySettingKind::About,
+                "set-privacy-about",
+                "About",
+                "Who can see your about text",
+            ),
+            privacy_read_receipts_row(s, t),
+        ],
     ))
-    .child(privacy_choice_row(
-        s,
+    .child(group(
         t,
-        PrivacySettingKind::Online,
-        "set-privacy-online",
-        "Online",
-        "Who can see when you're online",
+        "settings-privacy-contact",
+        "Who can reach me",
+        vec![
+            privacy_choice_row(
+                s,
+                t,
+                PrivacySettingKind::GroupAdd,
+                "set-privacy-groups",
+                "Groups",
+                "Who can add you to groups",
+            ),
+            privacy_choice_row(
+                s,
+                t,
+                PrivacySettingKind::CallAdd,
+                "set-privacy-calls",
+                "Silence unknown callers",
+                "Who is allowed to call you",
+            ),
+            privacy_choice_row(
+                s,
+                t,
+                PrivacySettingKind::Messages,
+                "set-privacy-messages",
+                "Messages",
+                "Who can send you new messages",
+            ),
+            privacy_choice_row(
+                s,
+                t,
+                PrivacySettingKind::DefenseMode,
+                "set-privacy-defense",
+                "Defense mode",
+                "Extra protection against unknown accounts",
+            ),
+        ],
     ))
-    .child(privacy_choice_row(
-        s,
+    .child(group(
         t,
-        PrivacySettingKind::ProfilePhoto,
-        "set-privacy-profile",
-        "Profile photo",
-        "Who can see your profile photo",
-    ))
-    .child(privacy_choice_row(
-        s,
-        t,
-        PrivacySettingKind::About,
-        "set-privacy-about",
-        "About",
-        "Who can see your about text",
-    ))
-    .child(privacy_choice_row(
-        s,
-        t,
-        PrivacySettingKind::GroupAdd,
-        "set-privacy-groups",
-        "Groups",
-        "Who can add you to groups",
-    ))
-    .child(privacy_read_receipts_row(s, t))
-    .child(privacy_choice_row(
-        s,
-        t,
-        PrivacySettingKind::CallAdd,
-        "set-privacy-calls",
-        "Silence unknown callers",
-        "Who is allowed to call you",
-    ))
-    .child(privacy_choice_row(
-        s,
-        t,
-        PrivacySettingKind::Messages,
-        "set-privacy-messages",
-        "Messages",
-        "Who can send you new messages",
-    ))
-    .child(privacy_choice_row(
-        s,
-        t,
-        PrivacySettingKind::DefenseMode,
-        "set-privacy-defense",
-        "Defense mode",
-        "Extra protection against unknown accounts",
-    ))
-    .child(disappearing_row(s, t))
-    .child(setting_row(
-        t,
-        "set-link-previews",
-        "Disable link previews",
-        Some("Don't fetch or show previews for links in chats"),
-        Toggle::new(s.settings.disable_link_previews).on_toggle(|s: &mut AppUiState| {
-            update_settings(s, |settings| {
-                settings.disable_link_previews = !settings.disable_link_previews;
-            })
-        }),
-    ))
-    .child(setting_row(
-        t,
-        "set-keep-archived",
-        "Keep chats archived",
-        Some("Keep muted chats archived when new messages arrive"),
-        Toggle::new(s.settings.keep_chats_archived).on_toggle(|s: &mut AppUiState| {
-            let next = !s.settings.keep_chats_archived;
-            s.set_keep_chats_archived(next);
-        }),
+        "settings-privacy-chats",
+        "Chats",
+        vec![
+            disappearing_row(s, t),
+            setting_row(
+                t,
+                "set-link-previews",
+                "Disable link previews",
+                Some("Don't fetch or show previews for links in chats"),
+                Toggle::new(s.settings.disable_link_previews).on_toggle(|s: &mut AppUiState| {
+                    update_settings(s, |settings| {
+                        settings.disable_link_previews = !settings.disable_link_previews;
+                    })
+                }),
+            ),
+            setting_row(
+                t,
+                "set-keep-archived",
+                "Keep chats archived",
+                Some("Keep muted chats archived when new messages arrive"),
+                Toggle::new(s.settings.keep_chats_archived).on_toggle(|s: &mut AppUiState| {
+                    let next = !s.settings.keep_chats_archived;
+                    s.set_keep_chats_archived(next);
+                }),
+            ),
+        ],
     ))
     .child(blocked_contacts(s, t))
 }
@@ -326,50 +355,50 @@ fn blocked_contacts(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .to_lowercase()
             .cmp(&blocked_label(s, b).to_lowercase())
     });
-    let mut header = row().w_full().center_y().gap(8.0).child(
-        text("Blocked contacts")
-            .font(HEADING)
-            .color(t.text_secondary)
-            .grow(1.0),
-    );
-    if loaded {
+    let count = loaded.then(|| {
         let count_text = match users.len() {
             0 => "Nobody is blocked".to_owned(),
             1 => "1 blocked contact".to_owned(),
             n => format!("{n} blocked contacts"),
         };
-        header = header.child(
-            text(count_text)
-                .key("blocklist-count")
-                .font(NOTE)
-                .color(t.text_secondary),
-        );
-    }
-    let mut card = col()
-        .key("settings-blocklist")
-        .w_full()
-        .gap(8.0)
-        .child(header);
+        text(count_text)
+            .key("blocklist-count")
+            .font(NOTE)
+            .color(t.text_secondary)
+    });
     if !loaded {
-        return card.child(
-            text("Loading blocked contacts…")
-                .key("blocklist-loading")
-                .font(NOTE)
-                .color(t.text_secondary),
+        return group_with(
+            t,
+            "settings-blocklist",
+            "Blocked contacts",
+            count,
+            vec![
+                text("Loading blocked contacts…")
+                    .key("blocklist-loading")
+                    .font(NOTE)
+                    .color(t.text_secondary),
+            ],
         );
     }
     if users.is_empty() {
-        return card.child(
-            text("You haven't blocked anyone")
-                .key("blocklist-empty")
-                .font(NOTE)
-                .color(t.text_secondary),
+        return group_with(
+            t,
+            "settings-blocklist",
+            "Blocked contacts",
+            count,
+            vec![
+                text("You haven't blocked anyone")
+                    .key("blocklist-empty")
+                    .font(NOTE)
+                    .color(t.text_secondary),
+            ],
         );
     }
+    let mut rows = Vec::new();
     for user in users {
         let label = blocked_label(s, user);
         let target = user.clone();
-        card = card.child(
+        rows.push(
             row()
                 .key(format!("blocklist-row-{}", user.as_str()))
                 .w_full()
@@ -397,5 +426,5 @@ fn blocked_contacts(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 ),
         );
     }
-    card
+    group_with(t, "settings-blocklist", "Blocked contacts", count, rows)
 }

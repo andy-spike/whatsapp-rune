@@ -15,7 +15,7 @@ use crate::ui::format::{MentionLabel, PERSON_ICON, phone_display, render_formatt
 use crate::ui::state::{AppUiState, LightboxState};
 use crate::ui::typo;
 
-const ROW_BODY: TextStyle = typo::UI;
+const ROW_BODY: TextStyle = typo::BODY;
 const ROW_NOTE: TextStyle = typo::CAPTION;
 
 pub(crate) fn fnv1a(seed: &str) -> u64 {

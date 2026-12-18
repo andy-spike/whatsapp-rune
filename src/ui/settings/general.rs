@@ -9,69 +9,89 @@ const THEMES: [(ThemePreference, &str); 3] = [
 pub(super) fn appearance(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let labels: Vec<&str> = THEMES.iter().map(|(_, l)| *l).collect();
     let selected = THEMES.iter().position(|(p, _)| *p == s.settings.theme);
-    section(t, "settings-appearance", "Appearance").child(
-        row()
-            .key("settings-theme")
-            .w_full()
-            .gap(16.0)
-            .center_y()
-            .child(text("Theme").font(BODY).color(t.text).grow(1.0))
-            .child(
-                el().key("theme-picker").child(
-                    SegmentedControl::new(&labels, selected)
-                        .label("Theme")
-                        .on_pick(|s: &mut AppUiState, i: usize, _tx| {
-                            if let Some((pref, _)) = THEMES.get(i)
-                                && s.settings.theme != *pref
-                            {
-                                update_settings(s, |st| st.theme = *pref);
-                            }
-                        })
-                        .build(&t.kit),
+    group(
+        t,
+        "settings-appearance",
+        "Appearance",
+        vec![
+            row()
+                .key("settings-theme")
+                .w_full()
+                .gap(16.0)
+                .center_y()
+                .child(label_copy(
+                    t,
+                    "Theme",
+                    Some("Follow the system or pick a fixed look"),
+                ))
+                .child(
+                    el().key("theme-picker").child(
+                        SegmentedControl::new(&labels, selected)
+                            .label("Theme")
+                            .on_pick(|s: &mut AppUiState, i: usize, _tx| {
+                                if let Some((pref, _)) = THEMES.get(i)
+                                    && s.settings.theme != *pref
+                                {
+                                    update_settings(s, |st| st.theme = *pref);
+                                }
+                            })
+                            .build(&t.kit),
+                    ),
                 ),
-            ),
+        ],
     )
 }
 
 pub(super) fn notifications(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let on = s.settings.notifications_enabled;
-    section(t, "settings-notifications", "Notifications")
-        .child(setting_row(
-            t,
-            "set-notifications",
-            "Desktop notifications",
-            Some("Show a notification when a new message arrives"),
-            Toggle::new(on).on_toggle(|s: &mut AppUiState| {
-                update_settings(s, |st| st.notifications_enabled = !st.notifications_enabled)
-            }),
-        ))
-        .child(setting_row(
-            t,
-            "set-preview",
-            "Show message preview",
-            Some("Include the message text in notifications"),
-            Toggle::new(on && s.settings.notification_preview)
-                .disabled(!on)
-                .on_toggle(|s: &mut AppUiState| {
-                    if s.settings.notifications_enabled {
-                        update_settings(s, |st| {
-                            st.notification_preview = !st.notification_preview;
-                        });
-                    }
+    group(
+        t,
+        "settings-notifications",
+        "Notifications",
+        vec![
+            setting_row(
+                t,
+                "set-notifications",
+                "Desktop notifications",
+                Some("Show a notification when a new message arrives"),
+                Toggle::new(on).on_toggle(|s: &mut AppUiState| {
+                    update_settings(s, |st| st.notifications_enabled = !st.notifications_enabled)
                 }),
-        ))
+            ),
+            setting_row(
+                t,
+                "set-preview",
+                "Show message preview",
+                Some("Include the message text in notifications"),
+                Toggle::new(on && s.settings.notification_preview)
+                    .disabled(!on)
+                    .on_toggle(|s: &mut AppUiState| {
+                        if s.settings.notifications_enabled {
+                            update_settings(s, |st| {
+                                st.notification_preview = !st.notification_preview;
+                            });
+                        }
+                    }),
+            ),
+        ],
+    )
 }
 
 pub(super) fn desktop(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    section(t, "settings-desktop", "Desktop").child(setting_row(
+    group(
         t,
-        "set-tray",
-        "Keep running in the background",
-        Some("Stay connected after you close the window"),
-        Toggle::new(s.settings.keep_running_in_tray).on_toggle(|s: &mut AppUiState| {
-            update_settings(s, |st| st.keep_running_in_tray = !st.keep_running_in_tray)
-        }),
-    ))
+        "settings-desktop",
+        "Desktop",
+        vec![setting_row(
+            t,
+            "set-tray",
+            "Keep running in the background",
+            Some("Stay connected after you close the window"),
+            Toggle::new(s.settings.keep_running_in_tray).on_toggle(|s: &mut AppUiState| {
+                update_settings(s, |st| st.keep_running_in_tray = !st.keep_running_in_tray)
+            }),
+        )],
+    )
 }
 
 pub(super) fn account(s: &AppUiState, t: &WhatsAppTheme) -> El {
@@ -83,7 +103,13 @@ pub(super) fn account(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
+        .child(
+            el().size(18.0, 18.0)
+                .radius(9.0)
+                .center()
+                .fill(dot.alpha(0.18))
+                .child(el().size(8.0, 8.0).radius(4.0).fill(dot)),
+        )
         .child(text(label).font(BODY).color(t.text));
     if let ConnectionState::Disconnected { reason } = &s.session.connection
         && !reason.is_empty()
@@ -98,22 +124,24 @@ pub(super) fn account(s: &AppUiState, t: &WhatsAppTheme) -> El {
         );
     }
 
-    let card = section(t, "settings-account", "Account & session").child(status);
-    if matches!(
+    let second = if matches!(
         s.session.connection,
         ConnectionState::Unlinked | ConnectionState::Linking
     ) {
-        return card.child(
-            text("This computer isn't linked to a phone.")
-                .font(NOTE)
-                .color(t.text_secondary),
-        );
-    }
-    card.child(if s.settings_ui.confirm_logout.is_open() {
+        text("This computer isn't linked to a phone.")
+            .font(NOTE)
+            .color(t.text_secondary)
+    } else if s.settings_ui.confirm_logout.is_open() {
         logout_confirmation(t)
     } else {
         logout_row(t)
-    })
+    };
+    group(
+        t,
+        "settings-account",
+        "Account & session",
+        vec![status, second],
+    )
 }
 
 fn logout_confirmation(t: &WhatsAppTheme) -> El {
@@ -123,11 +151,11 @@ fn logout_confirmation(t: &WhatsAppTheme) -> El {
         .role("alertdialog")
         .label("Confirm log out")
         .w_full()
-        .gap(10.0)
+        .gap(12.0)
         .padding(12.0)
         .radius(8.0)
-        .fill(t.danger.alpha(0.08))
-        .border(1.0, t.danger.alpha(0.35))
+        .fill(t.danger.alpha(if t.dark { 0.10 } else { 0.07 }))
+        .border(1.0, t.danger.alpha(0.30))
         .child(
             text(
                 "Log out of WhatsApp on this computer? Chats stored here will be \
@@ -169,14 +197,11 @@ fn logout_row(t: &WhatsAppTheme) -> El {
         .w_full()
         .gap(12.0)
         .center_y()
-        .child(
-            text("Unlink this computer from your phone")
-                .font(NOTE)
-                .color(t.text_secondary)
-                .grow(1.0)
-                .shrink()
-                .wrap(),
-        )
+        .child(label_copy(
+            t,
+            "Log out",
+            Some("Unlink this computer from your phone"),
+        ))
         .child(
             el().key("settings-logout").child(
                 Button::new("Log out")

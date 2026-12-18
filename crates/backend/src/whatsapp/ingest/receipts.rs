@@ -184,7 +184,7 @@ pub fn receipt(core: &Core, update: &Receipt) -> Option<Signal> {
                 played,
             );
             if !existing.is_empty() {
-                apply_peer_receipt(
+                return apply_peer_receipt(
                     core,
                     &chat,
                     &existing,

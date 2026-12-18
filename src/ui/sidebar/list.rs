@@ -15,6 +15,15 @@ pub(super) fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
     let archived = archived_entry(s, t);
     let locked = locked_entry(s, t);
     if order.is_empty() && archived.is_none() && locked.is_none() {
+        if s.chat_list.chats.is_empty()
+            && s.chat_list.filter == ChatFilter::All
+            && matches!(
+                s.session.connection,
+                ConnectionState::Connecting | ConnectionState::Syncing { .. }
+            )
+        {
+            return loading_chat_list(s, t);
+        }
         return empty_state(s, t);
     }
 
@@ -124,6 +133,112 @@ fn chat_row_version(
 
 pub(crate) fn chat_row_key(chat: &ChatSummary) -> String {
     format!("chat-{}", chat.id)
+}
+
+fn loading_chat_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let status = match &s.session.connection {
+        ConnectionState::Connecting => "Connecting to your phone…".to_owned(),
+        ConnectionState::Syncing { progress: None } => "Downloading recent chats…".to_owned(),
+        ConnectionState::Syncing {
+            progress: Some(progress),
+        } => format!(
+            "Downloading chats · {:.0}%",
+            progress.clamp(0.0, 1.0) * 100.0
+        ),
+        _ => "Downloading recent chats…".to_owned(),
+    };
+    let sk = t.text.alpha(if t.dark { 0.10 } else { 0.08 });
+    let widths = [
+        (116.0, 168.0),
+        (144.0, 136.0),
+        (96.0, 184.0),
+        (132.0, 124.0),
+        (108.0, 160.0),
+        (150.0, 142.0),
+        (104.0, 130.0),
+    ];
+    let mut list = col()
+        .key("chat-list-loading")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .clip_soft(0.0)
+        .child(
+            row()
+                .w_full()
+                .px(16.0)
+                .py(12.0)
+                .gap(10.0)
+                .center_y()
+                .role("status")
+                .label(status.clone())
+                .child(
+                    el().a11y_hidden().child(
+                        Loader::new()
+                            .size(14.0)
+                            .color(t.accent)
+                            .essential(true)
+                            .build(&t.kit),
+                    ),
+                )
+                .child(
+                    text(status)
+                        .font(typo::UI_STRONG)
+                        .color(t.text_secondary),
+                ),
+        );
+    for (i, (name_w, msg_w)) in widths.into_iter().enumerate() {
+        list = list.child(
+            row()
+                .key(format!("chat-skeleton-{i}"))
+                .w_full()
+                .h(ROW_HEIGHT)
+                .px(14.0)
+                .gap(12.0)
+                .center_y()
+                .child(Skeleton::new().circle(AVATAR).color(sk).build(&t.kit))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(9.0)
+                        .child(
+                            row()
+                                .w_full()
+                                .min_w(0.0)
+                                .center_y()
+                                .gap(8.0)
+                                .child(
+                                    el().w_full().min_w(0.0).max_w(name_w).child(
+                                        Skeleton::new()
+                                            .height(12.0)
+                                            .radius(6.0)
+                                            .color(sk)
+                                            .build(&t.kit),
+                                    ),
+                                )
+                                .child(el().grow(1.0))
+                                .child(
+                                    Skeleton::new()
+                                        .size(30.0, 10.0)
+                                        .radius(5.0)
+                                        .color(sk)
+                                        .build(&t.kit),
+                                ),
+                        )
+                        .child(
+                            el().w_full().min_w(0.0).max_w(msg_w).child(
+                                Skeleton::new()
+                                    .height(10.0)
+                                    .radius(5.0)
+                                    .color(sk)
+                                    .build(&t.kit),
+                            ),
+                        ),
+                ),
+        );
+    }
+    list
 }
 
 fn empty_state(s: &AppUiState, t: &WhatsAppTheme) -> El {

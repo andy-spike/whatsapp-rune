@@ -16,6 +16,22 @@ pub fn linking_phone(s: &mut AppUiState) {
     }));
 }
 
+pub fn syncing(s: &mut AppUiState) {
+    s.settings.theme = ThemePreference::Light;
+    s.chat_list.chats.clear();
+    s.session_step(SessionEvent::ConnectionChanged(ConnectionState::Syncing {
+        progress: None,
+    }));
+}
+
+pub fn syncing_dark(s: &mut AppUiState) {
+    s.settings.theme = ThemePreference::Dark;
+    s.chat_list.chats.clear();
+    s.session_step(SessionEvent::ConnectionChanged(ConnectionState::Syncing {
+        progress: Some(0.42),
+    }));
+}
+
 pub fn home(s: &mut AppUiState) {
     workspace(s);
     s.settings.theme = ThemePreference::Light;

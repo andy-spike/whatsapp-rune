@@ -48,7 +48,7 @@ pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>
             core.set_own(Some(&paired.id), Some(&paired.lid));
             core.reset_linking();
             auth(core, AuthPrompt::None);
-            state(core, ConnectionState::Connecting);
+            return Some(vec![Signal::Paired]);
         }
         Event::PairError(failure) => auth(
             core,
@@ -56,7 +56,6 @@ pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>
         ),
         Event::Connected(_) => {
             auth(core, AuthPrompt::None);
-            state(core, ConnectionState::Connected);
             return Some(vec![Signal::Connected]);
         }
         Event::Disconnected(disconnected) => {

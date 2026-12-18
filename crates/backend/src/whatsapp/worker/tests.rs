@@ -268,29 +268,111 @@ fn session_replay_runs_once_per_session() {
 }
 
 #[test]
-fn history_sync_machine_handles_progress_and_idle_timeout() {
+fn history_sync_machine_handles_initial_sync_and_progress() {
+    let (phase, effects) = step_history_sync(SyncPhase::Idle, SyncEvent::Paired);
+    assert_eq!(phase, SyncPhase::AwaitingInitialSync);
+    assert_eq!(effects, vec![SyncEffect::EmitSyncingInitial]);
+    let (phase, effects) = step_history_sync(phase, SyncEvent::Connected);
+    assert_eq!(phase, SyncPhase::AwaitingInitialSync);
+    assert_eq!(effects, vec![SyncEffect::EmitSyncingInitial]);
+    let (phase, effects) = step_history_sync(phase, SyncEvent::OfflineSyncCompleted);
+    assert_eq!(phase, SyncPhase::AwaitingInitialSync);
+    assert_eq!(effects, vec![SyncEffect::RefreshAvatars]);
     let (phase, effects) = step_history_sync(
-        SyncPhase::Idle,
-        SyncEvent::Progress { done: false },
+        phase,
+        SyncEvent::Progress {
+            done: true,
+            has_chats: false,
+        },
+    );
+    assert_eq!(phase, SyncPhase::AwaitingInitialSync);
+    assert_eq!(effects, vec![SyncEffect::EmitSyncingInitial]);
+    let (phase, effects) = step_history_sync(
+        phase,
+        SyncEvent::Progress {
+            done: false,
+            has_chats: false,
+        },
+    );
+    assert_eq!(phase, SyncPhase::AwaitingInitialSync);
+    assert!(effects.is_empty());
+    let (phase, effects) = step_history_sync(
+        phase,
+        SyncEvent::Progress {
+            done: false,
+            has_chats: true,
+        },
     );
     assert_eq!(phase, SyncPhase::Syncing);
     assert!(effects.is_empty());
-    let (phase, effects) =
-        step_history_sync(phase, SyncEvent::Progress { done: true });
+    let (phase, effects) = step_history_sync(phase, SyncEvent::OfflineSyncCompleted);
+    assert_eq!(phase, SyncPhase::Syncing);
+    assert_eq!(effects, vec![SyncEffect::RefreshAvatars]);
+    let (phase, effects) = step_history_sync(
+        phase,
+        SyncEvent::Progress {
+            done: true,
+            has_chats: true,
+        },
+    );
     assert_eq!(phase, SyncPhase::Idle);
     assert_eq!(
         effects,
         vec![SyncEffect::EmitConnected, SyncEffect::RefreshAvatars]
     );
-    let (phase, effects) = step_history_sync(
-        SyncPhase::Syncing,
-        SyncEvent::IdleTimeout,
-    );
+}
+
+#[test]
+fn history_sync_machine_handles_connected_and_disconnected() {
+    let (phase, effects) = step_history_sync(SyncPhase::Idle, SyncEvent::Connected);
     assert_eq!(phase, SyncPhase::Idle);
-    assert_eq!(effects, vec![SyncEffect::EmitConnectedIfLoggedIn]);
-    let (phase, effects) = step_history_sync(SyncPhase::Idle, SyncEvent::IdleTimeout);
+    assert_eq!(effects, vec![SyncEffect::EmitConnected]);
+    let (phase, effects) =
+        step_history_sync(SyncPhase::AwaitingInitialSync, SyncEvent::Disconnected);
+    assert_eq!(phase, SyncPhase::AwaitingInitialSyncDisconnected);
+    assert!(effects.is_empty());
+    let (phase, effects) = step_history_sync(phase, SyncEvent::Connected);
+    assert_eq!(phase, SyncPhase::AwaitingInitialSync);
+    assert_eq!(effects, vec![SyncEffect::EmitSyncingInitial]);
+    let (phase, effects) = step_history_sync(SyncPhase::Syncing, SyncEvent::Connected);
+    assert_eq!(phase, SyncPhase::Syncing);
+    assert!(effects.is_empty());
+    let (phase, effects) = step_history_sync(SyncPhase::Syncing, SyncEvent::Disconnected);
     assert_eq!(phase, SyncPhase::Idle);
     assert!(effects.is_empty());
+    let (phase, effects) = step_history_sync(SyncPhase::Idle, SyncEvent::OfflineSyncCompleted);
+    assert_eq!(phase, SyncPhase::Idle);
+    assert_eq!(
+        effects,
+        vec![SyncEffect::EmitConnected, SyncEffect::RefreshAvatars]
+    );
+}
+
+#[test]
+fn history_sync_machine_times_out_initial_sync_and_active_sync() {
+    assert_eq!(
+        SyncPhase::AwaitingInitialSync.idle_timeout(),
+        Some(INITIAL_SYNC_IDLE)
+    );
+    assert_eq!(SyncPhase::Syncing.idle_timeout(), Some(SYNC_IDLE));
+    assert_eq!(SyncPhase::Idle.idle_timeout(), None);
+    assert_eq!(SyncPhase::AwaitingInitialSyncDisconnected.idle_timeout(), None);
+    for phase in [SyncPhase::AwaitingInitialSync, SyncPhase::Syncing] {
+        let (next, effects) = step_history_sync(phase, SyncEvent::IdleTimeout);
+        assert_eq!(next, SyncPhase::Idle);
+        assert_eq!(
+            effects,
+            vec![
+                SyncEffect::EmitConnectedIfLoggedIn,
+                SyncEffect::RefreshAvatars
+            ]
+        );
+    }
+    for phase in [SyncPhase::Idle, SyncPhase::AwaitingInitialSyncDisconnected] {
+        let (next, effects) = step_history_sync(phase, SyncEvent::IdleTimeout);
+        assert_eq!(next, phase);
+        assert!(effects.is_empty());
+    }
 }
 
 #[test]

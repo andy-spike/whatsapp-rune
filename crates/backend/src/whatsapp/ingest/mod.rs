@@ -35,12 +35,15 @@ use super::outgoing;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Signal {
+    Paired,
     Connected,
     Disconnected,
     LoggedOut,
     Ended,
+    OfflineSyncCompleted,
     Syncing {
         done: bool,
+        has_chats: bool,
     },
     OnDemandHistorySynced {
         session_id: String,
@@ -101,7 +104,10 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
                 .collect();
         }
         Event::HistorySync(sync) => {
-            let progress = sync.progress().map(|p| (p.min(100) as f32) / 100.0);
+            let progress = sync
+                .progress()
+                .filter(|&p| p > 0 && p < 100)
+                .map(|p| (p as f32) / 100.0);
             state(core, ConnectionState::Syncing { progress });
             let synced = match history_stream(
                 core,
@@ -126,6 +132,7 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
             };
             let mut signals = vec![Signal::Syncing {
                 done: sync.progress().is_some_and(|p| p >= 100),
+                has_chats: !synced.is_empty(),
             }];
             if let Some(session_id) = sync.peer_data_request_session_id() {
                 signals.push(Signal::OnDemandHistorySynced {
@@ -137,8 +144,7 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
         }
         Event::UndecryptableMessage(event) => undecryptable(core, event),
         Event::OfflineSyncCompleted(_) => {
-            state(core, ConnectionState::Connected);
-            return vec![Signal::RefreshAvatars];
+            return vec![Signal::OfflineSyncCompleted];
         }
         Event::PictureUpdate(update) => {
             return vec![Signal::RefreshAvatar {

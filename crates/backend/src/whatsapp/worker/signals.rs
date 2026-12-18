@@ -186,7 +186,7 @@ impl Worker {
                     }
                 }
             }
-            Signal::Syncing { .. } => {}
+            Signal::Paired | Signal::OfflineSyncCompleted | Signal::Syncing { .. } => {}
         }
     }
 

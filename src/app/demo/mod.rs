@@ -41,6 +41,8 @@ pub const SCENES: &[Scene] = &[
     ("default", |_| {}),
     ("linking-qr", linking_qr),
     ("linking-phone", linking_phone),
+    ("syncing", syncing),
+    ("syncing-dark", syncing_dark),
     ("home", home),
     ("chat-dark", chat_dark),
     ("chat-light", chat_light),
@@ -66,5 +68,6 @@ pub const COMMUNITY_GUILD: &str = "120363200000000004@g.us";
 pub const COMMUNITY_EVENTS: &str = "120363200000000005@g.us";
 
 pub use channels_calls::incoming_call;
+pub use scenes::{syncing, syncing_dark};
 pub use communities::comments;
 pub use workspace::workspace;

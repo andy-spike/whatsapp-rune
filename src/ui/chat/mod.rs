@@ -1,8 +1,8 @@
 use rune::tok::TextStyle;
 use rune::{Cx, El, Icon, col, el, icon, row, text};
-use rune_kit::glyphs;
+use rune_kit::{Loader, Progress, glyphs};
 
-use crate::domain::MessageId;
+use crate::domain::{ConnectionState, MessageId};
 use crate::theme::WhatsAppTheme;
 use crate::ui::composer::composer_view;
 use crate::ui::root::{NAV_RAIL_WIDTH, drawer_width, is_drawer_inline, sidebar_width};
@@ -69,7 +69,7 @@ pub fn chat_pane_view(
     layer: &mut Vec<El>,
 ) -> El {
     let Some(chat_id) = s.chat.active_chat.id_cloned() else {
-        return empty_state(t);
+        return empty_state(s, t);
     };
     let scale = cx.env().scale;
     let (win_w, _) = cx.window_size();
@@ -131,7 +131,15 @@ pub fn chat_pane_view(
     .child(bottom)
 }
 
-fn empty_state(t: &WhatsAppTheme) -> El {
+fn empty_state(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    if s.chat_list.chats.is_empty()
+        && matches!(
+            s.session.connection,
+            ConnectionState::Connecting | ConnectionState::Syncing { .. }
+        )
+    {
+        return syncing_empty_state(&s.session.connection, t);
+    }
     let badge = el()
         .size(88.0, 88.0)
         .radius(44.0)
@@ -171,7 +179,7 @@ fn empty_state(t: &WhatsAppTheme) -> El {
                 .font(META)
                 .color(t.text_secondary),
         );
-    col()
+    let mut pane = col()
         .key("chat-empty")
         .w_full()
         .h_full()
@@ -192,7 +200,129 @@ fn empty_state(t: &WhatsAppTheme) -> El {
                 .max_w(420.0)
                 .wrap(),
         )
-        .child(hint)
+        .child(hint);
+    if let ConnectionState::Syncing { progress } = &s.session.connection {
+        pane = pane.child(background_sync_status(*progress, t));
+    }
+    pane.child(col().grow(1.0)).child(lock)
+}
+
+fn syncing_empty_state(connection: &ConnectionState, t: &WhatsAppTheme) -> El {
+    let connecting = matches!(connection, ConnectionState::Connecting);
+    let heading = if connecting {
+        "Connecting to WhatsApp"
+    } else {
+        "Syncing your messages"
+    };
+    let subtitle = if connecting {
+        "Establishing an encrypted session with your phone."
+    } else {
+        "Downloading your recent chats and messages. Keep WhatsApp connected on your phone — chats will appear automatically."
+    };
+    let progress = match connection {
+        ConnectionState::Syncing { progress } => *progress,
+        _ => None,
+    };
+    let stage_label = match connection {
+        ConnectionState::Connecting => "Connecting…",
+        ConnectionState::Syncing { progress: None } => "Waiting for chat history…",
+        ConnectionState::Syncing {
+            progress: Some(_),
+        } => "Downloading chats",
+        _ => "Waiting for chat history…",
+    };
+    let badge = el()
+        .size(84.0, 84.0)
+        .radius(42.0)
+        .center()
+        .fill(t.accent.alpha(0.12))
+        .child(
+            el().a11y_hidden().child(
+                Loader::new()
+                    .size(32.0)
+                    .color(t.accent)
+                    .essential(true)
+                    .build(&t.kit),
+            ),
+        );
+    let lock = row()
+        .center_y()
+        .gap(6.0)
+        .child(icon(&glyphs::LOCK, 13.0).color(t.text_secondary))
+        .child(
+            text("Your personal messages are end-to-end encrypted")
+                .font(META)
+                .color(t.text_secondary),
+        );
+    col()
+        .key("chat-syncing")
+        .w_full()
+        .h_full()
+        .grow(1.0)
+        .shrink()
+        .fill(t.chat_bg)
+        .border_sides([0.0, 0.0, 6.0, 0.0], t.accent)
+        .center()
+        .gap(14.0)
+        .padding(32.0)
+        .child(col().grow(1.0))
+        .child(badge)
+        .child(text(heading).font(typo::DISPLAY).color(t.text))
+        .child(
+            text(subtitle)
+                .font(typo::UI)
+                .color(t.text_secondary)
+                .max_w(420.0)
+                .wrap()
+                .align(rune::Align::Center),
+        )
+        .child(
+            el().key("chat-sync-progress")
+                .w_full()
+                .max_w(320.0)
+                .pt(6.0)
+                .child(
+                    Progress::new(progress)
+                        .label(stage_label)
+                        .show_value()
+                        .height(6.0)
+                        .color(t.accent)
+                        .track_color(t.separator)
+                        .essential(true)
+                        .build(&t.kit),
+                ),
+        )
         .child(col().grow(1.0))
         .child(lock)
+}
+
+fn background_sync_status(progress: Option<f32>, t: &WhatsAppTheme) -> El {
+    let label = match progress {
+        Some(progress) => format!(
+            "Syncing older messages · {:.0}%",
+            progress.clamp(0.0, 1.0) * 100.0
+        ),
+        None => "Syncing older messages in the background…".to_owned(),
+    };
+    row()
+        .key("chat-bg-sync-status")
+        .center_y()
+        .gap(8.0)
+        .px(12.0)
+        .py(6.0)
+        .radius(999.0)
+        .fill(t.tok.card)
+        .border(1.0, t.separator)
+        .role("status")
+        .label(label.clone())
+        .child(
+            el().a11y_hidden().child(
+                Loader::new()
+                    .size(13.0)
+                    .color(t.accent)
+                    .essential(true)
+                    .build(&t.kit),
+            ),
+        )
+        .child(text(label).font(SUBTITLE).color(t.text_secondary))
 }

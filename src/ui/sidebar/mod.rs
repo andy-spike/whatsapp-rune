@@ -7,7 +7,8 @@ use rune::{
     text,
 };
 use rune_kit::{
-    Button, ButtonVariant, IconButton, IconButtonVariant, Progress, ScrollBar, TextInput, glyphs,
+    Button, ButtonVariant, IconButton, IconButtonVariant, Loader, Progress, ScrollBar, Skeleton,
+    TextInput, glyphs,
 };
 
 use crate::bridge::UiCommand;
@@ -76,6 +77,8 @@ const FILTERS: [(ChatFilter, &str, &str); 4] = [
 
 pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) -> El {
     let scale = cx.env().scale;
+    let (win_w, _) = cx.window_size();
+    let compact_pill = crate::ui::root::sidebar_width(s.settings.sidebar_width, win_w) < 330.0;
     let body = if s.search.is_active() {
         crate::ui::search::search_results_list(s, t)
     } else {
@@ -88,12 +91,19 @@ pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) 
         .h_full()
         .min_h(0.0)
         .fill(t.sidebar)
-        .child(header(s, t));
-    if let ConnectionState::Syncing { progress } = &s.session.connection {
+        .child(header(s, t, compact_pill));
+    if let ConnectionState::Syncing { progress } = &s.session.connection
+        && !s.chat_list.chats.is_empty()
+    {
         sidebar = sidebar.child(
-            el().key("sync-progress").w_full().px(16.0).pb(6.0).child(
+            el().key("sync-progress").w_full().px(16.0).pt(2.0).pb(8.0).child(
                 Progress::new(*progress)
-                    .label("Syncing chats")
+                    .label("Syncing messages")
+                    .show_value()
+                    .height(4.0)
+                    .color(t.accent)
+                    .track_color(t.separator)
+                    .essential(true)
                     .build(&t.kit),
             ),
         );
@@ -126,7 +136,7 @@ pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) 
         .child(body)
 }
 
-fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
+fn header(s: &AppUiState, t: &WhatsAppTheme, compact_pill: bool) -> El {
     let k = &t.kit;
     let switcher = IconButton::new(&JUMP)
         .variant(IconButtonVariant::GhostMuted)
@@ -186,7 +196,7 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .gap(6.0)
         .center_y()
         .child(text("WhatsApp").font(typo::TITLE).color(t.text))
-        .child(connection_pill(&s.session.connection, t))
+        .child(connection_pill(&s.session.connection, t, compact_pill))
         .child(el().grow(1.0))
         .child(el().key("open-switcher").child(switcher))
         .child(el().key("open-new-chat").child(new_chat))
@@ -214,9 +224,13 @@ pub(crate) fn connection_label(state: &ConnectionState, t: &WhatsAppTheme) -> (S
     }
 }
 
-fn connection_pill(state: &ConnectionState, t: &WhatsAppTheme) -> El {
+fn connection_pill(state: &ConnectionState, t: &WhatsAppTheme, compact: bool) -> El {
     let (label, dot) = connection_label(state, t);
     let disconnected = matches!(state, ConnectionState::Disconnected { .. });
+    let active = matches!(
+        state,
+        ConnectionState::Connecting | ConnectionState::Syncing { .. }
+    );
     let shown = if disconnected {
         "Offline · Retry".to_owned()
     } else {
@@ -237,6 +251,26 @@ fn connection_pill(state: &ConnectionState, t: &WhatsAppTheme) -> El {
                     .border(2.0, dot.alpha(0.25)),
             );
     }
+    if compact && active {
+        return el()
+            .key("connection-pill")
+            .role("status")
+            .label(format!("Connection: {label}"))
+            .help(label)
+            .size(22.0, 22.0)
+            .radius(11.0)
+            .center()
+            .fill(dot.alpha(if t.dark { 0.16 } else { 0.12 }))
+            .child(
+                el().a11y_hidden().child(
+                    Loader::new()
+                        .size(11.0)
+                        .color(dot)
+                        .essential(true)
+                        .build(&t.kit),
+                ),
+            );
+    }
     let mut pill = row()
         .key("connection-pill")
         .role(if disconnected { "button" } else { "status" })
@@ -246,9 +280,21 @@ fn connection_pill(state: &ConnectionState, t: &WhatsAppTheme) -> El {
         .gap(6.0)
         .center_y()
         .radius(11.0)
-        .fill(dot.alpha(if t.dark { 0.16 } else { 0.12 }))
-        .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
-        .child(text(shown).font(typo::META_STRONG).color(dot));
+        .fill(dot.alpha(if t.dark { 0.16 } else { 0.12 }));
+    pill = if active {
+        pill.child(
+            el().a11y_hidden().child(
+                Loader::new()
+                    .size(11.0)
+                    .color(dot)
+                    .essential(true)
+                    .build(&t.kit),
+            ),
+        )
+    } else {
+        pill.child(el().size(6.0, 6.0).radius(3.0).fill(dot))
+    };
+    pill = pill.child(text(shown).font(typo::META_STRONG).color(t.text));
     if let ConnectionState::Disconnected { reason } = state {
         pill = pill
             .focusable(true)

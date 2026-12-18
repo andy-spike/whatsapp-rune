@@ -28,6 +28,7 @@ use crate::domain::{
 use crate::storage::{ChatStore, StagedHistoryKey, StagedHistoryMeta};
 
 const SYNC_IDLE: Duration = Duration::from_secs(20);
+const INITIAL_SYNC_IDLE: Duration = Duration::from_secs(45);
 const REMOTE_HISTORY_TIMEOUT: Duration = Duration::from_secs(25);
 const OUTBOX_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);

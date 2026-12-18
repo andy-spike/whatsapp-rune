@@ -11,7 +11,15 @@ pub(super) async fn pump(
     signals: mpsc::UnboundedSender<(u64, Signal)>,
 ) {
     let mut sync_phase = SyncPhase::Idle;
+    let mut sync_deadline: Option<tokio::time::Instant> = None;
     loop {
+        let deadline = sync_deadline;
+        let idle = async move {
+            match deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         let event = tokio::select! {
             biased;
             drain = &mut stop => {
@@ -24,16 +32,16 @@ pub(super) async fn pump(
                 break;
             }
             event = events.recv() => event,
-            () = tokio::time::sleep(SYNC_IDLE), if sync_phase == SyncPhase::Syncing => {
-                let (next, effects) = step_history_sync(sync_phase, SyncEvent::IdleTimeout);
-                sync_phase = next;
-                for effect in effects {
-                    if let SyncEffect::EmitConnectedIfLoggedIn = effect
-                        && client.is_logged_in()
-                    {
-                        core.emit(BackendEvent::ConnectionChanged(ConnectionState::Connected));
-                    }
-                }
+            () = idle => {
+                apply_sync(
+                    &mut sync_phase,
+                    &mut sync_deadline,
+                    SyncEvent::IdleTimeout,
+                    &core,
+                    &client,
+                    &signals,
+                    generation,
+                );
                 continue;
             }
         };
@@ -41,36 +49,126 @@ pub(super) async fn pump(
         learn_identities(&core, &client, &event).await;
         let results = process_event(&core, event).await;
         for signal in results {
-            if let Signal::Syncing { done } = signal {
-                let (next, effects) =
-                    step_history_sync(sync_phase, SyncEvent::Progress { done });
-                sync_phase = next;
-                for effect in effects {
-                    match effect {
-                        SyncEffect::EmitConnected => {
-                            core.emit(BackendEvent::ConnectionChanged(
-                                ConnectionState::Connected,
-                            ));
-                        }
-                        SyncEffect::EmitConnectedIfLoggedIn => {
-                            if client.is_logged_in() {
-                                core.emit(BackendEvent::ConnectionChanged(
-                                    ConnectionState::Connected,
-                                ));
-                            }
-                        }
-                        SyncEffect::RefreshAvatars => {
-                            let _ = signals.send((generation, Signal::RefreshAvatars));
-                        }
+            match signal {
+                Signal::Paired => apply_sync(
+                    &mut sync_phase,
+                    &mut sync_deadline,
+                    SyncEvent::Paired,
+                    &core,
+                    &client,
+                    &signals,
+                    generation,
+                ),
+                Signal::Connected => {
+                    apply_sync(
+                        &mut sync_phase,
+                        &mut sync_deadline,
+                        SyncEvent::Connected,
+                        &core,
+                        &client,
+                        &signals,
+                        generation,
+                    );
+                    if signals.send((generation, Signal::Connected)).is_err() {
+                        return;
                     }
                 }
-            } else if signals.send((generation, signal)).is_err() {
-                return;
+                Signal::Disconnected => {
+                    apply_sync(
+                        &mut sync_phase,
+                        &mut sync_deadline,
+                        SyncEvent::Disconnected,
+                        &core,
+                        &client,
+                        &signals,
+                        generation,
+                    );
+                    if signals.send((generation, Signal::Disconnected)).is_err() {
+                        return;
+                    }
+                }
+                Signal::OfflineSyncCompleted => apply_sync(
+                    &mut sync_phase,
+                    &mut sync_deadline,
+                    SyncEvent::OfflineSyncCompleted,
+                    &core,
+                    &client,
+                    &signals,
+                    generation,
+                ),
+                Signal::Syncing { done, has_chats } => apply_sync(
+                    &mut sync_phase,
+                    &mut sync_deadline,
+                    SyncEvent::Progress { done, has_chats },
+                    &core,
+                    &client,
+                    &signals,
+                    generation,
+                ),
+                signal => {
+                    if signals.send((generation, signal)).is_err() {
+                        return;
+                    }
+                }
             }
         }
     }
 }
 
+fn apply_sync(
+    phase: &mut SyncPhase,
+    deadline: &mut Option<tokio::time::Instant>,
+    event: SyncEvent,
+    core: &Core,
+    client: &Client,
+    signals: &mpsc::UnboundedSender<(u64, Signal)>,
+    generation: u64,
+) {
+    let previous = *phase;
+    let (next, effects) = step_history_sync(previous, event);
+    *phase = next;
+    for effect in effects {
+        run_sync_effect(effect, core, client, signals, generation);
+    }
+    match next.idle_timeout() {
+        None => *deadline = None,
+        Some(timeout) => {
+            let restart = matches!(event, SyncEvent::Paired | SyncEvent::Progress { .. })
+                || (previous != SyncPhase::AwaitingInitialSync
+                    && next == SyncPhase::AwaitingInitialSync);
+            if restart || deadline.is_none() {
+                *deadline = Some(tokio::time::Instant::now() + timeout);
+            }
+        }
+    }
+}
+
+fn run_sync_effect(
+    effect: SyncEffect,
+    core: &Core,
+    client: &Client,
+    signals: &mpsc::UnboundedSender<(u64, Signal)>,
+    generation: u64,
+) {
+    match effect {
+        SyncEffect::EmitSyncingInitial => {
+            core.emit(BackendEvent::ConnectionChanged(ConnectionState::Syncing {
+                progress: None,
+            }));
+        }
+        SyncEffect::EmitConnected => {
+            core.emit(BackendEvent::ConnectionChanged(ConnectionState::Connected));
+        }
+        SyncEffect::EmitConnectedIfLoggedIn => {
+            if client.is_logged_in() {
+                core.emit(BackendEvent::ConnectionChanged(ConnectionState::Connected));
+            }
+        }
+        SyncEffect::RefreshAvatars => {
+            let _ = signals.send((generation, Signal::RefreshAvatars));
+        }
+    }
+}
 
 impl EventHandler for Forward {
     fn handle_event(&self, event: Arc<Event>) {
@@ -93,4 +191,3 @@ pub(super) async fn process_event(core: &Arc<Core>, event: Arc<Event>) -> Vec<Si
         ingest::handle(core, &event)
     }
 }
-

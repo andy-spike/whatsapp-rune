@@ -236,12 +236,12 @@ pub(crate) fn call_card(msg: &MessageItem, t: &WhatsAppTheme, max_w: f32) -> El 
     );
     let (icon_bg, icon_fg) = if negative {
         (
-            t.danger.alpha(if t.dark { 0.18 } else { 0.12 }),
+            t.danger.alpha(if t.dark { 0.18 } else { 0.14 }),
             t.danger,
         )
     } else {
         (
-            t.accent.alpha(if t.dark { 0.18 } else { 0.12 }),
+            t.accent.alpha(if t.dark || msg.outgoing { 0.18 } else { 0.12 }),
             t.accent,
         )
     };
@@ -254,7 +254,7 @@ pub(crate) fn call_card(msg: &MessageItem, t: &WhatsAppTheme, max_w: f32) -> El 
     row()
         .key(format!("call-card/{}", msg.id))
         .min_w(210.0)
-        .max_w(max_w.min(280.0))
+        .max_w(max_w.min(310.0))
         .gap(10.0)
         .center_y()
         .px(4.0)

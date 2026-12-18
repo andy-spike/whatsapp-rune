@@ -1,18 +1,29 @@
 use super::*;
+use std::collections::HashMap;
+use whatsapp_rust::wacore_binary::JidExt;
 
 pub fn apply_history_metadata(core: &Core, data: &wa::HistorySync) {
+    let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     for mapping in &data.phone_number_to_lid_mappings {
         if let (Some(pn), Some(lid)) = (
             mapping.pn_jid.as_deref().and_then(jid::parse),
             mapping.lid_jid.as_deref().and_then(jid::parse),
-        ) {
+        ) && seen_pairs.insert((pn.to_non_ad_string(), lid.to_non_ad_string()))
+            && !core.knows_mapping(&pn, &lid)
+        {
             core.learn(&pn, &lid);
         }
     }
+    let mut pushnames: HashMap<String, String> = HashMap::new();
     for entry in &data.pushnames {
-        if let (Some(id), Some(name)) = (&entry.id, &entry.pushname) {
-            core.update_contact(&core.canonical_str(id), None, Some(name));
+        if let (Some(id), Some(name)) = (&entry.id, &entry.pushname)
+            && !name.is_empty()
+        {
+            pushnames.insert(core.canonical_str(id), name.clone());
         }
+    }
+    for (user, name) in pushnames {
+        core.update_contact(&user, None, Some(&name));
     }
 }
 

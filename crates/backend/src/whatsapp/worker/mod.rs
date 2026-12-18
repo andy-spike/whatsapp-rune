@@ -81,24 +81,33 @@ struct Worker {
     priority_download_permits: Arc<Semaphore>,
     online: bool,
     open_chat: Option<ChatId>,
+    startup_housekeeping: Option<oneshot::Receiver<()>>,
+    startup_reads: Option<oneshot::Receiver<()>>,
     voip: VoipManager,
 }
 
-pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bridge: WorkerBridge) {
-    let core = Arc::new(Core::new(store, bridge.sink(), config.media_cache_dir));
+fn startup_housekeeping(core: &Core) {
     let _ = core.checked(core.store.fail_all_pending_outgoing());
     let _ = core.checked(
         core.store
             .prune_pending_mutations_before(super::core::now().saturating_sub(30 * 86_400)),
     );
-    core.emit(BackendEvent::SettingsLoaded(core.settings()));
-    recover_staged_chunks(&core);
-    core.load_chats(ChatFilter::All);
+    recover_staged_chunks(core);
+}
+
+fn load_secondary_startup_data(core: &Core) {
     core.load_chats(ChatFilter::Archived);
     core.load_chats(ChatFilter::Locked);
+    actions::load_statuses(core);
+    actions::load_call_logs(core);
+}
+
+pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bridge: WorkerBridge) {
+    let core = Arc::new(Core::new(store, bridge.sink(), config.media_cache_dir));
+    core.emit(BackendEvent::SettingsLoaded(core.settings()));
+    core.load_chats(ChatFilter::All);
+    actions::load_contacts(&core);
     core.emit_labels();
-    actions::load_statuses(&core);
-    actions::load_call_logs(&core);
 
     let (signals, mut signal_rx) = mpsc::unbounded_channel();
     let mut worker = Worker {
@@ -122,10 +131,29 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         priority_download_permits: Arc::new(Semaphore::new(PRIORITY_CONCURRENCY)),
         online: false,
         open_chat: None,
+        startup_housekeeping: None,
+        startup_reads: None,
         voip: VoipManager::with_audio(config.voip_audio),
     };
+    let (housekeeping_done, housekeeping_rx) = oneshot::channel();
+    let housekeeping_core = worker.core.clone();
+    worker.spawn_blocking_read(move || {
+        startup_housekeeping(&housekeeping_core);
+        let _ = housekeeping_done.send(());
+    });
+    worker.startup_housekeeping = Some(housekeeping_rx);
+    let (reads_done, reads_rx) = oneshot::channel();
+    let reads_core = worker.core.clone();
+    worker.spawn_blocking_read(move || {
+        load_secondary_startup_data(&reads_core);
+        let _ = reads_done.send(());
+    });
+    worker.startup_reads = Some(reads_rx);
     let backfill_core = worker.core.clone();
-    worker.spawn_blocking_read(move || backfill_media_sha256(&backfill_core));
+    worker.tasks.spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let _ = tokio::task::spawn_blocking(move || backfill_media_sha256(&backfill_core)).await;
+    });
     loop {
         tokio::select! {
             command = bridge.recv_command() => match command {
@@ -139,6 +167,12 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
             }
             Some(_) = worker.tasks.join_next() => {}
         }
+    }
+    if let Some(done) = worker.startup_housekeeping.take() {
+        let _ = done.await;
+    }
+    if let Some(done) = worker.startup_reads.take() {
+        let _ = done.await;
     }
     worker.end_session(true).await;
 }

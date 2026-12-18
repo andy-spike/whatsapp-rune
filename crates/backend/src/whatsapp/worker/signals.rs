@@ -120,6 +120,7 @@ impl Worker {
                     self.queue_avatar(chat, false, false);
                 }
             }
+            Signal::FetchFullAvatar(chat) => self.queue_avatar_missing(chat, true),
             Signal::FetchGroupInfo(chat) => self.queue_group_info(chat),
             Signal::JoinedGroup { chat, at } => {
                 if let Some(client) = self.client() {

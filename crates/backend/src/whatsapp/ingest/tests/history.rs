@@ -471,3 +471,26 @@ fn history_sync_ingests_ephemeral_timers_and_pin_keep_actions() {
     assert_eq!(rig.chat(ANA).pinned_message_id, Some(MessageId::new("H1")));
     assert!(rig.stored(ANA, "H1").unwrap().kept);
 }
+
+#[test]
+fn history_metadata_deduplicates_pushnames_and_keeps_last_non_empty() {
+    let rig = Rig::new();
+    let pushname = |id: &str, name: Option<&str>| {
+        let mut entry = wa::Pushname::default();
+        entry.id = Some(id.into());
+        entry.pushname = name.map(str::to_owned);
+        entry
+    };
+    let mut sync = wa::HistorySync::default();
+    sync.pushnames = vec![
+        pushname(ANA, Some("First")),
+        pushname("15550001111:4@s.whatsapp.net", Some("Second")),
+        pushname(ANA, Some("")),
+        pushname(ANA, None),
+    ];
+    ingest::apply_history_metadata(&rig.core, &sync);
+    assert_eq!(
+        rig.core.contact(ANA).and_then(|contact| contact.push_name),
+        Some("Second".into())
+    );
+}

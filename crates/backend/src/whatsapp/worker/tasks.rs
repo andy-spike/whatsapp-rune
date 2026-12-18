@@ -76,7 +76,13 @@ impl Worker {
         let Some(client) = self.client() else {
             return;
         };
+        let key = (chat.clone(), full);
         if !force {
+            let already = lock(&self.avatar_checked).contains(&key)
+                || lock(&self.avatar_in_flight).contains(&key);
+            if already {
+                return;
+            }
             let has_file = self.core.current_avatar(&chat).is_some_and(|p| {
                 if full {
                     full_avatar_path(&p).is_file()
@@ -84,13 +90,33 @@ impl Worker {
                     p.is_file()
                 }
             });
-            if has_file || !lock(&self.avatar_checked).insert((chat.clone(), full)) {
+            if has_file || !lock(&self.avatar_checked).insert(key.clone()) {
                 return;
             }
         } else {
-            lock(&self.avatar_checked).insert((chat.clone(), full));
+            lock(&self.avatar_checked).insert(key.clone());
         }
-        if !lock(&self.avatar_in_flight).insert((chat.clone(), full)) {
+        self.spawn_avatar_fetch(client, chat, full);
+    }
+
+    pub(super) fn queue_avatar_missing(&mut self, chat: ChatId, full: bool) {
+        let Some(client) = self.client() else {
+            return;
+        };
+        let key = (chat.clone(), full);
+        if lock(&self.avatar_checked).contains(&key) || lock(&self.avatar_in_flight).contains(&key)
+        {
+            return;
+        }
+        if !lock(&self.avatar_checked).insert(key.clone()) {
+            return;
+        }
+        self.spawn_avatar_fetch(client, chat, full);
+    }
+
+    fn spawn_avatar_fetch(&mut self, client: Arc<Client>, chat: ChatId, full: bool) {
+        let key = (chat.clone(), full);
+        if !lock(&self.avatar_in_flight).insert(key.clone()) {
             return;
         }
         let core = self.core.clone();
@@ -134,22 +160,42 @@ impl Worker {
         if self.client().is_none() {
             return;
         }
-        let Some(chats) = self.core.checked(self.core.store.list_chats(filter)) else {
+        if !matches!(
+            filter,
+            ChatFilter::All | ChatFilter::Archived | ChatFilter::Locked
+        ) {
             return;
-        };
-        let mut queued = 0usize;
-        for chat in chats {
-            if queued >= AVATAR_BATCH_LIMIT {
-                break;
-            }
-            let has_file = chat.avatar_path.as_ref().is_some_and(|p| p.is_file());
-            let already = lock(&self.avatar_checked).contains(&(chat.id.clone(), false))
-                || lock(&self.avatar_in_flight).contains(&(chat.id.clone(), false));
-            if has_file || already {
-                continue;
-            }
-            self.queue_avatar(chat.id, false, false);
-            queued += 1;
         }
+        let core = self.core.clone();
+        let checked = self.avatar_checked.clone();
+        let in_flight = self.avatar_in_flight.clone();
+        let signals = self.signals.clone();
+        let generation = self.generation;
+        self.tasks.spawn(async move {
+            let missing = tokio::task::spawn_blocking(move || {
+                let Some(chats) = core.checked(core.store.list_chats(filter)) else {
+                    return Vec::new();
+                };
+                let mut missing = Vec::new();
+                for chat in chats {
+                    if missing.len() >= AVATAR_BATCH_LIMIT {
+                        break;
+                    }
+                    let has_file = chat.avatar_path.as_ref().is_some_and(|p| p.is_file());
+                    let already = lock(&checked).contains(&(chat.id.clone(), false))
+                        || lock(&in_flight).contains(&(chat.id.clone(), false));
+                    if has_file || already {
+                        continue;
+                    }
+                    missing.push(chat.id);
+                }
+                missing
+            })
+            .await
+            .unwrap_or_default();
+            if !missing.is_empty() {
+                let _ = signals.send((generation, Signal::FetchAvatars(missing)));
+            }
+        });
     }
 }

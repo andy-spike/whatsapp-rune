@@ -24,7 +24,7 @@ pub fn save_temp_attachment(cache_dir: &Path, bytes: &[u8], extension: &str) -> 
     Ok(path)
 }
 
-pub(crate) fn unique_path(dir: &Path, extension: &str) -> PathBuf {
+pub fn unique_path(dir: &Path, extension: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let extension = extension.trim_start_matches('.').to_ascii_lowercase();
     let usable =

@@ -14,7 +14,7 @@ use crate::domain::{
     ActiveCallParticipant, ActiveCallState, CallPhaseUi, ChatId, ChatKind, UserId,
     parse_call_link_token,
 };
-use crate::media::VoipAudioBridge;
+use crate::media::{VoipAudioIo, VoipAudioOpener};
 
 mod helpers;
 mod pump;
@@ -33,7 +33,7 @@ pub(super) struct ActiveCall {
     pub(super) state: ActiveCallState,
     pub(super) phase: CallPhaseMachine,
     pub(super) handle: CallHandle,
-    pub(super) bridge: VoipAudioBridge,
+    pub(super) bridge: Box<dyn VoipAudioIo>,
     pub(super) pump: Option<tokio::task::JoinHandle<()>>,
     pub(super) seq: u64,
 }
@@ -92,6 +92,7 @@ pub(super) fn apply_call_slot_transition(
 pub struct VoipManager {
     inner: Arc<Mutex<VoipInner>>,
     next_seq: Arc<AtomicU64>,
+    audio: Arc<dyn VoipAudioOpener>,
 }
 
 impl Default for VoipManager {
@@ -102,9 +103,14 @@ impl Default for VoipManager {
 
 impl VoipManager {
     pub fn new() -> Self {
+        Self::with_audio(crate::media::unavailable_voip_audio())
+    }
+
+    pub fn with_audio(audio: Arc<dyn VoipAudioOpener>) -> Self {
         Self {
             inner: Arc::new(Mutex::new(VoipInner::default())),
             next_seq: Arc::new(AtomicU64::new(1)),
+            audio,
         }
     }
 
@@ -114,8 +120,9 @@ impl VoipManager {
         };
         let core = core.clone();
         let inner = self.inner.clone();
+        let audio = self.audio.clone();
         tokio::spawn(async move {
-            if let Err(message) = start_voice_call_task(&core, &client, &chat, &inner, seq).await {
+            if let Err(message) = start_voice_call_task(&core, &client, &chat, &inner, seq, audio).await {
                 release_starting(&inner, seq);
                 toast(&core, message, true);
             }
@@ -138,8 +145,9 @@ impl VoipManager {
         };
         let core = core.clone();
         let inner = self.inner.clone();
+        let audio = self.audio.clone();
         tokio::spawn(async move {
-            if let Err(message) = accept_call_task(&core, &client, incoming, &inner, seq).await {
+            if let Err(message) = accept_call_task(&core, &client, incoming, &inner, seq, audio).await {
                 release_starting(&inner, seq);
                 toast(&core, message, true);
             }
@@ -282,10 +290,11 @@ impl VoipManager {
         };
         let core = core.clone();
         let inner = self.inner.clone();
+        let audio = self.audio.clone();
         let link_url = format!("https://call.whatsapp.com/voice/{token}");
         tokio::spawn(async move {
             if let Err(message) =
-                join_call_link_task(&core, &client, token, link_url, &inner, seq).await
+                join_call_link_task(&core, &client, token, link_url, &inner, seq, audio).await
             {
                 release_starting(&inner, seq);
                 toast(&core, message, true);

@@ -4262,7 +4262,40 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "whatsapp-rune-backend",
+ "whatsapp-rune-domain",
  "whatsapp-rust",
+]
+
+[[package]]
+name = "whatsapp-rune-backend"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "audiopus",
+ "image",
+ "ogg",
+ "open",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "whatsapp-rune-domain",
+ "whatsapp-rust",
+]
+
+[[package]]
+name = "whatsapp-rune-domain"
+version = "0.1.0"
+dependencies = [
+ "linkify",
+ "serde",
+ "sha2",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

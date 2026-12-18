@@ -1,0 +1,23 @@
+[package]
+name = "whatsapp-rune-backend"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+whatsapp-rune-domain = { workspace = true }
+image = { workspace = true }
+whatsapp-rust = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+rusqlite = { workspace = true }
+sha2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+audiopus = { workspace = true }
+ogg = { workspace = true }
+open = { workspace = true }
+
+[lints]
+workspace = true

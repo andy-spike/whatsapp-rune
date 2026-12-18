@@ -4,49 +4,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rune::{
-    AudioInputConfig, AudioInputError, AudioInputStream, AudioOutput, AudioOutputError,
-    AudioOutputSpec, SampleFormat,
+    AudioInputConfig, AudioInputStream, AudioOutput, AudioOutputError, AudioOutputSpec, SampleFormat,
 };
 use whatsapp_rust::async_channel::{self, Receiver, Sender};
-use whatsapp_rust::voip::audio::{AudioSink, AudioSource, WA_FRAME_SAMPLES, WA_SAMPLE_RATE};
 
-pub const VOIP_SAMPLE_RATE: u32 = WA_SAMPLE_RATE;
-pub const VOIP_FRAME_SAMPLES: usize = WA_FRAME_SAMPLES;
-pub const VOIP_FRAME_MILLIS: u64 = 60;
+use crate::media::{
+    VOIP_FRAME_MILLIS, VOIP_FRAME_SAMPLES, VOIP_SAMPLE_RATE, VoipAudioError, VoipAudioIo,
+    VoipAudioOpener, VoipAudioSink, VoipAudioSource,
+};
 
 const SOURCE_CHANNEL_CAPACITY: usize = 8;
 const PLAYOUT_CHANNEL_CAPACITY: usize = 8;
 const JITTER_CAPACITY_FRAMES: usize = 4;
-
-#[derive(Debug, thiserror::Error)]
-pub enum VoipAudioError {
-    #[error("microphone error: {0}")]
-    Input(#[from] AudioInputError),
-    #[error("speaker error: {0}")]
-    Output(#[from] AudioOutputError),
-}
-
-#[derive(Clone)]
-pub struct VoipAudioSource {
-    frames: Receiver<Vec<i16>>,
-}
-
-impl AudioSource for VoipAudioSource {
-    fn frames(&self) -> Receiver<Vec<i16>> {
-        self.frames.clone()
-    }
-}
-
-#[derive(Clone)]
-pub struct VoipAudioSink {
-    playout: Sender<Vec<i16>>,
-}
-
-impl AudioSink for VoipAudioSink {
-    fn playout(&self) -> Sender<Vec<i16>> {
-        self.playout.clone()
-    }
-}
 
 struct JitterBuffer {
     frames: VecDeque<Vec<f32>>,
@@ -194,12 +163,14 @@ pub struct VoipAudioBridge {
 
 impl VoipAudioBridge {
     pub fn open() -> Result<Self, VoipAudioError> {
-        let input = AudioInputStream::open(input_config())?;
+        let input = AudioInputStream::open(input_config())
+            .map_err(|error| VoipAudioError::new(format!("microphone error: {error}")))?;
         Self::with_input(input, AudioOutput::open)
     }
 
     pub fn open_silent() -> Result<Self, VoipAudioError> {
-        let input = AudioInputStream::open_silent(input_config())?;
+        let input = AudioInputStream::open_silent(input_config())
+            .map_err(|error| VoipAudioError::new(format!("microphone error: {error}")))?;
         Self::with_input(input, AudioOutput::open_silent)
     }
 
@@ -234,7 +205,8 @@ impl VoipAudioBridge {
                 let _ = buffer.drain_into(out);
                 out.len()
             });
-        let output = open_output(spec)?;
+        let output = open_output(spec)
+            .map_err(|error| VoipAudioError::new(format!("speaker error: {error}")))?;
         output.play();
         let (frames_tx, frames_rx) =
             async_channel::bounded::<Vec<i16>>(SOURCE_CHANNEL_CAPACITY);
@@ -258,40 +230,34 @@ impl VoipAudioBridge {
             stopped: AtomicBool::new(false),
         })
     }
+}
 
-    pub fn source(&self) -> VoipAudioSource {
-        VoipAudioSource {
-            frames: self.frames_rx.clone(),
-        }
+impl VoipAudioIo for VoipAudioBridge {
+    fn source(&self) -> VoipAudioSource {
+        VoipAudioSource::new(self.frames_rx.clone())
     }
 
-    pub fn sink(&self) -> VoipAudioSink {
-        VoipAudioSink {
-            playout: self.playout_tx.clone(),
-        }
+    fn sink(&self) -> VoipAudioSink {
+        VoipAudioSink::new(self.playout_tx.clone())
     }
 
-    pub fn set_mic_muted(&self, muted: bool) {
+    fn set_mic_muted(&self, muted: bool) {
         self.mic_muted.store(muted, Ordering::Relaxed);
     }
 
-    pub fn mic_muted(&self) -> bool {
+    fn mic_muted(&self) -> bool {
         self.mic_muted.load(Ordering::Relaxed)
     }
 
-    pub fn set_speaker_muted(&self, muted: bool) {
+    fn set_speaker_muted(&self, muted: bool) {
         self.speaker_muted.store(muted, Ordering::Relaxed);
     }
 
-    pub fn speaker_muted(&self) -> bool {
+    fn speaker_muted(&self) -> bool {
         self.speaker_muted.load(Ordering::Relaxed)
     }
 
-    pub fn mic_level(&self) -> f32 {
-        f32::from_bits(self.mic_level.load(Ordering::Acquire))
-    }
-
-    pub fn stop(&self) {
+    fn stop(&self) {
         if self.stopped.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -308,6 +274,20 @@ impl VoipAudioBridge {
         {
             task.abort();
         }
+    }
+}
+
+impl VoipAudioBridge {
+    pub fn mic_level(&self) -> f32 {
+        f32::from_bits(self.mic_level.load(Ordering::Acquire))
+    }
+}
+
+pub struct RuneVoipAudio;
+
+impl VoipAudioOpener for RuneVoipAudio {
+    fn open(&self) -> Result<Box<dyn VoipAudioIo>, VoipAudioError> {
+        VoipAudioBridge::open().map(|bridge| Box::new(bridge) as Box<dyn VoipAudioIo>)
     }
 }
 

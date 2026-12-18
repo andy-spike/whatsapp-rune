@@ -6,11 +6,13 @@ pub(super) async fn start_voice_call_task(
     chat: &ChatId,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
+    audio: Arc<dyn VoipAudioOpener>,
 ) -> Result<(), String> {
     let jid = jid_of(chat.as_str())?;
     let is_group = jid::kind_of(chat.as_str()) == ChatKind::Group;
     let title = chat_title(core, chat);
-    let bridge = VoipAudioBridge::open()
+    let bridge = audio
+        .open()
         .map_err(|error| format!("Couldn't start call audio: {error}"))?;
     let source = bridge.source();
     let sink = bridge.sink();
@@ -61,12 +63,14 @@ pub(super) async fn accept_call_task(
     incoming: IncomingCall,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
+    audio: Arc<dyn VoipAudioOpener>,
 ) -> Result<(), String> {
     let (call_id, is_video, is_group, peer_chat, title) = incoming_metadata(core, &incoming);
     if call_id.is_empty() {
         return Err("That call is no longer available".to_owned());
     }
-    let bridge = VoipAudioBridge::open()
+    let bridge = audio
+        .open()
         .map_err(|error| format!("Couldn't start call audio: {error}"))?;
     let source = bridge.source();
     let sink = bridge.sink();
@@ -114,8 +118,10 @@ pub(super) async fn join_call_link_task(
     link_url: String,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
+    audio: Arc<dyn VoipAudioOpener>,
 ) -> Result<(), String> {
-    let bridge = VoipAudioBridge::open()
+    let bridge = audio
+        .open()
         .map_err(|error| format!("Couldn't start call audio: {error}"))?;
     let source = bridge.source();
     let sink = bridge.sink();
@@ -157,7 +163,7 @@ pub(super) fn install_active(
     seq: u64,
     state: ActiveCallState,
     handle: CallHandle,
-    bridge: VoipAudioBridge,
+    bridge: Box<dyn VoipAudioIo>,
 ) {
     let events = handle.take_events();
     let pump_handle = handle.clone();

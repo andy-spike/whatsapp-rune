@@ -87,7 +87,7 @@ pub(super) fn find_media_by_sha256(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let conn = store.conn();
+    let conn = store.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT chat_id, id, media_local_path, raw_proto, timestamp FROM messages
          WHERE media_sha256 = ?1
@@ -119,7 +119,7 @@ pub(super) fn list_unindexed_media_raw(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let conn = store.conn();
+    let conn = store.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT chat_id, id, raw_proto FROM messages
          WHERE raw_proto IS NOT NULL
@@ -146,7 +146,7 @@ pub(super) fn list_unindexed_media_raw_after(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let conn = store.conn();
+    let conn = store.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT row_id, chat_id, id, raw_proto FROM messages
          WHERE row_id > ?1
@@ -168,8 +168,8 @@ pub(super) fn list_unindexed_media_raw_after(
 }
 
 pub(super) fn irreplaceable_media_paths(store: &SqliteChatStore) -> Result<Vec<PathBuf>> {
-    let conn = store.conn();
-    let mut stmt = conn.prepare(
+    let conn = store.read_conn();
+    let mut stmt = conn.prepare_cached(
         "SELECT media_local_path FROM messages
          WHERE media_local_path IS NOT NULL AND raw_proto IS NULL",
     )?;

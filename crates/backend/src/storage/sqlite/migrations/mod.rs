@@ -5,6 +5,8 @@ mod steps_late;
 mod tests_early;
 #[cfg(test)]
 mod tests_late;
+#[cfg(test)]
+mod tests_late_tail;
 
 use rusqlite::{Connection, Transaction};
 
@@ -43,6 +45,7 @@ pub(super) enum MigrationStep {
     RepairStaleUnreadAfterOutgoing,
     MediaSha256Index,
     LastMentions,
+    StartupPartialIndexes,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -65,6 +68,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::RepairStaleUnreadAfterOutgoing,
     MigrationStep::MediaSha256Index,
     MigrationStep::LastMentions,
+    MigrationStep::StartupPartialIndexes,
 ];
 
 impl MigrationStep {
@@ -89,6 +93,7 @@ impl MigrationStep {
             Self::RepairStaleUnreadAfterOutgoing => 18,
             Self::MediaSha256Index => 19,
             Self::LastMentions => 20,
+            Self::StartupPartialIndexes => 21,
         }
     }
 
@@ -115,6 +120,7 @@ impl MigrationStep {
             }
             Self::MediaSha256Index => steps_late::migrate_v18_to_v19_media_sha256_index(tx),
             Self::LastMentions => steps_late::migrate_v19_to_v20(tx),
+            Self::StartupPartialIndexes => steps_late::migrate_v20_to_v21(tx),
         }
     }
 }

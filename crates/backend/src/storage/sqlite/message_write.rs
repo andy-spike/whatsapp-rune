@@ -141,6 +141,7 @@ pub(super) fn write_message_as(
         WriteMode::Replace => REPLACE_UPSERT,
     };
 
+    let kind_json = to_json(&kind)?;
     let (row_id, stored_kind, stored_deleted): (i64, String, bool) =
         conn.prepare_cached(sql)?.query_row(
             params![
@@ -150,7 +151,7 @@ pub(super) fn write_message_as(
                 message.sender_id.0,
                 message.sender_name,
                 message.outgoing,
-                to_json(&kind)?,
+                &kind_json,
                 message.reply_to.as_ref().map(to_json).transpose()?,
                 to_json(&receipt)?,
                 message.edited,
@@ -190,15 +191,26 @@ pub(super) fn write_message_as(
         }
     }
 
-    let indexed_kind: MessageKind = serde_json::from_str(&stored_kind)?;
-    reindex(
-        conn,
-        row_id,
-        &message.chat_id,
-        &message.id,
-        &indexed_kind,
-        stored_deleted,
-    )
+    if stored_kind == kind_json {
+        reindex(
+            conn,
+            row_id,
+            &message.chat_id,
+            &message.id,
+            &kind,
+            stored_deleted,
+        )
+    } else {
+        let indexed_kind: MessageKind = serde_json::from_str(&stored_kind)?;
+        reindex(
+            conn,
+            row_id,
+            &message.chat_id,
+            &message.id,
+            &indexed_kind,
+            stored_deleted,
+        )
+    }
 }
 
 pub(super) fn write_reaction(

@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 20;
+pub(super) const SCHEMA_VERSION: u32 = 21;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -82,6 +82,17 @@ CREATE INDEX messages_starred
 CREATE INDEX messages_media_sha256
     ON messages (media_sha256, timestamp DESC)
     WHERE media_sha256 IS NOT NULL;
+CREATE INDEX messages_downloading
+    ON messages (chat_id, id)
+    WHERE media_status_json LIKE '{\"Downloading\":%';
+CREATE INDEX messages_pending_outgoing
+    ON messages (chat_id, id)
+    WHERE outgoing = 1 AND receipt = '\"Pending\"';
+CREATE INDEX messages_unindexed_media_raw
+    ON messages (row_id)
+    WHERE raw_proto IS NOT NULL
+      AND media_status_json IS NOT NULL
+      AND media_sha256 IS NULL;
 
 CREATE TABLE message_secrets (
     chat_id    TEXT NOT NULL,

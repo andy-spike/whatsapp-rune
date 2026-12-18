@@ -45,7 +45,7 @@ pub(super) fn list_call_logs(store: &SqliteChatStore, limit: usize) -> Result<Ve
         return Ok(Vec::new());
     }
     query_rows(
-        &store.conn(),
+        &store.read_conn(),
         "SELECT call_id, peer_id, peer_name, chat_id, direction, is_video, is_group,
                 outcome, started_at, duration_secs, participants_json
          FROM call_logs

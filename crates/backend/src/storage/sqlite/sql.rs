@@ -19,7 +19,11 @@ pub(super) fn read_json<T: DeserializeOwned>(
     sql: &str,
     params: impl rusqlite::Params,
 ) -> Result<Option<T>> {
-    from_json_opt(conn.query_row(sql, params, |row| row.get(0)).optional()?)
+    from_json_opt(
+        conn.prepare_cached(sql)?
+            .query_row(params, |row| row.get(0))
+            .optional()?,
+    )
 }
 
 pub(super) fn query_rows<T>(

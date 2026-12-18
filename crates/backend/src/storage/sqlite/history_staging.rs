@@ -146,13 +146,14 @@ pub(super) fn transition(
 
 fn load_staging_state(conn: &Connection, key: &StagedHistoryKey) -> Result<StagingState> {
     let row: Option<(Option<String>, Option<String>, bool)> = conn
-        .query_row(
+        .prepare_cached(
             "SELECT notification_hash, compressed_hash, ingested
              FROM history_sync_staging
              WHERE chat = ?1 AND sender = ?2 AND id = ?3",
-            [&key.chat, &key.sender, &key.id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
+        )?
+        .query_row([&key.chat, &key.sender, &key.id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
         .optional()?;
     Ok(match row {
         None => StagingState::Missing,
@@ -333,7 +334,7 @@ pub(super) fn mark_staged_history_ingested_by_key(
 pub(super) fn list_pending_staged_history_chunks(
     store: &SqliteChatStore,
 ) -> Result<Vec<StagedHistoryChunk>> {
-    let conn = store.conn();
+    let conn = store.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT chat, sender, id, sync_type, chunk_order, progress, session_id, compressed
          FROM history_sync_staging
@@ -363,7 +364,7 @@ pub(super) fn list_pending_staged_history_notifications(
     store: &SqliteChatStore,
     created_before: i64,
 ) -> Result<Vec<StagedHistoryNotification>> {
-    let conn = store.conn();
+    let conn = store.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT chat, sender, id, notification, created_at
          FROM history_sync_staging

@@ -255,6 +255,9 @@ impl ChatStore for SqliteChatStore {
     fn upsert_lid_pn(&self, lid: &str, pn: &str) -> Result<()> {
         super::message_state::upsert_lid_pn(self, lid, pn)
     }
+    fn upsert_lid_pn_batch(&self, pairs: &[(String, String)]) -> Result<()> {
+        super::message_state::upsert_lid_pn_batch(self, pairs)
+    }
     fn load_lid_pn_map(&self) -> Result<Vec<(String, String)>> {
         super::message_state::load_lid_pn_map(self)
     }

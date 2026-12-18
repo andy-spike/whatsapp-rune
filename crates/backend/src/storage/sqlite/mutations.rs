@@ -50,7 +50,7 @@ pub(super) fn take_pending_mutations(
 ) -> Result<Vec<PendingMutation>> {
     store.with_tx(|tx| {
         let mutations = {
-            let mut stmt = tx.prepare(
+            let mut stmt = tx.prepare_cached(
                 "SELECT author_id, from_me, timestamp, kind_json FROM pending_mutations
                  WHERE chat_id = ?1 AND target_id = ?2
                  ORDER BY timestamp ASC, seq ASC",

@@ -155,11 +155,10 @@ pub(super) fn mark_deleted_in_tx(
     id: &MessageId,
 ) -> Result<bool> {
     let row_id: Option<i64> = tx
-        .query_row(
+        .prepare_cached(
             "UPDATE messages SET deleted = 1 WHERE chat_id = ?1 AND id = ?2 RETURNING row_id",
-            [&chat.0, &id.0],
-            |row| row.get(0),
-        )
+        )?
+        .query_row([&chat.0, &id.0], |row| row.get(0))
         .optional()?;
     if let Some(row_id) = row_id {
         tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;

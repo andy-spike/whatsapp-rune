@@ -77,7 +77,7 @@ pub(super) fn list_messages(
     before: Option<&MessageCursor>,
     limit: usize,
 ) -> Result<Vec<MessageItem>> {
-    older_than(&store.conn(), chat, before, limit)
+    older_than(&store.read_conn(), chat, before, limit)
 }
 
 pub(super) fn list_messages_around(
@@ -86,7 +86,7 @@ pub(super) fn list_messages_around(
     id: &MessageId,
     limit: usize,
 ) -> Result<Vec<MessageItem>> {
-    let conn = store.conn();
+    let conn = store.read_conn();
     let Some(target) = read_message(&conn, chat, id)? else {
         return Ok(Vec::new());
     };
@@ -118,7 +118,7 @@ pub(super) fn get_message(
     chat: &ChatId,
     id: &MessageId,
 ) -> Result<Option<MessageItem>> {
-    read_message(&store.conn(), chat, id)
+    read_message(&store.read_conn(), chat, id)
 }
 
 pub(super) fn get_messages_by_ids(
@@ -129,7 +129,7 @@ pub(super) fn get_messages_by_ids(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let conn = store.conn();
+    let conn = store.read_conn();
     let mut out = HashMap::new();
     for chunk in ids.chunks(400) {
         let placeholders = vec!["?"; chunk.len()].join(", ");
@@ -249,11 +249,12 @@ pub(super) fn update_body(
 ) -> Result<bool> {
     store.with_tx(|tx| {
         let stored: Option<(i64, String, bool)> = tx
-            .query_row(
+            .prepare_cached(
                 "SELECT row_id, kind_json, deleted FROM messages WHERE chat_id = ?1 AND id = ?2",
-                [&chat.0, &id.0],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
+            )?
+            .query_row([&chat.0, &id.0], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
             .optional()?;
         let Some((row_id, kind_json, deleted)) = stored else {
             return Ok(false);
@@ -279,11 +280,8 @@ pub(super) fn update_message_kind(
 ) -> Result<bool> {
     store.with_tx(|tx| {
         let stored: Option<(i64, bool)> = tx
-            .query_row(
-                "SELECT row_id, deleted FROM messages WHERE chat_id = ?1 AND id = ?2",
-                [&chat.0, &id.0],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .prepare_cached("SELECT row_id, deleted FROM messages WHERE chat_id = ?1 AND id = ?2")?
+            .query_row([&chat.0, &id.0], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?;
         let Some((row_id, deleted)) = stored else {
             return Ok(false);

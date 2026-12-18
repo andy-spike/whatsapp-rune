@@ -81,6 +81,7 @@ pub enum MediaStatus {
     Downloading(f32),
     Ready,
     Failed(String),
+    Unavailable,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +90,7 @@ pub enum MediaDownloadEvent {
     Progress(f32),
     Complete,
     Fail(String),
+    MarkUnavailable,
     Reset,
 }
 
@@ -104,8 +106,10 @@ pub fn transition_media_download(
     event: MediaDownloadEvent,
 ) -> (MediaStatus, Vec<MediaDownloadEffect>) {
     match (status, event) {
-        (MediaStatus::NotDownloaded, MediaDownloadEvent::Begin)
-        | (MediaStatus::Failed(_), MediaDownloadEvent::Begin) => (
+        (
+            MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable,
+            MediaDownloadEvent::Begin,
+        ) => (
             MediaStatus::Downloading(0.0),
             vec![MediaDownloadEffect::StartDownload],
         ),
@@ -121,8 +125,15 @@ pub fn transition_media_download(
             MediaStatus::Failed(reason),
             vec![MediaDownloadEffect::DiscardPartial],
         ),
+        (MediaStatus::Downloading(_), MediaDownloadEvent::MarkUnavailable) => (
+            MediaStatus::Unavailable,
+            vec![MediaDownloadEffect::DiscardPartial],
+        ),
         (
-            MediaStatus::Failed(_) | MediaStatus::Downloading(_) | MediaStatus::Ready,
+            MediaStatus::Failed(_)
+            | MediaStatus::Unavailable
+            | MediaStatus::Downloading(_)
+            | MediaStatus::Ready,
             MediaDownloadEvent::Reset,
         ) => (
             MediaStatus::NotDownloaded,

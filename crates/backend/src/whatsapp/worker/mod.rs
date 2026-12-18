@@ -126,6 +126,8 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         open_chat: None,
         voip: VoipManager::with_audio(config.voip_audio),
     };
+    let backfill_core = worker.core.clone();
+    worker.spawn_blocking_read(move || backfill_media_sha256(&backfill_core));
     loop {
         tokio::select! {
             command = bridge.recv_command() => match command {
@@ -141,6 +143,38 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         }
     }
     worker.end_session(true).await;
+}
+
+pub(crate) fn backfill_media_sha256(core: &Core) {
+    let mut after_row_id = 0i64;
+    loop {
+        let batch = match core.store.list_unindexed_media_raw_after(after_row_id, 500) {
+            Ok(batch) => batch,
+            Err(error) => {
+                tracing::warn!(%error, "could not scan unindexed media hashes");
+                return;
+            }
+        };
+        if batch.is_empty() {
+            return;
+        }
+        let mut entries = Vec::new();
+        for (row_id, chat_id, message_id, raw) in batch {
+            after_row_id = row_id;
+            let Ok(message) = whatsapp_rust::waproto::codec::message_decode(&raw) else {
+                continue;
+            };
+            if let Some(hash) = actions::media_file_sha256(&message) {
+                entries.push((chat_id, message_id, hash.to_vec()));
+            }
+        }
+        if !entries.is_empty()
+            && let Err(error) = core.store.set_media_sha256_batch(&entries)
+        {
+            tracing::warn!(%error, "could not index media hashes");
+            return;
+        }
+    }
 }
 
 

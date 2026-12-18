@@ -47,15 +47,17 @@ pub(super) fn merge_chat_atomic(
         let source_msgs = query_messages(tx, &msgs_sql, [&from.0])?;
         let mut moved_any = false;
         let mut dup_unread: u32 = 0;
+        type ExtraColumns = (Option<Vec<u8>>, Option<String>, Option<Vec<u8>>);
         for mut message in source_msgs {
-            let extra: Option<(Option<Vec<u8>>, Option<String>)> = tx
+            let extra: Option<ExtraColumns> = tx
                 .query_row(
-                    "SELECT raw_proto, wire_sender FROM messages WHERE chat_id = ?1 AND id = ?2",
+                    "SELECT raw_proto, wire_sender, media_sha256
+                     FROM messages WHERE chat_id = ?1 AND id = ?2",
                     [&from.0, &message.id.0],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?;
-            let (raw, wire) = extra.unwrap_or((None, None));
+            let (raw, wire, sha256) = extra.unwrap_or((None, None, None));
             message.chat_id = into.clone();
             if message.sender_id.as_str() == from.as_str() {
                 message.sender_id = UserId::new(into.as_str());
@@ -85,6 +87,12 @@ pub(super) fn merge_chat_atomic(
                 tx.execute(
                     "UPDATE messages SET wire_sender = ?3 WHERE chat_id = ?1 AND id = ?2",
                     params![&into.0, &message.id.0, wire],
+                )?;
+            }
+            if let Some(sha256) = sha256 {
+                tx.execute(
+                    "UPDATE messages SET media_sha256 = ?3 WHERE chat_id = ?1 AND id = ?2",
+                    params![&into.0, &message.id.0, sha256],
                 )?;
             }
         }
@@ -262,7 +270,9 @@ pub(super) fn backfill_media_from(
              media_local_path = COALESCE(media_local_path,
                  (SELECT media_local_path FROM messages WHERE chat_id = ?1 AND id = ?3)),
              media_thumbnail_path = COALESCE(media_thumbnail_path,
-                 (SELECT media_thumbnail_path FROM messages WHERE chat_id = ?1 AND id = ?3))
+                 (SELECT media_thumbnail_path FROM messages WHERE chat_id = ?1 AND id = ?3)),
+             media_sha256 = COALESCE(media_sha256,
+                 (SELECT media_sha256 FROM messages WHERE chat_id = ?1 AND id = ?3))
          WHERE chat_id = ?2 AND id = ?3",
         params![&from.0, &into.0, &id.0],
     )?;

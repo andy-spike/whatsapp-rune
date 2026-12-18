@@ -3,11 +3,11 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::params;
 
-use super::sql::{path_text, to_json};
+use super::sql::{path_text, sql_limit, to_json};
 use crate::domain::{
     ChatId, MediaStatus, MessageId, MessageItem, MessageKind, message_urls,
 };
-use crate::storage::Result;
+use crate::storage::{MediaShaSibling, Result, UnindexedMediaRawRow};
 
 pub(super) fn update_media(
     store: &SqliteChatStore,
@@ -45,6 +45,128 @@ pub(super) fn clear_media_path(store: &SqliteChatStore, path: &Path) -> Result<u
         params![text, status],
     )?;
     Ok(updated)
+}
+
+pub(super) fn set_media_sha256(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    sha256: &[u8],
+) -> Result<bool> {
+    let changed = store.conn().execute(
+        "UPDATE messages SET media_sha256 = ?3 WHERE chat_id = ?1 AND id = ?2",
+        params![chat.0, id.0, sha256],
+    )?;
+    Ok(changed > 0)
+}
+
+pub(super) fn set_media_sha256_batch(
+    store: &SqliteChatStore,
+    entries: &[(ChatId, MessageId, Vec<u8>)],
+) -> Result<usize> {
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    store.with_tx(|tx| {
+        let mut updated = 0usize;
+        let mut stmt = tx.prepare_cached(
+            "UPDATE messages SET media_sha256 = ?3 WHERE chat_id = ?1 AND id = ?2",
+        )?;
+        for (chat, id, sha256) in entries {
+            updated += stmt.execute(params![chat.0, id.0, sha256])?;
+        }
+        Ok(updated)
+    })
+}
+
+pub(super) fn find_media_by_sha256(
+    store: &SqliteChatStore,
+    sha256: &[u8],
+    exclude_chat: &ChatId,
+    exclude_id: &MessageId,
+    limit: usize,
+) -> Result<Vec<MediaShaSibling>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let conn = store.conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT chat_id, id, media_local_path, raw_proto, timestamp FROM messages
+         WHERE media_sha256 = ?1
+           AND NOT (chat_id = ?2 AND id = ?3)
+           AND (media_local_path IS NOT NULL OR raw_proto IS NOT NULL)
+         ORDER BY (media_local_path IS NOT NULL) DESC, timestamp DESC
+         LIMIT ?4",
+    )?;
+    let rows = stmt.query_map(
+        params![sha256, exclude_chat.0, exclude_id.0, sql_limit(limit)],
+        |row| {
+            let path: Option<String> = row.get(2)?;
+            Ok(MediaShaSibling {
+                chat_id: ChatId(row.get(0)?),
+                message_id: MessageId(row.get(1)?),
+                local_path: path.map(PathBuf::from),
+                raw_proto: row.get(3)?,
+                timestamp: row.get(4)?,
+            })
+        },
+    )?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn list_unindexed_media_raw(
+    store: &SqliteChatStore,
+    limit: usize,
+) -> Result<Vec<(ChatId, MessageId, Vec<u8>)>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let conn = store.conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT chat_id, id, raw_proto FROM messages
+         WHERE raw_proto IS NOT NULL
+           AND media_status_json IS NOT NULL
+           AND media_sha256 IS NULL
+         ORDER BY timestamp DESC
+         LIMIT ?1",
+    )?;
+    let rows = stmt.query_map([sql_limit(limit)], |row| {
+        Ok((
+            ChatId(row.get(0)?),
+            MessageId(row.get(1)?),
+            row.get::<_, Vec<u8>>(2)?,
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn list_unindexed_media_raw_after(
+    store: &SqliteChatStore,
+    after_row_id: i64,
+    limit: usize,
+) -> Result<Vec<UnindexedMediaRawRow>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let conn = store.conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT row_id, chat_id, id, raw_proto FROM messages
+         WHERE row_id > ?1
+           AND raw_proto IS NOT NULL
+           AND media_status_json IS NOT NULL
+           AND media_sha256 IS NULL
+         ORDER BY row_id ASC
+         LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![after_row_id, sql_limit(limit)], |row| {
+        Ok((
+            row.get(0)?,
+            ChatId(row.get(1)?),
+            MessageId(row.get(2)?),
+            row.get::<_, Vec<u8>>(3)?,
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub(super) fn irreplaceable_media_paths(store: &SqliteChatStore) -> Result<Vec<PathBuf>> {
@@ -116,5 +238,109 @@ mod tests {
                 .update_media(&c(), &m("none"), &MediaStatus::Ready, None, None)
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn media_sha256_index_set_batch_find_and_cursor_pagination() {
+        let store = store();
+        store.upsert_chat(&chat("c", 100)).unwrap();
+        let digest_a = vec![0xAA; 32];
+        let digest_b = vec![0xBB; 32];
+        let media = |id: &str, ts: i64| {
+            let mut item = image(id, id);
+            item.timestamp = ts;
+            item
+        };
+        let mut text_raw = text("text-raw", 36, "hi");
+        text_raw.chat_id = c();
+        store
+            .upsert_messages(&[
+                media("unindexed-a", 30),
+                media("unindexed-b", 32),
+                media("unindexed-c", 34),
+                text_raw,
+                media("self", 100),
+                media("local-old", 5),
+                media("local-new", 8),
+                media("raw-new", 50),
+                media("raw-old", 20),
+                media("empty", 60),
+                media("other-1", 40),
+                media("other-2", 45),
+            ])
+            .unwrap();
+        for id in [
+            "unindexed-a",
+            "unindexed-b",
+            "unindexed-c",
+            "text-raw",
+            "other-1",
+            "other-2",
+        ] {
+            store.set_raw_message(&c(), &m(id), id.as_bytes()).unwrap();
+        }
+        store
+            .update_media(&c(), &m("self"), &MediaStatus::Ready, Some(Path::new("/m/self.jpg")), None)
+            .unwrap();
+        store
+            .update_media(&c(), &m("local-old"), &MediaStatus::Ready, Some(Path::new("/m/old.jpg")), None)
+            .unwrap();
+        store
+            .update_media(&c(), &m("local-new"), &MediaStatus::Ready, Some(Path::new("/m/new.jpg")), None)
+            .unwrap();
+        store.set_raw_message(&c(), &m("raw-new"), b"raw-new").unwrap();
+        store.set_raw_message(&c(), &m("raw-old"), b"raw-old").unwrap();
+        for id in ["self", "local-old", "local-new", "raw-new", "raw-old", "empty"] {
+            assert!(store.set_media_sha256(&c(), &m(id), &digest_a).unwrap());
+        }
+        assert!(!store.set_media_sha256(&c(), &m("missing"), &digest_a).unwrap());
+        let batch_updated = store
+            .set_media_sha256_batch(&[
+                (c(), m("other-1"), digest_b.clone()),
+                (c(), m("other-2"), digest_b.clone()),
+                (c(), m("missing"), digest_b.clone()),
+            ])
+            .unwrap();
+        assert_eq!(batch_updated, 2);
+
+        let siblings = store
+            .find_media_by_sha256(&digest_a, &c(), &m("self"), 10)
+            .unwrap();
+        let ids: Vec<&str> = siblings.iter().map(|s| s.message_id.as_str()).collect();
+        assert_eq!(ids, ["local-new", "local-old", "raw-new", "raw-old"]);
+        assert!(siblings[0].local_path.is_some());
+        assert_eq!(siblings[2].raw_proto.as_deref(), Some(&b"raw-new"[..]));
+        let limited = store
+            .find_media_by_sha256(&digest_a, &c(), &m("self"), 2)
+            .unwrap();
+        assert_eq!(limited.len(), 2);
+        assert_eq!(limited[0].message_id, m("local-new"));
+        let other = store
+            .find_media_by_sha256(&digest_b, &c(), &m("self"), 10)
+            .unwrap();
+        assert_eq!(other.len(), 2);
+
+        let mut after = 0i64;
+        let mut seen = Vec::new();
+        loop {
+            let page = store
+                .list_unindexed_media_raw_after(after, 2)
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            for (row_id, _, message_id, raw) in page {
+                assert!(row_id > after);
+                after = row_id;
+                seen.push((message_id.as_str().to_owned(), raw));
+            }
+        }
+        let seen_ids: Vec<&str> = seen.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(seen_ids, ["unindexed-a", "unindexed-b", "unindexed-c"]);
+        assert_eq!(seen[0].1, b"unindexed-a");
+        let unindexed = store.list_unindexed_media_raw(2).unwrap();
+        let unindexed_ids: Vec<&str> =
+            unindexed.iter().map(|(_, id, _)| id.as_str()).collect();
+        assert_eq!(unindexed_ids, ["unindexed-c", "unindexed-b"]);
     }
 }

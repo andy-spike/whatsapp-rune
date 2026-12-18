@@ -274,6 +274,7 @@ impl AppUiState {
         if !self.settings.auto_download_images {
             return false;
         }
+        let connected = self.session.connection == ConnectionState::Connected;
         let wanted: Vec<MessageId> = ids
             .iter()
             .filter(|id| {
@@ -289,15 +290,35 @@ impl AppUiState {
                                 | MessageKind::Audio { ptt: true, .. }
                         )
                         && self.settings.should_auto_download(&m.kind)
-                        && m.kind
-                            .media()
-                            .is_some_and(|media| media.status == MediaStatus::NotDownloaded)
+                        && m.kind.media().is_some_and(|media| match &media.status {
+                            MediaStatus::NotDownloaded => true,
+                            MediaStatus::Failed(_) => {
+                                connected
+                                    && !self
+                                        .media
+                                        .auto_retried_media
+                                        .contains(&(chat.clone(), m.id.clone()))
+                            }
+                            MediaStatus::Downloading(_)
+                            | MediaStatus::Ready
+                            | MediaStatus::Unavailable => false,
+                        })
                 })
             })
             .cloned()
             .collect();
         let mut started = false;
         for id in wanted {
+            let retrying_failed = self.message(chat, &id).is_some_and(|m| {
+                m.kind
+                    .media()
+                    .is_some_and(|media| matches!(media.status, MediaStatus::Failed(_)))
+            });
+            if retrying_failed {
+                self.media
+                    .auto_retried_media
+                    .insert((chat.clone(), id.clone()));
+            }
             started |= self.request_media_download(chat.clone(), id);
         }
         started
@@ -757,5 +778,6 @@ pub struct MediaState {
     pub inline_gif_attempted: HashSet<(ChatId, MessageId, PathBuf)>,
     pub pending_video_decode: VideoDecodeSlot,
     pub video_waker: Option<Waker>,
+    pub auto_retried_media: HashSet<(ChatId, MessageId)>,
 }
 

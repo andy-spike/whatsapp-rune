@@ -102,6 +102,17 @@ pub(super) fn status_image_body(
                 .child(glass_button("status-download", "Retry download", move |s| {
                     retry_status_media(s, retry_id.clone());
                 })),
+            MediaStatus::Unavailable => frame
+                .gap(10.0)
+                .child(icon(&IMAGE_ICON, 38.0).color(Color::WHITE.alpha(0.45)))
+                .child(
+                    text("Media unavailable")
+                        .font(typo::UI)
+                        .color(Color::WHITE.alpha(0.65)),
+                )
+                .child(glass_button("status-download", "Retry download", move |s| {
+                    retry_status_media(s, retry_id.clone());
+                })),
             _ => frame
                 .gap(10.0)
                 .child(Spinner::new().size(22.0).color(Color::WHITE).build(&t.kit))
@@ -192,6 +203,23 @@ pub(super) fn status_video_body(
                 move |s: &mut AppUiState| open_external(s, &path),
             )),
         );
+    } else if matches!(media.status, MediaStatus::Unavailable) {
+        let retry_id = id.clone();
+        frame = frame
+            .child(
+                el().pin(None, None, Some(10.0), Some(10.0)).child(
+                    text("Media unavailable")
+                        .font(typo::UI)
+                        .color(Color::WHITE.alpha(0.65)),
+                ),
+            )
+            .child(
+                el().pin(None, Some(10.0), Some(10.0), None).child(glass_button(
+                    "status-download",
+                    "Retry download",
+                    move |s: &mut AppUiState| retry_status_media(s, retry_id.clone()),
+                )),
+            );
     } else if matches!(media.status, MediaStatus::Failed(_)) {
         let retry_id = id.clone();
         frame = frame.child(

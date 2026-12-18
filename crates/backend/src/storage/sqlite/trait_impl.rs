@@ -7,8 +7,8 @@ use crate::domain::{
     ReceiptState, SearchHit, SearchMediaFilter, StatusItem, UserId,
 };
 use crate::storage::{
-    ChatStore, HistoryExistingUpdate, PendingMutation, Result, StagedHistoryChunk,
-    StagedHistoryKey, StagedHistoryMeta, StagedHistoryNotification,
+    ChatStore, HistoryExistingUpdate, MediaShaSibling, PendingMutation, Result,
+    StagedHistoryChunk, StagedHistoryKey, StagedHistoryMeta, StagedHistoryNotification,
 };
 
 use super::SqliteChatStore;
@@ -347,6 +347,31 @@ impl ChatStore for SqliteChatStore {
         thumbnail_path: Option<&Path>,
     ) -> Result<bool> {
         super::media::update_media(self, chat, id, status, local_path, thumbnail_path)
+    }
+    fn set_media_sha256(&self, chat: &ChatId, id: &MessageId, sha256: &[u8]) -> Result<bool> {
+        super::media::set_media_sha256(self, chat, id, sha256)
+    }
+    fn set_media_sha256_batch(&self, entries: &[(ChatId, MessageId, Vec<u8>)]) -> Result<usize> {
+        super::media::set_media_sha256_batch(self, entries)
+    }
+    fn find_media_by_sha256(
+        &self,
+        sha256: &[u8],
+        exclude_chat: &ChatId,
+        exclude_id: &MessageId,
+        limit: usize,
+    ) -> Result<Vec<MediaShaSibling>> {
+        super::media::find_media_by_sha256(self, sha256, exclude_chat, exclude_id, limit)
+    }
+    fn list_unindexed_media_raw(&self, limit: usize) -> Result<Vec<(ChatId, MessageId, Vec<u8>)>> {
+        super::media::list_unindexed_media_raw(self, limit)
+    }
+    fn list_unindexed_media_raw_after(
+        &self,
+        after_row_id: i64,
+        limit: usize,
+    ) -> Result<Vec<crate::storage::UnindexedMediaRawRow>> {
+        super::media::list_unindexed_media_raw_after(self, after_row_id, limit)
     }
     fn clear_media_path(&self, path: &Path) -> Result<usize> {
         super::media::clear_media_path(self, path)

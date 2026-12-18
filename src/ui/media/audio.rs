@@ -67,6 +67,16 @@ fn audio_play_button(
                 .fill(t.danger.alpha(0.14))
                 .on_press(download_and_play(msg))
         }
+        MediaStatus::Unavailable => icon_disc(
+            key,
+            44.0,
+            "Media unavailable · Retry",
+            &RETRY_ICON,
+            18.0,
+            t.text_secondary,
+        )
+        .fill(t.text.alpha(0.08))
+        .on_press(download_and_play(msg)),
         _ if ptt => icon_disc(key, 44.0, "Play", &PLAY_ICON, 22.0, ink)
             .fill(fill)
             .on_press(download_and_play(msg)),
@@ -240,6 +250,9 @@ pub(super) fn document_card(
 ) -> El {
     let ext = extension_badge(file_name, &media.mime_type);
     let mut meta = Vec::new();
+    if matches!(media.status, MediaStatus::Unavailable) {
+        meta.push("Unavailable".to_owned());
+    }
     if let Some(size) = media.size_bytes {
         meta.push(format_file_size(size));
     }
@@ -275,6 +288,13 @@ pub(super) fn document_card(
             "Retry download",
             &RETRY_ICON,
             t.danger,
+        )
+        .on_press(download(msg)),
+        MediaStatus::Unavailable => action_btn(
+            format!("media-retry/{}", msg.id),
+            "Retry download",
+            &RETRY_ICON,
+            t.text_secondary,
         )
         .on_press(download(msg)),
         _ => action_btn(

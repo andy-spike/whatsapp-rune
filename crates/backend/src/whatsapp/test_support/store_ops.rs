@@ -62,6 +62,8 @@ impl MemStore {
             if let Some(mut msg) = data.messages.remove(&key) {
                 let raw = data.raw.remove(&key);
                 let wire = data.wire_senders.remove(&key);
+                let sha256 = data.media_sha256.remove(&key);
+                let row_id = data.row_ids.remove(&key);
                 msg.chat_id = into.clone();
                 if msg.sender_id.as_str() == from.as_str() {
                     msg.sender_id = UserId::new(into.as_str());
@@ -75,6 +77,12 @@ impl MemStore {
                 let target_has_wire = data.wire_senders.contains_key(&target_key);
                 let mut replace_raw = None;
                 let mut replace_wire = None;
+                let mut replace_sha256 = None;
+                if row_id.is_some() && !data.row_ids.contains_key(&target_key) {
+                    let next = data.next_row_id.saturating_add(1);
+                    data.next_row_id = next;
+                    data.row_ids.insert(target_key.clone(), next);
+                }
                 if let Some(existing) = data.messages.get_mut(&target_key) {
                     if !msg.outgoing && msg.receipt != ReceiptState::Read {
                         dup_unread = dup_unread.saturating_add(1);
@@ -100,17 +108,24 @@ impl MemStore {
                     if !target_has_wire {
                         replace_wire = wire;
                     }
+                    if !data.media_sha256.contains_key(&target_key) {
+                        replace_sha256 = sha256;
+                    }
                 } else {
                     data.messages.insert(target_key.clone(), msg);
                     moved_any = true;
                     replace_raw = raw;
                     replace_wire = wire;
+                    replace_sha256 = sha256;
                 }
                 if let Some(raw) = replace_raw {
                     data.raw.insert(target_key.clone(), raw);
                 }
                 if let Some(wire) = replace_wire {
-                    data.wire_senders.insert(target_key, wire);
+                    data.wire_senders.insert(target_key.clone(), wire);
+                }
+                if let Some(sha256) = replace_sha256 {
+                    data.media_sha256.insert(target_key, sha256);
                 }
             }
         }

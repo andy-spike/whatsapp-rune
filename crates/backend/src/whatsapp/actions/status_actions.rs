@@ -9,6 +9,164 @@ pub fn status_media_ended(core: &Core, id: &MessageId, error: String) {
     load_statuses(core);
 }
 
+fn status_media_failure(core: &Core, id: &MessageId, failure: DownloadFailure) {
+    match failure {
+        DownloadFailure::Transient(_) => {
+            status_media_ended(core, id, "Couldn't download".to_owned());
+        }
+        DownloadFailure::Unavailable => {
+            let _ = core.checked(core.store.update_status_media(
+                id,
+                MediaStatus::Unavailable,
+                None,
+            ));
+            load_statuses(core);
+        }
+    }
+}
+
+fn status_media_reupload_params(source: &dyn Downloadable) -> Option<DownloadParams> {
+    let direct_path = source.direct_path()?;
+    if source.file_enc_sha256().is_some() {
+        return None;
+    }
+    let key: [u8; 32] = source.media_key()?.try_into().ok()?;
+    reupload_download_params(source, direct_path.to_owned(), &key).ok()
+}
+
+async fn recover_status_media(
+    client: &Client,
+    id: &MessageId,
+    item: &StatusItem,
+    raw: &mut wa::Message,
+    path: &Path,
+) -> Result<(), DownloadFailure> {
+    let (media_key, file_sha256, file_length, app_info) = {
+        let source = downloadable(raw).ok_or(DownloadFailure::Unavailable)?;
+        let media_key: [u8; 32] = source
+            .media_key()
+            .and_then(|key| key.try_into().ok())
+            .ok_or(DownloadFailure::Unavailable)?;
+        let file_sha256: [u8; 32] = source
+            .file_sha256()
+            .and_then(|hash| hash.try_into().ok())
+            .ok_or(DownloadFailure::Unavailable)?;
+        (
+            media_key,
+            file_sha256,
+            source.file_length().unwrap_or(0),
+            source.app_info(),
+        )
+    };
+    let sender = item
+        .wire_author
+        .as_deref()
+        .and_then(jid::parse)
+        .or_else(|| jid::parse(item.author.as_str()));
+    let status_jid = Jid::status_broadcast();
+    let msg_id = whatsapp_rust::MessageId::new(id.as_str()).map_err(|error| {
+        let detail = error.to_string();
+        tracing::warn!(error = %detail, "invalid status media id for reupload");
+        classify_download_error(&detail)
+    })?;
+    let reference = MessageRef::new(&status_jid, msg_id, sender.as_ref(), item.outgoing).map_err(
+        |error| {
+            let detail = error.to_string();
+            tracing::warn!(error = %detail, "could not build status media reupload reference");
+            classify_download_error(&detail)
+        },
+    )?;
+    let request = MediaReuploadRequest {
+        target: reference,
+        media_key: &media_key,
+    };
+    let (direct_path, message_secret) = match client.media_reupload().request(&request).await {
+        Ok(MediaRetryResult::Success {
+            direct_path,
+            message_secret,
+        }) => (direct_path, message_secret),
+        Ok(MediaRetryResult::NotFound) => {
+            tracing::warn!(status_id = %id, "status media reupload not found");
+            return Err(DownloadFailure::Unavailable);
+        }
+        Ok(MediaRetryResult::DecryptionError) => {
+            tracing::warn!(status_id = %id, "status media reupload decryption failure");
+            return Err(DownloadFailure::Unavailable);
+        }
+        Ok(MediaRetryResult::GeneralError) => {
+            tracing::warn!(status_id = %id, "status media reupload general error");
+            return Err(DownloadFailure::Transient("Couldn't download".to_owned()));
+        }
+        Err(error) => {
+            let detail = error.to_string();
+            tracing::warn!(error = %detail, status_id = %id, "status media reupload request failed");
+            return Err(classify_download_error(&detail));
+        }
+    };
+    tracing::info!(
+        status_id = %id,
+        has_message_secret = message_secret.is_some(),
+        message_secret_len = message_secret.as_ref().map(Vec::len),
+        "status media reupload succeeded"
+    );
+    if direct_path.is_empty() {
+        tracing::warn!(status_id = %id, "status media reupload returned no direct path");
+        return Err(DownloadFailure::Transient("Couldn't download".to_owned()));
+    }
+    let params = DownloadParams::reupload(
+        direct_path.clone(),
+        &media_key,
+        &file_sha256,
+        file_length,
+        app_info,
+    )
+    .map_err(|error| {
+        let detail = error.to_string();
+        tracing::warn!(error = %detail, "could not prepare status media reupload download");
+        classify_download_error(&detail)
+    })?;
+    let mut last_error = match fetch_status_file(client, &params, path).await {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    tracing::warn!(error = %last_error, status_id = %id, "status media reupload download failed");
+    if let Some(secret) = message_secret.filter(|secret| secret.len() == 32)
+        && let Ok(secret_key) = <[u8; 32]>::try_from(secret.as_slice())
+    {
+        match DownloadParams::reupload(
+            direct_path,
+            &secret_key,
+            &file_sha256,
+            file_length,
+            app_info,
+        ) {
+            Ok(fallback) => match fetch_status_file(client, &fallback, path).await {
+                Ok(()) => {
+                    let _ = patch_media_key(raw, &secret_key);
+                    return Ok(());
+                }
+                Err(error) => {
+                    last_error = error;
+                    tracing::warn!(
+                        error = %last_error,
+                        status_id = %id,
+                        "status media secret fallback download failed"
+                    );
+                }
+            },
+            Err(error) => {
+                let detail = error.to_string();
+                tracing::warn!(
+                    error = %detail,
+                    status_id = %id,
+                    "could not prepare status media secret fallback download"
+                );
+            }
+        }
+    }
+    Err(classify_download_error(&last_error))
+}
+
 pub struct StatusFileWriter {
     inner: std::fs::File,
 }
@@ -116,41 +274,44 @@ pub async fn download_status_media(
     }
     load_statuses(&core);
     let Some(client) = client else {
-        status_media_ended(&core, &id, NOT_CONNECTED.to_owned());
+        status_media_failure(&core, &id, classify_download_error(NOT_CONNECTED));
         return;
     };
     let Some(raw_bytes) = core.checked(core.store.get_status_raw_proto(&id)).flatten() else {
-        status_media_ended(
-            &core,
-            &id,
-            "The status media is no longer available".to_owned(),
-        );
+        status_media_failure(&core, &id, DownloadFailure::Unavailable);
         return;
     };
-    let raw = match whatsapp_rust::waproto::codec::message_decode(&raw_bytes) {
+    let mut raw = match whatsapp_rust::waproto::codec::message_decode(&raw_bytes) {
         Ok(message) => message,
         Err(_) => {
-            status_media_ended(
-                &core,
-                &id,
-                "The status media is no longer available".to_owned(),
-            );
+            status_media_failure(&core, &id, DownloadFailure::Unavailable);
             return;
         }
     };
-    let Some(source) = downloadable(&raw) else {
-        status_media_ended(
-            &core,
-            &id,
-            "The status media is no longer available".to_owned(),
-        );
-        return;
-    };
-    if let Err(error) = tokio::fs::create_dir_all(&core.media_dir).await {
-        status_media_ended(&core, &id, error.to_string());
+    if downloadable(&raw).is_none() {
+        status_media_failure(&core, &id, DownloadFailure::Unavailable);
         return;
     }
-    match fetch_status_file(&client, source, &path).await {
+    if let Err(error) = tokio::fs::create_dir_all(&core.media_dir).await {
+        status_media_failure(
+            &core,
+            &id,
+            classify_download_error(&error.to_string()),
+        );
+        return;
+    }
+    let primary = {
+        let Some(source) = downloadable(&raw) else {
+            status_media_failure(&core, &id, DownloadFailure::Unavailable);
+            return;
+        };
+        if let Some(params) = status_media_reupload_params(source) {
+            fetch_status_file(&client, &params, &path).await
+        } else {
+            fetch_status_file(&client, source, &path).await
+        }
+    };
+    match primary {
         Ok(()) => {
             let _ = core.checked(core.store.update_status_media(
                 &id,
@@ -159,7 +320,24 @@ pub async fn download_status_media(
             ));
             load_statuses(&core);
         }
-        Err(error) => status_media_ended(&core, &id, error),
+        Err(error) => {
+            let result = if is_recoverable_error(&error) {
+                recover_status_media(&client, &id, &item, &mut raw, &path).await
+            } else {
+                Err(classify_download_error(&error))
+            };
+            match result {
+                Ok(()) => {
+                    let _ = core.checked(core.store.update_status_media(
+                        &id,
+                        MediaStatus::Ready,
+                        Some(&path),
+                    ));
+                    load_statuses(&core);
+                }
+                Err(failure) => status_media_failure(&core, &id, failure),
+            }
+        }
     }
 }
 

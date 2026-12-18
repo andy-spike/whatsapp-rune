@@ -62,6 +62,17 @@ pub struct PendingMutation {
     pub kind: PendingMutationKind,
 }
 
+pub type UnindexedMediaRawRow = (i64, ChatId, MessageId, Vec<u8>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaShaSibling {
+    pub chat_id: ChatId,
+    pub message_id: MessageId,
+    pub local_path: Option<PathBuf>,
+    pub raw_proto: Option<Vec<u8>>,
+    pub timestamp: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryExistingUpdate {
     pub id: MessageId,
@@ -389,6 +400,21 @@ pub trait ChatStore: Send + Sync {
         local_path: Option<&Path>,
         thumbnail_path: Option<&Path>,
     ) -> Result<bool>;
+    fn set_media_sha256(&self, chat: &ChatId, id: &MessageId, sha256: &[u8]) -> Result<bool>;
+    fn set_media_sha256_batch(&self, entries: &[(ChatId, MessageId, Vec<u8>)]) -> Result<usize>;
+    fn find_media_by_sha256(
+        &self,
+        sha256: &[u8],
+        exclude_chat: &ChatId,
+        exclude_id: &MessageId,
+        limit: usize,
+    ) -> Result<Vec<MediaShaSibling>>;
+    fn list_unindexed_media_raw(&self, limit: usize) -> Result<Vec<(ChatId, MessageId, Vec<u8>)>>;
+    fn list_unindexed_media_raw_after(
+        &self,
+        after_row_id: i64,
+        limit: usize,
+    ) -> Result<Vec<UnindexedMediaRawRow>>;
     fn clear_media_path(&self, path: &Path) -> Result<usize>;
     fn irreplaceable_media_paths(&self) -> Result<Vec<PathBuf>> {
         Ok(Vec::new())

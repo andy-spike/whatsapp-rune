@@ -178,7 +178,7 @@ pub(super) fn gif_frame(
             .pin(None, None, Some(8.0), Some(8.0)),
         );
     } else {
-        if let Some(overlay) = status_overlay(s, msg, t, media, displayed.is_some()) {
+        if let Some(overlay) = status_overlay(s, msg, t, media, displayed.is_some(), false) {
             if displayed.is_some() {
                 tile = tile.child(
                     el().absolute(0.0, 0.0)
@@ -191,7 +191,7 @@ pub(super) fn gif_frame(
         }
         if matches!(
             media.status,
-            MediaStatus::NotDownloaded | MediaStatus::Failed(_)
+            MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable
         ) {
             tile = tile
                 .role("button")
@@ -254,7 +254,7 @@ pub(super) fn video_frame(
         tile = tile.child(icon(&VIDEO_ICON, 38.0).color(Color::WHITE.alpha(0.72)));
     }
     let Some(path) = ready else {
-        if let Some(overlay) = status_overlay(s, msg, t, media, displayed.is_some()) {
+        if let Some(overlay) = status_overlay(s, msg, t, media, displayed.is_some(), false) {
             if displayed.is_some() {
                 tile = tile.child(
                     el().absolute(0.0, 0.0)
@@ -267,7 +267,7 @@ pub(super) fn video_frame(
         }
         return if matches!(
             media.status,
-            MediaStatus::NotDownloaded | MediaStatus::Failed(_)
+            MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable
         ) {
             tile.role("button")
                 .label("Download video")

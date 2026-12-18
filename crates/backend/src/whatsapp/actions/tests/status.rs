@@ -287,11 +287,11 @@ pub async fn download_status_media_offline_marks_media_failed_and_emits_statuses
             _ => None,
         })
         .expect("status media updated");
-    assert_eq!(failed, MediaStatus::Failed(NOT_CONNECTED.to_owned()));
+    assert_eq!(failed, MediaStatus::Failed("Couldn't download".to_owned()));
     let stored = store.list_active_statuses(0).unwrap();
     assert_eq!(
         stored[0].content.media().unwrap().status,
-        MediaStatus::Failed(NOT_CONNECTED.to_owned())
+        MediaStatus::Failed("Couldn't download".to_owned())
     );
 }
 

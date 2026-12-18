@@ -4,6 +4,9 @@ impl AppUiState {
     pub fn apply_event(&mut self, event: BackendEvent) -> bool {
         match event {
             BackendEvent::ConnectionChanged(state) => {
+                if matches!(state, ConnectionState::Connected) {
+                    self.media.auto_retried_media.clear();
+                }
                 let cleared_remote = matches!(
                     state,
                     ConnectionState::Disconnected { .. } | ConnectionState::Unlinked
@@ -20,7 +23,10 @@ impl AppUiState {
             BackendEvent::Auth(prompt) => self.session_step(SessionEvent::AuthUpdated(prompt)),
             BackendEvent::OwnUserLoaded(user) => self.session_step(SessionEvent::OwnUserLoaded(user)),
             BackendEvent::OwnProfileLoaded(profile) => self.apply_own_profile(profile),
-            BackendEvent::LoggedOut => self.session_step(SessionEvent::LoggedOut),
+            BackendEvent::LoggedOut => {
+                self.media.auto_retried_media.clear();
+                self.session_step(SessionEvent::LoggedOut)
+            }
             BackendEvent::ChatsLoaded { filter, chats } => {
                 if filter == ChatFilter::All || self.chat_list.chats.is_empty() {
                     let archived_keep: Vec<ChatSummary> = self.chat_list.chats
@@ -197,6 +203,11 @@ impl AppUiState {
                     self.open_view_once_now(&chat, &message_id);
                     updated = true;
                 }
+                if matches!(status, MediaStatus::Failed(_) | MediaStatus::Unavailable)
+                    && self.media.pending_view_once_open.matches(&chat, &message_id)
+                {
+                    self.media.pending_view_once_open.clear();
+                }
                 if self.audio.pending.matches(&chat, &message_id) {
                     match status {
                         MediaStatus::Ready => {
@@ -204,7 +215,7 @@ impl AppUiState {
                             self.start_playback(target);
                             updated = true;
                         }
-                        MediaStatus::Failed(_) => {
+                        MediaStatus::Failed(_) | MediaStatus::Unavailable => {
                             self.audio_step(AudioEvent::ClearPendingPlayback);
                         }
                         _ => {}

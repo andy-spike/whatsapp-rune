@@ -100,6 +100,7 @@ pub fn history_conversation(core: &Core, conversation: &wa::Conversation) -> Opt
     let PreparedHistory {
         new: new_items,
         raw,
+        media_sha256,
         wire_senders,
         changes,
         existing_updates,
@@ -132,6 +133,13 @@ pub fn history_conversation(core: &Core, conversation: &wa::Conversation) -> Opt
     }
     for id in updated_ids {
         core.emit_message_and_preview(&chat, &id);
+    }
+    if !media_sha256.is_empty() {
+        let entries: Vec<(ChatId, MessageId, Vec<u8>)> = media_sha256
+            .into_iter()
+            .map(|(id, hash)| (chat.clone(), id, hash))
+            .collect();
+        let _ = core.checked(core.store.set_media_sha256_batch(&entries));
     }
     for (id, secret) in secrets {
         let _ = core.checked(core.store.set_message_secret(&chat, &id, &secret));
@@ -204,6 +212,7 @@ pub fn history_conversation(core: &Core, conversation: &wa::Conversation) -> Opt
 pub struct PreparedHistory {
     pub new: Vec<MessageItem>,
     pub raw: Vec<(MessageId, Vec<u8>)>,
+    pub media_sha256: Vec<(MessageId, Vec<u8>)>,
     pub wire_senders: Vec<(MessageId, String)>,
     pub changes: Vec<(Author, Content, bool, i64)>,
     pub existing_updates: Vec<HistoryExistingUpdate>,
@@ -251,6 +260,7 @@ pub fn prepare_history_entries(
 
     let mut new: Vec<MessageItem> = Vec::new();
     let mut raw: Vec<(MessageId, Vec<u8>)> = Vec::new();
+    let mut media_sha256: Vec<(MessageId, Vec<u8>)> = Vec::new();
     let mut wire_senders: Vec<(MessageId, String)> = Vec::new();
     let mut changes: Vec<(Author, Content, bool, i64)> = Vec::new();
     let mut existing_updates: Vec<HistoryExistingUpdate> = Vec::new();
@@ -368,7 +378,11 @@ pub fn prepare_history_entries(
                     wire_senders.push((id.clone(), wire.to_owned()));
                 }
                 if let Some(message) = message {
-                    raw.push((id, message.get_base_message().encode_to_vec()));
+                    let bytes = message.get_base_message().encode_to_vec();
+                    if let Some(hash) = actions::media_file_sha256(message) {
+                        media_sha256.push((id.clone(), hash.to_vec()));
+                    }
+                    raw.push((id, bytes));
                 }
                 new.push(new_item);
             }
@@ -416,7 +430,11 @@ pub fn prepare_history_entries(
                     wire_senders.push((id.clone(), wire.to_owned()));
                 }
                 if let Some(message) = message {
-                    raw.push((id, message.get_base_message().encode_to_vec()));
+                    let bytes = message.get_base_message().encode_to_vec();
+                    if let Some(hash) = actions::media_file_sha256(message) {
+                        media_sha256.push((id.clone(), hash.to_vec()));
+                    }
+                    raw.push((id, bytes));
                 }
                 new.push(new_item);
             }
@@ -450,6 +468,7 @@ pub fn prepare_history_entries(
     Some(PreparedHistory {
         new,
         raw,
+        media_sha256,
         wire_senders,
         changes,
         existing_updates,

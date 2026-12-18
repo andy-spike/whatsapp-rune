@@ -1,7 +1,16 @@
 use super::*;
 
+mod recovery;
 mod state;
-use self::state::*;
+pub use self::recovery::recover_media_once;
+pub use self::state::*;
+use self::recovery::*;
+
+pub fn media_file_sha256(raw: &wa::Message) -> Option<&[u8]> {
+    downloadable(raw)
+        .and_then(Downloadable::file_sha256)
+        .filter(|hash| hash.len() == 32)
+}
 
 pub fn downloadable(message: &wa::Message) -> Option<&dyn Downloadable> {
     let base = message.get_base_message();
@@ -197,33 +206,67 @@ pub fn patch_media_direct_path(message: &mut wa::Message, direct_path: &str) -> 
         image.direct_path = Some(direct_path.to_owned());
         image.url = None;
         image.static_url = None;
+        image.file_enc_sha256 = None;
         return true;
     }
     if let Some(video) = message.video_message.as_option_mut() {
         video.direct_path = Some(direct_path.to_owned());
         video.url = None;
         video.static_url = None;
+        video.file_enc_sha256 = None;
         return true;
     }
     if let Some(video) = message.ptv_message.as_option_mut() {
         video.direct_path = Some(direct_path.to_owned());
         video.url = None;
         video.static_url = None;
+        video.file_enc_sha256 = None;
         return true;
     }
     if let Some(audio) = message.audio_message.as_option_mut() {
         audio.direct_path = Some(direct_path.to_owned());
         audio.url = None;
+        audio.file_enc_sha256 = None;
         return true;
     }
     if let Some(document) = message.document_message.as_option_mut() {
         document.direct_path = Some(direct_path.to_owned());
         document.url = None;
+        document.file_enc_sha256 = None;
         return true;
     }
     if let Some(sticker) = message.sticker_message.as_option_mut() {
         sticker.direct_path = Some(direct_path.to_owned());
         sticker.url = None;
+        sticker.file_enc_sha256 = None;
+        return true;
+    }
+    false
+}
+
+pub fn patch_media_key(message: &mut wa::Message, media_key: &[u8; 32]) -> bool {
+    if let Some(image) = message.image_message.as_option_mut() {
+        image.media_key = Some(media_key.to_vec());
+        return true;
+    }
+    if let Some(video) = message.video_message.as_option_mut() {
+        video.media_key = Some(media_key.to_vec());
+        return true;
+    }
+    if let Some(video) = message.ptv_message.as_option_mut() {
+        video.media_key = Some(media_key.to_vec());
+        return true;
+    }
+    if let Some(audio) = message.audio_message.as_option_mut() {
+        audio.media_key = Some(media_key.to_vec());
+        return true;
+    }
+    if let Some(document) = message.document_message.as_option_mut() {
+        document.media_key = Some(media_key.to_vec());
+        return true;
+    }
+    if let Some(sticker) = message.sticker_message.as_option_mut() {
+        sticker.media_key = Some(media_key.to_vec());
         return true;
     }
     false
@@ -246,59 +289,14 @@ pub fn reupload_download_params(
     .map_err(|error| error.to_string())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn recover_media_once(
-    core: &Arc<Core>,
-    client: &Client,
-    chat: &ChatId,
-    message: &MessageItem,
-    raw: &mut wa::Message,
-    path: &std::path::Path,
-    media: &MediaMeta,
-    cap: u64,
-    timeout: Duration,
-) -> Result<(), String> {
-    let media_key = {
-        let source = downloadable(raw).ok_or("The file is no longer available")?;
-        let key = source.media_key().ok_or("The media key is missing")?;
-        let key: [u8; 32] = key.try_into().map_err(|_| "The media key is invalid")?;
-        key
-    };
-    let target = Target::of(core, message)?;
-    let target = target.as_ref()?;
-    let request = MediaReuploadRequest {
-        target,
-        media_key: &media_key,
-    };
-    let result = client
-        .media_reupload()
-        .request(&request)
-        .await
-        .map_err(|error| format!("Media reupload failed: {error}"))?;
-    let direct_path = match result {
-        MediaRetryResult::Success { direct_path, .. } => direct_path,
-        MediaRetryResult::NotFound => return Err("Media is no longer available".to_owned()),
-        MediaRetryResult::DecryptionError => {
-            return Err("The re-uploaded media could not be decrypted".to_owned());
-        }
-        MediaRetryResult::GeneralError => {
-            return Err("The phone could not re-upload the media".to_owned());
-        }
-    };
-    if direct_path.is_empty() {
-        return Err("The phone returned no media path".to_owned());
-    }
-    let params = {
-        let source = downloadable(raw).ok_or("The file is no longer available")?;
-        reupload_download_params(source, direct_path.clone(), &media_key)?
-    };
-    if !patch_media_direct_path(raw, &direct_path) {
-        return Err("The message has no downloadable media".to_owned());
-    }
-    let encoded = whatsapp_rust::waproto::protobuf::Message::encode_to_vec(&*raw);
-    let _ = core.checked(core.store.set_raw_message(chat, &message.id, &encoded));
-    let writer = ProgressWriter::new(core, chat, &message.id, media, path)?;
-    fetch_to(client, &params, writer, path, cap, timeout).await
+fn fail_early(
+    phase: &mut DownloadPhase,
+    effects: &mut Vec<DownloadEffect>,
+    failure: DownloadFailure,
+) {
+    let (next, next_effects) = step_download(phase.clone(), DownloadEvent::Failed { failure });
+    *phase = next;
+    *effects = next_effects;
 }
 
 pub async fn download(
@@ -360,48 +358,149 @@ pub async fn download(
         Duration::from_secs(600)
     };
     let mut failure_effects = Vec::new();
-    let result = async {
-        let client = client.ok_or(NOT_CONNECTED)?;
-        let mut raw = raw_message(&core, &chat, &id)
-            .ok_or("The file is no longer available")?
-            .into_base_message();
-        tokio::fs::create_dir_all(&core.media_dir)
-            .await
-            .map_err(|e| e.to_string())?;
+    let sticker = matches!(message.kind, MessageKind::Sticker { .. });
+    let outcome = async {
+        let mut raw = match raw_message(&core, &chat, &id) {
+            Some(raw) => raw.into_base_message(),
+            None => {
+                fail_early(
+                    &mut phase,
+                    &mut failure_effects,
+                    DownloadFailure::Unavailable,
+                );
+                return Err(());
+            }
+        };
+        let expected_sha256 =
+            media_file_sha256(&raw).and_then(|hash| <[u8; 32]>::try_from(hash).ok());
+        let source_valid = downloadable(&raw).is_some_and(|source| {
+            source.file_sha256().is_some_and(|hash| hash.len() == 32)
+                && (!source.is_encrypted()
+                    || source.media_key().is_some_and(|key| key.len() == 32))
+        });
+        let Some(expected_sha256) = expected_sha256.filter(|_| source_valid) else {
+            fail_early(
+                &mut phase,
+                &mut failure_effects,
+                DownloadFailure::Unavailable,
+            );
+            return Err(());
+        };
+        if let Err(error) = tokio::fs::create_dir_all(&core.media_dir).await {
+            fail_early(
+                &mut phase,
+                &mut failure_effects,
+                classify_primary_error(&error.to_string()),
+            );
+            return Err(());
+        }
+        let siblings = core
+            .checked(core.store.find_media_by_sha256(&expected_sha256, &chat, &id, 8))
+            .unwrap_or_default();
         if !path.is_file() {
-            let source = downloadable(&raw).ok_or("The file is no longer available")?;
-            let writer = ProgressWriter::new(&core, &chat, &id, media, &path)?;
-            match fetch_to(&client, source, writer, &path, cap, timeout).await {
-                Ok(()) => {
-                    let (next, _) =
-                        step_download(phase.clone(), DownloadEvent::PrimarySucceeded);
-                    phase = next;
-                }
-                Err(error) => {
-                    let (next, _) = step_download(
-                        phase.clone(),
-                        DownloadEvent::PrimaryFailed {
-                            error: error.clone(),
-                        },
-                    );
-                    phase = next;
-                    match recover_media_once(
-                        &core, &client, &chat, &message, &mut raw, &path, media, cap, timeout,
-                    )
-                    .await
-                    {
-                        Ok(()) => {
+            let reused =
+                reuse_local_media(&core, &message, &expected_sha256, &siblings, &path).await;
+            if reused {
+                let (next, _) = step_download(phase.clone(), DownloadEvent::PrimarySucceeded);
+                phase = next;
+            } else {
+                let primary = match client.as_ref() {
+                    Some(client) => {
+                        fetch_from_raw(
+                            &core, client, &chat, &id, &raw, media, &path, cap, timeout,
+                        )
+                        .await
+                    }
+                    None => Err(NOT_CONNECTED.to_owned()),
+                };
+                match primary {
+                    Ok(()) => {
+                        let (next, _) =
+                            step_download(phase.clone(), DownloadEvent::PrimarySucceeded);
+                        phase = next;
+                    }
+                    Err(error) => {
+                        let current_direct_path = downloadable(&raw)
+                            .and_then(|source| source.direct_path())
+                            .map(str::to_owned);
+                        let sibling_ok = match client.as_ref() {
+                            Some(client) => {
+                                try_sibling_downloads(
+                                    &core,
+                                    client,
+                                    &chat,
+                                    &id,
+                                    &message,
+                                    &expected_sha256,
+                                    current_direct_path.as_deref(),
+                                    &siblings,
+                                    &path,
+                                    media,
+                                    cap,
+                                    timeout,
+                                )
+                                .await
+                            }
+                            None => false,
+                        };
+                        if sibling_ok {
                             let (next, _) =
-                                step_download(phase.clone(), DownloadEvent::RecoverySucceeded);
+                                step_download(phase.clone(), DownloadEvent::PrimarySucceeded);
                             phase = next;
-                        }
-                        Err(recovery) => {
-                            tracing::debug!(%recovery, "media reupload recovery failed");
-                            let (next, effects) =
-                                step_download(phase.clone(), DownloadEvent::RecoveryFailed);
+                        } else {
+                            let failure = classify_primary_error(&error);
+                            let (next, effects) = step_download(
+                                phase.clone(),
+                                DownloadEvent::PrimaryFailed {
+                                    failure: failure.clone(),
+                                },
+                            );
                             phase = next;
                             failure_effects = effects;
-                            return Err(error);
+                            let recoverable =
+                                failure_effects.is_empty() && is_recoverable_error(&error);
+                            if recoverable && let Some(client) = client.as_ref() {
+                                match recover_media_once(
+                                    &core,
+                                    client,
+                                    &chat,
+                                    &message,
+                                    &mut raw,
+                                    &path,
+                                    media,
+                                    cap,
+                                    timeout,
+                                )
+                                .await
+                                {
+                                    Ok(()) => {
+                                        let (next, _) = step_download(
+                                            phase.clone(),
+                                            DownloadEvent::RecoverySucceeded,
+                                        );
+                                        phase = next;
+                                    }
+                                    Err(failure) => {
+                                        let (next, effects) = step_download(
+                                            phase.clone(),
+                                            DownloadEvent::RecoveryFailed { failure },
+                                        );
+                                        phase = next;
+                                        failure_effects = effects;
+                                        return Err(());
+                                    }
+                                }
+                            } else {
+                                if matches!(phase, DownloadPhase::Recovering { .. }) {
+                                    let (next, effects) = step_download(
+                                        phase.clone(),
+                                        DownloadEvent::RecoveryFailed { failure },
+                                    );
+                                    phase = next;
+                                    failure_effects = effects;
+                                }
+                                return Err(());
+                            }
                         }
                     }
                 }
@@ -411,25 +510,44 @@ pub async fn download(
             phase = next;
         }
         if let Some(sound_path) = sound_path.as_ref().filter(|p| !p.is_file()) {
-            let source = sticker_sound(&raw).ok_or("The sound is no longer available")?;
-            let mut silent = media.clone();
-            silent.size_bytes = None;
-            let writer = ProgressWriter::new(&core, &chat, &id, &silent, sound_path)?;
-            fetch_to(&client, source, writer, sound_path, cap, timeout).await?;
-            let (next, _) = step_download(phase.clone(), DownloadEvent::SoundSucceeded);
-            phase = next;
+            let sound_result = match (sticker_sound(&raw), client.as_ref()) {
+                (Some(source), Some(client)) => {
+                    let mut silent = media.clone();
+                    silent.size_bytes = None;
+                    match ProgressWriter::new(&core, &chat, &id, &silent, sound_path) {
+                        Ok(writer) => {
+                            fetch_to(client, source, writer, sound_path, cap, timeout).await
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+                (Some(_), None) => Err(NOT_CONNECTED.to_owned()),
+                (None, _) => Err("The sound is no longer available".to_owned()),
+            };
+            match sound_result {
+                Ok(()) => {
+                    let (next, _) =
+                        step_download(phase.clone(), DownloadEvent::SoundSucceeded);
+                    phase = next;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error,
+                        message_id = %message.id,
+                        "sticker sound download failed"
+                    );
+                }
+            }
         }
-        Ok::<(), String>(())
-    };
-    let outcome = result.await;
+        Ok::<(), ()>(())
+    }
+    .await;
     let chat = core.resolve_merged(&chat);
     match outcome {
         Ok(()) => {
             let (next, effects) = step_download(
                 phase.clone(),
-                DownloadEvent::Finished {
-                    sticker: matches!(message.kind, MessageKind::Sticker { .. }),
-                },
+                DownloadEvent::Finished { sticker },
             );
             phase = next;
             let _ = phase;
@@ -452,17 +570,27 @@ pub async fn download(
                 }
             }
         }
-        Err(error) => {
-            let (next, effects) = if matches!(phase, DownloadPhase::Failed { .. }) {
-                (phase.clone(), failure_effects)
-            } else {
-                step_download(phase.clone(), DownloadEvent::Failed { error })
-            };
-            phase = next;
-            let _ = phase;
-            for effect in effects {
-                if let DownloadEffect::MarkFailed { error } = effect {
-                    media_status(&core, &chat, &id, MediaStatus::Failed(error), None);
+        Err(()) => {
+            if failure_effects.is_empty() {
+                let (next, effects) = step_download(
+                    phase.clone(),
+                    DownloadEvent::Failed {
+                        failure: DownloadFailure::Transient("Couldn't download".to_owned()),
+                    },
+                );
+                phase = next;
+                let _ = phase;
+                failure_effects = effects;
+            }
+            for effect in failure_effects {
+                match effect {
+                    DownloadEffect::MarkFailed { error } => {
+                        media_status(&core, &chat, &id, MediaStatus::Failed(error), None);
+                    }
+                    DownloadEffect::MarkUnavailable => {
+                        media_status(&core, &chat, &id, MediaStatus::Unavailable, None);
+                    }
+                    _ => {}
                 }
             }
         }

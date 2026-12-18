@@ -566,3 +566,127 @@ fn migrate_v17_to_v18_repairs_stale_unread_after_outgoing_and_keeps_real_unread(
     drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn migrate_v18_to_v19_adds_media_sha256_index_and_resets_stale_failures() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v19-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        store.upsert_chat(&chat("c", 9)).unwrap();
+        store
+            .upsert_messages(&[
+                image("failed", "failed"),
+                image("failed-local", "failed-local"),
+                image("ready", "ready"),
+                image("fresh", "fresh"),
+            ])
+            .unwrap();
+        assert!(
+            store
+                .update_media(
+                    &c(),
+                    &m("failed"),
+                    &MediaStatus::Failed("old failure".into()),
+                    None,
+                    None,
+                )
+                .unwrap()
+        );
+        assert!(
+            store
+                .update_media(
+                    &c(),
+                    &m("failed-local"),
+                    &MediaStatus::Failed("still has file".into()),
+                    Some(std::path::Path::new("/m/failed.jpg")),
+                    None,
+                )
+                .unwrap()
+        );
+        assert!(
+            store
+                .update_media(
+                    &c(),
+                    &m("ready"),
+                    &MediaStatus::Ready,
+                    Some(std::path::Path::new("/m/ready.jpg")),
+                    None,
+                )
+                .unwrap()
+        );
+        store
+            .conn()
+            .execute_batch(
+                "DROP INDEX messages_media_sha256;
+                 ALTER TABLE messages DROP COLUMN media_sha256;
+                 PRAGMA user_version = 18;",
+            )
+            .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    {
+        let conn = reopened.conn();
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let column: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'media_sha256')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(column);
+        let index: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type = 'index' AND name = 'messages_media_sha256')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(index);
+    }
+    let status = |id: &str| {
+        reopened
+            .get_message(&c(), &m(id))
+            .unwrap()
+            .unwrap()
+            .kind
+            .media()
+            .unwrap()
+            .status
+            .clone()
+    };
+    assert_eq!(status("failed"), MediaStatus::NotDownloaded);
+    assert_eq!(
+        status("failed-local"),
+        MediaStatus::Failed("still has file".into())
+    );
+    assert_eq!(status("ready"), MediaStatus::Ready);
+    assert_eq!(status("fresh"), MediaStatus::NotDownloaded);
+
+    reopened
+        .conn()
+        .execute_batch("PRAGMA user_version = 18;")
+        .unwrap();
+    drop(reopened);
+    let rerun = SqliteChatStore::open(&path).unwrap();
+    let version: u32 = rerun
+        .conn()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let digest = vec![9u8; 32];
+    assert!(rerun.set_media_sha256(&c(), &m("ready"), &digest).unwrap());
+    let siblings = rerun
+        .find_media_by_sha256(&digest, &c(), &m("fresh"), 10)
+        .unwrap();
+    assert_eq!(siblings.len(), 1);
+    assert_eq!(siblings[0].message_id, m("ready"));
+    drop(rerun);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

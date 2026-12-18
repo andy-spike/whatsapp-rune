@@ -25,6 +25,7 @@ pub(super) fn view_once_card(msg: &MessageItem, t: &WhatsAppTheme, card_w: f32) 
         match msg.kind.media().map(|media| &media.status) {
             Some(MediaStatus::Downloading(_)) => "Downloading…".to_owned(),
             Some(MediaStatus::Failed(_)) => "Tap to retry".to_owned(),
+            Some(MediaStatus::Unavailable) => "Media unavailable".to_owned(),
             _ => "Tap to view once".to_owned(),
         }
     };
@@ -157,6 +158,7 @@ pub(super) fn status_overlay(
     t: &WhatsAppTheme,
     media: &MediaMeta,
     on_dark: bool,
+    compact: bool,
 ) -> Option<El> {
     let disc = match &media.status {
         MediaStatus::Ready if ready_path(s, media).is_some() => return None,
@@ -169,6 +171,13 @@ pub(super) fn status_overlay(
             .cursor(rune::Cursor::Pointer)
             .child(icon(&RETRY_ICON, 18.0).color(Color::WHITE))
             .on_press(download(msg)),
+        MediaStatus::Unavailable => media_disc(format!("media-retry/{}", msg.id))
+            .fill(Color::BLACK.alpha(0.38))
+            .role("button")
+            .label("Retry download")
+            .cursor(rune::Cursor::Pointer)
+            .child(icon(&RETRY_ICON, 18.0).color(Color::WHITE.alpha(0.85)))
+            .on_press(download(msg)),
         _ => media_disc(format!("media-download/{}", msg.id))
             .role("button")
             .label("Download")
@@ -178,6 +187,11 @@ pub(super) fn status_overlay(
     };
     let caption = match &media.status {
         MediaStatus::Failed(_) => Some("Couldn't download".to_string()),
+        MediaStatus::Unavailable => Some(if compact {
+            "Unavailable".to_owned()
+        } else {
+            "Unavailable · View on phone".to_owned()
+        }),
         _ => None,
     };
     let label_color = if on_dark {
@@ -187,7 +201,14 @@ pub(super) fn status_overlay(
     };
     let mut stack = col().gap(6.0).center_y().child(disc);
     if let Some(caption) = caption {
-        stack = stack.child(text(caption).font(META).color(label_color));
+        stack = stack.child(
+            text(caption)
+                .font(META)
+                .color(label_color)
+                .px(8.0)
+                .wrap()
+                .align(rune::Align::Center),
+        );
     }
     Some(stack)
 }
@@ -285,7 +306,7 @@ pub(crate) fn album_tile(
         .center()
         .fill(t.text.alpha(if t.dark { 0.08 } else { 0.06 }))
         .border(1.0, t.bubble_border);
-    let overlay = status_overlay(s, msg, t, media, image.is_some());
+    let overlay = status_overlay(s, msg, t, media, image.is_some(), true);
     match &image {
         Some(img) if ready.is_none() => tile = tile.child(blurred_layer(img, SurfaceFit::Fill)),
         Some(img) => tile = tile.child(photo_layer(img, SurfaceFit::Fill)),
@@ -330,7 +351,7 @@ pub(crate) fn album_tile(
             ));
     } else if matches!(
         media.status,
-        MediaStatus::NotDownloaded | MediaStatus::Failed(_)
+        MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable
     ) {
         tile = tile
             .role("button")
@@ -361,7 +382,7 @@ pub(super) fn image_frame(
     };
     let size = fit_box(natural, (max_w, IMAGE_MAX.1), (140.0f32.min(max_w), 96.0));
     let mut tile = frame(t, format!("media/{}", msg.id), size);
-    let overlay = status_overlay(s, msg, t, media, image.is_some());
+    let overlay = status_overlay(s, msg, t, media, image.is_some(), false);
     match &image {
         Some(img) if ready.is_none() => tile = tile.child(blurred_layer(img, fit)),
         Some(img) => tile = tile.child(photo_layer(img, fit)),
@@ -401,7 +422,7 @@ pub(super) fn image_frame(
             ));
     } else if matches!(
         media.status,
-        MediaStatus::NotDownloaded | MediaStatus::Failed(_)
+        MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable
     ) {
         tile = tile
             .role("button")
@@ -449,7 +470,7 @@ pub(super) fn sticker_frame(
                 .border(1.0, t.bubble_border);
         }
     }
-    if let Some(overlay) = status_overlay(s, msg, t, media, image.is_some()) {
+    if let Some(overlay) = status_overlay(s, msg, t, media, image.is_some(), true) {
         tile = tile.child(overlay);
     }
     if ready && has_sound {
@@ -473,7 +494,7 @@ pub(super) fn sticker_frame(
     } else if !ready
         && matches!(
             media.status,
-            MediaStatus::NotDownloaded | MediaStatus::Failed(_)
+            MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable
         )
     {
         tile = tile

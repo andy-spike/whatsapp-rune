@@ -13,6 +13,9 @@ pub(crate) struct Data {
     pub(crate) chats: BTreeMap<ChatId, ChatSummary>,
     pub(crate) messages: BTreeMap<Key, MessageItem>,
     pub(crate) raw: HashMap<Key, Vec<u8>>,
+    pub(crate) media_sha256: HashMap<Key, Vec<u8>>,
+    pub(crate) row_ids: HashMap<Key, i64>,
+    pub(crate) next_row_id: i64,
     pub(crate) message_secrets: HashMap<Key, Vec<u8>>,
     pub(crate) receipts: HashMap<(ChatId, MessageId, UserId), MessageReceiptEntry>,
     pub(crate) lid_pn: HashMap<String, String>,
@@ -41,6 +44,14 @@ impl MemStore {
 
     fn chat(&self, id: &ChatId, change: impl FnOnce(&mut ChatSummary)) -> Result<bool> {
         Ok(self.data().chats.get_mut(id).map(change).is_some())
+    }
+
+    fn assign_row_id(data: &mut Data, key: &Key) {
+        if data.row_ids.contains_key(key) {
+            return;
+        }
+        data.next_row_id = data.next_row_id.saturating_add(1);
+        data.row_ids.insert(key.clone(), data.next_row_id);
     }
 
     fn message(
@@ -89,6 +100,9 @@ impl ChatStore for MemStore {
     fn delete_chat(&self, chat: &ChatId) -> Result<bool> {
         let mut data = self.data();
         data.messages.retain(|k, _| &k.0 != chat);
+        data.raw.retain(|k, _| &k.0 != chat);
+        data.media_sha256.retain(|k, _| &k.0 != chat);
+        data.row_ids.retain(|k, _| &k.0 != chat);
         data.message_secrets.retain(|k, _| &k.0 != chat);
         data.receipts.retain(|k, _| &k.0 != chat);
         data.wire_senders.retain(|k, _| &k.0 != chat);
@@ -209,7 +223,9 @@ impl ChatStore for MemStore {
     }
     fn upsert_message(&self, message: &MessageItem) -> Result<()> {
         let key = (message.chat_id.clone(), message.id.clone());
-        self.data().messages.insert(key, message.clone());
+        let mut data = self.data();
+        Self::assign_row_id(&mut data, &key);
+        data.messages.insert(key, message.clone());
         Ok(())
     }
     fn upsert_messages(&self, messages: &[MessageItem]) -> Result<()> {
@@ -250,6 +266,9 @@ impl ChatStore for MemStore {
         let mut data = self.data();
         data.receipts
             .retain(|(c, m, _), _| !(c == chat && m == id));
+        data.raw.remove(&key);
+        data.media_sha256.remove(&key);
+        data.row_ids.remove(&key);
         Ok(data.messages.remove(&key).is_some())
     }
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
@@ -422,9 +441,13 @@ impl ChatStore for MemStore {
         self.message(chat, id, |m| m.view_once_opened = true)
     }
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool> {
-        self.data()
-            .raw
-            .insert((chat.clone(), id.clone()), raw.to_vec());
+        let key = (chat.clone(), id.clone());
+        let mut data = self.data();
+        if !data.messages.contains_key(&key) {
+            return Ok(false);
+        }
+        Self::assign_row_id(&mut data, &key);
+        data.raw.insert(key, raw.to_vec());
         Ok(true)
     }
     fn get_raw_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>> {
@@ -565,6 +588,116 @@ impl ChatStore for MemStore {
                 }
             }
         })
+    }
+    fn set_media_sha256(&self, chat: &ChatId, id: &MessageId, sha256: &[u8]) -> Result<bool> {
+        let key = (chat.clone(), id.clone());
+        let mut data = self.data();
+        if !data.messages.contains_key(&key) {
+            return Ok(false);
+        }
+        data.media_sha256.insert(key, sha256.to_vec());
+        Ok(true)
+    }
+    fn set_media_sha256_batch(&self, entries: &[(ChatId, MessageId, Vec<u8>)]) -> Result<usize> {
+        let mut data = self.data();
+        let mut updated = 0usize;
+        for (chat, id, sha256) in entries {
+            let key = (chat.clone(), id.clone());
+            if data.messages.contains_key(&key) {
+                data.media_sha256.insert(key, sha256.clone());
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    }
+    fn find_media_by_sha256(
+        &self,
+        sha256: &[u8],
+        exclude_chat: &ChatId,
+        exclude_id: &MessageId,
+        limit: usize,
+    ) -> Result<Vec<MediaShaSibling>> {
+        let data = self.data();
+        let mut siblings: Vec<MediaShaSibling> = data
+            .messages
+            .iter()
+            .filter(|((chat, id), _)| {
+                !(chat == exclude_chat && id == exclude_id)
+                    && data
+                        .media_sha256
+                        .get(&(chat.clone(), id.clone()))
+                        .is_some_and(|stored| stored.as_slice() == sha256)
+            })
+            .filter_map(|(key, message)| {
+                let local_path = message.kind.media().and_then(|m| m.local_path.clone());
+                let raw_proto = data.raw.get(key).cloned();
+                (local_path.is_some() || raw_proto.is_some()).then(|| MediaShaSibling {
+                    chat_id: key.0.clone(),
+                    message_id: key.1.clone(),
+                    local_path,
+                    raw_proto,
+                    timestamp: message.timestamp,
+                })
+            })
+            .collect();
+        siblings.sort_by(|a, b| {
+            (b.local_path.is_some(), b.timestamp).cmp(&(a.local_path.is_some(), a.timestamp))
+        });
+        siblings.truncate(limit);
+        Ok(siblings)
+    }
+    fn list_unindexed_media_raw(&self, limit: usize) -> Result<Vec<(ChatId, MessageId, Vec<u8>)>> {
+        let data = self.data();
+        let mut rows: Vec<(i64, ChatId, MessageId, Vec<u8>)> = data
+            .messages
+            .iter()
+            .filter(|(key, message)| {
+                message.kind.media().is_some()
+                    && !data.media_sha256.contains_key(*key)
+                    && data.raw.contains_key(*key)
+            })
+            .map(|(key, _)| {
+                let row_id = data.row_ids.get(key).copied().unwrap_or(0);
+                (
+                    row_id,
+                    key.0.clone(),
+                    key.1.clone(),
+                    data.raw.get(key).cloned().unwrap_or_default(),
+                )
+            })
+            .collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.0));
+        Ok(rows
+            .into_iter()
+            .take(limit)
+            .map(|(_, chat, id, raw)| (chat, id, raw))
+            .collect())
+    }
+    fn list_unindexed_media_raw_after(&self, after_row_id: i64, limit: usize) -> Result<Vec<UnindexedMediaRawRow>> {
+        let data = self.data();
+        let mut rows: Vec<(i64, ChatId, MessageId, Vec<u8>)> = data
+            .messages
+            .iter()
+            .filter(|(key, message)| {
+                message.kind.media().is_some()
+                    && !data.media_sha256.contains_key(*key)
+                    && data.raw.contains_key(*key)
+            })
+            .filter_map(|(key, _)| {
+                let row_id = data.row_ids.get(key).copied()?;
+                (row_id > after_row_id).then(|| {
+                    (
+                        row_id,
+                        key.0.clone(),
+                        key.1.clone(),
+                        data.raw.get(key).cloned().unwrap_or_default(),
+                    )
+                })
+            })
+            .collect();
+        rows.sort_by_key(|row| row.0);
+        rows.truncate(limit);
+        Ok(rows)
     }
     fn upsert_status(&self, item: &StatusItem, raw_proto: Option<&[u8]>) -> Result<()> {
         let mut data = self.data();

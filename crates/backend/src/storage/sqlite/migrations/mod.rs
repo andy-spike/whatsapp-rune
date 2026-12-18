@@ -41,6 +41,7 @@ pub(super) enum MigrationStep {
     StatusTables,
     CallLogs,
     RepairStaleUnreadAfterOutgoing,
+    MediaSha256Index,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -61,6 +62,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::StatusTables,
     MigrationStep::CallLogs,
     MigrationStep::RepairStaleUnreadAfterOutgoing,
+    MigrationStep::MediaSha256Index,
 ];
 
 impl MigrationStep {
@@ -83,6 +85,7 @@ impl MigrationStep {
             Self::StatusTables => 16,
             Self::CallLogs => 17,
             Self::RepairStaleUnreadAfterOutgoing => 18,
+            Self::MediaSha256Index => 19,
         }
     }
 
@@ -109,6 +112,7 @@ impl MigrationStep {
             Self::RepairStaleUnreadAfterOutgoing => {
                 steps_late::repair_stale_unread_after_outgoing(tx)
             }
+            Self::MediaSha256Index => steps_late::migrate_v18_to_v19_media_sha256_index(tx),
         }
     }
 }

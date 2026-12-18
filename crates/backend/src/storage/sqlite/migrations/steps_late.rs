@@ -166,6 +166,28 @@ pub(super) fn migrate_v16_to_v17_call_logs(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn migrate_v18_to_v19_media_sha256_index(tx: &Transaction<'_>) -> Result<()> {
+    let has_message_column = |name: &str| -> Result<bool> {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = ?1)",
+            [name],
+            |row| row.get(0),
+        )?)
+    };
+    if !has_message_column("media_sha256")? {
+        tx.execute_batch("ALTER TABLE messages ADD COLUMN media_sha256 BLOB;")?;
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_media_sha256
+             ON messages (media_sha256, timestamp DESC)
+             WHERE media_sha256 IS NOT NULL;
+         UPDATE messages SET media_status_json = '\"NotDownloaded\"'
+             WHERE media_local_path IS NULL
+               AND media_status_json LIKE '{\"Failed\":%';",
+    )?;
+    Ok(())
+}
+
 pub(super) fn repair_stale_unread_after_outgoing(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "UPDATE messages SET receipt = '\"Read\"'

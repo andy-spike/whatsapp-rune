@@ -450,6 +450,35 @@ fn announcement_comments_attach_to_parent_and_stay_out_of_main_timeline() {
 }
 
 #[test]
+fn live_media_messages_index_plaintext_sha256() {
+    let rig = Rig::new();
+    let mut image = wa::message::ImageMessage::default();
+    image.mimetype = Some("image/jpeg".into());
+    image.direct_path = Some("/direct/image".into());
+    image.media_key = Some(vec![7; 32]);
+    image.file_sha256 = Some(vec![9; 32]);
+    image.file_enc_sha256 = Some(vec![8; 32]);
+    image.file_length = Some(123);
+    let mut message = wa::Message::default();
+    message.image_message = MessageField::some(image);
+    rig.receive(dm("MEDIA1"), message);
+    let found = rig
+        .core
+        .store
+        .find_media_by_sha256(
+            &[9u8; 32],
+            &ChatId::new("none@s.whatsapp.net"),
+            &MessageId::new("missing"),
+            10,
+        )
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].chat_id, ChatId::new(ANA));
+    assert_eq!(found[0].message_id, MessageId::new("MEDIA1"));
+    assert!(found[0].raw_proto.is_some());
+}
+
+#[test]
 fn incoming_mentions_resolve_lids_and_everyone() {
     let rig = Rig::new();
     rig.core

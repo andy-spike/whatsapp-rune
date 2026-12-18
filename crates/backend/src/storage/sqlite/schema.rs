@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 18;
+pub(super) const SCHEMA_VERSION: u32 = 19;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -57,6 +57,7 @@ CREATE TABLE messages (
     media_local_path     TEXT,
     media_thumbnail_path TEXT,
     media_status_json    TEXT,
+    media_sha256         BLOB,
     raw_proto            BLOB,
     wire_sender          TEXT,
     mentions_json        TEXT,
@@ -77,6 +78,9 @@ CREATE INDEX messages_replies
 CREATE INDEX messages_starred
     ON messages (starred, timestamp DESC)
     WHERE starred = 1;
+CREATE INDEX messages_media_sha256
+    ON messages (media_sha256, timestamp DESC)
+    WHERE media_sha256 IS NOT NULL;
 
 CREATE TABLE message_secrets (
     chat_id    TEXT NOT NULL,

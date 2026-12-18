@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::bridge;
-use crate::storage::{ChatStore, SqliteChatStore};
+use crate::storage::{ChatStore, MediaShaSibling, SqliteChatStore};
 
 #[test]
 pub fn progress_writer_persists_bytes_and_emits_throttled_monotonic_progress() {
@@ -87,6 +87,7 @@ pub fn patch_media_direct_path_updates_every_downloadable_message_kind() {
     image.static_url = Some("https://static".into());
     image.media_key = Some(vec![7; 32]);
     image.file_sha256 = Some(vec![3; 32]);
+    image.file_enc_sha256 = Some(vec![8; 32]);
     image.file_length = Some(42);
     let mut message = wa::Message::default();
     message.image_message = MessageField::some(image);
@@ -95,6 +96,7 @@ pub fn patch_media_direct_path_updates_every_downloadable_message_kind() {
     assert_eq!(image.direct_path.as_deref(), Some("/fresh"));
     assert_eq!(image.url, None);
     assert_eq!(image.static_url, None);
+    assert_eq!(image.file_enc_sha256, None);
     assert_eq!(image.media_key.as_deref(), Some(&[7u8; 32][..]));
     assert_eq!(image.file_length, Some(42));
 
@@ -102,6 +104,7 @@ pub fn patch_media_direct_path_updates_every_downloadable_message_kind() {
     video.direct_path = Some("/old".into());
     video.url = Some("https://old".into());
     video.static_url = Some("https://static".into());
+    video.file_enc_sha256 = Some(vec![8; 32]);
     let mut message = wa::Message::default();
     message.video_message = MessageField::some(video);
     assert!(patch_media_direct_path(&mut message, "/fresh"));
@@ -109,11 +112,13 @@ pub fn patch_media_direct_path_updates_every_downloadable_message_kind() {
     assert_eq!(video.direct_path.as_deref(), Some("/fresh"));
     assert_eq!(video.url, None);
     assert_eq!(video.static_url, None);
+    assert_eq!(video.file_enc_sha256, None);
 
     let mut ptv = wa::message::VideoMessage::default();
     ptv.direct_path = Some("/old".into());
     ptv.url = Some("https://old".into());
     ptv.static_url = Some("https://static".into());
+    ptv.file_enc_sha256 = Some(vec![8; 32]);
     let mut message = wa::Message::default();
     message.ptv_message = MessageField::some(ptv);
     assert!(patch_media_direct_path(&mut message, "/fresh"));
@@ -121,39 +126,216 @@ pub fn patch_media_direct_path_updates_every_downloadable_message_kind() {
     assert_eq!(ptv.direct_path.as_deref(), Some("/fresh"));
     assert_eq!(ptv.url, None);
     assert_eq!(ptv.static_url, None);
+    assert_eq!(ptv.file_enc_sha256, None);
 
     let mut audio = wa::message::AudioMessage::default();
     audio.direct_path = Some("/old".into());
     audio.url = Some("https://old".into());
+    audio.file_enc_sha256 = Some(vec![8; 32]);
     let mut message = wa::Message::default();
     message.audio_message = MessageField::some(audio);
     assert!(patch_media_direct_path(&mut message, "/fresh"));
     let audio = message.audio_message.as_option().unwrap();
     assert_eq!(audio.direct_path.as_deref(), Some("/fresh"));
     assert_eq!(audio.url, None);
+    assert_eq!(audio.file_enc_sha256, None);
 
     let mut document = wa::message::DocumentMessage::default();
     document.direct_path = Some("/old".into());
     document.url = Some("https://old".into());
+    document.file_enc_sha256 = Some(vec![8; 32]);
     let mut message = wa::Message::default();
     message.document_message = MessageField::some(document);
     assert!(patch_media_direct_path(&mut message, "/fresh"));
     let document = message.document_message.as_option().unwrap();
     assert_eq!(document.direct_path.as_deref(), Some("/fresh"));
     assert_eq!(document.url, None);
+    assert_eq!(document.file_enc_sha256, None);
 
     let mut sticker = wa::message::StickerMessage::default();
     sticker.direct_path = Some("/old".into());
     sticker.url = Some("https://old".into());
+    sticker.file_enc_sha256 = Some(vec![8; 32]);
     let mut message = wa::Message::default();
     message.sticker_message = MessageField::some(sticker);
     assert!(patch_media_direct_path(&mut message, "/fresh"));
     let sticker = message.sticker_message.as_option().unwrap();
     assert_eq!(sticker.direct_path.as_deref(), Some("/fresh"));
     assert_eq!(sticker.url, None);
+    assert_eq!(sticker.file_enc_sha256, None);
 
     let mut text = wa::Message::text("no media");
     assert!(!patch_media_direct_path(&mut text, "/fresh"));
+}
+
+#[test]
+pub fn patch_media_key_updates_every_downloadable_message_kind() {
+    let key = [5u8; 32];
+    let mut message = wa::Message::default();
+    message.image_message = MessageField::some(wa::message::ImageMessage::default());
+    assert!(patch_media_key(&mut message, &key));
+    assert_eq!(
+        message.image_message.as_option().unwrap().media_key.as_deref(),
+        Some(&key[..])
+    );
+
+    let mut message = wa::Message::default();
+    message.video_message = MessageField::some(wa::message::VideoMessage::default());
+    assert!(patch_media_key(&mut message, &key));
+    assert_eq!(
+        message.video_message.as_option().unwrap().media_key.as_deref(),
+        Some(&key[..])
+    );
+
+    let mut message = wa::Message::default();
+    message.ptv_message = MessageField::some(wa::message::VideoMessage::default());
+    assert!(patch_media_key(&mut message, &key));
+    assert_eq!(
+        message.ptv_message.as_option().unwrap().media_key.as_deref(),
+        Some(&key[..])
+    );
+
+    let mut message = wa::Message::default();
+    message.audio_message = MessageField::some(wa::message::AudioMessage::default());
+    assert!(patch_media_key(&mut message, &key));
+    assert_eq!(
+        message.audio_message.as_option().unwrap().media_key.as_deref(),
+        Some(&key[..])
+    );
+
+    let mut message = wa::Message::default();
+    message.document_message = MessageField::some(wa::message::DocumentMessage::default());
+    assert!(patch_media_key(&mut message, &key));
+    assert_eq!(
+        message.document_message.as_option().unwrap().media_key.as_deref(),
+        Some(&key[..])
+    );
+
+    let mut message = wa::Message::default();
+    message.sticker_message = MessageField::some(wa::message::StickerMessage::default());
+    assert!(patch_media_key(&mut message, &key));
+    assert_eq!(
+        message.sticker_message.as_option().unwrap().media_key.as_deref(),
+        Some(&key[..])
+    );
+
+    let mut text = wa::Message::text("no media");
+    assert!(!patch_media_key(&mut text, &key));
+}
+
+#[test]
+pub fn media_file_sha256_returns_only_thirty_two_byte_hashes() {
+    let mut image = wa::message::ImageMessage::default();
+    image.file_sha256 = Some(vec![1; 32]);
+    let mut message = wa::Message::default();
+    message.image_message = MessageField::some(image);
+    assert_eq!(media_file_sha256(&message), Some(&[1u8; 32][..]));
+
+    let mut too_short = wa::message::ImageMessage::default();
+    too_short.file_sha256 = Some(vec![1; 31]);
+    let mut message = wa::Message::default();
+    message.image_message = MessageField::some(too_short);
+    assert_eq!(media_file_sha256(&message), None);
+    assert_eq!(media_file_sha256(&wa::Message::text("none")), None);
+}
+
+#[test]
+pub fn patched_media_without_encrypted_hash_uses_reupload_params() {
+    let mut image = wa::message::ImageMessage::default();
+    image.direct_path = Some("/old".into());
+    image.file_enc_sha256 = Some(vec![8; 32]);
+    image.media_key = Some(vec![9; 32]);
+    image.file_sha256 = Some(vec![4; 32]);
+    image.file_length = Some(123);
+    let mut message = wa::Message::default();
+    message.image_message = MessageField::some(image);
+    assert!(patch_media_direct_path(&mut message, "/fresh"));
+    let source = downloadable(&message).unwrap();
+    assert!(source.file_enc_sha256().is_none());
+    let params = super::recovery::reupload_params_if_needed(source)
+        .unwrap()
+        .expect("reupload params");
+    assert_eq!(params.direct_path(), Some("/fresh"));
+    assert_eq!(params.media_key(), Some(&[9u8; 32][..]));
+    assert_eq!(params.file_sha256(), Some(&[4u8; 32][..]));
+    assert!(!params.requires_encrypted_hash());
+
+    let mut complete = wa::message::ImageMessage::default();
+    complete.direct_path = Some("/old".into());
+    complete.file_enc_sha256 = Some(vec![8; 32]);
+    complete.media_key = Some(vec![9; 32]);
+    complete.file_sha256 = Some(vec![4; 32]);
+    let mut message = wa::Message::default();
+    message.image_message = MessageField::some(complete);
+    let source = downloadable(&message).unwrap();
+    assert!(super::recovery::reupload_params_if_needed(source)
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+pub async fn local_sibling_reuse_copies_verified_file_and_rejects_corrupted_source() {
+    use crate::media::test_dir::TestDir;
+    let dir = TestDir::new();
+    let (app, worker) = bridge::channel(None);
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let core = Core::new(
+        store,
+        worker.sink(),
+        dir.path().join("media-cache"),
+    );
+    let chat = ChatId::new("15551230001@s.whatsapp.net");
+    let bytes = b"verified sibling media bytes".to_vec();
+    let expected = super::recovery::sha256_bytes(&bytes);
+    let good_source = dir.path().join("good.bin");
+    let bad_source = dir.path().join("bad.bin");
+    std::fs::write(&good_source, &bytes).unwrap();
+    std::fs::write(&bad_source, b"corrupted sibling bytes").unwrap();
+
+    let bad_dest = dir.path().join("bad-dest.bin");
+    assert!(
+        !super::recovery::verified_copy(&bad_source, &bad_dest, &expected).await
+    );
+    assert!(!bad_dest.exists());
+    let good_dest = dir.path().join("good-dest.bin");
+    assert!(
+        super::recovery::verified_copy(&good_source, &good_dest, &expected).await
+    );
+    assert_eq!(std::fs::read(&good_dest).unwrap(), bytes);
+
+    let message = placeholder(&chat, "m1");
+    let dest = dir.path().join("sibling-dest.bin");
+    let corrupted = MediaShaSibling {
+        chat_id: ChatId::new("other@s.whatsapp.net"),
+        message_id: MessageId::new("s1"),
+        local_path: Some(bad_source),
+        raw_proto: None,
+        timestamp: 20,
+    };
+    assert!(
+        !super::recovery::reuse_local_media(
+            &core,
+            &message,
+            &expected,
+            std::slice::from_ref(&corrupted),
+            &dest,
+        )
+        .await
+    );
+    assert!(!dest.exists());
+    let healthy = MediaShaSibling {
+        chat_id: ChatId::new("other@s.whatsapp.net"),
+        message_id: MessageId::new("s2"),
+        local_path: Some(good_source),
+        raw_proto: None,
+        timestamp: 10,
+    };
+    assert!(
+        super::recovery::reuse_local_media(&core, &message, &expected, &[corrupted, healthy], &dest)
+            .await
+    );
+    assert_eq!(tokio::fs::read(&dest).await.unwrap(), bytes);
+    drop(app);
 }
 
 #[test]

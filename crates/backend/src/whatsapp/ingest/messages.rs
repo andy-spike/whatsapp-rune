@@ -243,6 +243,9 @@ pub fn ingest_new_message(
                 }
             }
         })?;
+    if let Some(hash) = actions::media_file_sha256(&inbound.message) {
+        let _ = core.checked(core.store.set_media_sha256(&chat, &new.id, hash));
+    }
     apply_pending_mutations(core, &new.chat_id, &new.id);
     let chat = new.chat_id.clone();
     if !from_me

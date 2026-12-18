@@ -187,6 +187,7 @@ fn hash_media_meta(media: &MediaMeta, h: &mut impl Hasher) {
             3u8.hash(h);
             err.hash(h);
         }
+        MediaStatus::Unavailable => 4u8.hash(h),
     }
 }
 

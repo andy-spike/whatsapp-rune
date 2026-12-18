@@ -1,0 +1,204 @@
+pub(super) const SCHEMA_VERSION: u32 = 17;
+
+pub(super) const SCHEMA_V1: &str = "
+CREATE TABLE chats (
+    id                    TEXT PRIMARY KEY NOT NULL,
+    kind                  TEXT NOT NULL,
+    title                 TEXT NOT NULL,
+    avatar_path           TEXT,
+    initials              TEXT NOT NULL,
+    last_message_preview  TEXT NOT NULL,
+    last_message_ts       INTEGER NOT NULL,
+    last_message_outgoing INTEGER NOT NULL,
+    last_receipt          TEXT,
+    unread_count          INTEGER NOT NULL,
+    pinned                INTEGER NOT NULL,
+    muted_until           INTEGER,
+    archived              INTEGER NOT NULL,
+    last_sender           TEXT,
+    last_media            TEXT,
+    ephemeral_expiration  INTEGER NOT NULL DEFAULT 0,
+    pinned_message_id     TEXT,
+    pinned_until          INTEGER,
+    is_favorite           INTEGER NOT NULL DEFAULT 0,
+    is_locked             INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX chats_order ON chats (archived, pinned DESC, last_message_ts DESC, id);
+
+CREATE TABLE labels (
+    id          TEXT PRIMARY KEY NOT NULL,
+    name        TEXT NOT NULL,
+    color       INTEGER NOT NULL DEFAULT 0,
+    order_index INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE chat_labels (
+    chat_id  TEXT NOT NULL,
+    label_id TEXT NOT NULL,
+    PRIMARY KEY (chat_id, label_id)
+);
+CREATE INDEX chat_labels_by_label ON chat_labels (label_id);
+
+CREATE TABLE messages (
+    row_id               INTEGER PRIMARY KEY,
+    chat_id              TEXT NOT NULL,
+    id                   TEXT NOT NULL,
+    timestamp            INTEGER NOT NULL,
+    sender_id            TEXT NOT NULL,
+    sender_name          TEXT NOT NULL,
+    outgoing             INTEGER NOT NULL,
+    kind_json            TEXT NOT NULL,
+    reply_json           TEXT,
+    receipt              TEXT NOT NULL,
+    edited               INTEGER NOT NULL,
+    deleted              INTEGER NOT NULL,
+    starred              INTEGER NOT NULL,
+    forwarded            INTEGER NOT NULL DEFAULT 0,
+    media_local_path     TEXT,
+    media_thumbnail_path TEXT,
+    media_status_json    TEXT,
+    raw_proto            BLOB,
+    wire_sender          TEXT,
+    mentions_json        TEXT,
+    view_once            INTEGER NOT NULL DEFAULT 0,
+    view_once_opened     INTEGER NOT NULL DEFAULT 0,
+    kept                 INTEGER NOT NULL DEFAULT 0,
+    ephemeral_expiration INTEGER NOT NULL DEFAULT 0,
+    link_preview_json    TEXT,
+    UNIQUE (chat_id, id)
+);
+CREATE INDEX messages_page ON messages (chat_id, timestamp, id);
+CREATE INDEX messages_irreplaceable_media
+    ON messages (media_local_path)
+    WHERE media_local_path IS NOT NULL AND raw_proto IS NULL;
+CREATE INDEX messages_replies
+    ON messages (chat_id)
+    WHERE reply_json IS NOT NULL;
+CREATE INDEX messages_starred
+    ON messages (starred, timestamp DESC)
+    WHERE starred = 1;
+
+CREATE TABLE message_secrets (
+    chat_id    TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    secret     BLOB NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+);
+
+CREATE TABLE message_reactions (
+    chat_id     TEXT NOT NULL,
+    message_id  TEXT NOT NULL,
+    sender_id   TEXT NOT NULL,
+    emoji       TEXT NOT NULL,
+    sender_name TEXT,
+    PRIMARY KEY (chat_id, message_id, sender_id),
+    FOREIGN KEY (chat_id, message_id) REFERENCES messages (chat_id, id) ON DELETE CASCADE
+);
+
+CREATE TABLE message_receipts (
+    chat_id      TEXT NOT NULL,
+    message_id   TEXT NOT NULL,
+    user_id      TEXT NOT NULL,
+    delivered_at INTEGER,
+    read_at      INTEGER,
+    played_at    INTEGER,
+    PRIMARY KEY (chat_id, message_id, user_id),
+    FOREIGN KEY (chat_id, message_id) REFERENCES messages (chat_id, id) ON DELETE CASCADE
+);
+
+CREATE VIRTUAL TABLE messages_fts USING fts5 (
+    chat_id UNINDEXED,
+    message_id UNINDEXED,
+    body,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
+    DELETE FROM messages_fts WHERE rowid = old.row_id;
+END;
+
+CREATE TABLE contacts (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);
+CREATE TABLE groups (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);
+CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
+CREATE TABLE lid_pn_map (
+    lid TEXT PRIMARY KEY NOT NULL,
+    pn  TEXT NOT NULL
+);
+
+CREATE TABLE pending_mutations (
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id    TEXT NOT NULL,
+    target_id  TEXT NOT NULL,
+    author_id  TEXT NOT NULL,
+    from_me    INTEGER NOT NULL,
+    timestamp  INTEGER NOT NULL,
+    kind_json  TEXT NOT NULL
+);
+CREATE INDEX pending_mutations_target ON pending_mutations (chat_id, target_id, seq);
+
+CREATE TABLE history_sync_staging (
+    chat              TEXT NOT NULL,
+    sender            TEXT NOT NULL,
+    id                TEXT NOT NULL,
+    sync_type         INTEGER,
+    chunk_order       INTEGER,
+    progress          INTEGER,
+    session_id        TEXT,
+    notification      BLOB,
+    notification_hash TEXT,
+    compressed        BLOB,
+    compressed_hash   TEXT,
+    ingested          INTEGER NOT NULL DEFAULT 0,
+    created_at        INTEGER NOT NULL,
+    PRIMARY KEY (chat, sender, id)
+);
+CREATE INDEX history_sync_staging_pending
+    ON history_sync_staging (ingested, created_at);
+CREATE INDEX history_sync_staging_hash
+    ON history_sync_staging (compressed_hash);
+
+CREATE TABLE status_items (
+    id           TEXT PRIMARY KEY NOT NULL,
+    author_id    TEXT NOT NULL,
+    author_name  TEXT NOT NULL,
+    wire_author  TEXT,
+    outgoing     INTEGER NOT NULL DEFAULT 0,
+    timestamp    INTEGER NOT NULL,
+    content_json TEXT NOT NULL,
+    viewed       INTEGER NOT NULL DEFAULT 0,
+    raw_proto    BLOB
+);
+CREATE INDEX status_items_author_ts ON status_items (author_id, timestamp);
+CREATE TABLE status_mutes (
+    user_id TEXT PRIMARY KEY NOT NULL,
+    muted   INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE call_logs (
+    call_id           TEXT PRIMARY KEY NOT NULL,
+    peer_id           TEXT NOT NULL,
+    peer_name         TEXT NOT NULL,
+    chat_id           TEXT,
+    direction         TEXT NOT NULL,
+    is_video          INTEGER NOT NULL DEFAULT 0,
+    is_group          INTEGER NOT NULL DEFAULT 0,
+    outcome           TEXT NOT NULL,
+    started_at        INTEGER NOT NULL,
+    duration_secs     INTEGER,
+    participants_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX call_logs_started_at ON call_logs(started_at DESC);
+";
+
+pub(super) const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \
+     last_message_ts, last_message_outgoing, last_receipt, unread_count, pinned, muted_until, \
+     archived, last_sender, last_media, ephemeral_expiration, pinned_message_id, pinned_until, \
+     is_favorite, is_locked";
+
+pub(super) const MESSAGE_COLUMNS: &str = "chat_id, id, timestamp, sender_id, sender_name, outgoing, \
+     kind_json, reply_json, receipt, edited, deleted, starred, media_local_path, \
+     media_thumbnail_path, media_status_json, forwarded, mentions_json, view_once, \
+     view_once_opened, kept, ephemeral_expiration, link_preview_json";
+
+pub(super) const MARK_START: char = '\u{1}';
+pub(super) const MARK_END: char = '\u{2}';
+

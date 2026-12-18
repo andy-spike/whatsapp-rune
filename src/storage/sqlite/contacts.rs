@@ -1,0 +1,250 @@
+use super::SqliteChatStore;
+use rusqlite::params;
+
+use super::sql::{query_rows, read_json, to_json};
+use crate::domain::{ChatId, ContactInfo, GroupInfo, UserId};
+use crate::storage::Result;
+
+pub(super) fn upsert_contact(store: &SqliteChatStore, contact: &ContactInfo) -> Result<()> {
+    store.conn().execute(
+        "INSERT OR REPLACE INTO contacts (id, json) VALUES (?1, ?2)",
+        params![contact.id.0, to_json(contact)?],
+    )?;
+    Ok(())
+}
+
+pub(super) fn get_contact(store: &SqliteChatStore, id: &UserId) -> Result<Option<ContactInfo>> {
+    read_json(&store.conn(),
+        "SELECT json FROM contacts WHERE id = ?1",
+        [&id.0],
+    )
+}
+
+pub(super) fn list_contacts(store: &SqliteChatStore) -> Result<Vec<ContactInfo>> {
+    let mut contacts: Vec<ContactInfo> = query_rows(&store.conn(),
+        "SELECT json FROM contacts",
+        [],
+        |row| {
+            let json: String = row.get(0)?;
+            Ok(serde_json::from_str(&json)?)
+        },
+    )?;
+    contacts.sort_by(|a, b| {
+        let (a_name, b_name) = (a.display_name(), b.display_name());
+        a_name
+            .starts_with('+')
+            .cmp(&b_name.starts_with('+'))
+            .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(contacts)
+}
+
+pub(super) fn upsert_group(store: &SqliteChatStore, group: &GroupInfo) -> Result<()> {
+    store.conn().execute(
+        "INSERT OR REPLACE INTO groups (id, json) VALUES (?1, ?2)",
+        params![group.id.0, to_json(group)?],
+    )?;
+    Ok(())
+}
+
+pub(super) fn get_group(store: &SqliteChatStore, id: &ChatId) -> Result<Option<GroupInfo>> {
+    read_json(&store.conn(),
+        "SELECT json FROM groups WHERE id = ?1",
+        [&id.0],
+    )
+}
+
+pub(super) fn list_common_groups(store: &SqliteChatStore, user: &UserId) -> Result<Vec<GroupInfo>> {
+    let mut groups: Vec<GroupInfo> = query_rows(&store.conn(),
+        "SELECT json FROM groups",
+        [],
+        |row| {
+            let json: String = row.get(0)?;
+            Ok(serde_json::from_str(&json)?)
+        },
+    )?;
+    groups.retain(|group| group.participants.iter().any(|p| &p.id == user));
+    groups.sort_by(|a, b| {
+        a.subject
+            .to_lowercase()
+            .cmp(&b.subject.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(groups)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::domain::*;
+    use crate::storage::sqlite::test_support::*;
+    #[test]
+    fn list_contacts_returns_sorted_saved_contacts() {
+        let store = store();
+        let contact = |id: &str, name: Option<&str>, push: Option<&str>, phone: Option<&str>| {
+            ContactInfo {
+                id: UserId::new(id),
+                name: name.map(str::to_owned),
+                push_name: push.map(str::to_owned),
+                phone: phone.map(str::to_owned),
+                about: None,
+                avatar_path: None,
+            }
+        };
+        let zoe = contact("zoe@s.whatsapp.net", Some("Zoe"), None, None);
+        let ana = contact("ana@s.whatsapp.net", None, Some("Ana Push"), None);
+        let bob = contact("bob@s.whatsapp.net", Some("bob"), None, None);
+        let phone = contact("15551234567@s.whatsapp.net", None, None, Some("15551234567"));
+        for c in [&zoe, &ana, &bob, &phone] {
+            store.upsert_contact(c).unwrap();
+        }
+        let list = store.list_contacts().unwrap();
+        let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "ana@s.whatsapp.net",
+                "bob@s.whatsapp.net",
+                "zoe@s.whatsapp.net",
+                "15551234567@s.whatsapp.net"
+            ]
+        );
+        assert!(store.list_contacts().unwrap().contains(&zoe));
+    }
+    #[test]
+    fn contacts_groups_settings_and_clear() {
+        let store = store();
+        let contact = ContactInfo {
+            id: UserId::new("u"),
+            name: Some("Ana".into()),
+            push_name: None,
+            phone: Some("15551234567".into()),
+            about: None,
+            avatar_path: Some("/a.jpg".into()),
+        };
+        let group = GroupInfo {
+            id: ChatId::new("g"),
+            subject: "Team".into(),
+            description: None,
+            owner: Some(UserId::new("u")),
+            created_at: Some(5),
+            participants: vec![GroupParticipant {
+                id: UserId::new("u"),
+                name: None,
+                is_admin: true,
+                is_super_admin: false,
+                wire: None,
+            }],
+            admins_only: true,
+            ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
+        };
+        store.upsert_contact(&contact).unwrap();
+        store.upsert_group(&group).unwrap();
+        assert_eq!(
+            store.get_contact(&contact.id).unwrap(),
+            Some(contact.clone())
+        );
+        assert_eq!(store.get_group(&group.id).unwrap(), Some(group.clone()));
+
+        assert_eq!(store.load_settings().unwrap(), AppSettings::default());
+        let settings = AppSettings {
+            theme: ThemePreference::Dark,
+            download_dir: Some("/dl".into()),
+            ..AppSettings::default()
+        };
+        store.save_settings(&AppSettings::default()).unwrap();
+        store.save_settings(&settings).unwrap();
+        assert_eq!(store.load_settings().unwrap(), settings);
+
+        store.upsert_chat(&chat("c", 1)).unwrap();
+        let mut item = text("1", 1, "secret");
+        item.reactions = vec![reaction("a", "👍")];
+        store.upsert_message(&item).unwrap();
+        store
+            .record_message_receipt(
+                &c(),
+                &m("1"),
+                &UserId::new("u1"),
+                ReceiptState::Delivered,
+                false,
+                50,
+            )
+            .unwrap();
+        store.clear_account_data().unwrap();
+
+        for table in [
+            "chats",
+            "messages",
+            "message_reactions",
+            "message_receipts",
+            "messages_fts",
+            "contacts",
+            "groups",
+        ] {
+            assert_eq!(count(&store, table), 0, "{table}");
+        }
+        assert_eq!(store.get_contact(&contact.id).unwrap(), None);
+        assert_eq!(store.get_group(&group.id).unwrap(), None);
+        assert_eq!(store.load_settings().unwrap(), settings);
+    }
+    #[test]
+    fn list_common_groups_filters_by_participant_and_sorts_by_subject() {
+        let store = store();
+        let group = |id: &str, subject: &str, members: &[&str]| GroupInfo {
+            id: ChatId::new(id),
+            subject: subject.into(),
+            description: None,
+            owner: None,
+            created_at: None,
+            participants: members
+                .iter()
+                .map(|member| GroupParticipant {
+                    id: UserId::new(*member),
+                    name: None,
+                    is_admin: false,
+                    is_super_admin: false,
+                    wire: None,
+                })
+                .collect(),
+            admins_only: false,
+            ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
+        };
+        store
+            .upsert_group(&group("g1", "Zebra", &["u", "other"]))
+            .unwrap();
+        store
+            .upsert_group(&group("g2", "alpha", &["u"]))
+            .unwrap();
+        store
+            .upsert_group(&group("g3", "Beta", &["other"]))
+            .unwrap();
+        let common = store.list_common_groups(&UserId::new("u")).unwrap();
+        assert_eq!(
+            common
+                .iter()
+                .map(|g| g.subject.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha", "Zebra"]
+        );
+        assert!(
+            store
+                .list_common_groups(&UserId::new("nobody"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

@@ -1,0 +1,405 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::domain::{
+    AppSettings, CallRecord, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, GroupInfo,
+    MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind, MessageReceiptEntry, Reaction,
+    ReceiptState, SearchHit, SearchMediaFilter, StatusItem, UserId,
+};
+use crate::storage::{
+    ChatStore, HistoryExistingUpdate, PendingMutation, Result, StagedHistoryChunk,
+    StagedHistoryKey, StagedHistoryMeta, StagedHistoryNotification,
+};
+
+use super::SqliteChatStore;
+
+impl ChatStore for SqliteChatStore {
+    fn upsert_chat(&self, chat: &ChatSummary) -> Result<()> {
+        super::chats::upsert_chat(self, chat)
+    }
+    fn upsert_messages_with_raw(
+        &self,
+        messages: &[MessageItem],
+        raw: &[(MessageId, Vec<u8>)],
+    ) -> Result<()> {
+        super::messages::upsert_messages_with_raw(self, messages, raw)
+    }
+    fn save_message_with_chat(
+        &self,
+        message: &MessageItem,
+        raw: Option<&[u8]>,
+        chat: &ChatSummary,
+    ) -> Result<()> {
+        super::messages::save_message_with_chat(self, message, raw, chat)
+    }
+    fn list_chats(&self, filter: ChatFilter) -> Result<Vec<ChatSummary>> {
+        super::chats::list_chats(self, filter)
+    }
+    fn get_chat(&self, chat: &ChatId) -> Result<Option<ChatSummary>> {
+        super::chats::get_chat(self, chat)
+    }
+    fn delete_chat(&self, chat: &ChatId) -> Result<bool> {
+        super::chats::delete_chat(self, chat)
+    }
+    fn merge_chat_atomic(
+        &self,
+        from: &ChatId,
+        into: &ChatId,
+    ) -> Result<Option<(ChatSummary, bool)>> {
+        super::chat_merge::merge_chat_atomic(self, from, into)
+    }
+    fn clear_messages_before(
+        &self,
+        chat: &ChatId,
+        up_to_ts: i64,
+        delete_starred: bool,
+    ) -> Result<usize> {
+        super::chats::clear_messages_before(self, chat, up_to_ts, delete_starred)
+    }
+    fn set_pinned(&self, chat: &ChatId, pinned: bool) -> Result<bool> {
+        super::chats::set_pinned(self, chat, pinned)
+    }
+    fn set_muted_until(&self, chat: &ChatId, until: Option<i64>) -> Result<bool> {
+        super::chats::set_muted_until(self, chat, until)
+    }
+    fn set_archived(&self, chat: &ChatId, archived: bool) -> Result<bool> {
+        super::chats::set_archived(self, chat, archived)
+    }
+    fn set_chat_favorite(&self, chat: &ChatId, favorite: bool) -> Result<bool> {
+        super::labels::set_chat_favorite(self, chat, favorite)
+    }
+    fn replace_favorite_chats(&self, chats: &[ChatId]) -> Result<()> {
+        super::labels::replace_favorite_chats(self, chats)
+    }
+    fn set_chat_locked(&self, chat: &ChatId, locked: bool) -> Result<bool> {
+        super::labels::set_chat_locked(self, chat, locked)
+    }
+    fn list_labels(&self) -> Result<Vec<ChatLabel>> {
+        super::labels::list_labels(self)
+    }
+    fn upsert_label(&self, label: &ChatLabel) -> Result<()> {
+        super::labels::upsert_label(self, label)
+    }
+    fn delete_label(&self, label_id: &str) -> Result<()> {
+        super::labels::delete_label(self, label_id)
+    }
+    fn set_chat_label(&self, chat: &ChatId, label_id: &str, labeled: bool) -> Result<()> {
+        super::labels::set_chat_label(self, chat, label_id, labeled)
+    }
+    fn replace_labels_snapshot(
+        &self,
+        labels: &[ChatLabel],
+        memberships: &[(ChatId, String)],
+    ) -> Result<()> {
+        super::labels::replace_labels_snapshot(self, labels, memberships)
+    }
+    fn set_unread_count(&self, chat: &ChatId, count: u32) -> Result<bool> {
+        super::chats::set_unread_count(self, chat, count)
+    }
+    fn set_chat_ephemeral(&self, chat: &ChatId, secs: u32) -> Result<bool> {
+        super::chats::set_chat_ephemeral(self, chat, secs)
+    }
+    fn set_chat_pinned_message(
+        &self,
+        chat: &ChatId,
+        id: Option<&MessageId>,
+        until: Option<i64>,
+    ) -> Result<bool> {
+        super::chats::set_chat_pinned_message(self, chat, id, until)
+    }
+    fn upsert_message(&self, message: &MessageItem) -> Result<()> {
+        super::messages::upsert_message(self, message)
+    }
+    fn replace_message(&self, message: &MessageItem) -> Result<()> {
+        super::messages::replace_message(self, message)
+    }
+    fn upsert_messages(&self, messages: &[MessageItem]) -> Result<()> {
+        super::messages::upsert_messages(self, messages)
+    }
+    fn list_messages(
+        &self,
+        chat: &ChatId,
+        before: Option<&MessageCursor>,
+        limit: usize,
+    ) -> Result<Vec<MessageItem>> {
+        super::messages::list_messages(self, chat, before, limit)
+    }
+    fn list_messages_around(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        limit: usize,
+    ) -> Result<Vec<MessageItem>> {
+        super::messages::list_messages_around(self, chat, id, limit)
+    }
+    fn get_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>> {
+        super::messages::get_message(self, chat, id)
+    }
+    fn get_messages_by_ids(
+        &self,
+        chat: &ChatId,
+        ids: &[MessageId],
+    ) -> Result<HashMap<MessageId, MessageItem>> {
+        super::messages::get_messages_by_ids(self, chat, ids)
+    }
+    fn commit_history_conversation(
+        &self,
+        chat: &ChatId,
+        existing_updates: &[HistoryExistingUpdate],
+        messages: &[MessageItem],
+        raw: &[(MessageId, Vec<u8>)],
+        wire_senders: &[(MessageId, String)],
+    ) -> Result<Vec<MessageId>> {
+        super::messages::commit_history_conversation(self, chat, existing_updates, messages, raw, wire_senders)
+    }
+    fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        super::messages::delete_message(self, chat, id)
+    }
+    fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        super::messages::mark_deleted(self, chat, id)
+    }
+    fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool> {
+        super::messages::update_body(self, chat, id, body)
+    }
+    fn update_message_kind(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        kind: &MessageKind,
+    ) -> Result<bool> {
+        super::messages::update_message_kind(self, chat, id, kind)
+    }
+    fn set_message_timestamp(&self, chat: &ChatId, id: &MessageId, timestamp: i64) -> Result<bool> {
+        super::messages::set_message_timestamp(self, chat, id, timestamp)
+    }
+    fn update_receipt(&self, chat: &ChatId, id: &MessageId, receipt: ReceiptState) -> Result<bool> {
+        super::receipts::update_receipt(self, chat, id, receipt)
+    }
+    fn record_message_receipt(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        user: &UserId,
+        receipt: ReceiptState,
+        played: bool,
+        at: i64,
+    ) -> Result<bool> {
+        super::receipts::record_message_receipt(self, chat, id, user, receipt, played, at)
+    }
+    fn list_message_receipts(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+    ) -> Result<Vec<MessageReceiptEntry>> {
+        super::receipts::list_message_receipts(self, chat, id)
+    }
+    fn set_receipt_failed(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        super::receipts::set_receipt_failed(self, chat, id)
+    }
+    fn mark_incoming_read(&self, chat: &ChatId) -> Result<usize> {
+        super::receipts::mark_incoming_read(self, chat)
+    }
+    fn fail_all_pending_outgoing(&self) -> Result<usize> {
+        super::receipts::fail_all_pending_outgoing(self)
+    }
+    fn save_pending_mutation(&self, mutation: &PendingMutation) -> Result<()> {
+        super::mutations::save_pending_mutation(self, mutation)
+    }
+    fn take_pending_mutations(
+        &self,
+        chat: &ChatId,
+        target: &MessageId,
+    ) -> Result<Vec<PendingMutation>> {
+        super::mutations::take_pending_mutations(self, chat, target)
+    }
+    fn prune_pending_mutations_before(&self, cutoff_ts: i64) -> Result<usize> {
+        super::mutations::prune_pending_mutations_before(self, cutoff_ts)
+    }
+    fn set_reaction(&self, chat: &ChatId, id: &MessageId, reaction: &Reaction) -> Result<bool> {
+        super::message_state::set_reaction(self, chat, id, reaction)
+    }
+    fn set_starred(&self, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool> {
+        super::message_state::set_starred(self, chat, id, starred)
+    }
+    fn set_message_kept(&self, chat: &ChatId, id: &MessageId, kept: bool) -> Result<bool> {
+        super::message_state::set_message_kept(self, chat, id, kept)
+    }
+    fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        super::message_state::mark_view_once_opened(self, chat, id)
+    }
+    fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool> {
+        super::message_state::set_raw_message(self, chat, id, raw)
+    }
+    fn get_raw_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>> {
+        super::message_state::get_raw_message(self, chat, id)
+    }
+    fn set_message_secret(&self, chat: &ChatId, id: &MessageId, secret: &[u8]) -> Result<bool> {
+        super::message_state::set_message_secret(self, chat, id, secret)
+    }
+    fn get_message_secret(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>> {
+        super::message_state::get_message_secret(self, chat, id)
+    }
+    fn upsert_lid_pn(&self, lid: &str, pn: &str) -> Result<()> {
+        super::message_state::upsert_lid_pn(self, lid, pn)
+    }
+    fn load_lid_pn_map(&self) -> Result<Vec<(String, String)>> {
+        super::message_state::load_lid_pn_map(self)
+    }
+    fn set_wire_sender(&self, chat: &ChatId, id: &MessageId, sender: &str) -> Result<bool> {
+        super::message_state::set_wire_sender(self, chat, id, sender)
+    }
+    fn get_wire_sender(&self, chat: &ChatId, id: &MessageId) -> Result<Option<String>> {
+        super::message_state::get_wire_sender(self, chat, id)
+    }
+    fn search_messages(
+        &self,
+        query: &str,
+        chat: Option<&ChatId>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        super::search::search_messages(self, query, chat, limit)
+    }
+    fn search_messages_filtered(
+        &self,
+        query: &str,
+        chat: Option<&ChatId>,
+        filter: Option<SearchMediaFilter>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        super::search::search_messages_filtered(self, query, chat, filter, limit)
+    }
+    fn list_starred_messages(
+        &self,
+        chat: Option<&ChatId>,
+        limit: usize,
+    ) -> Result<Vec<MessageItem>> {
+        super::search::list_starred_messages(self, chat, limit)
+    }
+    fn upsert_contact(&self, contact: &ContactInfo) -> Result<()> {
+        super::contacts::upsert_contact(self, contact)
+    }
+    fn get_contact(&self, id: &UserId) -> Result<Option<ContactInfo>> {
+        super::contacts::get_contact(self, id)
+    }
+    fn list_contacts(&self) -> Result<Vec<ContactInfo>> {
+        super::contacts::list_contacts(self)
+    }
+    fn upsert_group(&self, group: &GroupInfo) -> Result<()> {
+        super::contacts::upsert_group(self, group)
+    }
+    fn get_group(&self, id: &ChatId) -> Result<Option<GroupInfo>> {
+        super::contacts::get_group(self, id)
+    }
+    fn list_common_groups(&self, user: &UserId) -> Result<Vec<GroupInfo>> {
+        super::contacts::list_common_groups(self, user)
+    }
+    fn list_chat_gallery(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>> {
+        super::message_state::list_chat_gallery(self, chat, limit)
+    }
+    fn find_message_on_or_after(
+        &self,
+        chat: &ChatId,
+        timestamp: i64,
+    ) -> Result<Option<MessageId>> {
+        super::message_state::find_message_on_or_after(self, chat, timestamp)
+    }
+    fn upsert_status(&self, item: &StatusItem, raw_proto: Option<&[u8]>) -> Result<()> {
+        super::status::upsert_status(self, item, raw_proto)
+    }
+    fn delete_status(&self, id: &MessageId) -> Result<bool> {
+        super::status::delete_status(self, id)
+    }
+    fn list_active_statuses(&self, since_ts: i64) -> Result<Vec<StatusItem>> {
+        super::status::list_active_statuses(self, since_ts)
+    }
+    fn mark_status_viewed(&self, id: &MessageId) -> Result<bool> {
+        super::status::mark_status_viewed(self, id)
+    }
+    fn set_status_muted(&self, user: &UserId, muted: bool) -> Result<()> {
+        super::status::set_status_muted(self, user, muted)
+    }
+    fn list_muted_status_users(&self) -> Result<Vec<UserId>> {
+        super::status::list_muted_status_users(self)
+    }
+    fn get_status_raw_proto(&self, id: &MessageId) -> Result<Option<Vec<u8>>> {
+        super::status::get_status_raw_proto(self, id)
+    }
+    fn update_status_media(
+        &self,
+        id: &MessageId,
+        status: MediaStatus,
+        local_path: Option<&Path>,
+    ) -> Result<bool> {
+        super::status::update_status_media(self, id, status, local_path)
+    }
+    fn update_media(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        status: &MediaStatus,
+        local_path: Option<&Path>,
+        thumbnail_path: Option<&Path>,
+    ) -> Result<bool> {
+        super::media::update_media(self, chat, id, status, local_path, thumbnail_path)
+    }
+    fn clear_media_path(&self, path: &Path) -> Result<usize> {
+        super::media::clear_media_path(self, path)
+    }
+    fn irreplaceable_media_paths(&self) -> Result<Vec<PathBuf>> {
+        super::media::irreplaceable_media_paths(self)
+    }
+    fn load_settings(&self) -> Result<AppSettings> {
+        super::settings::load_settings(self)
+    }
+    fn save_settings(&self, settings: &AppSettings) -> Result<()> {
+        super::settings::save_settings(self, settings)
+    }
+    fn upsert_call_log(&self, record: &CallRecord) -> Result<()> {
+        super::calls::upsert_call_log(self, record)
+    }
+    fn list_call_logs(&self, limit: usize) -> Result<Vec<CallRecord>> {
+        super::calls::list_call_logs(self, limit)
+    }
+    fn delete_call_log(&self, call_id: &str) -> Result<bool> {
+        super::calls::delete_call_log(self, call_id)
+    }
+    fn clear_call_logs(&self) -> Result<()> {
+        super::calls::clear_call_logs(self)
+    }
+    fn stage_history_notification(
+        &self,
+        key: &StagedHistoryKey,
+        meta: &StagedHistoryMeta,
+        notification: &[u8],
+        created_at: i64,
+    ) -> Result<()> {
+        super::history_staging::stage_history_notification(self, key, meta, notification, created_at)
+    }
+    fn stage_history_chunk(
+        &self,
+        key: &StagedHistoryKey,
+        meta: &StagedHistoryMeta,
+        compressed: &[u8],
+        created_at: i64,
+    ) -> Result<()> {
+        super::history_staging::stage_history_chunk(self, key, meta, compressed, created_at)
+    }
+    fn mark_staged_history_ingested_by_hash(&self, compressed_hash: &str) -> Result<usize> {
+        super::history_staging::mark_staged_history_ingested_by_hash(self, compressed_hash)
+    }
+    fn mark_staged_history_ingested_by_key(&self, key: &StagedHistoryKey) -> Result<bool> {
+        super::history_staging::mark_staged_history_ingested_by_key(self, key)
+    }
+    fn list_pending_staged_history_chunks(&self) -> Result<Vec<StagedHistoryChunk>> {
+        super::history_staging::list_pending_staged_history_chunks(self)
+    }
+    fn list_pending_staged_history_notifications(
+        &self,
+        created_before: i64,
+    ) -> Result<Vec<StagedHistoryNotification>> {
+        super::history_staging::list_pending_staged_history_notifications(self, created_before)
+    }
+    fn clear_account_data(&self) -> Result<()> {
+        super::store::clear_account_data(self)
+    }
+}

@@ -1,0 +1,167 @@
+use rusqlite::Transaction;
+
+use crate::storage::Result;
+
+pub(super) fn migrate_v10_to_v11(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_starred
+             ON messages (starred, timestamp DESC)
+             WHERE starred = 1;",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v11_to_v12(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS message_secrets (
+             chat_id    TEXT NOT NULL,
+             message_id TEXT NOT NULL,
+             secret     BLOB NOT NULL,
+             PRIMARY KEY (chat_id, message_id)
+         );",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v11_to_v12_chat_and_message_meta(tx: &Transaction<'_>) -> Result<()> {
+    let has_chat_column = |name: &str| -> Result<bool> {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name = ?1)",
+            [name],
+            |row| row.get(0),
+        )?)
+    };
+    if !has_chat_column("ephemeral_expiration")? {
+        tx.execute_batch(
+            "ALTER TABLE chats ADD COLUMN ephemeral_expiration INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if !has_chat_column("pinned_message_id")? {
+        tx.execute_batch("ALTER TABLE chats ADD COLUMN pinned_message_id TEXT;")?;
+    }
+    if !has_chat_column("pinned_until")? {
+        tx.execute_batch("ALTER TABLE chats ADD COLUMN pinned_until INTEGER;")?;
+    }
+    let has_message_column = |name: &str| -> Result<bool> {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = ?1)",
+            [name],
+            |row| row.get(0),
+        )?)
+    };
+    if !has_message_column("view_once")? {
+        tx.execute_batch(
+            "ALTER TABLE messages ADD COLUMN view_once INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if !has_message_column("view_once_opened")? {
+        tx.execute_batch(
+            "ALTER TABLE messages ADD COLUMN view_once_opened INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if !has_message_column("kept")? {
+        tx.execute_batch("ALTER TABLE messages ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !has_message_column("ephemeral_expiration")? {
+        tx.execute_batch(
+            "ALTER TABLE messages ADD COLUMN ephemeral_expiration INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if !has_message_column("link_preview_json")? {
+        tx.execute_batch("ALTER TABLE messages ADD COLUMN link_preview_json TEXT;")?;
+    }
+    Ok(())
+}
+
+pub(super) fn migrate_v13_to_v14_message_receipts(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS message_receipts (
+             chat_id      TEXT NOT NULL,
+             message_id   TEXT NOT NULL,
+             user_id      TEXT NOT NULL,
+             delivered_at INTEGER,
+             read_at      INTEGER,
+             played_at    INTEGER,
+             PRIMARY KEY (chat_id, message_id, user_id),
+             FOREIGN KEY (chat_id, message_id) REFERENCES messages (chat_id, id) ON DELETE CASCADE
+         );",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v14_to_v15_favorites_labels_lock(tx: &Transaction<'_>) -> Result<()> {
+    let has_chat_column = |name: &str| -> Result<bool> {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name = ?1)",
+            [name],
+            |row| row.get(0),
+        )?)
+    };
+    if !has_chat_column("is_favorite")? {
+        tx.execute_batch(
+            "ALTER TABLE chats ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if !has_chat_column("is_locked")? {
+        tx.execute_batch("ALTER TABLE chats ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS labels (
+             id          TEXT PRIMARY KEY NOT NULL,
+             name        TEXT NOT NULL,
+             color       INTEGER NOT NULL DEFAULT 0,
+             order_index INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS chat_labels (
+             chat_id  TEXT NOT NULL,
+             label_id TEXT NOT NULL,
+             PRIMARY KEY (chat_id, label_id)
+         );
+         CREATE INDEX IF NOT EXISTS chat_labels_by_label ON chat_labels (label_id);",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v15_to_v16_status_tables(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS status_items (
+             id           TEXT PRIMARY KEY NOT NULL,
+             author_id    TEXT NOT NULL,
+             author_name  TEXT NOT NULL,
+             wire_author  TEXT,
+             outgoing     INTEGER NOT NULL DEFAULT 0,
+             timestamp    INTEGER NOT NULL,
+             content_json TEXT NOT NULL,
+             viewed       INTEGER NOT NULL DEFAULT 0,
+             raw_proto    BLOB
+         );
+         CREATE INDEX IF NOT EXISTS status_items_author_ts
+             ON status_items (author_id, timestamp);
+         CREATE TABLE IF NOT EXISTS status_mutes (
+             user_id TEXT PRIMARY KEY NOT NULL,
+             muted   INTEGER NOT NULL DEFAULT 1
+         );",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v16_to_v17_call_logs(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS call_logs (
+             call_id           TEXT PRIMARY KEY NOT NULL,
+             peer_id           TEXT NOT NULL,
+             peer_name         TEXT NOT NULL,
+             chat_id           TEXT,
+             direction         TEXT NOT NULL,
+             is_video          INTEGER NOT NULL DEFAULT 0,
+             is_group          INTEGER NOT NULL DEFAULT 0,
+             outcome           TEXT NOT NULL,
+             started_at        INTEGER NOT NULL,
+             duration_secs     INTEGER,
+             participants_json TEXT NOT NULL DEFAULT '[]'
+         );
+         CREATE INDEX IF NOT EXISTS call_logs_started_at
+             ON call_logs (started_at DESC);",
+    )?;
+    Ok(())
+}

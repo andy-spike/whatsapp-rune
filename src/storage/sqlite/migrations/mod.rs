@@ -1,0 +1,204 @@
+mod steps_early;
+mod steps_late;
+
+#[cfg(test)]
+mod tests_early;
+#[cfg(test)]
+mod tests_late;
+
+use rusqlite::{Connection, Transaction};
+
+use super::schema::{SCHEMA_V1, SCHEMA_VERSION};
+use crate::storage::{Result, StorageError};
+
+pub(super) fn check_version(conn: &Connection) -> Result<u32> {
+    let found: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if found > SCHEMA_VERSION {
+        return Err(StorageError::UnsupportedSchema {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    Ok(found)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MigrationStep {
+    AddForwardedColumn,
+    RepairV1Data,
+    AddLidMap,
+    PendingMutations,
+    HistoryStaging,
+    PartialIndexes,
+    LastSender,
+    LastMedia,
+    Mentions,
+    StarredIndex,
+    MessageSecrets,
+    ChatMessageMeta,
+    MessageReceipts,
+    FavoritesLabelsLock,
+    StatusTables,
+    CallLogs,
+}
+
+const ALL_STEPS: &[MigrationStep] = &[
+    MigrationStep::AddForwardedColumn,
+    MigrationStep::RepairV1Data,
+    MigrationStep::AddLidMap,
+    MigrationStep::PendingMutations,
+    MigrationStep::HistoryStaging,
+    MigrationStep::PartialIndexes,
+    MigrationStep::LastSender,
+    MigrationStep::LastMedia,
+    MigrationStep::Mentions,
+    MigrationStep::StarredIndex,
+    MigrationStep::MessageSecrets,
+    MigrationStep::ChatMessageMeta,
+    MigrationStep::MessageReceipts,
+    MigrationStep::FavoritesLabelsLock,
+    MigrationStep::StatusTables,
+    MigrationStep::CallLogs,
+];
+
+impl MigrationStep {
+    fn threshold(self) -> u32 {
+        match self {
+            Self::AddForwardedColumn => 3,
+            Self::RepairV1Data => 2,
+            Self::AddLidMap => 4,
+            Self::PendingMutations => 5,
+            Self::HistoryStaging => 6,
+            Self::PartialIndexes => 7,
+            Self::LastSender => 8,
+            Self::LastMedia => 9,
+            Self::Mentions => 10,
+            Self::StarredIndex => 11,
+            Self::MessageSecrets => 12,
+            Self::ChatMessageMeta => 13,
+            Self::MessageReceipts => 14,
+            Self::FavoritesLabelsLock => 15,
+            Self::StatusTables => 16,
+            Self::CallLogs => 17,
+        }
+    }
+
+    fn run(self, tx: &Transaction<'_>) -> Result<()> {
+        match self {
+            Self::AddForwardedColumn => steps_early::migrate_v2_to_v3(tx),
+            Self::RepairV1Data => steps_early::migrate_v1_to_v2(tx),
+            Self::AddLidMap => steps_early::migrate_v3_to_v4(tx),
+            Self::PendingMutations => steps_early::migrate_v4_to_v5(tx),
+            Self::HistoryStaging => steps_early::migrate_v5_to_v6(tx),
+            Self::PartialIndexes => steps_early::migrate_v6_to_v7(tx),
+            Self::LastSender => steps_early::migrate_v7_to_v8(tx),
+            Self::LastMedia => steps_early::migrate_v8_to_v9(tx),
+            Self::Mentions => steps_early::migrate_v9_to_v10(tx),
+            Self::StarredIndex => steps_late::migrate_v10_to_v11(tx),
+            Self::MessageSecrets => steps_late::migrate_v11_to_v12(tx),
+            Self::ChatMessageMeta => steps_late::migrate_v11_to_v12_chat_and_message_meta(tx),
+            Self::MessageReceipts => steps_late::migrate_v13_to_v14_message_receipts(tx),
+            Self::FavoritesLabelsLock => {
+                steps_late::migrate_v14_to_v15_favorites_labels_lock(tx)
+            }
+            Self::StatusTables => steps_late::migrate_v15_to_v16_status_tables(tx),
+            Self::CallLogs => steps_late::migrate_v16_to_v17_call_logs(tx),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MigrationState {
+    Detecting,
+    Bootstrapping,
+    Upgrading { version: u32, step: MigrationStep },
+    Stamping,
+    Complete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MigrationEvent {
+    Detected(u32),
+    Bootstrapped,
+    StepFinished,
+    Stamped,
+}
+
+fn first_step(version: u32) -> Option<MigrationStep> {
+    ALL_STEPS
+        .iter()
+        .copied()
+        .find(|step| version < step.threshold())
+}
+
+fn next_step(version: u32, current: MigrationStep) -> Option<MigrationStep> {
+    let index = ALL_STEPS.iter().position(|&step| step == current)?;
+    ALL_STEPS
+        .get(index + 1..)?
+        .iter()
+        .copied()
+        .find(|step| version < step.threshold())
+}
+
+pub(super) fn transition(
+    state: MigrationState,
+    event: MigrationEvent,
+) -> Result<MigrationState> {
+    match (state, event) {
+        (MigrationState::Detecting, MigrationEvent::Detected(version)) => {
+            if version > SCHEMA_VERSION {
+                return Err(StorageError::UnsupportedSchema {
+                    found: version,
+                    supported: SCHEMA_VERSION,
+                });
+            }
+            if version == 0 {
+                return Ok(MigrationState::Bootstrapping);
+            }
+            match first_step(version) {
+                Some(step) => Ok(MigrationState::Upgrading { version, step }),
+                None => Ok(MigrationState::Complete),
+            }
+        }
+        (MigrationState::Bootstrapping, MigrationEvent::Bootstrapped) => {
+            Ok(MigrationState::Complete)
+        }
+        (MigrationState::Upgrading { version, step }, MigrationEvent::StepFinished) => {
+            match next_step(version, step) {
+                Some(step) => Ok(MigrationState::Upgrading { version, step }),
+                None => Ok(MigrationState::Stamping),
+            }
+        }
+        (MigrationState::Stamping, MigrationEvent::Stamped) => Ok(MigrationState::Complete),
+        (state, event) => Err(StorageError::Corrupt(format!(
+            "invalid migration transition {state:?} with {event:?}"
+        ))),
+    }
+}
+
+pub(super) fn run(tx: &Transaction<'_>) -> Result<()> {
+    let mut state = MigrationState::Detecting;
+    loop {
+        state = match state {
+            MigrationState::Detecting => {
+                let version = check_version(tx)?;
+                transition(state, MigrationEvent::Detected(version))?
+            }
+            MigrationState::Bootstrapping => {
+                tx.execute_batch(SCHEMA_V1)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                transition(state, MigrationEvent::Bootstrapped)?
+            }
+            MigrationState::Upgrading { step, .. } => {
+                step.run(tx)?;
+                transition(state, MigrationEvent::StepFinished)?
+            }
+            MigrationState::Stamping => {
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                transition(state, MigrationEvent::Stamped)?
+            }
+            MigrationState::Complete => break,
+        };
+    }
+    Ok(())
+}

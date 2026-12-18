@@ -1,0 +1,449 @@
+use super::*;
+
+pub struct Attachment {
+    pub chat: ChatId,
+    pub path: PathBuf,
+    pub kind: OutgoingMediaKind,
+    pub caption: Option<String>,
+    pub reply_to: Option<MessageId>,
+    pub reply_chat: Option<ChatId>,
+    pub voice: Option<(u32, Vec<u8>)>,
+    pub view_once: bool,
+    pub hd: bool,
+    pub gif_playback: bool,
+}
+pub async fn validate_attachment(path: &Path, kind: OutgoingMediaKind) -> Result<(u64, &'static str), &'static str> {
+    let size = match tokio::fs::metadata(path).await {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => meta.len(),
+        _ => return Err("Could not read the file"),
+    };
+    if size > MAX_UPLOAD_BYTES {
+        return Err("Files larger than 2 GB cannot be sent");
+    }
+    let mime = mime_for(path, kind);
+    if kind == OutgoingMediaKind::Sticker && mime != "image/webp" {
+        return Err("Stickers must be WebP images");
+    }
+    Ok((size, mime))
+}
+pub fn build_attachment_kind(
+    kind: OutgoingMediaKind,
+    media: MediaMeta,
+    file_name: String,
+    caption: Option<String>,
+    voice: Option<(u32, Vec<u8>)>,
+    gif_playback: bool,
+) -> MessageKind {
+    let caption = caption.filter(|c| !c.trim().is_empty());
+    match kind {
+        OutgoingMediaKind::Image => MessageKind::Image { media, caption },
+        OutgoingMediaKind::Video => MessageKind::Video {
+            media,
+            caption,
+            duration_secs: None,
+            gif_playback,
+        },
+        OutgoingMediaKind::Audio => {
+            let ptt = voice.is_some();
+            let (duration_secs, waveform) = voice.unzip();
+            MessageKind::Audio {
+                media,
+                duration_secs,
+                ptt,
+                waveform: waveform.unwrap_or_default(),
+            }
+        }
+        OutgoingMediaKind::Document => MessageKind::Document {
+            media,
+            file_name,
+            caption,
+        },
+        OutgoingMediaKind::Sticker => MessageKind::Sticker { media, sound: None },
+    }
+}
+pub async fn attachment(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    attachment: Attachment,
+) -> Option<Delivery> {
+    let Attachment {
+        chat,
+        path,
+        kind,
+        caption,
+        reply_to,
+        reply_chat,
+        voice,
+        view_once,
+        hd,
+        gif_playback,
+    } = attachment;
+    let (mut size, mut mime) = match validate_attachment(&path, kind).await {
+        Ok(info) => info,
+        Err(message) => {
+            core.error(Some(chat), message);
+            return None;
+        }
+    };
+    let file_name = path
+        .file_name()
+        .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
+
+    let mut item = pending(
+        &core,
+        &chat,
+        MessageKind::System(String::new()),
+        reply_to.as_ref(),
+        reply_chat.as_ref(),
+    );
+    let prepared = if kind == OutgoingMediaKind::Image {
+        process_outgoing_image(&path, hd)
+    } else {
+        None
+    };
+    let mut extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_owned();
+    if prepared.as_ref().is_some_and(|image| image.encoded.is_some()) {
+        extension = "jpg".to_owned();
+        mime = "image/jpeg";
+    }
+    let cached = core.media_path(&chat, &item.id, &extension);
+    let copied = tokio::fs::create_dir_all(&core.media_dir).await.is_ok()
+        && match prepared.as_ref().and_then(|image| image.encoded.as_ref()) {
+            Some(bytes) => tokio::fs::write(&cached, bytes).await.is_ok(),
+            None => tokio::fs::copy(&path, &cached).await.is_ok(),
+        };
+    if let Some(prepared) = &prepared
+        && prepared.encoded.is_some()
+        && copied
+        && let Ok(metadata) = tokio::fs::metadata(&cached).await
+    {
+        size = metadata.len();
+    }
+    let mut dimensions = prepared.as_ref().map(|image| (image.width, image.height));
+    if dimensions.is_none()
+        && matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Sticker)
+    {
+        dimensions = image_dimensions(&path);
+    }
+    if dimensions.is_none() && matches!(kind, OutgoingMediaKind::Image) {
+        dimensions = read_head(&path).await.and_then(|bytes| image_size(&bytes));
+    }
+    let mut thumbnail_path = None;
+    if copied
+        && let Some(thumbnail) = prepared.as_ref().map(|image| image.thumbnail.as_slice())
+    {
+        let thumb_path = cached.with_extension("thumb.jpg");
+        if tokio::fs::write(&thumb_path, thumbnail).await.is_ok() {
+            thumbnail_path = Some(thumb_path);
+        }
+    }
+    if copied && is_app_temp_file(&core, &path) {
+        let _ = tokio::fs::remove_file(&path).await;
+    }
+    let media = MediaMeta {
+        mime_type: mime.to_owned(),
+        size_bytes: Some(size),
+        width: dimensions.map(|d| d.0),
+        height: dimensions.map(|d| d.1),
+        local_path: Some(if copied { cached } else { path }),
+        thumbnail_path,
+        status: MediaStatus::Ready,
+        ..MediaMeta::default()
+    };
+    item.kind = build_attachment_kind(kind, media, file_name, caption, voice, gif_playback);
+    item.view_once = view_once && matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video);
+    let saved_chat = record(&core, &item, None)?;
+    item.chat_id = saved_chat;
+    if matches!(item.kind, MessageKind::Sticker { .. }) {
+        record_sent_sticker(&core, &item);
+    }
+    upload(&core, client.as_deref(), &item).await
+}
+pub fn record_sent_sticker(core: &Core, item: &MessageItem) {
+    let MessageKind::Sticker { media, .. } = &item.kind else {
+        return;
+    };
+    let Some(path) = media.local_path.as_deref() else {
+        return;
+    };
+    let timestamp = item.timestamp;
+    let (width, height) = (media.width, media.height);
+    let path = path.to_path_buf();
+    core.update_sticker_catalog(|catalog| {
+        catalog.record_sent_file(&path, timestamp, width, height)
+    });
+}
+pub fn image_thumbnail(media: &MediaMeta) -> Option<Vec<u8>> {
+    if let Some(path) = media.thumbnail_path.as_deref()
+        && let Ok(bytes) = std::fs::read(path)
+        && !bytes.is_empty()
+    {
+        return Some(bytes);
+    }
+    let path = media.local_path.as_deref()?;
+    generate_jpeg_thumbnail(path, THUMBNAIL_MAX_SIDE)
+}
+pub async fn read_head(path: &std::path::Path) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let file = tokio::fs::File::open(path).await.ok()?;
+    let mut head = Vec::with_capacity(256 * 1024);
+    file.take(256 * 1024).read_to_end(&mut head).await.ok()?;
+    Some(head)
+}
+pub fn is_app_temp_file(core: &Core, path: &std::path::Path) -> bool {
+    let Some(cache_root) = core.media_dir.parent() else {
+        return false;
+    };
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let in_paste = path.parent() == Some(cache_root.join("paste").as_path());
+    let recorded = path.parent() == Some(cache_root) && name.starts_with("tmp-");
+    in_paste || recorded
+}
+pub async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) -> Option<Delivery> {
+    let chat = core.resolve_merged(&item.chat_id);
+    let mut phase = UploadPhase::Preparing;
+    let prepared = async {
+        let client = client.ok_or(NOT_CONNECTED)?;
+        let media = item.kind.media().ok_or("Nothing to upload")?;
+        let path = media.local_path.as_ref().ok_or("The file is gone")?;
+        let bytes = tokio::fs::read(path)
+            .await
+            .map_err(|_| "Could not read the file")?;
+        let media_type = match item.kind {
+            MessageKind::Image { .. } => MediaType::Image,
+            MessageKind::Video { .. } => MediaType::Video,
+            MessageKind::Audio { ptt: true, .. } => MediaType::Ptt,
+            MessageKind::Audio { .. } => MediaType::Audio,
+            MessageKind::Sticker { .. } => MediaType::Sticker,
+            _ => MediaType::Document,
+        };
+        Ok::<_, String>((client, bytes, media_type))
+    }
+    .await;
+    let uploaded = match prepared {
+        Ok((client, bytes, media_type)) => {
+            let (next, _) = step_upload(phase, UploadEvent::UploadStarted);
+            phase = next;
+            match tokio::time::timeout(
+                UPLOAD_TIMEOUT,
+                client.upload(bytes, media_type, UploadOptions::new()),
+            )
+            .await
+            {
+                Ok(Ok(uploaded)) => {
+                    let (next, _) = step_upload(phase, UploadEvent::UploadSucceeded);
+                    phase = next;
+                    Ok(uploaded)
+                }
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err("Upload timed out".to_owned()),
+            }
+        }
+        Err(error) => Err(error),
+    };
+    let uploaded = match uploaded {
+        Ok(uploaded) => uploaded,
+        Err(error) => {
+            let (_, effects) = step_upload(phase, UploadEvent::UploadFailed { error });
+            report_upload_failure(core, &chat, &item.id, effects);
+            return None;
+        }
+    };
+    let context = reply_context(
+        core,
+        &chat,
+        item.reply_to.as_ref().map(|q| &q.message_id),
+        item.reply_to
+            .as_ref()
+            .and_then(|q| q.remote_jid.as_ref()),
+    );
+    let built = media_message(&item.kind, uploaded, context)
+        .ok_or_else(|| "Nothing to upload".to_owned())
+        .map(|inner| wrap_view_once(inner, item.view_once));
+    match built {
+        Ok(message) => {
+            let (_, effects) = step_upload(phase, UploadEvent::Built);
+            if effects
+                .iter()
+                .any(|effect| matches!(effect, UploadEffect::RawReady))
+            {
+                core.checked(core.store.set_raw_message(
+                    &chat,
+                    &item.id,
+                    &message.encode_to_vec(),
+                ));
+                Some(Delivery {
+                    chat,
+                    id: item.id.clone(),
+                    message,
+                })
+            } else {
+                None
+            }
+        }
+        Err(error) => {
+            let (_, effects) = step_upload(phase, UploadEvent::BuildFailed { error });
+            report_upload_failure(core, &chat, &item.id, effects);
+            None
+        }
+    }
+}
+
+fn report_upload_failure(
+    core: &Core,
+    chat: &ChatId,
+    id: &MessageId,
+    effects: Vec<UploadEffect>,
+) {
+    for effect in effects {
+        if let UploadEffect::ReportFailure { error } = effect {
+            fail(core, chat, id, &error);
+        }
+    }
+}
+pub fn wrap_view_once(mut inner: wa::Message, view_once: bool) -> wa::Message {
+    if !view_once {
+        return inner;
+    }
+    if let Some(image) = inner.image_message.as_option_mut() {
+        image.view_once = Some(true);
+    } else if let Some(video) = inner.video_message.as_option_mut() {
+        video.view_once = Some(true);
+    } else if let Some(audio) = inner.audio_message.as_option_mut() {
+        audio.view_once = Some(true);
+    }
+    let mut wrapper = wa::message::FutureProofMessage::default();
+    wrapper.message = MessageField::some(inner);
+    let mut outer = wa::Message::default();
+    outer.view_once_message_v2 = MessageField::some(wrapper);
+    outer
+}
+pub struct UploadFields {
+    pub url: String,
+    pub direct_path: String,
+    pub media_key: [u8; 32],
+    pub file_enc_sha256: [u8; 32],
+    pub file_sha256: [u8; 32],
+    pub file_length: u64,
+    pub media_key_timestamp: i64,
+    pub streaming_sidecar: Option<Vec<u8>>,
+}
+impl From<UploadResponse> for UploadFields {
+    fn from(up: UploadResponse) -> Self {
+        Self {
+            url: up.url,
+            direct_path: up.direct_path,
+            media_key: up.media_key,
+            file_enc_sha256: up.file_enc_sha256,
+            file_sha256: up.file_sha256,
+            file_length: up.file_length,
+            media_key_timestamp: up.media_key_timestamp,
+            streaming_sidecar: up.streaming_sidecar,
+        }
+    }
+}
+pub fn media_message(
+    kind: &MessageKind,
+    up: UploadResponse,
+    context: Option<wa::ContextInfo>,
+) -> Option<wa::Message> {
+    media_message_fields(kind, up.into(), context)
+}
+pub fn media_message_fields(
+    kind: &MessageKind,
+    up: UploadFields,
+    context: Option<wa::ContextInfo>,
+) -> Option<wa::Message> {
+    let context = context.map_or_else(MessageField::none, MessageField::some);
+    let mut message = wa::Message::default();
+    macro_rules! upload_fields {
+        ($target:ident) => {
+            $target.url = Some(up.url);
+            $target.direct_path = Some(up.direct_path);
+            $target.media_key = Some(up.media_key.to_vec());
+            $target.file_enc_sha256 = Some(up.file_enc_sha256.to_vec());
+            $target.file_sha256 = Some(up.file_sha256.to_vec());
+            $target.file_length = Some(up.file_length);
+            $target.media_key_timestamp = Some(up.media_key_timestamp);
+            $target.context_info = context;
+        };
+    }
+    match kind {
+        MessageKind::Image { media, caption } => {
+            let mut image = wa::message::ImageMessage::default();
+            upload_fields!(image);
+            image.mimetype = Some(media.mime_type.clone());
+            image.caption = caption.clone();
+            image.width = media.width;
+            image.height = media.height;
+            image.jpeg_thumbnail = image_thumbnail(media);
+            message.image_message = MessageField::some(image);
+        }
+        MessageKind::Video {
+            media,
+            caption,
+            duration_secs,
+            gif_playback,
+        } => {
+            let mut video = wa::message::VideoMessage::default();
+            upload_fields!(video);
+            video.mimetype = Some(media.mime_type.clone());
+            video.caption = caption.clone();
+            video.seconds = *duration_secs;
+            video.gif_playback = gif_playback.then_some(true);
+            video.streaming_sidecar = up.streaming_sidecar;
+            message.video_message = MessageField::some(video);
+        }
+        MessageKind::Audio {
+            media,
+            duration_secs,
+            ptt,
+            waveform,
+        } => {
+            let mut audio = wa::message::AudioMessage::default();
+            upload_fields!(audio);
+            audio.mimetype = Some(media.mime_type.clone());
+            audio.seconds = *duration_secs;
+            audio.ptt = Some(*ptt);
+            if !waveform.is_empty() {
+                audio.waveform = Some(waveform.clone());
+            }
+            audio.streaming_sidecar = up.streaming_sidecar;
+            message.audio_message = MessageField::some(audio);
+        }
+        MessageKind::Document {
+            media,
+            file_name,
+            caption,
+        } => {
+            let mut document = wa::message::DocumentMessage::default();
+            upload_fields!(document);
+            document.mimetype = Some(media.mime_type.clone());
+            document.file_name = Some(file_name.clone());
+            document.title = Some(file_name.clone());
+            document.caption = caption.clone();
+            message.document_message = MessageField::some(document);
+        }
+        MessageKind::Sticker { media, .. } => {
+            let mut sticker = wa::message::StickerMessage::default();
+            upload_fields!(sticker);
+            sticker.mimetype = Some(media.mime_type.clone());
+            sticker.width = media.width;
+            sticker.height = media.height;
+            message.sticker_message = MessageField::some(sticker);
+        }
+        MessageKind::Text(_)
+        | MessageKind::Poll { .. }
+        | MessageKind::Event { .. }
+        | MessageKind::Location { .. }
+        | MessageKind::ContactCard { .. }
+        | MessageKind::GroupInvite { .. }
+        | MessageKind::System(_)
+        | MessageKind::Unavailable => return None,
+    }
+    Some(message)
+}

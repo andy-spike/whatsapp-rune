@@ -1,0 +1,415 @@
+#![allow(unused_imports)]
+use std::path::Path;
+
+use crate::bridge;
+use crate::domain::*;
+use crate::storage::*;
+
+use super::store::{Data, MemStore};
+
+fn earliest_opt(existing: Option<i64>, next: Option<i64>) -> Option<i64> {
+    match (existing, next) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+impl MemStore {
+    pub(crate) fn merge_chat_atomic_impl(
+        &self,
+        from: &ChatId,
+        into: &ChatId,
+    ) -> Result<Option<(ChatSummary, bool)>> {
+        let mut data = self.data();
+        let Some(old) = data.chats.remove(from) else {
+            return Ok(None);
+        };
+        for mutation in &mut data.pending_mutations {
+            if &mutation.chat_id == from {
+                mutation.chat_id = into.clone();
+            }
+            if mutation.author_id.as_str() == from.as_str() {
+                mutation.author_id = UserId::new(into.as_str());
+            }
+        }
+        let moved_labels = data.chat_labels.remove(from).unwrap_or_default();
+        let target_labels = data.chat_labels.entry(into.clone()).or_default();
+        for label in moved_labels {
+            if !target_labels.contains(&label) {
+                target_labels.push(label);
+            }
+        }
+        target_labels.sort();
+        let moved_secrets: Vec<(MessageId, Vec<u8>)> = data
+            .message_secrets
+            .iter()
+            .filter(|((c, _), _)| c == from)
+            .map(|((_, id), secret)| (id.clone(), secret.clone()))
+            .collect();
+        data.message_secrets.retain(|(c, _), _| c != from);
+        for (id, secret) in moved_secrets {
+            data.message_secrets.insert((into.clone(), id), secret);
+        }
+        let keys: Vec<(ChatId, MessageId)> = data
+            .messages
+            .keys()
+            .filter(|(c, _)| c == from)
+            .cloned()
+            .collect();
+        let mut moved_any = false;
+        let mut dup_unread: u32 = 0;
+        for key in keys {
+            if let Some(mut msg) = data.messages.remove(&key) {
+                let raw = data.raw.remove(&key);
+                let wire = data.wire_senders.remove(&key);
+                msg.chat_id = into.clone();
+                if msg.sender_id.as_str() == from.as_str() {
+                    msg.sender_id = UserId::new(into.as_str());
+                }
+                for reaction in &mut msg.reactions {
+                    if reaction.sender_id.as_str() == from.as_str() {
+                        reaction.sender_id = UserId::new(into.as_str());
+                    }
+                }
+                let target_key = (into.clone(), msg.id.clone());
+                let target_has_wire = data.wire_senders.contains_key(&target_key);
+                let mut replace_raw = None;
+                let mut replace_wire = None;
+                if let Some(existing) = data.messages.get_mut(&target_key) {
+                    if !msg.outgoing && msg.receipt != ReceiptState::Read {
+                        dup_unread = dup_unread.saturating_add(1);
+                    }
+                    existing.starred |= msg.starred;
+                    existing.deleted |= msg.deleted;
+                    if msg.edited && !existing.edited && !existing.deleted {
+                        existing.kind = msg.kind;
+                        existing.edited = true;
+                        replace_raw = raw;
+                    }
+                    for reaction in msg.reactions {
+                        if !reaction.emoji.is_empty()
+                            && !existing
+                                .reactions
+                                .iter()
+                                .any(|r| r.sender_id == reaction.sender_id)
+                        {
+                            existing.reactions.push(reaction);
+                        }
+                    }
+                    existing.receipt = existing.receipt.advance(msg.receipt);
+                    if !target_has_wire {
+                        replace_wire = wire;
+                    }
+                } else {
+                    data.messages.insert(target_key.clone(), msg);
+                    moved_any = true;
+                    replace_raw = raw;
+                    replace_wire = wire;
+                }
+                if let Some(raw) = replace_raw {
+                    data.raw.insert(target_key.clone(), raw);
+                }
+                if let Some(wire) = replace_wire {
+                    data.wire_senders.insert(target_key, wire);
+                }
+            }
+        }
+        let receipt_keys: Vec<_> = data
+            .receipts
+            .keys()
+            .filter(|(chat, _, _)| chat == from)
+            .cloned()
+            .collect();
+        for key in receipt_keys {
+            let Some(entry) = data.receipts.remove(&key) else {
+                continue;
+            };
+            let target_key = (into.clone(), key.1.clone(), key.2.clone());
+            if let Some(existing) = data.receipts.get_mut(&target_key) {
+                existing.delivered_at = earliest_opt(existing.delivered_at, entry.delivered_at);
+                existing.read_at = earliest_opt(existing.read_at, entry.read_at);
+                existing.played_at = earliest_opt(existing.played_at, entry.played_at);
+            } else {
+                data.receipts.insert(target_key, entry);
+            }
+        }
+        let merged = match data.chats.get(into).cloned() {
+            Some(mut chat) => {
+                if old.last_message_ts > chat.last_message_ts {
+                    chat.last_message_ts = old.last_message_ts;
+                    chat.last_message_preview = old.last_message_preview.clone();
+                    chat.last_message_outgoing = old.last_message_outgoing;
+                    chat.last_receipt = old.last_receipt;
+                }
+                chat.pinned |= old.pinned;
+                chat.muted_until = match (chat.muted_until, old.muted_until) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                if chat.avatar_path.is_none() {
+                    chat.avatar_path = old.avatar_path.clone();
+                }
+                if chat.ephemeral_expiration == 0 {
+                    chat.ephemeral_expiration = old.ephemeral_expiration;
+                }
+                if chat.pinned_message_id.is_none() {
+                    chat.pinned_message_id = old.pinned_message_id.clone();
+                    chat.pinned_until = old.pinned_until;
+                }
+                chat.favorite |= old.favorite;
+                chat.locked |= old.locked;
+                chat.unread_count = chat
+                    .unread_count
+                    .saturating_add(old.unread_count.saturating_sub(dup_unread));
+                chat
+            }
+            None => ChatSummary {
+                id: into.clone(),
+                ..old
+            },
+        };
+        let mut merged = merged;
+        merged.label_ids = data.chat_labels.get(into).cloned().unwrap_or_default();
+        data.chats.insert(into.clone(), merged.clone());
+        Ok(Some((merged, moved_any)))
+    }
+
+    pub(crate) fn clear_messages_before_impl(
+        &self,
+        chat: &ChatId,
+        up_to_ts: i64,
+        delete_starred: bool,
+    ) -> Result<usize> {
+        let mut data = self.data();
+        let before = data.messages.len();
+        let mut removed_ids = Vec::new();
+        data.messages.retain(|(c, id), m| {
+            let remove = c == chat && m.timestamp <= up_to_ts && (delete_starred || !m.starred);
+            if remove {
+                removed_ids.push(id.clone());
+            }
+            !remove
+        });
+        data.receipts
+            .retain(|(c, id, _), _| !(c == chat && removed_ids.contains(id)));
+        Ok(before - data.messages.len())
+    }
+
+    pub(crate) fn list_messages_around_impl(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        limit: usize,
+    ) -> Result<Vec<MessageItem>> {
+        let mut list: Vec<MessageItem> = self
+            .data()
+            .messages
+            .values()
+            .filter(|m| &m.chat_id == chat)
+            .cloned()
+            .collect();
+        list.sort_by_key(MessageItem::cursor);
+        let Some(pos) = list.iter().position(|m| &m.id == id) else {
+            return Ok(Vec::new());
+        };
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let half = (limit - 1) / 2;
+        let newer_avail = list.len().saturating_sub(pos + 1);
+        let take_older = pos.min(half.max((limit - 1).saturating_sub(newer_avail)));
+        let start = pos - take_older;
+        let end = (start + limit).min(list.len());
+        Ok(list[start..end].to_vec())
+    }
+
+    pub(crate) fn record_message_receipt_impl(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        user: &UserId,
+        receipt: ReceiptState,
+        played: bool,
+        at: i64,
+    ) -> Result<bool> {
+        let mut data = self.data();
+        if !data.messages.contains_key(&(chat.clone(), id.clone())) {
+            return Ok(false);
+        }
+        let wrote = matches!(receipt, ReceiptState::Delivered | ReceiptState::Read) || played;
+        if !wrote {
+            return Ok(false);
+        }
+        let key = (chat.clone(), id.clone(), user.clone());
+        let entry = data.receipts.entry(key).or_insert_with(|| MessageReceiptEntry {
+            user_id: user.clone(),
+            user_name: None,
+            delivered_at: None,
+            read_at: None,
+            played_at: None,
+        });
+        match receipt {
+            ReceiptState::Delivered => {
+                entry.delivered_at = earliest_opt(entry.delivered_at, Some(at));
+            }
+            ReceiptState::Read => {
+                entry.read_at = earliest_opt(entry.read_at, Some(at));
+            }
+            _ => {}
+        }
+        if played {
+            entry.played_at = earliest_opt(entry.played_at, Some(at));
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn search_messages_filtered_impl(
+        &self,
+        query: &str,
+        chat: Option<&ChatId>,
+        filter: Option<SearchMediaFilter>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let data = self.data();
+        let needle = query.trim().to_lowercase();
+        let mut list: Vec<MessageItem> = data
+            .messages
+            .values()
+            .filter(|m| !m.deleted)
+            .filter(|m| chat.is_none_or(|c| &m.chat_id == c))
+            .filter(|m| filter.is_none_or(|f| f.matches(m)))
+            .filter(|m| {
+                needle.is_empty()
+                    || m.kind
+                        .searchable_text()
+                        .unwrap_or_else(|| m.kind.preview())
+                        .to_lowercase()
+                        .contains(&needle)
+            })
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+        list.truncate(limit);
+        Ok(list
+            .into_iter()
+            .map(|m| SearchHit {
+                chat_title: data
+                    .chats
+                    .get(&m.chat_id)
+                    .map(|c| c.title.clone())
+                    .unwrap_or_else(|| m.chat_id.0.clone()),
+                chat_id: m.chat_id,
+                message_id: m.id,
+                sender_name: m.sender_name,
+                timestamp: m.timestamp,
+                snippet: m.kind.preview(),
+                highlights: Vec::new(),
+            })
+            .collect())
+    }
+
+    pub(crate) fn list_starred_messages_impl(
+        &self,
+        chat: Option<&ChatId>,
+        limit: usize,
+    ) -> Result<Vec<MessageItem>> {
+        let mut list: Vec<MessageItem> = self
+            .data()
+            .messages
+            .values()
+            .filter(|m| m.starred && !m.deleted && chat.is_none_or(|c| &m.chat_id == c))
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| {
+            b.timestamp
+                .cmp(&a.timestamp)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        list.truncate(limit);
+        Ok(list)
+    }
+
+    pub(crate) fn list_chat_gallery_impl(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut list: Vec<MessageItem> = self
+            .data()
+            .messages
+            .values()
+            .filter(|m| &m.chat_id == chat && !m.deleted)
+            .filter(|m| {
+                matches!(
+                    m.kind,
+                    MessageKind::Image { .. }
+                        | MessageKind::Video { .. }
+                        | MessageKind::Document { .. }
+                ) || m.link_preview.is_some()
+                    || !crate::domain::message_urls(m).is_empty()
+            })
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+        list.truncate(limit);
+        Ok(list)
+    }
+
+    pub(crate) fn list_active_statuses_impl(&self, since_ts: i64) -> Result<Vec<StatusItem>> {
+        let mut data = self.data();
+        let expired: Vec<MessageId> = data
+            .status_items
+            .iter()
+            .filter(|(_, item)| item.timestamp < since_ts)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired {
+            data.status_items.remove(&id);
+            data.status_raw.remove(&id);
+        }
+        let mut items: Vec<StatusItem> = data.status_items.values().cloned().collect();
+        items.sort_by(|a, b| {
+            a.author
+                .cmp(&b.author)
+                .then_with(|| a.timestamp.cmp(&b.timestamp))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(items)
+    }
+
+    pub(crate) fn update_status_media_impl(
+        &self,
+        id: &MessageId,
+        status: MediaStatus,
+        local_path: Option<&Path>,
+    ) -> Result<bool> {
+        let mut data = self.data();
+        let Some(item) = data.status_items.get_mut(id) else {
+            return Ok(false);
+        };
+        let Some(media) = item.content.media_mut() else {
+            return Ok(false);
+        };
+        media.status = status;
+        if let Some(path) = local_path {
+            media.local_path = Some(path.into());
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn clear_media_path_impl(&self, path: &Path) -> Result<usize> {
+        let mut count = 0;
+        for msg in self.data().messages.values_mut() {
+            if let Some(media) = msg.kind.media_mut()
+                && media.local_path.as_deref() == Some(path)
+            {
+                media.local_path = None;
+                media.status = MediaStatus::NotDownloaded;
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+}

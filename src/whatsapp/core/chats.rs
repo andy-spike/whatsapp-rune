@@ -1,0 +1,452 @@
+use super::*;
+
+impl Core {
+    pub fn delete_chat(&self, chat: &ChatId) -> bool {
+        let _guard = lock(&self.writes);
+        let removed = self.checked(self.store.delete_chat(chat)) == Some(true);
+        lock(&self.deleted_chats).insert(chat.clone());
+        lock(&self.deferred).remove(chat);
+        lock(&self.typing).remove(chat);
+        lock(&self.sending).retain(|_, c| c != chat);
+        lock(&self.ephemeral).remove_chat(chat);
+        lock(&self.pending_reads).remove(chat);
+        lock(&self.pending_unreads).remove(chat);
+        if removed {
+            self.remove_chat_comments(chat);
+        }
+        removed
+    }
+
+    pub fn contact(&self, id: &str) -> Option<ContactInfo> {
+        self.checked(self.store.get_contact(&UserId::new(id)))
+            .flatten()
+    }
+
+    pub fn get_chat(&self, id: &ChatId) -> Option<ChatSummary> {
+        self.checked(self.store.get_chat(id)).flatten()
+    }
+
+    pub fn get_message(&self, chat: &ChatId, id: &MessageId) -> Option<MessageItem> {
+        self.checked(self.store.get_message(chat, id)).flatten()
+    }
+
+    pub fn get_group(&self, id: &ChatId) -> Option<crate::domain::GroupInfo> {
+        self.checked(self.store.get_group(id)).flatten()
+    }
+
+    pub fn name_of(&self, user: &str) -> String {
+        self.contact(user)
+            .and_then(|c| c.name.or(c.push_name))
+            .unwrap_or_else(|| jid::fallback_name(user))
+    }
+
+    pub fn update_contact(&self, user: &str, name: Option<&str>, push_name: Option<&str>) {
+        let keep = |new: Option<&str>| new.filter(|s| !s.is_empty()).map(str::to_owned);
+        let (name, push_name) = (keep(name), keep(push_name));
+        if name.is_none() && push_name.is_none() {
+            return;
+        }
+        let id = UserId::new(user);
+        let old = self.contact(user);
+        let mut contact = old.clone().unwrap_or_else(|| ContactInfo {
+            id: id.clone(),
+            name: None,
+            push_name: None,
+            phone: jid::phone_of(user),
+            about: None,
+            avatar_path: None,
+        });
+        contact.name = name.or(contact.name);
+        contact.push_name = push_name.or(contact.push_name);
+        if old.as_ref() == Some(&contact) {
+            return;
+        }
+        if self.checked(self.store.upsert_contact(&contact)).is_some() {
+            self.rename_chat(&ChatId::new(user), &contact.display_name());
+        }
+    }
+
+    pub fn forget_contact_name(&self, user: &str) {
+        let Some(mut contact) = self.contact(user) else {
+            return;
+        };
+        if contact.name.take().is_none() {
+            return;
+        }
+        if self.checked(self.store.upsert_contact(&contact)).is_some() {
+            self.rename_chat(&ChatId::new(user), &contact.display_name());
+        }
+    }
+
+    pub fn move_number(&self, old: &ChatId, new: &ChatId) {
+        if old != new {
+            self.merge_chats(old, new);
+        }
+    }
+
+    pub fn rename_chat(&self, chat: &ChatId, title: &str) {
+        if title.is_empty() {
+            return;
+        }
+        self.update_chat(chat, |chat| {
+            if chat.title == title {
+                return false;
+            }
+            chat.title = title.to_owned();
+            chat.initials = jid::initials(title);
+            true
+        });
+    }
+
+    pub fn blank_chat(&self, id: &ChatId) -> ChatSummary {
+        let kind = jid::kind_of(id.as_str());
+        let (title, avatar_path) = match kind {
+            crate::domain::ChatKind::Group => (self.get_group(id).map(|g| g.subject), None),
+            crate::domain::ChatKind::Direct => {
+                let contact = self.contact(id.as_str());
+                (
+                    contact.as_ref().map(|c| c.display_name()),
+                    contact.and_then(|c| c.avatar_path),
+                )
+            }
+        };
+        let title = title.unwrap_or_else(|| jid::fallback_name(id.as_str()));
+        let mut chat = ChatSummary {
+            id: id.clone(),
+            kind,
+            initials: jid::initials(&title),
+            title,
+            avatar_path,
+            last_message_preview: String::new(),
+            last_sender: None,
+            last_media: None,
+            last_message_ts: 0,
+            last_message_outgoing: false,
+            last_receipt: None,
+            unread_count: 0,
+            pinned: false,
+            muted_until: None,
+            archived: false,
+            typing_users: Vec::new(),
+            ephemeral_expiration: 0,
+            pinned_message_id: None,
+            pinned_until: None,
+            favorite: false,
+            locked: false,
+            label_ids: Vec::new(),
+        };
+        if let Some(flags) = lock(&self.deferred).remove(id) {
+            flags.apply(&mut chat);
+        }
+        chat
+    }
+
+    pub fn add_joined_groups(&self, groups: Vec<(ChatId, Option<String>)>) -> usize {
+        let missing: Vec<(ChatId, Option<String>)> = groups
+            .into_iter()
+            .filter(|(id, _)| self.lacks_chat(id))
+            .collect();
+        let joined_at = if missing.len() <= RECENT_JOIN_LIMIT {
+            now()
+        } else {
+            0
+        };
+        missing
+            .into_iter()
+            .filter(|(id, subject)| self.add_joined_group(id, subject.clone(), joined_at))
+            .count()
+    }
+
+    pub fn add_joined_group(&self, id: &ChatId, subject: Option<String>, joined_at: i64) -> bool {
+        let _guard = lock(&self.writes);
+        if !self.lacks_chat(id) {
+            return false;
+        }
+        let mut chat = self.blank_chat(id);
+        if let Some(subject) = subject.filter(|s| !s.is_empty()) {
+            chat.initials = jid::initials(&subject);
+            chat.title = subject;
+        }
+        chat.last_message_ts = joined_at;
+        if self.checked(self.store.upsert_chat(&chat)).is_none() {
+            return false;
+        }
+        self.emit_chat(chat);
+        true
+    }
+
+    pub fn lacks_chat(&self, id: &ChatId) -> bool {
+        !lock(&self.deleted_chats).contains(id)
+            && matches!(self.checked(self.store.get_chat(id)), Some(None))
+    }
+
+    pub fn update_chat(&self, id: &ChatId, change: impl FnOnce(&mut ChatSummary) -> bool) {
+        let _guard = lock(&self.writes);
+        let Some(Some(mut chat)) = self.checked(self.store.get_chat(id)) else {
+            return;
+        };
+        if change(&mut chat) && self.checked(self.store.upsert_chat(&chat)).is_some() {
+            self.emit_chat(chat);
+        }
+    }
+
+    pub fn set_chat_ephemeral(&self, id: &ChatId, secs: u32) {
+        let mut updated = None;
+        {
+            let _guard = lock(&self.writes);
+            match self.checked(self.store.get_chat(id)) {
+                Some(Some(mut chat)) => {
+                    if chat.ephemeral_expiration != secs
+                        && self.checked(self.store.set_chat_ephemeral(id, secs)) == Some(true)
+                    {
+                        chat.ephemeral_expiration = secs;
+                        updated = Some(chat);
+                    }
+                }
+                Some(None) => {
+                    let mut chat = self.blank_chat(id);
+                    chat.ephemeral_expiration = secs;
+                    if self.checked(self.store.upsert_chat(&chat)).is_some() {
+                        updated = Some(chat);
+                    }
+                }
+                None => {}
+            }
+        }
+        if let Some(chat) = updated {
+            self.emit_chat(chat);
+        }
+    }
+
+    pub fn set_chat_pinned_message(
+        &self,
+        id: &ChatId,
+        message_id: Option<&MessageId>,
+        until: Option<i64>,
+    ) {
+        let mut updated = None;
+        {
+            let _guard = lock(&self.writes);
+            match self.checked(self.store.get_chat(id)) {
+                Some(Some(mut chat)) => {
+                    if (chat.pinned_message_id.as_ref() != message_id
+                        || chat.pinned_until != until)
+                        && self
+                            .checked(self.store.set_chat_pinned_message(id, message_id, until))
+                            == Some(true)
+                    {
+                        chat.pinned_message_id = message_id.cloned();
+                        chat.pinned_until = until;
+                        updated = Some(chat);
+                    }
+                }
+                Some(None) => {
+                    if let Some(message_id) = message_id {
+                        let mut chat = self.blank_chat(id);
+                        chat.pinned_message_id = Some(message_id.clone());
+                        chat.pinned_until = until;
+                        if self.checked(self.store.upsert_chat(&chat)).is_some() {
+                            updated = Some(chat);
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        if let Some(chat) = updated {
+            self.emit_chat(chat);
+        }
+    }
+
+    pub fn set_flags(&self, id: &ChatId, flags: ChatFlags) {
+        {
+            let _guard = lock(&self.writes);
+            if let Some(None) = self.checked(self.store.get_chat(id)) {
+                let mut deferred = lock(&self.deferred);
+                let entry = deferred.entry(id.clone()).or_default();
+                entry.pinned = flags.pinned.or(entry.pinned);
+                entry.muted_until = flags.muted_until.or(entry.muted_until);
+                entry.archived = flags.archived.or(entry.archived);
+                entry.favorite = flags.favorite.or(entry.favorite);
+                entry.locked = flags.locked.or(entry.locked);
+                return;
+            }
+        }
+        self.update_chat(id, |chat| {
+            flags.apply(chat);
+            true
+        });
+    }
+
+    pub fn set_chat_favorite(&self, id: &ChatId, favorite: bool) {
+        let mut updated = None;
+        {
+            let _guard = lock(&self.writes);
+            match self.checked(self.store.get_chat(id)) {
+                Some(Some(mut chat)) => {
+                    if chat.favorite != favorite
+                        && self.checked(self.store.set_chat_favorite(id, favorite)) == Some(true)
+                    {
+                        chat.favorite = favorite;
+                        updated = Some(chat);
+                    }
+                }
+                Some(None) => {
+                    let mut deferred = lock(&self.deferred);
+                    deferred.entry(id.clone()).or_default().favorite = Some(favorite);
+                }
+                None => {}
+            }
+        }
+        if let Some(chat) = updated {
+            self.emit_chat(chat);
+        }
+    }
+
+    pub fn set_chat_locked(&self, id: &ChatId, locked: bool) {
+        let mut updated = None;
+        {
+            let _guard = lock(&self.writes);
+            match self.checked(self.store.get_chat(id)) {
+                Some(Some(mut chat)) => {
+                    if chat.locked != locked
+                        && self.checked(self.store.set_chat_locked(id, locked)) == Some(true)
+                    {
+                        chat.locked = locked;
+                        updated = Some(chat);
+                    }
+                }
+                Some(None) => {
+                    let mut deferred = lock(&self.deferred);
+                    deferred.entry(id.clone()).or_default().locked = Some(locked);
+                }
+                None => {}
+            }
+        }
+        if let Some(chat) = updated {
+            self.emit_chat(chat);
+        }
+    }
+
+    pub fn refresh_chat(&self, id: &ChatId) {
+        if let Some(chat) = self.get_chat(id) {
+            self.emit_chat(chat);
+        }
+    }
+
+    pub fn refresh_all_chats(&self) {
+        let mut seen = HashSet::new();
+        let mut chats = Vec::new();
+        for filter in [
+            ChatFilter::All,
+            ChatFilter::Archived,
+            ChatFilter::Locked,
+        ] {
+            if let Some(list) = self.checked(self.store.list_chats(filter)) {
+                for chat in list {
+                    if seen.insert(chat.id.clone()) {
+                        chats.push(chat);
+                    }
+                }
+            }
+        }
+        for chat in chats {
+            self.emit_chat(chat);
+        }
+    }
+
+    pub fn labels(&self) -> Vec<ChatLabel> {
+        self.checked(self.store.list_labels())
+            .unwrap_or_default()
+    }
+
+    pub fn emit_labels(&self) {
+        self.emit(BackendEvent::LabelsLoaded(self.labels()));
+    }
+
+    pub fn typing_names(&self, chat: &ChatId) -> Vec<String> {
+        let mut names: Vec<String> = lock(&self.typing)
+            .get(chat)
+            .map(|users| users.values().cloned().collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    pub fn emit_chat(&self, mut chat: ChatSummary) {
+        chat.typing_users = self.typing_names(&chat.id);
+        self.emit(BackendEvent::ChatUpserted(chat));
+    }
+
+    pub fn load_chats(&self, filter: ChatFilter) {
+        if let Some(mut chats) = self.checked(self.store.list_chats(filter.clone())) {
+            for chat in &mut chats {
+                chat.typing_users = self.typing_names(&chat.id);
+            }
+            self.emit(BackendEvent::ChatsLoaded { filter, chats });
+        }
+    }
+
+    pub fn set_presence(&self, chat: &ChatId, user: &UserId, state: PresenceState) {
+        let name = self.name_of(user.as_str());
+        {
+            let mut typing = lock(&self.typing);
+            let users = typing.entry(chat.clone()).or_default();
+            if matches!(state, PresenceState::Composing | PresenceState::Recording) {
+                users.insert(user.clone(), name.clone());
+            } else {
+                users.remove(user);
+            }
+            if users.is_empty() {
+                typing.remove(chat);
+            }
+        }
+        self.emit(BackendEvent::PresenceChanged {
+            chat: chat.clone(),
+            user: user.clone(),
+            name: Some(name),
+            state,
+        });
+    }
+
+    pub fn stopped_typing(&self, chat: &ChatId, user: &UserId) {
+        let was_typing = lock(&self.typing)
+            .get(chat)
+            .is_some_and(|users| users.contains_key(user));
+        if was_typing {
+            self.set_presence(chat, user, PresenceState::Unavailable);
+        }
+    }
+
+    pub fn refresh_preview(&self, chat: &ChatId) {
+        self.update_chat(chat, |summary| {
+            let Some(newest) = self.checked(self.store.list_messages(chat, None, 1)) else {
+                return false;
+            };
+            match newest.last() {
+                Some(message) => set_last(summary, message),
+                None => {
+                    summary.last_message_ts = 0;
+                    summary.last_message_preview.clear();
+                    summary.last_sender = None;
+                    summary.last_media = None;
+                    summary.last_message_outgoing = false;
+                    summary.last_receipt = None;
+                }
+            }
+            true
+        });
+    }
+
+    pub fn emit_message(&self, chat: &ChatId, id: &MessageId) {
+        if let Some(message) = self.get_message(chat, id) {
+            self.emit(BackendEvent::MessageUpserted(message));
+        }
+    }
+
+    pub fn emit_message_and_preview(&self, chat: &ChatId, id: &MessageId) {
+        self.emit_message(chat, id);
+        self.refresh_preview(chat);
+    }
+}
+

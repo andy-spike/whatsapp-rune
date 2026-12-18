@@ -1,0 +1,147 @@
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::task::{JoinHandle, JoinSet};
+use whatsapp_rust::InboundDurabilityHook;
+use whatsapp_rust::pair_code::PairCodeOptions;
+use whatsapp_rust::prelude::wa::device_props::PlatformType;
+use whatsapp_rust::prelude::{Bot, Client, SqliteStore};
+use whatsapp_rust::types::events::{Event, EventHandler, InboundMessage};
+use whatsapp_rust::wacore::store::device::{DevicePropsOverride, default_history_sync_config};
+use whatsapp_rust::wacore_binary::JidExt;
+use whatsapp_rust::{HistorySyncDurabilityHook, HistorySyncKey, HistorySyncMetadata};
+use super::WorkerConfig;
+use super::core::{ChatFlags, Core, LinkingEvent, LinkingEffect, lock};
+use super::ingest::{self, Signal};
+use super::voip::VoipManager;
+use super::{actions, outgoing};
+use super::{core, jid};
+use crate::bridge::{BackendEvent, OutgoingMediaKind, UiCommand, WorkerBridge};
+use crate::domain::{
+    AuthPrompt, ChatFilter, ChatId, ConnectionState, MessageCursor, MessageId, full_avatar_path,
+};
+use crate::storage::{ChatStore, StagedHistoryKey, StagedHistoryMeta};
+
+const SYNC_IDLE: Duration = Duration::from_secs(20);
+const REMOTE_HISTORY_TIMEOUT: Duration = Duration::from_secs(25);
+const OUTBOX_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const AVATAR_CONCURRENCY: usize = 4;
+const DOWNLOAD_CONCURRENCY: usize = 3;
+const PRIORITY_CONCURRENCY: usize = 4;
+const AVATAR_BATCH_LIMIT: usize = 80;
+
+
+mod commands;
+mod durability;
+mod events;
+mod identities;
+mod lifecycle;
+mod remote_history;
+mod session;
+mod signals;
+mod sync;
+mod tasks;
+
+pub(crate) use self::durability::recover_staged_chunks;
+pub(crate) use self::identities::learn_lid;
+
+use self::durability::*;
+use self::events::*;
+use self::identities::*;
+use self::lifecycle::*;
+use self::remote_history::*;
+use self::session::*;
+use self::sync::*;
+use self::tasks::*;
+
+struct Worker {
+    core: Arc<Core>,
+    session_db: PathBuf,
+    session: Option<Session>,
+    signals: mpsc::UnboundedSender<(u64, Signal)>,
+    generation: u64,
+    lifecycle: WorkerPhase,
+    tasks: JoinSet<()>,
+    downloads: Downloads,
+    status_downloads: Arc<Mutex<HashSet<MessageId>>>,
+    remote_history_in_flight: Arc<Mutex<HashMap<ChatId, RemoteHistoryRequest>>>,
+    avatar_checked: Arc<Mutex<HashSet<(ChatId, bool)>>>,
+    avatar_in_flight: Arc<Mutex<HashSet<(ChatId, bool)>>>,
+    group_info_in_flight: Arc<Mutex<HashSet<ChatId>>>,
+    latest_search_request: Arc<AtomicU64>,
+    avatar_permits: Arc<Semaphore>,
+    download_permits: Arc<Semaphore>,
+    priority_avatar_permits: Arc<Semaphore>,
+    priority_download_permits: Arc<Semaphore>,
+    online: bool,
+    open_chat: Option<ChatId>,
+    voip: VoipManager,
+}
+
+
+pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bridge: WorkerBridge) {
+    let core = Arc::new(Core::new(store, bridge.sink(), config.media_cache_dir));
+    let _ = core.checked(core.store.fail_all_pending_outgoing());
+    let _ = core.checked(
+        core.store
+            .prune_pending_mutations_before(super::core::now().saturating_sub(30 * 86_400)),
+    );
+    core.emit(BackendEvent::SettingsLoaded(core.settings()));
+    recover_staged_chunks(&core);
+    core.load_chats(ChatFilter::All);
+    core.load_chats(ChatFilter::Archived);
+    core.load_chats(ChatFilter::Locked);
+    core.emit_labels();
+    actions::load_statuses(&core);
+    actions::load_call_logs(&core);
+
+    let (signals, mut signal_rx) = mpsc::unbounded_channel();
+    let mut worker = Worker {
+        core,
+        session_db: config.session_db_path,
+        session: None,
+        signals,
+        generation: 0,
+        lifecycle: WorkerPhase::Idle,
+        tasks: JoinSet::new(),
+        downloads: Downloads::default(),
+        status_downloads: Arc::new(Mutex::new(HashSet::new())),
+        remote_history_in_flight: Arc::new(Mutex::new(HashMap::new())),
+        avatar_checked: Arc::new(Mutex::new(HashSet::new())),
+        avatar_in_flight: Arc::new(Mutex::new(HashSet::new())),
+        group_info_in_flight: Arc::new(Mutex::new(HashSet::new())),
+        latest_search_request: Arc::new(AtomicU64::new(0)),
+        avatar_permits: Arc::new(Semaphore::new(AVATAR_CONCURRENCY)),
+        download_permits: Arc::new(Semaphore::new(DOWNLOAD_CONCURRENCY)),
+        priority_avatar_permits: Arc::new(Semaphore::new(PRIORITY_CONCURRENCY)),
+        priority_download_permits: Arc::new(Semaphore::new(PRIORITY_CONCURRENCY)),
+        online: false,
+        open_chat: None,
+        voip: VoipManager::new(),
+    };
+    loop {
+        tokio::select! {
+            command = bridge.recv_command() => match command {
+                None | Some(UiCommand::Shutdown) => break,
+                Some(command) => worker.command(command).await,
+            },
+            Some((generation, signal)) = signal_rx.recv() => {
+                if generation == worker.generation && worker.session.is_some() {
+                    worker.signal(signal).await;
+                }
+            }
+            Some(_) = worker.tasks.join_next() => {}
+        }
+    }
+    worker.end_session(true).await;
+}
+
+
+#[cfg(test)]
+mod tests;

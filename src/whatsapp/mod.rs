@@ -8,7 +8,7 @@ mod voip;
 mod worker;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod test_support;
 
 use std::path::PathBuf;
 use std::sync::Arc;

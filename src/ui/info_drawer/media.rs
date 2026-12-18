@@ -18,7 +18,7 @@ pub(super) fn common_groups(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId)
         for group in groups {
             group.id.hash(h);
             group.subject.hash(h);
-            if let Some(summary) = s.chat_list.chats.iter().find(|chat| chat.id == group.id) {
+            if let Some(summary) = s.chat_by_id(&group.id) {
                 summary.title.hash(h);
                 summary.initials.hash(h);
                 summary.avatar_path.hash(h);
@@ -54,7 +54,7 @@ pub(super) fn common_groups(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId)
             );
         }
         for group in groups {
-            let summary = s.chat_list.chats.iter().find(|chat| chat.id == group.id);
+            let summary = s.chat_by_id(&group.id);
             let title = summary
                 .map(|chat| chat.title.clone())
                 .filter(|title| !title.trim().is_empty())

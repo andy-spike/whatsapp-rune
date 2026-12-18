@@ -1,4 +1,7 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, ScrollBar, TextInput, glyphs};
@@ -21,18 +24,63 @@ const SWITCHER_LIMIT: usize = 50;
 const CHAT_MATCH_LIMIT: usize = 8;
 const AVATAR_SCALE: f32 = 2.0;
 
+type SwitcherRankCache = (u64, usize, String, Rc<Vec<usize>>);
+
+thread_local! {
+    static SWITCHER_RANK_CACHE: RefCell<Option<SwitcherRankCache>> =
+        const { RefCell::new(None) };
+}
+
+fn cached_switcher_indices(s: &AppUiState, query: &str) -> Rc<Vec<usize>> {
+    let version = s.chat_list.chats_version;
+    let len = s.chat_list.chats.len();
+    let cached = SWITCHER_RANK_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .and_then(|(cached_version, cached_len, cached_query, indices)| {
+                (*cached_version == version && *cached_len == len && cached_query == query)
+                    .then(|| Rc::clone(indices))
+            })
+    });
+    if let Some(indices) = cached {
+        return indices;
+    }
+    let indices = Rc::new(rank_switcher_indices(s, query));
+    SWITCHER_RANK_CACHE.with(|cache| {
+        *cache.borrow_mut() = Some((version, len, query.to_owned(), Rc::clone(&indices)));
+    });
+    indices
+}
+
 pub fn filter_chats_for_switcher<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ChatSummary> {
+    let indices = cached_switcher_indices(s, query);
+    indices
+        .iter()
+        .filter_map(|&index| s.chat_list.chats.get(index))
+        .collect()
+}
+
+fn switcher_preview<'a>(s: &AppUiState, chat: &'a ChatSummary) -> Cow<'a, str> {
+    if chat.last_mentions.is_empty() {
+        Cow::Borrowed(chat.last_message_preview.as_str())
+    } else {
+        Cow::Owned(format_chat_preview(s, chat))
+    }
+}
+
+fn rank_switcher_indices(s: &AppUiState, query: &str) -> Vec<usize> {
     let chats = &s.chat_list.chats;
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        let mut out: Vec<&ChatSummary> = chats.iter().filter(|c| !c.archived).collect();
+        let mut out: Vec<usize> = (0..chats.len()).filter(|&i| !chats[i].archived).collect();
         let split = out.len();
-        out.extend(chats.iter().filter(|c| c.archived));
-        if !out[..split].is_sorted_by(|a, b| a.sort_key() <= b.sort_key())
-            || !out[split..].is_sorted_by(|a, b| a.sort_key() <= b.sort_key())
+        out.extend((0..chats.len()).filter(|&i| chats[i].archived));
+        if !out[..split].is_sorted_by(|&a, &b| chats[a].sort_key() <= chats[b].sort_key())
+            || !out[split..].is_sorted_by(|&a, &b| chats[a].sort_key() <= chats[b].sort_key())
         {
-            out[..split].sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-            out[split..].sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+            out[..split].sort_by(|&a, &b| chats[a].sort_key().cmp(&chats[b].sort_key()));
+            out[split..].sort_by(|&a, &b| chats[a].sort_key().cmp(&chats[b].sort_key()));
         }
         return out;
     }
@@ -43,22 +91,35 @@ pub fn filter_chats_for_switcher<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a 
     let phone_query =
         !digits.is_empty() && q.chars().all(|c| c.is_ascii_digit() || "+-() ".contains(c));
 
-    let mut ranked: Vec<(u8, &ChatSummary)> = chats
+    let mut ranked: Vec<(u8, usize)> = chats
         .iter()
-        .filter_map(|chat| {
-            let preview = format_chat_preview(s, chat);
+        .enumerate()
+        .filter_map(|(index, chat)| {
             let rank = if ascii_q {
-                rank_ascii(chat, &preview, &q, phone_query, &digits)?
+                if let Some(rank) = title_rank_ascii(chat, &q) {
+                    rank
+                } else {
+                    let preview = switcher_preview(s, chat);
+                    preview_rank_ascii(chat, &preview, &q, phone_query, &digits)?
+                }
+            } else if let Some(rank) = title_rank_unicode(chat, &q) {
+                rank
             } else {
-                rank_unicode(chat, &preview, &q, phone_query, &digits)?
+                let preview = switcher_preview(s, chat);
+                preview_rank_unicode(chat, &preview, &q, phone_query, &digits)?
             };
-            Some((rank * 2 + u8::from(chat.archived), chat))
+            Some((rank * 2 + u8::from(chat.archived), index))
         })
         .collect();
-    if !ranked.is_sorted_by(|x, y| x.0 < y.0 || (x.0 == y.0 && x.1.sort_key() <= y.1.sort_key())) {
-        ranked.sort_by(|(ra, a), (rb, b)| ra.cmp(rb).then_with(|| a.sort_key().cmp(&b.sort_key())));
+    if !ranked.is_sorted_by(|x, y| {
+        x.0 < y.0 || (x.0 == y.0 && chats[x.1].sort_key() <= chats[y.1].sort_key())
+    }) {
+        ranked.sort_by(|(ra, a), (rb, b)| {
+            ra.cmp(rb)
+                .then_with(|| chats[*a].sort_key().cmp(&chats[*b].sort_key()))
+        });
     }
-    ranked.into_iter().map(|(_, chat)| chat).collect()
+    ranked.into_iter().map(|(_, index)| index).collect()
 }
 
 fn starts_with_ignore_ascii_case(haystack: &str, needle_lower: &str) -> bool {
@@ -74,13 +135,7 @@ fn contains_ignore_ascii_case(haystack: &str, needle_lower: &str) -> bool {
             .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
-fn rank_ascii(
-    chat: &ChatSummary,
-    preview: &str,
-    q: &str,
-    phone_query: bool,
-    digits: &str,
-) -> Option<u8> {
+fn title_rank_ascii(chat: &ChatSummary, q: &str) -> Option<u8> {
     if starts_with_ignore_ascii_case(&chat.title, q) {
         return Some(0);
     }
@@ -94,6 +149,16 @@ fn rank_ascii(
     if contains_ignore_ascii_case(&chat.title, q) {
         return Some(2);
     }
+    None
+}
+
+fn preview_rank_ascii(
+    chat: &ChatSummary,
+    preview: &str,
+    q: &str,
+    phone_query: bool,
+    digits: &str,
+) -> Option<u8> {
     if contains_ignore_ascii_case(preview, q) || (phone_query && chat.id.as_str().contains(digits))
     {
         return Some(3);
@@ -101,13 +166,7 @@ fn rank_ascii(
     None
 }
 
-fn rank_unicode(
-    chat: &ChatSummary,
-    preview: &str,
-    q: &str,
-    phone_query: bool,
-    digits: &str,
-) -> Option<u8> {
+fn title_rank_unicode(chat: &ChatSummary, q: &str) -> Option<u8> {
     let title = chat.title.to_lowercase();
     if title.starts_with(q) {
         return Some(0);
@@ -121,6 +180,16 @@ fn rank_unicode(
     if title.contains(q) {
         return Some(2);
     }
+    None
+}
+
+fn preview_rank_unicode(
+    chat: &ChatSummary,
+    preview: &str,
+    q: &str,
+    phone_query: bool,
+    digits: &str,
+) -> Option<u8> {
     if preview.to_lowercase().contains(q) || (phone_query && chat.id.as_str().contains(digits)) {
         return Some(3);
     }

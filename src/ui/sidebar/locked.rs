@@ -139,7 +139,7 @@ pub(super) fn locked_entry(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
     if s.chat_list.filter != ChatFilter::All {
         return None;
     }
-    let locked = s.chat_list.chats.iter().filter(|c| c.locked).count();
+    let locked = s.locked_chat_count();
     if locked == 0 {
         return None;
     }
@@ -189,21 +189,11 @@ pub(super) fn archived_entry(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
     if s.chat_list.filter != ChatFilter::All {
         return None;
     }
-    let archived = s
-        .chat_list
-        .chats
-        .iter()
-        .filter(|c| c.archived && !c.locked)
-        .count();
+    let archived = s.archived_chat_count();
     if archived == 0 {
         return None;
     }
-    let unread = s
-        .chat_list
-        .chats
-        .iter()
-        .filter(|c| c.archived && !c.locked && c.unread_count > 0)
-        .count();
+    let unread = s.archived_unread_count();
     let mut line = row()
         .w_full()
         .h(50.0)

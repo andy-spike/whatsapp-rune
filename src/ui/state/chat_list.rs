@@ -252,14 +252,60 @@ impl AppUiState {
         self.chat_list.chats_version = self.chat_list.chats_version.wrapping_add(1);
     }
 
-    pub fn total_unread(&self) -> u32 {
+    pub(crate) fn chat_list_counts(&self) -> ChatListCounts {
+        let len = self.chat_list.chats.len();
+        let cached = *self.chat_list.counts_cache.borrow();
+        if let Some(counts) = cached
+            && counts.version == self.chat_list.chats_version
+            && counts.len == len
+        {
+            return counts;
+        }
         let now = crate::ui::format::now_ts();
-        self.chat_list
-            .chats
-            .iter()
-            .filter(|c| !c.archived && !c.locked && !c.is_muted(now))
-            .map(|c| c.unread_count)
-            .sum()
+        let mut counts = ChatListCounts {
+            version: self.chat_list.chats_version,
+            len,
+            ..ChatListCounts::default()
+        };
+        for chat in &self.chat_list.chats {
+            if chat.locked {
+                counts.locked_chats += 1;
+            }
+            if chat.archived && !chat.locked {
+                counts.archived_chats += 1;
+                if chat.unread_count > 0 {
+                    counts.archived_unread += 1;
+                }
+            }
+            if ChatFilter::Unread.matches(chat) {
+                counts.unread_chats += 1;
+            }
+            if !chat.archived && !chat.locked && !chat.is_muted(now) {
+                counts.total_unread = counts.total_unread.saturating_add(chat.unread_count);
+            }
+        }
+        *self.chat_list.counts_cache.borrow_mut() = Some(counts);
+        counts
+    }
+
+    pub fn total_unread(&self) -> u32 {
+        self.chat_list_counts().total_unread
+    }
+
+    pub(crate) fn unread_chat_count(&self) -> usize {
+        self.chat_list_counts().unread_chats
+    }
+
+    pub(crate) fn archived_chat_count(&self) -> usize {
+        self.chat_list_counts().archived_chats
+    }
+
+    pub(crate) fn archived_unread_count(&self) -> usize {
+        self.chat_list_counts().archived_unread
+    }
+
+    pub(crate) fn locked_chat_count(&self) -> usize {
+        self.chat_list_counts().locked_chats
     }
 
     pub(crate) fn on_chat_merged(&mut self, from: ChatId, into: ChatSummary) {
@@ -643,11 +689,23 @@ impl AppUiState {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ChatListCounts {
+    pub version: u64,
+    pub len: usize,
+    pub total_unread: u32,
+    pub unread_chats: usize,
+    pub archived_chats: usize,
+    pub archived_unread: usize,
+    pub locked_chats: usize,
+}
+
 pub struct ChatListState {
     pub chats: Vec<ChatSummary>,
     pub chats_version: u64,
     pub chat_index: HashMap<String, usize>,
     pub visible_cache: RefCell<Option<(u64, Rc<Vec<usize>>)>>,
+    pub(crate) counts_cache: RefCell<Option<ChatListCounts>>,
     pub manually_marked_unread: HashSet<ChatId>,
     pub filter: ChatFilter,
     pub nav_section: NavSection,
@@ -684,6 +742,7 @@ impl Default for ChatListState {
             chats_version: 0,
             chat_index: HashMap::new(),
             visible_cache: RefCell::new(None),
+            counts_cache: RefCell::new(None),
             manually_marked_unread: HashSet::new(),
             filter: ChatFilter::All,
             nav_section: NavSection::Chats,

@@ -18,6 +18,10 @@ pub(crate) const STATUS_VIEWER_WAKE_KEY: WakeKey = WakeKey::new(0x57A7_0501);
 
 pub(crate) const CALL_TIMER_WAKE_KEY: WakeKey = WakeKey::new(0xCA11_0001);
 
+pub const INCOMING_CALL_TIMEOUT_SECS: f64 = 60.0;
+
+pub(crate) const INCOMING_CALL_WAKE_KEY: WakeKey = WakeKey::new(0xCA11_71E0);
+
 pub(crate) const VIDEO_WAKE_KEY: WakeKey = WakeKey::new(0x5744_0E01);
 
 pub(crate) const INLINE_GIF_CACHE_ENTRIES: usize = 8;

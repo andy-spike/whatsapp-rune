@@ -1,0 +1,387 @@
+use super::*;
+
+const AUDIENCE_LABELS: &[&str] = &["Everyone", "Contacts", "Nobody"];
+const ONLINE_LABELS: &[&str] = &["Everyone", "Same as last seen"];
+const RECEIPTS_LABELS: &[&str] = &["Everyone", "Nobody"];
+const CALLS_LABELS: &[&str] = &["Everyone", "Contacts"];
+const MESSAGES_LABELS: &[&str] = &["Everyone", "Contacts"];
+const DEFENSE_LABELS: &[&str] = &["Off", "Standard"];
+const DISAPPEARING_LABELS: &[&str] = &["Off", "24h", "7d", "90d"];
+const DISAPPEARING_SECS: [u32; 4] = [0, 86_400, 604_800, 7_776_000];
+
+fn privacy_labels(kind: PrivacySettingKind) -> &'static [&'static str] {
+    match kind {
+        PrivacySettingKind::Online => ONLINE_LABELS,
+        PrivacySettingKind::ReadReceipts => RECEIPTS_LABELS,
+        PrivacySettingKind::CallAdd => CALLS_LABELS,
+        PrivacySettingKind::Messages => MESSAGES_LABELS,
+        PrivacySettingKind::DefenseMode => DEFENSE_LABELS,
+        PrivacySettingKind::LastSeen
+        | PrivacySettingKind::ProfilePhoto
+        | PrivacySettingKind::About
+        | PrivacySettingKind::GroupAdd => AUDIENCE_LABELS,
+    }
+}
+
+fn privacy_scope_at(kind: PrivacySettingKind, index: usize) -> Option<PrivacyScope> {
+    match kind {
+        PrivacySettingKind::Online => match index {
+            0 => Some(PrivacyScope::Everyone),
+            1 => Some(PrivacyScope::MatchLastSeen),
+            _ => None,
+        },
+        PrivacySettingKind::ReadReceipts => match index {
+            0 => Some(PrivacyScope::Everyone),
+            1 => Some(PrivacyScope::Nobody),
+            _ => None,
+        },
+        PrivacySettingKind::CallAdd | PrivacySettingKind::Messages => match index {
+            0 => Some(PrivacyScope::Everyone),
+            1 => Some(PrivacyScope::Contacts),
+            _ => None,
+        },
+        PrivacySettingKind::DefenseMode => match index {
+            0 => Some(PrivacyScope::Off),
+            1 => Some(PrivacyScope::OnStandard),
+            _ => None,
+        },
+        PrivacySettingKind::LastSeen
+        | PrivacySettingKind::ProfilePhoto
+        | PrivacySettingKind::About
+        | PrivacySettingKind::GroupAdd => match index {
+            0 => Some(PrivacyScope::Everyone),
+            1 => Some(PrivacyScope::Contacts),
+            2 => Some(PrivacyScope::Nobody),
+            _ => None,
+        },
+    }
+}
+
+fn privacy_index(kind: PrivacySettingKind, scope: &PrivacyScope) -> Option<usize> {
+    (0..privacy_labels(kind).len()).find(|index| {
+        privacy_scope_at(kind, *index).as_ref() == Some(scope)
+    })
+}
+
+fn privacy_note(kind: PrivacySettingKind, scope: Option<&PrivacyScope>) -> Option<String> {
+    match scope {
+        Some(PrivacyScope::ContactsExcept) => {
+            Some("My contacts except… (manage exceptions on phone)".to_owned())
+        }
+        Some(current) if privacy_index(kind, current).is_none() => {
+            Some(format!("Current: {}", current.label()))
+        }
+        _ => None,
+    }
+}
+
+fn dispatch_privacy_scope(s: &mut AppUiState, kind: PrivacySettingKind, scope: PrivacyScope) {
+    let _ = s.settings_step(SettingsEvent::SetPrivacyScope { kind, scope });
+}
+
+fn privacy_choice_row(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    kind: PrivacySettingKind,
+    key: &str,
+    title: &str,
+    description: &str,
+) -> El {
+    let current = s.settings_ui.privacy.scope(kind).cloned();
+    let selected = current
+        .as_ref()
+        .and_then(|scope| privacy_index(kind, scope));
+    let labels = privacy_labels(kind);
+    let picker = el()
+        .key(format!("{key}-picker"))
+        .child(
+            SegmentedControl::new(labels, selected)
+                .label(title)
+                .on_pick(move |s: &mut AppUiState, index: usize, _tx| {
+                    if let Some(scope) = privacy_scope_at(kind, index) {
+                        dispatch_privacy_scope(s, kind, scope);
+                    }
+                })
+                .build(&t.kit),
+        );
+    let mut container = col().w_full().gap(6.0).child(
+        row()
+            .key(key)
+            .w_full()
+            .gap(16.0)
+            .center_y()
+            .child(label_copy(t, title, Some(description)))
+            .child(picker),
+    );
+    if let Some(note) = privacy_note(kind, current.as_ref()) {
+        container = container.child(note_badge(t, &note));
+    }
+    container
+}
+
+fn privacy_read_receipts_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let current = s.settings_ui.privacy.scope(PrivacySettingKind::ReadReceipts).cloned();
+    let on = !matches!(current, Some(PrivacyScope::Nobody));
+    let mut container = col().w_full().gap(6.0).child(setting_row(
+        t,
+        "set-privacy-read-receipts",
+        "Read receipts",
+        Some("Let others see when you've read their messages"),
+        Toggle::new(on).on_toggle(|s: &mut AppUiState| {
+            let current = s.settings_ui.privacy.scope(PrivacySettingKind::ReadReceipts).cloned();
+            let next = if matches!(current, Some(PrivacyScope::Nobody)) {
+                PrivacyScope::Everyone
+            } else {
+                PrivacyScope::Nobody
+            };
+            dispatch_privacy_scope(s, PrivacySettingKind::ReadReceipts, next);
+        }),
+    ));
+    if let Some(note) = privacy_note(PrivacySettingKind::ReadReceipts, current.as_ref()) {
+        container = container.child(note_badge(t, &note));
+    }
+    container
+}
+
+fn disappearing_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let selected = DISAPPEARING_SECS
+        .iter()
+        .position(|secs| *secs == s.settings_ui.privacy.default_disappearing_secs);
+    let picker = el()
+        .key("set-disappearing-picker")
+        .child(
+            SegmentedControl::new(DISAPPEARING_LABELS, selected)
+                .label("Default disappearing messages")
+                .on_pick(|s: &mut AppUiState, index: usize, _tx| {
+                    if let Some(secs) = DISAPPEARING_SECS.get(index).copied() {
+                        let _ = s.settings_step(SettingsEvent::SetDefaultDisappearingSecs(secs));
+                    }
+                })
+                .build(&t.kit),
+        );
+    row()
+        .key("set-disappearing")
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(label_copy(
+            t,
+            "Default disappearing messages",
+            Some("New chats start with this timer"),
+        ))
+        .child(picker)
+}
+
+fn privacy_status(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
+    if s.settings_ui.privacy_load.is_loading() {
+        Some(
+            text("Loading privacy settings from WhatsApp…")
+                .key("privacy-loading")
+                .font(NOTE)
+                .color(t.text_secondary),
+        )
+    } else if !s.settings_ui.privacy.loaded {
+        Some(
+            text("Connect to WhatsApp to load your current privacy settings")
+                .key("privacy-offline-note")
+                .font(NOTE)
+                .color(t.text_secondary)
+                .wrap()
+                .w_full(),
+        )
+    } else {
+        None
+    }
+}
+
+pub(super) fn privacy(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let mut card = section(t, "settings-privacy", "Privacy");
+    if let Some(status) = privacy_status(s, t) {
+        card = card.child(status);
+    }
+    if s.settings_ui.privacy.has_contacts_except() {
+        card = card.child(note_badge(
+            t,
+            "Some settings use “My contacts except…”. Manage exceptions on your phone; you can switch them here.",
+        ));
+    }
+    card.child(privacy_choice_row(
+        s,
+        t,
+        PrivacySettingKind::LastSeen,
+        "set-privacy-last-seen",
+        "Last seen",
+        "Who can see when you were last online",
+    ))
+    .child(privacy_choice_row(
+        s,
+        t,
+        PrivacySettingKind::Online,
+        "set-privacy-online",
+        "Online",
+        "Who can see when you're online",
+    ))
+    .child(privacy_choice_row(
+        s,
+        t,
+        PrivacySettingKind::ProfilePhoto,
+        "set-privacy-profile",
+        "Profile photo",
+        "Who can see your profile photo",
+    ))
+    .child(privacy_choice_row(
+        s,
+        t,
+        PrivacySettingKind::About,
+        "set-privacy-about",
+        "About",
+        "Who can see your about text",
+    ))
+    .child(privacy_choice_row(
+        s,
+        t,
+        PrivacySettingKind::GroupAdd,
+        "set-privacy-groups",
+        "Groups",
+        "Who can add you to groups",
+    ))
+    .child(privacy_read_receipts_row(s, t))
+    .child(privacy_choice_row(
+        s,
+        t,
+        PrivacySettingKind::CallAdd,
+        "set-privacy-calls",
+        "Silence unknown callers",
+        "Who is allowed to call you",
+    ))
+    .child(privacy_choice_row(
+        s,
+        t,
+        PrivacySettingKind::Messages,
+        "set-privacy-messages",
+        "Messages",
+        "Who can send you new messages",
+    ))
+    .child(privacy_choice_row(
+        s,
+        t,
+        PrivacySettingKind::DefenseMode,
+        "set-privacy-defense",
+        "Defense mode",
+        "Extra protection against unknown accounts",
+    ))
+    .child(disappearing_row(s, t))
+    .child(setting_row(
+        t,
+        "set-link-previews",
+        "Disable link previews",
+        Some("Don't fetch or show previews for links in chats"),
+        Toggle::new(s.settings.disable_link_previews).on_toggle(|s: &mut AppUiState| {
+            update_settings(s, |settings| {
+                settings.disable_link_previews = !settings.disable_link_previews;
+            })
+        }),
+    ))
+    .child(setting_row(
+        t,
+        "set-keep-archived",
+        "Keep chats archived",
+        Some("Keep muted chats archived when new messages arrive"),
+        Toggle::new(s.settings.keep_chats_archived).on_toggle(|s: &mut AppUiState| {
+            let next = !s.settings.keep_chats_archived;
+            s.set_keep_chats_archived(next);
+        }),
+    ))
+    .child(blocked_contacts(s, t))
+}
+
+fn blocked_label(s: &AppUiState, user: &UserId) -> String {
+    if let Some(contact) = s.contacts.items.get(user) {
+        return contact.display_name();
+    }
+    if let Some(chat) = s.chat_list.chats.iter().find(|chat| chat.id.as_str() == user.as_str()) {
+        return chat.title.clone();
+    }
+    match user.as_str().split_once('@') {
+        Some((digits, "s.whatsapp.net")) => phone_display(&format!("+{digits}")),
+        _ => user.0.clone(),
+    }
+}
+
+fn blocked_contacts(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let mut users: Vec<&UserId> = s.contacts.blocklist.iter().collect();
+    users.sort_by(|a, b| {
+        blocked_label(s, a)
+            .to_lowercase()
+            .cmp(&blocked_label(s, b).to_lowercase())
+    });
+    let count = users.len();
+    let count_text = match count {
+        0 => "Nobody is blocked".to_owned(),
+        1 => "1 blocked contact".to_owned(),
+        n => format!("{n} blocked contacts"),
+    };
+    let mut card = col().key("settings-blocklist").w_full().gap(8.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(
+                text("Blocked contacts")
+                    .font(HEADING)
+                    .color(t.text_secondary)
+                    .grow(1.0),
+            )
+            .child(
+                text(count_text)
+                    .key("blocklist-count")
+                    .font(NOTE)
+                    .color(t.text_secondary),
+            ),
+    );
+    if !s.contacts.blocklist_load.is_loaded() {
+        return card.child(
+            text("Loading blocked contacts…")
+                .key("blocklist-loading")
+                .font(NOTE)
+                .color(t.text_secondary),
+        );
+    }
+    if users.is_empty() {
+        return card.child(
+            text("You haven't blocked anyone")
+                .key("blocklist-empty")
+                .font(NOTE)
+                .color(t.text_secondary),
+        );
+    }
+    for user in users {
+        let label = blocked_label(s, user);
+        let target = user.clone();
+        card = card.child(
+            row()
+                .key(format!("blocklist-row-{}", user.as_str()))
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(
+                    text(label)
+                        .font(BODY)
+                        .color(t.text)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    el().key(format!("blocklist-unblock-{}", user.as_str())).child(
+                        Button::new("Unblock")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(move |s: &mut AppUiState| s.unblock_contact(target.clone()))
+                            .build(&t.kit),
+                    ),
+                ),
+        );
+    }
+    card
+}

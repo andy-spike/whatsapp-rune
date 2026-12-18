@@ -238,6 +238,7 @@ impl ReactionOverlay {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum ComposerEvent {
     SetReply(QuotedMessage),
     ClearReply,
@@ -272,6 +273,21 @@ pub enum ComposerEvent {
     },
     CloseReactionDetails,
     SetReactionDetailsFilter(Option<String>),
+    TogglePollVotes {
+        chat: ChatId,
+        message_id: MessageId,
+    },
+    OpenPollDialog(PollDialogState),
+    ClosePollDialog,
+    OpenEventDialog(EventDialogState),
+    CloseEventDialog,
+    OpenContactDialog(ContactDialogState),
+    CloseContactDialog,
+    SetPollQuiz(bool),
+    SetPollCorrectOption(usize),
+    RemovePollOption(usize),
+    AddPollOption,
+    TogglePollMultiple,
 }
 
 pub struct ComposerState {
@@ -608,6 +624,82 @@ impl ComposerState {
                 } = &mut self.reaction
                 {
                     *selected = emoji;
+                    return Effect::changed(true);
+                }
+                Effect::none()
+            }
+            ComposerEvent::TogglePollVotes { chat, message_id } => {
+                let key = (chat, message_id);
+                if !self.poll_votes_open.remove(&key) {
+                    self.poll_votes_open.insert(key);
+                }
+                Effect::changed(true)
+            }
+            ComposerEvent::OpenPollDialog(dialog) => {
+                self.create_poll_dialog.step(DialogEvent::Open(dialog))
+            }
+            ComposerEvent::ClosePollDialog => {
+                self.create_poll_dialog.step(DialogEvent::Close)
+            }
+            ComposerEvent::OpenEventDialog(dialog) => {
+                self.create_event_dialog.step(DialogEvent::Open(dialog))
+            }
+            ComposerEvent::CloseEventDialog => {
+                self.create_event_dialog.step(DialogEvent::Close)
+            }
+            ComposerEvent::OpenContactDialog(dialog) => {
+                self.create_contact_dialog.step(DialogEvent::Open(dialog))
+            }
+            ComposerEvent::CloseContactDialog => {
+                self.create_contact_dialog.step(DialogEvent::Close)
+            }
+            ComposerEvent::SetPollQuiz(is_quiz) => {
+                if let Some(dialog) = self.create_poll_dialog.as_mut() {
+                    dialog.is_quiz = is_quiz;
+                    if dialog.is_quiz {
+                        dialog.multiple = false;
+                        if dialog.correct_option.is_none() && !dialog.options.is_empty() {
+                            dialog.correct_option = Some(0);
+                        }
+                    }
+                }
+                Effect::changed(true)
+            }
+            ComposerEvent::SetPollCorrectOption(index) => {
+                if let Some(dialog) = self.create_poll_dialog.as_mut() {
+                    dialog.correct_option = Some(index);
+                }
+                Effect::changed(true)
+            }
+            ComposerEvent::RemovePollOption(index) => {
+                if let Some(dialog) = self.create_poll_dialog.as_mut()
+                    && index < dialog.options.len()
+                {
+                    dialog.options.remove(index);
+                    if let Some(correct) = dialog.correct_option {
+                        if correct == index {
+                            dialog.correct_option = (!dialog.options.is_empty())
+                                .then(|| index.min(dialog.options.len() - 1));
+                        } else if correct > index {
+                            dialog.correct_option = Some(correct - 1);
+                        }
+                    }
+                    return Effect::changed(true);
+                }
+                Effect::none()
+            }
+            ComposerEvent::AddPollOption => {
+                if let Some(dialog) = self.create_poll_dialog.as_mut()
+                    && dialog.options.len() < 12
+                {
+                    dialog.options.push(TextEdit::default());
+                    return Effect::changed(true);
+                }
+                Effect::none()
+            }
+            ComposerEvent::TogglePollMultiple => {
+                if let Some(dialog) = self.create_poll_dialog.as_mut() {
+                    dialog.multiple = !dialog.multiple;
                     return Effect::changed(true);
                 }
                 Effect::none()

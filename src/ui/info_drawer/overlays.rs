@@ -11,13 +11,7 @@ pub(super) fn contact_name_for(s: &AppUiState, user: &UserId) -> String {
         .items
         .get(user)
         .map(ContactInfo::display_name)
-        .or_else(|| {
-            s.chat_list
-                .chats
-                .iter()
-                .find(|chat| chat.id == chat_id)
-                .map(|chat| chat.title.clone())
-        })
+        .or_else(|| s.chat_by_id(&chat_id).map(|chat| chat.title.clone()))
         .unwrap_or_else(|| user.to_string())
 }
 

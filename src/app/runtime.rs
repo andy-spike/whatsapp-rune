@@ -42,10 +42,7 @@ impl DesktopRuntime {
             if let (Some(chat), Some(n)) = (&active_chat, &self.notifier) {
                 n.clear_chat(chat);
             }
-            if let Some(chat) = active_chat
-                .as_ref()
-                .and_then(|id| s.chat_list.chats.iter().find(|c| &c.id == id))
-            {
+            if let Some(chat) = active_chat.as_ref().and_then(|id| s.chat_by_id(id)) {
                 tx.scroll_into_view_in("chat-scroll", crate::ui::sidebar::chat_row_key(chat));
             }
         }
@@ -150,6 +147,7 @@ impl DesktopRuntime {
                         n.clear_chat(&chat);
                     }
                     s.prepare_for_send(&chat);
+                    s.bump_chats_version();
                     s.dispatch(UiCommand::SendText {
                         chat: chat.clone(),
                         text,

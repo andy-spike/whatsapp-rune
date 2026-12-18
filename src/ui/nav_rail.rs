@@ -1,3 +1,5 @@
+use std::hash::{Hash, Hasher};
+
 use rune::{Color, Cursor, Cx, El, Icon, Side, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, glyphs};
 
@@ -155,7 +157,6 @@ fn rail_button(
 pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) -> El {
     let scale = cx.env().scale;
     let name = own_name(s);
-    let initials = initials_of(&name);
     let avatar_path = s
         .profile
         .own_profile
@@ -173,160 +174,184 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
         .own_user_id
         .as_ref()
         .map_or("own-profile", |id| id.as_str());
-    let avatar = photo_avatar(
-        s,
-        t,
-        avatar_id,
-        &initials,
-        avatar_path.as_deref(),
-        34.0,
-        scale,
-    );
+    let total_unread = s.total_unread();
+    let version = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        section_key(s.chat_list.nav_section).hash(&mut h);
+        (s.chat_list.filter == ChatFilter::Archived).hash(&mut h);
+        total_unread.hash(&mut h);
+        s.calls.missed.is_unseen().hash(&mut h);
+        (s.status_unviewed_count() > 0).hash(&mut h);
+        s.starred.is_all().hash(&mut h);
+        s.settings_ui.is_open().hash(&mut h);
+        s.profile.panel.is_open().hash(&mut h);
+        name.hash(&mut h);
+        avatar_id.hash(&mut h);
+        avatar_path.hash(&mut h);
+        t.dark.hash(&mut h);
+        t.increase_contrast.hash(&mut h);
+        scale.to_bits().hash(&mut h);
+        s.runtime.image_cache.is_some().hash(&mut h);
+        h.finish()
+    };
 
-    let top = col()
-        .w_full()
-        .items_center()
-        .gap(6.0)
-        .child(rail_button(
+    rune::memo("nav-rail", version, move || {
+        let initials = initials_of(&name);
+        let avatar = photo_avatar(
+            s,
             t,
-            "nav-chats",
-            &CHATS_ICON,
-            "Chats",
-            s.chat_list.nav_section == NavSection::Chats
-                && s.chat_list.filter != ChatFilter::Archived,
-            Some(s.total_unread()).filter(|count| *count > 0),
-            None,
-            |s| s.go_to_chats(),
-        ))
-        .child(rail_button(
-            t,
-            "nav-calls",
-            &CALLS_ICON,
-            "Calls",
-            s.chat_list.nav_section == NavSection::Calls,
-            None,
-            s.calls
-                .missed
-                .is_unseen()
-                .then_some(("nav-calls-dot", ", new missed calls")),
-            |s| s.nav_to(NavSection::Calls),
-        ))
-        .child(rail_button(
-            t,
-            "nav-status",
-            &STATUS_ICON,
-            "Status",
-            s.chat_list.nav_section == NavSection::Status,
-            None,
-            (s.status_unviewed_count() > 0)
-                .then_some(("nav-status-dot", ", unviewed status updates")),
-            |s| s.nav_to(NavSection::Status),
-        ))
-        .child(rail_button(
-            t,
-            "nav-channels",
-            &CHANNELS_ICON,
-            "Channels",
-            s.chat_list.nav_section == NavSection::Channels,
-            None,
-            None,
-            |s| s.nav_to(NavSection::Channels),
-        ))
-        .child(rail_button(
-            t,
-            "nav-communities",
-            &COMMUNITIES_ICON,
-            "Communities",
-            s.chat_list.nav_section == NavSection::Communities,
-            None,
-            None,
-            |s| s.nav_to(NavSection::Communities),
-        ));
+            avatar_id,
+            &initials,
+            avatar_path.as_deref(),
+            34.0,
+            scale,
+        );
 
-    let profile_button = el()
-        .key("nav-profile")
-        .size(40.0, 40.0)
-        .radius(20.0)
-        .center()
-        .fill(if s.profile.panel.is_open() {
-            t.row_selected
-        } else {
-            Color::default()
-        })
-        .role("button")
-        .label("Your profile")
-        .help("Profile")
-        .help_side(Side::Right)
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .hover(t.tok.hover)
-        .press(t.tok.press)
-        .press_on_down()
-        .on_press(|s: &mut AppUiState| s.open_own_profile())
-        .child(avatar);
+        let top = col()
+            .w_full()
+            .items_center()
+            .gap(6.0)
+            .child(rail_button(
+                t,
+                "nav-chats",
+                &CHATS_ICON,
+                "Chats",
+                s.chat_list.nav_section == NavSection::Chats
+                    && s.chat_list.filter != ChatFilter::Archived,
+                Some(total_unread).filter(|count| *count > 0),
+                None,
+                |s| s.go_to_chats(),
+            ))
+            .child(rail_button(
+                t,
+                "nav-calls",
+                &CALLS_ICON,
+                "Calls",
+                s.chat_list.nav_section == NavSection::Calls,
+                None,
+                s.calls
+                    .missed
+                    .is_unseen()
+                    .then_some(("nav-calls-dot", ", new missed calls")),
+                |s| s.nav_to(NavSection::Calls),
+            ))
+            .child(rail_button(
+                t,
+                "nav-status",
+                &STATUS_ICON,
+                "Status",
+                s.chat_list.nav_section == NavSection::Status,
+                None,
+                (s.status_unviewed_count() > 0)
+                    .then_some(("nav-status-dot", ", unviewed status updates")),
+                |s| s.nav_to(NavSection::Status),
+            ))
+            .child(rail_button(
+                t,
+                "nav-channels",
+                &CHANNELS_ICON,
+                "Channels",
+                s.chat_list.nav_section == NavSection::Channels,
+                None,
+                None,
+                |s| s.nav_to(NavSection::Channels),
+            ))
+            .child(rail_button(
+                t,
+                "nav-communities",
+                &COMMUNITIES_ICON,
+                "Communities",
+                s.chat_list.nav_section == NavSection::Communities,
+                None,
+                None,
+                |s| s.nav_to(NavSection::Communities),
+            ));
 
-    let bottom = col()
-        .w_full()
-        .items_center()
-        .gap(6.0)
-        .child(rail_button(
-            t,
-            "nav-starred",
-            &glyphs::STAR,
-            "Starred messages",
-            s.starred.is_all(),
-            None,
-            None,
-            |s: &mut AppUiState| {
-                if s.starred.is_all() {
-                    crate::ui::starred::close_starred(s);
-                } else {
-                    s.open_starred(None);
-                }
-            },
-        ))
-        .child(rail_button(
-            t,
-            "nav-archived",
-            &ARCHIVED_ICON,
-            "Archived chats",
-            s.chat_list.filter == ChatFilter::Archived,
-            None,
-            None,
-            |s| s.toggle_archived_chats(),
-        ))
-        .child(rail_button(
-            t,
-            "nav-settings",
-            &crate::ui::sidebar::GEAR,
-            "Settings",
-            s.settings_ui.is_open(),
-            None,
-            None,
-            |s| {
-                if s.settings_ui.is_open() {
-                    s.close_settings();
-                } else {
-                    crate::ui::root::close_transient_popovers(s);
-                    s.open_settings();
-                }
-            },
-        ))
-        .child(profile_button);
+        let profile_button = el()
+            .key("nav-profile")
+            .size(40.0, 40.0)
+            .radius(20.0)
+            .center()
+            .fill(if s.profile.panel.is_open() {
+                t.row_selected
+            } else {
+                Color::default()
+            })
+            .role("button")
+            .label("Your profile")
+            .help("Profile")
+            .help_side(Side::Right)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .press_on_down()
+            .on_press(|s: &mut AppUiState| s.open_own_profile())
+            .child(avatar);
 
-    col()
-        .key("nav-rail")
-        .w(NAV_RAIL_WIDTH)
-        .h_full()
-        .min_h(0.0)
-        .fill(t.sidebar)
-        .px(6.0)
-        .py(10.0)
-        .items_center()
-        .justify_between()
-        .child(top)
-        .child(bottom)
+        let bottom = col()
+            .w_full()
+            .items_center()
+            .gap(6.0)
+            .child(rail_button(
+                t,
+                "nav-starred",
+                &glyphs::STAR,
+                "Starred messages",
+                s.starred.is_all(),
+                None,
+                None,
+                |s: &mut AppUiState| {
+                    if s.starred.is_all() {
+                        crate::ui::starred::close_starred(s);
+                    } else {
+                        s.open_starred(None);
+                    }
+                },
+            ))
+            .child(rail_button(
+                t,
+                "nav-archived",
+                &ARCHIVED_ICON,
+                "Archived chats",
+                s.chat_list.filter == ChatFilter::Archived,
+                None,
+                None,
+                |s| s.toggle_archived_chats(),
+            ))
+            .child(rail_button(
+                t,
+                "nav-settings",
+                &crate::ui::sidebar::GEAR,
+                "Settings",
+                s.settings_ui.is_open(),
+                None,
+                None,
+                |s| {
+                    if s.settings_ui.is_open() {
+                        s.close_settings();
+                    } else {
+                        crate::ui::root::close_transient_popovers(s);
+                        s.open_settings();
+                    }
+                },
+            ))
+            .child(profile_button);
+
+        col()
+            .key("nav-rail")
+            .w(NAV_RAIL_WIDTH)
+            .h_full()
+            .min_h(0.0)
+            .fill(t.sidebar)
+            .px(6.0)
+            .py(10.0)
+            .items_center()
+            .justify_between()
+            .child(top)
+            .child(bottom)
+    })
 }
 
 pub fn section_view(s: &AppUiState, t: &WhatsAppTheme) -> El {

@@ -127,12 +127,7 @@ fn move_filter(s: &mut AppUiState, current: &ChatFilter, delta: isize, tx: &mut 
 }
 
 pub(super) fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let unread_chats = s
-        .chat_list
-        .chats
-        .iter()
-        .filter(|c| ChatFilter::Unread.matches(c))
-        .count();
+    let unread_chats = s.unread_chat_count();
     let mut strip = row()
         .key("filter-pills")
         .role("tablist")

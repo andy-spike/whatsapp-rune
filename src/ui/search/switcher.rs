@@ -5,9 +5,13 @@ pub(crate) fn close_switcher(s: &mut AppUiState) {
 }
 
 pub fn switcher_choose(s: &mut AppUiState, index: usize) {
-    let chosen = filter_chats_for_switcher(s, &s.search.quick_switcher.input.text)
-        .get(index)
-        .map(|c| c.id.clone());
+    let chosen = {
+        let indices = super::cached_switcher_indices(s, &s.search.quick_switcher.input.text);
+        indices
+            .get(index)
+            .and_then(|&chat_index| s.chat_list.chats.get(chat_index))
+            .map(|c| c.id.clone())
+    };
     if let Some(id) = chosen {
         close_switcher(s);
         s.select_chat(id);
@@ -15,7 +19,7 @@ pub fn switcher_choose(s: &mut AppUiState, index: usize) {
 }
 
 pub fn switcher_move(s: &mut AppUiState, delta: isize) {
-    let len = filter_chats_for_switcher(s, &s.search.quick_switcher.input.text)
+    let len = super::cached_switcher_indices(s, &s.search.quick_switcher.input.text)
         .len()
         .min(SWITCHER_LIMIT);
     s.move_quick_switcher(delta, len);
@@ -23,10 +27,15 @@ pub fn switcher_move(s: &mut AppUiState, delta: isize) {
 
 pub fn switcher_move_and_scroll(s: &mut AppUiState, delta: isize, tx: &mut Tx) {
     switcher_move(s, delta);
-    if let Some(chat) = filter_chats_for_switcher(s, &s.search.quick_switcher.input.text)
-        .get(s.search.quick_switcher.index)
-    {
-        tx.scroll_into_view_in("switcher-scroll", format!("switcher-{}", chat.id));
+    let key = {
+        let indices = super::cached_switcher_indices(s, &s.search.quick_switcher.input.text);
+        indices
+            .get(s.search.quick_switcher.index)
+            .and_then(|&chat_index| s.chat_list.chats.get(chat_index))
+            .map(|chat| format!("switcher-{}", chat.id))
+    };
+    if let Some(key) = key {
+        tx.scroll_into_view_in("switcher-scroll", key);
     }
 }
 
@@ -35,8 +44,8 @@ pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
         return;
     }
     let k = &t.kit;
-    let matches = filter_chats_for_switcher(s, &s.search.quick_switcher.input.text);
-    let total = matches.len();
+    let indices = super::cached_switcher_indices(s, &s.search.quick_switcher.input.text);
+    let total = indices.len();
     let index = s.search.quick_switcher.index.min(total.saturating_sub(1));
     let query = s.search.quick_switcher.input.text.trim();
     let now = now_ts();
@@ -82,7 +91,7 @@ pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
         .child(el().grow(1.0).shrink().min_w(0.0).child(input));
 
     let mut rows = col().key("switcher-rows").w_full().gap(2.0).px(8.0).pb(8.0);
-    if matches.is_empty() {
+    if indices.is_empty() {
         rows = rows.child(
             col()
                 .key("switcher-empty")
@@ -112,7 +121,10 @@ pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
             ),
         );
     }
-    for (i, chat) in matches.iter().take(SWITCHER_LIMIT).enumerate() {
+    for (i, &chat_index) in indices.iter().take(SWITCHER_LIMIT).enumerate() {
+        let Some(chat) = s.chat_list.chats.get(chat_index) else {
+            continue;
+        };
         let selected = i == index;
         let row_version = switcher_row_version(s, chat, selected, query, t, now);
         rows = rows.child(rune::memo(
@@ -202,11 +214,7 @@ fn switcher_row_version(
     chat.initials.hash(&mut h);
     matches!(chat.kind, ChatKind::Group).hash(&mut h);
     chat.avatar_path.hash(&mut h);
-    if chat.last_mentions.is_empty() {
-        chat.last_message_preview.hash(&mut h);
-    } else {
-        format_chat_preview(s, chat).hash(&mut h);
-    }
+    switcher_preview(s, chat).hash(&mut h);
     chat.last_message_ts.hash(&mut h);
     chat.unread_count.hash(&mut h);
     chat.archived.hash(&mut h);
@@ -248,9 +256,9 @@ fn switcher_row(
     }
     meta = meta.child(badges);
     let (fill, hover) = row_surface(t, selected);
-    let resolved = format_chat_preview(s, chat);
-    let preview = if resolved.is_empty() {
-        " ".to_owned()
+    let resolved = switcher_preview(s, chat);
+    let preview: Cow<'_, str> = if resolved.is_empty() {
+        Cow::Borrowed(" ")
     } else {
         resolved
     };
@@ -271,9 +279,16 @@ fn switcher_row(
         .press(t.tok.press)
         .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
-            let pos = filter_chats_for_switcher(s, &s.search.quick_switcher.input.text)
-                .iter()
-                .position(|c| c.id == id);
+            let pos = {
+                let indices =
+                    super::cached_switcher_indices(s, &s.search.quick_switcher.input.text);
+                indices.iter().position(|&chat_index| {
+                    s.chat_list
+                        .chats
+                        .get(chat_index)
+                        .is_some_and(|c| c.id == id)
+                })
+            };
             if let Some(pos) = pos {
                 switcher_choose(s, pos);
             }

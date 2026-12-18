@@ -248,12 +248,7 @@ pub(crate) fn mention_labels_for(
             target: m
                 .user
                 .as_ref()
-                .filter(|user| {
-                    s.chat_list
-                        .chats
-                        .iter()
-                        .any(|c| c.id.as_str() == user.as_str())
-                })
+                .filter(|user| s.chat_by_str(user.as_str()).is_some())
                 .map(|user| user.0.clone()),
         })
         .collect()
@@ -278,13 +273,7 @@ fn mention_name(
         .and_then(|p| p.name.clone())
         .filter(|n| !n.is_empty())
         .or_else(|| s.contacts.items.get(user).map(ContactInfo::display_name))
-        .or_else(|| {
-            s.chat_list
-                .chats
-                .iter()
-                .find(|c| c.id.as_str() == user.as_str())
-                .map(|c| c.title.clone())
-        })
+        .or_else(|| s.chat_by_str(user.as_str()).map(|c| c.title.clone()))
         .unwrap_or_else(|| match user.as_str().split_once('@') {
             Some((digits, "s.whatsapp.net")) => format!("+{digits}"),
             _ => token.to_owned(),

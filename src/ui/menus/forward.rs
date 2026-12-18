@@ -1,4 +1,9 @@
-use rune::{Cursor, El, TextEdit, col, el, icon, row, text};
+use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use rune::{Cursor, El, GrowthSpec, TextEdit, col, el, icon, memo, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, ScrollBar, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
@@ -23,17 +28,30 @@ fn close_forward(s: &mut AppUiState) {
     s.dialogs.forward_dialog.close();
 }
 
-pub fn forward_candidates<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ChatSummary> {
+fn forward_candidate_indices(s: &AppUiState, query: &str) -> Vec<usize> {
     let q = query.trim().to_lowercase();
-    let mut list: Vec<&ChatSummary> = s
+    let mut list: Vec<usize> = s
         .chat_list
         .chats
         .iter()
-        .filter(|c| !c.archived && !c.locked)
-        .filter(|c| q.is_empty() || c.title.to_lowercase().contains(&q))
+        .enumerate()
+        .filter(|(_, chat)| !chat.archived && !chat.locked)
+        .filter(|(_, chat)| q.is_empty() || chat.title.to_lowercase().contains(&q))
+        .map(|(index, _)| index)
         .collect();
-    list.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+    list.sort_by(|&a, &b| {
+        s.chat_list.chats[a]
+            .sort_key()
+            .cmp(&s.chat_list.chats[b].sort_key())
+    });
     list
+}
+
+pub fn forward_candidates<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ChatSummary> {
+    forward_candidate_indices(s, query)
+        .into_iter()
+        .filter_map(|index| s.chat_list.chats.get(index))
+        .collect()
 }
 
 fn submit_forward(s: &mut AppUiState) {
@@ -105,7 +123,7 @@ pub(super) fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &
         .child(icon(&glyphs::SEARCH, 16.0).color(t.text_secondary))
         .child(el().grow(1.0).shrink().min_w(0.0).child(search));
 
-    let candidates = forward_candidates(s, &fd.query.text);
+    let candidates = forward_candidate_indices(s, &fd.query.text);
     let mut list = col().key("forward-list").w_full().gap(2.0).px(8.0).pb(8.0);
     if candidates.is_empty() {
         list = list.child(
@@ -127,10 +145,61 @@ pub(super) fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &
                 .color(t.text_secondary),
             ),
         );
-    }
-    for chat in candidates {
-        let checked = fd.selected.contains(&chat.id);
-        list = list.child(forward_row(s, chat, checked, t));
+        let candidate_count = candidates.len();
+        let mut version_hasher = DefaultHasher::new();
+        candidate_count.hash(&mut version_hasher);
+        s.chat_list.chats_version.hash(&mut version_hasher);
+        fd.query.text.hash(&mut version_hasher);
+        for &index in &candidates {
+            if let Some(chat) = s.chat_list.chats.get(index) {
+                chat.id.hash(&mut version_hasher);
+            }
+        }
+        let version = version_hasher.finish();
+        let candidates = Rc::new(candidates);
+        let key_candidates = Rc::clone(&candidates);
+        let build_candidates = candidates;
+        let theme: &'static WhatsAppTheme =
+            WhatsAppTheme::cached_with_prefs(t.dark, t.increase_contrast);
+        list = list.child(
+            col()
+                .key("forward-rows")
+                .w_full()
+                .gap(2.0)
+                .growth(GrowthSpec::default())
+                .virtual_rows_version(version)
+                .virtual_rows(
+                    candidate_count,
+                    58.0,
+                    move |s: &AppUiState, index| -> Cow<'_, str> {
+                        match key_candidates
+                            .get(index)
+                            .and_then(|&chat_index| s.chat_list.chats.get(chat_index))
+                        {
+                            Some(chat) => Cow::Owned(format!("fwd-{}", chat.id)),
+                            None => Cow::Owned(format!("fwd-missing-{index}")),
+                        }
+                    },
+                    move |s: &AppUiState, index| match build_candidates
+                        .get(index)
+                        .and_then(|&chat_index| s.chat_list.chats.get(chat_index))
+                    {
+                        Some(chat) => {
+                            let checked = s
+                                .dialogs
+                                .forward_dialog
+                                .state()
+                                .is_some_and(|fd| fd.selected.contains(&chat.id));
+                            let row_key = format!("fwd-{}", chat.id);
+                            let row_version = forward_row_version(s, chat, checked, theme);
+                            memo(row_key, row_version, || {
+                                forward_row(s, chat, checked, theme)
+                            })
+                        }
+                        None => el().h(58.0),
+                    },
+                ),
+        );
     }
 
     let n = fd.selected.len();
@@ -206,6 +275,30 @@ pub(super) fn selection_mark(checked: bool, t: &WhatsAppTheme) -> El {
     } else {
         mark.border(1.5, t.text_secondary.alpha(0.7))
     }
+}
+
+fn forward_row_version(
+    s: &AppUiState,
+    chat: &ChatSummary,
+    checked: bool,
+    t: &WhatsAppTheme,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    chat.id.hash(&mut hasher);
+    (chat.kind == crate::domain::ChatKind::Group).hash(&mut hasher);
+    chat.title.hash(&mut hasher);
+    chat.initials.hash(&mut hasher);
+    chat.avatar_path.hash(&mut hasher);
+    if chat.last_mentions.is_empty() {
+        chat.last_message_preview.hash(&mut hasher);
+    } else {
+        format_chat_preview(s, chat).hash(&mut hasher);
+    }
+    checked.hash(&mut hasher);
+    t.dark.hash(&mut hasher);
+    t.increase_contrast.hash(&mut hasher);
+    s.runtime.image_cache.is_some().hash(&mut hasher);
+    hasher.finish()
 }
 
 fn forward_row(s: &AppUiState, chat: &ChatSummary, checked: bool, t: &WhatsAppTheme) -> El {

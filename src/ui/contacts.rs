@@ -1,4 +1,10 @@
-use rune::{Cursor, El, ScrollSpec, TextEdit, col, el, icon, row, text};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use rune::{Cursor, El, GrowthSpec, ScrollSpec, TextEdit, col, el, icon, memo, row, text};
 use rune_kit::{Dialog, ScrollBar, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
@@ -28,64 +34,133 @@ pub fn looks_like_phone(query: &str) -> Option<String> {
     (digits.len() >= 7).then_some(digits)
 }
 
-fn contact_phone_digits(contact: &ContactInfo) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(phone) = &contact.phone {
-        out.push(digits_of(phone));
-    }
-    if let Some(local) = contact.id.as_str().split('@').next() {
-        out.push(digits_of(local));
-    }
-    out.push(digits_of(&contact.display_name()));
-    out.retain(|digits| !digits.is_empty());
-    out
+fn contact_phone_digits_match(contact: &ContactInfo, digits: &str, exact: bool) -> bool {
+    let matches = |candidate: String| {
+        !candidate.is_empty()
+            && if exact {
+                candidate == digits
+            } else {
+                candidate.contains(digits)
+            }
+    };
+    contact
+        .phone
+        .as_deref()
+        .is_some_and(|phone| matches(digits_of(phone)))
+        || contact
+            .id
+            .as_str()
+            .split('@')
+            .next()
+            .is_some_and(|local| matches(digits_of(local)))
+        || matches(digits_of(&contact.display_name()))
 }
 
 fn contact_matches_phone_digits(contact: &ContactInfo, digits: &str) -> bool {
-    contact_phone_digits(contact)
-        .iter()
-        .any(|candidate| candidate.contains(digits))
+    contact_phone_digits_match(contact, digits, false)
 }
 
 fn contact_has_exact_phone(contact: &ContactInfo, digits: &str) -> bool {
-    contact_phone_digits(contact)
-        .iter()
-        .any(|candidate| candidate == digits)
+    contact_phone_digits_match(contact, digits, true)
 }
 
-pub fn filtered_contacts<'a>(contacts: &'a [ContactInfo], query: &str) -> Vec<&'a ContactInfo> {
-    let q = query.trim().to_lowercase();
-    let digits = digits_of(&q);
-    let phone_query =
-        !digits.is_empty() && q.chars().all(|c| c.is_ascii_digit() || "+-() ".contains(c));
-    let mut list: Vec<&ContactInfo> = contacts
+fn filter_contact_indices(contacts: &[ContactInfo], query_lower: &str) -> Vec<usize> {
+    let digits = digits_of(query_lower);
+    let phone_query = !digits.is_empty()
+        && query_lower
+            .chars()
+            .all(|c| c.is_ascii_digit() || "+-() ".contains(c));
+    contacts
         .iter()
-        .filter(|contact| {
-            if q.is_empty() {
-                return true;
+        .enumerate()
+        .filter_map(|(index, contact)| {
+            if query_lower.is_empty() {
+                return Some(index);
             }
-            if contact.display_name().to_lowercase().contains(&q) {
-                return true;
+            if contact.display_name().to_lowercase().contains(query_lower) {
+                return Some(index);
             }
             if contact
                 .push_name
                 .as_deref()
-                .is_some_and(|name| name.to_lowercase().contains(&q))
+                .is_some_and(|name| name.to_lowercase().contains(query_lower))
             {
-                return true;
+                return Some(index);
             }
-            phone_query && contact_matches_phone_digits(contact, &digits)
+            (phone_query && contact_matches_phone_digits(contact, &digits)).then_some(index)
         })
-        .collect();
-    list.sort_by(|a, b| {
-        let (a_name, b_name) = (a.display_name(), b.display_name());
-        a_name
-            .starts_with('+')
-            .cmp(&b_name.starts_with('+'))
-            .then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase()))
-            .then_with(|| a.id.cmp(&b.id))
+        .collect()
+}
+
+fn sort_contact_indices(contacts: &[ContactInfo], indices: &mut [usize]) {
+    indices.sort_by_cached_key(|&index| {
+        let contact = &contacts[index];
+        let name = contact.display_name();
+        (
+            name.starts_with('+'),
+            name.to_lowercase(),
+            contact.id.clone(),
+        )
     });
-    list
+}
+
+struct ContactFilterCache {
+    len: usize,
+    fingerprint: u64,
+    query: String,
+    indices: Rc<Vec<usize>>,
+}
+
+thread_local! {
+    static CONTACT_FILTER_CACHE: RefCell<Option<ContactFilterCache>> = const { RefCell::new(None) };
+}
+
+fn contact_directory_fingerprint(contacts: &[ContactInfo]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    contacts.len().hash(&mut hasher);
+    for contact in contacts {
+        contact.id.as_str().hash(&mut hasher);
+        contact.name.hash(&mut hasher);
+        contact.push_name.hash(&mut hasher);
+        contact.phone.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn cached_filtered_contact_indices(contacts: &[ContactInfo], query: &str) -> (Rc<Vec<usize>>, u64) {
+    let query_lower = query.trim().to_lowercase();
+    let fingerprint = contact_directory_fingerprint(contacts);
+    let cached = CONTACT_FILTER_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        cache.as_ref().and_then(|entry| {
+            (entry.len == contacts.len()
+                && entry.fingerprint == fingerprint
+                && entry.query == query_lower)
+                .then(|| Rc::clone(&entry.indices))
+        })
+    });
+    if let Some(indices) = cached {
+        return (indices, fingerprint);
+    }
+    let mut indices = filter_contact_indices(contacts, &query_lower);
+    sort_contact_indices(contacts, &mut indices);
+    let indices = Rc::new(indices);
+    CONTACT_FILTER_CACHE.with(|cache| {
+        *cache.borrow_mut() = Some(ContactFilterCache {
+            len: contacts.len(),
+            fingerprint,
+            query: query_lower,
+            indices: Rc::clone(&indices),
+        });
+    });
+    (indices, fingerprint)
+}
+
+pub fn filtered_contacts<'a>(contacts: &'a [ContactInfo], query: &str) -> Vec<&'a ContactInfo> {
+    let query_lower = query.trim().to_lowercase();
+    let mut indices = filter_contact_indices(contacts, &query_lower);
+    sort_contact_indices(contacts, &mut indices);
+    indices.into_iter().map(|index| &contacts[index]).collect()
 }
 
 pub fn open_new_chat(s: &mut AppUiState) {
@@ -102,13 +177,7 @@ fn start_chat_with_phone(s: &mut AppUiState, phone: String) {
     let phone = if digits.is_empty() { phone } else { digits };
     let id = ChatId::new(format!("{phone}@s.whatsapp.net"));
     s.close_new_chat();
-    if let Some(existing) = s
-        .chat_list
-        .chats
-        .iter()
-        .find(|chat| chat.id == id)
-        .map(|chat| chat.id.clone())
-    {
+    if let Some(existing) = s.chat_by_id(&id).map(|chat| chat.id.clone()) {
         s.select_chat(existing);
         return;
     }
@@ -132,16 +201,14 @@ fn contact_phone(contact: &ContactInfo) -> Option<String> {
 fn start_chat_with_contact(s: &mut AppUiState, contact: ContactInfo) {
     let phone = contact_phone(&contact);
     let existing = s
-        .chat_list
-        .chats
-        .iter()
-        .find(|chat| {
-            chat.id.as_str() == contact.id.as_str()
-                || phone
-                    .as_ref()
-                    .is_some_and(|phone| chat.id.as_str() == format!("{phone}@s.whatsapp.net"))
-        })
-        .map(|chat| chat.id.clone());
+        .chat_by_str(contact.id.as_str())
+        .map(|chat| chat.id.clone())
+        .or_else(|| {
+            phone.as_ref().and_then(|phone| {
+                let id = format!("{phone}@s.whatsapp.net");
+                s.chat_by_str(&id).map(|chat| chat.id.clone())
+            })
+        });
     if let Some(chat) = existing {
         s.close_new_chat();
         s.select_chat(chat);
@@ -160,13 +227,7 @@ fn start_chat_with_self(s: &mut AppUiState) {
     let Some(own) = s.session.own_user_id.clone() else {
         return;
     };
-    if let Some(chat) = s
-        .chat_list
-        .chats
-        .iter()
-        .find(|chat| chat.id.as_str() == own.as_str())
-        .map(|chat| chat.id.clone())
-    {
+    if let Some(chat) = s.chat_by_str(own.as_str()).map(|chat| chat.id.clone()) {
         s.close_new_chat();
         s.select_chat(chat);
         return;
@@ -376,6 +437,19 @@ fn phone_row(digits: &str, t: &WhatsAppTheme) -> El {
     )
 }
 
+fn contact_row_version(s: &AppUiState, contact: &ContactInfo, t: &WhatsAppTheme) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    contact.id.as_str().hash(&mut hasher);
+    contact.name.hash(&mut hasher);
+    contact.push_name.hash(&mut hasher);
+    contact.phone.hash(&mut hasher);
+    contact.avatar_path.hash(&mut hasher);
+    t.dark.hash(&mut hasher);
+    t.increase_contrast.hash(&mut hasher);
+    s.runtime.image_cache.is_some().hash(&mut hasher);
+    hasher.finish()
+}
+
 fn contact_row(s: &AppUiState, contact: &ContactInfo, t: &WhatsAppTheme) -> El {
     let display = phone_display(&contact.display_name());
     let phone = contact
@@ -443,7 +517,10 @@ pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
     let query = s.contacts.new_chat_query.text.trim().to_owned();
     let phone_query = looks_like_phone(&query);
     let show_self = self_entry_visible(s, &query);
-    let contacts = filtered_contacts(&s.contacts.contact_directory, &query);
+    let (contacts, directory_fingerprint) =
+        cached_filtered_contact_indices(&s.contacts.contact_directory, &query);
+    let theme: &'static WhatsAppTheme =
+        WhatsAppTheme::cached_with_prefs(t.dark, t.increase_contrast);
 
     let mut list = col().key("new-chat-list").w_full().gap(2.0).px(8.0).pb(8.0);
     list = list
@@ -487,9 +564,45 @@ pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
     }
     if !contacts.is_empty() {
         list = list.child(section_label("Contacts", t));
-        for contact in contacts {
-            list = list.child(contact_row(s, contact, t));
-        }
+        let contact_count = contacts.len();
+        let mut version_hasher = DefaultHasher::new();
+        contact_count.hash(&mut version_hasher);
+        directory_fingerprint.hash(&mut version_hasher);
+        query.hash(&mut version_hasher);
+        let version = version_hasher.finish();
+        let key_contacts = Rc::clone(&contacts);
+        let build_contacts = contacts;
+        list = list.child(
+            col()
+                .key("new-chat-contacts")
+                .w_full()
+                .gap(2.0)
+                .growth(GrowthSpec::default())
+                .virtual_rows_version(version)
+                .virtual_rows(
+                    contact_count,
+                    58.0,
+                    move |s: &AppUiState, index| -> Cow<'_, str> {
+                        match key_contacts.get(index).and_then(|&contact_index| {
+                            s.contacts.contact_directory.get(contact_index)
+                        }) {
+                            Some(contact) => Cow::Owned(format!("new-chat-contact-{}", contact.id)),
+                            None => Cow::Owned(format!("new-chat-contact-missing-{index}")),
+                        }
+                    },
+                    move |s: &AppUiState, index| match build_contacts
+                        .get(index)
+                        .and_then(|&contact_index| s.contacts.contact_directory.get(contact_index))
+                    {
+                        Some(contact) => {
+                            let row_key = format!("new-chat-contact-{}", contact.id);
+                            let row_version = contact_row_version(s, contact, theme);
+                            memo(row_key, row_version, || contact_row(s, contact, theme))
+                        }
+                        None => el().h(58.0),
+                    },
+                ),
+        );
     } else if phone_query.is_none() && !show_self {
         list = list.child(
             el().key("new-chat-empty").w_full().py(40.0).center().child(

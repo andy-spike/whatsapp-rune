@@ -26,7 +26,7 @@ pub(super) fn display_user(s: &AppUiState, user: &UserId) -> String {
         }
     }
     let chat_id = ChatId::new(user.as_str());
-    if let Some(summary) = s.chat_list.chats.iter().find(|chat| chat.id == chat_id)
+    if let Some(summary) = s.chat_by_id(&chat_id)
         && !summary.title.trim().is_empty()
     {
         return summary.title.clone();
@@ -56,10 +56,7 @@ pub(super) fn call_name(record: &CallRecord) -> String {
 
 pub(super) fn call_avatar_path(s: &AppUiState, record: &CallRecord) -> Option<PathBuf> {
     let chat_id = record.chat_target();
-    s.chat_list
-        .chats
-        .iter()
-        .find(|chat| chat.id == chat_id)
+    s.chat_by_id(&chat_id)
         .and_then(|chat| chat.avatar_path.clone())
         .or_else(|| {
             s.contacts

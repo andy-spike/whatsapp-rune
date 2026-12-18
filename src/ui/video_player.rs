@@ -137,7 +137,7 @@ fn poster_for_lightbox(s: &AppUiState, chat_id: &crate::domain::ChatId, message_
     {
         return Some(image);
     }
-    let cache_dir = s.media_cache_dir.as_ref()?;
+    let cache_dir = s.media.media_cache_dir.as_ref()?;
     let local = media.local_path.as_ref()?;
     let poster = crate::media::video_poster_cache_path(cache_dir, local);
     if poster.is_file() {
@@ -274,7 +274,7 @@ pub fn video_lightbox_overlay(
     window: [f32; 2],
     layer: &mut Vec<El>,
 ) {
-    let Some(lightbox) = s.video_lightbox.as_ref() else {
+    let Some(lightbox) = s.media.video_lightbox.state() else {
         return;
     };
     let [win_w, win_h] = window;
@@ -286,8 +286,7 @@ pub fn video_lightbox_overlay(
         .filter(|caption| !caption.trim().is_empty());
     let caption_h = if caption.is_some() { 72.0 } else { 0.0 };
     let stage_h = (panel_h - 176.0 - caption_h).max(160.0);
-    let active = s
-        .video_playback
+    let active = s.media.video_playback
         .status()
         .filter(|status| status.chat_id == lightbox.chat_id && status.message_id == lightbox.message_id);
     let playing = active.as_ref().is_some_and(|status| status.playing);
@@ -306,7 +305,7 @@ pub fn video_lightbox_overlay(
     let loading = s.video_is_loading(&lightbox.chat_id, &lightbox.message_id);
     let error = lightbox.error.clone();
     let frame_image = if active.is_some() {
-        s.video_playback.current_frame_image()
+        s.media.video_playback.current_frame_image()
     } else {
         None
     };

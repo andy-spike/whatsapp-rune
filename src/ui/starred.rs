@@ -21,7 +21,7 @@ pub fn close_starred(s: &mut AppUiState) {
 }
 
 fn chat_title(s: &AppUiState, chat: &ChatId) -> String {
-    s.chats
+    s.chat_list.chats
         .iter()
         .find(|summary| &summary.id == chat)
         .map(|summary| summary.title.clone())
@@ -47,7 +47,7 @@ fn timestamp_label(msg: &MessageItem, now: i64) -> String {
 }
 
 fn unstar(s: &mut AppUiState, chat: ChatId, message_id: MessageId) {
-    s.starred_messages
+    s.starred.messages
         .retain(|msg| !(msg.chat_id == chat && msg.id == message_id));
     s.dispatch(UiCommand::SetStarred {
         chat,
@@ -138,13 +138,13 @@ fn starred_row(s: &AppUiState, msg: &MessageItem, t: &WhatsAppTheme, now: i64) -
 }
 
 pub fn starred_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    if !s.starred_open {
+    if !s.starred.is_open() {
         return;
     }
     let k = &t.kit;
     let now = now_ts();
     let mut list = col().key("starred-list").w_full().gap(4.0).px(8.0).py(10.0);
-    if s.starred_loading && s.starred_messages.is_empty() {
+    if s.starred.is_loading() && s.starred.messages.is_empty() {
         list = list.child(
             el().key("starred-loading")
                 .w_full()
@@ -156,7 +156,7 @@ pub fn starred_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                         .color(t.text_secondary),
                 ),
         );
-    } else if s.starred_messages.is_empty() {
+    } else if s.starred.messages.is_empty() {
         list = list.child(
             col()
                 .key("starred-empty")
@@ -177,7 +177,7 @@ pub fn starred_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 ),
         );
     } else {
-        for msg in &s.starred_messages {
+        for msg in &s.starred.messages {
             list = list.child(starred_row(s, msg, t, now));
         }
     }

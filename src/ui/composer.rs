@@ -11,7 +11,7 @@ use rune_kit::{
 };
 
 use crate::bridge::{OutgoingMediaKind, UiCommand};
-use crate::domain::{GroupParticipant, Mention, PresenceState, StickerEntry, UserId};
+use crate::domain::{GroupParticipant, Mention, StickerEntry, UserId};
 use crate::theme::WhatsAppTheme;
 use crate::ui::chat::TIMELINE_KEY;
 use crate::ui::format::{
@@ -21,7 +21,9 @@ use crate::ui::format::{
 use crate::ui::rich_cards::{
     POLL_ICON, open_contact_dialog, open_event_dialog, open_poll_dialog,
 };
-use crate::ui::state::{AppUiState, ComposerPickerTab, PendingAttachment};
+use crate::ui::state::{
+    AppUiState, AudioEvent, ComposerEvent, ComposerPickerTab, PendingAttachment,
+};
 use crate::ui::typo;
 use crate::ui::widgets::{icon_disc, initials_of, photo_avatar};
 
@@ -41,7 +43,6 @@ pub const PICKER_TAB_EMOJI_KEY: &str = "composer/picker-tab/emoji";
 pub const PICKER_TAB_STICKERS_KEY: &str = "composer/picker-tab/stickers";
 pub const PICKER_TAB_GIFS_KEY: &str = "composer/picker-tab/gifs";
 const SEND_TO_MIC_COOLDOWN_SECS: f64 = 0.65;
-const EMOJI_REOPEN_COOLDOWN_SECS: f64 = 0.25;
 
 const SMALL: TextStyle = typo::CAPTION;
 const SMALL_STRONG: TextStyle = typo::CAPTION_STRONG;
@@ -71,15 +72,15 @@ pub struct MentionCandidate {
 }
 
 fn active_mention(s: &AppUiState) -> Option<(usize, String)> {
-    if !s.is_active_chat_group() || s.editing_message.is_some() {
+    if !s.is_active_chat_group() || s.composer.is_editing() {
         return None;
     }
-    let draft = &s.composer_draft;
+    let draft = &s.composer.composer_draft;
     if draft.anchor != draft.focus {
         return None;
     }
     let (at, query) = mention_query(&draft.text, draft.focus)?;
-    (s.mention_dismissed != Some(at)).then(|| (at, query.to_owned()))
+    s.composer.mention_dismissal.allows(at).then(|| (at, query.to_owned()))
 }
 
 fn participant_label(s: &AppUiState, p: &GroupParticipant) -> String {
@@ -87,7 +88,7 @@ fn participant_label(s: &AppUiState, p: &GroupParticipant) -> String {
         .name
         .clone()
         .filter(|n| !n.is_empty())
-        .or_else(|| s.contacts.get(&p.id).map(crate::domain::ContactInfo::display_name))
+        .or_else(|| s.contacts.items.get(&p.id).map(crate::domain::ContactInfo::display_name))
         .unwrap_or_else(|| match p.id.as_str().split_once('@') {
             Some((digits, "s.whatsapp.net")) => format!("+{digits}"),
             _ => p.id.to_string(),
@@ -99,7 +100,7 @@ pub fn mention_candidates(s: &AppUiState) -> Vec<MentionCandidate> {
     let Some((_, query)) = active_mention(s) else {
         return Vec::new();
     };
-    let Some(group) = s.active_chat.as_ref().and_then(|c| s.group_info.get(c)) else {
+    let Some(group) = s.chat.active_chat.as_ref().and_then(|c| s.groups.group_info.get(c)) else {
         return Vec::new();
     };
     let needle = query.to_lowercase();
@@ -149,14 +150,14 @@ pub fn pick_mention(s: &mut AppUiState, index: usize) -> bool {
     let Some(candidate) = mention_candidates(s).into_iter().nth(index) else {
         return false;
     };
-    let caret = s.composer_draft.focus;
-    s.composer_draft.set_selection(at, caret);
-    s.composer_draft.insert(&format!("@{} ", candidate.label));
-    s.composer_mentions
+    let caret = s.composer.composer_draft.focus;
+    s.composer.composer_draft.set_selection(at, caret);
+    s.composer.composer_draft.insert(&format!("@{} ", candidate.label));
+    s.composer.composer_mentions
         .retain(|(label, _, _)| label != &candidate.label);
-    s.composer_mentions
+    s.composer.composer_mentions
         .push((candidate.label, candidate.token, candidate.mention));
-    s.mention_index = 0;
+    s.composer.mention_index = 0;
     note_draft_changed(s);
     true
 }
@@ -168,16 +169,16 @@ fn mention_key(s: &mut AppUiState, key: &rune::KeyEvent) -> bool {
     }
     match key.key {
         Key::Down => {
-            s.mention_index = (s.mention_index + 1) % count;
+            s.composer.mention_index = (s.composer.mention_index + 1) % count;
             true
         }
         Key::Up => {
-            s.mention_index = (s.mention_index + count - 1) % count;
+            s.composer.mention_index = (s.composer.mention_index + count - 1) % count;
             true
         }
-        Key::Enter | Key::Tab => pick_mention(s, s.mention_index.min(count - 1)),
+        Key::Enter | Key::Tab => pick_mention(s, s.composer.mention_index.min(count - 1)),
         Key::Escape => {
-            s.mention_dismissed = active_mention(s).map(|(at, _)| at);
+            s.composer.mention_dismissal.set(active_mention(s).map(|(at, _)| at));
             true
         }
         _ => false,
@@ -189,11 +190,11 @@ fn mention_picker(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
     if candidates.is_empty() {
         return None;
     }
-    let selected = s.mention_index.min(candidates.len() - 1);
+    let selected = s.composer.mention_index.min(candidates.len() - 1);
     let mut list = col().w_full();
     for (i, candidate) in candidates.iter().enumerate() {
         let user = candidate.mention.user.clone().unwrap_or_else(|| UserId::new(""));
-        let avatar = s.contacts.get(&user).and_then(|c| c.avatar_path.as_deref());
+        let avatar = s.contacts.items.get(&user).and_then(|c| c.avatar_path.as_deref());
         let on = i == selected;
         list = list.child(
             row()
@@ -252,22 +253,22 @@ fn mention_picker(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
 }
 
 pub fn submit_composer(s: &mut AppUiState) -> bool {
-    let body = s.composer_draft.text.trim().to_owned();
-    let has_attachments = !s.pending_attachments.is_empty();
+    let body = s.composer.composer_draft.text.trim().to_owned();
+    let has_attachments = !s.composer.pending_attachments.is_empty();
     if body.is_empty() && !has_attachments {
         return false;
     }
-    let was_edit = if let Some((chat, message_id)) = s.editing_message.clone() {
+    let was_edit = if let Some((chat, message_id)) = s.composer.editing_target() {
         if body.is_empty() {
             return false;
         }
-        if s.messages.contains_key(&chat) && s.message(&chat, &message_id).is_none_or(|m| m.deleted)
+        if s.chat.messages.contains_key(&chat) && s.message(&chat, &message_id).is_none_or(|m| m.deleted)
         {
             s.cancel_edit_preserving_draft();
             s.push_toast("Message is no longer available to edit", true);
             return false;
         }
-        s.editing_message = None;
+        s.composer_step(ComposerEvent::EndEdit);
         s.dispatch(UiCommand::EditMessage {
             chat,
             message_id,
@@ -275,21 +276,19 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
         });
         true
     } else if has_attachments {
-        let Some(chat) = s.active_chat.clone() else {
+        let Some(chat) = s.chat.active_chat.id_cloned() else {
             return false;
         };
-        let had_selected = s.selected_attachment.is_some();
-        if s.selected_attachment.is_none() {
-            s.selected_attachment = Some(0);
+        let had_selected = s.composer.attachment_focus.is_some();
+        if s.composer.attachment_focus.is_none() {
+            s.composer_step(ComposerEvent::AttachmentForceSelect(0));
         }
-        if had_selected || !s.composer_draft.text.is_empty() {
+        if had_selected || !s.composer.composer_draft.text.is_empty() {
             s.sync_selected_attachment_caption();
         }
-        let attachments = std::mem::take(&mut s.pending_attachments);
-        s.selected_attachment = None;
-        let (mut reply_to, mut reply_chat) = s
-            .reply_to
-            .take()
+        let attachments = std::mem::take(&mut s.composer.pending_attachments);
+        s.composer_step(ComposerEvent::AttachmentClear);
+        let (mut reply_to, mut reply_chat) = s.composer.take_reply()
             .map_or((None, None), |q| (Some(q.message_id), q.remote_jid));
         s.prepare_for_send(&chat);
         for attachment in attachments {
@@ -314,14 +313,12 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
         }
         false
     } else {
-        let Some(chat) = s.active_chat.clone() else {
+        let Some(chat) = s.chat.active_chat.id_cloned() else {
             return false;
         };
-        let (reply_to, reply_chat) = s
-            .reply_to
-            .take()
+        let (reply_to, reply_chat) = s.composer.take_reply()
             .map_or((None, None), |q| (Some(q.message_id), q.remote_jid));
-        let (text, mentions) = encode_mentions(&body, &s.composer_mentions);
+        let (text, mentions) = encode_mentions(&body, &s.composer.composer_mentions);
         s.prepare_for_send(&chat);
         s.dispatch(UiCommand::SendText {
             chat,
@@ -332,76 +329,56 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
         });
         false
     };
-    s.composer_draft.clear();
-    s.composer_mentions.clear();
-    s.mention_index = 0;
-    s.mention_dismissed = None;
-    s.stashed_draft_for_edit = None;
-    s.stashed_reply_for_edit = None;
-    s.reply_to = None;
-    s.emoji_picker_open = false;
+    s.composer.composer_draft.clear();
+    s.composer.composer_mentions.clear();
+    s.composer.mention_index = 0;
+    s.composer.mention_dismissal.clear();
+    s.composer_step(ComposerEvent::ClearAfterSend);
     if was_edit {
-        s.pending_scroll_bottom = false;
+        s.clear_scroll_bottom();
     }
-    s.pending_focus_composer = true;
-    if let Some(chat) = &s.active_chat {
-        s.drafts.remove(chat);
+    s.request_focus_composer();
+    if let Some(chat) = s.chat.active_chat.id() {
+        s.composer.drafts.remove(chat);
     }
     stop_typing(s);
     true
 }
 
 pub fn note_draft_changed(s: &mut AppUiState) {
-    let Some(chat) = s.active_chat.clone() else {
+    let Some(chat) = s.chat.active_chat.id_cloned() else {
         return;
     };
-    let empty = s.composer_draft.text.trim().is_empty();
+    let empty = s.composer.composer_draft.text.trim().is_empty();
     if !empty {
-        let now = std::time::Instant::now();
-        s.typing_last_edit = Some(now);
-        if s.typing_sent_for.as_ref() != Some(&chat) {
-            stop_typing(s);
-            s.typing_sent_for = Some(chat.clone());
-            s.typing_last_sent = Some(now);
-            s.dispatch(UiCommand::SetTyping {
-                chat,
-                state: PresenceState::Composing,
-            });
-        }
+        s.typing_draft_edited(chat, std::time::Instant::now());
     } else {
         stop_typing(s);
     }
 }
 
 fn stop_typing(s: &mut AppUiState) {
-    s.typing_last_edit = None;
-    s.typing_last_sent = None;
-    if let Some(chat) = s.typing_sent_for.take() {
-        s.dispatch(UiCommand::SetTyping {
-            chat,
-            state: PresenceState::Available,
-        });
-    }
+    s.typing_stop();
 }
 
 pub fn insert_emoji(s: &mut AppUiState, emoji: &str) {
-    s.composer_draft.insert(emoji);
-    s.pending_focus_composer = true;
+    s.composer.composer_draft.insert(emoji);
+    s.request_focus_composer();
     note_draft_changed(s);
 }
 
 pub fn cancel_banner(s: &mut AppUiState) -> bool {
-    if s.editing_message.is_some() {
+    if s.composer.is_editing() {
         s.cancel_edit_preserving_draft();
-        s.pending_focus_composer = true;
+        s.request_focus_composer();
         return true;
     }
     if s.clear_pending_attachments() {
-        s.pending_focus_composer = true;
+        s.request_focus_composer();
         return true;
     }
-    if s.reply_to.take().is_some() {
-        s.pending_focus_composer = true;
+    if s.composer.take_reply().is_some() {
+        s.request_focus_composer();
         return true;
     }
     false
@@ -418,7 +395,7 @@ fn stage_attachment_with(
     kind: OutgoingMediaKind,
     gif_playback: bool,
 ) -> bool {
-    if s.active_chat.is_none() {
+    if s.chat.active_chat.is_none() {
         if temp_file {
             let _ = std::fs::remove_file(&path);
         }
@@ -430,17 +407,17 @@ fn stage_attachment_with(
         .filter(|n| !n.is_empty())
         .unwrap_or("attachment")
         .to_owned();
-    if !s.pending_attachments.is_empty() {
-        for existing in &mut s.pending_attachments {
+    if !s.composer.pending_attachments.is_empty() {
+        for existing in &mut s.composer.pending_attachments {
             existing.view_once = false;
         }
     }
-    let caption = if s.pending_attachments.is_empty() && s.editing_message.is_none() {
-        s.composer_draft.text.clone()
+    let caption = if s.composer.pending_attachments.is_empty() && !s.composer.is_editing() {
+        s.composer.composer_draft.text.clone()
     } else {
         String::new()
     };
-    s.pending_attachments.push(PendingAttachment {
+    s.composer.pending_attachments.push(PendingAttachment {
         path,
         kind,
         file_name,
@@ -451,10 +428,10 @@ fn stage_attachment_with(
         send_as_document: false,
         gif_playback,
     });
-    if s.pending_attachments.len() == 1 {
-        s.selected_attachment = Some(0);
+    if s.composer.pending_attachments.len() == 1 {
+        s.composer_step(ComposerEvent::AttachmentForceSelect(0));
     }
-    s.pending_focus_composer = true;
+    s.request_focus_composer();
     true
 }
 
@@ -503,7 +480,7 @@ fn handle_composer_paste(s: &mut AppUiState, content: &ClipboardContent, tx: &mu
 }
 
 fn open_attach_dialog(s: &AppUiState, tx: &mut Tx) {
-    let Some(captured_chat) = s.active_chat.clone() else {
+    let Some(captured_chat) = s.chat.active_chat.id_cloned() else {
         return;
     };
     let mut options = FileDialogOptions::new()
@@ -514,7 +491,7 @@ fn open_attach_dialog(s: &AppUiState, tx: &mut Tx) {
     options.title = "Attach a file".into();
     tx.open_file(options, move |s: &mut AppUiState, result, _tx| {
         if let Ok(Some(path)) = result {
-            if s.active_chat.as_ref() != Some(&captured_chat) {
+            if s.chat.active_chat.id() != Some(&captured_chat) {
                 s.push_toast("Attachment cancelled because you switched chats", false);
                 return;
             }
@@ -547,7 +524,7 @@ pub fn composer_view(
     if let Some(strip) = attachments_strip(s, t, scale) {
         bar = bar.child(strip);
     }
-    if s.recording_voice {
+    if s.audio.recording.is_active() {
         return bar.child(crate::ui::media::voice_recording_bar(s, t));
     }
     bar.child(input_row(s, t, layer))
@@ -646,14 +623,13 @@ fn attachment_chip(
 }
 
 fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> Option<El> {
-    if s.pending_attachments.is_empty() {
+    if s.composer.pending_attachments.is_empty() {
         return None;
     }
-    let selected = s
-        .selected_attachment
-        .filter(|index| *index < s.pending_attachments.len());
+    let selected = s.composer.attachment_focus.get()
+        .filter(|index| *index < s.composer.pending_attachments.len());
     let mut tiles = row().grow(1.0).shrink().min_w(0.0).gap(10.0).flex_wrap();
-    for (index, item) in s.pending_attachments.iter().enumerate() {
+    for (index, item) in s.composer.pending_attachments.iter().enumerate() {
         let remove = el()
             .key(format!("composer/attachment-remove/{index}"))
             .pin(None, Some(-6.0), Some(-6.0), None)
@@ -710,14 +686,14 @@ fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> Option<El
             });
         tiles = tiles.child(tile);
     }
-    let count = s.pending_attachments.len();
+    let count = s.composer.pending_attachments.len();
     let clear = IconButton::new(&glyphs::CLOSE)
         .variant(IconButtonVariant::GhostMuted)
         .label("Cancel attachments")
         .help("Remove all")
         .on_press(|s: &mut AppUiState| {
             s.clear_pending_attachments();
-            s.pending_focus_composer = true;
+            s.request_focus_composer();
         })
         .build(&t.kit)
         .key(ATTACHMENTS_CLEAR_KEY);
@@ -736,12 +712,12 @@ fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> Option<El
             .grow(1.0),
         );
     let view_once_allowed = count == 1
-        && s.pending_attachments.first().is_some_and(|item| {
+        && s.composer.pending_attachments.first().is_some_and(|item| {
             matches!(item.kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video)
                 && !item.send_as_document
         });
     if view_once_allowed {
-        let view_once = s.pending_attachments[0].view_once;
+        let view_once = s.composer.pending_attachments[0].view_once;
         let ink = if view_once { t.accent } else { t.text_secondary };
         header = header.child(
             el().key("composer/view-once")
@@ -764,7 +740,7 @@ fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> Option<El
                 .hover(t.tok.hover)
                 .press(t.tok.press)
                 .on_press(|s: &mut AppUiState| {
-                    if let Some(item) = s.pending_attachments.first_mut() {
+                    if let Some(item) = s.composer.pending_attachments.first_mut() {
                         item.view_once = !item.view_once;
                     }
                 })
@@ -786,7 +762,7 @@ fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> Option<El
         .child(header)
         .child(tiles);
     if let Some(index) = selected {
-        let item = &s.pending_attachments[index];
+        let item = &s.composer.pending_attachments[index];
         let mut options = row().w_full().gap(8.0).center_y().child(
             text(item.file_name.clone())
                 .font(typo::CAPTION)
@@ -823,10 +799,10 @@ fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> Option<El
 }
 
 fn banner(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
-    let (title, preview) = if s.editing_message.is_some() {
+    let (title, preview) = if s.composer.is_editing() {
         ("Editing message".to_owned(), None)
     } else {
-        let quote = s.reply_to.as_ref()?;
+        let quote = s.composer.reply()?;
         (
             format!("Replying to {}", phone_display(&quote.sender_name)),
             Some(quote.preview.clone()),
@@ -842,7 +818,7 @@ fn banner(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
     }
     let close = IconButton::new(&glyphs::CLOSE)
         .variant(IconButtonVariant::GhostMuted)
-        .label(if s.editing_message.is_some() {
+        .label(if s.composer.is_editing() {
             "Cancel edit"
         } else {
             "Cancel reply"
@@ -870,8 +846,8 @@ fn banner(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
 
 fn submit_and_focus(s: &mut AppUiState, tx: &mut Tx) {
     if submit_composer(s) {
-        s.last_send_clock = Some(tx.clock());
-        if s.pending_scroll_bottom {
+        s.composer.last_send_cooldown.mark(tx.clock());
+        if s.chat.requests.scroll_bottom.is_pending() {
             tx.scroll_to_bottom(TIMELINE_KEY);
         }
         tx.focus(COMPOSER_INPUT_KEY, false);
@@ -918,7 +894,7 @@ fn attach_menu_item(
         .hover(t.tok.hover)
         .press(t.tok.press)
         .on_press(move |s: &mut AppUiState| {
-            s.attach_menu_open = false;
+            s.composer_step(ComposerEvent::CloseAttachMenu);
             action(s);
         })
         .child(icon(glyph, 16.0).color(t.text_secondary))
@@ -947,7 +923,7 @@ fn attach_menu(_s: &AppUiState, t: &WhatsAppTheme) -> El {
         .hover(t.tok.hover)
         .press(t.tok.press)
         .on_press(|s: &mut AppUiState, tx: &mut Tx| {
-            s.attach_menu_open = false;
+            s.composer_step(ComposerEvent::CloseAttachMenu);
             open_attach_dialog(s, tx);
         })
         .child(icon(&glyphs::FILE, 16.0).color(t.text_secondary))
@@ -990,25 +966,22 @@ fn attach_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El 
     let trigger = IconButton::new(&ATTACH_ICON)
         .variant(IconButtonVariant::GhostMuted)
         .label("Attach")
-        .pressed(s.attach_menu_open)
+        .pressed(s.composer.attach_menu.is_open())
         .on_press(|s: &mut AppUiState| {
-            s.attach_menu_open = !s.attach_menu_open;
-            if s.attach_menu_open {
-                s.emoji_picker_open = false;
-            }
+            s.composer_step(ComposerEvent::ToggleAttachMenu);
         })
         .build(&t.kit)
         .key(ATTACH_BUTTON_KEY);
     let popover = Popover::new("composer/attach-menu")
         .trigger(trigger)
-        .open(s.attach_menu_open)
+        .open(s.composer.attach_menu.is_open())
         .placement(Placement::TopStart)
         .gutter(10.0)
         .padding(4.0)
         .width(210.0)
         .label("Attach")
-        .on_close(|s: &mut AppUiState| s.attach_menu_open = false);
-    let popover = if s.attach_menu_open {
+        .on_close(|s: &mut AppUiState| { s.composer_step(ComposerEvent::CloseAttachMenu); });
+    let popover = if s.composer.attach_menu.is_open() {
         popover.child(attach_menu(s, t))
     } else {
         popover
@@ -1021,25 +994,15 @@ fn emoji_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
     let emoji_trigger = IconButton::new(&EMOJI_ICON)
         .variant(IconButtonVariant::GhostMuted)
         .label("Emoji")
-        .pressed(s.emoji_picker_open)
+        .pressed(s.composer.emoji_picker.is_open())
         .on_press(|s: &mut AppUiState, tx: &mut Tx| {
-            if s.emoji_picker_open {
-                s.emoji_picker_open = false;
-            } else if s
-                .emoji_closed_clock
-                .is_none_or(|at| (tx.clock() - at).abs() >= EMOJI_REOPEN_COOLDOWN_SECS)
-            {
-                s.emoji_picker_open = true;
-                if !s.stickers_loaded {
-                    s.dispatch(UiCommand::LoadStickers);
-                }
-            }
+            s.composer_step(ComposerEvent::ToggleEmojiPicker { now: tx.clock() });
         })
         .build(k)
         .key(EMOJI_BUTTON_KEY);
     let popover = Popover::new("composer/emoji-picker")
         .trigger(emoji_trigger)
-        .open(s.emoji_picker_open)
+        .open(s.composer.emoji_picker.is_open())
         .placement(Placement::TopStart)
         .gutter(10.0)
         .padding(0.0)
@@ -1047,10 +1010,9 @@ fn emoji_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
         .label("Emoji, stickers and GIFs")
         .non_blocking_dismiss(true)
         .on_close_tx(|s: &mut AppUiState, tx| {
-            s.emoji_picker_open = false;
-            s.emoji_closed_clock = Some(tx.clock());
+            s.composer_step(ComposerEvent::CloseEmojiPickerAt { now: tx.clock() });
         });
-    let popover = if s.emoji_picker_open {
+    let popover = if s.composer.emoji_picker.is_open() {
         popover.child(composer_picker(s, t))
     } else {
         popover
@@ -1059,26 +1021,26 @@ fn emoji_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
 }
 
 fn composer_input(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let placeholder = if s.pending_attachments.is_empty() {
+    let placeholder = if s.composer.pending_attachments.is_empty() {
         "Type a message"
     } else {
         "Add a caption"
     };
-    let field = TextArea::new(&s.composer_draft)
+    let field = TextArea::new(&s.composer.composer_draft)
         .placeholder(placeholder)
         .plain()
         .auto_grow(1, 6)
-        .on_edit(|s: &mut AppUiState| &mut s.composer_draft)
+        .on_edit(|s: &mut AppUiState| &mut s.composer.composer_draft)
         .on_change(|s: &mut AppUiState, _tx| {
-            if !s.pending_attachments.is_empty() {
+            if !s.composer.pending_attachments.is_empty() {
                 s.sync_selected_attachment_caption();
             }
-            s.mention_index = 0;
-            if s.mention_dismissed.is_some()
-                && mention_query(&s.composer_draft.text, s.composer_draft.focus).map(|(at, _)| at)
-                    != s.mention_dismissed
+            s.composer.mention_index = 0;
+            if s.composer.mention_dismissal.dismissed_at().is_some()
+                && mention_query(&s.composer.composer_draft.text, s.composer.composer_draft.focus).map(|(at, _)| at)
+                    != s.composer.mention_dismissal.dismissed_at()
             {
-                s.mention_dismissed = None;
+                s.composer.mention_dismissal.clear();
             }
             note_draft_changed(s);
         })
@@ -1146,7 +1108,7 @@ fn composer_format_shortcut(s: &mut AppUiState, ev: &rune::KeyEvent) -> bool {
 }
 
 pub fn wrap_composer_selection(s: &mut AppUiState, marker: char) -> bool {
-    let edit = &mut s.composer_draft;
+    let edit = &mut s.composer.composer_draft;
     let (start, end) = edit.range();
     let selected = edit.selected().to_owned();
     let marker_len = marker.len_utf8();
@@ -1167,7 +1129,7 @@ pub fn wrap_composer_selection(s: &mut AppUiState, marker: char) -> bool {
         edit.insert(&format!("{marker}{selected}{marker}"));
         edit.set_selection(start + marker_len, start + marker_len + selected.len());
     }
-    if !s.pending_attachments.is_empty() {
+    if !s.composer.pending_attachments.is_empty() {
         s.sync_selected_attachment_caption();
     }
     note_draft_changed(s);
@@ -1175,24 +1137,21 @@ pub fn wrap_composer_selection(s: &mut AppUiState, marker: char) -> bool {
 }
 
 pub fn send_sticker(s: &mut AppUiState, entry: &StickerEntry) -> bool {
-    let Some(chat) = s.active_chat.clone() else {
+    let Some(chat) = s.chat.active_chat.id_cloned() else {
         return false;
     };
     if entry.path.as_os_str().is_empty() {
         return false;
     }
     let now = crate::ui::format::now_ts();
-    if let Some(stored) = s
-        .stickers
+    if let Some(stored) = s.composer.stickers
         .iter_mut()
         .find(|item| item.filehash == entry.filehash)
     {
         stored.recent = true;
         stored.last_used = now;
     }
-    let (reply_to, reply_chat) = s
-        .reply_to
-        .take()
+    let (reply_to, reply_chat) = s.composer.take_reply()
         .map_or((None, None), |q| (Some(q.message_id), q.remote_jid));
     s.prepare_for_send(&chat);
     s.dispatch(UiCommand::SendMedia {
@@ -1206,14 +1165,14 @@ pub fn send_sticker(s: &mut AppUiState, entry: &StickerEntry) -> bool {
         hd: false,
         gif_playback: false,
     });
-    s.emoji_picker_open = false;
-    s.pending_focus_composer = true;
+    s.composer_step(ComposerEvent::CloseEmojiPicker);
+    s.request_focus_composer();
     true
 }
 
 pub fn recent_gif_paths(s: &AppUiState) -> Vec<PathBuf> {
     let mut found: Vec<(i64, PathBuf)> = Vec::new();
-    for list in s.messages.values() {
+    for list in s.chat.messages.values() {
         for msg in list {
             if msg.deleted || !msg.kind.is_gif() {
                 continue;
@@ -1224,7 +1183,7 @@ pub fn recent_gif_paths(s: &AppUiState) -> Vec<PathBuf> {
             let Some(path) = media.local_path.clone() else {
                 continue;
             };
-            if !(s.bridge.is_none() || path.is_file()) {
+            if !(s.runtime.bridge.is_none() || path.is_file()) {
                 continue;
             }
             if found.iter().any(|(_, existing)| existing == &path) {
@@ -1235,7 +1194,7 @@ pub fn recent_gif_paths(s: &AppUiState) -> Vec<PathBuf> {
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let mut paths: Vec<PathBuf> = found.into_iter().take(12).map(|(_, path)| path).collect();
-    if let Some(cache_dir) = &s.media_cache_dir {
+    if let Some(cache_dir) = &s.media.media_cache_dir {
         for dir in [cache_dir.clone(), cache_dir.join("wa")] {
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
@@ -1277,8 +1236,8 @@ fn open_gif_dialog(_s: &AppUiState, tx: &mut Tx) {
         if let Ok(Some(path)) = result
             && stage_gif_attachment(s, path, false)
         {
-            s.emoji_picker_open = false;
-            s.pending_focus_composer = true;
+            s.composer_step(ComposerEvent::CloseEmojiPicker);
+            s.request_focus_composer();
         }
     });
 }
@@ -1294,9 +1253,9 @@ fn open_sticker_dialog(_s: &AppUiState, tx: &mut Tx) {
 }
 
 fn send_or_mic_action(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let can_send = !s.composer_draft.text.trim().is_empty() || !s.pending_attachments.is_empty();
+    let can_send = !s.composer.composer_draft.text.trim().is_empty() || !s.composer.pending_attachments.is_empty();
     if can_send {
-        let label = if s.editing_message.is_some() {
+        let label = if s.composer.is_editing() {
             "Save edit"
         } else {
             "Send"
@@ -1311,15 +1270,14 @@ fn send_or_mic_action(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .variant(IconButtonVariant::GhostMuted)
             .label("Record voice message")
             .on_press(|s: &mut AppUiState, tx: &mut Tx| {
-                if s.last_send_clock
-                    .is_some_and(|at| (tx.clock() - at).abs() < SEND_TO_MIC_COOLDOWN_SECS)
+                if s.composer
+                    .last_send_cooldown
+                    .is_cooling_at(tx.clock(), SEND_TO_MIC_COOLDOWN_SECS)
                 {
                     return;
                 }
                 s.stop_audio_playback();
-                s.recording_voice = true;
-                s.recording_elapsed_secs = 0.0;
-                s.voice_recording_action = crate::ui::state::VoiceRecordingAction::None;
+                s.audio_step(AudioEvent::RecordingRequestStart);
             })
             .build(&t.kit)
             .key(MIC_BUTTON_KEY)
@@ -1348,29 +1306,29 @@ fn emoji_item_key(target: EmojiPickerTarget, glyph: &str) -> String {
 
 fn emoji_search_field(s: &AppUiState, target: EmojiPickerTarget) -> &TextEdit {
     match target {
-        EmojiPickerTarget::Composer => &s.emoji_search,
-        EmojiPickerTarget::Reaction => &s.reaction_emoji_search,
+        EmojiPickerTarget::Composer => &s.composer.emoji_search,
+        EmojiPickerTarget::Reaction => &s.composer.reaction_emoji_search,
     }
 }
 
 fn emoji_search_field_mut(s: &mut AppUiState, target: EmojiPickerTarget) -> &mut TextEdit {
     match target {
-        EmojiPickerTarget::Composer => &mut s.emoji_search,
-        EmojiPickerTarget::Reaction => &mut s.reaction_emoji_search,
+        EmojiPickerTarget::Composer => &mut s.composer.emoji_search,
+        EmojiPickerTarget::Reaction => &mut s.composer.reaction_emoji_search,
     }
 }
 
 fn emoji_category_index(s: &AppUiState, target: EmojiPickerTarget) -> usize {
     match target {
-        EmojiPickerTarget::Composer => s.emoji_category,
-        EmojiPickerTarget::Reaction => s.reaction_emoji_category,
+        EmojiPickerTarget::Composer => s.composer.emoji_category,
+        EmojiPickerTarget::Reaction => s.composer.reaction_emoji_category,
     }
 }
 
 fn set_emoji_category(s: &mut AppUiState, target: EmojiPickerTarget, index: usize) {
     match target {
-        EmojiPickerTarget::Composer => s.emoji_category = index,
-        EmojiPickerTarget::Reaction => s.reaction_emoji_category = index,
+        EmojiPickerTarget::Composer => s.composer.emoji_category = index,
+        EmojiPickerTarget::Reaction => s.composer.reaction_emoji_category = index,
     }
 }
 
@@ -1378,7 +1336,12 @@ fn pick_emoji(s: &mut AppUiState, target: EmojiPickerTarget, glyph: &'static str
     match target {
         EmojiPickerTarget::Composer => insert_emoji(s, glyph),
         EmojiPickerTarget::Reaction => {
-            let Some((chat, message_id)) = s.reaction_picker_for.clone() else {
+            let Some((chat, message_id)) = s
+                .composer
+                .reaction
+                .picker_target()
+                .map(|(chat, id, _)| (chat.clone(), id.clone()))
+            else {
                 return;
             };
             s.dispatch(UiCommand::React {
@@ -1396,7 +1359,7 @@ pub(crate) fn reaction_emoji_picker(s: &AppUiState, t: &WhatsAppTheme) -> El {
 }
 
 fn composer_picker(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let body = match s.composer_picker_tab {
+    let body = match s.composer.composer_picker_tab {
         ComposerPickerTab::Emoji => emoji_picker_content(s, t, EmojiPickerTarget::Composer),
         ComposerPickerTab::Stickers => stickers_picker_body(s, t),
         ComposerPickerTab::Gifs => gifs_picker_body(s, t),
@@ -1451,21 +1414,21 @@ fn composer_picker_tabs(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .child(composer_picker_tab(
             PICKER_TAB_EMOJI_KEY,
             "Emoji",
-            s.composer_picker_tab == ComposerPickerTab::Emoji,
+            s.composer.composer_picker_tab == ComposerPickerTab::Emoji,
             ComposerPickerTab::Emoji,
             t,
         ))
         .child(composer_picker_tab(
             PICKER_TAB_STICKERS_KEY,
             "Stickers",
-            s.composer_picker_tab == ComposerPickerTab::Stickers,
+            s.composer.composer_picker_tab == ComposerPickerTab::Stickers,
             ComposerPickerTab::Stickers,
             t,
         ))
         .child(composer_picker_tab(
             PICKER_TAB_GIFS_KEY,
             "GIFs",
-            s.composer_picker_tab == ComposerPickerTab::Gifs,
+            s.composer.composer_picker_tab == ComposerPickerTab::Gifs,
             ComposerPickerTab::Gifs,
             t,
         ))
@@ -1480,13 +1443,11 @@ fn picker_heading(label: &str, t: &WhatsAppTheme) -> El {
 }
 
 fn stickers_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let mut favorites: Vec<&StickerEntry> = s
-        .stickers
+    let mut favorites: Vec<&StickerEntry> = s.composer.stickers
         .iter()
         .filter(|entry| entry.favorite && !entry.path.as_os_str().is_empty())
         .collect();
-    let mut recents: Vec<&StickerEntry> = s
-        .stickers
+    let mut recents: Vec<&StickerEntry> = s.composer.stickers
         .iter()
         .filter(|entry| entry.recent && !entry.favorite && !entry.path.as_os_str().is_empty())
         .collect();
@@ -1496,7 +1457,7 @@ fn stickers_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
     if favorites.is_empty() && recents.is_empty() {
         content = content
             .child(
-                text(if s.stickers_loaded {
+                text(if s.composer.stickers_load.is_loaded() {
                     "No stickers yet"
                 } else {
                     "Loading stickers…"
@@ -1646,8 +1607,8 @@ fn gifs_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
             let chosen = path.clone();
             grid = grid.child(tile.on_press(move |s: &mut AppUiState| {
                 if stage_gif_attachment(s, chosen.clone(), false) {
-                    s.emoji_picker_open = false;
-                    s.pending_focus_composer = true;
+                    s.composer_step(ComposerEvent::CloseEmojiPicker);
+                    s.request_focus_composer();
                 }
             }));
         }
@@ -1710,12 +1671,12 @@ fn emoji_picker_content(s: &AppUiState, t: &WhatsAppTheme, target: EmojiPickerTa
             }
             match target {
                 EmojiPickerTarget::Composer => {
-                    s.emoji_picker_open = false;
-                    s.emoji_search.clear();
+                    s.composer_step(ComposerEvent::CloseEmojiPicker);
+                    s.composer.emoji_search.clear();
                 }
                 EmojiPickerTarget::Reaction => s.close_reaction_picker(),
             }
-            s.pending_focus_composer = true;
+            s.request_focus_composer();
             true
         })
         .build(&t.kit)

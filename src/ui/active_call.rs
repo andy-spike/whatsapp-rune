@@ -6,9 +6,7 @@ use rune_kit::{
 use crate::bridge::UiCommand;
 use crate::domain::{ActiveCallState, CallPhaseUi, parse_call_link_token};
 use crate::theme::WhatsAppTheme;
-use crate::ui::state::{
-    AppUiState, CallLinkDialogState,
-};
+use crate::ui::state::{AppUiState, CallEvent};
 use crate::ui::typo;
 use crate::ui::widgets::initials_of;
 
@@ -48,22 +46,19 @@ pub fn call_link_icon() -> &'static Icon {
 
 pub fn open_call_link_dialog(s: &mut AppUiState) {
     s.close_new_chat();
-    s.call_link_dialog = Some(CallLinkDialogState::default());
+    s.calls_step(CallEvent::OpenLinkDialog);
 }
 
 pub fn close_call_link_dialog(s: &mut AppUiState) {
-    s.call_link_dialog = None;
+    s.calls_step(CallEvent::CloseLinkDialog);
 }
 
 pub fn create_call_link(s: &mut AppUiState, is_video: bool) {
-    if let Some(dialog) = s.call_link_dialog.as_mut() {
-        dialog.created_url = None;
-    }
-    s.dispatch(UiCommand::CreateCallLink { is_video });
+    s.calls_step(CallEvent::CreateCallLink { is_video });
 }
 
 pub fn submit_join_call_link(s: &mut AppUiState) {
-    let Some(dialog) = s.call_link_dialog.as_ref() else {
+    let Some(dialog) = s.calls.link_dialog.state() else {
         return;
     };
     let value = dialog.input.text.trim().to_owned();
@@ -111,7 +106,7 @@ pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
 }
 
 fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(dialog) = s.call_link_dialog.as_ref() else {
+    let Some(dialog) = s.calls.link_dialog.state() else {
         return;
     };
     let k = &t.kit;
@@ -120,9 +115,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         .label("Call link or token")
         .clear_button()
         .width(None)
-        .on_edit_opt(|s: &mut AppUiState| {
-            s.call_link_dialog.as_mut().map(|dialog| &mut dialog.input)
-        })
+        .on_edit_opt(|s: &mut AppUiState| s.calls.link_dialog.input_mut())
         .on_submit(|s: &mut AppUiState, _tx| submit_join_call_link(s))
         .on_key(|s: &mut AppUiState, key, _tx| match key.key {
             Key::Escape => {
@@ -260,7 +253,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
 }
 
 pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(call) = s.active_call.as_ref() else {
+    let Some(call) = s.calls.active.call() else {
         return;
     };
     let k = &t.kit;
@@ -269,7 +262,7 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
     } else {
         call.title.clone()
     };
-    let status = call_status_label(call, s.call_elapsed_secs);
+    let status = call_status_label(call, s.calls.active.elapsed_secs());
     let status_color = if call.phase == CallPhaseUi::Connected {
         t.accent
     } else {
@@ -291,22 +284,22 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
     let link_url = call.call_link_url.clone();
     let participants = call.participants.clone();
     let toggle_button = || {
-        IconButton::new(if s.call_expanded {
+        IconButton::new(if s.calls.active.is_expanded() {
             &glyphs::CHEVRON_DOWN
         } else {
             &glyphs::CHEVRON_UP
         })
         .variant(IconButtonVariant::GhostMuted)
-        .label(if s.call_expanded {
+        .label(if s.calls.active.is_expanded() {
             "Minimize call"
         } else {
             "Expand call"
         })
-        .on_press(|s: &mut AppUiState| s.call_expanded = !s.call_expanded)
+        .on_press(|s: &mut AppUiState| { s.calls_step(CallEvent::ToggleExpanded); })
         .build(k)
         .key("call-toggle-expand")
     };
-    if s.call_expanded {
+    if s.calls.active.is_expanded() {
         let mic_button = Button::new(if muted { "Unmute mic" } else { "Mute mic" })
             .variant(if muted {
                 ButtonVariant::Submit

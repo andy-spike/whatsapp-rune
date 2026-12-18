@@ -7,7 +7,7 @@ use crate::bridge::UiCommand;
 use crate::domain::{CallDirection, CallOutcome, CallRecord, ChatId, UserId};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{format_date_divider, format_time, now_ts};
-use crate::ui::state::{AppUiState, CallFilter};
+use crate::ui::state::{AppUiState, CallEvent, CallFilter};
 use crate::ui::typo;
 use crate::ui::widgets::{initials_of, photo_avatar};
 
@@ -66,17 +66,17 @@ fn relative_time(ts: i64, now: i64) -> String {
 }
 
 fn display_user(s: &AppUiState, user: &UserId) -> String {
-    if s.own_user_id.as_ref() == Some(user) {
+    if s.session.own_user_id.as_ref() == Some(user) {
         return "You".to_owned();
     }
-    if let Some(contact) = s.contacts.get(user) {
+    if let Some(contact) = s.contacts.items.get(user) {
         let name = contact.display_name();
         if !name.trim().is_empty() {
             return name;
         }
     }
     let chat_id = ChatId::new(user.as_str());
-    if let Some(summary) = s.chats.iter().find(|chat| chat.id == chat_id)
+    if let Some(summary) = s.chat_list.chats.iter().find(|chat| chat.id == chat_id)
         && !summary.title.trim().is_empty()
     {
         return summary.title.clone();
@@ -106,12 +106,12 @@ fn call_name(record: &CallRecord) -> String {
 
 fn call_avatar_path(s: &AppUiState, record: &CallRecord) -> Option<PathBuf> {
     let chat_id = record.chat_target();
-    s.chats
+    s.chat_list.chats
         .iter()
         .find(|chat| chat.id == chat_id)
         .and_then(|chat| chat.avatar_path.clone())
         .or_else(|| {
-            s.contacts
+            s.contacts.items
                 .get(&record.peer_id)
                 .and_then(|contact| contact.avatar_path.clone())
         })
@@ -171,7 +171,7 @@ fn filter_pill(t: &WhatsAppTheme, filter: CallFilter, active: bool) -> El {
         )
         .hover(t.tok.hover)
         .press(t.tok.press)
-        .on_press(move |s: &mut AppUiState| s.call_filter = filter)
+        .on_press(move |s: &mut AppUiState| { s.calls_step(CallEvent::SetFilter(filter)); })
         .child(
             text(filter.label().to_owned())
                 .font(typo::CAPTION_STRONG)
@@ -180,7 +180,7 @@ fn filter_pill(t: &WhatsAppTheme, filter: CallFilter, active: bool) -> El {
 }
 
 fn call_row(s: &AppUiState, t: &WhatsAppTheme, record: &CallRecord, scale: f32) -> El {
-    let selected = s.selected_call.as_deref() == Some(record.call_id.as_str());
+    let selected = s.calls.selected.is_selected(record.call_id.as_str());
     let name = call_name(record);
     let initials = initials_of(&name);
     let avatar_path = call_avatar_path(s, record);
@@ -335,7 +335,7 @@ pub fn calls_sidebar_view(
         .center_y()
         .child(text("Calls".to_owned()).font(typo::TITLE).color(t.text))
         .child(el().grow(1.0));
-    if !s.calls.is_empty() {
+    if !s.calls.records.is_empty() {
         header = header.child(
             Button::new("Clear")
                 .variant(ButtonVariant::Ghost)
@@ -353,15 +353,15 @@ pub fn calls_sidebar_view(
         .child(filter_pill(
             t,
             CallFilter::All,
-            s.call_filter == CallFilter::All,
+            s.calls.call_filter == CallFilter::All,
         ))
         .child(filter_pill(
             t,
             CallFilter::Missed,
-            s.call_filter == CallFilter::Missed,
+            s.calls.call_filter == CallFilter::Missed,
         ));
-    let body = if s.calls.is_empty() {
-        if s.calls_loaded {
+    let body = if s.calls.records.is_empty() {
+        if s.calls.load.is_loaded() {
             empty_sidebar(
                 t,
                 "No recent calls yet",
@@ -534,8 +534,7 @@ fn call_detail(
         for participant in &record.participants {
             let participant_name = display_user(s, participant);
             let participant_initials = initials_of(&participant_name);
-            let participant_avatar = s
-                .contacts
+            let participant_avatar = s.contacts.items
                 .get(participant)
                 .and_then(|contact| contact.avatar_path.clone());
             participants = participants.child(
@@ -574,7 +573,7 @@ fn call_detail(
             .child(
                 Button::new("Voice call")
                     .variant(ButtonVariant::Submit)
-                    .disabled(s.active_call.is_some())
+                    .disabled(s.calls.active.is_active())
                     .on_press(move |s: &mut AppUiState| {
                         s.dispatch(UiCommand::StartVoiceCall {
                             chat: call_back_chat.clone(),
@@ -615,8 +614,8 @@ pub fn call_detail_view(
     cx: &mut Cx<AppUiState>,
 ) -> El {
     let scale = cx.env().scale;
-    let content = if s.calls.is_empty() {
-        if s.calls_loaded {
+    let content = if s.calls.records.is_empty() {
+        if s.calls.load.is_loaded() {
             empty_detail(
                 t,
                 "No recent calls yet",
@@ -651,7 +650,7 @@ pub fn call_detail_view(
 }
 
 fn confirm_clear_calls_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    if !s.confirm_clear_calls {
+    if !s.calls.confirm_clear.is_open() {
         return;
     }
     let k = &t.kit;
@@ -696,7 +695,7 @@ fn confirm_clear_calls_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Ve
 
 pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     confirm_clear_calls_overlay(s, t, layer);
-    let Some(alert) = s.incoming_call.as_ref() else {
+    let Some(alert) = s.calls.incoming.alert() else {
         return;
     };
     let scale = 1.0;
@@ -710,7 +709,7 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
         .caller_avatar
         .clone()
         .or_else(|| {
-            s.contacts
+            s.contacts.items
                 .get(&alert.caller)
                 .and_then(|contact| contact.avatar_path.clone())
         })
@@ -718,18 +717,18 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
             alert
                 .group_jid
                 .as_ref()
-                .and_then(|group| s.chats.iter().find(|chat| &chat.id == group))
+                .and_then(|group| s.chat_list.chats.iter().find(|chat| &chat.id == group))
                 .and_then(|chat| chat.avatar_path.clone())
         });
     let group_name = alert
         .group_jid
         .as_ref()
         .and_then(|group| {
-            s.group_info
+            s.groups.group_info
                 .get(group)
                 .map(|info| info.subject.clone())
                 .or_else(|| {
-                    s.chats
+                    s.chat_list.chats
                         .iter()
                         .find(|chat| &chat.id == group)
                         .map(|chat| chat.title.clone())
@@ -783,12 +782,10 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
         .child(
             Button::new("Accept")
                 .variant(ButtonVariant::Submit)
-                .disabled(s.active_call.is_some())
+                .disabled(s.calls.active.is_active())
                 .on_press(move |s: &mut AppUiState| {
-                    s.incoming_call = None;
-                    s.dispatch(UiCommand::AcceptCall {
-                        call_id: accept_call_id.clone(),
-                    });
+                    let _ = &accept_call_id;
+                    s.calls_step(CallEvent::AcceptIncoming);
                 })
                 .build(&t.kit)
                 .key("incoming-call-accept"),

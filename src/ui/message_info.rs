@@ -13,11 +13,10 @@ pub(crate) fn remaining_participants(
     chat: &ChatId,
     receipts: &[MessageReceiptEntry],
 ) -> Option<(usize, usize)> {
-    let group = s.group_info.get(chat)?;
-    let own = s
-        .own_user_id
+    let group = s.groups.group_info.get(chat)?;
+    let own = s.session.own_user_id
         .clone()
-        .or_else(|| s.messages.get(chat).and_then(|list| crate::ui::chat::own_user_id(list)));
+        .or_else(|| s.chat.messages.get(chat).and_then(|list| crate::ui::chat::own_user_id(list)));
     let participants: Vec<_> = group
         .participants
         .iter()
@@ -47,7 +46,7 @@ fn receipt_name(s: &AppUiState, entry: &MessageReceiptEntry) -> String {
     {
         return phone_display(name);
     }
-    if let Some(contact) = s.contacts.get(&entry.user_id) {
+    if let Some(contact) = s.contacts.items.get(&entry.user_id) {
         return phone_display(&contact.display_name());
     }
     let raw = entry.user_id.as_str();
@@ -86,8 +85,7 @@ fn receipt_section(
     let mut list = col().w_full().gap(2.0);
     for (entry, ts) in &entries {
         let name = receipt_name(s, entry);
-        let avatar_path = s
-            .contacts
+        let avatar_path = s.contacts.items
             .get(&entry.user_id)
             .and_then(|contact| contact.avatar_path.as_deref());
         list = list.child(
@@ -205,7 +203,7 @@ fn preview_block(
 }
 
 pub fn overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(info) = s.message_info.as_ref() else {
+    let Some(info) = s.dialogs.message_info.as_ref() else {
         return;
     };
     let msg = s.message(&info.chat, &info.message_id);
@@ -225,7 +223,7 @@ pub fn overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         )
         .child(el().w_full().h(1.0).fill(t.separator));
 
-    let body = if !info.loaded {
+    let body = if !info.is_loaded() {
         el().key("message-info-loading")
             .w_full()
             .py(36.0)

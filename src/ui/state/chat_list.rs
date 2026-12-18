@@ -1,0 +1,452 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NavSection {
+    #[default]
+    Chats,
+    Calls,
+    Status,
+    Channels,
+    Communities,
+}
+
+impl NavSection {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chats => "Chats",
+            Self::Calls => "Calls",
+            Self::Status => "Status",
+            Self::Channels => "Channels",
+            Self::Communities => "Communities",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Chats => "All of your conversations",
+            Self::Calls => "Recent voice and video calls will appear here once calls are available.",
+            Self::Status => "Share updates that disappear after 24 hours. Status updates will appear here.",
+            Self::Channels => "Follow channels for updates from people and organizations you care about.",
+            Self::Communities => "Stay connected with communities and their announcement groups.",
+        }
+    }
+}
+
+impl AppUiState {
+    pub(crate) fn prefetch_top_chats(&mut self) {
+        let wanted: Vec<ChatId> = self.chat_list.chats
+            .iter()
+            .filter(|c| !c.archived)
+            .take(PREFETCH_CHATS)
+            .filter(|c| !self.chat.history_loaded.contains(&c.id))
+            .filter(|c| !self.chat.history_prefetched.contains(&c.id))
+            .map(|c| c.id.clone())
+            .collect();
+        for chat in wanted {
+            self.chat.history_prefetched.insert(chat.clone());
+            self.dispatch(UiCommand::LoadMessages {
+                chat,
+                before: None,
+                limit: DEFAULT_MESSAGE_PAGE_SIZE,
+            });
+        }
+    }
+
+    pub fn nav_to(&mut self, section: NavSection) {
+        self.chat_list.nav_section = section;
+        if section == NavSection::Calls {
+            self.calls_step(CallEvent::MarkMissedSeen);
+            self.dispatch(UiCommand::LoadCallLogs);
+        } else if section == NavSection::Communities {
+            self.dispatch(UiCommand::LoadCommunities);
+        } else if section == NavSection::Status {
+            self.dispatch(UiCommand::LoadStatuses);
+        } else if section == NavSection::Channels
+            && !self.channels.load.is_loaded()
+            && !self.channels.load.is_loading()
+        {
+            self.request_channels();
+        }
+    }
+
+    pub fn go_to_chats(&mut self) {
+        self.chat_list.nav_section = NavSection::Chats;
+        if matches!(self.chat_list.filter, ChatFilter::Archived | ChatFilter::Locked) {
+            let _ = self.labels.lock_access.step(LockAccessEvent::Lock);
+            self.chat_list.filter = ChatFilter::All;
+            self.dispatch(UiCommand::LoadChats {
+                filter: ChatFilter::All,
+            });
+        }
+    }
+
+    pub fn toggle_archived_chats(&mut self) {
+        self.chat_list.nav_section = NavSection::Chats;
+        let _ = self.labels.lock_access.step(LockAccessEvent::Lock);
+        let filter = if self.chat_list.filter == ChatFilter::Archived {
+            ChatFilter::All
+        } else {
+            ChatFilter::Archived
+        };
+        self.chat_list.filter = filter.clone();
+        self.dispatch(UiCommand::LoadChats { filter });
+    }
+
+    pub fn chat_mut(&mut self, chat_id: &ChatId) -> Option<&mut ChatSummary> {
+        let index = self.chat_list.chats.iter().position(|c| &c.id == chat_id)?;
+        self.bump_chats_version();
+        self.chat_list.chats.get_mut(index)
+    }
+
+    pub fn sort_chats(&mut self) {
+        if !self.chat_list.chats.is_sorted_by(|a, b| a.sort_key() <= b.sort_key()) {
+            self.chat_list.chats.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+            self.bump_chats_version();
+        }
+    }
+
+    pub(crate) fn bump_chats_version(&mut self) {
+        self.chat_list.chats_version = self.chat_list.chats_version.wrapping_add(1);
+    }
+
+    pub fn total_unread(&self) -> u32 {
+        let now = crate::ui::format::now_ts();
+        self.chat_list.chats
+            .iter()
+            .filter(|c| !c.archived && !c.locked && !c.is_muted(now))
+            .map(|c| c.unread_count)
+            .sum()
+    }
+
+    pub(crate) fn on_chat_merged(&mut self, from: ChatId, into: ChatSummary) {
+        self.chat_list.chats.retain(|c| c.id != from);
+        let into_id = into.id.clone();
+        upsert_chat_vec(&mut self.chat_list.chats, into);
+        self.sort_chats();
+        self.bump_chats_version();
+
+        if let Some(old_msgs) = self.chat.messages.remove(&from) {
+            let entry = self.chat.messages.entry(into_id.clone()).or_default();
+            for mut msg in old_msgs {
+                msg.chat_id = into_id.clone();
+                upsert_message_vec(entry, msg);
+            }
+            entry.sort_by_key(MessageItem::cursor);
+        }
+        let from_messages_version = self.chat.messages_version.remove(&from).unwrap_or(0);
+        let into_messages_version = self.chat.messages_version.entry(into_id.clone()).or_insert(0);
+        *into_messages_version = into_messages_version
+            .wrapping_add(1)
+            .wrapping_add(from_messages_version);
+
+        for set in [
+            &mut self.chat.history_loaded,
+            &mut self.chat.viewing_around,
+            &mut self.chat_list.manually_marked_unread,
+            &mut self.chat.fetching_remote_history,
+            &mut self.chat.remote_history_exhausted,
+        ] {
+            if set.remove(&from) {
+                set.insert(into_id.clone());
+            }
+        }
+        if let Some(hm) = self.chat.has_more.remove(&from) {
+            self.chat.has_more.entry(into_id.clone()).or_insert(hm);
+        }
+        self.chat.loading_older.remove(&from);
+
+        self.media.video_playback.rebind_chat(&from, &into_id);
+        self.media.inline_gif_cache.rebind_chat(&from, &into_id);
+        if self.media.inline_gif_attempted.iter().any(|(c, _, _)| c == &from) {
+            let moved: Vec<(MessageId, PathBuf)> = self.media.inline_gif_attempted
+                .iter()
+                .filter(|(c, _, _)| c == &from)
+                .map(|(_, message_id, path)| (message_id.clone(), path.clone()))
+                .collect();
+            for (message_id, path) in moved {
+                self.media.inline_gif_attempted
+                    .insert((into_id.clone(), message_id, path));
+            }
+            self.media.inline_gif_attempted.retain(|(c, _, _)| c != &from);
+        }
+        if let Some(lightbox) = self.media.video_lightbox.state_mut()
+            && lightbox.chat_id == from
+        {
+            lightbox.chat_id = into_id.clone();
+        }
+        if let Some(pending) = self.media.pending_video_decode.pending_mut()
+            && pending.job.chat_id == from
+        {
+            pending.job.chat_id = into_id.clone();
+        }
+        self.media.pending_view_once_open.rebind_chat(&from, &into_id);
+        if self.chat.active_chat.id() == Some(&from) {
+            let effect = self.chat.active_chat.step(ActiveChatEvent::Open(into_id.clone()));
+            self.apply_effect(effect);
+            let extra = [self.composer.drafts.remove(&from), self.composer.drafts.remove(&into_id)]
+                .into_iter()
+                .flatten()
+                .fold(String::new(), merge_draft_strings);
+            self.append_to_active_draft(extra);
+        } else if self.chat.active_chat.id() == Some(&into_id) {
+            if let Some(from_draft) = self.composer.drafts.remove(&from) {
+                self.append_to_active_draft(from_draft);
+            }
+        } else if let Some(from_draft) = self.composer.drafts.remove(&from)
+            && !from_draft.is_empty()
+        {
+            let existing = self.composer.drafts.remove(&into_id).unwrap_or_default();
+            let combined = merge_draft_strings(existing, from_draft);
+            if !combined.is_empty() {
+                self.composer.drafts.insert(into_id.clone(), combined);
+            }
+        }
+
+        if let Some(presence) = self.contacts.presences.remove(&from) {
+            self.contacts.presences.entry(into_id.clone()).or_insert(presence);
+        }
+        self.composer.rebind_chat(&from, &into_id);
+        self.audio.rebind_chat(&from, &into_id);
+        if let Some((chat, _)) = self.dialogs.pin_picker_for.state_mut()
+            && chat == &from
+        {
+            *chat = into_id.clone();
+        }
+        self.chat.pending_jump.rebind_chat(&from, &into_id);
+        self.chat.requests.rebind_chat(&from, &into_id);
+        self.typing.rebind_chat(&from, &into_id);
+        if self.composer.poll_votes_open.iter().any(|(chat, _)| chat == &from) {
+            let moved: Vec<MessageId> = self.composer.poll_votes_open
+                .iter()
+                .filter(|(chat, _)| chat == &from)
+                .map(|(_, id)| id.clone())
+                .collect();
+            for id in moved {
+                self.composer.poll_votes_open.remove(&(from.clone(), id.clone()));
+                self.composer.poll_votes_open.insert((into_id.clone(), id));
+            }
+        }
+        if let Some(menu) = self.dialogs.context_menu.as_mut() {
+            match &mut menu.target {
+                ContextMenuTarget::Chat(c) | ContextMenuTarget::Message { chat_id: c, .. }
+                    if c == &from =>
+                {
+                    *c = into_id.clone();
+                }
+                _ => {}
+            }
+        }
+        if let Some(fwd) = self.dialogs.forward_dialog.as_mut() {
+            if fwd.from_chat == from {
+                fwd.from_chat = into_id.clone();
+            }
+            if fwd.selected.remove(&from) {
+                fwd.selected.insert(into_id.clone());
+            }
+        }
+        self.chat.selection.step(SelectionEvent::ChatMerged {
+            from: from.clone(),
+            into: into_id.clone(),
+        });
+        if let Some((confirm_chat, _)) = self.settings_ui.confirm_bulk_delete_for_everyone.state_mut()
+            && confirm_chat == &from
+        {
+            *confirm_chat = into_id.clone();
+        }
+        if let Some(confirm_chat) = self.settings_ui.confirm_delete_for_everyone.state_mut()
+            && confirm_chat.0 == from
+        {
+            confirm_chat.0 = into_id.clone();
+        }
+        if let Some(info) = self.dialogs.message_info.as_mut()
+            && info.chat == from
+        {
+            info.chat = into_id.clone();
+        }
+        if let Some(lb) = self.media.lightbox.state_mut()
+            && lb.chat_id == from
+        {
+            lb.chat_id = into_id.clone();
+        }
+        if let Some(chat) = self.settings_ui.confirm_delete_chat.state_mut()
+            && chat == &from
+        {
+            *chat = into_id.clone();
+        }
+        if let Some(chat) = self.settings_ui.confirm_clear_chat.state_mut()
+            && chat == &from
+        {
+            *chat = into_id.clone();
+        }
+        self.starred.step(StarredEvent::ChatMerged {
+            from: from.clone(),
+            into: into_id.clone(),
+        });
+    }
+
+    pub(crate) fn on_chat_upserted(&mut self, mut chat: ChatSummary) -> bool {
+        let is_active = self.chat.active_chat.id() == Some(&chat.id);
+        if chat.unread_count == 0 {
+            self.chat_list.manually_marked_unread.remove(&chat.id);
+        }
+        if is_active
+            && self.runtime.window.is_focused()
+            && self.runtime.window.is_visible()
+            && self.chat.timeline.is_at_bottom()
+            && chat.unread_count > 0
+            && !self.chat_list.manually_marked_unread.contains(&chat.id)
+            && !self.chat.viewing_around.contains(&chat.id)
+        {
+            chat.unread_count = 0;
+            self.dispatch(UiCommand::MarkRead {
+                chat: chat.id.clone(),
+            });
+        }
+        let new_matches = self.chat_list.filter.matches(&chat);
+        let new_unread = !chat.archived && chat.unread_count > 0;
+        if let Some(existing) = self.chat_list.chats.iter().find(|c| c.id == chat.id) {
+            let prev_matches = self.chat_list.filter.matches(existing);
+            let prev_unread = !existing.archived && existing.unread_count > 0;
+            let mut compared = chat.clone();
+            if compared.typing_users.is_empty() {
+                compared.typing_users = existing.typing_users.clone();
+            }
+            if existing == &compared {
+                return false;
+            }
+            upsert_chat_vec(&mut self.chat_list.chats, chat);
+            self.sort_chats();
+            self.bump_chats_version();
+            return is_active || prev_matches || new_matches || prev_unread != new_unread;
+        }
+        self.chat_list.chats.push(chat);
+        self.sort_chats();
+        self.bump_chats_version();
+        is_active || new_matches || new_unread
+    }
+
+    pub(crate) fn on_chat_removed(&mut self, chat_id: ChatId) -> bool {
+        let before = self.chat_list.chats.len();
+        self.chat_list.chats.retain(|c| c.id != chat_id);
+        let removed = self.chat_list.chats.len() != before;
+        if removed {
+            self.bump_chats_version();
+        }
+        self.chat.messages.remove(&chat_id);
+        self.chat.messages_version.remove(&chat_id);
+        self.chat.history_loaded.remove(&chat_id);
+        self.chat.history_prefetched.remove(&chat_id);
+        self.chat.viewing_around.remove(&chat_id);
+        self.chat.has_more.remove(&chat_id);
+        self.chat.loading_older.remove(&chat_id);
+        self.chat.fetching_remote_history.remove(&chat_id);
+        self.chat.remote_history_exhausted.remove(&chat_id);
+        self.composer.drafts.remove(&chat_id);
+        self.groups.group_info.remove(&chat_id);
+        self.groups.group_invite_links.remove(&chat_id);
+        self.groups.group_join_requests.remove(&chat_id);
+        self.groups.group_join_requests_loaded.remove(&chat_id);
+        self.communities.comment_counts.retain(|(c, _), _| c != &chat_id);
+        if self.communities.comments_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.chat == chat_id)
+        {
+            self.communities.comments_dialog.close();
+        }
+        if self.groups.confirm_leave_group.as_ref() == Some(&chat_id) {
+            self.groups.confirm_leave_group.close();
+        }
+        if self.groups.participant_menu
+            .as_ref()
+            .is_some_and(|(chat, _)| chat == &chat_id)
+        {
+            self.groups.participant_menu.close();
+        }
+        if self.groups.add_participants_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.chat == chat_id)
+        {
+            self.groups.add_participants_dialog.close();
+        }
+        self.composer.poll_votes_open.retain(|(chat, _)| chat != &chat_id);
+        if matches!(&self.composer.reaction, ReactionOverlay::Picker { chat, .. } if chat == &chat_id) {
+            self.close_reaction_picker();
+        }
+        if matches!(&self.composer.reaction, ReactionOverlay::Details { chat, .. } if chat == &chat_id) {
+            self.close_reaction_details();
+        }
+        if self.audio.playing_target().is_some_and(|(c, _)| c == &chat_id) {
+            self.stop_audio_playback();
+        }
+        if self.media.video_playback
+            .status()
+            .is_some_and(|status| status.chat_id == chat_id)
+            || self.media.video_lightbox.is_for_chat(&chat_id)
+        {
+            self.close_video_lightbox();
+        }
+        if self.media.pending_video_decode
+            .pending()
+            .is_some_and(|pending| pending.job.chat_id == chat_id)
+        {
+            self.media.pending_video_decode.clear();
+        }
+        self.media.inline_gif_cache.remove_chat(&chat_id);
+        self.media.inline_gif_attempted.retain(|(c, _, _)| c != &chat_id);
+        self.chat.pending_jump.clear_around_for(&chat_id);
+        if self.settings_ui.confirm_clear_chat.state() == Some(&chat_id) {
+            self.cancel_clear_chat();
+        }
+        self.chat.selection.step(SelectionEvent::ChatRemoved { chat: chat_id.clone() });
+        if self.settings_ui.confirm_bulk_delete_for_everyone
+            .state()
+            .is_some_and(|(chat, _)| chat == &chat_id)
+        {
+            self.settings_step(SettingsEvent::CancelBulkDelete);
+        }
+        if self.dialogs.message_info
+            .as_ref()
+            .is_some_and(|info| info.chat == chat_id)
+        {
+            self.close_message_info();
+        }
+        self.starred.step(StarredEvent::ChatRemoved {
+            chat: chat_id.clone(),
+        });
+        self.media.gallery_cache.remove(&chat_id);
+        if self.media.gallery.is_for_chat(&chat_id) {
+            self.close_gallery();
+        }
+        if self.chat.active_chat.id() == Some(&chat_id) {
+            self.cancel_voice_recording(false);
+            let effect = self.chat.active_chat.step(ActiveChatEvent::Close);
+            self.apply_effect(effect);
+            let effect = self.chat.info_drawer.step(InfoDrawerEvent::Close);
+            self.apply_effect(effect);
+            self.reset_active_chat_ephemeral();
+            self.composer.composer_draft = TextEdit::default();
+        }
+        removed
+    }
+}
+
+
+pub struct ChatListState {
+    pub chats: Vec<ChatSummary>,
+    pub chats_version: u64,
+    pub manually_marked_unread: HashSet<ChatId>,
+    pub filter: ChatFilter,
+    pub nav_section: NavSection,
+}
+
+impl Default for ChatListState {
+    fn default() -> Self {
+        Self {
+            chats: Vec::new(),
+            chats_version: 0,
+            manually_marked_unread: HashSet::new(),
+            filter: ChatFilter::All,
+            nav_section: NavSection::Chats,
+        }
+    }
+}

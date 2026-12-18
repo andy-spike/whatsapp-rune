@@ -22,7 +22,9 @@ use crate::ui::format::{TICK_DOUBLE, TICK_SINGLE, format_chat_timestamp, now_ts,
 use crate::ui::labels::{
     label_color, open_manage_labels, open_passcode_dialog, unlock_locked_chats,
 };
-use crate::ui::state::{AppUiState, ContextMenuState, ContextMenuTarget};
+use crate::ui::state::{
+    AppUiState, ContextMenuState, ContextMenuTarget, LockAccessEvent, SearchEvent, SettingsEvent,
+};
 use crate::ui::typo;
 use crate::ui::widgets::{chat_avatar, row_surface};
 
@@ -74,7 +76,7 @@ const FILTERS: [(ChatFilter, &str, &str); 4] = [
 
 pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) -> El {
     let scale = cx.env().scale;
-    let body = if s.search_active {
+    let body = if s.search.is_active() {
         crate::ui::search::search_results_list(s, t)
     } else {
         chat_list(s, t, scale)
@@ -87,7 +89,7 @@ pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) 
         .min_h(0.0)
         .fill(t.sidebar)
         .child(header(s, t));
-    if let ConnectionState::Syncing { progress } = &s.connection {
+    if let ConnectionState::Syncing { progress } = &s.session.connection {
         sidebar = sidebar.child(
             el().key("sync-progress").w_full().px(16.0).pb(6.0).child(
                 Progress::new(*progress)
@@ -96,13 +98,13 @@ pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) 
             ),
         );
     }
-    if s.filter == ChatFilter::Archived && !s.search_active {
+    if s.chat_list.filter == ChatFilter::Archived && !s.search.is_active() {
         return sidebar
             .child(archived_header(t))
             .child(el().w_full().h(1.0).fill(t.separator))
             .child(body);
     }
-    if s.filter == ChatFilter::Locked && !s.search_active {
+    if s.chat_list.filter == ChatFilter::Locked && !s.search.is_active() {
         if !s.locked_chats_accessible() {
             return sidebar.child(locked_gate(s, t));
         }
@@ -111,9 +113,9 @@ pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) 
             .child(el().w_full().h(1.0).fill(t.separator))
             .child(body);
     }
-    let search_mode = s.search_input.focused
-        || !s.search_input.text.trim().is_empty()
-        || s.search_filter.is_some();
+    let search_mode = s.search.search_input.focused
+        || !s.search.search_input.text.trim().is_empty()
+        || s.search.search_filter.is_set();
     sidebar
         .child(search_bar(s, t))
         .child(if search_mode {
@@ -142,7 +144,7 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .label("New chat")
         .help("New chat")
         .shortcut("mod+n")
-        .pressed(s.new_chat_open)
+        .pressed(s.contacts.new_chat_phase.is_open())
         .on_press(|s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
             crate::ui::contacts::open_new_chat(s);
@@ -152,10 +154,10 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label("Starred messages")
         .help("Starred messages")
-        .pressed(s.starred_open && s.starred_chat.is_none())
+        .pressed(s.starred.is_all())
         .on_press(|s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
-            if s.starred_open && s.starred_chat.is_none() {
+            if s.starred.is_all() {
                 crate::ui::starred::close_starred(s);
             } else {
                 crate::ui::starred::open_starred(s, None);
@@ -166,10 +168,10 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label("Settings")
         .help("Settings")
-        .pressed(s.settings_open)
+        .pressed(s.settings_ui.is_open())
         .on_press(|s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
-            s.settings_open = !s.settings_open;
+            let _ = s.settings_step(SettingsEvent::ToggleOpen);
         })
         .build(k);
 
@@ -182,7 +184,7 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .gap(6.0)
         .center_y()
         .child(text("WhatsApp").font(typo::TITLE).color(t.text))
-        .child(connection_pill(&s.connection, t))
+        .child(connection_pill(&s.session.connection, t))
         .child(el().grow(1.0))
         .child(el().key("open-switcher").child(switcher))
         .child(el().key("open-new-chat").child(new_chat))
@@ -191,10 +193,7 @@ fn header(s: &AppUiState, t: &WhatsAppTheme) -> El {
 }
 
 pub(crate) fn open_quick_switcher(s: &mut AppUiState) {
-    s.quick_switcher_open = true;
-    s.quick_switcher_index = 0;
-    s.quick_switcher_input = TextEdit::default();
-    s.quick_switcher_input.focused = true;
+    s.open_quick_switcher();
 }
 
 pub(crate) fn connection_label(state: &ConnectionState, t: &WhatsAppTheme) -> (String, Color) {
@@ -265,18 +264,18 @@ fn connection_pill(state: &ConnectionState, t: &WhatsAppTheme) -> El {
 }
 
 fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let mut input = TextInput::new(&s.search_input)
+    let mut input = TextInput::new(&s.search.search_input)
         .placeholder("Search or start a new chat")
         .label("Search chats and messages")
         .leading_icon(&glyphs::SEARCH);
-    if !s.search_input.text.is_empty() {
+    if !s.search.search_input.text.is_empty() {
         input = input.clear_button();
     }
     let input = input
         .plain()
         .height(36.0)
         .width(None)
-        .on_edit(|s: &mut AppUiState| &mut s.search_input)
+        .on_edit(|s: &mut AppUiState| &mut s.search.search_input)
         .on_change(|s: &mut AppUiState, _tx| run_search(s))
         .on_submit(|s: &mut AppUiState, tx| {
             tx.instant();
@@ -285,22 +284,26 @@ fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .on_action(|s: &mut AppUiState, _tx| clear_search(s))
         .on_key(|s: &mut AppUiState, key, tx| match key.key {
             rune::Key::Escape
-                if !s.search_input.text.is_empty() || s.search_filter.is_some() =>
+                if !s.search.search_input.text.is_empty() || s.search.search_filter.is_set() =>
             {
                 clear_search(s);
                 true
             }
             rune::Key::Escape => {
-                s.search_input.focused = false;
-                s.pending_focus_composer = s.active_chat.is_some();
+                s.search.search_input.focused = false;
+                if s.chat.active_chat.is_some() {
+                    s.request_focus_composer();
+                } else {
+                    s.clear_focus_composer();
+                }
                 true
             }
-            rune::Key::Down if s.search_active => {
+            rune::Key::Down if s.search.is_active() => {
                 tx.instant();
                 crate::ui::search::search_cursor_move(s, 1, tx);
                 true
             }
-            rune::Key::Up if s.search_active => {
+            rune::Key::Up if s.search.is_active() => {
                 tx.instant();
                 crate::ui::search::search_cursor_move(s, -1, tx);
                 true
@@ -308,7 +311,7 @@ fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
             _ => false,
         })
         .build(&t.kit);
-    let focused = s.search_input.focused;
+    let focused = s.search.search_input.focused;
     el().key("sidebar-search").w_full().px(12.0).pb(10.0).child(
         el().w_full()
             .h(36.0)
@@ -329,13 +332,13 @@ fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
 }
 
 fn run_search(s: &mut AppUiState) {
-    s.search_cursor = 0;
-    let query = s.search_input.text.clone();
+    s.search.search_cursor = 0;
+    let query = s.search.search_input.text.clone();
     s.trigger_search(query, None);
 }
 
 fn submit_search(s: &mut AppUiState) {
-    let query = s.search_input.text.trim().to_owned();
+    let query = s.search.search_input.text.trim().to_owned();
     if query.is_empty() {
         return;
     }
@@ -345,30 +348,24 @@ fn submit_search(s: &mut AppUiState) {
 }
 
 pub(crate) fn clear_search(s: &mut AppUiState) {
-    s.search_cursor = 0;
-    let focused = s.search_input.focused;
-    s.search_input = TextEdit::default();
-    s.search_input.focused = focused;
-    s.search_filter = None;
-    s.trigger_search(String::new(), None);
+    s.search_step(SearchEvent::Clear);
 }
 
 pub fn set_filter(s: &mut AppUiState, filter: ChatFilter) {
-    if s.filter == filter {
+    if s.chat_list.filter == filter {
         return;
     }
     if filter != ChatFilter::Locked {
-        s.locked_chats_unlocked = false;
-        s.lock_gate_input = TextEdit::default();
-        s.lock_gate_error = None;
+        let _ = s.labels.lock_access.step(LockAccessEvent::Lock);
+        s.labels.lock_gate_input = TextEdit::default();
+        let _ = s.labels.lock_access.step(LockAccessEvent::Lock);
     }
-    s.filter = filter;
-    s.dispatch(UiCommand::LoadChats { filter: s.filter.clone() });
+    s.chat_list.filter = filter;
+    s.dispatch(UiCommand::LoadChats { filter: s.chat_list.filter.clone() });
 }
 
 fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let unread_chats = s
-        .chats
+    let unread_chats = s.chat_list.chats
         .iter()
         .filter(|c| ChatFilter::Unread.matches(c))
         .count();
@@ -382,7 +379,7 @@ fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .gap(6.0)
         .flex_wrap();
     for (filter, label, key) in FILTERS {
-        let selected = s.filter == filter;
+        let selected = s.chat_list.filter == filter;
         let count = match filter {
             ChatFilter::Unread if unread_chats > 0 => Some(unread_chats),
             _ => None,
@@ -437,9 +434,9 @@ fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
         }
         strip = strip.child(pill);
     }
-    for label in &s.labels {
+    for label in &s.labels.items {
         let filter = ChatFilter::Label(label.id.clone());
-        let selected = s.filter == filter;
+        let selected = s.chat_list.filter == filter;
         let (fill, ink, edge) = if selected {
             let fill = pill_selected_fill(t);
             (fill, pill_selected_ink(t), fill)
@@ -522,9 +519,9 @@ fn locked_header(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 Button::new("Lock again")
                     .variant(ButtonVariant::Outline)
                     .on_press(|s: &mut AppUiState| {
-                        s.locked_chats_unlocked = false;
-                        s.lock_gate_input = TextEdit::default();
-                        s.lock_gate_error = None;
+                        let _ = s.labels.lock_access.step(LockAccessEvent::Lock);
+                        s.labels.lock_gate_input = TextEdit::default();
+                        let _ = s.labels.lock_access.step(LockAccessEvent::Lock);
                     })
                     .build(k),
             ),
@@ -535,14 +532,14 @@ fn locked_header(s: &AppUiState, t: &WhatsAppTheme) -> El {
 
 fn locked_gate(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let k = &t.kit;
-    let input = TextInput::new(&s.lock_gate_input)
+    let input = TextInput::new(&s.labels.lock_gate_input)
         .placeholder("Passcode")
         .label("Locked chats passcode")
         .secure()
         .plain()
         .text_style(typo::UI)
         .width(None)
-        .on_edit(|s: &mut AppUiState| &mut s.lock_gate_input)
+        .on_edit(|s: &mut AppUiState| &mut s.labels.lock_gate_input)
         .on_submit(|s: &mut AppUiState, _tx| unlock_locked_chats(s))
         .build(k);
     let mut content = col()
@@ -570,9 +567,9 @@ fn locked_gate(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .align(rune::Align::Center),
         )
         .child(el().key("locked-gate-input").w_full().child(input));
-    if let Some(error) = &s.lock_gate_error {
+    if let Some(error) = s.labels.lock_access.error() {
         content = content.child(
-            text(error.clone())
+            text(error.to_owned())
                 .key("locked-gate-error")
                 .font(typo::CAPTION)
                 .color(t.danger),
@@ -620,10 +617,10 @@ fn archived_header(t: &WhatsAppTheme) -> El {
 }
 
 fn locked_entry(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
-    if s.filter != ChatFilter::All {
+    if s.chat_list.filter != ChatFilter::All {
         return None;
     }
-    let locked = s.chats.iter().filter(|c| c.locked).count();
+    let locked = s.chat_list.chats.iter().filter(|c| c.locked).count();
     if locked == 0 {
         return None;
     }
@@ -670,15 +667,14 @@ fn locked_entry(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
 }
 
 fn archived_entry(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
-    if s.filter != ChatFilter::All {
+    if s.chat_list.filter != ChatFilter::All {
         return None;
     }
-    let archived = s.chats.iter().filter(|c| c.archived && !c.locked).count();
+    let archived = s.chat_list.chats.iter().filter(|c| c.archived && !c.locked).count();
     if archived == 0 {
         return None;
     }
-    let unread = s
-        .chats
+    let unread = s.chat_list.chats
         .iter()
         .filter(|c| c.archived && !c.locked && c.unread_count > 0)
         .count();
@@ -754,18 +750,18 @@ fn pill_selected_ink(t: &WhatsAppTheme) -> Color {
 }
 
 pub fn visible_chat_indices(s: &AppUiState) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..s.chats.len())
+    let mut order: Vec<usize> = (0..s.chat_list.chats.len())
         .filter(|&i| {
-            let chat = &s.chats[i];
-            s.filter.matches(chat)
-                || (s.filter == ChatFilter::Unread
+            let chat = &s.chat_list.chats[i];
+            s.chat_list.filter.matches(chat)
+                || (s.chat_list.filter == ChatFilter::Unread
                     && !chat.archived
                     && !chat.locked
-                    && s.active_chat.as_ref() == Some(&chat.id))
+                    && s.chat.active_chat.id() == Some(&chat.id))
         })
         .collect();
-    if !order.is_sorted_by(|&a, &b| s.chats[a].sort_key() <= s.chats[b].sort_key()) {
-        order.sort_by(|&a, &b| s.chats[a].sort_key().cmp(&s.chats[b].sort_key()));
+    if !order.is_sorted_by(|&a, &b| s.chat_list.chats[a].sort_key() <= s.chat_list.chats[b].sort_key()) {
+        order.sort_by(|&a, &b| s.chat_list.chats[a].sort_key().cmp(&s.chat_list.chats[b].sort_key()));
     }
     order
 }
@@ -779,18 +775,18 @@ fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
     }
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    s.chats_version.hash(&mut hasher);
-    s.filter.discriminant().hash(&mut hasher);
-    if let ChatFilter::Label(id) = &s.filter {
+    s.chat_list.chats_version.hash(&mut hasher);
+    s.chat_list.filter.discriminant().hash(&mut hasher);
+    if let ChatFilter::Label(id) = &s.chat_list.filter {
         id.hash(&mut hasher);
     }
-    for label in &s.labels {
+    for label in &s.labels.items {
         label.id.hash(&mut hasher);
         label.name.hash(&mut hasher);
         label.color.hash(&mut hasher);
     }
-    if s.filter == ChatFilter::Unread {
-        s.active_chat.hash(&mut hasher);
+    if s.chat_list.filter == ChatFilter::Unread {
+        s.chat.active_chat.hash(&mut hasher);
     }
     let version = hasher.finish();
 
@@ -820,12 +816,12 @@ fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
                     count,
                     ROW_HEIGHT,
                     move |s: &AppUiState, i| -> Cow<'_, str> {
-                        match key_order.get(i).and_then(|&idx| s.chats.get(idx)) {
+                        match key_order.get(i).and_then(|&idx| s.chat_list.chats.get(idx)) {
                             Some(chat) => Cow::Owned(chat_row_key(chat)),
                             None => Cow::Owned(format!("chat-missing-{i}")),
                         }
                     },
-                    move |s: &AppUiState, i| match order.get(i).and_then(|&idx| s.chats.get(idx)) {
+                    move |s: &AppUiState, i| match order.get(i).and_then(|&idx| s.chat_list.chats.get(idx)) {
                         Some(chat) => {
                             let row_key = chat_row_key(chat);
                             let row_version = chat_row_version(s, chat, theme, scale, now);
@@ -864,22 +860,22 @@ fn chat_row_version(
     chat.favorite.hash(&mut h);
     chat.locked.hash(&mut h);
     chat.label_ids.hash(&mut h);
-    for label in &s.labels {
+    for label in &s.labels.items {
         label.id.hash(&mut h);
         label.name.hash(&mut h);
         label.color.hash(&mut h);
     }
     chat.typing_users.hash(&mut h);
-    let is_active = s.active_chat.as_ref() == Some(&chat.id);
+    let is_active = s.chat.active_chat.id() == Some(&chat.id);
     is_active.hash(&mut h);
-    if is_active && s.editing_message.is_none() {
-        s.composer_draft.text.hash(&mut h);
+    if is_active && !s.composer.is_editing() {
+        s.composer.composer_draft.text.hash(&mut h);
     } else {
-        s.drafts.get(&chat.id).hash(&mut h);
+        s.composer.drafts.get(&chat.id).hash(&mut h);
     }
     t.dark.hash(&mut h);
     scale.to_bits().hash(&mut h);
-    s.image_cache.is_some().hash(&mut h);
+    s.runtime.image_cache.is_some().hash(&mut h);
     (now / 60).hash(&mut h);
     h.finish()
 }
@@ -889,7 +885,7 @@ pub(crate) fn chat_row_key(chat: &ChatSummary) -> String {
 }
 
 fn empty_state(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let (title, detail) = match (&s.connection, &s.filter) {
+    let (title, detail) = match (&s.session.connection, &s.chat_list.filter) {
         (ConnectionState::Syncing { .. } | ConnectionState::Connecting, ChatFilter::All) => (
             "Loading your chats",
             "Messages appear here as your phone syncs.",
@@ -930,7 +926,7 @@ fn empty_state(s: &AppUiState, t: &WhatsAppTheme) -> El {
 }
 
 fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, now: i64) -> El {
-    let selected = s.active_chat.as_ref() == Some(&chat.id);
+    let selected = s.chat.active_chat.id() == Some(&chat.id);
     let unread = chat.unread_count > 0;
     let muted = chat.is_muted(now);
 
@@ -957,8 +953,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
                 .min_w(0.0)
                 .truncate(),
         );
-    for label in s
-        .labels
+    for label in s.labels.items
         .iter()
         .filter(|label| chat.label_ids.contains(&label.id))
         .take(3)
@@ -988,10 +983,10 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
     );
 
     let draft = if selected {
-        (s.editing_message.is_none() && !s.composer_draft.text.trim().is_empty())
-            .then_some(s.composer_draft.text.as_str())
+        (!s.composer.is_editing() && !s.composer.composer_draft.text.trim().is_empty())
+            .then_some(s.composer.composer_draft.text.as_str())
     } else {
-        s.drafts
+        s.composer.drafts
             .get(&chat.id)
             .map(String::as_str)
             .filter(|d| !d.trim().is_empty())
@@ -1106,7 +1101,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
             s.select_chat(id.clone());
         })
         .on_secondary_press(move |s: &mut AppUiState, at: PointerPress, _tx| {
-            s.context_menu = Some(ContextMenuState {
+            s.dialogs.context_menu.open(ContextMenuState {
                 target: ContextMenuTarget::Chat(menu_id.clone()),
                 at,
             });

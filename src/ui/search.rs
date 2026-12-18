@@ -1,6 +1,6 @@
 use std::hash::{Hash, Hasher};
 
-use rune::{Color, El, Span, TextEdit, TextStyle, Tx, col, el, icon, rich, row, text};
+use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_kit::{Dialog, ScrollBar, TextInput, glyphs};
 
 use crate::domain::{ChatId, ChatKind, ChatSummary, MessageId, SearchHit, SearchMediaFilter};
@@ -119,7 +119,7 @@ fn chat_matches<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ChatSummary> {
     if query.is_empty() {
         return Vec::new();
     }
-    filter_chats_for_switcher(&s.chats, query)
+    filter_chats_for_switcher(&s.chat_list.chats, query)
         .into_iter()
         .take(CHAT_MATCH_LIMIT)
         .collect()
@@ -140,12 +140,12 @@ impl SearchEntry {
 }
 
 fn search_entries(s: &AppUiState) -> Vec<SearchEntry> {
-    let query = s.search_input.text.trim().to_owned();
+    let query = s.search.search_input.text.trim().to_owned();
     chat_matches(s, &query)
         .into_iter()
         .map(|c| SearchEntry::Chat(c.id.clone()))
         .chain(
-            s.search_hits
+            s.search.search_hits
                 .iter()
                 .map(|h| SearchEntry::Hit(h.chat_id.clone(), h.message_id.clone())),
         )
@@ -158,15 +158,15 @@ pub fn search_cursor_move(s: &mut AppUiState, delta: isize, tx: &mut Tx) {
         return;
     }
     let last = entries.len() as isize - 1;
-    s.search_cursor = (s.search_cursor.min(last as usize) as isize + delta).clamp(0, last) as usize;
-    tx.scroll_into_view_in("search-scroll", entries[s.search_cursor].key());
+    s.search.search_cursor = (s.search.search_cursor.min(last as usize) as isize + delta).clamp(0, last) as usize;
+    tx.scroll_into_view_in("search-scroll", entries[s.search.search_cursor].key());
 }
 
 pub fn search_open_cursor(s: &mut AppUiState) -> bool {
     let entries = search_entries(s);
     let Some(entry) = entries
         .into_iter()
-        .nth(s.search_cursor)
+        .nth(s.search.search_cursor)
         .or_else(|| search_entries(s).into_iter().next())
     else {
         return false;
@@ -179,12 +179,11 @@ pub fn search_open_cursor(s: &mut AppUiState) -> bool {
 }
 
 pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let query = s.search_input.text.trim().to_owned();
+    let query = s.search.search_input.text.trim().to_owned();
     let now = now_ts();
     let chats = chat_matches(s, &query);
-    let cursor = s
-        .search_cursor
-        .min((chats.len() + s.search_hits.len()).saturating_sub(1));
+    let cursor = s.search.search_cursor
+        .min((chats.len() + s.search.search_hits.len()).saturating_sub(1));
 
     let mut list = col().key("search-results").w_full().py(4.0);
 
@@ -196,9 +195,9 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
     }
 
     list = list.child(section_label("Messages", t));
-    if s.search_hits.is_empty() {
+    if s.search.search_hits.is_empty() {
         let detail = if query.is_empty() {
-            match s.search_filter {
+            match s.search.search_filter.value() {
                 Some(filter) => format!("No {} found in your chats yet.", filter.label().to_lowercase()),
                 None => "Type to search messages.".to_owned(),
             }
@@ -229,7 +228,7 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
         );
     } else {
         let offset = chats.len();
-        for (i, hit) in s.search_hits.iter().enumerate() {
+        for (i, hit) in s.search.search_hits.iter().enumerate() {
             list = list.child(hit_row(hit, t, now, offset + i == cursor));
         }
     }
@@ -256,7 +255,7 @@ pub fn search_filter_chips(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .gap(5.0)
         .flex_wrap();
     for filter in SearchMediaFilter::ALL {
-        let selected = s.search_filter == Some(filter);
+        let selected = s.search.search_filter.is_only(filter);
         let fill = if selected {
             t.accent.alpha(if t.dark { 0.24 } else { 0.16 })
         } else {
@@ -486,26 +485,24 @@ fn find_ranges(hay: &str, needle: &str) -> Vec<(usize, usize)> {
 
 fn open_chat_from_search(s: &mut AppUiState, chat: ChatId) {
     clear_search(s);
-    s.search_input.focused = false;
+    s.search.search_input.focused = false;
     s.select_chat(chat);
 }
 
 pub fn open_search_hit(s: &mut AppUiState, chat: ChatId, message_id: MessageId) {
     clear_search(s);
-    s.search_input.focused = false;
+    s.search.search_input.focused = false;
     s.select_chat(chat.clone());
-    s.highlighted_message = Some(message_id.clone());
+    s.set_highlighted_message(Some(message_id.clone()));
     s.request_messages_around(chat, message_id, 50);
 }
 
 pub(crate) fn close_switcher(s: &mut AppUiState) {
-    s.quick_switcher_open = false;
-    s.quick_switcher_index = 0;
-    s.quick_switcher_input = TextEdit::default();
+    s.close_quick_switcher();
 }
 
 pub fn switcher_choose(s: &mut AppUiState, index: usize) {
-    let chosen = filter_chats_for_switcher(&s.chats, &s.quick_switcher_input.text)
+    let chosen = filter_chats_for_switcher(&s.chat_list.chats, &s.search.quick_switcher.input.text)
         .get(index)
         .map(|c| c.id.clone());
     if let Some(id) = chosen {
@@ -515,48 +512,43 @@ pub fn switcher_choose(s: &mut AppUiState, index: usize) {
 }
 
 pub fn switcher_move(s: &mut AppUiState, delta: isize) {
-    let len = filter_chats_for_switcher(&s.chats, &s.quick_switcher_input.text)
+    let len = filter_chats_for_switcher(&s.chat_list.chats, &s.search.quick_switcher.input.text)
         .len()
         .min(SWITCHER_LIMIT);
-    if len == 0 {
-        s.quick_switcher_index = 0;
-        return;
-    }
-    let next = s.quick_switcher_index as isize + delta;
-    s.quick_switcher_index = next.clamp(0, len as isize - 1) as usize;
+    s.move_quick_switcher(delta, len);
 }
 
 pub fn switcher_move_and_scroll(s: &mut AppUiState, delta: isize, tx: &mut Tx) {
     switcher_move(s, delta);
-    if let Some(chat) = filter_chats_for_switcher(&s.chats, &s.quick_switcher_input.text)
-        .get(s.quick_switcher_index)
+    if let Some(chat) = filter_chats_for_switcher(&s.chat_list.chats, &s.search.quick_switcher.input.text)
+        .get(s.search.quick_switcher.index)
     {
         tx.scroll_into_view_in("switcher-scroll", format!("switcher-{}", chat.id));
     }
 }
 
 pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    if !s.quick_switcher_open {
+    if !s.search.quick_switcher.is_open() {
         return;
     }
     let k = &t.kit;
-    let matches = filter_chats_for_switcher(&s.chats, &s.quick_switcher_input.text);
+    let matches = filter_chats_for_switcher(&s.chat_list.chats, &s.search.quick_switcher.input.text);
     let total = matches.len();
-    let index = s.quick_switcher_index.min(total.saturating_sub(1));
-    let query = s.quick_switcher_input.text.trim();
+    let index = s.search.quick_switcher.index.min(total.saturating_sub(1));
+    let query = s.search.quick_switcher.input.text.trim();
     let now = now_ts();
 
-    let input = TextInput::new(&s.quick_switcher_input)
+    let input = TextInput::new(&s.search.quick_switcher.input)
         .placeholder("Search chats by name or number")
         .label("Jump to chat")
         .plain()
         .text_style(typo::FIELD_LARGE)
         .width(None)
-        .on_edit(|s: &mut AppUiState| &mut s.quick_switcher_input)
-        .on_change(|s: &mut AppUiState, _tx| s.quick_switcher_index = 0)
+        .on_edit(|s: &mut AppUiState| &mut s.search.quick_switcher.input)
+        .on_change(|s: &mut AppUiState, _tx| s.reset_quick_switcher_index())
         .on_submit(|s: &mut AppUiState, tx| {
             tx.instant();
-            let i = s.quick_switcher_index;
+            let i = s.search.quick_switcher.index;
             switcher_choose(s, i);
         })
         .on_key(|s: &mut AppUiState, key, tx| match key.key {
@@ -620,7 +612,7 @@ pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
     for (i, chat) in matches.iter().take(SWITCHER_LIMIT).enumerate() {
         let selected = i == index;
         let row_version =
-            switcher_row_version(chat, selected, query, t, now, s.image_cache.is_some());
+            switcher_row_version(chat, selected, query, t, now, s.runtime.image_cache.is_some());
         rows = rows.child(rune::memo(
             format!("switcher-{}", chat.id),
             row_version,
@@ -772,7 +764,7 @@ fn switcher_row(
         .press(t.tok.press)
         .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
             tx.instant();
-            let pos = filter_chats_for_switcher(&s.chats, &s.quick_switcher_input.text)
+            let pos = filter_chats_for_switcher(&s.chat_list.chats, &s.search.quick_switcher.input.text)
                 .iter()
                 .position(|c| c.id == id);
             if let Some(pos) = pos {

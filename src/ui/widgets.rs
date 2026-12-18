@@ -73,7 +73,7 @@ pub(crate) fn photo_avatar(
         .fill(fill)
         .a11y_hidden()
         .child(face);
-    if let (Some(cache), Some(path)) = (s.image_cache.as_ref(), avatar_path) {
+    if let (Some(cache), Some(path)) = (s.runtime.image_cache.as_ref(), avatar_path) {
         let image = cache.file_scaled(path, size, scale);
         s.pin_image(&image);
         if image.error().is_none() {
@@ -185,22 +185,21 @@ pub(crate) fn mention_labels(s: &AppUiState, msg: &MessageItem) -> Vec<MentionLa
             target: m
                 .user
                 .as_ref()
-                .filter(|user| s.chats.iter().any(|c| c.id.as_str() == user.as_str()))
+                .filter(|user| s.chat_list.chats.iter().any(|c| c.id.as_str() == user.as_str()))
                 .map(|user| user.0.clone()),
         })
         .collect()
 }
 
 fn mention_name(s: &AppUiState, chat: &ChatId, user: &UserId, token: &str) -> String {
-    let name = s
-        .group_info
+    let name = s.groups.group_info
         .get(chat)
         .and_then(|g| g.participants.iter().find(|p| &p.id == user))
         .and_then(|p| p.name.clone())
         .filter(|n| !n.is_empty())
-        .or_else(|| s.contacts.get(user).map(ContactInfo::display_name))
+        .or_else(|| s.contacts.items.get(user).map(ContactInfo::display_name))
         .or_else(|| {
-            s.chats
+            s.chat_list.chats
                 .iter()
                 .find(|c| c.id.as_str() == user.as_str())
                 .map(|c| c.title.clone())

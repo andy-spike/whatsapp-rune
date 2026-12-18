@@ -19,7 +19,9 @@ use crate::ui::format::{
 };
 use crate::ui::media::TRASH_ICON;
 use crate::ui::sidebar::{LABELS, LOCK, MUTED, PIN};
-use crate::ui::state::{AppUiState, ContextMenuTarget, ForwardDialogState};
+use crate::ui::state::{
+    AppUiState, ComposerEvent, ContextMenuTarget, ForwardDialogState, SettingsEvent,
+};
 use crate::ui::typo;
 use crate::ui::widgets::{chat_avatar, icon_disc, initials_of, photo_avatar, row_surface};
 
@@ -138,7 +140,7 @@ pub fn message_text(msg: &MessageItem) -> Option<String> {
 }
 
 fn close_menu(s: &mut AppUiState) {
-    s.context_menu = None;
+    s.dialogs.context_menu.close();
 }
 
 fn menu_action(
@@ -155,7 +157,7 @@ fn menu_action(
 }
 
 fn context_menu_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(menu) = &s.context_menu else {
+    let Some(menu) = s.dialogs.context_menu.state() else {
         return;
     };
     let items = match &menu.target {
@@ -185,7 +187,7 @@ fn context_menu_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
 
 fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
     let mut items = Vec::new();
-    if let Some(c) = s.chats.iter().find(|c| &c.id == chat) {
+    if let Some(c) = s.chat_list.chats.iter().find(|c| &c.id == chat) {
         let id = chat.clone();
         let pinned = c.pinned;
         items.push(Some(
@@ -280,7 +282,7 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
         if c.unread_count > 0 {
             items.push(Some(
                 menu_action("Mark as read", "ctx-read", move |s| {
-                    s.manually_marked_unread.remove(&id);
+                    s.chat_list.manually_marked_unread.remove(&id);
                     if let Some(c) = s.chat_mut(&id) {
                         c.unread_count = 0;
                     }
@@ -291,7 +293,7 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
         } else {
             items.push(Some(
                 menu_action("Mark as unread", "ctx-unread", move |s| {
-                    s.manually_marked_unread.insert(id.clone());
+                    s.chat_list.manually_marked_unread.insert(id.clone());
                     s.dispatch(UiCommand::MarkUnread { chat: id.clone() });
                 })
                 .icon(&UNREAD_ICON),
@@ -310,7 +312,7 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
     let id = chat.clone();
     items.push(Some(
         menu_action("Delete chat", "ctx-delete-chat", move |s| {
-            s.confirm_delete_chat = Some(id.clone());
+            s.settings_step(SettingsEvent::RequestDeleteChat(id.clone()));
         })
         .icon(&TRASH_ICON)
         .danger(true),
@@ -337,9 +339,9 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         items.push(Some(
             menu_action("Reply", "ctx-reply", move |s| {
                 s.cancel_edit_preserving_draft();
-                s.reply_to = Some(quote.clone());
-                s.composer_draft.focused = true;
-                s.pending_focus_composer = true;
+                s.composer_step(ComposerEvent::SetReply(quote.clone()));
+                s.composer.composer_draft.focused = true;
+                s.request_focus_composer();
             })
             .icon(&REPLY_ICON),
         ));
@@ -427,7 +429,7 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
             }),
         ));
 
-        let pinned_here = s.chats.iter().any(|summary| {
+        let pinned_here = s.chat_list.chats.iter().any(|summary| {
             &summary.id == chat
                 && summary.pinned_message_id.as_ref() == Some(id)
                 && summary.pinned_until.is_none_or(|until| until > now_ts())
@@ -443,7 +445,7 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         } else {
             items.push(Some(
                 menu_action("Pin message", "ctx-pin-message", move |s| {
-                    s.pin_picker_for = Some((c.clone(), i.clone()));
+                    s.dialogs.pin_picker_for.open((c.clone(), i.clone()));
                 })
                 .icon(&PIN),
             ));
@@ -474,7 +476,7 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         if matches!(m.kind, MessageKind::Sticker { .. }) {
             let local_path = m.kind.media().and_then(|media| media.local_path.as_deref());
             let favorite = local_path.is_some_and(|path| {
-                s.stickers
+                s.composer.stickers
                     .iter()
                     .any(|entry| entry.favorite && entry.path == path)
             });
@@ -518,16 +520,12 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         let (c, i) = (chat.clone(), id.clone());
         items.push(Some(
             menu_action("Edit", "ctx-edit", move |s| {
-                if s.editing_message.is_none() {
-                    s.stashed_draft_for_edit = Some(s.composer_draft.text.clone());
-                    s.stashed_reply_for_edit = s.reply_to.take();
-                } else {
-                    s.reply_to = None;
-                }
-                s.editing_message = Some((c.clone(), i.clone()));
-                s.composer_draft = TextEdit::new(body.clone());
-                s.composer_draft.focused = true;
-                s.pending_focus_composer = true;
+                s.composer_step(ComposerEvent::StartEdit {
+                    chat: c.clone(),
+                    message_id: i.clone(),
+                    body: body.clone(),
+                });
+                s.request_focus_composer();
             })
             .icon(&EDIT_ICON),
         ));
@@ -562,7 +560,7 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         let (c, i) = (chat.clone(), id.clone());
         items.push(Some(
             menu_action("Delete for everyone", "ctx-delete-all", move |s| {
-                s.confirm_delete_for_everyone = Some((c.clone(), i.clone()));
+                s.settings_step(SettingsEvent::RequestDeleteForEveryone(c.clone(), i.clone()));
             })
             .icon(&TRASH_ICON)
             .danger(true),
@@ -578,13 +576,12 @@ fn close_reactions(s: &mut AppUiState) {
 }
 
 fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some((chat, id)) = &s.reaction_picker_for else {
+    let Some((chat, id, expanded)) = s.composer.reaction.picker_target() else {
         return;
     };
-    let own = s
-        .own_user_id
+    let own = s.session.own_user_id
         .clone()
-        .or_else(|| s.messages.get(chat).and_then(|l| own_user_id(l)));
+        .or_else(|| s.chat.messages.get(chat).and_then(|l| own_user_id(l)));
     let current = s.message(chat, id).and_then(|m| {
         m.reactions
             .iter()
@@ -592,7 +589,6 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             .map(|r| r.emoji.clone())
     });
 
-    let expanded = s.reaction_picker_expanded;
     let outgoing = s.message(chat, id).is_some_and(|m| m.outgoing);
     let mut pill = row().gap(0.0).center_y();
     for (i, emoji) in QUICK_REACTIONS.iter().enumerate() {
@@ -654,7 +650,7 @@ fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             }),
         )
         .on_press(|s: &mut AppUiState| {
-            s.reaction_picker_expanded = !s.reaction_picker_expanded;
+            s.composer_step(ComposerEvent::ToggleReactionPickerExpanded);
         });
     if expanded {
         more = more.fill(t.row_selected);
@@ -717,7 +713,7 @@ fn reaction_display_name(s: &AppUiState, reaction: &Reaction) -> String {
     {
         return phone_display(name);
     }
-    if let Some(contact) = s.contacts.get(&reaction.sender_id) {
+    if let Some(contact) = s.contacts.items.get(&reaction.sender_id) {
         return phone_display(&contact.display_name());
     }
     let raw = reaction.sender_id.as_str();
@@ -763,7 +759,7 @@ fn reaction_filter_tab(
 }
 
 fn reaction_details_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some((chat, id, selected)) = &s.reaction_details_for else {
+    let Some((chat, id, selected)) = s.composer.reaction.details() else {
         return;
     };
     let Some(msg) = s.message(chat, id).filter(|m| !m.deleted) else {
@@ -777,10 +773,9 @@ fn reaction_details_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
     if reactions.is_empty() {
         return;
     }
-    let own = s
-        .own_user_id
+    let own = s.session.own_user_id
         .clone()
-        .or_else(|| s.messages.get(chat).and_then(|l| own_user_id(l)));
+        .or_else(|| s.chat.messages.get(chat).and_then(|l| own_user_id(l)));
     let mut counts: Vec<(String, usize)> = Vec::new();
     for reaction in &reactions {
         if let Some(entry) = counts
@@ -794,7 +789,7 @@ fn reaction_details_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
     }
     let total = reactions.len();
     let active = selected
-        .clone()
+        .map(str::to_owned)
         .filter(|emoji| counts.iter().any(|(candidate, _)| candidate == emoji));
     let mut tabs = row()
         .key("reaction-details-tabs")
@@ -810,8 +805,8 @@ fn reaction_details_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
         active.is_none(),
         t,
         move |s: &mut AppUiState| {
-            s.reaction_details_for =
-                Some((all_chat.clone(), all_id.clone(), None));
+            let _ = (&all_chat, &all_id);
+            s.composer_step(ComposerEvent::SetReactionDetailsFilter(None));
         },
     ));
     for (emoji, count) in &counts {
@@ -822,11 +817,10 @@ fn reaction_details_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
             active.as_deref() == Some(emoji.as_str()),
             t,
             move |s: &mut AppUiState| {
-                s.reaction_details_for = Some((
-                    tab_chat.clone(),
-                    tab_id.clone(),
-                    Some(tab_emoji.clone()),
-                ));
+                let _ = (&tab_chat, &tab_id);
+                s.composer_step(ComposerEvent::SetReactionDetailsFilter(Some(
+                    tab_emoji.clone(),
+                )));
             },
         ));
     }
@@ -841,8 +835,7 @@ fn reaction_details_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
     {
         let name = reaction_display_name(s, reaction);
         let mine = own.as_ref() == Some(&reaction.sender_id);
-        let avatar_path = s
-            .contacts
+        let avatar_path = s.contacts.items
             .get(&reaction.sender_id)
             .and_then(|c| c.avatar_path.as_deref());
         let mut info = col()
@@ -950,7 +943,7 @@ fn reaction_details_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
 pub fn open_forward_dialog(s: &mut AppUiState, from_chat: ChatId, message_ids: Vec<MessageId>) {
     let mut query = TextEdit::default();
     query.focused = true;
-    s.forward_dialog = Some(ForwardDialogState {
+    s.dialogs.forward_dialog.open(ForwardDialogState {
         from_chat,
         message_ids,
         query,
@@ -959,13 +952,12 @@ pub fn open_forward_dialog(s: &mut AppUiState, from_chat: ChatId, message_ids: V
 }
 
 fn close_forward(s: &mut AppUiState) {
-    s.forward_dialog = None;
+    s.dialogs.forward_dialog.close();
 }
 
 pub fn forward_candidates<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ChatSummary> {
     let q = query.trim().to_lowercase();
-    let mut list: Vec<&ChatSummary> = s
-        .chats
+    let mut list: Vec<&ChatSummary> = s.chat_list.chats
         .iter()
         .filter(|c| !c.archived && !c.locked)
         .filter(|c| q.is_empty() || c.title.to_lowercase().contains(&q))
@@ -975,15 +967,14 @@ pub fn forward_candidates<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ChatSum
 }
 
 fn submit_forward(s: &mut AppUiState) {
-    let Some(fd) = s.forward_dialog.take() else {
+    let Some(fd) = s.dialogs.forward_dialog.take() else {
         return;
     };
     if fd.selected.is_empty() {
-        s.forward_dialog = Some(fd);
+        s.dialogs.forward_dialog.open(fd);
         return;
     }
-    let mut to: Vec<ChatId> = s
-        .chats
+    let mut to: Vec<ChatId> = s.chat_list.chats
         .iter()
         .filter(|c| fd.selected.contains(&c.id))
         .map(|c| c.id.clone())
@@ -1014,7 +1005,7 @@ fn submit_forward(s: &mut AppUiState) {
 }
 
 fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(fd) = &s.forward_dialog else {
+    let Some(fd) = s.dialogs.forward_dialog.state() else {
         return;
     };
     let k = &t.kit;
@@ -1024,9 +1015,9 @@ fn forward_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         .plain()
         .text_style(typo::BODY)
         .width(None)
-        .on_edit(|s: &mut AppUiState| match s.forward_dialog {
-            Some(ref mut fd) => &mut fd.query,
-            None => &mut s.emoji_search,
+        .on_edit(|s: &mut AppUiState| match s.dialogs.forward_dialog.state_mut() {
+            Some(fd) => &mut fd.query,
+            None => &mut s.composer.emoji_search,
         })
         .on_submit(|s: &mut AppUiState, _tx| submit_forward(s))
         .build(k);
@@ -1170,7 +1161,7 @@ fn forward_row(s: &AppUiState, chat: &ChatSummary, checked: bool, t: &WhatsAppTh
         .press_on_down()
         .cursor(Cursor::Pointer)
         .on_press(move |s: &mut AppUiState| {
-            if let Some(fd) = s.forward_dialog.as_mut()
+            if let Some(fd) = s.dialogs.forward_dialog.as_mut()
                 && !fd.selected.remove(&id)
             {
                 fd.selected.insert(id.clone());
@@ -1253,7 +1244,7 @@ fn confirm_dialog(
 }
 
 fn pin_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some((chat, message_id)) = s.pin_picker_for.clone() else {
+    let Some((chat, message_id)) = s.dialogs.pin_picker_for.state().cloned() else {
         return;
     };
     let k = &t.kit;
@@ -1269,7 +1260,7 @@ fn pin_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 Button::new(label)
                     .variant(ButtonVariant::Outline)
                     .on_press(move |s: &mut AppUiState| {
-                        s.pin_picker_for = None;
+                        s.dialogs.pin_picker_for.close();
                         pin_message(s, &chat, &message_id, secs);
                     })
                     .build(k),
@@ -1284,7 +1275,7 @@ fn pin_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             el().key("pin-cancel").child(
                 Button::new("Cancel")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut AppUiState| s.pin_picker_for = None)
+                    .on_press(|s: &mut AppUiState| { s.dialogs.pin_picker_for.close(); })
                     .build(k),
             ),
         );
@@ -1306,14 +1297,13 @@ fn pin_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         .body_padded(true)
         .child(body)
         .footer(footer)
-        .on_close(|s: &mut AppUiState| s.pin_picker_for = None)
+        .on_close(|s: &mut AppUiState| { s.dialogs.pin_picker_for.close(); })
         .build(k, layer);
 }
 
 fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    if let Some(chat_id) = s.confirm_delete_chat.clone() {
-        let title = s
-            .chats
+    if let Some(chat_id) = s.settings_ui.confirm_delete_chat.state().cloned() {
+        let title = s.chat_list.chats
             .iter()
             .find(|c| c.id == chat_id)
             .map_or_else(|| "this chat".to_owned(), |c| format!("“{}”", c.title));
@@ -1328,9 +1318,11 @@ fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                 ),
                 action: "Delete chat",
             },
-            |s: &mut AppUiState| s.confirm_delete_chat = None,
+            |s: &mut AppUiState| {
+                s.settings_step(SettingsEvent::CancelDeleteChat);
+            },
             move |s: &mut AppUiState| {
-                s.confirm_delete_chat = None;
+                s.settings_step(SettingsEvent::CancelDeleteChat);
                 s.dispatch(UiCommand::DeleteChat {
                     chat: chat_id.clone(),
                 });
@@ -1338,14 +1330,13 @@ fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         );
     }
 
-    if let Some(chat_id) = s.confirm_clear_chat.clone() {
+    if let Some(chat_id) = s.settings_ui.confirm_clear_chat.state().cloned() {
         let k = &t.kit;
-        let title = s
-            .chats
+        let title = s.chat_list.chats
             .iter()
             .find(|c| c.id == chat_id)
             .map_or_else(|| "this chat".to_owned(), |c| format!("“{}”", c.title));
-        let delete_starred = s.clear_chat_delete_starred;
+        let delete_starred = s.settings_ui.clear_chat_delete_starred.is_delete();
         let toggle_row = row()
             .key("clear-chat-starred")
             .role("checkbox")
@@ -1364,7 +1355,7 @@ fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             .hover(t.tok.hover)
             .press(t.tok.press)
             .on_press(|s: &mut AppUiState| {
-                s.clear_chat_delete_starred = !s.clear_chat_delete_starred;
+                s.settings_step(SettingsEvent::ToggleClearStarred);
             })
             .child(icon(&glyphs::STAR_FILLED, 18.0).color(t.text_secondary))
             .child(
@@ -1393,7 +1384,7 @@ fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                     Button::new("Clear chat")
                         .variant(ButtonVariant::Danger)
                         .on_press(move |s: &mut AppUiState| {
-                            let chat = s.confirm_clear_chat.clone();
+                            let chat = s.settings_ui.confirm_clear_chat.state().cloned();
                             s.cancel_clear_chat();
                             if let Some(chat) = chat {
                                 s.dispatch(UiCommand::ClearChat {
@@ -1429,7 +1420,7 @@ fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             .build(k, layer);
     }
 
-    if let Some((chat_id, msg_id)) = s.confirm_delete_for_everyone.clone() {
+    if let Some((chat_id, msg_id)) = s.settings_ui.confirm_delete_for_everyone.state().cloned() {
         confirm_dialog(
             t,
             layer,
@@ -1439,9 +1430,11 @@ fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                 body: "This message will be removed for everyone in this chat.".to_owned(),
                 action: "Delete for everyone",
             },
-            |s: &mut AppUiState| s.confirm_delete_for_everyone = None,
+            |s: &mut AppUiState| {
+                s.settings_step(SettingsEvent::CancelDeleteForEveryone);
+            },
             move |s: &mut AppUiState| {
-                s.confirm_delete_for_everyone = None;
+                s.settings_step(SettingsEvent::CancelDeleteForEveryone);
                 s.dispatch(UiCommand::DeleteMessage {
                     chat: chat_id.clone(),
                     message_id: msg_id.clone(),
@@ -1451,7 +1444,7 @@ fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         );
     }
 
-    if let Some((chat_id, msg_ids)) = s.confirm_bulk_delete_for_everyone.clone() {
+    if let Some((chat_id, msg_ids)) = s.settings_ui.confirm_bulk_delete_for_everyone.state().cloned() {
         confirm_dialog(
             t,
             layer,
@@ -1469,9 +1462,11 @@ fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                 ),
                 action: "Delete for everyone",
             },
-            |s: &mut AppUiState| s.confirm_bulk_delete_for_everyone = None,
+            |s: &mut AppUiState| {
+                s.settings_step(SettingsEvent::CancelBulkDelete);
+            },
             move |s: &mut AppUiState| {
-                s.confirm_bulk_delete_for_everyone = Some((chat_id.clone(), msg_ids.clone()));
+                let _ = (&chat_id, &msg_ids);
                 s.confirm_delete_selected_for_everyone();
             },
         );
@@ -1479,12 +1474,12 @@ fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
 }
 
 fn toast_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    if s.toasts.is_empty() {
+    if s.toasts.entries.is_empty() {
         return;
     }
     let k = &t.kit;
     let mut region = ToastRegion::new().pin(None, Some(68.0), Some(20.0), None);
-    for entry in &s.toasts {
+    for entry in &s.toasts.entries {
         let id = entry.id;
         let (glyph, tint) = if entry.is_error {
             (&glyphs::WARNING, t.danger)

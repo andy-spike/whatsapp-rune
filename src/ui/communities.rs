@@ -26,17 +26,17 @@ static MEGAPHONE_ICON: Icon = Icon {
 };
 
 fn community_subgroups(s: &AppUiState, community: &CommunitySummary) -> Vec<CommunitySubgroup> {
-    s.community_subgroups
+    s.communities.community_subgroups
         .get(&community.id)
         .cloned()
         .unwrap_or_else(|| community.subgroups.clone())
 }
 
 fn linked_subgroup_ids(s: &AppUiState, community: &ChatId) -> Vec<ChatId> {
-    if let Some(list) = s.community_subgroups.get(community) {
+    if let Some(list) = s.communities.community_subgroups.get(community) {
         return list.iter().map(|subgroup| subgroup.id.clone()).collect();
     }
-    s.communities
+    s.communities.items
         .iter()
         .find(|summary| &summary.id == community)
         .map(|summary| {
@@ -51,15 +51,14 @@ fn linked_subgroup_ids(s: &AppUiState, community: &ChatId) -> Vec<ChatId> {
 
 fn link_candidates<'a>(s: &'a AppUiState, community: &ChatId) -> Vec<&'a crate::domain::ChatSummary> {
     let linked = linked_subgroup_ids(s, community);
-    let mut candidates: Vec<&crate::domain::ChatSummary> = s
-        .chats
+    let mut candidates: Vec<&crate::domain::ChatSummary> = s.chat_list.chats
         .iter()
         .filter(|chat| chat.kind == ChatKind::Group)
         .filter(|chat| &chat.id != community)
         .filter(|chat| !linked.contains(&chat.id))
-        .filter(|chat| !s.communities.iter().any(|summary| summary.id == chat.id))
+        .filter(|chat| !s.communities.items.iter().any(|summary| summary.id == chat.id))
         .filter(|chat| {
-            s.group_info
+            s.groups.group_info
                 .get(&chat.id)
                 .is_none_or(|group| group_admin::is_group_admin(s, group))
         })
@@ -123,8 +122,8 @@ pub fn communities_sidebar_view(
         .gap(2.0)
         .py(6.0)
         .scroll(ScrollSpec::default());
-    if s.communities.is_empty() {
-        let detail = if s.communities_loaded {
+    if s.communities.items.is_empty() {
+        let detail = if s.communities.load.is_loaded() {
             "You don't have any communities yet. Create one to bring your groups together."
         } else {
             "Loading your communities…"
@@ -154,7 +153,7 @@ pub fn communities_sidebar_view(
                 ),
         );
     } else {
-        for community in &s.communities {
+        for community in &s.communities.items {
             list = list.child(community_row(s, t, community, scale));
         }
     }
@@ -176,7 +175,7 @@ fn community_row(
     community: &CommunitySummary,
     scale: f32,
 ) -> El {
-    let selected = s.selected_community.as_ref() == Some(&community.id);
+    let selected = s.communities.selected_community.is_selected(&community.id);
     let subgroup_count = community.subgroups.len();
     let meta = match subgroup_count {
         0 => "No groups yet".to_owned(),
@@ -251,7 +250,7 @@ pub fn community_detail_view(
     cx: &mut Cx<AppUiState>,
 ) -> El {
     let scale = cx.env().scale;
-    let Some(selected) = s.selected_community.as_ref() else {
+    let Some(selected) = s.communities.selected_community.as_ref() else {
         return community_empty_state(
             t,
             "community-empty",
@@ -259,7 +258,7 @@ pub fn community_detail_view(
             "Communities gather your announcement channel and related groups in one place.",
         );
     };
-    let Some(community) = s.communities.iter().find(|summary| &summary.id == selected) else {
+    let Some(community) = s.communities.items.iter().find(|summary| &summary.id == selected) else {
         return community_empty_state(
             t,
             "community-empty",
@@ -696,15 +695,15 @@ fn subgroup_meta(subgroup: &CommunitySubgroup) -> String {
 }
 
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
-    if s.comments_dialog.is_some() {
+    if s.communities.comments_dialog.is_some() {
         s.close_comments_dialog();
-    } else if s.create_subgroup_dialog.is_some() {
+    } else if s.communities.create_subgroup_dialog.is_some() {
         s.close_create_subgroup();
-    } else if s.link_subgroup_dialog.is_some() {
+    } else if s.communities.link_subgroup_dialog.is_some() {
         s.close_link_subgroup();
-    } else if s.confirm_deactivate_community.is_some() {
+    } else if s.communities.confirm_deactivate_community.is_some() {
         s.cancel_deactivate_community();
-    } else if s.create_community_dialog.is_some() {
+    } else if s.communities.create_community_dialog.is_some() {
         s.close_create_community();
     } else {
         return false;
@@ -733,7 +732,7 @@ fn field(t: &WhatsAppTheme, label: &str, input: El) -> El {
 }
 
 fn create_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(dialog) = s.create_community_dialog.as_ref() else {
+    let Some(dialog) = s.communities.create_community_dialog.as_ref() else {
         return;
     };
     let k = &t.kit;
@@ -742,7 +741,7 @@ fn create_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
         .label("Community name")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.create_community_dialog
+            s.communities.create_community_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.name)
         })
@@ -755,7 +754,7 @@ fn create_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
         .width(None)
         .auto_grow(2, 4)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.create_community_dialog
+            s.communities.create_community_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.description)
         })
@@ -767,7 +766,7 @@ fn create_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
         "Create a general chat",
         Some("Include a group for everyday conversation"),
         Toggle::new(dialog.create_general_chat).on_toggle(|s: &mut AppUiState| {
-            if let Some(dialog) = s.create_community_dialog.as_mut() {
+            if let Some(dialog) = s.communities.create_community_dialog.as_mut() {
                 dialog.create_general_chat = !dialog.create_general_chat;
             }
         }),
@@ -813,12 +812,11 @@ fn create_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
 }
 
 fn deactivate_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(community) = s.confirm_deactivate_community.as_ref() else {
+    let Some(community) = s.communities.confirm_deactivate_community.as_ref() else {
         return;
     };
     let k = &t.kit;
-    let name = s
-        .communities
+    let name = s.communities.items
         .iter()
         .find(|summary| &summary.id == community)
         .map(|summary| summary.subject.clone())
@@ -862,7 +860,7 @@ fn deactivate_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut V
 }
 
 fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(dialog) = s.create_subgroup_dialog.as_ref() else {
+    let Some(dialog) = s.communities.create_subgroup_dialog.as_ref() else {
         return;
     };
     let k = &t.kit;
@@ -871,7 +869,7 @@ fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         .label("Group name")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.create_subgroup_dialog
+            s.communities.create_subgroup_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.name)
         })
@@ -886,13 +884,13 @@ fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         .text_style(typo::BODY)
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.create_subgroup_dialog
+            s.communities.create_subgroup_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.query)
         })
         .build(k)
         .key("create-subgroup-search");
-    let contacts = filtered_contacts(&s.contact_directory, &dialog.query.text);
+    let contacts = filtered_contacts(&s.contacts.contact_directory, &dialog.query.text);
     let mut list = col()
         .key("create-subgroup-contact-list")
         .w_full()
@@ -907,7 +905,7 @@ fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         );
     }
     for contact in contacts {
-        if s.own_user_id.as_ref() == Some(&contact.id) {
+        if s.session.own_user_id.as_ref() == Some(&contact.id) {
             continue;
         }
         let selected = dialog.selected.contains(&contact.id);
@@ -946,7 +944,7 @@ fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                 .hover(t.tok.hover)
                 .press(t.tok.press)
                 .on_press(move |s: &mut AppUiState| {
-                    if let Some(dialog) = s.create_subgroup_dialog.as_mut()
+                    if let Some(dialog) = s.communities.create_subgroup_dialog.as_mut()
                         && !dialog.selected.remove(&user)
                     {
                         dialog.selected.insert(user.clone());
@@ -1012,7 +1010,7 @@ fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
 }
 
 fn link_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(dialog) = s.link_subgroup_dialog.as_ref() else {
+    let Some(dialog) = s.communities.link_subgroup_dialog.as_ref() else {
         return;
     };
     let k = &t.kit;
@@ -1097,7 +1095,7 @@ fn link_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>)
 }
 
 fn comments_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(dialog) = s.comments_dialog.as_ref() else {
+    let Some(dialog) = s.communities.comments_dialog.as_ref() else {
         return;
     };
     let k = &t.kit;
@@ -1134,7 +1132,7 @@ fn comments_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         .gap(10.0)
         .py(4.0)
         .scroll(ScrollSpec::default());
-    if dialog.loading && dialog.comments.is_empty() {
+    if dialog.is_loading() && dialog.comments.is_empty() {
         list = list.child(
             row()
                 .key("comments-loading")
@@ -1166,7 +1164,7 @@ fn comments_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         .label("Add a comment")
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
-            s.comments_dialog.as_mut().map(|dialog| &mut dialog.input)
+            s.communities.comments_dialog.as_mut().map(|dialog| &mut dialog.input)
         })
         .on_submit(|s: &mut AppUiState, _tx| s.submit_comment_dialog())
         .build(k)

@@ -1,4 +1,16 @@
+use std::sync::OnceLock;
+
 use linkify::{LinkFinder, LinkKind};
+
+fn url_finder() -> &'static LinkFinder {
+    static FINDER: OnceLock<LinkFinder> = OnceLock::new();
+    FINDER.get_or_init(|| {
+        let mut finder = LinkFinder::new();
+        finder.kinds(&[LinkKind::Url]);
+        finder.url_must_have_scheme(false);
+        finder
+    })
+}
 use serde::{Deserialize, Serialize};
 
 use super::ids::{ChatId, MessageId};
@@ -96,9 +108,7 @@ pub fn extract_urls(text: &str) -> Vec<String> {
     if trimmed.is_empty() || (!trimmed.contains('.') && !trimmed.contains("://")) {
         return Vec::new();
     }
-    let mut finder = LinkFinder::new();
-    finder.kinds(&[LinkKind::Url]);
-    finder.url_must_have_scheme(false);
+    let finder = url_finder();
     let mut urls = Vec::new();
     for link in finder.links(trimmed) {
         let url = link

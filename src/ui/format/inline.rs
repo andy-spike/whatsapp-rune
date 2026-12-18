@@ -1,4 +1,15 @@
+use std::sync::OnceLock;
+
 use linkify::{LinkFinder, LinkKind};
+
+fn url_finder() -> &'static LinkFinder {
+    static FINDER: OnceLock<LinkFinder> = OnceLock::new();
+    FINDER.get_or_init(|| {
+        let mut finder = LinkFinder::new();
+        finder.kinds(&[LinkKind::Url]).url_must_have_scheme(false);
+        finder
+    })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InlineSpan {
@@ -82,8 +93,7 @@ fn parse_links(text: &str, out: &mut Vec<InlineSpan>) {
         parse_markers(text, out);
         return;
     }
-    let mut finder = LinkFinder::new();
-    finder.kinds(&[LinkKind::Url]).url_must_have_scheme(false);
+    let finder = url_finder();
     let mut last = 0;
     for link in finder.links(text) {
         parse_markers(&text[last..link.start()], out);

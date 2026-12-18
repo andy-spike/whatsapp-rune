@@ -205,6 +205,23 @@ pub(super) fn migrate_v19_to_v20(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn migrate_v20_to_v21(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_downloading
+             ON messages (chat_id, id)
+             WHERE media_status_json LIKE '{\"Downloading\":%';
+         CREATE INDEX IF NOT EXISTS messages_pending_outgoing
+             ON messages (chat_id, id)
+             WHERE outgoing = 1 AND receipt = '\"Pending\"';
+         CREATE INDEX IF NOT EXISTS messages_unindexed_media_raw
+             ON messages (row_id)
+             WHERE raw_proto IS NOT NULL
+               AND media_status_json IS NOT NULL
+               AND media_sha256 IS NULL;",
+    )?;
+    Ok(())
+}
+
 pub(super) fn repair_stale_unread_after_outgoing(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "UPDATE messages SET receipt = '\"Read\"'

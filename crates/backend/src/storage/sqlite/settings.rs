@@ -5,7 +5,7 @@ use crate::storage::Result;
 
 pub(super) fn load_settings(store: &SqliteChatStore) -> Result<AppSettings> {
     let settings = read_json(
-        &store.conn(),
+        &store.read_conn(),
         "SELECT json FROM settings WHERE id = ?1",
         [1],
     )?;

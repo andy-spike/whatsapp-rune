@@ -21,14 +21,16 @@ pub(super) fn merge_chat_atomic(
     store.with_tx(|tx| {
         let chat_sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE id = ?1");
         let Some(mut old) = tx
-            .query_row(&chat_sql, [&from.0], |row| Ok(chat_from_row(row)))
+            .prepare_cached(&chat_sql)?
+            .query_row([&from.0], |row| Ok(chat_from_row(row)))
             .optional()?
             .transpose()?
         else {
             return Ok(None);
         };
         let mut existing_target = tx
-            .query_row(&chat_sql, [&into.0], |row| Ok(chat_from_row(row)))
+            .prepare_cached(&chat_sql)?
+            .query_row([&into.0], |row| Ok(chat_from_row(row)))
             .optional()?
             .transpose()?;
         old.label_ids = label_ids_for_chat(tx, &from.0)?;
@@ -50,12 +52,13 @@ pub(super) fn merge_chat_atomic(
         type ExtraColumns = (Option<Vec<u8>>, Option<String>, Option<Vec<u8>>);
         for mut message in source_msgs {
             let extra: Option<ExtraColumns> = tx
-                .query_row(
+                .prepare_cached(
                     "SELECT raw_proto, wire_sender, media_sha256
                      FROM messages WHERE chat_id = ?1 AND id = ?2",
-                    [&from.0, &message.id.0],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
+                )?
+                .query_row([&from.0, &message.id.0], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
                 .optional()?;
             let (raw, wire, sha256) = extra.unwrap_or((None, None, None));
             message.chat_id = into.clone();
@@ -201,11 +204,8 @@ pub(super) fn reconcile_duplicate_message(
         )?;
     }
     let row_id: Option<i64> = tx
-        .query_row(
-            "SELECT row_id FROM messages WHERE chat_id = ?1 AND id = ?2",
-            [&into.0, &message.id.0],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT row_id FROM messages WHERE chat_id = ?1 AND id = ?2")?
+        .query_row([&into.0, &message.id.0], |r| r.get(0))
         .optional()?;
     if message.deleted && !existing.deleted {
         tx.execute(

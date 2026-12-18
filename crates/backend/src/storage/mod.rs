@@ -322,6 +322,12 @@ pub trait ChatStore: Send + Sync {
         let _ = (lid, pn);
         Ok(())
     }
+    fn upsert_lid_pn_batch(&self, pairs: &[(String, String)]) -> Result<()> {
+        for (lid, pn) in pairs {
+            self.upsert_lid_pn(lid, pn)?;
+        }
+        Ok(())
+    }
     fn load_lid_pn_map(&self) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }

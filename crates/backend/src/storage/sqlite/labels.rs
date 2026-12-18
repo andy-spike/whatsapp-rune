@@ -32,7 +32,7 @@ pub(super) fn set_chat_locked(
 }
 
 pub(super) fn list_labels(store: &SqliteChatStore) -> Result<Vec<ChatLabel>> {
-    let conn = store.conn();
+    let conn = store.read_conn();
     let mut stmt = conn.prepare_cached(
         "SELECT id, name, color, order_index FROM labels
          ORDER BY order_index ASC, id ASC",

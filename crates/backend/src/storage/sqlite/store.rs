@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 
 use super::migrations;
 use crate::domain::{ChatId, MessageId};
@@ -10,6 +10,7 @@ use crate::storage::Result;
 
 pub struct SqliteChatStore {
     conn: Mutex<Connection>,
+    read_conn: Option<Mutex<Connection>>,
 }
 
 impl SqliteChatStore {
@@ -18,7 +19,20 @@ impl SqliteChatStore {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        let store = Self::init(Connection::open(path)?)?;
+        let mut store = Self::init(Connection::open(path)?)?;
+        let read_conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        read_conn.busy_timeout(Duration::from_millis(5000))?;
+        read_conn.execute_batch(
+            "PRAGMA query_only = ON;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -32768;
+             PRAGMA mmap_size = 268435456;",
+        )?;
+        read_conn.set_prepared_statement_cache_capacity(128);
+        store.read_conn = Some(Mutex::new(read_conn));
         crate::domain::platform_fs::restrict_database_files(path);
         Ok(store)
     }
@@ -32,11 +46,11 @@ impl SqliteChatStore {
         migrations::check_version(&conn)?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = FULL;
+             PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
              PRAGMA temp_store = MEMORY;
-             PRAGMA cache_size = -16384;
-             PRAGMA mmap_size = 67108864;",
+             PRAGMA cache_size = -32768;
+             PRAGMA mmap_size = 268435456;",
         )?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         migrations::run(&tx)?;
@@ -47,14 +61,23 @@ impl SqliteChatStore {
             [],
         )?;
         tx.commit()?;
-        conn.set_prepared_statement_cache_capacity(64);
+        conn.set_prepared_statement_cache_capacity(128);
         Ok(Self {
             conn: Mutex::new(conn),
+            read_conn: None,
         })
     }
 
     pub(super) fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn read_conn(&self) -> MutexGuard<'_, Connection> {
+        self.read_conn
+            .as_ref()
+            .unwrap_or(&self.conn)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn with_tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
@@ -180,6 +203,35 @@ mod tests {
             MediaStatus::NotDownloaded
         );
         drop(reopened);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn read_connection_reads_while_write_transaction_is_open() {
+        let dir = std::env::temp_dir().join(format!("wr-wal-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app.db");
+        let store = SqliteChatStore::open(&path).unwrap();
+        store.upsert_chat(&chat("a", 1)).unwrap();
+        let mut conn = store.conn();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute("UPDATE chats SET title = 'changed' WHERE id = 'a'", [])
+            .unwrap();
+        let title = std::thread::scope(|scope| {
+            scope
+                .spawn(|| store.get_chat(&ChatId::new("a")).unwrap().unwrap().title)
+                .join()
+                .unwrap()
+        });
+        assert_eq!(title, "Title a");
+        tx.commit().unwrap();
+        drop(conn);
+        assert_eq!(
+            store.get_chat(&ChatId::new("a")).unwrap().unwrap().title,
+            "changed"
+        );
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

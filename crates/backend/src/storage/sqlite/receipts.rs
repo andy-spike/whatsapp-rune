@@ -31,12 +31,13 @@ pub(super) fn record_message_receipt(
             return Ok(false);
         }
         let existing: Option<(Option<i64>, Option<i64>, Option<i64>)> = tx
-            .query_row(
+            .prepare_cached(
                 "SELECT delivered_at, read_at, played_at FROM message_receipts
                  WHERE chat_id = ?1 AND message_id = ?2 AND user_id = ?3",
-                [&chat.0, &id.0, &user.0],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
+            )?
+            .query_row([&chat.0, &id.0, &user.0], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
             .optional()?;
         let (mut delivered_at, mut read_at, mut played_at) = existing.unwrap_or((None, None, None));
         match receipt {
@@ -78,7 +79,7 @@ pub(super) fn list_message_receipts(
     id: &MessageId,
 ) -> Result<Vec<MessageReceiptEntry>> {
     query_rows(
-        &store.conn(),
+        &store.read_conn(),
         "SELECT user_id, delivered_at, read_at, played_at FROM message_receipts
          WHERE chat_id = ?1 AND message_id = ?2 ORDER BY user_id",
         [&chat.0, &id.0],
@@ -140,13 +141,14 @@ pub(super) fn count_unread_incoming_after(
     after_ts: i64,
 ) -> Result<u32> {
     let read_json = to_json(&ReceiptState::Read)?;
-    let count: i64 = store.conn().query_row(
-        "SELECT COUNT(*) FROM messages
-         WHERE chat_id = ?1 AND outgoing = 0 AND deleted = 0
-           AND receipt != ?3 AND timestamp > ?2",
-        params![&chat.0, after_ts, &read_json],
-        |row| row.get(0),
-    )?;
+    let count: i64 = store
+        .read_conn()
+        .prepare_cached(
+            "SELECT COUNT(*) FROM messages
+             WHERE chat_id = ?1 AND outgoing = 0 AND deleted = 0
+               AND receipt != ?3 AND timestamp > ?2",
+        )?
+        .query_row(params![&chat.0, after_ts, &read_json], |row| row.get(0))?;
     Ok(count.max(0) as u32)
 }
 
@@ -177,11 +179,8 @@ pub(super) fn update_receipt_in_tx(
     receipt: ReceiptState,
 ) -> Result<bool> {
     let stored: Option<String> = tx
-        .query_row(
-            "SELECT receipt FROM messages WHERE chat_id = ?1 AND id = ?2",
-            [&chat.0, &id.0],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT receipt FROM messages WHERE chat_id = ?1 AND id = ?2")?
+        .query_row([&chat.0, &id.0], |row| row.get(0))
         .optional()?;
     let Some(stored) = stored else {
         return Ok(false);

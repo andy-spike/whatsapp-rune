@@ -76,12 +76,9 @@ pub(super) fn get_raw_message(
     id: &MessageId,
 ) -> Result<Option<Vec<u8>>> {
     let raw: Option<Option<Vec<u8>>> = store
-        .conn()
-        .query_row(
-            "SELECT raw_proto FROM messages WHERE chat_id = ?1 AND id = ?2",
-            [&chat.0, &id.0],
-            |row| row.get(0),
-        )
+        .read_conn()
+        .prepare_cached("SELECT raw_proto FROM messages WHERE chat_id = ?1 AND id = ?2")?
+        .query_row([&chat.0, &id.0], |row| row.get(0))
         .optional()?;
     Ok(raw.flatten())
 }
@@ -106,27 +103,47 @@ pub(super) fn get_message_secret(
     id: &MessageId,
 ) -> Result<Option<Vec<u8>>> {
     let secret: Option<Vec<u8>> = store
-        .conn()
-        .query_row(
+        .read_conn()
+        .prepare_cached(
             "SELECT secret FROM message_secrets WHERE chat_id = ?1 AND message_id = ?2",
-            [&chat.0, &id.0],
-            |row| row.get(0),
-        )
+        )?
+        .query_row([&chat.0, &id.0], |row| row.get(0))
         .optional()?;
     Ok(secret)
 }
 
 pub(super) fn upsert_lid_pn(store: &SqliteChatStore, lid: &str, pn: &str) -> Result<()> {
-    store.conn().execute(
-        "INSERT INTO lid_pn_map (lid, pn) VALUES (?1, ?2)
-         ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
-        params![lid, pn],
-    )?;
+    store
+        .conn()
+        .prepare_cached(
+            "INSERT INTO lid_pn_map (lid, pn) VALUES (?1, ?2)
+             ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
+        )?
+        .execute(params![lid, pn])?;
     Ok(())
 }
 
+pub(super) fn upsert_lid_pn_batch(
+    store: &SqliteChatStore,
+    pairs: &[(String, String)],
+) -> Result<()> {
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    store.with_tx(|tx| {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO lid_pn_map (lid, pn) VALUES (?1, ?2)
+             ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn",
+        )?;
+        for (lid, pn) in pairs {
+            stmt.execute(params![lid, pn])?;
+        }
+        Ok(())
+    })
+}
+
 pub(super) fn load_lid_pn_map(store: &SqliteChatStore) -> Result<Vec<(String, String)>> {
-    let conn = store.conn();
+    let conn = store.read_conn();
     let mut stmt = conn.prepare_cached("SELECT lid, pn FROM lid_pn_map")?;
     let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -147,12 +164,9 @@ pub(super) fn get_wire_sender(
     id: &MessageId,
 ) -> Result<Option<String>> {
     let sender: Option<Option<String>> = store
-        .conn()
-        .query_row(
-            "SELECT wire_sender FROM messages WHERE chat_id = ?1 AND id = ?2",
-            [&chat.0, &id.0],
-            |row| row.get(0),
-        )
+        .read_conn()
+        .prepare_cached("SELECT wire_sender FROM messages WHERE chat_id = ?1 AND id = ?2")?
+        .query_row([&chat.0, &id.0], |row| row.get(0))
         .optional()?;
     Ok(sender.flatten())
 }
@@ -165,7 +179,7 @@ pub(super) fn list_chat_gallery(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let conn = store.conn();
+    let conn = store.read_conn();
     let batch = 256usize;
     let mut out = Vec::new();
     let mut before: Option<(i64, String)> = None;
@@ -219,7 +233,7 @@ pub(super) fn find_message_on_or_after(
     chat: &ChatId,
     timestamp: i64,
 ) -> Result<Option<MessageId>> {
-    let conn = store.conn();
+    let conn = store.read_conn();
     let after: Option<String> = conn
         .prepare_cached(
             "SELECT id FROM messages
@@ -337,6 +351,33 @@ mod tests {
         assert_eq!(current(), [reaction("y", "👀")]);
         assert!(store.delete_message(&c(), &m("1")).unwrap());
         assert_eq!(count(&store, "message_reactions"), 0);
+    }
+    #[test]
+    fn lid_pn_batch_upserts_and_overwrites_pairs() {
+        let store = store();
+        store
+            .upsert_lid_pn_batch(&[
+                ("1@lid".to_owned(), "1555@s.whatsapp.net".to_owned()),
+                ("2@lid".to_owned(), "1666@s.whatsapp.net".to_owned()),
+            ])
+            .unwrap();
+        store
+            .upsert_lid_pn_batch(&[
+                ("1@lid".to_owned(), "1777@s.whatsapp.net".to_owned()),
+                ("3@lid".to_owned(), "1888@s.whatsapp.net".to_owned()),
+            ])
+            .unwrap();
+        let mut map = store.load_lid_pn_map().unwrap();
+        map.sort();
+        assert_eq!(
+            map,
+            vec![
+                ("1@lid".to_owned(), "1777@s.whatsapp.net".to_owned()),
+                ("2@lid".to_owned(), "1666@s.whatsapp.net".to_owned()),
+                ("3@lid".to_owned(), "1888@s.whatsapp.net".to_owned()),
+            ]
+        );
+        store.upsert_lid_pn_batch(&[]).unwrap();
     }
     #[test]
     fn raw_message_and_star_survive_upsert() {

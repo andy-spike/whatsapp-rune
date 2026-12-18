@@ -19,7 +19,7 @@ pub(super) fn search_messages(
         return Ok(Vec::new());
     };
     query_rows(
-        &store.conn(),
+        &store.read_conn(),
         "SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
                 snippet(messages_fts, 2, char(1), char(2), '…', 12)
          FROM messages_fts
@@ -46,7 +46,7 @@ pub(super) fn search_messages_filtered(
     let Some(filter) = filter else {
         return search_messages(store, query, chat, limit);
     };
-    let conn = store.conn();
+    let conn = store.read_conn();
     let trimmed = query.trim();
     if trimmed.is_empty() {
         let mut hits = Vec::new();
@@ -127,7 +127,7 @@ pub(super) fn list_starred_messages(
         return Ok(Vec::new());
     }
     query_messages(
-        &store.conn(),
+        &store.read_conn(),
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE starred = 1 AND deleted = 0 AND (?1 IS NULL OR chat_id = ?1)

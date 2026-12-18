@@ -15,7 +15,7 @@ pub(super) fn upsert_contact(store: &SqliteChatStore, contact: &ContactInfo) -> 
 
 pub(super) fn get_contact(store: &SqliteChatStore, id: &UserId) -> Result<Option<ContactInfo>> {
     read_json(
-        &store.conn(),
+        &store.read_conn(),
         "SELECT json FROM contacts WHERE id = ?1",
         [&id.0],
     )
@@ -23,7 +23,7 @@ pub(super) fn get_contact(store: &SqliteChatStore, id: &UserId) -> Result<Option
 
 pub(super) fn list_contacts(store: &SqliteChatStore) -> Result<Vec<ContactInfo>> {
     let mut contacts: Vec<ContactInfo> =
-        query_rows(&store.conn(), "SELECT json FROM contacts", [], |row| {
+        query_rows(&store.read_conn(), "SELECT json FROM contacts", [], |row| {
             let json: String = row.get(0)?;
             Ok(serde_json::from_str(&json)?)
         })?;
@@ -48,7 +48,7 @@ pub(super) fn upsert_group(store: &SqliteChatStore, group: &GroupInfo) -> Result
 
 pub(super) fn get_group(store: &SqliteChatStore, id: &ChatId) -> Result<Option<GroupInfo>> {
     read_json(
-        &store.conn(),
+        &store.read_conn(),
         "SELECT json FROM groups WHERE id = ?1",
         [&id.0],
     )
@@ -56,7 +56,7 @@ pub(super) fn get_group(store: &SqliteChatStore, id: &ChatId) -> Result<Option<G
 
 pub(super) fn list_common_groups(store: &SqliteChatStore, user: &UserId) -> Result<Vec<GroupInfo>> {
     let mut groups: Vec<GroupInfo> =
-        query_rows(&store.conn(), "SELECT json FROM groups", [], |row| {
+        query_rows(&store.read_conn(), "SELECT json FROM groups", [], |row| {
             let json: String = row.get(0)?;
             Ok(serde_json::from_str(&json)?)
         })?;

@@ -12,7 +12,7 @@ pub(super) fn upsert_chat(store: &SqliteChatStore, chat: &ChatSummary) -> Result
 }
 
 pub(super) fn list_chats(store: &SqliteChatStore, filter: ChatFilter) -> Result<Vec<ChatSummary>> {
-    let conn = store.conn();
+    let conn = store.read_conn();
     let mut chats = match &filter {
         ChatFilter::All => {
             let sql = format!(
@@ -74,7 +74,7 @@ pub(super) fn list_chats(store: &SqliteChatStore, filter: ChatFilter) -> Result<
 }
 
 pub(super) fn get_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<Option<ChatSummary>> {
-    let conn = store.conn();
+    let conn = store.read_conn();
     let sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE id = ?1");
     let mut chats = query_rows(&conn, &sql, [&chat.0], chat_from_row)?;
     attach_label_ids(&conn, &mut chats)?;
@@ -106,7 +106,7 @@ pub(super) fn clear_messages_before(
     delete_starred: bool,
 ) -> Result<usize> {
     store.with_tx(|tx| {
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare_cached(
             "SELECT row_id, id FROM messages
              WHERE chat_id = ?1 AND timestamp <= ?2 AND (?3 = 1 OR starred = 0)",
         )?;

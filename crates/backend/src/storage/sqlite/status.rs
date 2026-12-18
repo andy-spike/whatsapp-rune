@@ -56,7 +56,7 @@ pub(super) fn list_active_statuses(
 ) -> Result<Vec<StatusItem>> {
     store.with_tx(|tx| {
         tx.execute("DELETE FROM status_items WHERE timestamp < ?1", [since_ts])?;
-        let mut stmt = tx.prepare(
+        let mut stmt = tx.prepare_cached(
             "SELECT id, author_id, author_name, wire_author, outgoing, timestamp,
                     content_json, viewed
              FROM status_items
@@ -106,7 +106,7 @@ pub(super) fn set_status_muted(store: &SqliteChatStore, user: &UserId, muted: bo
 }
 
 pub(super) fn list_muted_status_users(store: &SqliteChatStore) -> Result<Vec<UserId>> {
-    let conn = store.conn();
+    let conn = store.read_conn();
     let mut stmt = conn
         .prepare_cached("SELECT user_id FROM status_mutes WHERE muted = 1 ORDER BY user_id ASC")?;
     let rows = stmt.query_map([], |row| Ok(UserId(row.get(0)?)))?;
@@ -118,7 +118,7 @@ pub(super) fn get_status_raw_proto(
     id: &MessageId,
 ) -> Result<Option<Vec<u8>>> {
     let raw: Option<Option<Vec<u8>>> = store
-        .conn()
+        .read_conn()
         .prepare_cached("SELECT raw_proto FROM status_items WHERE id = ?1")?
         .query_row([&id.0], |row| row.get(0))
         .optional()?;

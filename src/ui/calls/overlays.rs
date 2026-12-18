@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::ui::active_call::{VIDEO_CALL_ICON, VOICE_CALL_ICON};
+
 pub(super) fn confirm_clear_calls_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     if !s.calls.confirm_clear.is_open() {
         return;
@@ -49,13 +51,8 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
     let Some(alert) = s.calls.incoming.alert() else {
         return;
     };
-    let scale = 1.0;
-    let title = if alert.caller_name.trim().is_empty() {
-        display_user(s, &alert.caller)
-    } else {
-        alert.caller_name.trim().to_owned()
-    };
-    let initials = initials_of(&title);
+    let scale = 2.0;
+    let identity = resolve_caller_identity(s, &alert.caller, &alert.caller_name, "Unknown caller");
     let avatar_path = alert
         .caller_avatar
         .clone()
@@ -82,11 +79,35 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
                 .map(|info| info.subject.clone())
                 .or_else(|| s.chat_by_id(group).map(|chat| chat.title.clone()))
         })
-        .filter(|name| !name.trim().is_empty());
-    let subtitle = if alert.is_video {
-        "Incoming video call".to_owned()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty());
+    let call_type_text = if alert.is_group {
+        if alert.is_video {
+            "Incoming group video call"
+        } else {
+            "Incoming group voice call"
+        }
+    } else if alert.is_video {
+        "Incoming video call"
     } else {
-        "Incoming voice call".to_owned()
+        "Incoming voice call"
+    };
+    let (title, from_line) = if alert.is_group {
+        match group_name {
+            Some(group_name) => (
+                phone_display(&group_name),
+                Some(format!("From {}", identity.primary)),
+            ),
+            None => (identity.primary.clone(), None),
+        }
+    } else {
+        (identity.primary.clone(), None)
+    };
+    let initials = initials_of(&title);
+    let call_icon = if alert.is_video {
+        &VIDEO_CALL_ICON
+    } else {
+        &VOICE_CALL_ICON
     };
     let avatar = photo_avatar(
         s,
@@ -102,16 +123,35 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
         .shrink()
         .min_w(0.0)
         .gap(2.0)
-        .child(text(title).font(typo::HEADING).color(t.text).truncate())
-        .child(
-            text(subtitle)
+        .child(text(title).font(typo::HEADING).color(t.text).truncate());
+    if !alert.is_group
+        && let Some(phone) = identity.secondary
+    {
+        info = info.child(
+            text(phone)
                 .font(typo::CAPTION)
                 .color(t.text_secondary)
                 .truncate(),
         );
-    if let Some(group_name) = group_name {
+    }
+    info = info.child(
+        row()
+            .w_full()
+            .gap(5.0)
+            .center_y()
+            .child(icon(call_icon, 14.0).color(t.accent))
+            .child(
+                text(call_type_text.to_owned())
+                    .font(typo::CAPTION)
+                    .color(t.text_secondary)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            ),
+    );
+    if let Some(from_line) = from_line {
         info = info.child(
-            text(group_name)
+            text(from_line)
                 .font(typo::META)
                 .color(t.text_secondary)
                 .truncate(),

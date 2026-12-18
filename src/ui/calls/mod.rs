@@ -4,9 +4,9 @@ use rune::{Color, Cursor, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, ScrollBar};
 
 use crate::bridge::UiCommand;
-use crate::domain::{CallDirection, CallOutcome, CallRecord, ChatId, UserId};
+use crate::domain::{CallDirection, CallOutcome, CallRecord, UserId};
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::{format_date_divider, format_time, now_ts};
+use crate::ui::format::{format_date_divider, format_time, now_ts, phone_display};
 use crate::ui::state::{AppUiState, CallEvent, CallFilter};
 use crate::ui::typo;
 use crate::ui::widgets::{initials_of, photo_avatar};

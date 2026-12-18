@@ -32,7 +32,8 @@ pub(super) fn call_detail(
     record: &CallRecord,
     scale: f32,
 ) -> El {
-    let name = call_name(record);
+    let name = call_name(s, record);
+    let secondary_phone = call_secondary_phone(s, record);
     let initials = initials_of(&name);
     let avatar_path = call_avatar_path(s, record);
     let avatar_id = record.chat_target();
@@ -77,7 +78,17 @@ pub(super) fn call_detail(
                 .font(typo::DISPLAY)
                 .color(t.text)
                 .align(rune::Align::Center),
-        )
+        );
+    if let Some(phone) = secondary_phone {
+        details = details.child(
+            text(phone)
+                .key("call-phone")
+                .font(typo::UI)
+                .color(t.text_secondary)
+                .align(rune::Align::Center),
+        );
+    }
+    details = details
         .child(
             text(call_type_label(record).to_owned())
                 .key("call-type")

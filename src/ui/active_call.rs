@@ -2,8 +2,12 @@ use rune::{El, Icon, Key, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
-use crate::domain::{ActiveCallState, CallPhaseUi, parse_call_link_token};
+use crate::domain::{
+    ActiveCallParticipant, ActiveCallState, CallPhaseUi, ChatId, ContactInfo, UserId,
+    parse_call_link_token,
+};
 use crate::theme::WhatsAppTheme;
+use crate::ui::format::phone_display;
 use crate::ui::state::{AppUiState, CallEvent};
 use crate::ui::typo;
 use crate::ui::widgets::initials_of;
@@ -86,6 +90,208 @@ pub fn call_status_label(call: &ActiveCallState, elapsed_secs: u64) -> String {
         CallPhaseUi::Connected => format_call_elapsed(elapsed_secs),
         CallPhaseUi::Reconnecting => "Reconnecting…".to_owned(),
         CallPhaseUi::Ended => "Call ended".to_owned(),
+    }
+}
+
+fn is_unknown_label(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("unknown")
+        || trimmed.eq_ignore_ascii_case("unknown caller")
+}
+
+fn is_raw_lid_label(jid: &str, label: &str) -> bool {
+    let trimmed = label.trim();
+    let local = jid.split('@').next().unwrap_or(jid);
+    if jid.ends_with("@lid") && (trimmed.is_empty() || trimmed == local) {
+        return true;
+    }
+    trimmed.len() >= 10 && trimmed.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_raw_phone_label(label: &str, phone: Option<&str>) -> bool {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
+    let phone_chars = trimmed
+        .chars()
+        .all(|ch| ch.is_ascii_digit() || matches!(ch, '+' | ' ' | '-' | '(' | ')' | '.'));
+    if !phone_chars || digits.len() < 7 {
+        return false;
+    }
+    if let Some(phone) = phone {
+        let phone_digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+        if !phone_digits.is_empty()
+            && (phone_digits == digits
+                || phone_digits.ends_with(&digits)
+                || digits.ends_with(&phone_digits))
+        {
+            return true;
+        }
+    }
+    trimmed.starts_with('+') || digits.len() >= 10
+}
+
+fn prefixed_push_name(name: &str) -> Option<String> {
+    let trimmed = name.trim().trim_start_matches('~').trim();
+    (!trimmed.is_empty()).then(|| format!("~ {trimmed}"))
+}
+
+fn phone_from_label(label: &str) -> Option<String> {
+    let trimmed = label.trim();
+    if !trimmed.starts_with('+') {
+        return None;
+    }
+    let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
+    let phone_chars = trimmed
+        .chars()
+        .all(|ch| ch.is_ascii_digit() || matches!(ch, '+' | ' ' | '-' | '(' | ')' | '.'));
+    (phone_chars && (7..=15).contains(&digits.len())).then(|| phone_display(&format!("+{digits}")))
+}
+
+fn active_call_phone(chat: &ChatId, contact: Option<&ContactInfo>) -> Option<String> {
+    if let Some(local) = chat.as_str().strip_suffix("@s.whatsapp.net")
+        && !local.is_empty()
+        && local.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Some(phone_display(&format!("+{local}")));
+    }
+    contact
+        .and_then(|contact| contact.phone.as_deref())
+        .map(str::trim)
+        .filter(|phone| !phone.is_empty())
+        .map(|phone| phone_display(&format!("+{}", phone.trim_start_matches('+'))))
+}
+
+fn active_call_direct_title(
+    s: &AppUiState,
+    peer_chat: Option<&ChatId>,
+    fallback_name: &str,
+    unknown_label: &str,
+) -> String {
+    let peer_jid = peer_chat.map_or("", ChatId::as_str);
+    let peer_user = peer_chat.map(|chat| UserId::new(chat.as_str()));
+    if let Some(user) = peer_user.as_ref()
+        && s.session.own_user_id.as_ref() == Some(user)
+    {
+        return "You".to_owned();
+    }
+    let contact = peer_user
+        .as_ref()
+        .and_then(|user| s.contacts.items.get(user));
+    if let Some(saved_name) = contact
+        .and_then(|contact| contact.name.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        return phone_display(saved_name);
+    }
+    let phone = peer_chat.and_then(|chat| active_call_phone(chat, contact));
+    let push_name = contact
+        .and_then(|contact| contact.push_name.as_deref())
+        .map(str::trim)
+        .filter(|name| {
+            !is_unknown_label(name)
+                && !is_raw_lid_label(peer_jid, name)
+                && !is_raw_phone_label(name, phone.as_deref())
+        })
+        .and_then(prefixed_push_name);
+    if let Some(name) = push_name {
+        return name;
+    }
+    if let Some(chat) = peer_chat
+        && let Some(title) = s
+            .chat_by_id(chat)
+            .map(|summary| summary.title.trim())
+            .filter(|title| {
+                !is_unknown_label(title)
+                    && !is_raw_lid_label(peer_jid, title)
+                    && !is_raw_phone_label(title, phone.as_deref())
+            })
+    {
+        return phone_display(title);
+    }
+    let fallback = fallback_name.trim();
+    if let Some(phone) = phone_from_label(fallback) {
+        return phone;
+    }
+    if !is_unknown_label(fallback)
+        && !is_raw_lid_label(peer_jid, fallback)
+        && !is_raw_phone_label(fallback, phone.as_deref())
+        && let Some(name) = prefixed_push_name(fallback)
+    {
+        return name;
+    }
+    if let Some(phone) = phone {
+        return phone;
+    }
+    unknown_label.to_owned()
+}
+
+pub fn active_call_title(s: &AppUiState, call: &ActiveCallState) -> String {
+    let raw_title = call.title.trim();
+    let peer_chat = call.peer_chat.as_ref();
+    let peer_jid = peer_chat.map_or("", ChatId::as_str);
+    if call.is_group {
+        if let Some(chat) = peer_chat {
+            if let Some(subject) = s
+                .groups
+                .group_info
+                .get(chat)
+                .map(|info| info.subject.trim())
+                .filter(|subject| !subject.is_empty() && !is_raw_lid_label(chat.as_str(), subject))
+            {
+                return phone_display(subject);
+            }
+            if let Some(title) = s
+                .chat_by_id(chat)
+                .map(|summary| summary.title.trim())
+                .filter(|title| !is_unknown_label(title) && !is_raw_lid_label(chat.as_str(), title))
+            {
+                return phone_display(title);
+            }
+        }
+        if !is_unknown_label(raw_title) && !is_raw_lid_label(peer_jid, raw_title) {
+            return phone_display(raw_title);
+        }
+        return "Group call".to_owned();
+    }
+    active_call_direct_title(s, peer_chat, raw_title, "Unknown caller")
+}
+
+fn active_call_participant_name(s: &AppUiState, participant: &ActiveCallParticipant) -> String {
+    let user = &participant.user_id;
+    if s.session.own_user_id.as_ref() == Some(user) {
+        return "You".to_owned();
+    }
+    if let Some(saved_name) = s
+        .contacts
+        .items
+        .get(user)
+        .and_then(|contact| contact.name.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        return phone_display(saved_name);
+    }
+    let jid = user.as_str();
+    let raw = participant.name.trim();
+    if let Some(phone) = phone_from_label(raw) {
+        return phone;
+    }
+    if !raw.is_empty() && !is_raw_lid_label(jid, raw) && !is_raw_phone_label(raw, None) {
+        return phone_display(raw);
+    }
+    let chat = ChatId::new(jid);
+    let resolved = active_call_direct_title(s, Some(&chat), "", "Unknown");
+    if resolved != "Unknown" {
+        resolved
+    } else if raw.eq_ignore_ascii_case("you") {
+        "You".to_owned()
+    } else {
+        "Unknown".to_owned()
     }
 }
 
@@ -262,11 +468,7 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
         return;
     };
     let k = &t.kit;
-    let title = if call.title.trim().is_empty() {
-        "Call".to_owned()
-    } else {
-        call.title.clone()
-    };
+    let title = active_call_title(s, call);
     let status = call_status_label(call, s.calls.active.elapsed_secs());
     let status_color = if call.phase == CallPhaseUi::Connected {
         t.accent
@@ -383,6 +585,7 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                 );
             } else {
                 for participant in &participants {
+                    let name = active_call_participant_name(s, participant);
                     let note = if participant.muted {
                         "Muted"
                     } else if !participant.connected {
@@ -405,7 +608,7 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                                 }),
                         )
                         .child(
-                            text(participant.name.clone())
+                            text(name)
                                 .font(typo::UI)
                                 .color(t.text)
                                 .grow(1.0)

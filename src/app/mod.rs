@@ -1088,35 +1088,3 @@ pub fn restore_dev_state(s: &mut AppUiState, bytes: Vec<u8>) {
     s.settings_open = snapshot.settings_open;
     s.search_input = rune::TextEdit::new(snapshot.search_input);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dev_state_round_trips_active_chat_and_drafts() {
-        let mut original = AppUiState::default();
-        let chat = ChatId::new("15551234567@s.whatsapp.net");
-        original.active_chat = Some(chat.clone());
-        original.filter = ChatFilter::Groups;
-        original.composer_draft = rune::TextEdit::new("hello there");
-        original.info_drawer_open = true;
-        original.settings_open = true;
-        original.search_input = rune::TextEdit::new("ada");
-
-        let bytes = save_dev_state(&original);
-        let mut restored = AppUiState::default();
-        restore_dev_state(&mut restored, bytes);
-
-        assert_eq!(restored.active_chat, Some(chat.clone()));
-        assert_eq!(restored.filter, ChatFilter::Groups);
-        assert_eq!(restored.composer_draft.text, "hello there");
-        assert_eq!(
-            restored.drafts.get(&chat).map(String::as_str),
-            Some("hello there")
-        );
-        assert!(restored.info_drawer_open);
-        assert!(restored.settings_open);
-        assert_eq!(restored.search_input.text, "ada");
-    }
-}

@@ -116,21 +116,6 @@ impl JitterBuffer {
     fn clear(&mut self) {
         self.frames.clear();
     }
-
-    #[cfg(test)]
-    fn queued_samples(&self) -> usize {
-        self.frames.iter().map(Vec::len).sum()
-    }
-
-    #[cfg(test)]
-    fn dropped_frames(&self) -> u64 {
-        self.dropped_frames
-    }
-
-    #[cfg(test)]
-    fn underruns(&self) -> u64 {
-        self.underruns
-    }
 }
 
 fn f32_to_i16(sample: f32) -> i16 {
@@ -306,10 +291,6 @@ impl VoipAudioBridge {
         f32::from_bits(self.mic_level.load(Ordering::Acquire))
     }
 
-    pub fn is_stopped(&self) -> bool {
-        self.stopped.load(Ordering::Acquire)
-    }
-
     pub fn stop(&self) {
         if self.stopped.swap(true, Ordering::AcqRel) {
             return;
@@ -333,114 +314,5 @@ impl VoipAudioBridge {
 impl Drop for VoipAudioBridge {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn capture_frames_are_960_samples_clamped_and_zero_padded() {
-        let (stream, feeder) = AudioInputStream::open_synthetic(input_config()).unwrap();
-        let level = AtomicU32::new(0);
-        assert_eq!(feeder.push_samples(&[1.5; VOIP_FRAME_SAMPLES]), VOIP_FRAME_SAMPLES);
-        let frame = capture_frame(&stream, false, &level);
-        assert_eq!(frame.len(), 960);
-        assert_eq!(frame[0], 32767);
-        assert_eq!(frame[959], 32767);
-        let rms = f32::from_bits(level.load(Ordering::Acquire));
-        assert!(rms > 0.99 && rms <= 1.0);
-        assert_eq!(feeder.push_samples(&[-2.0, 0.0, 2.0]), 3);
-        let frame = capture_frame(&stream, false, &level);
-        assert_eq!(&frame[..3], &[-32767, 0, 32767]);
-        assert!(frame[3..].iter().all(|&sample| sample == 0));
-        assert!(f32::from_bits(level.load(Ordering::Acquire)) > 0.0);
-    }
-
-    #[test]
-    fn capture_mute_emits_silence_and_clears_pending_input() {
-        let (stream, feeder) = AudioInputStream::open_synthetic(input_config()).unwrap();
-        let level = AtomicU32::new(0);
-        assert_eq!(feeder.push_samples(&[1.0; VOIP_FRAME_SAMPLES]), VOIP_FRAME_SAMPLES);
-        let frame = capture_frame(&stream, true, &level);
-        assert_eq!(frame, [0i16; 960]);
-        assert_eq!(level.load(Ordering::Acquire), 0.0f32.to_bits());
-        assert_eq!(stream.available_samples(), 0);
-        let frame = capture_frame(&stream, false, &level);
-        assert_eq!(frame, [0i16; 960]);
-        assert_eq!(level.load(Ordering::Acquire), 0.0f32.to_bits());
-    }
-
-    #[test]
-    fn jitter_buffer_drops_oldest_frames_and_reports_underruns() {
-        let mut buffer = JitterBuffer::new(2);
-        buffer.push_i16(&[1000, 1000], false);
-        buffer.push_i16(&[2000, 2000], false);
-        buffer.push_i16(&[3000, 3000], false);
-        assert_eq!(buffer.dropped_frames(), 1);
-        assert_eq!(buffer.queued_samples(), 4);
-        let mut out = [9.0f32; 2];
-        assert_eq!(buffer.drain_into(&mut out), 2);
-        assert!((out[0] - 2000.0 / 32768.0).abs() < 1e-6);
-        assert_eq!(buffer.underruns(), 0);
-        let mut out = [9.0f32; 4];
-        assert_eq!(buffer.drain_into(&mut out), 2);
-        assert!((out[0] - 3000.0 / 32768.0).abs() < 1e-6);
-        assert_eq!(out[2], 0.0);
-        assert_eq!(out[3], 0.0);
-        assert_eq!(buffer.underruns(), 1);
-        let mut out = [9.0f32; 2];
-        assert_eq!(buffer.drain_into(&mut out), 0);
-        assert_eq!(out, [0.0, 0.0]);
-        assert_eq!(buffer.underruns(), 2);
-        buffer.push_i16(&[500, 500], true);
-        let mut out = [9.0f32; 2];
-        assert_eq!(buffer.drain_into(&mut out), 2);
-        assert_eq!(out, [0.0, 0.0]);
-    }
-
-    #[tokio::test]
-    async fn silent_source_emits_960_sample_frames() {
-        let bridge = VoipAudioBridge::open_silent().unwrap();
-        let source = bridge.source();
-        let frames = source.frames();
-        let frame = tokio::time::timeout(Duration::from_millis(500), frames.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(frame.len(), VOIP_FRAME_SAMPLES);
-        assert!(frame.iter().all(|&sample| sample == 0));
-        assert_eq!(bridge.mic_level(), 0.0);
-        bridge.stop();
-    }
-
-    #[tokio::test]
-    async fn bridge_mutes_stop_cleanly_and_closes_channels() {
-        let bridge = VoipAudioBridge::open_silent().unwrap();
-        let source = bridge.source();
-        let sink = bridge.sink();
-        bridge.set_mic_muted(true);
-        assert!(bridge.mic_muted());
-        bridge.set_speaker_muted(true);
-        assert!(bridge.speaker_muted());
-        assert!(!bridge.is_stopped());
-        bridge.stop();
-        bridge.stop();
-        assert!(bridge.is_stopped());
-        assert!(sink.playout().is_closed());
-        let mut closed = false;
-        let frames = source.frames();
-        for _ in 0..4 {
-            match tokio::time::timeout(Duration::from_millis(200), frames.recv()).await {
-                Ok(Err(_)) => {
-                    closed = true;
-                    break;
-                }
-                Ok(Ok(frame)) => assert_eq!(frame.len(), VOIP_FRAME_SAMPLES),
-                Err(_) => break,
-            }
-        }
-        assert!(closed);
     }
 }

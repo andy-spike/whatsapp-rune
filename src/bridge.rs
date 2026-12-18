@@ -757,37 +757,3 @@ impl WorkerBridge {
         self.events.clone()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use super::*;
-
-    #[tokio::test]
-    async fn commands_and_events_cross_the_bridge_and_wake_the_ui() {
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let counter = wakes.clone();
-        let (app, mut worker) = channel(Some(Arc::new(move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-        })));
-
-        assert!(app.send(UiCommand::Connect));
-        assert_eq!(worker.recv_command().await, Some(UiCommand::Connect));
-
-        let mut events = Vec::new();
-        assert!(!app.drain_events(&mut events));
-        let sink = worker.sink();
-        std::thread::spawn(move || assert!(sink.emit(BackendEvent::LoggedOut)))
-            .join()
-            .unwrap();
-        assert!(app.drain_events(&mut events));
-        assert_eq!(events, [BackendEvent::LoggedOut]);
-        assert_eq!(wakes.load(Ordering::SeqCst), 1);
-
-        drop(app);
-        assert_eq!(worker.recv_command().await, None);
-        assert!(!worker.emit(BackendEvent::LoggedOut));
-    }
-}

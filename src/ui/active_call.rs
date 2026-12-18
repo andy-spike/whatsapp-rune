@@ -1,4 +1,4 @@
-use rune::{El, Icon, Key, Tx, col, el, row, text};
+use rune::{El, Icon, Key, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, TextInput, glyphs,
 };
@@ -117,6 +117,11 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| s.calls.link_dialog.input_mut())
         .on_submit(|s: &mut AppUiState, _tx| submit_join_call_link(s))
+        .on_action(|s: &mut AppUiState, _tx| {
+            if let Some(input) = s.calls.link_dialog.input_mut() {
+                *input = TextEdit::default();
+            }
+        })
         .on_key(|s: &mut AppUiState, key, _tx| match key.key {
             Key::Escape => {
                 close_call_link_dialog(s);

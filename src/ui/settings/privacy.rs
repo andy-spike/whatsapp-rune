@@ -97,6 +97,7 @@ fn privacy_choice_row(
         .child(
             SegmentedControl::new(labels, selected)
                 .label(title)
+                .fit()
                 .on_pick(move |s: &mut AppUiState, index: usize, _tx| {
                     if let Some(scope) = privacy_scope_at(kind, index) {
                         dispatch_privacy_scope(s, kind, scope);
@@ -152,6 +153,7 @@ fn disappearing_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .child(
             SegmentedControl::new(DISAPPEARING_LABELS, selected)
                 .label("Default disappearing messages")
+                .fit()
                 .on_pick(|s: &mut AppUiState, index: usize, _tx| {
                     if let Some(secs) = DISAPPEARING_SECS.get(index).copied() {
                         let _ = s.settings_step(SettingsEvent::SetDefaultDisappearingSecs(secs));
@@ -309,37 +311,42 @@ fn blocked_label(s: &AppUiState, user: &UserId) -> String {
 }
 
 fn blocked_contacts(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let loaded = s.contacts.blocklist_load.is_loaded();
     let mut users: Vec<&UserId> = s.contacts.blocklist.iter().collect();
     users.sort_by(|a, b| {
         blocked_label(s, a)
             .to_lowercase()
             .cmp(&blocked_label(s, b).to_lowercase())
     });
-    let count = users.len();
-    let count_text = match count {
-        0 => "Nobody is blocked".to_owned(),
-        1 => "1 blocked contact".to_owned(),
-        n => format!("{n} blocked contacts"),
-    };
-    let mut card = col().key("settings-blocklist").w_full().gap(8.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(
-                text("Blocked contacts")
-                    .font(HEADING)
-                    .color(t.text_secondary)
-                    .grow(1.0),
-            )
-            .child(
-                text(count_text)
-                    .key("blocklist-count")
-                    .font(NOTE)
-                    .color(t.text_secondary),
-            ),
-    );
-    if !s.contacts.blocklist_load.is_loaded() {
+    let mut header = row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(
+            text("Blocked contacts")
+                .font(HEADING)
+                .color(t.text_secondary)
+                .grow(1.0),
+        );
+    if loaded {
+        let count_text = match users.len() {
+            0 => "Nobody is blocked".to_owned(),
+            1 => "1 blocked contact".to_owned(),
+            n => format!("{n} blocked contacts"),
+        };
+        header = header.child(
+            text(count_text)
+                .key("blocklist-count")
+                .font(NOTE)
+                .color(t.text_secondary),
+        );
+    }
+    let mut card = col()
+        .key("settings-blocklist")
+        .w_full()
+        .gap(8.0)
+        .child(header);
+    if !loaded {
         return card.child(
             text("Loading blocked contacts…")
                 .key("blocklist-loading")

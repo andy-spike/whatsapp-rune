@@ -59,28 +59,34 @@ pub(super) fn call_detail(
         .max_w(460.0)
         .gap(10.0)
         .center()
-        .child(photo_avatar(
-            s,
-            t,
-            avatar_id.as_str(),
-            &initials,
-            avatar_path.as_deref(),
-            96.0,
-            scale,
-        ))
+        .child(
+            photo_avatar(
+                s,
+                t,
+                avatar_id.as_str(),
+                &initials,
+                avatar_path.as_deref(),
+                96.0,
+                scale,
+            )
+            .key("call-avatar"),
+        )
         .child(
             text(name)
+                .key("call-name")
                 .font(typo::DISPLAY)
                 .color(t.text)
                 .align(rune::Align::Center),
         )
         .child(
             text(call_type_label(record).to_owned())
+                .key("call-type")
                 .font(typo::UI)
                 .color(t.text_secondary),
         )
         .child(
             row()
+                .key("call-outcome")
                 .gap(8.0)
                 .center_y()
                 .child(
@@ -102,6 +108,7 @@ pub(super) fn call_detail(
         )
         .child(
             text(when)
+                .key("call-when")
                 .font(typo::UI)
                 .color(t.text_secondary)
                 .align(rune::Align::Center),
@@ -109,6 +116,7 @@ pub(super) fn call_detail(
     if let Some(duration) = record.duration_secs {
         details = details.child(
             text(format!("Duration {}", format_call_duration(duration)))
+                .key("call-duration")
                 .font(typo::UI)
                 .color(t.text_secondary),
         );
@@ -164,6 +172,7 @@ pub(super) fn call_detail(
     let call_back_chat = chat_id.clone();
     details = details.child(
         row()
+            .key("call-actions")
             .gap(8.0)
             .center_y()
             .child(

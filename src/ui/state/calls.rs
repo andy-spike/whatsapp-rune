@@ -483,7 +483,9 @@ impl AppUiState {
     }
 
     pub fn silence_incoming_call(&mut self) {
-        self.calls_step(CallEvent::SilenceIncoming);
+        if self.calls_step(CallEvent::SilenceIncoming) {
+            self.push_toast("Incoming call silenced", false);
+        }
     }
 
     pub fn decline_incoming_call(&mut self) {

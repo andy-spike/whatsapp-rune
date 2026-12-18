@@ -126,7 +126,7 @@ impl AppUiState {
     ) -> bool {
         if self.chat.active_chat.is_none() {
             if temp_file {
-                let _ = std::fs::remove_file(&path);
+                remove_file_async(path);
             }
             return false;
         }
@@ -178,7 +178,7 @@ impl AppUiState {
         self.composer_step(ComposerEvent::AttachmentClear);
         for attachment in self.composer.pending_attachments.drain(..) {
             if attachment.temp_file {
-                let _ = std::fs::remove_file(&attachment.path);
+                remove_file_async(attachment.path);
             }
         }
         true
@@ -232,7 +232,7 @@ impl AppUiState {
         self.sync_selected_attachment_caption();
         let removed = self.composer.pending_attachments.remove(index);
         if removed.temp_file {
-            let _ = std::fs::remove_file(&removed.path);
+            remove_file_async(removed.path);
         }
         let remaining = self.composer.pending_attachments.len();
         let was_selected = self.composer.attachment_focus == AttachmentFocus::Selected(index);

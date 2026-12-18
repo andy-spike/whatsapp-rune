@@ -70,7 +70,7 @@ pub use chat_list::{ChatListState, NavSection};
 pub use chat_view::{
     ActiveChat, ActiveChatEvent, AtBottomPhase, ChatState, FarFromBottomPhase, HighlightEvent,
     HighlightPhase, HighlightResult, HighlightWake, PendingJump, PendingJumpEvent, TimelineEvent,
-    TimelineState,
+    TimelineRowsCache, TimelineState,
 };
 pub use chat_view_requests::{
     InfoDrawerEvent, InfoDrawerPhase, RequestPhase, RevealRequest, ViewRequestEvent, ViewRequests,
@@ -141,7 +141,9 @@ pub(crate) use core::{
     CALL_TIMER_WAKE_KEY, HIGHLIGHT_WAKE_KEY, INLINE_GIF_CACHE_BYTES, INLINE_GIF_CACHE_ENTRIES,
     PINNED_IMAGE_CAPACITY, PREFETCH_CHATS, STATUS_VIEWER_WAKE_KEY, TOAST_WAKE_KEY, VIDEO_WAKE_KEY,
 };
-pub(crate) use helpers::{merge_draft_strings, sort_contacts, upsert_chat_vec, upsert_message_vec};
+pub(crate) use helpers::{
+    merge_draft_strings, remove_file_async, sort_contacts, upsert_chat_vec, upsert_message_vec,
+};
 pub(crate) use media::is_gif_file;
 
 #[derive(Default)]

@@ -89,11 +89,7 @@ pub(super) fn timeline(
         scroll = scroll.child(col().key("chat/messages").w_full().pb(16.0));
     } else {
         let selecting = s.selection_active_for(chat_id);
-        let rows = Rc::new(if selecting {
-            (0..msgs.len()).map(TimelineRowModel::Single).collect()
-        } else {
-            group_timeline_rows(msgs)
-        });
+        let rows = cached_timeline_rows(s, chat_id, msgs, selecting);
         let mut version_hasher = std::collections::hash_map::DefaultHasher::new();
         chat_id.hash(&mut version_hasher);
         s.chat
@@ -289,10 +285,7 @@ pub(super) fn timeline(
                 s.set_highlighted_message(None);
                 let was_around = s.leave_viewing_around(&jump_chat);
                 let latest_ts = s
-                    .chat_list
-                    .chats
-                    .iter()
-                    .find(|c| c.id == jump_chat)
+                    .chat_by_id(&jump_chat)
                     .map_or(0, |c| c.last_message_ts);
                 let tail_ts = s
                     .chat
@@ -336,6 +329,48 @@ pub(super) fn timeline(
 
     host
 }
+fn cached_timeline_rows(
+    s: &AppUiState,
+    chat_id: &ChatId,
+    msgs: &[MessageItem],
+    selecting: bool,
+) -> Rc<Vec<TimelineRowModel>> {
+    let version = s
+        .chat
+        .messages_version
+        .get(chat_id)
+        .copied()
+        .unwrap_or(0);
+    let cached = {
+        let cache = s.chat.timeline_rows_cache.borrow();
+        cache.as_ref().and_then(
+            |(cached_chat, cached_version, cached_len, cached_selecting, rows)| {
+                (cached_chat == chat_id
+                    && *cached_version == version
+                    && *cached_len == msgs.len()
+                    && *cached_selecting == selecting)
+                    .then(|| Rc::clone(rows))
+            },
+        )
+    };
+    if let Some(rows) = cached {
+        return rows;
+    }
+    let rows = Rc::new(if selecting {
+        (0..msgs.len()).map(TimelineRowModel::Single).collect()
+    } else {
+        group_timeline_rows(msgs)
+    });
+    *s.chat.timeline_rows_cache.borrow_mut() = Some((
+        chat_id.clone(),
+        version,
+        msgs.len(),
+        selecting,
+        Rc::clone(&rows),
+    ));
+    rows
+}
+
 fn load_older(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> El {
     let slot = row().key("chat/older").w_full().h(40.0).center();
     if s.chat.loading_older.contains(chat_id) {
@@ -409,14 +444,14 @@ pub fn jump_to_message(s: &mut AppUiState, tx: &mut Tx, chat: &ChatId, message_i
             .get(chat)
             .and_then(|list| {
                 let index = list.iter().position(|m| &m.id == message_id)?;
-                let row = group_timeline_rows(list)
-                    .into_iter()
-                    .find(|row| match row {
-                        TimelineRowModel::Single(i) => *i == index,
-                        TimelineRowModel::Album(indices) => indices.contains(&index),
-                    })?;
+                let selecting = s.selection_active_for(chat);
+                let rows = cached_timeline_rows(s, chat, list, selecting);
+                let row = rows.iter().find(|row| match row {
+                    TimelineRowModel::Single(i) => *i == index,
+                    TimelineRowModel::Album(indices) => indices.contains(&index),
+                })?;
                 let first = match row {
-                    TimelineRowModel::Single(i) => i,
+                    TimelineRowModel::Single(i) => *i,
                     TimelineRowModel::Album(indices) => *indices.first()?,
                 };
                 list.get(first).map(|m| message_key(&m.id))

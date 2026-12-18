@@ -32,10 +32,7 @@ pub(super) fn sender_avatar_path<'a>(
         .get(sender_id)
         .and_then(|c| c.avatar_path.as_deref())
         .or_else(|| {
-            s.chat_list
-                .chats
-                .iter()
-                .find(|c| c.id.as_str() == sender_id.as_str())
+            s.chat_by_str(sender_id.as_str())
                 .and_then(|c| c.avatar_path.as_deref())
         })
 }
@@ -92,12 +89,7 @@ pub(super) fn group_sender_avatar_slot(
                     s.groups
                         .participant_menu
                         .open((chat_id.clone(), sender_id.clone()));
-                } else if s
-                    .chat_list
-                    .chats
-                    .iter()
-                    .any(|c| c.id.as_str() == sender_id.as_str())
-                {
+                } else if s.chat_by_str(sender_id.as_str()).is_some() {
                     s.select_chat(ChatId::new(sender_id.0.clone()));
                 }
             });

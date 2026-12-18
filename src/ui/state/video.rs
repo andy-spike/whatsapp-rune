@@ -312,7 +312,7 @@ impl AppUiState {
                 let total_duration_secs = video.duration_secs;
                 let (frames, audio) = video.into_parts();
                 if let Some(audio) = audio {
-                    let _ = std::fs::remove_file(audio);
+                    remove_file_async(audio);
                 }
                 let animation = DecodedAnimation {
                     width,

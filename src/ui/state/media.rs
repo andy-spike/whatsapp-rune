@@ -422,7 +422,7 @@ impl AppUiState {
             return;
         };
         for path in paths.into_iter().flatten() {
-            let _ = std::fs::remove_file(path);
+            remove_file_async(path);
         }
         self.bump_messages_version(chat);
     }

@@ -33,59 +33,68 @@ pub fn community_detail_view(
         .w_full()
         .gap(16.0)
         .center_y()
-        .child(photo_avatar(
-            s,
-            t,
-            community.id.as_str(),
-            &initials_of(&community.subject),
-            community.avatar_path.as_deref(),
-            64.0,
-            scale,
-        ))
+        .flex_wrap()
         .child(
-            col()
+            row()
                 .grow(1.0)
                 .shrink()
-                .min_w(0.0)
-                .gap(3.0)
+                .min_w(260.0)
+                .gap(16.0)
+                .center_y()
+                .child(photo_avatar(
+                    s,
+                    t,
+                    community.id.as_str(),
+                    &initials_of(&community.subject),
+                    community.avatar_path.as_deref(),
+                    64.0,
+                    scale,
+                ))
                 .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(3.0)
                         .child(
-                            text(community.subject.clone())
-                                .font(typo::TITLE)
-                                .color(t.text)
-                                .shrink()
-                                .min_w(0.0)
-                                .truncate(),
+                            row()
+                                .w_full()
+                                .gap(8.0)
+                                .center_y()
+                                .child(
+                                    text(community.subject.clone())
+                                        .font(typo::TITLE)
+                                        .color(t.text)
+                                        .shrink()
+                                        .min_w(0.0)
+                                        .truncate(),
+                                )
+                                .child(if community.is_admin {
+                                    el().px(8.0)
+                                        .py(2.0)
+                                        .radius(8.0)
+                                        .fill(t.accent.alpha(0.14))
+                                        .child(text("Admin").font(typo::BADGE).color(t.accent))
+                                } else {
+                                    el()
+                                }),
                         )
-                        .child(if community.is_admin {
-                            el().px(8.0)
-                                .py(2.0)
-                                .radius(8.0)
-                                .fill(t.accent.alpha(0.14))
-                                .child(text("Admin").font(typo::BADGE).color(t.accent))
+                        .child(if let Some(description) = community
+                            .description
+                            .as_ref()
+                            .filter(|description| !description.trim().is_empty())
+                        {
+                            text(description.clone())
+                                .font(typo::UI)
+                                .color(t.text_secondary)
+                                .wrap()
+                                .w_full()
                         } else {
-                            el()
+                            text("Community")
+                                .font(typo::UI)
+                                .color(t.text_secondary)
                         }),
-                )
-                .child(if let Some(description) = community
-                    .description
-                    .as_ref()
-                    .filter(|description| !description.trim().is_empty())
-                {
-                    text(description.clone())
-                        .font(typo::UI)
-                        .color(t.text_secondary)
-                        .wrap()
-                        .w_full()
-                } else {
-                    text("Community")
-                        .font(typo::UI)
-                        .color(t.text_secondary)
-                }),
+                ),
         );
     if community.is_admin {
         let id = community.id.clone();

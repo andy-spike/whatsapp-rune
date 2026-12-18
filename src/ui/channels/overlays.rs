@@ -18,6 +18,11 @@ pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     channel_poll_overlay(s, t, layer);
     confirm_leave_channel_overlay(s, t, layer);
     confirm_delete_channel_overlay(s, t, layer);
+    channel_info_overlay(s, t, layer);
+}
+
+pub fn close_channel_info(s: &mut AppUiState) {
+    s.channels.channel_info_dialog.close();
 }
 
 pub(super) fn join_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
@@ -34,6 +39,13 @@ pub(super) fn join_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
             s.channels.channel_join_dialog
                 .as_mut()
                 .map(|dialog| &mut dialog.input)
+        })
+        .on_action(|s: &mut AppUiState, _tx| {
+            if let Some(dialog) = s.channels.channel_join_dialog.as_mut() {
+                let focused = dialog.input.focused;
+                dialog.input = TextEdit::default();
+                dialog.input.focused = focused;
+            }
         })
         .on_submit(|s: &mut AppUiState, _tx| submit_join_channel(s))
         .on_key(|s: &mut AppUiState, key, _tx| match key.key {
@@ -380,5 +392,154 @@ pub(super) fn confirm_delete_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, 
         .child(body)
         .footer(footer)
         .on_close(close_delete_channel)
+        .build(k, layer);
+}
+
+pub(super) fn channel_info_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(channel_id) = s.channels.channel_info_dialog.as_ref() else {
+        return;
+    };
+    let Some(channel) = s
+        .channels
+        .items
+        .iter()
+        .find(|summary| &summary.id == channel_id)
+    else {
+        return;
+    };
+    let k = &t.kit;
+    let initials = initials_of(&channel.name);
+    let mut name_row = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(
+            text(channel.name.clone())
+                .font(typo::HEADING)
+                .color(t.text)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        );
+    if channel.verified {
+        name_row = name_row.child(icon(&VERIFIED_ICON, 16.0).color(t.accent));
+    }
+    let header = row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(photo_avatar(
+            s,
+            t,
+            channel.id.as_str(),
+            &initials,
+            channel.avatar_path.as_deref(),
+            56.0,
+            2.0,
+        ))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(name_row)
+                .child(
+                    text(followers_text(channel.subscriber_count))
+                        .font(typo::UI)
+                        .color(t.text_secondary),
+                ),
+        );
+    let description = channel
+        .description
+        .clone()
+        .filter(|description| !description.trim().is_empty())
+        .unwrap_or_else(|| "No description".to_owned());
+    let mut body = col()
+        .w_full()
+        .gap(14.0)
+        .child(header)
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(
+                    text("Description")
+                        .font(typo::CAPTION_STRONG)
+                        .color(t.text_secondary),
+                )
+                .child(
+                    text(description)
+                        .key("channel-info-description")
+                        .font(typo::BODY)
+                        .color(t.text)
+                        .wrap()
+                        .w_full(),
+                ),
+        );
+    if let Some(link) = channel.invite_link() {
+        let copy_link = link.clone();
+        body = body.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(
+                    text("Invite link")
+                        .font(typo::CAPTION_STRONG)
+                        .color(t.text_secondary),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            el()
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0)
+                                .px(10.0)
+                                .py(7.0)
+                                .radius(8.0)
+                                .fill(t.tok.card)
+                                .border(1.0, t.separator)
+                                .child(
+                                    text(link)
+                                        .key("channel-info-invite")
+                                        .font(typo::UI)
+                                        .color(t.text)
+                                        .truncate(),
+                                ),
+                        )
+                        .child(
+                            Button::new("Copy")
+                                .variant(ButtonVariant::Outline)
+                                .on_press(move |_s: &mut AppUiState, tx: &mut Tx| {
+                                    tx.copy(copy_link.clone());
+                                })
+                                .build(k)
+                                .key("channel-info-copy"),
+                        ),
+                ),
+        );
+    }
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .child(
+            Button::new("Close")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_channel_info)
+                .build(k)
+                .key("channel-info-close"),
+        );
+    Dialog::new("channel-info", "Channel info")
+        .open(true)
+        .width(460.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(close_channel_info)
         .build(k, layer);
 }

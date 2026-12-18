@@ -64,13 +64,24 @@ pub(super) fn channel_header(s: &AppUiState, t: &WhatsAppTheme, channel: &Channe
         ),
         None => followers,
     };
+    let info_channel = channel.id.clone();
     let identity = row()
         .key("channel-header-identity")
+        .role("button")
+        .label(format!("{} info", channel.name))
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
         .grow(1.0)
         .shrink()
-        .min_w(0.0)
+        .min_w(200.0)
         .center_y()
         .gap(12.0)
+        .radius(8.0)
+        .hover(t.tok.hover)
+        .on_press(move |s: &mut AppUiState| {
+            s.channels.channel_info_dialog.open(info_channel.clone());
+        })
         .child(photo_avatar(
             s,
             t,
@@ -164,6 +175,7 @@ pub(super) fn channel_header(s: &AppUiState, t: &WhatsAppTheme, channel: &Channe
         .py(12.0)
         .gap(12.0)
         .center_y()
+        .flex_wrap()
         .fill(t.header)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.separator)
         .child(identity)

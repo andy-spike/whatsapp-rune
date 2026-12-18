@@ -290,6 +290,9 @@ pub(super) fn channel_post_card(
         );
     }
     card = card.child(meta);
+    if matches!(post.kind, ChannelPostKind::Revoked) {
+        return card;
+    }
     let mut reactions = row()
         .key(format!("channel-reactions-{server_id}"))
         .w_full()

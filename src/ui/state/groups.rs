@@ -64,6 +64,7 @@ pub struct GroupsState {
     pub group_description_input: TextEdit,
     pub add_participants_dialog: DialogSlot<AddParticipantsDialogState>,
     pub participant_menu: DialogSlot<(ChatId, UserId)>,
+    pub confirm_remove_participant: DialogSlot<(ChatId, UserId, String)>,
     pub confirm_leave_group: DialogSlot<ChatId>,
 }
 
@@ -82,6 +83,7 @@ impl Default for GroupsState {
             group_description_input: TextEdit::default(),
             add_participants_dialog: DialogSlot::default(),
             participant_menu: DialogSlot::default(),
+            confirm_remove_participant: DialogSlot::default(),
             confirm_leave_group: DialogSlot::default(),
         }
     }

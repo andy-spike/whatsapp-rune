@@ -57,6 +57,7 @@ pub use helpers::{
 };
 pub use overlays::{
     overlays,
+    close_remove_participant,
 };
 pub use sections::{
     invite_section,

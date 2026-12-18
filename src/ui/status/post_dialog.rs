@@ -52,6 +52,13 @@ pub(super) fn text_status_editor(
                 .as_mut()
                 .map(|dialog| &mut dialog.text_input)
         })
+        .on_action(|s: &mut AppUiState, _tx| {
+            if let Some(dialog) = s.status.status_post_dialog.as_mut() {
+                let focused = dialog.text_input.focused;
+                dialog.text_input = TextEdit::default();
+                dialog.text_input.focused = focused;
+            }
+        })
         .on_submit(|s: &mut AppUiState, _tx| submit_post_status(s))
         .build(k)
         .key("status-post-text");

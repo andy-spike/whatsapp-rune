@@ -22,7 +22,7 @@ async fn offline_comment_send_reports_clean_error_and_persists_nothing() {
     .await;
     assert!(rig.events().iter().any(|event| matches!(
         event,
-        BackendEvent::Error { message, .. } if message.contains("Not connected")
+        BackendEvent::Error { message, .. } if message.contains("offline")
     )));
     assert!(rig.core.comments(&chat, &parent).is_empty());
 }

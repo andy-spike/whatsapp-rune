@@ -290,10 +290,14 @@ impl Core {
     }
 
     pub fn error(&self, chat: Option<ChatId>, message: impl Into<String>) {
-        self.emit(BackendEvent::Error {
-            chat,
-            message: message.into(),
-        });
+        let message = message.into();
+        let message = if super::errors::looks_technical(&message) {
+            tracing::warn!(raw = %message, "sanitized technical error before emitting to UI");
+            super::errors::sanitize_user_error(&message)
+        } else {
+            message
+        };
+        self.emit(BackendEvent::Error { chat, message });
     }
 
     pub fn wipe(&self) {

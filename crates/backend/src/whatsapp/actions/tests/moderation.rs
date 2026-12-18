@@ -197,24 +197,15 @@ pub async fn offline_moderation_actions_emit_clear_errors_and_empty_blocklist() 
         event,
         BackendEvent::BlocklistLoaded(users) if users.is_empty()
     )));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        BackendEvent::Error { message, .. }
-            if message.contains("Could not block this contact")
-                && message.contains("Not connected")
-    )));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        BackendEvent::Error { message, .. }
-            if message.contains("Could not report to WhatsApp")
-                && message.contains("Not connected")
-    )));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        BackendEvent::Error { message, .. }
-            if message.contains("Could not load security code")
-                && message.contains("Not connected")
-    )));
+    let errors: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            BackendEvent::Error { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors.len(), 3);
+    assert!(errors.iter().all(|message| message.contains("offline")));
     assert!(events.iter().any(|event| matches!(
         event,
         BackendEvent::SecurityCodeLoaded { user: event_user, digits, qr_data }

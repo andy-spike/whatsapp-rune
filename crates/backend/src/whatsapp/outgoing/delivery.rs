@@ -47,9 +47,10 @@ fn apply_delivery_effects(
     }
 }
 pub fn fail(core: &Core, chat: &ChatId, id: &MessageId, error: &str) {
+    tracing::warn!(error = %error, chat = %chat, message_id = %id, "message send failed");
     lock(&core.sending).remove(id.as_str());
     core.receipts(chat, std::slice::from_ref(id), ReceiptState::Failed);
-    core.error(Some(chat.clone()), format!("Message not sent: {error}"));
+    core.error(Some(chat.clone()), errors::friendly_send_error(error));
 }
 pub fn send_options(id: whatsapp_rust::MessageId, ephemeral_expiration: u32) -> SendOptions {
     let options = SendOptions::default().with_message_id(id);

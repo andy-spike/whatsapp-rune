@@ -1,4 +1,5 @@
 use crate::domain::ConnectionState;
+use crate::whatsapp::errors;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkerPhase {
@@ -63,9 +64,12 @@ pub fn step_worker(phase: WorkerPhase, event: WorkerEvent) -> (WorkerPhase, Vec<
             WorkerPhase::Offline,
             vec![
                 WorkerEffect::EmitConnection(ConnectionState::Disconnected {
-                    reason: reason.clone(),
+                    reason: errors::friendly_disconnect_reason(&reason),
                 }),
-                WorkerEffect::EmitError(format!("Could not start WhatsApp: {reason}")),
+                WorkerEffect::EmitError(errors::friendly_action_error(
+                    "Couldn't start WhatsApp. Try again.",
+                    &reason,
+                )),
             ],
         ),
         WorkerEvent::SocketConnected => (WorkerPhase::Online, Vec::new()),

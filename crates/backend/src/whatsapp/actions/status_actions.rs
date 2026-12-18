@@ -380,7 +380,7 @@ pub async fn set_status_muted(
     let Some(client) = client else {
         status_toast(
             &core,
-            format!("Could not update status mute: {NOT_CONNECTED}"),
+            errors::friendly_action_error("Couldn't update status mute. Try again.", NOT_CONNECTED),
             true,
         );
         return;
@@ -403,11 +403,17 @@ pub async fn set_status_muted(
             },
             false,
         ),
-        Err(error) => status_toast(
-            &core,
-            format!("Could not update status mute: {error}"),
-            true,
-        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not update status mute");
+            status_toast(
+                &core,
+                errors::friendly_action_error(
+                    "Couldn't update status mute. Try again.",
+                    &error.to_string(),
+                ),
+                true,
+            );
+        }
     }
 }
 
@@ -426,7 +432,7 @@ pub async fn react_to_status(
     let Some(client) = client else {
         status_toast(
             &core,
-            format!("Could not react to status: {NOT_CONNECTED}"),
+            errors::friendly_action_error("Couldn't react to status. Try again.", NOT_CONNECTED),
             true,
         );
         return;
@@ -462,7 +468,15 @@ pub async fn react_to_status(
     let reference = match MessageRef::new(&status_jid, wa_id, Some(&sender), item.outgoing) {
         Ok(reference) => reference,
         Err(error) => {
-            status_toast(&core, format!("Could not react to status: {error}"), true);
+            tracing::warn!(error = %error, "could not build status reaction reference");
+            status_toast(
+                &core,
+                errors::friendly_action_error(
+                    "Couldn't react to status. Try again.",
+                    &error.to_string(),
+                ),
+                true,
+            );
             return;
         }
     };
@@ -473,8 +487,25 @@ pub async fn react_to_status(
     .await
     {
         Ok(Ok(_)) => status_toast(&core, format!("Reacted {emoji}"), false),
-        Ok(Err(error)) => status_toast(&core, format!("Could not react to status: {error}"), true),
-        Err(_) => status_toast(&core, "Could not react to status: timed out", true),
+        Ok(Err(error)) => {
+            tracing::warn!(error = %error, "could not react to status");
+            status_toast(
+                &core,
+                errors::friendly_action_error(
+                    "Couldn't react to status. Try again.",
+                    &error.to_string(),
+                ),
+                true,
+            );
+        }
+        Err(_) => {
+            tracing::warn!("reacting to status timed out");
+            status_toast(
+                &core,
+                errors::friendly_action_error("Couldn't react to status. Try again.", "timed out"),
+                true,
+            );
+        }
     }
 }
 
@@ -493,7 +524,7 @@ pub async fn reply_to_status(
     let Some(client) = client else {
         status_toast(
             &core,
-            format!("Could not reply to status: {NOT_CONNECTED}"),
+            errors::friendly_action_error("Couldn't reply to status. Try again.", NOT_CONNECTED),
             true,
         );
         return;
@@ -541,7 +572,7 @@ pub async fn delete_own_status(core: Arc<Core>, client: Option<Arc<Client>>, id:
     let Some(client) = client else {
         status_toast(
             &core,
-            format!("Could not delete status: {NOT_CONNECTED}"),
+            errors::friendly_action_error("Couldn't delete status. Try again.", NOT_CONNECTED),
             true,
         );
         return;
@@ -572,7 +603,24 @@ pub async fn delete_own_status(core: Arc<Core>, client: Option<Arc<Client>>, id:
                 status_toast(&core, "Status deleted", false);
             }
         }
-        Ok(Err(error)) => status_toast(&core, format!("Could not delete status: {error}"), true),
-        Err(_) => status_toast(&core, "Could not delete status: timed out", true),
+        Ok(Err(error)) => {
+            tracing::warn!(error = %error, "could not delete status");
+            status_toast(
+                &core,
+                errors::friendly_action_error(
+                    "Couldn't delete status. Try again.",
+                    &error.to_string(),
+                ),
+                true,
+            );
+        }
+        Err(_) => {
+            tracing::warn!("deleting status timed out");
+            status_toast(
+                &core,
+                errors::friendly_action_error("Couldn't delete status. Try again.", "timed out"),
+                true,
+            );
+        }
     }
 }

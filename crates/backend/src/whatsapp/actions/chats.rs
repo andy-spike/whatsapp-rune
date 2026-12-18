@@ -359,7 +359,14 @@ pub fn set_favorite(
             .send_app_state_action(&whatsapp_rust::schemas::FAVORITES, &[], &value)
             .await
         {
-            core.error(Some(chat), format!("Could not sync favorites: {error}"));
+            tracing::warn!(error = %error, "could not sync favorites");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(
+                    "Couldn't sync favorites. Try again.",
+                    &error.to_string(),
+                ),
+            );
         }
     }
 }

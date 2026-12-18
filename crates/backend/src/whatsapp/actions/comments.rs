@@ -29,7 +29,10 @@ pub async fn send_message_comment(
     }
     let chat = core.resolve_merged(&chat);
     let Some(client) = client else {
-        core.error(Some(chat), format!("Could not comment: {NOT_CONNECTED}"));
+        core.error(
+            Some(chat),
+            errors::friendly_action_error("Couldn't comment. Try again.", NOT_CONNECTED),
+        );
         return;
     };
     let Some(parent) = core.get_message(&chat, &parent_message_id) else {
@@ -39,7 +42,11 @@ pub async fn send_message_comment(
     let chat_jid = match jid_of(chat.as_str()) {
         Ok(jid) => jid,
         Err(error) => {
-            core.error(Some(chat), error);
+            tracing::warn!(error = %error, "could not resolve chat for comment");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error("Couldn't comment. Try again.", &error),
+            );
             return;
         }
     };
@@ -53,7 +60,11 @@ pub async fn send_message_comment(
     let parent_id = match whatsapp_rust::MessageId::new(parent_message_id.as_str()) {
         Ok(id) => id,
         Err(error) => {
-            core.error(Some(chat), error.to_string());
+            tracing::warn!(error = %error, "could not parse comment parent message id");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error("Couldn't comment. Try again.", &error.to_string()),
+            );
             return;
         }
     };
@@ -65,7 +76,11 @@ pub async fn send_message_comment(
     let parent_ref = match MessageRef::new(&chat_jid, parent_id, sender.as_ref(), parent.outgoing) {
         Ok(parent_ref) => parent_ref,
         Err(error) => {
-            core.error(Some(chat), format!("Could not comment: {error}"));
+            tracing::warn!(error = %error, "could not build comment reference");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error("Couldn't comment. Try again.", &error.to_string()),
+            );
             return;
         }
     };
@@ -87,14 +102,13 @@ pub async fn send_message_comment(
             load_comment_counts(&core, chat);
         }
         Err(error) => {
+            tracing::warn!(error = %error, "could not send comment");
             let detail = error.to_string();
             let lower = detail.to_ascii_lowercase();
             let message = if lower.contains("messagesecret") || lower.contains("message secret") {
                 "This post can't be commented on because its key is missing".to_owned()
-            } else if lower.contains("not logged in") || lower.contains("not connected") {
-                format!("Could not comment: {NOT_CONNECTED}")
             } else {
-                format!("Could not comment: {detail}")
+                errors::friendly_action_error("Couldn't comment. Try again.", &detail)
             };
             core.error(Some(chat), message);
         }

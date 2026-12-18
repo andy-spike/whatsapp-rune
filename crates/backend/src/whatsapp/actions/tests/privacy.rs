@@ -212,24 +212,15 @@ pub async fn offline_privacy_actions_emit_errors_and_cached_settings() {
 
     let mut events = Vec::new();
     app.drain_events(&mut events);
-    assert!(events.iter().any(|event| matches!(
-        event,
-        BackendEvent::Error { message, .. }
-            if message.contains("Could not load privacy settings")
-                && message.contains("Not connected")
-    )));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        BackendEvent::Error { message, .. }
-            if message.contains("Could not update privacy settings")
-                && message.contains("Not connected")
-    )));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        BackendEvent::Error { message, .. }
-            if message.contains("Could not change default disappearing messages")
-                && message.contains("Not connected")
-    )));
+    let errors: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            BackendEvent::Error { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors.len(), 3);
+    assert!(errors.iter().all(|message| message.contains("offline")));
     assert!(events.iter().any(|event| matches!(
         event,
         BackendEvent::Toast { message, is_error }

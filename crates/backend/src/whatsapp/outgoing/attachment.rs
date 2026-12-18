@@ -214,9 +214,10 @@ pub async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) ->
         let client = client.ok_or(NOT_CONNECTED)?;
         let media = item.kind.media().ok_or("Nothing to upload")?;
         let path = media.local_path.as_ref().ok_or("The file is gone")?;
-        let bytes = tokio::fs::read(path)
-            .await
-            .map_err(|_| "Could not read the file")?;
+        let bytes = tokio::fs::read(path).await.map_err(|error| {
+            tracing::warn!(error = %error, "could not read attachment for upload");
+            "Could not read the file"
+        })?;
         let media_type = match item.kind {
             MessageKind::Image { .. } => MediaType::Image,
             MessageKind::Video { .. } => MediaType::Video,
@@ -243,8 +244,14 @@ pub async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) ->
                     phase = next;
                     Ok(uploaded)
                 }
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(_) => Err("Upload timed out".to_owned()),
+                Ok(Err(error)) => {
+                    tracing::warn!(error = %error, "media upload failed");
+                    Err(error.to_string())
+                }
+                Err(_) => {
+                    tracing::warn!("media upload timed out");
+                    Err("Upload timed out".to_owned())
+                }
             }
         }
         Err(error) => Err(error),

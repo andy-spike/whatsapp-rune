@@ -239,12 +239,16 @@ impl Worker {
                             already_linked: true,
                         });
                     } else {
+                        tracing::warn!(error = %error, "could not get a pairing code");
                         core.linking_event(LinkingEvent::CodeFailed {
                             already_linked: false,
                         });
-                        core.emit(BackendEvent::Auth(AuthPrompt::Error(format!(
-                            "Could not get a pairing code: {error}"
-                        ))));
+                        core.emit(BackendEvent::Auth(AuthPrompt::Error(
+                            errors::friendly_action_error(
+                                "Couldn't get a pairing code. Try again.",
+                                &error,
+                            ),
+                        )));
                     }
                 }
             }

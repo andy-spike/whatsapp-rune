@@ -17,7 +17,16 @@ pub async fn load_blocklist(core: Arc<Core>, client: Option<Arc<Client>>) {
             }
             core.emit(BackendEvent::BlocklistLoaded(users));
         }
-        Err(error) => core.error(None, format!("Could not load blocked contacts: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not load blocked contacts");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't load blocked contacts. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -124,16 +133,23 @@ pub async fn set_blocked(
     let Some(client) = client else {
         core.error(
             Some(ChatId::new(user.0.clone())),
-            format!("Could not {action} this contact: {NOT_CONNECTED}"),
+            errors::friendly_action_error(
+                &format!("Couldn't {action} this contact. Try again."),
+                NOT_CONNECTED,
+            ),
         );
         return;
     };
     let target = match resolve_block_jid(&core, &client, &user, blocked).await {
         Ok(jid) => jid,
         Err(error) => {
+            tracing::warn!(error = %error, action, "could not resolve contact for block action");
             core.error(
                 Some(ChatId::new(user.0.clone())),
-                format!("Could not {action} this contact: {error}"),
+                errors::friendly_action_error(
+                    &format!("Couldn't {action} this contact. Try again."),
+                    &error,
+                ),
             );
             return;
         }
@@ -160,9 +176,13 @@ pub async fn set_blocked(
                 BlockingError::InvalidJid(reason) => reason,
                 other => other.to_string(),
             };
+            tracing::warn!(error = %detail, action, "could not update contact block state");
             core.error(
                 Some(ChatId::new(user.0.clone())),
-                format!("Could not {action} this contact: {detail}"),
+                errors::friendly_action_error(
+                    &format!("Couldn't {action} this contact. Try again."),
+                    &detail,
+                ),
             );
         }
     }
@@ -270,7 +290,14 @@ pub async fn report_spam(
     let request = match build_spam_report(&core, &chat, message_id.as_ref()) {
         Ok(request) => request,
         Err(error) => {
-            core.error(Some(chat), format!("Could not report to WhatsApp: {error}"));
+            tracing::warn!(error = %error, "could not build spam report");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(
+                    "Couldn't report to WhatsApp. Try again.",
+                    &error,
+                ),
+            );
             return;
         }
     };
@@ -290,15 +317,28 @@ pub async fn report_spam(
                 .await;
             }
         }
-        Err(error) => core.error(Some(chat), format!("Could not report to WhatsApp: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not report to WhatsApp");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(
+                    "Couldn't report to WhatsApp. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
 pub async fn fetch_security_code(core: Arc<Core>, client: Option<Arc<Client>>, user: UserId) {
     let fail = |core: &Core, message: String| {
+        tracing::warn!(error = %message, "could not load security code");
         core.error(
             Some(ChatId::new(user.0.clone())),
-            format!("Could not load security code: {message}"),
+            errors::friendly_action_error(
+                "Couldn't load security code. Try again.",
+                &message,
+            ),
         );
         core.emit(BackendEvent::SecurityCodeLoaded {
             user: user.clone(),

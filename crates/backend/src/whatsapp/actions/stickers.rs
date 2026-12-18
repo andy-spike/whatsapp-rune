@@ -10,10 +10,14 @@ pub fn import_sticker(core: &Core, path: &std::path::Path) {
             core.update_sticker_catalog(|catalog| catalog.add_imported(entry));
         }
         Err(error) => {
+            tracing::warn!(error = %error, "could not import sticker");
             let message = if error.kind() == std::io::ErrorKind::InvalidData {
                 "Only WebP stickers can be imported".to_owned()
             } else {
-                format!("Could not import the sticker: {error}")
+                errors::friendly_action_error(
+                    "Couldn't import the sticker. Try again.",
+                    &error.to_string(),
+                )
             };
             core.error(None, message);
         }
@@ -114,9 +118,13 @@ pub fn set_sticker_favorite(
             )
             .await;
         if let Err(error) = result {
+            tracing::warn!(error = %error, "could not sync sticker favorite");
             core.error(
                 Some(chat),
-                format!("Could not sync the sticker favorite: {error}"),
+                errors::friendly_action_error(
+                    "Couldn't sync the sticker favorite. Try again.",
+                    &error.to_string(),
+                ),
             );
         }
     }

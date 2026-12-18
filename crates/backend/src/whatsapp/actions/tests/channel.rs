@@ -298,34 +298,23 @@ pub async fn offline_channel_actions_emit_errors_and_events() {
     react_to_channel_post(core.clone(), None, channel.clone(), 77, "👍".to_owned()).await;
     let mut events = Vec::new();
     app.drain_events(&mut events);
-    assert!(events.iter().any(|event| matches!(
-        event,
-        BackendEvent::Error { message, .. }
-            if message.contains("load channels") && message.contains("Not connected")
-    )));
+    let errors: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            BackendEvent::Error { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors.len(), 4);
+    assert!(errors.iter().all(|message| message.contains("offline")));
     assert!(events.iter().any(|event| matches!(
         event,
         BackendEvent::ChannelsLoaded(channels) if channels.is_empty()
     )));
     assert!(events.iter().any(|event| matches!(
         event,
-        BackendEvent::Error { message, .. }
-            if message.contains("load channel posts") && message.contains("Not connected")
-    )));
-    assert!(events.iter().any(|event| matches!(
-        event,
         BackendEvent::ChannelPostsLoaded { channel: loaded, posts, append_older: false }
             if loaded == &channel && posts.is_empty()
-    )));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        BackendEvent::Error { message, .. }
-            if message.contains("follow the channel") && message.contains("Not connected")
-    )));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        BackendEvent::Error { message, .. }
-            if message.contains("react to the post") && message.contains("Not connected")
     )));
 }
 

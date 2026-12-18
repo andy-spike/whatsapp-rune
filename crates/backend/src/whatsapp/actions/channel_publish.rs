@@ -26,7 +26,16 @@ pub async fn create_channel(
             });
             load_channels(core, Some(client)).await;
         }
-        Err(error) => core.error(None, format!("Could not create the channel: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not create channel");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't create the channel. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -67,10 +76,16 @@ pub async fn update_channel(
             });
             load_channels(core, Some(client)).await;
         }
-        Err(error) => core.error(
-            Some(channel),
-            format!("Could not update the channel: {error}"),
-        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not update channel");
+            core.error(
+                Some(channel),
+                errors::friendly_action_error(
+                    "Couldn't update the channel. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -94,10 +109,16 @@ pub async fn delete_channel(core: Arc<Core>, client: Option<Arc<Client>>, channe
             });
             load_channels(core, Some(client)).await;
         }
-        Err(error) => core.error(
-            Some(channel),
-            format!("Could not delete the channel: {error}"),
-        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not delete channel");
+            core.error(
+                Some(channel),
+                errors::friendly_action_error(
+                    "Couldn't delete the channel. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -123,9 +144,13 @@ pub async fn send_channel_text(
         }
     };
     if let Err(error) = client.send_message(&jid, wa::Message::text(text)).await {
+        tracing::warn!(error = %error, "could not publish channel post");
         core.error(
             Some(channel),
-            format!("Could not publish the post: {error}"),
+            errors::friendly_action_error(
+                "Couldn't publish the post. Try again.",
+                &error.to_string(),
+            ),
         );
         return;
     }
@@ -178,9 +203,13 @@ pub async fn send_channel_poll(
         .send_poll(&jid, &question, &options, selectable_count)
         .await
     {
+        tracing::warn!(error = %error, "could not publish channel poll");
         core.error(
             Some(channel),
-            format!("Could not publish the poll: {error}"),
+            errors::friendly_action_error(
+                "Couldn't publish the poll. Try again.",
+                &error.to_string(),
+            ),
         );
         return;
     }
@@ -228,7 +257,14 @@ pub async fn revoke_channel_post(
                     .filter(|id| !id.is_empty());
             }
             Err(error) => {
-                core.error(Some(channel), format!("Could not delete the post: {error}"));
+                tracing::warn!(error = %error, "could not load channel post for deletion");
+                core.error(
+                    Some(channel),
+                    errors::friendly_action_error(
+                        "Couldn't delete the post. Try again.",
+                        &error.to_string(),
+                    ),
+                );
                 return;
             }
         }
@@ -242,7 +278,14 @@ pub async fn revoke_channel_post(
         .revoke_message_raw(&jid, message_id)
         .await
     {
-        core.error(Some(channel), format!("Could not delete the post: {error}"));
+        tracing::warn!(error = %error, "could not delete channel post");
+        core.error(
+            Some(channel),
+            errors::friendly_action_error(
+                "Couldn't delete the post. Try again.",
+                &error.to_string(),
+            ),
+        );
         return;
     }
     reload_channel_posts(&core, &client, &channel, &jid).await;

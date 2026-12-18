@@ -1,4 +1,5 @@
 use super::*;
+use crate::whatsapp::errors;
 
 pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>> {
     match event {
@@ -20,12 +21,16 @@ pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>
             if text.to_ascii_lowercase().contains("already") {
                 return Some(Vec::new());
             }
+            tracing::warn!(error = %text, "pairing code request failed");
             core.linking_event(LinkingEvent::CodeFailed {
                 already_linked: false,
             });
             auth(
                 core,
-                AuthPrompt::Error(format!("Pairing code failed: {text}")),
+                AuthPrompt::Error(errors::friendly_action_error(
+                    "Couldn't get a pairing code. Try again.",
+                    &text,
+                )),
             );
         }
         Event::PairingQrCodesExhausted(_) => {
@@ -50,19 +55,28 @@ pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>
             auth(core, AuthPrompt::None);
             return Some(vec![Signal::Paired]);
         }
-        Event::PairError(failure) => auth(
-            core,
-            AuthPrompt::Error(format!("Linking failed: {}", failure.error)),
-        ),
+        Event::PairError(failure) => {
+            let text = failure.error.to_string();
+            tracing::warn!(error = %text, "linking failed");
+            auth(
+                core,
+                AuthPrompt::Error(errors::friendly_action_error(
+                    "Linking failed. Try again.",
+                    &text,
+                )),
+            );
+        }
         Event::Connected(_) => {
             auth(core, AuthPrompt::None);
             return Some(vec![Signal::Connected]);
         }
         Event::Disconnected(disconnected) => {
+            let raw = disconnected.reason.to_string();
+            tracing::warn!(reason = %raw, "connection dropped");
             state(
                 core,
                 ConnectionState::Disconnected {
-                    reason: disconnected.reason.to_string(),
+                    reason: errors::friendly_disconnect_reason(&raw),
                 },
             );
             return Some(vec![Signal::Disconnected]);
@@ -70,7 +84,9 @@ pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>
         Event::LoggedOut(_) => return Some(vec![Signal::LoggedOut]),
         Event::StreamReplaced(_) => return Some(ended(core, "WhatsApp was opened somewhere else")),
         Event::ConnectFailure(failure) => {
-            let reason = format!("Connection refused ({:?})", failure.reason);
+            let raw = format!("Connection refused ({:?})", failure.reason);
+            tracing::warn!(reason = %raw, "could not connect to WhatsApp");
+            let reason = errors::friendly_disconnect_reason(&raw);
             if failure.reason.should_reconnect() {
                 state(core, ConnectionState::Disconnected { reason });
                 return Some(vec![Signal::Disconnected]);
@@ -79,12 +95,12 @@ pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>
             }
         }
         Event::TemporaryBan(ban) => {
+            tracing::warn!(code = %ban.code, "account temporarily banned");
             return Some(ended(
                 core,
                 format!(
-                    "Account temporarily banned for {} hours ({})",
-                    ban.expire.as_secs().div_ceil(3600),
-                    ban.code
+                    "Your account is temporarily restricted. Try again in {} hours.",
+                    ban.expire.as_secs().div_ceil(3600)
                 ),
             ));
         }

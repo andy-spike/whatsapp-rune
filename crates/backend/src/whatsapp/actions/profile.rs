@@ -34,7 +34,16 @@ pub async fn contact_info(core: Arc<Core>, client: Option<Arc<Client>>, user: Us
             core.checked(core.store.upsert_contact(&contact));
             core.emit(BackendEvent::ContactInfoLoaded(contact));
         }
-        Err(error) => core.error(None, format!("Could not load contact info: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not load contact info");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't load contact info. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }
 
@@ -261,7 +270,10 @@ pub fn online_client(core: &Core, client: Option<Arc<Client>>, what: &str) -> Op
     match client {
         Some(client) if client.is_socket_connected() => Some(client),
         _ => {
-            core.error(None, format!("Could not {what}: {NOT_CONNECTED}"));
+            core.error(
+                None,
+                errors::friendly_action_error(&format!("Couldn't {what}. Try again."), NOT_CONNECTED),
+            );
             None
         }
     }
@@ -341,7 +353,14 @@ pub async fn set_own_push_name(core: Arc<Core>, client: Option<Arc<Client>>, nam
         }),
         Ok(_) => {}
         Err(error) => {
-            core.error(None, format!("Could not change your display name: {error}"));
+            tracing::warn!(error = %error, "could not change display name");
+            core.error(
+                None,
+                errors::friendly_action_error(
+                    "Couldn't change your display name. Try again.",
+                    &error.to_string(),
+                ),
+            );
             return;
         }
     }
@@ -382,7 +401,14 @@ pub async fn set_own_text_status(
         .set_text_status(&trimmed, emoji.as_deref(), expiry)
         .await
     {
-        core.error(None, format!("Could not update your status: {error}"));
+        tracing::warn!(error = %error, "could not update text status");
+        core.error(
+            None,
+            errors::friendly_action_error(
+                "Couldn't update your status. Try again.",
+                &error.to_string(),
+            ),
+        );
         return;
     }
     let about = if trimmed.is_empty() {
@@ -408,7 +434,14 @@ pub async fn clear_own_text_status(core: Arc<Core>, client: Option<Arc<Client>>)
         return;
     };
     if let Err(error) = client.profile().clear_text_status().await {
-        core.error(None, format!("Could not clear your status: {error}"));
+        tracing::warn!(error = %error, "could not clear text status");
+        core.error(
+            None,
+            errors::friendly_action_error(
+                "Couldn't clear your status. Try again.",
+                &error.to_string(),
+            ),
+        );
         return;
     }
     if let Some(id) = own_user_id(&core, Some(&client)) {
@@ -431,9 +464,13 @@ pub async fn set_own_profile_picture(core: Arc<Core>, client: Option<Arc<Client>
         return;
     };
     if let Err(error) = client.profile().set_profile_picture(bytes.clone()).await {
+        tracing::warn!(error = %error, "could not change profile photo");
         core.error(
             None,
-            format!("Could not change your profile photo: {error}"),
+            errors::friendly_action_error(
+                "Couldn't change your profile photo. Try again.",
+                &error.to_string(),
+            ),
         );
         return;
     }
@@ -455,9 +492,13 @@ pub async fn remove_own_profile_picture(core: Arc<Core>, client: Option<Arc<Clie
         return;
     };
     if let Err(error) = client.profile().remove_profile_picture().await {
+        tracing::warn!(error = %error, "could not remove profile photo");
         core.error(
             None,
-            format!("Could not remove your profile photo: {error}"),
+            errors::friendly_action_error(
+                "Couldn't remove your profile photo. Try again.",
+                &error.to_string(),
+            ),
         );
         return;
     }

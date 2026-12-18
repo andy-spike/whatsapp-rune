@@ -31,7 +31,13 @@ pub async fn react(
     let chat = core.resolve_merged(&chat);
     let res = match sent {
         Ok(res) => res,
-        Err(error) => return core.error(Some(chat), format!("Could not react: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not react");
+            return core.error(
+                Some(chat),
+                errors::friendly_action_error("Couldn't react. Try again.", &error),
+            );
+        }
     };
     if let Some(code) = core.take_nack_or_register(
         res.message_id.to_string(),
@@ -42,7 +48,11 @@ pub async fn react(
             own_sender: own_sender.clone(),
         },
     ) {
-        return core.error(Some(chat), format!("Could not react (server code {code})"));
+        tracing::warn!(code = %code, "reaction rejected by server");
+        return core.error(
+            Some(chat),
+            errors::friendly_action_error("Couldn't react. Try again.", &format!("code={code}")),
+        );
     }
     let reaction = Reaction {
         emoji,
@@ -111,16 +121,24 @@ pub async fn retry_placeholder(
     let info = match placeholder_message_info(&core, &chat, &message) {
         Ok(info) => Arc::new(info),
         Err(error) => {
+            tracing::warn!(error = %error, "could not build placeholder request info");
             return core.error(
                 Some(chat),
-                format!("Could not request this message again: {error}"),
+                errors::friendly_action_error(
+                    "Couldn't request this message again. Try again.",
+                    &error,
+                ),
             );
         }
     };
     if let Err(error) = client.retry_pdo_placeholder_resend_request(&info).await {
+        tracing::warn!(error = %error, "could not request placeholder message again");
         core.error(
             Some(chat),
-            format!("Could not request this message again: {error}"),
+            errors::friendly_action_error(
+                "Couldn't request this message again. Try again.",
+                &error.to_string(),
+            ),
         );
     }
 }
@@ -178,7 +196,11 @@ pub async fn edit(
     let res = match sent {
         Ok(res) => res,
         Err(error) => {
-            return core.error(Some(chat), format!("Could not edit the message: {error}"));
+            tracing::warn!(error = %error, "could not edit the message");
+            return core.error(
+                Some(chat),
+                errors::friendly_action_error("Couldn't edit the message. Try again.", &error),
+            );
         }
     };
     if let Some(code) = core.take_nack_or_register(
@@ -190,9 +212,13 @@ pub async fn edit(
             old_raw,
         },
     ) {
+        tracing::warn!(code = %code, "message edit rejected by server");
         return core.error(
             Some(chat),
-            format!("Could not edit the message (server code {code})"),
+            errors::friendly_action_error(
+                "Couldn't edit the message. Try again.",
+                &format!("code={code}"),
+            ),
         );
     }
     if core.checked(core.store.update_body(&chat, &id, &text)) == Some(true) {
@@ -264,7 +290,11 @@ pub async fn delete_remote(
         let res = match sent {
             Ok(res) => res,
             Err(error) => {
-                return core.error(Some(chat), format!("Could not delete the message: {error}"));
+                tracing::warn!(error = %error, "could not delete the message");
+                return core.error(
+                    Some(chat),
+                    errors::friendly_action_error("Couldn't delete the message. Try again.", &error),
+                );
             }
         };
         if let Some(code) = core.take_nack_or_register(
@@ -275,9 +305,13 @@ pub async fn delete_remote(
                 old_item: Box::new(message),
             },
         ) {
+            tracing::warn!(code = %code, "message delete rejected by server");
             return core.error(
                 Some(chat),
-                format!("Could not delete the message for everyone (server code {code})"),
+                errors::friendly_action_error(
+                    "Couldn't delete the message for everyone. Try again.",
+                    &format!("code={code}"),
+                ),
             );
         }
         if core.checked(core.store.mark_deleted(&chat, &id)) == Some(true) {

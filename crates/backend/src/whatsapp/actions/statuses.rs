@@ -1,10 +1,14 @@
 use super::*;
 
 pub fn status_toast(core: &Core, message: impl Into<String>, is_error: bool) {
-    core.emit(BackendEvent::Toast {
-        message: message.into(),
-        is_error,
-    });
+    let message = message.into();
+    let message = if is_error && errors::looks_technical(&message) {
+        tracing::warn!(raw = %message, "sanitized technical error before emitting toast");
+        errors::sanitize_user_error(&message)
+    } else {
+        message
+    };
+    core.emit(BackendEvent::Toast { message, is_error });
 }
 
 pub fn status_group_rank(group: &StatusAuthorGroup) -> u8 {
@@ -251,7 +255,7 @@ pub async fn post_text_status(
     let Some(client) = client else {
         status_toast(
             &core,
-            format!("Could not post status: {NOT_CONNECTED}"),
+            errors::friendly_action_error("Couldn't post status. Try again.", NOT_CONNECTED),
             true,
         );
         return;
@@ -260,7 +264,7 @@ pub async fn post_text_status(
     if author.is_empty() {
         status_toast(
             &core,
-            format!("Could not post status: {NOT_CONNECTED}"),
+            errors::friendly_action_error("Couldn't post status. Try again.", NOT_CONNECTED),
             true,
         );
         return;
@@ -287,11 +291,24 @@ pub async fn post_text_status(
     let result = match result {
         Ok(Ok(result)) => result,
         Ok(Err(error)) => {
-            status_toast(&core, format!("Could not post status: {error}"), true);
+            tracing::warn!(error = %error, "could not post status");
+            status_toast(
+                &core,
+                errors::friendly_action_error(
+                    "Couldn't post status. Try again.",
+                    &error.to_string(),
+                ),
+                true,
+            );
             return;
         }
         Err(_) => {
-            status_toast(&core, "Could not post status: timed out", true);
+            tracing::warn!("posting status timed out");
+            status_toast(
+                &core,
+                errors::friendly_action_error("Couldn't post status. Try again.", "timed out"),
+                true,
+            );
             return;
         }
     };
@@ -372,7 +389,7 @@ pub async fn post_media_status(
     let Some(client) = client else {
         status_toast(
             &core,
-            format!("Could not post status: {NOT_CONNECTED}"),
+            errors::friendly_action_error("Couldn't post status. Try again.", NOT_CONNECTED),
             true,
         );
         return;
@@ -381,7 +398,7 @@ pub async fn post_media_status(
     if author.is_empty() {
         status_toast(
             &core,
-            format!("Could not post status: {NOT_CONNECTED}"),
+            errors::friendly_action_error("Couldn't post status. Try again.", NOT_CONNECTED),
             true,
         );
         return;
@@ -491,22 +508,42 @@ pub async fn post_media_status(
     let upload = match uploaded {
         Ok(Ok(upload)) => upload,
         Ok(Err(error)) => {
+            tracing::warn!(error = %error, "could not upload status media");
             status_toast(
                 &core,
-                format!("Could not upload status media: {error}"),
+                errors::friendly_action_error(
+                    "Couldn't upload status media. Try again.",
+                    &error.to_string(),
+                ),
                 true,
             );
             return;
         }
         Err(_) => {
-            status_toast(&core, "Could not upload status media: timed out", true);
+            tracing::warn!("uploading status media timed out");
+            status_toast(
+                &core,
+                errors::friendly_action_error(
+                    "Couldn't upload status media. Try again.",
+                    "timed out",
+                ),
+                true,
+            );
             return;
         }
     };
     let wa_id = match whatsapp_rust::MessageId::new(local_id.as_str()) {
         Ok(id) => id,
         Err(error) => {
-            status_toast(&core, format!("Could not post status: {error}"), true);
+            tracing::warn!(error = %error, "could not build status message id");
+            status_toast(
+                &core,
+                errors::friendly_action_error(
+                    "Couldn't post status. Try again.",
+                    &error.to_string(),
+                ),
+                true,
+            );
             return;
         }
     };
@@ -543,11 +580,24 @@ pub async fn post_media_status(
     let result = match sent {
         Ok(Ok(result)) => result,
         Ok(Err(error)) => {
-            status_toast(&core, format!("Could not post status: {error}"), true);
+            tracing::warn!(error = %error, "could not post status");
+            status_toast(
+                &core,
+                errors::friendly_action_error(
+                    "Couldn't post status. Try again.",
+                    &error.to_string(),
+                ),
+                true,
+            );
             return;
         }
         Err(_) => {
-            status_toast(&core, "Could not post status: timed out", true);
+            tracing::warn!("posting status timed out");
+            status_toast(
+                &core,
+                errors::friendly_action_error("Couldn't post status. Try again.", "timed out"),
+                true,
+            );
             return;
         }
     };

@@ -1,6 +1,7 @@
 mod actions;
 mod convert;
 mod core;
+mod errors;
 mod ingest;
 mod jid;
 mod outgoing;
@@ -43,9 +44,13 @@ pub fn spawn_worker(
             {
                 Ok(runtime) => runtime.block_on(run_worker(config, store, bridge)),
                 Err(error) => {
+                    tracing::warn!(error = %error, "could not start the WhatsApp worker runtime");
                     bridge.emit(BackendEvent::Error {
                         chat: None,
-                        message: format!("Could not start the WhatsApp worker: {error}"),
+                        message: errors::friendly_action_error(
+                            "Couldn't start WhatsApp. Please reopen the app and try again.",
+                            &error.to_string(),
+                        ),
                     });
                 }
             }

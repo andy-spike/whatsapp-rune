@@ -112,7 +112,11 @@ pub async fn create_poll(
     let created = match created {
         Ok(created) => created,
         Err(error) => {
-            core.error(Some(chat), format!("Could not create the poll: {error}"));
+            tracing::warn!(error = %error, "could not create poll");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error("Couldn't create the poll. Try again.", &error),
+            );
             return;
         }
     };
@@ -180,7 +184,11 @@ pub async fn vote_poll(
     let creator = match message_creator_jid(&core, &message) {
         Ok(creator) => creator,
         Err(error) => {
-            core.error(Some(chat), format!("Could not vote: {error}"));
+            tracing::warn!(error = %error, "could not resolve poll creator");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error("Couldn't vote in the poll. Try again.", &error),
+            );
             return;
         }
     };
@@ -189,7 +197,14 @@ pub async fn vote_poll(
         .vote_raw(chat_jid, message_id.as_str(), &creator, &secret, &selected)
         .await
     {
-        core.error(Some(chat), format!("Could not vote: {error}"));
+        tracing::warn!(error = %error, "could not vote in poll");
+        core.error(
+            Some(chat),
+            errors::friendly_action_error(
+                "Couldn't vote in the poll. Try again.",
+                &error.to_string(),
+            ),
+        );
         return;
     }
     let chat = core.resolve_merged(&chat);
@@ -250,7 +265,11 @@ pub async fn create_event(
     let created = match client.events().create(&chat_jid, params).await {
         Ok(created) => created,
         Err(error) => {
-            core.error(Some(chat), format!("Could not create the event: {error}"));
+            tracing::warn!(error = %error, "could not create event");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error("Couldn't create the event. Try again.", &error.to_string()),
+            );
             return;
         }
     };
@@ -322,7 +341,14 @@ pub async fn respond_event(
     let creator = match message_creator_jid(&core, &message) {
         Ok(creator) => creator,
         Err(error) => {
-            core.error(Some(chat), format!("Could not respond: {error}"));
+            tracing::warn!(error = %error, "could not resolve event creator");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(
+                    "Couldn't respond to the event. Try again.",
+                    &error,
+                ),
+            );
             return;
         }
     };
@@ -338,7 +364,14 @@ pub async fn respond_event(
         )
         .await
     {
-        core.error(Some(chat), format!("Could not respond: {error}"));
+        tracing::warn!(error = %error, "could not respond to event");
+        core.error(
+            Some(chat),
+            errors::friendly_action_error(
+                "Couldn't respond to the event. Try again.",
+                &error.to_string(),
+            ),
+        );
         return;
     }
     let chat = core.resolve_merged(&chat);
@@ -402,6 +435,15 @@ pub async fn join_group_invite(
             message: "Join request sent".to_owned(),
             is_error: false,
         }),
-        Err(error) => core.error(Some(chat), format!("Could not join the group: {error}")),
+        Err(error) => {
+            tracing::warn!(error = %error, "could not join group from invite");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(
+                    "Couldn't join the group. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
     }
 }

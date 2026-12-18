@@ -109,24 +109,9 @@ pub async fn own_profile_mutations_guard_offline_and_validate_inputs() {
         })
         .collect();
     assert_eq!(errors.len(), 8);
-    assert!(
-        errors[0].contains("Could not change your display name")
-            && errors[0].contains("Not connected")
-    );
-    assert!(
-        errors[1].contains("Could not update your status") && errors[1].contains("Not connected")
-    );
-    assert!(
-        errors[2].contains("Could not clear your status") && errors[2].contains("Not connected")
-    );
-    assert!(
-        errors[3].contains("Could not change your profile photo")
-            && errors[3].contains("Not connected")
-    );
-    assert!(
-        errors[4].contains("Could not remove your profile photo")
-            && errors[4].contains("Not connected")
-    );
+    for error in &errors[..5] {
+        assert!(error.contains("offline"), "{error}");
+    }
     assert!(errors[5].contains("Enter a display name"));
     assert!(errors[6].contains("Add some text or an emoji"));
     assert!(errors[7].contains("Status duration must be at least one second"));

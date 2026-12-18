@@ -1,5 +1,6 @@
 use super::convert;
 use super::core::{Core, jid_of, lock, new_message_id, now, set_last};
+use super::errors;
 use super::jid;
 use crate::bridge::{BackendEvent, OutgoingMediaKind};
 use crate::domain::{

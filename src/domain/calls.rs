@@ -1,0 +1,167 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use super::ids::{ChatId, UserId};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallPhaseUi {
+    Dialing,
+    Ringing,
+    Connecting,
+    Connected,
+    Reconnecting,
+    Ended,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveCallParticipant {
+    pub user_id: UserId,
+    pub name: String,
+    pub muted: bool,
+    pub connected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveCallState {
+    pub call_id: String,
+    pub peer_chat: Option<ChatId>,
+    pub title: String,
+    pub is_group: bool,
+    pub is_video: bool,
+    pub phase: CallPhaseUi,
+    pub connected_at: Option<i64>,
+    pub muted: bool,
+    pub speaker_muted: bool,
+    pub participants: Vec<ActiveCallParticipant>,
+    pub call_link_url: Option<String>,
+}
+
+pub fn parse_call_link_token(input: &str) -> Option<String> {
+    let value = input.trim();
+    if value.is_empty() {
+        return None;
+    }
+    const PREFIX: &str = "https://call.whatsapp.com/";
+    if let Some(path) = value.strip_prefix(PREFIX) {
+        let path = path.split_once(['?', '#']).map_or(path, |(path, _)| path);
+        let mut parts = path.split('/');
+        let media = parts.next()?;
+        if media != "voice" && media != "video" {
+            return None;
+        }
+        let token = parts.next().filter(|token| !token.is_empty())?;
+        if parts.next().is_some() || token.chars().any(char::is_whitespace) {
+            return None;
+        }
+        return Some(token.to_owned());
+    }
+    if value.contains("://") || value.contains('/') || value.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CallDirection {
+    Incoming,
+    Outgoing,
+}
+
+impl CallDirection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Incoming => "incoming",
+            Self::Outgoing => "outgoing",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "incoming" => Some(Self::Incoming),
+            "outgoing" => Some(Self::Outgoing),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CallOutcome {
+    Connected,
+    Missed,
+    Declined,
+    Cancelled,
+    Unavailable,
+    Ongoing,
+}
+
+impl CallOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::Missed => "missed",
+            Self::Declined => "declined",
+            Self::Cancelled => "cancelled",
+            Self::Unavailable => "unavailable",
+            Self::Ongoing => "ongoing",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "connected" => Some(Self::Connected),
+            "missed" => Some(Self::Missed),
+            "declined" => Some(Self::Declined),
+            "cancelled" => Some(Self::Cancelled),
+            "unavailable" => Some(Self::Unavailable),
+            "ongoing" => Some(Self::Ongoing),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Connected => "Connected",
+            Self::Missed => "Missed",
+            Self::Declined => "Declined",
+            Self::Cancelled => "Cancelled",
+            Self::Unavailable => "Unavailable",
+            Self::Ongoing => "Ongoing",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallRecord {
+    pub call_id: String,
+    pub peer_id: UserId,
+    pub peer_name: String,
+    pub chat_id: Option<ChatId>,
+    pub direction: CallDirection,
+    pub is_video: bool,
+    pub is_group: bool,
+    pub outcome: CallOutcome,
+    pub started_at: i64,
+    pub duration_secs: Option<u32>,
+    pub participants: Vec<UserId>,
+}
+
+impl CallRecord {
+    pub fn chat_target(&self) -> ChatId {
+        self.chat_id
+            .clone()
+            .unwrap_or_else(|| ChatId::new(self.peer_id.as_str()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IncomingCallAlert {
+    pub call_id: String,
+    pub caller: UserId,
+    pub caller_name: String,
+    pub caller_avatar: Option<PathBuf>,
+    pub group_jid: Option<ChatId>,
+    pub is_video: bool,
+    pub is_group: bool,
+    pub received_at: i64,
+}

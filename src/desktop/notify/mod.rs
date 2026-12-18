@@ -4,10 +4,15 @@ use std::sync::{Arc, Mutex, MutexGuard, Once};
 
 use rune_notify::{Click, Identity, Notification};
 
-use super::APP_ID;
-use crate::domain::{AppSettings, ChatId, NotificationPayload};
+pub mod state;
 
-const MAX_PER_CHAT: usize = 8;
+use self::state::{
+    ActivationTokenEvent, ActivationTokenState, NotificationEffect, NotificationEvent,
+    NotificationState, transition_activation_token, transition_notification,
+};
+use super::APP_ID;
+use crate::domain::{AppSettings, ChatId, NotificationPayload, WakeFn};
+
 const CHAT_KEY: &str = "chat";
 const REPLY_ID: &str = "reply";
 
@@ -18,8 +23,8 @@ pub enum NotificationAction {
 }
 
 pub struct DesktopNotifier {
-    posted: Mutex<HashMap<ChatId, Vec<String>>>,
-    activation_token: Arc<Mutex<Option<String>>>,
+    posted: Mutex<HashMap<ChatId, NotificationState>>,
+    activation_token: Arc<Mutex<ActivationTokenState>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -37,21 +42,33 @@ fn action_for(click: &Click) -> Option<NotificationAction> {
     })
 }
 
+fn remove_notifications(ids: &[String]) {
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    rune_notify::remove(&refs);
+}
+
 impl DesktopNotifier {
-    pub fn register(wake: Option<rune::Waker>) -> (Self, Receiver<NotificationAction>) {
+    pub fn register(wake: Option<WakeFn>) -> (Self, Receiver<NotificationAction>) {
         static IDENTITY: Once = Once::new();
         IDENTITY.call_once(|| {
             let _ = rune_notify::register(&Identity::new(APP_ID, "WhatsApp"));
         });
 
         let (tx, rx) = mpsc::channel();
-        let activation_token = Arc::new(Mutex::new(None));
+        let activation_token = Arc::new(Mutex::new(ActivationTokenState::Missing));
         let token = activation_token.clone();
         rune_notify::on_click(move |click| {
             let Some(action) = action_for(&click) else {
                 return;
             };
-            *lock(&token) = click.activation_token().map(str::to_owned);
+            let stored = match click.activation_token() {
+                Some(token) => ActivationTokenEvent::Store(token.to_owned()),
+                None => ActivationTokenEvent::Clear,
+            };
+            let mut state = lock(&token);
+            let (next, _) = transition_activation_token(state.clone(), stored);
+            *state = next;
+            drop(state);
             if tx.send(action).is_ok()
                 && let Some(wake) = &wake
             {
@@ -68,7 +85,11 @@ impl DesktopNotifier {
     }
 
     pub fn take_activation_token(&self) -> Option<String> {
-        lock(&self.activation_token).take()
+        let mut state = lock(&self.activation_token);
+        let (next, token) =
+            transition_activation_token(state.clone(), ActivationTokenEvent::Take);
+        *state = next;
+        token
     }
 
     pub fn should_notify(
@@ -99,27 +120,35 @@ impl DesktopNotifier {
         if !rune_notify::post(&notification) {
             return false;
         }
-        let stale = self.track(&payload.chat_id, id);
-        if let Some(stale) = stale {
-            rune_notify::remove(&[&stale]);
+        let effects = {
+            let mut posted = lock(&self.posted);
+            let current = posted
+                .remove(&payload.chat_id)
+                .unwrap_or_default();
+            let (state, effects) =
+                transition_notification(current, NotificationEvent::Posted { id });
+            if state != NotificationState::Empty {
+                posted.insert(payload.chat_id.clone(), state);
+            }
+            effects
+        };
+        for NotificationEffect::Remove { ids } in effects {
+            remove_notifications(&ids);
         }
         true
     }
 
-    fn track(&self, chat: &ChatId, id: String) -> Option<String> {
-        let mut posted = lock(&self.posted);
-        let ids = posted.entry(chat.clone()).or_default();
-        if ids.contains(&id) {
-            return None;
-        }
-        ids.push(id);
-        (ids.len() > MAX_PER_CHAT).then(|| ids.remove(0))
-    }
-
     pub fn clear_chat(&self, chat_id: &ChatId) {
-        let ids = lock(&self.posted).remove(chat_id).unwrap_or_default();
-        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        rune_notify::remove(&ids);
+        let effects = {
+            let current = lock(&self.posted).remove(chat_id).unwrap_or_default();
+            let (_, effects) = transition_notification(current, NotificationEvent::Cleared);
+            effects
+        };
+        let mut ids = Vec::new();
+        for NotificationEffect::Remove { ids: removed } in effects {
+            ids.extend(removed);
+        }
+        remove_notifications(&ids);
     }
 
     pub fn set_badge(&self, total_unread: u32) -> bool {

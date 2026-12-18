@@ -1,15 +1,13 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{MediaError, Result};
-use crate::bridge::OutgoingMediaKind;
+use crate::media::{MediaError, Result};
 
-pub const WAVEFORM_BINS: usize = 64;
-
-const WAVEFORM_FLOOR: f64 = 0.01;
+pub use super::waveform::{WAVEFORM_BINS, compute_waveform};
+pub use crate::domain::infer_outgoing_kind;
 
 pub fn save_temp_attachment(cache_dir: &Path, bytes: &[u8], extension: &str) -> Result<PathBuf> {
     fs::create_dir_all(cache_dir)?;
@@ -40,78 +38,6 @@ pub(crate) fn unique_path(dir: &Path, extension: &str) -> PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ))
-}
-
-pub fn infer_outgoing_kind(path: &Path) -> OutgoingMediaKind {
-    use OutgoingMediaKind::{Audio, Document, Image, Sticker, Video};
-    match path.extension().and_then(|e| e.to_str()) {
-        Some(extension) => match extension.to_ascii_lowercase().as_str() {
-            "jpg" | "jpeg" | "png" => Image,
-            "webp" => Sticker,
-            "mp4" | "m4v" | "mov" | "3gp" | "webm" | "mkv" => Video,
-            "mp3" | "m4a" | "aac" | "ogg" | "opus" | "wav" | "flac" | "amr" => Audio,
-            _ => Document,
-        },
-        None => sniff(path).unwrap_or(Document),
-    }
-}
-
-fn sniff(path: &Path) -> Option<OutgoingMediaKind> {
-    use OutgoingMediaKind::{Audio, Image, Sticker, Video};
-    if !fs::metadata(path).ok()?.is_file() {
-        return None;
-    }
-    let mut head = Vec::with_capacity(12);
-    File::open(path)
-        .ok()?
-        .take(12)
-        .read_to_end(&mut head)
-        .ok()?;
-    let at = |offset: usize, magic: &[u8]| head.get(offset..offset + magic.len()) == Some(magic);
-    if at(0, b"\x89PNG\r\n\x1a\n") || at(0, b"\xff\xd8\xff") {
-        Some(Image)
-    } else if at(0, b"RIFF") && at(8, b"WEBP") {
-        Some(Sticker)
-    } else if (at(0, b"RIFF") && at(8, b"WAVE"))
-        || at(0, b"OggS")
-        || at(0, b"ID3")
-        || at(0, b"fLaC")
-        || (at(4, b"ftyp") && at(8, b"M4A"))
-    {
-        Some(Audio)
-    } else if at(4, b"ftyp")
-        && [b"isom", b"mp41", b"mp42", b"qt  "]
-            .iter()
-            .any(|b| at(8, *b))
-    {
-        Some(Video)
-    } else {
-        None
-    }
-}
-
-pub fn compute_waveform(samples: &[f32], bins: usize) -> Vec<u8> {
-    if samples.is_empty() {
-        return vec![0; bins];
-    }
-    let len = samples.len() as u128;
-    let rms: Vec<f64> = (0..bins as u128)
-        .map(|bin| {
-            let start = (bin * len / bins as u128) as usize;
-            let end = ((bin + 1) * len / bins as u128) as usize;
-            let slice = &samples[start..end.max(start + 1)];
-            let sum: f64 = slice
-                .iter()
-                .filter(|s| s.is_finite())
-                .map(|&s| f64::from(s) * f64::from(s))
-                .sum();
-            (sum / slice.len() as f64).sqrt()
-        })
-        .collect();
-    let loudest = rms.iter().copied().fold(WAVEFORM_FLOOR, f64::max);
-    rms.iter()
-        .map(|r| (r / loudest * 100.0).round().min(100.0) as u8)
-        .collect()
 }
 
 pub fn touch(path: &Path) -> Result<()> {

@@ -1,16 +1,7 @@
-use std::sync::mpsc::{self, Receiver};
+use rune::TrayIcon;
 
-use rune::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
-
-use super::APP_ID;
-
-const TITLE: &str = "WhatsApp";
-const SHOW: &str = "show";
-const HIDE: &str = "hide";
-const QUIT: &str = "quit";
-
-const MASK_32: &[u8; 32 * 32] = include_bytes!("../../assets/tray-32.alpha");
-const MASK_64: &[u8; 64 * 64] = include_bytes!("../../assets/tray-64.alpha");
+const MASK_32: &[u8; 32 * 32] = include_bytes!("../../../assets/tray-32.alpha");
+const MASK_64: &[u8; 64 * 64] = include_bytes!("../../../assets/tray-64.alpha");
 
 const SIZES: [u32; 2] = [32, 64];
 
@@ -35,14 +26,6 @@ fn glyph_bits(ch: char) -> [u8; GLYPH_H] {
         '+' => [0b000, 0b010, 0b111, 0b010, 0b000],
         _ => [0; GLYPH_H],
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrayAction {
-    ShowWindow,
-    HideWindow,
-    ToggleWindow,
-    Quit,
 }
 
 fn badge_label(unread: u32) -> String {
@@ -157,78 +140,11 @@ fn rasterize(size: u32, unread: u32, connected: bool) -> Vec<u8> {
     out
 }
 
-fn icon(unread: u32, connected: bool) -> TrayIcon {
+pub(super) fn icon(unread: u32, connected: bool) -> TrayIcon {
     let [small, large] = SIZES;
     TrayIcon::rgba(small, small, rasterize(small, unread, connected)).with_rgba(
         large,
         large,
         rasterize(large, unread, connected),
     )
-}
-
-fn tooltip(unread: u32, connected: bool) -> String {
-    let status = match (connected, unread) {
-        (false, _) => "Disconnected".to_owned(),
-        (true, 0) => "Connected".to_owned(),
-        (true, 1) => "1 unread message".to_owned(),
-        (true, n) => format!("{n} unread messages"),
-    };
-    format!("{TITLE}: {status}")
-}
-
-fn menu(unread: u32, connected: bool, window_visible: bool) -> Vec<TrayItem> {
-    let toggle = if window_visible {
-        TrayItem::action(HIDE, "Hide window")
-    } else {
-        TrayItem::action(SHOW, "Show window")
-    };
-    vec![
-        TrayItem::action("status", tooltip(unread, connected)).enabled(false),
-        TrayItem::Separator,
-        toggle,
-        TrayItem::action(QUIT, "Quit"),
-    ]
-}
-
-pub fn build_tray_spec(unread: u32, connected: bool, window_visible: bool) -> TraySpec {
-    TraySpec::new(APP_ID, TITLE, icon(unread, connected))
-        .tooltip(tooltip(unread, connected))
-        .menu(menu(unread, connected, window_visible))
-}
-
-pub fn update_tray(tray: &Tray, unread: u32, connected: bool, window_visible: bool) {
-    let _ = tray.set_icon(icon(unread, connected));
-    tray.set_tooltip(tooltip(unread, connected));
-    tray.set_menu(menu(unread, connected, window_visible));
-}
-
-fn action_for(event: &TrayEvent) -> Option<TrayAction> {
-    match event {
-        TrayEvent::Activate { .. } => Some(TrayAction::ToggleWindow),
-        TrayEvent::Menu(id) => match id.as_str() {
-            SHOW => Some(TrayAction::ShowWindow),
-            HIDE => Some(TrayAction::HideWindow),
-            QUIT => Some(TrayAction::Quit),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-pub fn spawn_tray(
-    unread: u32,
-    connected: bool,
-    wake: Option<rune::Waker>,
-) -> Option<(Tray, Receiver<TrayAction>)> {
-    let (tx, rx) = mpsc::channel();
-    let tray = Tray::new(build_tray_spec(unread, connected, true), move |event| {
-        if let Some(action) = action_for(&event)
-            && tx.send(action).is_ok()
-            && let Some(wake) = &wake
-        {
-            wake();
-        }
-    })
-    .ok()?;
-    Some((tray, rx))
 }

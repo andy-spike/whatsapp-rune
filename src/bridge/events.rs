@@ -1,0 +1,156 @@
+use crate::domain::{
+    ActiveCallState, AppSettings, AuthPrompt, CallRecord, ChannelPost, ChannelSummary, ChatFilter,
+    ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary,
+    ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaMeta,
+    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, OwnProfile,
+    PresenceState, PrivacySettings, ReceiptState, SearchHit, StatusAuthorGroup,
+    StickerEntry, UserId,
+};
+
+#[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
+pub enum BackendEvent {
+    ConnectionChanged(ConnectionState),
+    Auth(AuthPrompt),
+    OwnUserLoaded(UserId),
+    OwnProfileLoaded(OwnProfile),
+    LoggedOut,
+
+    ChatsLoaded {
+        filter: ChatFilter,
+        chats: Vec<ChatSummary>,
+    },
+    ChatUpserted(ChatSummary),
+    ChatMerged {
+        from: ChatId,
+        into: ChatSummary,
+    },
+    ChatRemoved(ChatId),
+    ChatStarted(ChatId),
+
+    MessagesLoaded {
+        chat: ChatId,
+        before: Option<MessageCursor>,
+        messages: Vec<MessageItem>,
+        has_more: bool,
+    },
+    MessagesAroundLoaded {
+        chat: ChatId,
+        anchor: MessageId,
+        messages: Vec<MessageItem>,
+    },
+    RemoteHistoryFetched {
+        chat: ChatId,
+        added: usize,
+    },
+    MessageInfoLoaded {
+        chat: ChatId,
+        message_id: MessageId,
+        receipts: Vec<MessageReceiptEntry>,
+    },
+    MessageUpserted(MessageItem),
+    MessageRemoved {
+        chat: ChatId,
+        message_id: MessageId,
+    },
+    ReceiptChanged {
+        chat: ChatId,
+        message_ids: Vec<MessageId>,
+        receipt: ReceiptState,
+    },
+    MediaUpdated {
+        chat: ChatId,
+        message_id: MessageId,
+        media: MediaMeta,
+    },
+
+    SearchResults {
+        request_id: u64,
+        hits: Vec<SearchHit>,
+    },
+    ChatGalleryLoaded {
+        chat: ChatId,
+        messages: Vec<MessageItem>,
+    },
+    CommonGroupsLoaded {
+        user: UserId,
+        groups: Vec<GroupInfo>,
+    },
+    BlocklistLoaded(Vec<UserId>),
+    SecurityCodeLoaded {
+        user: UserId,
+        digits: String,
+        qr_data: Option<String>,
+    },
+    StarredMessagesLoaded {
+        chat: Option<ChatId>,
+        messages: Vec<MessageItem>,
+    },
+    StickersLoaded(Vec<StickerEntry>),
+    StatusesLoaded(Vec<StatusAuthorGroup>),
+    LabelsLoaded(Vec<ChatLabel>),
+    ContactsLoaded(Vec<ContactInfo>),
+    PresenceChanged {
+        chat: ChatId,
+        user: UserId,
+        name: Option<String>,
+        state: PresenceState,
+    },
+    ContactInfoLoaded(ContactInfo),
+    GroupInfoLoaded(GroupInfo),
+    GroupInviteLinkLoaded {
+        chat: ChatId,
+        link: String,
+    },
+    GroupJoinRequestsLoaded {
+        chat: ChatId,
+        requests: Vec<GroupJoinRequest>,
+    },
+    CommunitiesLoaded(Vec<CommunitySummary>),
+    CommunitySubgroupsLoaded {
+        community: ChatId,
+        subgroups: Vec<CommunitySubgroup>,
+    },
+    MessageCommentsLoaded {
+        chat: ChatId,
+        parent_message_id: MessageId,
+        comments: Vec<CommentItem>,
+    },
+    CommentCountsUpdated {
+        chat: ChatId,
+        counts: Vec<(MessageId, usize)>,
+    },
+    SettingsLoaded(AppSettings),
+    PrivacySettingsLoaded(PrivacySettings),
+    ChannelsLoaded(Vec<ChannelSummary>),
+    ChannelPostsLoaded {
+        channel: ChatId,
+        posts: Vec<ChannelPost>,
+        append_older: bool,
+    },
+    ChannelLiveUpdated {
+        channel: ChatId,
+        posts: Vec<ChannelPost>,
+    },
+    CallLogsLoaded(Vec<CallRecord>),
+    IncomingCallRinging(IncomingCallAlert),
+    IncomingCallEnded {
+        call_id: String,
+        reason: String,
+    },
+    ActiveCallUpdated(Option<ActiveCallState>),
+    CallLinkCreated {
+        url: String,
+        is_video: bool,
+    },
+    Notify(NotificationPayload),
+    Toast {
+        message: String,
+        is_error: bool,
+    },
+
+    Error {
+        chat: Option<ChatId>,
+        message: String,
+    },
+}

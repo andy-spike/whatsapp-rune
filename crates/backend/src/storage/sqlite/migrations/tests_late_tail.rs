@@ -143,3 +143,116 @@ fn migrate_v21_to_v22_adds_active_timestamp_index_for_filtered_search() {
     drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn migrate_v22_to_v23_backfills_call_logs_into_chat_messages() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v23-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    let newer_chat = ChatId::new("newer");
+    let older_chat = ChatId::new("older");
+    let missing_chat = ChatId::new("missing");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        let mut newer = chat("newer", 100);
+        newer.unread_count = 2;
+        store.upsert_chat(&newer).unwrap();
+        let older = chat("older", 500);
+        store.upsert_chat(&older).unwrap();
+
+        let mut connected = call_record("call-newer", "newer", 300);
+        connected.outcome = CallOutcome::Connected;
+        connected.duration_secs = Some(160);
+        store.upsert_call_log(&connected).unwrap();
+
+        let mut old = call_record("call-older", "older", 200);
+        old.outcome = CallOutcome::Missed;
+        old.is_video = false;
+        old.duration_secs = None;
+        old.direction = CallDirection::Outgoing;
+        store.upsert_call_log(&old).unwrap();
+
+        let mut ongoing = call_record("call-ongoing", "newer", 400);
+        ongoing.outcome = CallOutcome::Ongoing;
+        store.upsert_call_log(&ongoing).unwrap();
+
+        let missing = call_record("call-missing", "missing", 600);
+        store.upsert_call_log(&missing).unwrap();
+
+        store
+            .conn()
+            .execute_batch("PRAGMA user_version = 22;")
+            .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    let version: u32 = reopened
+        .conn()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let newer_message = reopened
+        .get_message(&newer_chat, &MessageId::new("call:call-newer"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        newer_message.kind,
+        MessageKind::Call {
+            call_id: Some("call-newer".into()),
+            is_video: true,
+            is_group: false,
+            outcome: CallOutcome::Connected,
+            duration_secs: Some(160),
+        }
+    );
+    assert_eq!(newer_message.receipt, ReceiptState::Read);
+    let newer_summary = reopened.get_chat(&newer_chat).unwrap().unwrap();
+    assert_eq!(newer_summary.last_message_ts, 300);
+    assert_eq!(newer_summary.last_message_preview, "Video call · 2m 40s");
+    assert_eq!(newer_summary.last_media, Some(MediaPreview::VideoCall));
+    assert!(!newer_summary.last_message_outgoing);
+    assert_eq!(newer_summary.unread_count, 2);
+
+    let older_message = reopened
+        .get_message(&older_chat, &MessageId::new("call:call-older"))
+        .unwrap()
+        .unwrap();
+    assert!(older_message.outgoing);
+    assert_eq!(older_message.sender_name, "You");
+    assert_eq!(older_message.receipt, ReceiptState::Sent);
+    assert!(matches!(
+        older_message.kind,
+        MessageKind::Call {
+            outcome: CallOutcome::Missed,
+            ..
+        }
+    ));
+    let older_summary = reopened.get_chat(&older_chat).unwrap().unwrap();
+    assert_eq!(older_summary.last_message_ts, 500);
+    assert_eq!(older_summary.last_message_preview, "hi");
+    assert!(
+        reopened
+            .get_message(&newer_chat, &MessageId::new("call:call-ongoing"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        reopened
+            .get_message(&missing_chat, &MessageId::new("call:call-missing"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(reopened.get_chat(&missing_chat).unwrap().is_none());
+    reopened
+        .conn()
+        .execute_batch("PRAGMA user_version = 22;")
+        .unwrap();
+    drop(reopened);
+    let rerun = SqliteChatStore::open(&path).unwrap();
+    let count: i64 = rerun
+        .conn()
+        .query_row("SELECT count(*) FROM messages", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
+    drop(rerun);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

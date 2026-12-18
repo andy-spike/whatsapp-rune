@@ -318,10 +318,18 @@ pub fn prepare_history_entries(
                     view_once: false,
                 }
             }
-            None => Content::Ignore,
+            None => stub_content(entry.message_stub_type),
         };
         match content {
-            Content::Message { kind, view_once } => {
+            Content::Message {
+                mut kind,
+                view_once,
+            } => {
+                if group
+                    && let MessageKind::Call { is_group, .. } = &mut kind
+                {
+                    *is_group = true;
+                }
                 let entry_ts = entry
                     .message_timestamp
                     .and_then(normalize_secs)
@@ -488,6 +496,63 @@ pub fn prepare_history_entries(
         existing_updates,
         secrets,
     })
+}
+
+fn stub_content(stub: Option<wa::web_message_info::StubType>) -> Content {
+    use wa::web_message_info::StubType;
+    let (kind, view_once) = match stub {
+        Some(StubType::CALL_MISSED_VOICE) => (
+            MessageKind::Call {
+                call_id: None,
+                is_video: false,
+                is_group: false,
+                outcome: CallOutcome::Missed,
+                duration_secs: None,
+            },
+            false,
+        ),
+        Some(StubType::CALL_MISSED_VIDEO) => (
+            MessageKind::Call {
+                call_id: None,
+                is_video: true,
+                is_group: false,
+                outcome: CallOutcome::Missed,
+                duration_secs: None,
+            },
+            false,
+        ),
+        Some(StubType::CALL_MISSED_GROUP_VOICE) => (
+            MessageKind::Call {
+                call_id: None,
+                is_video: false,
+                is_group: true,
+                outcome: CallOutcome::Missed,
+                duration_secs: None,
+            },
+            false,
+        ),
+        Some(StubType::CALL_MISSED_GROUP_VIDEO) => (
+            MessageKind::Call {
+                call_id: None,
+                is_video: true,
+                is_group: true,
+                outcome: CallOutcome::Missed,
+                duration_secs: None,
+            },
+            false,
+        ),
+        Some(StubType::SCHEDULED_CALL_START_MESSAGE) => {
+            (MessageKind::System("Scheduled call started".to_owned()), false)
+        }
+        Some(StubType::LINKED_GROUP_CALL_START) => {
+            (MessageKind::System("Group call started".to_owned()), false)
+        }
+        Some(StubType::SCHEDULED_CALL_CANCEL) => {
+            (MessageKind::System("Scheduled call canceled".to_owned()), false)
+        }
+        _ => return Content::Ignore,
+    };
+    Content::Message { kind, view_once }
 }
 
 pub fn apply_history_reactions(

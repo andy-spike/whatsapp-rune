@@ -684,3 +684,92 @@ fn reads_message_secret_only_when_thirty_two_bytes() {
     bad.message_context_info = MessageField::some(context);
     assert_eq!(message_secret(&bad), None);
 }
+
+#[test]
+fn parses_call_log_messages_and_formats_durations() {
+    use wa::message::call_log_message::CallOutcome as ProtoOutcome;
+    let build = |outcome: Option<ProtoOutcome>,
+                 is_video: bool,
+                 duration_secs: Option<i64>,
+                 participants: usize| {
+        let mut log = wa::message::CallLogMessage::default();
+        log.is_video = Some(is_video);
+        log.call_outcome = outcome;
+        log.duration_secs = duration_secs;
+        log.participants = (0..participants)
+            .map(|index| {
+                let mut participant = wa::message::call_log_message::CallParticipant::default();
+                participant.jid = Some(format!("1555000{index}@s.whatsapp.net"));
+                participant
+            })
+            .collect();
+        let mut message = wa::Message::default();
+        message.call_log_messsage = MessageField::some(log);
+        message
+    };
+    let kind_of_call = |message: &wa::Message| match classify(message) {
+        Content::Message {
+            kind: kind @ MessageKind::Call { .. },
+            view_once: false,
+        } => kind,
+        other => panic!("expected call message, got {other:?}"),
+    };
+    let connected = kind_of_call(&build(Some(ProtoOutcome::CONNECTED), false, Some(75), 1));
+    assert_eq!(connected, MessageKind::Call {
+        call_id: None,
+        is_video: false,
+        is_group: false,
+        outcome: CallOutcome::Connected,
+        duration_secs: Some(75),
+    });
+    assert_eq!(connected.preview(), "Voice call · 1m 15s");
+    let accepted = kind_of_call(&build(Some(ProtoOutcome::ACCEPTED_ELSEWHERE), true, Some(0), 3));
+    assert_eq!(accepted, MessageKind::Call {
+        call_id: None,
+        is_video: true,
+        is_group: true,
+        outcome: CallOutcome::AcceptedElsewhere,
+        duration_secs: None,
+    });
+    assert_eq!(accepted.preview(), "Group video call · Answered on another device");
+    let missed = kind_of_call(&build(Some(ProtoOutcome::MISSED), false, None, 0));
+    assert_eq!(missed.preview(), "Missed voice call");
+    for (proto, expected) in [
+        (ProtoOutcome::MISSED, CallOutcome::Missed),
+        (ProtoOutcome::SILENCED_BY_DND, CallOutcome::Silenced),
+        (ProtoOutcome::SILENCED_UNKNOWN_CALLER, CallOutcome::Silenced),
+        (ProtoOutcome::FAILED, CallOutcome::Unavailable),
+        (ProtoOutcome::REJECTED, CallOutcome::Declined),
+        (ProtoOutcome::ONGOING, CallOutcome::Ongoing),
+    ] {
+        assert!(matches!(
+            kind_of_call(&build(Some(proto), false, None, 1)),
+            MessageKind::Call { outcome, .. } if outcome == expected
+        ));
+    }
+    assert!(matches!(
+        kind_of_call(&build(None, false, None, 1)),
+        MessageKind::Call { outcome: CallOutcome::Missed, .. }
+    ));
+    let video = kind_of_call(&build(Some(ProtoOutcome::CONNECTED), true, Some(3600), 1));
+    assert_eq!(video.preview(), "Video call · 1h 0m");
+    assert_eq!(
+        kind_of_call(&build(Some(ProtoOutcome::CONNECTED), true, None, 1)).preview(),
+        "Video call"
+    );
+    assert_eq!(
+        kind_of_call(&build(
+            Some(ProtoOutcome::ACCEPTED_ELSEWHERE),
+            false,
+            Some(160),
+            1
+        ))
+        .preview(),
+        "Voice call · 2m 40s"
+    );
+    assert_eq!(crate::domain::format_call_duration(0), "0s");
+    assert_eq!(crate::domain::format_call_duration(45), "45s");
+    assert_eq!(crate::domain::format_call_duration(60), "1m");
+    assert_eq!(crate::domain::format_call_duration(75), "1m 15s");
+    assert_eq!(crate::domain::format_call_duration(3720), "1h 2m");
+}

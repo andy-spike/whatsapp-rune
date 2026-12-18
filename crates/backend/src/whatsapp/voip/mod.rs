@@ -11,7 +11,7 @@ use super::core::{Core, jid_of, now};
 use super::jid;
 use crate::bridge::BackendEvent;
 use crate::domain::{
-    ActiveCallParticipant, ActiveCallState, CallPhaseUi, ChatId, ChatKind, UserId,
+    ActiveCallParticipant, ActiveCallState, CallDirection, CallPhaseUi, ChatId, ChatKind, UserId,
     parse_call_link_token,
 };
 use crate::media::{VoipAudioIo, VoipAudioOpener};
@@ -36,6 +36,8 @@ pub(super) struct ActiveCall {
     pub(super) bridge: Box<dyn VoipAudioIo>,
     pub(super) pump: Option<tokio::task::JoinHandle<()>>,
     pub(super) seq: u64,
+    pub(super) started_at: i64,
+    pub(super) direction: CallDirection,
 }
 
 #[derive(Default)]
@@ -164,6 +166,7 @@ impl VoipManager {
         let Some(active) = active else {
             return;
         };
+        record_finished_call(core, &active, true);
         let ActiveCall {
             handle,
             bridge,
@@ -189,6 +192,7 @@ impl VoipManager {
         let Some(active) = active else {
             return;
         };
+        record_finished_call(core, &active, true);
         let ActiveCall {
             handle,
             bridge,
@@ -261,7 +265,12 @@ impl VoipManager {
                     core.emit(BackendEvent::CallLinkCreated { url, is_video });
                 }
                 Err(error) => {
-                    toast(&core, format!("Couldn't create call link: {error}"), true);
+                    tracing::warn!(%error, "could not create call link");
+                    toast(
+                        &core,
+                        "Couldn't create the call link. Check your connection and try again.",
+                        true,
+                    );
                 }
             }
         });

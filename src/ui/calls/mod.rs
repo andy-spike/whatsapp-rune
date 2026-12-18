@@ -41,23 +41,4 @@ static VIDEO_ICON: Icon = Icon {
     body: r#"<rect x="2" y="4" width="8.5" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 7.2 14 5.2v5.6l-3.5-2Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>"#,
 };
 
-pub fn format_call_duration(secs: u32) -> String {
-    let hours = secs / 3600;
-    let minutes = (secs % 3600) / 60;
-    let seconds = secs % 60;
-    if hours > 0 {
-        if minutes > 0 {
-            format!("{hours}h {minutes}m")
-        } else {
-            format!("{hours}h")
-        }
-    } else if minutes > 0 {
-        if seconds > 0 {
-            format!("{minutes}m {seconds}s")
-        } else {
-            format!("{minutes}m")
-        }
-    } else {
-        format!("{seconds}s")
-    }
-}
+pub use crate::domain::format_call_duration;

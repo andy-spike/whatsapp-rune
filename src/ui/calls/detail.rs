@@ -39,7 +39,7 @@ pub(super) fn call_detail(
     let avatar_id = record.chat_target();
     let outcome_color = match record.outcome {
         CallOutcome::Missed => t.danger,
-        CallOutcome::Connected => t.accent,
+        CallOutcome::Connected | CallOutcome::AcceptedElsewhere => t.accent,
         _ => t.text_secondary,
     };
     let direction_label = match record.direction {

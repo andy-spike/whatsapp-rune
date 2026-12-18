@@ -12,7 +12,7 @@ use crate::ui::typo;
 mod album;
 mod bubbles;
 mod bulk_actions;
-mod cards;
+pub(crate) mod cards;
 mod footer;
 mod header;
 mod reactions;

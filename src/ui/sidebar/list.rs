@@ -429,7 +429,12 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
             );
         }
         if let Some(media) = chat.last_media {
-            bottom = bottom.child(icon(media_glyph(media), 15.0).color(t.text_secondary));
+            let size = if matches!(media, MediaPreview::VoiceCall | MediaPreview::VideoCall) {
+                14.0
+            } else {
+                15.0
+            };
+            bottom = bottom.child(icon(media_glyph(media), size).color(t.text_secondary));
         }
         bottom = bottom.child(
             text(format_chat_preview(s, chat))
@@ -511,6 +516,8 @@ fn media_glyph(media: MediaPreview) -> &'static rune::Icon {
         MediaPreview::Audio => &MUSIC_ICON,
         MediaPreview::Document => &DOCUMENT_ICON,
         MediaPreview::Sticker => &STICKER_ICON,
+        MediaPreview::VoiceCall => &crate::ui::active_call::VOICE_CALL_ICON,
+        MediaPreview::VideoCall => &crate::ui::active_call::VIDEO_CALL_ICON,
     }
 }
 

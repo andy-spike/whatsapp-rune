@@ -439,7 +439,8 @@ pub fn media_message_fields(
         | MessageKind::ContactCard { .. }
         | MessageKind::GroupInvite { .. }
         | MessageKind::System(_)
-        | MessageKind::Unavailable => return None,
+        | MessageKind::Unavailable
+        | MessageKind::Call { .. } => return None,
     }
     Some(message)
 }

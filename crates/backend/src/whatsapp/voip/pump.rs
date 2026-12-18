@@ -45,7 +45,7 @@ pub(super) async fn run_call_pump(
             }
         }
     }
-    finish_call(&inner, &core, seq, Some(end_toast));
+    finish_call(&inner, &core, seq, Some(end_toast), false);
     if !ended {
         let _ = handle.terminate().await;
     }

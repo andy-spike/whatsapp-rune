@@ -11,11 +11,13 @@ pub(super) async fn start_voice_call_task(
     let jid = jid_of(chat.as_str())?;
     let is_group = jid::kind_of(chat.as_str()) == ChatKind::Group;
     let title = chat_title(core, chat);
-    let bridge = audio
-        .open()
-        .map_err(|error| format!("Couldn't start call audio: {error}"))?;
+    let bridge = audio.open().map_err(|error| {
+        tracing::warn!(%error, "could not start call audio");
+        "Couldn't start call audio. Check your microphone and speakers.".to_owned()
+    })?;
     let source = bridge.source();
     let sink = bridge.sink();
+    let started_at = now();
     let started = if is_group {
         client
             .voip()
@@ -47,12 +49,22 @@ pub(super) async fn start_voice_call_task(
                 participants,
                 call_link_url: None,
             };
-            install_active(core, inner, seq, state, handle, bridge);
+            install_active(
+                core,
+                inner,
+                seq,
+                state,
+                handle,
+                bridge,
+                started_at,
+                CallDirection::Outgoing,
+            );
             Ok(())
         }
         Err(error) => {
             bridge.stop();
-            Err(format!("Couldn't start call: {error}"))
+            tracing::warn!(%error, "could not start call");
+            Err("Couldn't start the call. Check your connection and try again.".to_owned())
         }
     }
 }
@@ -69,11 +81,13 @@ pub(super) async fn accept_call_task(
     if call_id.is_empty() {
         return Err("That call is no longer available".to_owned());
     }
-    let bridge = audio
-        .open()
-        .map_err(|error| format!("Couldn't start call audio: {error}"))?;
+    let bridge = audio.open().map_err(|error| {
+        tracing::warn!(%error, "could not start call audio");
+        "Couldn't start call audio. Check your microphone and speakers.".to_owned()
+    })?;
     let source = bridge.source();
     let sink = bridge.sink();
+    let started_at = now();
     let started = {
         let voip = client.voip();
         voip.accept(&incoming)
@@ -101,12 +115,22 @@ pub(super) async fn accept_call_task(
                 participants,
                 call_link_url: None,
             };
-            install_active(core, inner, seq, state, handle, bridge);
+            install_active(
+                core,
+                inner,
+                seq,
+                state,
+                handle,
+                bridge,
+                started_at,
+                CallDirection::Incoming,
+            );
             Ok(())
         }
         Err(error) => {
             bridge.stop();
-            Err(format!("Couldn't answer call: {error}"))
+            tracing::warn!(%error, "could not answer call");
+            Err("Couldn't answer the call.".to_owned())
         }
     }
 }
@@ -120,11 +144,13 @@ pub(super) async fn join_call_link_task(
     seq: u64,
     audio: Arc<dyn VoipAudioOpener>,
 ) -> Result<(), String> {
-    let bridge = audio
-        .open()
-        .map_err(|error| format!("Couldn't start call audio: {error}"))?;
+    let bridge = audio.open().map_err(|error| {
+        tracing::warn!(%error, "could not start call audio");
+        "Couldn't start call audio. Check your microphone and speakers.".to_owned()
+    })?;
     let source = bridge.source();
     let sink = bridge.sink();
+    let started_at = now();
     let started = client
         .voip()
         .call_link(&token, CallLinkMedia::Audio)
@@ -147,16 +173,27 @@ pub(super) async fn join_call_link_task(
                 participants,
                 call_link_url: Some(link_url),
             };
-            install_active(core, inner, seq, state, handle, bridge);
+            install_active(
+                core,
+                inner,
+                seq,
+                state,
+                handle,
+                bridge,
+                started_at,
+                CallDirection::Outgoing,
+            );
             Ok(())
         }
         Err(error) => {
             bridge.stop();
-            Err(format!("Couldn't join call link: {error}"))
+            tracing::warn!(%error, "could not join call link");
+            Err("Couldn't join the call. Check your connection and try again.".to_owned())
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn install_active(
     core: &Arc<Core>,
     inner: &Arc<Mutex<VoipInner>>,
@@ -164,6 +201,8 @@ pub(super) fn install_active(
     state: ActiveCallState,
     handle: CallHandle,
     bridge: Box<dyn VoipAudioIo>,
+    started_at: i64,
+    direction: CallDirection,
 ) {
     let events = handle.take_events();
     let pump_handle = handle.clone();
@@ -186,6 +225,8 @@ pub(super) fn install_active(
             bridge,
             pump: None,
             seq,
+            started_at,
+            direction,
         }));
     }
     core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
@@ -293,6 +334,7 @@ pub(super) fn finish_call(
     core: &Arc<Core>,
     seq: u64,
     toast_message: Option<String>,
+    local_hangup: bool,
 ) {
     let active = {
         let mut guard = lock_voip(inner);
@@ -302,6 +344,7 @@ pub(super) fn finish_call(
     let Some(active) = active else {
         return;
     };
+    record_finished_call(core, &active, local_hangup);
     let ActiveCall { bridge, .. } = active;
     bridge.stop();
     core.emit(BackendEvent::ActiveCallUpdated(None));

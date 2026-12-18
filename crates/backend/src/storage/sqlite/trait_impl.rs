@@ -135,6 +135,15 @@ impl ChatStore for SqliteChatStore {
     fn get_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>> {
         super::messages::get_message(self, chat, id)
     }
+    fn has_nearby_call_message(
+        &self,
+        chat_id: &ChatId,
+        timestamp: i64,
+        is_video: bool,
+        outgoing: bool,
+    ) -> Result<bool> {
+        super::calls::has_nearby_call_message(self, chat_id, timestamp, is_video, outgoing)
+    }
     fn get_messages_by_ids(
         &self,
         chat: &ChatId,

@@ -279,6 +279,7 @@ pub(super) fn apply_body_edit(kind: &mut MessageKind, body: &str) -> bool {
         | MessageKind::ContactCard { .. }
         | MessageKind::GroupInvite { .. }
         | MessageKind::System(_)
-        | MessageKind::Unavailable => false,
+        | MessageKind::Unavailable
+        | MessageKind::Call { .. } => false,
     }
 }

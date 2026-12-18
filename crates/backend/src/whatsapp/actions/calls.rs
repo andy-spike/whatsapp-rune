@@ -145,6 +145,7 @@ pub async fn decline_incoming_call(core: Arc<Core>, client: Option<Arc<Client>>,
         record.duration_secs = None;
         let record = resolved_call_record(&core, record);
         let _ = core.checked(core.store.upsert_call_log(&record));
+        ingest::sync_call_to_chat_message(&core, &record, true);
     }
     core.emit(BackendEvent::IncomingCallEnded {
         call_id: call_id.clone(),

@@ -360,6 +360,20 @@ fn hash_message_kind(kind: &MessageKind, h: &mut impl Hasher) {
             body.hash(h);
         }
         MessageKind::Unavailable => 7u8.hash(h),
+        MessageKind::Call {
+            call_id,
+            is_video,
+            is_group,
+            outcome,
+            duration_secs,
+        } => {
+            13u8.hash(h);
+            call_id.hash(h);
+            is_video.hash(h);
+            is_group.hash(h);
+            outcome.hash(h);
+            duration_secs.hash(h);
+        }
     }
 }
 pub fn own_user_id(msgs: &[MessageItem]) -> Option<UserId> {

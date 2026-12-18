@@ -236,8 +236,10 @@ pub fn call_participants(core: &Core, record: &wa::CallLogRecord) -> Vec<UserId>
 pub fn call_outcome(record: &wa::CallLogRecord) -> CallOutcome {
     use whatsapp_rust::prelude::wa::call_log_record::CallResult as ProtoResult;
     let result = record.call_result;
-    if result == Some(ProtoResult::CONNECTED) || result == Some(ProtoResult::ACCEPTEDELSEWHERE) {
+    if result == Some(ProtoResult::CONNECTED) {
         CallOutcome::Connected
+    } else if result == Some(ProtoResult::ACCEPTEDELSEWHERE) {
+        CallOutcome::AcceptedElsewhere
     } else if result == Some(ProtoResult::MISSED) || result == Some(ProtoResult::ABANDONED) {
         CallOutcome::Missed
     } else if result == Some(ProtoResult::REJECTED) {
@@ -413,6 +415,98 @@ pub fn refresh_call_record(core: &Core, record: &mut CallRecord) {
     }
 }
 
+pub fn sync_call_to_chat_message(core: &Core, record: &CallRecord, allow_create_chat: bool) {
+    if record.outcome == CallOutcome::Ongoing || record.call_id.trim().is_empty() {
+        return;
+    }
+    let chat = core.resolve_merged(&record.chat_target());
+    if chat.as_str().is_empty() || !jid::parse(chat.as_str()).is_some_and(|parsed| jid::is_chat(&parsed))
+    {
+        return;
+    }
+    if !allow_create_chat && core.get_chat(&chat).is_none() {
+        return;
+    }
+    let id = MessageId::new(format!("call:{}", record.call_id));
+    let outgoing = record.direction == CallDirection::Outgoing;
+    let mut outcome = record.outcome;
+    let incoming_duration = record.duration_secs.filter(|&duration| duration > 0);
+    let mut duration_secs = incoming_duration;
+    if let Some(existing) = core.get_message(&chat, &id) {
+        if let MessageKind::Call {
+            outcome: existing_outcome,
+            duration_secs: existing_duration,
+            ..
+        } = existing.kind
+        {
+            if existing_outcome == CallOutcome::AcceptedElsewhere
+                && outcome == CallOutcome::Connected
+            {
+                outcome = CallOutcome::AcceptedElsewhere;
+            }
+            if existing_outcome == CallOutcome::RejectedElsewhere
+                && outcome == CallOutcome::Declined
+            {
+                outcome = CallOutcome::RejectedElsewhere;
+            }
+            duration_secs = incoming_duration.or(existing_duration);
+        }
+    } else if core.checked(core.store.has_nearby_call_message(
+        &chat,
+        record.started_at,
+        record.is_video,
+        outgoing,
+    )) == Some(true)
+    {
+        return;
+    }
+    let item = MessageItem {
+        id,
+        chat_id: chat,
+        sender_id: if outgoing {
+            UserId::new(core.own().id())
+        } else {
+            record.peer_id.clone()
+        },
+        sender_name: if outgoing {
+            "You".to_owned()
+        } else {
+            record.peer_name.clone()
+        },
+        outgoing,
+        timestamp: record.started_at,
+        kind: MessageKind::Call {
+            call_id: Some(record.call_id.clone()),
+            is_video: record.is_video,
+            is_group: record.is_group,
+            outcome,
+            duration_secs,
+        },
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: if outgoing {
+            ReceiptState::Sent
+        } else {
+            ReceiptState::Read
+        },
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        link_preview: None,
+    };
+    let _ = core.insert_message_with_chat(item, None, false, |summary, saved| {
+        if saved.timestamp >= summary.last_message_ts {
+            set_last(summary, saved);
+        }
+    });
+}
+
 pub fn call_log_sync(core: &Core, update: &CallLogSync) -> Vec<Signal> {
     let creator = UserId::new(core.canonical(&update.call_creator_jid, None));
     let fallback_ts = update.timestamp.as_secs();
@@ -425,6 +519,7 @@ pub fn call_log_sync(core: &Core, update: &CallLogSync) -> Vec<Signal> {
         &update.record,
     ) {
         let _ = core.checked(core.store.upsert_call_log(&record));
+        sync_call_to_chat_message(core, &record, true);
     }
     super::actions::load_call_logs(core);
     Vec::new()
@@ -458,6 +553,7 @@ pub fn call_log_history(core: &Core, history: &CallLogHistory) -> Vec<Signal> {
         )
     {
         let _ = core.checked(core.store.upsert_call_log(&record));
+        sync_call_to_chat_message(core, &record, false);
     }
     super::actions::load_call_logs(core);
     Vec::new()

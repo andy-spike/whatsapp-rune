@@ -100,8 +100,8 @@ fn terminate_incoming_call(
 ) -> Vec<Signal> {
     let ringing = core.take_incoming_call(call_id);
     let (outcome, end_reason) = match reason {
-        Some("accepted_elsewhere") => (CallOutcome::Connected, "accepted_elsewhere"),
-        Some("rejected_elsewhere") => (CallOutcome::Declined, "rejected_elsewhere"),
+        Some("accepted_elsewhere") => (CallOutcome::AcceptedElsewhere, "accepted_elsewhere"),
+        Some("rejected_elsewhere") => (CallOutcome::RejectedElsewhere, "rejected_elsewhere"),
         Some("cancelled") => (CallOutcome::Cancelled, "cancelled"),
         _ => (CallOutcome::Missed, "missed"),
     };
@@ -147,7 +147,10 @@ fn terminate_incoming_call(
     }
     refresh_call_record(core, &mut record);
     record.outcome = outcome;
-    if outcome == CallOutcome::Connected {
+    if matches!(
+        outcome,
+        CallOutcome::Connected | CallOutcome::AcceptedElsewhere
+    ) {
         if let Some(duration) = duration {
             record.duration_secs = Some(duration);
         }
@@ -155,6 +158,7 @@ fn terminate_incoming_call(
         record.duration_secs = None;
     }
     let _ = core.checked(core.store.upsert_call_log(&record));
+    sync_call_to_chat_message(core, &record, true);
     core.emit(BackendEvent::IncomingCallEnded {
         call_id: call_id.to_owned(),
         reason: end_reason.to_owned(),
@@ -181,6 +185,7 @@ fn reject_incoming_call(core: &Core, call_id: &str, reason: Option<&str>) -> Vec
         record.duration_secs = None;
         refresh_call_record(core, &mut record);
         let _ = core.checked(core.store.upsert_call_log(&record));
+        sync_call_to_chat_message(core, &record, true);
     }
     core.emit(BackendEvent::IncomingCallEnded {
         call_id: call_id.to_owned(),
@@ -218,6 +223,7 @@ pub fn missed_call_event(core: &Core, missed: &MissedCall) -> Vec<Signal> {
     record.outcome = CallOutcome::Missed;
     record.duration_secs = None;
     let _ = core.checked(core.store.upsert_call_log(&record));
+    sync_call_to_chat_message(core, &record, true);
     core.emit(BackendEvent::IncomingCallEnded {
         call_id: missed.call_id.clone(),
         reason: "missed".to_owned(),
@@ -246,9 +252,9 @@ pub fn call_ended_elsewhere_event(core: &Core, ended: &CallEndedElsewhere) -> Ve
         .unwrap_or_else(|| UserId::new(core.canonical(&ended.from, None)));
     let accepted = ended.outcome == ElsewhereOutcome::Accepted;
     let outcome = if accepted {
-        CallOutcome::Connected
+        CallOutcome::AcceptedElsewhere
     } else {
-        CallOutcome::Declined
+        CallOutcome::RejectedElsewhere
     };
     let reason = if accepted {
         "accepted_elsewhere"
@@ -274,10 +280,11 @@ pub fn call_ended_elsewhere_event(core: &Core, ended: &CallEndedElsewhere) -> Ve
     }
     refresh_call_record(core, &mut record);
     record.outcome = outcome;
-    if outcome == CallOutcome::Declined {
+    if !accepted {
         record.duration_secs = None;
     }
     let _ = core.checked(core.store.upsert_call_log(&record));
+    sync_call_to_chat_message(core, &record, true);
     core.emit(BackendEvent::IncomingCallEnded {
         call_id: ended.call_id.clone(),
         reason: reason.to_owned(),

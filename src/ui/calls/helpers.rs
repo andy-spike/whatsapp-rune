@@ -261,8 +261,10 @@ pub(super) fn call_status_label(record: &CallRecord) -> String {
 pub(super) fn call_status_color(t: &WhatsAppTheme, record: &CallRecord) -> Color {
     if record.outcome == CallOutcome::Missed {
         t.danger
-    } else if record.outcome == CallOutcome::Connected
-        || record.direction == CallDirection::Outgoing
+    } else if matches!(
+        record.outcome,
+        CallOutcome::Connected | CallOutcome::AcceptedElsewhere
+    ) || record.direction == CallDirection::Outgoing
     {
         t.accent
     } else {

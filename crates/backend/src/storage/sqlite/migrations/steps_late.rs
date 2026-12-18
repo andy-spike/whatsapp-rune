@@ -1,5 +1,9 @@
 use rusqlite::Transaction;
 
+use crate::domain::{
+    CallDirection, CallOutcome, ChatId, MediaPreview, MessageId, MessageItem, MessageKind,
+    ReceiptState, UserId, last_sender_of,
+};
 use crate::storage::Result;
 
 pub(super) fn migrate_v10_to_v11(tx: &Transaction<'_>) -> Result<()> {
@@ -228,6 +232,138 @@ pub(super) fn migrate_v21_to_v22(tx: &Transaction<'_>) -> Result<()> {
              ON messages (timestamp DESC, id DESC)
              WHERE deleted = 0;",
     )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v22_to_v23(tx: &Transaction<'_>) -> Result<()> {
+    let rows = {
+        let mut stmt = tx.prepare(
+            "SELECT c.call_id, COALESCE(NULLIF(c.chat_id, ''), c.peer_id), c.peer_id, c.peer_name,
+                    c.direction, c.is_video, c.is_group, c.outcome, c.started_at, c.duration_secs
+             FROM call_logs c
+             JOIN chats ch ON ch.id = COALESCE(NULLIF(c.chat_id, ''), c.peer_id)
+             WHERE c.outcome != 'ongoing'
+             ORDER BY c.started_at ASC, c.call_id ASC",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)? != 0,
+                row.get::<_, i64>(6)? != 0,
+                row.get::<_, String>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, Option<i64>>(9)?,
+            ));
+        }
+        out
+    };
+    for (
+        call_id,
+        chat_id,
+        peer_id,
+        peer_name,
+        direction,
+        is_video,
+        is_group,
+        outcome,
+        started_at,
+        duration_secs,
+    ) in rows
+    {
+        let outgoing = CallDirection::parse(&direction) == Some(CallDirection::Outgoing);
+        let duration_secs = duration_secs.and_then(|value| u32::try_from(value).ok());
+        let message = MessageItem {
+            id: MessageId::new(format!("call:{call_id}")),
+            chat_id: ChatId::new(chat_id),
+            sender_id: UserId::new(if outgoing { String::new() } else { peer_id }),
+            sender_name: if outgoing {
+                "You".to_owned()
+            } else {
+                peer_name
+            },
+            outgoing,
+            timestamp: started_at,
+            kind: MessageKind::Call {
+                call_id: Some(call_id),
+                is_video,
+                is_group,
+                outcome: CallOutcome::parse(&outcome).unwrap_or(CallOutcome::Missed),
+                duration_secs,
+            },
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: if outgoing {
+                ReceiptState::Sent
+            } else {
+                ReceiptState::Read
+            },
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+            mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            link_preview: None,
+        };
+        let kind_json = serde_json::to_string(&message.kind)?;
+        let receipt_json = serde_json::to_string(&message.receipt)?;
+        let inserted = tx.execute(
+            "INSERT OR IGNORE INTO messages
+                 (chat_id, id, timestamp, sender_id, sender_name, outgoing, kind_json, reply_json,
+                  receipt, edited, deleted, starred, forwarded, mentions_json, view_once,
+                  view_once_opened, kept, ephemeral_expiration, link_preview_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, 0, 0, 0, 0, NULL, 0, 0, 0, 0, NULL)",
+            rusqlite::params![
+                message.chat_id.0,
+                message.id.0,
+                message.timestamp,
+                message.sender_id.0,
+                message.sender_name,
+                message.outgoing,
+                kind_json,
+                receipt_json,
+            ],
+        )?;
+        if inserted == 0 {
+            continue;
+        }
+        let preview = message.kind.preview();
+        let last_sender = last_sender_of(&message);
+        let last_media = MediaPreview::of(&message).map(MediaPreview::as_str);
+        let last_receipt = message
+            .outgoing
+            .then(|| serde_json::to_string(&message.receipt))
+            .transpose()?;
+        tx.execute(
+            "UPDATE chats
+             SET last_message_preview = ?2,
+                 last_message_ts = ?3,
+                 last_message_outgoing = ?4,
+                 last_receipt = ?5,
+                 last_sender = ?6,
+                 last_media = ?7,
+                 last_mentions_json = NULL
+             WHERE id = ?1 AND last_message_ts < ?3",
+            rusqlite::params![
+                message.chat_id.0,
+                preview,
+                message.timestamp,
+                message.outgoing,
+                last_receipt,
+                last_sender,
+                last_media,
+            ],
+        )?;
+    }
     Ok(())
 }
 

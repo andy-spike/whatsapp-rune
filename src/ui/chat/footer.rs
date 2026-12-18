@@ -64,7 +64,7 @@ pub(super) fn footer(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem) -> El
             .font(META)
             .color(t.bubble_meta),
     );
-    if msg.outgoing && !msg.deleted {
+    if msg.outgoing && !msg.deleted && !matches!(msg.kind, MessageKind::Call { .. }) {
         f = f.child(receipt(t, msg));
     }
     f

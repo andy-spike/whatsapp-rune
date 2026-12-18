@@ -617,6 +617,107 @@ fn offer_with_caller_pn_learns_lid_and_unknown_lid_never_shows_digits() {
 }
 
 #[test]
+fn offer_with_caller_username_falls_back_to_at_handle() {
+    use whatsapp_rust::types::call::{CallAction, IncomingCall};
+    const LID: &str = "100000000000001@lid";
+    let rig = Rig::new();
+    rig.events();
+    let ts = 1_700_060_000;
+    let from = jid::parse(LID).unwrap();
+    let incoming = IncomingCall::builder()
+        .from(from.clone())
+        .stanza_id("stanza-username".to_owned())
+        .maybe_notify(None)
+        .maybe_caller_username(Some("alice".to_owned()))
+        .maybe_timestamp(whatsapp_rust::Timestamp::from_secs(ts))
+        .offline(false)
+        .action(CallAction::Offer {
+            call_id: "username-offer".to_owned(),
+            call_creator: from,
+            caller_pn: None,
+            caller_country_code: None,
+            device_class: None,
+            joinable: false,
+            is_video: false,
+            audio: Vec::new(),
+            group_jid: None,
+        })
+        .build();
+    ingest::handle(&rig.core, &Event::IncomingCall(Box::new(incoming)));
+    let events = rig.events();
+    let alert = events
+        .iter()
+        .find_map(|event| match event {
+            BackendEvent::IncomingCallRinging(alert) => Some(alert),
+            _ => None,
+        })
+        .expect("ringing alert");
+    assert_eq!(alert.caller, UserId::new(LID));
+    assert_eq!(alert.caller_name, "@alice");
+    let stored = rig
+        .store
+        .get_call_log("username-offer")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.peer_id, UserId::new(LID));
+    assert_eq!(stored.peer_name, "@alice");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Notify(payload)
+            if payload.title == "@alice" && !payload.title.contains("100000000000001")
+    )));
+}
+
+#[test]
+fn group_offer_from_group_jid_learns_creator_lid_and_resolves_caller() {
+    use whatsapp_rust::types::call::{CallAction, IncomingCall};
+    const LID: &str = "123456789012345@lid";
+    let rig = Rig::new();
+    rig.core.update_contact(ANA, Some("Ana Lovelace"), None);
+    rig.events();
+    let ts = 1_700_061_000;
+    let group = jid::parse(GROUP).unwrap();
+    let creator = jid::parse(LID).unwrap();
+    let incoming = IncomingCall::builder()
+        .from(group.clone())
+        .stanza_id("stanza-group".to_owned())
+        .maybe_notify(None)
+        .maybe_caller_username(None)
+        .maybe_timestamp(whatsapp_rust::Timestamp::from_secs(ts))
+        .offline(false)
+        .action(CallAction::Offer {
+            call_id: "group-offer".to_owned(),
+            call_creator: creator,
+            caller_pn: Some(jid::parse(ANA).unwrap()),
+            caller_country_code: None,
+            device_class: None,
+            joinable: false,
+            is_video: false,
+            audio: Vec::new(),
+            group_jid: Some(group),
+        })
+        .build();
+    ingest::handle(&rig.core, &Event::IncomingCall(Box::new(incoming)));
+    assert_eq!(rig.core.canonical_str(LID), ANA);
+    let events = rig.events();
+    let alert = events
+        .iter()
+        .find_map(|event| match event {
+            BackendEvent::IncomingCallRinging(alert) => Some(alert),
+            _ => None,
+        })
+        .expect("ringing alert");
+    assert_eq!(alert.caller, UserId::new(ANA));
+    assert_eq!(alert.caller_name, "Ana Lovelace");
+    assert!(alert.is_group);
+    assert_eq!(alert.group_jid, Some(ChatId::new(GROUP)));
+    let stored = rig.store.get_call_log("group-offer").unwrap().unwrap();
+    assert_eq!(stored.peer_id, UserId::new(ANA));
+    assert_eq!(stored.chat_id, Some(ChatId::new(GROUP)));
+    assert!(stored.is_group);
+}
+
+#[test]
 fn take_all_incoming_calls_drains_pending_calls() {
     let rig = Rig::new();
     rig.core.update_contact(ANA, Some("Ana Lovelace"), None);

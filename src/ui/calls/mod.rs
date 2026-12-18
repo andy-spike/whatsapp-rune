@@ -4,7 +4,7 @@ use rune::{Color, Cursor, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, ScrollBar};
 
 use crate::bridge::UiCommand;
-use crate::domain::{CallDirection, CallOutcome, CallRecord, UserId};
+use crate::domain::{CallDirection, CallOutcome, CallRecord, ChatId, UserId};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{format_date_divider, format_time, now_ts, phone_display};
 use crate::ui::state::{AppUiState, CallEvent, CallFilter};
@@ -18,6 +18,7 @@ mod sidebar;
 
 use helpers::*;
 
+pub(crate) use helpers::format_call_notification;
 pub use detail::call_detail_view;
 pub use overlays::incoming_call_overlay;
 pub use sidebar::calls_sidebar_view;

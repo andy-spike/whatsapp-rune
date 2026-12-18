@@ -28,10 +28,15 @@ pub(super) async fn learn_identities(core: &Core, client: &Client, event: &Event
     }
     if let Event::IncomingCall(call) = event
         && let whatsapp_rust::types::call::CallAction::Offer {
-            caller_pn: Some(pn), ..
+            caller_pn: Some(pn),
+            call_creator,
+            ..
         } = &call.action
     {
         core.learn(&call.from, pn);
+        if call_creator.is_lid() && call_creator != &call.from {
+            core.learn(call_creator, pn);
+        }
     }
     for address in event_addresses(event) {
         learn_lid(core, client, address).await;

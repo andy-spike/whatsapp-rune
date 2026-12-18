@@ -28,7 +28,12 @@ pub fn incoming_meta(core: &Core, incoming: &IncomingCall) -> IncomingMeta {
         } => (None, *is_video, None, *is_group),
         _ => (None, false, None, false),
     };
-    let caller = UserId::new(core.canonical(&incoming.from, caller_alt.as_ref()));
+    let caller_jid = if incoming.from.is_group() && !incoming.action.call_creator().is_group() {
+        incoming.action.call_creator()
+    } else {
+        &incoming.from
+    };
+    let caller = UserId::new(core.canonical(caller_jid, caller_alt.as_ref()));
     let group_jid = action_group
         .or_else(|| {
             incoming
@@ -43,7 +48,27 @@ pub fn incoming_meta(core: &Core, incoming: &IncomingCall) -> IncomingMeta {
         .map(|ts| normalize_call_secs(ts.as_secs()))
         .filter(|&ts| ts > 0)
         .unwrap_or_else(now);
-    let caller_name = incoming_caller_name(core, &caller, incoming.notify.as_deref());
+    let notify_or_username = incoming
+        .notify
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            incoming
+                .caller_username
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(|value| {
+                    if value.starts_with('@') {
+                        value.to_owned()
+                    } else {
+                        format!("@{value}")
+                    }
+                })
+        });
+    let caller_name = incoming_caller_name(core, &caller, notify_or_username.as_deref());
     let caller_avatar = caller_avatar_path(core, &caller);
     IncomingMeta {
         caller,
@@ -363,6 +388,14 @@ pub fn call_notification_body(is_group: bool, is_video: bool, missed: bool) -> S
     }
 }
 
+fn is_placeholder_call_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("unknown")
+        || trimmed.eq_ignore_ascii_case("unknown caller")
+        || trimmed.eq_ignore_ascii_case("group call")
+}
+
 pub fn refresh_call_record(core: &Core, record: &mut CallRecord) {
     let peer_name = call_display_name(
         core,
@@ -370,7 +403,9 @@ pub fn refresh_call_record(core: &Core, record: &mut CallRecord) {
         record.chat_id.as_ref(),
         &record.peer_id,
     );
-    if !peer_name.trim().is_empty() {
+    if !peer_name.trim().is_empty()
+        && (!is_placeholder_call_name(&peer_name) || is_placeholder_call_name(&record.peer_name))
+    {
         record.peer_name = peer_name;
     }
     if record.participants.is_empty() && !record.peer_id.as_str().is_empty() {

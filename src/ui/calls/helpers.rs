@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::domain::NotificationPayload;
+
 pub(super) struct CallerIdentity {
     pub primary: String,
     pub secondary: Option<String>,
@@ -73,6 +75,18 @@ fn prefixed_push_name(name: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| format!("~ {trimmed}"))
 }
 
+fn phone_from_label(label: &str) -> Option<String> {
+    let trimmed = label.trim();
+    if !trimmed.starts_with('+') {
+        return None;
+    }
+    let digits: String = trimmed.chars().filter(char::is_ascii_digit).collect();
+    let phone_chars = trimmed
+        .chars()
+        .all(|ch| ch.is_ascii_digit() || matches!(ch, '+' | ' ' | '-' | '(' | ')' | '.'));
+    (phone_chars && (7..=15).contains(&digits.len())).then(|| phone_display(&format!("+{digits}")))
+}
+
 pub(super) fn formatted_phone_of(s: &AppUiState, user: &UserId) -> Option<String> {
     if let Some(local) = user.as_str().strip_suffix("@s.whatsapp.net")
         && !local.is_empty()
@@ -104,7 +118,7 @@ pub(super) fn resolve_caller_identity(
     }
     let jid = user.as_str();
     let contact = s.contacts.items.get(user);
-    let phone = formatted_phone_of(s, user);
+    let phone = formatted_phone_of(s, user).or_else(|| phone_from_label(fallback_name));
     if let Some(saved_name) = contact
         .and_then(|contact| contact.name.as_deref())
         .map(str::trim)
@@ -263,4 +277,47 @@ pub(super) fn call_type_label(record: &CallRecord) -> &'static str {
         (false, true) => "Video call",
         (false, false) => "Voice call",
     }
+}
+
+pub(crate) fn format_call_notification(
+    s: &AppUiState,
+    payload: &NotificationPayload,
+) -> NotificationPayload {
+    let mut out = payload.clone();
+    if payload.chat_id.as_str().ends_with("@g.us") {
+        let chat_id = &payload.chat_id;
+        let resolved = s
+            .groups
+            .group_info
+            .get(chat_id)
+            .map(|info| info.subject.trim())
+            .filter(|subject| {
+                !subject.is_empty() && !is_raw_lid_label(chat_id.as_str(), subject)
+            })
+            .map(phone_display)
+            .or_else(|| {
+                s.chat_by_id(chat_id)
+                    .map(|chat| chat.title.trim())
+                    .filter(|title| {
+                        !is_unknown_label(title)
+                            && !is_raw_lid_label(chat_id.as_str(), title)
+                    })
+                    .map(phone_display)
+            })
+            .or_else(|| {
+                let title = payload.title.trim();
+                (!is_unknown_label(title) && !is_raw_lid_label(chat_id.as_str(), title))
+                    .then(|| phone_display(title))
+            })
+            .unwrap_or_else(|| "Group call".to_owned());
+        out.title = resolved;
+    } else {
+        let user = UserId::new(payload.chat_id.as_str());
+        let identity = resolve_caller_identity(s, &user, &payload.title, "Unknown caller");
+        out.title = match (identity.is_saved, identity.secondary) {
+            (false, Some(phone)) => format!("{} ({phone})", identity.primary),
+            _ => identity.primary,
+        };
+    }
+    out
 }

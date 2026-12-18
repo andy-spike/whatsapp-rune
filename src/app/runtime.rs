@@ -107,8 +107,15 @@ impl DesktopRuntime {
                             && s.runtime.window.is_visible()
                             && s.chat.timeline.is_at_bottom()
                             && !s.chat.viewing_around.contains(&payload.chat_id);
+                        let formatted = if payload.message_id.as_str().starts_with("call-ringing-")
+                            || payload.message_id.as_str().starts_with("call-missed-")
+                        {
+                            Some(crate::ui::calls::format_call_notification(s, payload))
+                        } else {
+                            None
+                        };
                         n.post(
-                            payload,
+                            formatted.as_ref().unwrap_or(payload),
                             s.chat.active_chat.id(),
                             actively_viewing,
                             &s.settings,

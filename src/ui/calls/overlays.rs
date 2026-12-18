@@ -53,22 +53,30 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
     };
     let scale = 2.0;
     let identity = resolve_caller_identity(s, &alert.caller, &alert.caller_name, "Unknown caller");
-    let avatar_path = alert
-        .caller_avatar
-        .clone()
-        .or_else(|| {
-            s.contacts
-                .items
-                .get(&alert.caller)
-                .and_then(|contact| contact.avatar_path.clone())
-        })
-        .or_else(|| {
-            alert
-                .group_jid
-                .as_ref()
-                .and_then(|group| s.chat_by_id(group))
-                .and_then(|chat| chat.avatar_path.clone())
-        });
+    let avatar_path = if alert.is_group {
+        alert
+            .group_jid
+            .as_ref()
+            .and_then(|group| s.chat_by_id(group))
+            .and_then(|chat| chat.avatar_path.clone())
+            .or_else(|| alert.caller_avatar.clone())
+            .or_else(|| {
+                s.contacts
+                    .items
+                    .get(&alert.caller)
+                    .and_then(|contact| contact.avatar_path.clone())
+            })
+    } else {
+        alert
+            .caller_avatar
+            .clone()
+            .or_else(|| {
+                s.contacts
+                    .items
+                    .get(&alert.caller)
+                    .and_then(|contact| contact.avatar_path.clone())
+            })
+    };
     let group_name = alert
         .group_jid
         .as_ref()
@@ -109,10 +117,19 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
     } else {
         &VOICE_CALL_ICON
     };
+    let avatar_seed = if alert.is_group {
+        alert
+            .group_jid
+            .as_ref()
+            .map(ChatId::as_str)
+            .unwrap_or(alert.caller.as_str())
+    } else {
+        alert.caller.as_str()
+    };
     let avatar = photo_avatar(
         s,
         t,
-        alert.caller.as_str(),
+        avatar_seed,
         &initials,
         avatar_path.as_deref(),
         48.0,

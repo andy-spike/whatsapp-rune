@@ -109,10 +109,13 @@ impl DesktopNotifier {
         window_focused: bool,
         settings: &AppSettings,
     ) -> bool {
+        let message_id = payload.message_id.as_str();
+        if let Some(call_id) = message_id.strip_prefix("call-missed-") {
+            self.clear_call(call_id);
+        }
         if !Self::should_notify(payload, active_chat, window_focused, settings) {
             return false;
         }
-        let message_id = payload.message_id.as_str();
         let id = format!("{}/{}", payload.chat_id, payload.message_id);
         if let Some(call_id) = message_id.strip_prefix("call-ringing-") {
             if let Some(previous) = lock(&self.call_notifications).remove(call_id) {
@@ -127,9 +130,6 @@ impl DesktopNotifier {
             }
             lock(&self.call_notifications).insert(call_id.to_owned(), id);
             return true;
-        }
-        if let Some(call_id) = message_id.strip_prefix("call-missed-") {
-            self.clear_call(call_id);
         }
         let is_call = message_id.starts_with("call-missed-");
         let mut notification = Notification::new(id.clone(), payload.title.clone())

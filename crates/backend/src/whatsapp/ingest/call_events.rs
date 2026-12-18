@@ -6,9 +6,16 @@ pub fn incoming_call_event(core: &Core, incoming: &IncomingCall) -> Vec<Signal> 
         return Vec::new();
     }
     match &incoming.action {
-        CallAction::Offer { caller_pn, .. } => {
+        CallAction::Offer {
+            caller_pn,
+            call_creator,
+            ..
+        } => {
             if let Some(pn) = caller_pn {
                 core.learn(&incoming.from, pn);
+                if call_creator.is_lid() && call_creator != &incoming.from {
+                    core.learn(call_creator, pn);
+                }
             }
             ring_incoming_call(core, incoming, &call_id)
         }

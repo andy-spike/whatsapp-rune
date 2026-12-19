@@ -7,7 +7,9 @@ use rune_kit::{IconButton, IconButtonVariant, glyphs};
 use crate::bridge::UiCommand;
 use crate::domain::{ChatId, ChatSummary, ConnectionState, PresenceState, UserId};
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::{INFO_ICON, format_last_seen, now_ts, phone_display};
+use crate::ui::format::{
+    INFO_ICON, format_jid_phone, format_last_seen, now_ts, phone_display,
+};
 use crate::ui::info_drawer::drawer_commit_motion;
 use crate::ui::sidebar::PIN;
 use crate::ui::state::{AppUiState, InfoDrawerEvent};
@@ -27,7 +29,11 @@ pub(super) fn header(
     scale: f32,
 ) -> El {
     let title = summary.map_or_else(
-        || chat_id.as_str().split('@').next().unwrap_or("").to_owned(),
+        || {
+            format_jid_phone(chat_id.as_str()).unwrap_or_else(|| {
+                chat_id.as_str().split('@').next().unwrap_or("").to_owned()
+            })
+        },
         |c| phone_display(&c.title),
     );
     let initials = summary.map_or_else(|| initials_of(&title), |c| c.initials.clone());
@@ -351,8 +357,18 @@ fn group_subtitle(s: &AppUiState, chat_id: &ChatId) -> String {
         let name = participant
             .name
             .as_deref()
-            .unwrap_or_else(|| participant.id.as_str().split('@').next().unwrap_or(""));
-        out.push_str(name);
+            .map(phone_display)
+            .or_else(|| format_jid_phone(participant.id.as_str()))
+            .unwrap_or_else(|| {
+                participant
+                    .id
+                    .as_str()
+                    .split('@')
+                    .next()
+                    .unwrap_or("")
+                    .to_owned()
+            });
+        out.push_str(&name);
     }
     if count > 5 {
         out.push_str(&format!(", +{} more", count - 5));

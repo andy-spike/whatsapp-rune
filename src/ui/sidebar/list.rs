@@ -462,7 +462,7 @@ fn chat_row(s: &AppUiState, chat: &ChatSummary, t: &WhatsAppTheme, scale: f32, n
     row()
         .key(chat_row_key(chat))
         .role("button")
-        .label(chat.title.clone())
+        .label(phone_display(&chat.title))
         .focusable(true)
         .press_on_return()
         .press_on_down()

@@ -112,7 +112,12 @@ impl DesktopRuntime {
                         {
                             Some(crate::ui::calls::format_call_notification(s, payload))
                         } else {
-                            None
+                            let title = crate::ui::format::phone_display(&payload.title);
+                            (title != payload.title).then(|| {
+                                let mut copy = payload.clone();
+                                copy.title = title;
+                                copy
+                            })
                         };
                         n.post(
                             formatted.as_ref().unwrap_or(payload),

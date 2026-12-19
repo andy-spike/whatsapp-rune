@@ -126,7 +126,7 @@ pub(super) fn comment_row(
     let name = if comment.outgoing {
         "You".to_owned()
     } else {
-        comment.sender_name.clone()
+        crate::ui::format::phone_display(&comment.sender_name)
     };
     row()
         .key(format!("comment-{}", comment.id))

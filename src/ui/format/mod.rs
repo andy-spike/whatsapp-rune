@@ -16,7 +16,7 @@ pub use mentions::{
     MENTION_LINK_PREFIX, MESSAGE_TEXT, MentionLabel, encode_mentions, label_mentions, link_target,
     mention_query, open_link,
 };
-pub use phone::phone_display;
+pub use phone::{format_jid_phone, phone_display};
 pub use render::render_formatted_text;
 pub use time::{
     format_chat_timestamp, format_date_divider, format_duration, format_file_size,

@@ -8,7 +8,7 @@ use rune_kit::{Button, ButtonVariant, Dialog, ScrollBar, TextInput, glyphs};
 
 use crate::domain::{ChatId, ChatKind, ChatSummary, MessageId, SearchHit, SearchMediaFilter};
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::now_ts;
+use crate::ui::format::{now_ts, phone_display};
 use crate::ui::sidebar::{clear_search, short_timestamp, unread_badge};
 use crate::ui::state::AppUiState;
 use crate::ui::typo;
@@ -489,9 +489,10 @@ fn chat_match_row(
 }
 
 fn hit_row(hit: &SearchHit, t: &WhatsAppTheme, now: i64, selected: bool) -> El {
+    let chat_title = phone_display(&hit.chat_title);
     let (outer, inner) = result_shell(
         SearchEntry::Hit(hit.chat_id.clone(), hit.message_id.clone()).key(),
-        format!("{}: {}", hit.chat_title, hit.snippet),
+        format!("{chat_title}: {}", hit.snippet),
         t,
         selected,
     );
@@ -500,7 +501,7 @@ fn hit_row(hit: &SearchHit, t: &WhatsAppTheme, now: i64, selected: bool) -> El {
     let sender = if hit.sender_name.is_empty() {
         String::new()
     } else {
-        format!("{}: ", hit.sender_name)
+        format!("{}: ", phone_display(&hit.sender_name))
     };
     let snippet = format!("{sender}{}", hit.snippet);
     let offset = sender.len();
@@ -529,7 +530,7 @@ fn hit_row(hit: &SearchHit, t: &WhatsAppTheme, now: i64, selected: bool) -> El {
                             .gap(8.0)
                             .center_y()
                             .child(
-                                text(hit.chat_title.clone())
+                                text(chat_title)
                                     .font(typo::ROW_TITLE)
                                     .color(t.text)
                                     .grow(1.0)

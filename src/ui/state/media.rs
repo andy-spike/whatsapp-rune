@@ -26,7 +26,7 @@ impl LightboxState {
         let title = if msg.outgoing {
             Some("You".to_owned())
         } else {
-            (!sender.is_empty()).then(|| sender.to_owned())
+            (!sender.is_empty()).then(|| crate::ui::format::phone_display(sender))
         };
         let subtitle = format!(
             "{} at {}",
@@ -70,7 +70,7 @@ impl VideoLightboxState {
         let title = if msg.outgoing {
             Some("You".to_owned())
         } else {
-            (!sender.is_empty()).then(|| sender.to_owned())
+            (!sender.is_empty()).then(|| crate::ui::format::phone_display(sender))
         };
         let subtitle = format!(
             "{} at {}",

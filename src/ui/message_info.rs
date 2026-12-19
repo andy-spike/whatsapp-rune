@@ -55,7 +55,7 @@ fn receipt_name(s: &AppUiState, entry: &MessageReceiptEntry) -> String {
     let raw = entry.user_id.as_str();
     let user = raw.split('@').next().unwrap_or(raw);
     if raw.ends_with("@s.whatsapp.net") {
-        format!("+{user}")
+        phone_display(&format!("+{user}"))
     } else {
         user.to_owned()
     }

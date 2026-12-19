@@ -12,7 +12,10 @@ pub(super) fn contact_name_for(s: &AppUiState, user: &UserId) -> String {
         .get(user)
         .map(ContactInfo::display_name)
         .or_else(|| s.chat_by_id(&chat_id).map(|chat| chat.title.clone()))
-        .unwrap_or_else(|| user.to_string())
+        .map(|name| phone_display(&name))
+        .unwrap_or_else(|| {
+            format_jid_phone(user.as_str()).unwrap_or_else(|| user.to_string())
+        })
 }
 
 pub(super) fn block_confirm_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {

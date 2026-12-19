@@ -19,5 +19,8 @@ audiopus = { workspace = true }
 ogg = { workspace = true }
 open = { workspace = true }
 
+[dev-dependencies]
+phonenumber = { workspace = true }
+
 [lints]
 workspace = true

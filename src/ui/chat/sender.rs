@@ -38,14 +38,14 @@ pub(super) fn sender_label(s: &AppUiState, msg: &MessageItem) -> SenderLabel {
         .and_then(|c| c.name.as_deref())
         .filter(|n| !n.trim().is_empty())
     {
-        return SenderLabel::Saved(name.to_owned());
+        return SenderLabel::Saved(phone_display(name));
     }
     let phone = phone_of(msg);
     let push_name = contact
         .and_then(|c| c.push_name.as_deref())
         .filter(|n| !n.trim().is_empty())
         .or_else(|| Some(msg.sender_name.as_str()).filter(|n| !looks_like_id(n)))
-        .map(|n| n.trim().to_owned());
+        .map(|n| phone_display(n.trim()));
     match (push_name, phone) {
         (Some(push_name), Some(phone)) => SenderLabel::Unsaved {
             push_name,

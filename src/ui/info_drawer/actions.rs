@@ -247,7 +247,10 @@ pub(super) fn current_contact_name(
         .and_then(|c| c.name.clone())
         .or_else(|| contact.and_then(|c| c.push_name.clone()))
         .or_else(|| s.active_chat_summary().map(|c| c.title.clone()))
-        .unwrap_or_else(|| chat_id.to_string())
+        .map(|name| phone_display(&name))
+        .unwrap_or_else(|| {
+            format_jid_phone(chat_id.as_str()).unwrap_or_else(|| chat_id.to_string())
+        })
 }
 
 pub(super) fn save_contact_name(s: &mut AppUiState, chat_id: &ChatId) {

@@ -5,7 +5,9 @@ use crate::bridge::OutgoingMediaKind;
 use crate::domain::QuotedMessage;
 use crate::theme::WhatsAppTheme;
 use crate::ui::chat::formatted_preview;
-use crate::ui::format::{MentionLabel, label_mentions, phone_display};
+use crate::ui::format::{
+    MentionLabel, format_jid_phone, label_mentions, phone_display,
+};
 use crate::ui::state::{AppUiState, ComposerEvent, PendingAttachment};
 use crate::ui::typo;
 
@@ -336,7 +338,15 @@ fn quote_preview(s: &AppUiState, quote: &QuotedMessage) -> String {
                         .map(|contact| contact.display_name())
                 })
                 .unwrap_or_else(|| {
-                    phone_display(participant.id.as_str().split('@').next().unwrap_or(""))
+                    format_jid_phone(participant.id.as_str()).unwrap_or_else(|| {
+                        participant
+                            .id
+                            .as_str()
+                            .split('@')
+                            .next()
+                            .unwrap_or("")
+                            .to_owned()
+                    })
                 });
             labels.push(MentionLabel {
                 token: token.to_owned(),

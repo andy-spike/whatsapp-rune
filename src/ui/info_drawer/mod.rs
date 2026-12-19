@@ -13,7 +13,9 @@ use crate::domain::{
     MessageItem, MessageKind, UserId,
 };
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::{format_date_divider, format_file_size, now_ts, phone_display};
+use crate::ui::format::{
+    format_date_divider, format_file_size, format_jid_phone, now_ts, phone_display,
+};
 use crate::ui::gallery;
 use crate::ui::group_admin;
 use crate::ui::labels::open_chat_labels;

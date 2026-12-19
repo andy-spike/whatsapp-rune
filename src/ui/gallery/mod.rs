@@ -8,6 +8,7 @@ use crate::domain::{
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{
     DOWNLOAD_ICON, format_date_divider, format_file_size, format_time, now_ts, open_link,
+    phone_display,
 };
 use crate::ui::state::{AppUiState, GalleryTab, LightboxState};
 use crate::ui::typo;
@@ -64,7 +65,7 @@ fn sender_label(message: &MessageItem) -> String {
     if message.outgoing {
         "You".to_owned()
     } else {
-        message.sender_name.trim().to_owned()
+        phone_display(&message.sender_name)
     }
 }
 

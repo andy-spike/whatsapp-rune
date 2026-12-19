@@ -418,7 +418,10 @@ fn group_action_row(
 }
 
 fn phone_row(digits: &str, t: &WhatsAppTheme) -> El {
-    let label = format!("Start chat with +{digits}");
+    let label = format!(
+        "Start chat with {}",
+        phone_display(&format!("+{digits}"))
+    );
     let icon_el = el()
         .size(38.0, 38.0)
         .radius(19.0)

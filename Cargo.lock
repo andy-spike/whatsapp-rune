@@ -4510,7 +4510,6 @@ dependencies = [
  "linkify",
  "ogg",
  "open",
- "phonenumber",
  "qrcode",
  "rune",
  "rune-kit",
@@ -4537,6 +4536,7 @@ dependencies = [
  "image",
  "ogg",
  "open",
+ "phonenumber",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4553,6 +4553,7 @@ name = "whatsapp-rune-domain"
 version = "0.1.0"
 dependencies = [
  "linkify",
+ "phonenumber",
  "serde",
  "sha2",
  "tokio",

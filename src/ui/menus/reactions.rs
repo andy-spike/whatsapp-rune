@@ -159,7 +159,7 @@ fn reaction_display_name(s: &AppUiState, reaction: &Reaction) -> String {
     let raw = reaction.sender_id.as_str();
     let user = raw.split('@').next().unwrap_or(raw);
     if raw.ends_with("@s.whatsapp.net") {
-        format!("+{user}")
+        phone_display(&format!("+{user}"))
     } else {
         user.to_owned()
     }

@@ -4,7 +4,9 @@ use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Scr
 use crate::bridge::UiCommand;
 use crate::domain::{ChatId, MessageId, MessageItem};
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::{format_date_divider, format_time, now_ts, phone_display};
+use crate::ui::format::{
+    format_date_divider, format_jid_phone, format_time, now_ts, phone_display,
+};
 use crate::ui::state::AppUiState;
 use crate::ui::typo;
 
@@ -31,9 +33,16 @@ fn sender_label(msg: &MessageItem) -> String {
     if msg.outgoing {
         "You".to_owned()
     } else if msg.sender_name.trim().is_empty() {
-        phone_display(msg.sender_id.as_str().split('@').next().unwrap_or(""))
+        format_jid_phone(msg.sender_id.as_str()).unwrap_or_else(|| {
+            msg.sender_id
+                .as_str()
+                .split('@')
+                .next()
+                .unwrap_or("")
+                .to_owned()
+        })
     } else {
-        msg.sender_name.clone()
+        phone_display(&msg.sender_name)
     }
 }
 

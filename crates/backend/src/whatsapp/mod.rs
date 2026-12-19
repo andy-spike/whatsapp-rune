@@ -11,6 +11,9 @@ mod worker;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+#[cfg(test)]
+mod tests_phone;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 

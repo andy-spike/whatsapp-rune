@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -40,6 +40,7 @@ impl ExportError {
 struct PlannedAttachment {
     zip_name: String,
     source: PathBuf,
+    omitted_line: String,
 }
 
 struct TempGuard {
@@ -359,6 +360,50 @@ fn write_failed() -> ExportError {
     ExportError::Failed("Couldn't write the export file.".to_owned())
 }
 
+fn rewrite_missing_lines(
+    chat_temp: &Path,
+    target: &Path,
+    missing_lines: &[(String, String)],
+) -> Result<(), ExportError> {
+    let rewrite_temp = temp_path_beside(target);
+    let mut guard = TempGuard {
+        path: rewrite_temp.clone(),
+        armed: true,
+    };
+    let mut output = create_private_file(&rewrite_temp).map_err(create_error)?;
+    let input = File::open(chat_temp).map_err(|_| write_failed())?;
+    let mut reader = BufReader::new(input);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = reader.read_line(&mut line).map_err(|_| write_failed())?;
+        if read == 0 {
+            break;
+        }
+        let replacement = missing_lines
+            .iter()
+            .find(|(name, _)| line.contains(&format!(": {name}")))
+            .map(|(_, omitted)| omitted.as_str());
+        match replacement {
+            Some(omitted) => {
+                output
+                    .write_all(omitted.as_bytes())
+                    .and_then(|()| output.write_all(b"\n"))
+                    .map_err(|_| write_failed())?;
+            }
+            None => output
+                .write_all(line.as_bytes())
+                .map_err(|_| write_failed())?,
+        }
+    }
+    output.flush().map_err(|_| write_failed())?;
+    drop(output);
+    drop(reader);
+    fs::rename(&rewrite_temp, chat_temp).map_err(|_| write_failed())?;
+    guard.armed = false;
+    Ok(())
+}
+
 fn missing_media_line(missing: u64) -> String {
     if missing == 1 {
         "1 media file was missing and not included.".to_owned()
@@ -414,12 +459,11 @@ pub fn export_chat_to_zip(
                 attachment_name(&message, sequence).and_then(|zip_name| {
                     let media = message.kind.media()?;
                     let source = media.local_path.as_ref()?;
-                    source
-                        .is_file()
-                        .then(|| PlannedAttachment {
-                            zip_name,
-                            source: source.clone(),
-                        })
+                    source.is_file().then(|| PlannedAttachment {
+                        zip_name,
+                        source: source.clone(),
+                        omitted_line: message_line(&message, None, &tz),
+                    })
                 })
             } else {
                 None
@@ -457,6 +501,7 @@ pub fn export_chat_to_zip(
     let mut zip = ZipWriter::new(zip_file);
     let mut media_files = 0u64;
     let mut missing_media = 0u64;
+    let mut missing_lines: Vec<(String, String)> = Vec::new();
     for attachment in &planned {
         if cancel() {
             return Err(ExportError::Cancelled);
@@ -465,6 +510,7 @@ pub fn export_chat_to_zip(
             Ok(file) if file.metadata().is_ok_and(|meta| meta.is_file()) => file,
             _ => {
                 missing_media += 1;
+                missing_lines.push((attachment.zip_name.clone(), attachment.omitted_line.clone()));
                 progress_done += 1;
                 on_progress(progress_done, total_work);
                 continue;
@@ -485,6 +531,9 @@ pub fn export_chat_to_zip(
         }
         progress_done += 1;
         on_progress(progress_done, total_work);
+    }
+    if !missing_lines.is_empty() {
+        rewrite_missing_lines(&chat_temp, target, &missing_lines)?;
     }
     {
         let mut footer = OpenOptions::new()

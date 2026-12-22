@@ -543,6 +543,8 @@ fn export_skips_file_vanished_between_passes_and_notes_it() {
     )
     .unwrap();
     assert!(chat_txt.contains("1 media file was missing and not included."));
+    assert!(chat_txt.contains("] Ana: <media omitted>: B"));
+    assert!(!chat_txt.contains("photo-1700000010-2.jpg"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

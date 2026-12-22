@@ -19,6 +19,7 @@ pub(super) fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
         chat_id: ChatId(row.get(0)?),
         id: MessageId(row.get(1)?),
         timestamp: row.get(2)?,
+        seq: row.get(22)?,
         sender_id: UserId(row.get(3)?),
         sender_name: row.get(4)?,
         outgoing: row.get(5)?,
@@ -240,16 +241,22 @@ pub(super) fn older_than(
             conn,
             &format!(
                 "SELECT {MESSAGE_COLUMNS} FROM messages
-                 WHERE chat_id = ?1 AND (timestamp, id) < (?2, ?3) AND {filter}
-                 ORDER BY timestamp DESC, id DESC LIMIT ?4"
+                 WHERE chat_id = ?1 AND (timestamp, seq, id) < (?2, ?3, ?4) AND {filter}
+                 ORDER BY timestamp DESC, seq DESC, id DESC LIMIT ?5"
             ),
-            params![chat.0, cursor.timestamp, cursor.id.0, sql_limit(limit)],
+            params![
+                chat.0,
+                cursor.timestamp,
+                cursor.seq,
+                cursor.id.0,
+                sql_limit(limit)
+            ],
         )?,
         None => query_messages_timeline(
             conn,
             &format!(
                 "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 AND {filter}
-                 ORDER BY timestamp DESC, id DESC LIMIT ?2"
+                 ORDER BY timestamp DESC, seq DESC, id DESC LIMIT ?2"
             ),
             params![chat.0, sql_limit(limit)],
         )?,

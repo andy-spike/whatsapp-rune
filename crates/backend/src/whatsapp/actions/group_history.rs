@@ -34,11 +34,12 @@ pub fn build_group_history_messages(
     chat: &ChatId,
     items: &[MessageItem],
 ) -> Vec<wa::WebMessageInfo> {
-    let mut messages: Vec<wa::WebMessageInfo> = items
-        .iter()
+    let mut sorted: Vec<&MessageItem> = items.iter().collect();
+    sorted.sort_by_key(|m| m.cursor());
+    let mut messages: Vec<wa::WebMessageInfo> = sorted
+        .into_iter()
         .filter_map(|message| history_message_info(chat, message))
         .collect();
-    messages.sort_by_key(|message| message.message_timestamp.unwrap_or(0));
     let excess = messages.len().saturating_sub(GROUP_HISTORY_MESSAGE_LIMIT);
     if excess > 0 {
         messages.drain(..excess);

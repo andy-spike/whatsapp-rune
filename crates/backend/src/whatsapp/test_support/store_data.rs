@@ -14,6 +14,7 @@ pub(crate) struct Data {
     pub(crate) media_sha256: HashMap<Key, Vec<u8>>,
     pub(crate) row_ids: HashMap<Key, i64>,
     pub(crate) next_row_id: i64,
+    pub(crate) next_seq: i64,
     pub(crate) message_secrets: HashMap<Key, Vec<u8>>,
     pub(crate) receipts: HashMap<(ChatId, MessageId, UserId), MessageReceiptEntry>,
     pub(crate) lid_pn: HashMap<String, String>,

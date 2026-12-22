@@ -1,4 +1,4 @@
-use rusqlite::Transaction;
+use rusqlite::{Transaction, params};
 
 use crate::domain::{
     CallDirection, CallOutcome, ChatId, MediaPreview, MessageId, MessageItem, MessageKind,
@@ -289,6 +289,7 @@ pub(super) fn migrate_v22_to_v23(tx: &Transaction<'_>) -> Result<()> {
             },
             outgoing,
             timestamp: started_at,
+            seq: 0,
             kind: MessageKind::Call {
                 call_id: Some(call_id),
                 is_video,
@@ -619,6 +620,106 @@ pub(super) fn migrate_v36_to_v37_global_media_indexes(tx: &Transaction<'_>) -> R
                     OR kind_json LIKE '%http%');
          CREATE INDEX IF NOT EXISTS messages_global_media_size
              ON messages ((COALESCE(CAST(json_extract(kind_json, '$.Image.media.size_bytes') AS INTEGER), CAST(json_extract(kind_json, '$.Video.media.size_bytes') AS INTEGER), CAST(json_extract(kind_json, '$.Document.media.size_bytes') AS INTEGER), 0)) DESC, timestamp DESC, id DESC, chat_id DESC)
+             WHERE deleted = 0 AND view_once = 0
+               AND (kind_json LIKE '{\"Image\"%' OR kind_json LIKE '{\"Video\"%'
+                    OR kind_json LIKE '{\"Document\"%' OR link_preview_json IS NOT NULL
+                    OR kind_json LIKE '%http%');",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v37_to_v38_message_seq(tx: &Transaction<'_>) -> Result<()> {
+    let has_seq: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'seq')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_seq {
+        tx.execute_batch("ALTER TABLE messages ADD COLUMN seq INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    tx.execute("UPDATE messages SET seq = row_id", [])?;
+    let rows: Vec<(i64, String, i64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT row_id, chat_id, timestamp FROM messages ORDER BY row_id ASC",
+        )?;
+        let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+    let mut updates: Vec<(i64, i64)> = Vec::new();
+    let is_boundary = |left: &(i64, String, i64), right: &(i64, String, i64)| {
+        right.0 != left.0.saturating_add(1)
+            || right.1 != left.1
+            || right.2 < left.2
+    };
+    let mut start = 0usize;
+    for end in 1..=rows.len() {
+        let boundary = end == rows.len() || is_boundary(&rows[end - 1], &rows[end]);
+        if !boundary {
+            continue;
+        }
+        let run = &rows[start..end];
+        if run.len() >= 5 {
+            let mut group = 0usize;
+            while group < run.len() {
+                let mut next = group + 1;
+                while next < run.len() && run[next].2 == run[group].2 {
+                    next += 1;
+                }
+                if next - group >= 2 {
+                    for offset in 0..(next - group) {
+                        let row_id = run[group + offset].0;
+                        let seq = run[next - 1 - offset].0;
+                        if seq != row_id {
+                            updates.push((row_id, seq));
+                        }
+                    }
+                }
+                group = next;
+            }
+        }
+        start = end;
+    }
+    if !updates.is_empty() {
+        let mut stmt = tx.prepare_cached("UPDATE messages SET seq = ?2 WHERE row_id = ?1")?;
+        for (row_id, seq) in updates {
+            stmt.execute(params![row_id, seq])?;
+        }
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS message_seq (
+             id    INTEGER PRIMARY KEY CHECK (id = 1),
+             value INTEGER NOT NULL
+         );",
+    )?;
+    tx.execute(
+        "INSERT INTO message_seq (id, value)
+         SELECT 1, COALESCE(MAX(seq), 0) FROM messages
+         WHERE true
+         ON CONFLICT(id) DO UPDATE SET value = MAX(value, excluded.value)",
+        [],
+    )?;
+    tx.execute_batch(
+        "DROP INDEX IF EXISTS messages_page;
+         DROP INDEX IF EXISTS messages_active_ts;
+         DROP INDEX IF EXISTS messages_starred;
+         DROP INDEX IF EXISTS messages_global_media_ts;
+         DROP INDEX IF EXISTS messages_global_media_size;
+         CREATE INDEX IF NOT EXISTS messages_page
+             ON messages (chat_id, timestamp, seq, id);
+         CREATE INDEX IF NOT EXISTS messages_active_ts
+             ON messages (timestamp DESC, seq DESC, id DESC)
+             WHERE deleted = 0;
+         CREATE INDEX IF NOT EXISTS messages_starred
+             ON messages (starred, timestamp DESC, seq DESC, id DESC)
+             WHERE starred = 1;
+         CREATE INDEX IF NOT EXISTS messages_global_media_ts
+             ON messages (timestamp DESC, seq DESC, id DESC, chat_id DESC)
+             WHERE deleted = 0 AND view_once = 0
+               AND (kind_json LIKE '{\"Image\"%' OR kind_json LIKE '{\"Video\"%'
+                    OR kind_json LIKE '{\"Document\"%' OR link_preview_json IS NOT NULL
+                    OR kind_json LIKE '%http%');
+         CREATE INDEX IF NOT EXISTS messages_global_media_size
+             ON messages ((COALESCE(CAST(json_extract(kind_json, '$.Image.media.size_bytes') AS INTEGER), CAST(json_extract(kind_json, '$.Video.media.size_bytes') AS INTEGER), CAST(json_extract(kind_json, '$.Document.media.size_bytes') AS INTEGER), 0)) DESC, timestamp DESC, seq DESC, id DESC, chat_id DESC)
              WHERE deleted = 0 AND view_once = 0
                AND (kind_json LIKE '{\"Image\"%' OR kind_json LIKE '{\"Video\"%'
                     OR kind_json LIKE '{\"Document\"%' OR link_preview_json IS NOT NULL

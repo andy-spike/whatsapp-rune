@@ -21,6 +21,8 @@ pub struct MessageItem {
     pub sender_name: String,
     pub outgoing: bool,
     pub timestamp: i64,
+    #[serde(default)]
+    pub seq: i64,
     pub kind: MessageKind,
     pub reply_to: Option<QuotedMessage>,
     pub reactions: Vec<Reaction>,
@@ -52,6 +54,7 @@ impl MessageItem {
     pub fn cursor(&self) -> MessageCursor {
         MessageCursor {
             timestamp: self.timestamp,
+            seq: self.seq,
             id: self.id.clone(),
         }
     }
@@ -60,6 +63,8 @@ impl MessageItem {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MessageCursor {
     pub timestamp: i64,
+    #[serde(default)]
+    pub seq: i64,
     pub id: MessageId,
 }
 

@@ -53,6 +53,7 @@ pub fn item(chat: &str, id: &str, kind: MessageKind) -> MessageItem {
         sender_name: "Ana".into(),
         outgoing: false,
         timestamp: 1_700_000_123,
+        seq: 0,
         kind,
         reply_to: None,
         reactions: Vec::new(),

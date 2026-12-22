@@ -108,6 +108,7 @@ pub fn starred(s: &mut AppUiState) {
         sender_name: "Ada".into(),
         outgoing: false,
         timestamp: now_ts() - 7 * 3_600,
+        seq: 0,
         kind: text("Don't forget the blueprints for tomorrow's demo"),
         reply_to: None,
         reactions: Vec::new(),
@@ -134,7 +135,7 @@ pub fn starred(s: &mut AppUiState) {
         .filter(|m| m.starred)
         .cloned()
         .collect();
-    starred.sort_by_key(|message| std::cmp::Reverse(message.timestamp));
+    starred.sort_by_key(|m| std::cmp::Reverse(m.cursor()));
     s.starred.phase = StarredPhase::Loaded { chat: None };
     s.starred.messages = starred;
 }
@@ -247,6 +248,7 @@ fn poll_message(chat: &ChatId, id: &str, ts: i64) -> MessageItem {
         sender_name: "Bob".into(),
         outgoing: false,
         timestamp: ts,
+        seq: 0,
         kind: MessageKind::Poll {
             question: "Which release day works best?".into(),
             options: vec![
@@ -370,6 +372,7 @@ fn unsupported_scene(s: &mut AppUiState, dark: bool) {
         sender_name: "Ada".into(),
         outgoing: false,
         timestamp: now_ts() - 1,
+        seq: 0,
         kind: MessageKind::System(
             "This message isn't supported here. Open it on your phone.".into(),
         ),

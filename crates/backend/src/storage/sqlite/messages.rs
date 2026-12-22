@@ -103,10 +103,16 @@ pub(super) fn list_messages_around(
         &conn,
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE chat_id = ?1 AND (timestamp, id) > (?2, ?3) AND {filter}
-             ORDER BY timestamp, id LIMIT ?4"
+             WHERE chat_id = ?1 AND (timestamp, seq, id) > (?2, ?3, ?4) AND {filter}
+             ORDER BY timestamp, seq, id LIMIT ?5"
         ),
-        params![chat.0, cursor.timestamp, cursor.id.0, sql_limit(limit - 1)],
+        params![
+            chat.0,
+            cursor.timestamp,
+            cursor.seq,
+            cursor.id.0,
+            sql_limit(limit - 1)
+        ],
     )?;
     let half = (limit - 1) / 2;
     let take_older = older.len().min(half.max(limit - 1 - newer.len()));

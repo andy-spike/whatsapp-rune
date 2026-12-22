@@ -124,7 +124,7 @@ fn migrate_v21_to_v22_adds_active_timestamp_index_for_filtered_search() {
          FROM messages m
          LEFT JOIN chats c ON c.id = m.chat_id
          WHERE m.deleted = 0 AND m.kind_json LIKE '{\"Image\"%'
-         ORDER BY m.timestamp DESC, m.id DESC",
+         ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC",
     );
     assert!(global.contains("messages_active_ts"), "{global}");
     assert!(!global.contains("TEMP B-TREE"), "{global}");
@@ -135,7 +135,7 @@ fn migrate_v21_to_v22_adds_active_timestamp_index_for_filtered_search() {
          FROM messages m
          LEFT JOIN chats c ON c.id = m.chat_id
          WHERE m.chat_id = 'c' AND m.deleted = 0 AND m.kind_json LIKE '{\"Image\"%'
-         ORDER BY m.timestamp DESC, m.id DESC",
+         ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC",
     );
     assert!(in_chat.contains("messages_page"), "{in_chat}");
     assert!(!in_chat.contains("TEMP B-TREE"), "{in_chat}");

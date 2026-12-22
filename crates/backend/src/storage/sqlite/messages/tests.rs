@@ -18,7 +18,7 @@ fn same_second_cursor_pagination() {
         cursor = Some(first.cursor());
         pages.push(ids(&page).join(""));
     }
-    assert_eq!(pages, ["de", "bc", "0a"]);
+    assert_eq!(pages.join("|"), "be|ad|0c");
     assert!(store.list_messages(&c(), None, 0).unwrap().is_empty());
 }
 #[test]
@@ -55,7 +55,11 @@ fn messages_round_trip() {
     media.local_path = Some("/m/full.jpg".into());
     media.status = MediaStatus::Ready;
     store.upsert_message(&item).unwrap();
-    assert_eq!(store.get_message(&c(), &m("1")).unwrap(), Some(item));
+    let saved = store.get_message(&c(), &m("1")).unwrap().unwrap();
+    assert!(saved.seq > 0);
+    let mut expected = item;
+    expected.seq = saved.seq;
+    assert_eq!(Some(expected), store.get_message(&c(), &m("1")).unwrap());
     assert_eq!(store.get_message(&c(), &m("none")).unwrap(), None);
 }
 #[test]
@@ -365,4 +369,135 @@ fn incoming_resends_never_move_timestamps_later_while_outgoing_confirms_and_hist
     let saved = store.get_message(&c(), &m("ph")).unwrap().unwrap();
     assert_eq!(saved.timestamp, 120);
     assert_eq!(saved.kind, MessageKind::Text("finally".into()));
+}
+
+
+#[test]
+fn live_same_second_ties_follow_insertion_order_and_resave_keeps_seq() {
+    let store = store();
+    let mut items = Vec::new();
+    for id in ["m-c", "m-a", "m-b"] {
+        let mut item = text(id, 100, id);
+        item.outgoing = false;
+        items.push(item);
+    }
+    store.upsert_messages(&items).unwrap();
+    let stored = store.list_messages(&c(), None, 10).unwrap();
+    assert_eq!(ids(&stored), ["m-c", "m-a", "m-b"]);
+    let seqs: Vec<i64> = stored.iter().map(|m| m.seq).collect();
+    assert_eq!(seqs, [1, 2, 3]);
+
+    let mut edited = stored[0].clone();
+    edited.starred = true;
+    store.upsert_message(&edited).unwrap();
+    let saved = store.get_message(&c(), &m("m-c")).unwrap().unwrap();
+    assert_eq!(saved.seq, 1);
+    assert!(saved.starred);
+
+    assert!(store.delete_message(&c(), &m("m-b")).unwrap());
+    let mut next = text("m-d", 100, "m-d");
+    next.outgoing = false;
+    store.upsert_message(&next).unwrap();
+    assert_eq!(store.get_message(&c(), &m("m-d")).unwrap().unwrap().seq, 4);
+}
+
+#[test]
+fn paging_same_second_ties_in_both_directions_does_not_skip_or_repeat() {
+    let store = store();
+    let order = ["m3", "m1", "m5", "m2", "m4"];
+    for id in order {
+        let mut item = text(id, 100, id);
+        item.outgoing = false;
+        store.upsert_message(&item).unwrap();
+    }
+    let mut cursor = None;
+    let mut pages = Vec::new();
+    loop {
+        let page = store.list_messages(&c(), cursor.as_ref(), 2).unwrap();
+        let Some(first) = page.first() else { break };
+        cursor = Some(first.cursor());
+        pages.push(ids(&page).join(","));
+    }
+    assert_eq!(pages, ["m2,m4", "m1,m5", "m3"]);
+    let mut seen: Vec<String> = pages
+        .iter()
+        .flat_map(|page| page.split(',').map(str::to_owned))
+        .collect();
+    seen.sort();
+    let mut expected: Vec<String> = order.iter().map(|id| (*id).to_owned()).collect();
+    expected.sort();
+    assert_eq!(seen, expected);
+
+    let around = ids(&store.list_messages_around(&c(), &m("m5"), 3).unwrap()).join(",");
+    assert_eq!(around, "m1,m5,m2");
+    let edge = ids(&store.list_messages_around(&c(), &m("m3"), 3).unwrap()).join(",");
+    assert_eq!(edge, "m3,m1,m5");
+}
+
+
+#[test]
+fn ordered_views_tie_break_by_seq_before_id() {
+    let store = store();
+    let order = ["z", "a", "m"];
+    let mut items = Vec::new();
+    for id in order {
+        let mut item = text(id, 100, id);
+        item.outgoing = false;
+        item.starred = true;
+        item.kind = MessageKind::Image {
+            media: MediaMeta::default(),
+            caption: Some(id.into()),
+        };
+        items.push(item);
+    }
+    store.upsert_messages(&items).unwrap();
+    for id in order {
+        assert!(store.set_message_label(&c(), &m(id), "work", true).unwrap());
+    }
+    assert_eq!(ids(&store.list_messages(&c(), None, 10).unwrap()), order);
+    let descending = ["m", "a", "z"];
+    assert_eq!(
+        ids(&store.list_starred_messages(None, 10).unwrap()),
+        descending
+    );
+    assert_eq!(
+        ids(&store.list_labeled_messages("work", 10).unwrap()),
+        descending
+    );
+    assert_eq!(
+        ids(&store.list_chat_gallery(&c(), 10).unwrap()),
+        descending
+    );
+    assert_eq!(
+        ids(
+            &store
+                .search_messages_filtered("", None, Some(SearchMediaFilter::Photos), 10)
+                .unwrap()
+                .into_iter()
+                .map(|hit| store.get_message(&c(), &hit.message_id).unwrap().unwrap())
+                .collect::<Vec<_>>()
+        ),
+        descending
+    );
+    let newest = store
+        .list_global_media(MediaViewFilter::All, MediaViewSort::Newest, None, 2)
+        .unwrap();
+    assert_eq!(ids(&newest.messages), ["m", "a"]);
+    let cursor = MediaViewCursor::for_message(newest.messages.last().unwrap(), MediaViewSort::Newest);
+    let next = store
+        .list_global_media(MediaViewFilter::All, MediaViewSort::Newest, Some(&cursor), 2)
+        .unwrap();
+    assert_eq!(ids(&next.messages), ["z"]);
+    let oldest = store
+        .list_global_media(MediaViewFilter::All, MediaViewSort::Oldest, None, 10)
+        .unwrap();
+    assert_eq!(ids(&oldest.messages), order);
+    let mut exported = Vec::new();
+    store
+        .stream_export_messages(&c(), 500, &mut |message| {
+            exported.push(message.id.0);
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(exported, ["z", "a", "m"]);
 }

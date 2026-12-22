@@ -32,6 +32,7 @@ pub fn record_sent_creation(
         sender_name: "You".to_owned(),
         outgoing: true,
         timestamp: now(),
+        seq: 0,
         kind,
         reply_to: None,
         reactions: Vec::new(),

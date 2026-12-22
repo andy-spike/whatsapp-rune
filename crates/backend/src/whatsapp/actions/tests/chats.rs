@@ -95,6 +95,7 @@ async fn clear_chat_keeps_row_and_respects_starred_policy() {
         sender_name: "Ana".into(),
         outgoing: false,
         timestamp: ts,
+        seq: 0,
         kind: MessageKind::Text(id.into()),
         reply_to: None,
         reactions: Vec::new(),

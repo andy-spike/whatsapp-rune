@@ -182,7 +182,14 @@ impl ChatStore for MemStore {
         let key = (message.chat_id.clone(), message.id.clone());
         let mut data = self.data();
         Self::assign_row_id(&mut data, &key);
-        data.messages.insert(key, message.clone());
+        let mut stored = message.clone();
+        if let Some(existing) = data.messages.get(&key) {
+            stored.seq = existing.seq;
+        } else {
+            data.next_seq = data.next_seq.saturating_add(1);
+            stored.seq = data.next_seq;
+        }
+        data.messages.insert(key, stored);
         Ok(())
     }
     fn upsert_messages(&self, messages: &[MessageItem]) -> Result<()> {

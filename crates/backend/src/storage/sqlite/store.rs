@@ -156,6 +156,7 @@ pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
              DELETE FROM message_labels;
              DELETE FROM message_secrets;
              DELETE FROM messages;
+             DELETE FROM message_seq;
              DELETE FROM messages_fts;
              DELETE FROM chat_labels;
              DELETE FROM drafts;

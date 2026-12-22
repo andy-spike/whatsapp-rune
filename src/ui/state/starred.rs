@@ -186,9 +186,7 @@ impl StarredState {
                             Some(index) => self.messages[index] = msg,
                             None => self.messages.push(msg),
                         }
-                        self.messages.sort_by(|a, b| {
-                            b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id))
-                        });
+                        self.messages.sort_by_key(|m| std::cmp::Reverse(m.cursor()));
                     }
                     return Effect::changed(changed);
                 }
@@ -214,9 +212,7 @@ impl StarredState {
                         Some(index) => self.messages[index] = msg,
                         None => self.messages.push(msg),
                     }
-                    self.messages.sort_by(|a, b| {
-                        b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id))
-                    });
+                    self.messages.sort_by_key(|m| std::cmp::Reverse(m.cursor()));
                 }
                 Effect::changed(changed)
             }

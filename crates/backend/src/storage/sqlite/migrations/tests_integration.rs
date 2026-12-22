@@ -20,6 +20,9 @@ fn downgrade_to_v23(store: &SqliteChatStore) {
         .conn()
         .execute_batch(
             "DROP INDEX chats_extras;
+             DROP INDEX messages_page;
+             DROP INDEX messages_active_ts;
+             DROP INDEX messages_starred;
              DROP INDEX messages_global_media_ts;
              DROP INDEX messages_global_media_size;
              DROP INDEX messages_expiry_due;
@@ -36,6 +39,7 @@ fn downgrade_to_v23(store: &SqliteChatStore) {
              ALTER TABLE chats DROP COLUMN notify_for_json;
              ALTER TABLE chats DROP COLUMN pinned_messages_json;
              ALTER TABLE messages DROP COLUMN ephemeral_start;
+             ALTER TABLE messages DROP COLUMN seq;
              ALTER TABLE status_items DROP COLUMN audience_json;
              PRAGMA user_version = 23;",
         )
@@ -405,4 +409,104 @@ fn reopening_migrated_database_changes_nothing() {
     assert_eq!(first_counts, second_counts);
     assert_eq!(first_version, second_version);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn migrate_v37_to_v38_backfills_seq_reversing_history_runs_and_matches_new_schema() {
+    let (new_dir, new_path) = temp_db("schema-new-v38");
+    {
+        SqliteChatStore::open(&new_path).unwrap();
+    }
+    let (old_dir, old_path) = temp_db("migrate-v37-seq");
+    {
+        let store = SqliteChatStore::open(&old_path).unwrap();
+        for id in ["h-new", "h-2", "h-mid", "h-4", "h-old"] {
+            let mut item = text(id, 100, id);
+            item.chat_id = ChatId::new("hist");
+            item.outgoing = false;
+            store.upsert_message(&item).unwrap();
+        }
+        let mut later = text("h-later", 200, "later");
+        later.chat_id = ChatId::new("hist");
+        later.outgoing = false;
+        store.upsert_message(&later).unwrap();
+        for id in ["l1", "l2", "l3"] {
+            let mut item = text(id, 100, id);
+            item.chat_id = ChatId::new("live");
+            item.outgoing = false;
+            store.upsert_message(&item).unwrap();
+        }
+        let mut solo = text("solo", 50, "solo");
+        solo.chat_id = ChatId::new("solo");
+        solo.outgoing = false;
+        store.upsert_message(&solo).unwrap();
+        store
+            .conn()
+            .execute_batch(
+                "DROP INDEX messages_page;
+                 DROP INDEX messages_active_ts;
+                 DROP INDEX messages_starred;
+                 DROP INDEX messages_global_media_ts;
+                 DROP INDEX messages_global_media_size;
+                 DROP TABLE message_seq;
+                 ALTER TABLE messages DROP COLUMN seq;
+                 PRAGMA user_version = 37;",
+            )
+            .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&old_path).unwrap();
+    let row_ids: Vec<i64> = reopened
+        .conn()
+        .prepare("SELECT row_id FROM messages ORDER BY row_id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(row_ids, (1..=10).collect::<Vec<_>>());
+    let hist = reopened
+        .list_messages(&ChatId::new("hist"), None, 10)
+        .unwrap();
+    assert_eq!(
+        ids(&hist),
+        ["h-old", "h-4", "h-mid", "h-2", "h-new", "h-later"]
+    );
+    assert_eq!(
+        hist.iter().map(|m| m.seq).collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5, 6]
+    );
+    let live = reopened
+        .list_messages(&ChatId::new("live"), None, 10)
+        .unwrap();
+    assert_eq!(ids(&live), ["l1", "l2", "l3"]);
+    assert_eq!(live.iter().map(|m| m.seq).collect::<Vec<_>>(), [7, 8, 9]);
+    let solo = reopened
+        .list_messages(&ChatId::new("solo"), None, 1)
+        .unwrap();
+    assert_eq!(solo[0].seq, 10);
+    let mut fresh = text("h-fresh", 100, "fresh");
+    fresh.chat_id = ChatId::new("hist");
+    fresh.outgoing = false;
+    reopened.upsert_message(&fresh).unwrap();
+    assert_eq!(
+        reopened
+            .get_message(&ChatId::new("hist"), &MessageId::new("h-fresh"))
+            .unwrap()
+            .unwrap()
+            .seq,
+        11
+    );
+    assert_eq!(
+        reopened
+            .search_messages("h-old", None, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    drop(reopened);
+    let new_schema = schema_snapshot(&Connection::open(&new_path).unwrap());
+    let migrated_schema = schema_snapshot(&Connection::open(&old_path).unwrap());
+    assert_eq!(new_schema, migrated_schema);
+    std::fs::remove_dir_all(&new_dir).unwrap();
+    std::fs::remove_dir_all(&old_dir).unwrap();
 }

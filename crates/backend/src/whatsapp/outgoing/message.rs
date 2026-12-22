@@ -54,6 +54,7 @@ pub fn pending(
         sender_name: "You".to_owned(),
         outgoing: true,
         timestamp: now(),
+        seq: 0,
         kind,
         reply_to,
         reactions: Vec::new(),

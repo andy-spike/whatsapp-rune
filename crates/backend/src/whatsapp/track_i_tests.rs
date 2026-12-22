@@ -120,6 +120,7 @@ async fn delete_for_everyone_window_accepts_past_48h_and_rejects_past_60h() {
         sender_name: "Ana".into(),
         outgoing: true,
         timestamp,
+        seq: 0,
         kind: MessageKind::Text("hi".into()),
         reply_to: None,
         reactions: Vec::new(),
@@ -410,6 +411,7 @@ async fn worker_logout_cancels_a_running_export() {
             sender_name: "Ana".into(),
             outgoing: false,
             timestamp: 10,
+            seq: 0,
             kind: MessageKind::Image {
                 media: MediaMeta {
                     mime_type: "application/octet-stream".into(),

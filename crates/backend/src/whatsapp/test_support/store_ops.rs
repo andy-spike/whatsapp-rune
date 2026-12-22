@@ -112,6 +112,7 @@ impl MemStore {
                         replace_sha256 = sha256;
                     }
                 } else {
+                    data.next_seq = data.next_seq.max(msg.seq);
                     data.messages.insert(target_key.clone(), msg);
                     moved_any = true;
                     replace_raw = raw;
@@ -310,7 +311,7 @@ impl MemStore {
             })
             .cloned()
             .collect();
-        list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+        list.sort_by_key(|m| std::cmp::Reverse(m.cursor()));
         list.truncate(limit);
         Ok(list
             .into_iter()
@@ -342,7 +343,7 @@ impl MemStore {
             .filter(|m| m.starred && !m.deleted && chat.is_none_or(|c| &m.chat_id == c))
             .cloned()
             .collect();
-        list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+        list.sort_by_key(|m| std::cmp::Reverse(m.cursor()));
         list.truncate(limit);
         Ok(list)
     }
@@ -371,7 +372,7 @@ impl MemStore {
             })
             .cloned()
             .collect();
-        list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+        list.sort_by_key(|m| std::cmp::Reverse(m.cursor()));
         list.truncate(limit);
         Ok(list)
     }

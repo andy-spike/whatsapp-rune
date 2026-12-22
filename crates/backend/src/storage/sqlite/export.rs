@@ -23,40 +23,41 @@ pub(super) fn stream_export_messages(
     visitor: &mut dyn FnMut(MessageItem) -> Result<bool>,
 ) -> Result<()> {
     let filter = export_filter_sql(now);
-    let mut after: Option<(i64, i64)> = None;
+    let mut after: Option<(i64, i64, String)> = None;
     loop {
-        let page: Vec<(MessageItem, i64)> = {
+        let page: Vec<MessageItem> = {
             let conn = store.read_conn();
             let mut page = Vec::new();
-            match after {
-                Some((timestamp, row_id)) => {
+            match &after {
+                Some((timestamp, seq, id)) => {
                     let sql = format!(
-                        "SELECT {MESSAGE_COLUMNS}, row_id FROM messages
+                        "SELECT {MESSAGE_COLUMNS} FROM messages
                          WHERE chat_id = ?1 AND {filter}
-                           AND (timestamp, row_id) > (?2, ?3)
-                         ORDER BY timestamp ASC, row_id ASC LIMIT ?4"
+                           AND (timestamp, seq, id) > (?2, ?3, ?4)
+                         ORDER BY timestamp ASC, seq ASC, id ASC LIMIT ?5"
                     );
                     let mut stmt = conn.prepare_cached(&sql)?;
                     let mut rows = stmt.query(params![
                         chat.0,
                         timestamp,
-                        row_id,
+                        seq,
+                        id,
                         EXPORT_PAGE_SIZE
                     ])?;
                     while let Some(row) = rows.next()? {
-                        page.push((message_from_row(row)?, row.get::<_, i64>(22)?));
+                        page.push(message_from_row(row)?);
                     }
                 }
                 None => {
                     let sql = format!(
-                        "SELECT {MESSAGE_COLUMNS}, row_id FROM messages
+                        "SELECT {MESSAGE_COLUMNS} FROM messages
                          WHERE chat_id = ?1 AND {filter}
-                         ORDER BY timestamp ASC, row_id ASC LIMIT ?2"
+                         ORDER BY timestamp ASC, seq ASC, id ASC LIMIT ?2"
                     );
                     let mut stmt = conn.prepare_cached(&sql)?;
                     let mut rows = stmt.query(params![chat.0, EXPORT_PAGE_SIZE])?;
                     while let Some(row) = rows.next()? {
-                        page.push((message_from_row(row)?, row.get::<_, i64>(22)?));
+                        page.push(message_from_row(row)?);
                     }
                 }
             }
@@ -66,8 +67,10 @@ pub(super) fn stream_export_messages(
             break;
         }
         let fetched = page.len();
-        let next_after = page.last().map(|(message, row_id)| (message.timestamp, *row_id));
-        for (message, _) in page {
+        let next_after = page
+            .last()
+            .map(|message| (message.timestamp, message.seq, message.id.0.clone()));
+        for message in page {
             if !visitor(message)? {
                 return Ok(());
             }

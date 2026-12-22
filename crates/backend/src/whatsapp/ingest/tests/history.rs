@@ -72,6 +72,7 @@ fn history_conversation_batches_existing_updates_new_messages_and_wire_senders()
             sender_name: "You".into(),
             outgoing: true,
             timestamp: 100,
+            seq: 0,
             kind: MessageKind::Text("existing".into()),
             reply_to: None,
             reactions: Vec::new(),
@@ -98,6 +99,7 @@ fn history_conversation_batches_existing_updates_new_messages_and_wire_senders()
             sender_name: "Ana".into(),
             outgoing: false,
             timestamp: 250,
+            seq: 0,
             kind: MessageKind::Unavailable,
             reply_to: None,
             reactions: Vec::new(),
@@ -533,4 +535,84 @@ fn history_repairs_earlier_timestamp_of_existing_incoming_message() {
 
     ingest::history(&rig.core, &sync_at((base + 5_000) as u64));
     assert_eq!(rig.stored(ANA, "WRONG").unwrap().timestamp, base);
+}
+
+#[test]
+fn history_same_second_ties_are_saved_oldest_first_from_newest_first_stream() {
+    let rig = Rig::new();
+    let entry = |id: &str, ts: u64, order: Option<u64>| {
+        let mut key = wa::MessageKey::default();
+        key.id = Some(id.into());
+        key.from_me = Some(false);
+        let mut info = wa::WebMessageInfo::default();
+        info.key = MessageField::some(key);
+        info.message = MessageField::some(wa::Message::text(id));
+        info.message_timestamp = Some(ts);
+        let mut entry = wa::HistorySyncMsg::default();
+        entry.message = MessageField::some(info);
+        entry.msg_order_id = order;
+        entry
+    };
+    let mut conversation = wa::Conversation::default();
+    conversation.id = ANA.into();
+    conversation.messages = vec![
+        entry("newest", 1_700_000_100, None),
+        entry("older-2", 1_700_000_100, None),
+        entry("older-3", 1_700_000_100, None),
+        entry("oldest", 1_700_000_100, None),
+        entry("next-second", 1_700_000_101, None),
+    ];
+    let mut sync = wa::HistorySync::default();
+    sync.conversations = vec![conversation];
+    ingest::history(&rig.core, &sync);
+    let page = rig
+        .store
+        .list_messages(&ChatId::new(ANA), None, 10)
+        .unwrap();
+    assert_eq!(
+        page.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        vec!["oldest", "older-3", "older-2", "newest", "next-second"]
+    );
+    let seqs: Vec<i64> = page.iter().map(|m| m.seq).collect();
+    assert_eq!(seqs, [1, 2, 3, 4, 5]);
+
+    let rig = Rig::new();
+    let mut conversation = wa::Conversation::default();
+    conversation.id = ANA.into();
+    conversation.messages = vec![
+        entry("third", 1_700_000_200, Some(3)),
+        entry("first", 1_700_000_200, Some(1)),
+        entry("second", 1_700_000_200, Some(2)),
+    ];
+    let mut sync = wa::HistorySync::default();
+    sync.conversations = vec![conversation];
+    ingest::history(&rig.core, &sync);
+    let page = rig
+        .store
+        .list_messages(&ChatId::new(ANA), None, 10)
+        .unwrap();
+    assert_eq!(
+        page.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        vec!["first", "second", "third"]
+    );
+
+    let rig = Rig::new();
+    let mut conversation = wa::Conversation::default();
+    conversation.id = ANA.into();
+    conversation.messages = vec![
+        entry("third", 1_700_000_300, Some(3)),
+        entry("no-order", 1_700_000_300, None),
+        entry("first", 1_700_000_300, Some(1)),
+    ];
+    let mut sync = wa::HistorySync::default();
+    sync.conversations = vec![conversation];
+    ingest::history(&rig.core, &sync);
+    let page = rig
+        .store
+        .list_messages(&ChatId::new(ANA), None, 10)
+        .unwrap();
+    assert_eq!(
+        page.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        vec!["first", "no-order", "third"]
+    );
 }

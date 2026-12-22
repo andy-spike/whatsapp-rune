@@ -46,6 +46,7 @@ pub(super) fn msg(m: Msg) -> MessageItem {
         sender_name: m.name.into(),
         outgoing: m.from == ME,
         timestamp: now_ts() - m.ago,
+        seq: 0,
         kind: m.kind,
         reply_to: None,
         reactions: Vec::new(),

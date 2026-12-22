@@ -71,6 +71,7 @@ fn media_item(
         sender_name: "Ana".into(),
         outgoing: false,
         timestamp: ts,
+        seq: 0,
         kind: MessageKind::Image {
             media: MediaMeta {
                 mime_type: "image/jpeg".into(),

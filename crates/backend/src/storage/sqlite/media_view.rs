@@ -38,23 +38,25 @@ fn cursor_clause(sort: MediaViewSort, has_cursor: bool) -> String {
     }
     match sort {
         MediaViewSort::Newest => {
-            " AND m.timestamp >= ?1 AND (m.timestamp, m.id, m.chat_id) < (?2, ?3, ?4)".to_owned()
+            " AND m.timestamp >= ?1 AND (m.timestamp, m.seq, m.id, m.chat_id) < (?2, ?3, ?4, ?5)".to_owned()
         }
         MediaViewSort::Oldest => {
-            " AND m.timestamp >= ?1 AND (m.timestamp, m.id, m.chat_id) > (?2, ?3, ?4)".to_owned()
+            " AND m.timestamp >= ?1 AND (m.timestamp, m.seq, m.id, m.chat_id) > (?2, ?3, ?4, ?5)".to_owned()
         }
         MediaViewSort::Largest => format!(
-            " AND {GLOBAL_MEDIA_SIZE_SQL} >= ?1 AND ({GLOBAL_MEDIA_SIZE_SQL} < ?2 OR ({GLOBAL_MEDIA_SIZE_SQL} = ?2 AND (m.timestamp, m.id, m.chat_id) < (?3, ?4, ?5)))"
+            " AND {GLOBAL_MEDIA_SIZE_SQL} >= ?1 AND ({GLOBAL_MEDIA_SIZE_SQL} < ?2 OR ({GLOBAL_MEDIA_SIZE_SQL} = ?2 AND (m.timestamp, m.seq, m.id, m.chat_id) < (?3, ?4, ?5, ?6)))"
         ),
     }
 }
 
 fn order_sql(sort: MediaViewSort) -> String {
     match sort {
-        MediaViewSort::Newest => "m.timestamp DESC, m.id DESC, m.chat_id DESC".to_owned(),
-        MediaViewSort::Oldest => "m.timestamp ASC, m.id ASC, m.chat_id ASC".to_owned(),
+        MediaViewSort::Newest => {
+            "m.timestamp DESC, m.seq DESC, m.id DESC, m.chat_id DESC".to_owned()
+        }
+        MediaViewSort::Oldest => "m.timestamp ASC, m.seq ASC, m.id ASC, m.chat_id ASC".to_owned(),
         MediaViewSort::Largest => format!(
-            "{GLOBAL_MEDIA_SIZE_SQL} DESC, m.timestamp DESC, m.id DESC, m.chat_id DESC"
+            "{GLOBAL_MEDIA_SIZE_SQL} DESC, m.timestamp DESC, m.seq DESC, m.id DESC, m.chat_id DESC"
         ),
     }
 }
@@ -93,9 +95,9 @@ fn query_page(
 ) -> Result<Vec<MessageItem>> {
     let limit_placeholder = match (sort, cursor.is_some()) {
         (MediaViewSort::Newest | MediaViewSort::Oldest, false) => "?2",
-        (MediaViewSort::Newest | MediaViewSort::Oldest, true) => "?5",
+        (MediaViewSort::Newest | MediaViewSort::Oldest, true) => "?6",
         (MediaViewSort::Largest, false) => "?2",
-        (MediaViewSort::Largest, true) => "?6",
+        (MediaViewSort::Largest, true) => "?7",
     };
     let sql = global_media_query_sql(now, filter, sort, cursor.is_some(), limit_placeholder);
     let conn = store.read_conn();
@@ -112,6 +114,7 @@ fn query_page(
             params![
                 i64::MIN,
                 cursor.timestamp,
+                cursor.seq,
                 cursor.id.0,
                 cursor.chat_id.0,
                 sql_limit(batch)
@@ -131,6 +134,7 @@ fn query_page(
                 0i64,
                 cursor.sort_value,
                 cursor.timestamp,
+                cursor.seq,
                 cursor.id.0,
                 cursor.chat_id.0,
                 sql_limit(batch)

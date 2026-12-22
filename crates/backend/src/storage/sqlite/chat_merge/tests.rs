@@ -241,3 +241,28 @@ fn merge_transfers_favorites_lock_and_labels_and_wipe_clears_labels() {
     assert_eq!(count(&store, "chat_labels"), 0);
     assert_eq!(count(&store, "labels"), 0);
 }
+
+#[test]
+fn merge_preserves_original_sequence_order_for_same_second_ties() {
+    let store = store();
+    let lid = ChatId::new("100@lid");
+    let pn = ChatId::new("15550001111@s.whatsapp.net");
+    store.upsert_chat(&chat("100@lid", 10)).unwrap();
+    store
+        .upsert_chat(&chat("15550001111@s.whatsapp.net", 10))
+        .unwrap();
+    let mut first = text("s1", 100, "one");
+    first.chat_id = lid.clone();
+    first.outgoing = false;
+    let mut second = text("s2", 100, "two");
+    second.chat_id = lid.clone();
+    second.outgoing = false;
+    store.upsert_messages(&[first, second]).unwrap();
+    let mut target = text("t1", 100, "target");
+    target.chat_id = pn.clone();
+    target.outgoing = false;
+    store.upsert_message(&target).unwrap();
+    store.merge_chat_atomic(&lid, &pn).unwrap().unwrap();
+    let page = store.list_messages(&pn, None, 10).unwrap();
+    assert_eq!(ids(&page), ["s1", "s2", "t1"]);
+}

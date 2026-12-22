@@ -403,6 +403,7 @@ pub fn placeholder(chat: &ChatId, id: &str) -> MessageItem {
         sender_name: "Ana".into(),
         outgoing: false,
         timestamp: 1_700_000_123,
+        seq: 0,
         kind: MessageKind::Unavailable,
         reply_to: None,
         reactions: Vec::new(),

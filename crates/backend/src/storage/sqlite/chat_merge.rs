@@ -56,7 +56,7 @@ pub(super) fn merge_chat_atomic(
         )?;
         tx.execute("DELETE FROM chat_themes WHERE chat_id = ?1", [&from.0])?;
         let msgs_sql = format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 ORDER BY timestamp, id"
+            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 ORDER BY timestamp, seq, id"
         );
         let source_msgs = query_messages(tx, &msgs_sql, [&from.0])?;
         let mut moved_any = false;
@@ -91,6 +91,12 @@ pub(super) fn merge_chat_atomic(
                 continue;
             }
             write_message(tx, &message)?;
+            if message.seq > 0 {
+                tx.execute(
+                    "UPDATE messages SET seq = ?3 WHERE chat_id = ?1 AND id = ?2",
+                    params![&into.0, &message.id.0, message.seq],
+                )?;
+            }
             moved_any = true;
             if let Some(raw) = raw {
                 tx.execute(

@@ -66,6 +66,7 @@ pub(super) enum MigrationStep {
     ScheduledMessages,
     ScheduledStateColumn,
     GlobalMediaIndexes,
+    AddMessageSeq,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -105,6 +106,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::ScheduledMessages,
     MigrationStep::ScheduledStateColumn,
     MigrationStep::GlobalMediaIndexes,
+    MigrationStep::AddMessageSeq,
 ];
 
 impl MigrationStep {
@@ -146,6 +148,7 @@ impl MigrationStep {
             Self::ScheduledMessages => 35,
             Self::ScheduledStateColumn => 36,
             Self::GlobalMediaIndexes => 37,
+            Self::AddMessageSeq => 38,
         }
     }
 
@@ -189,6 +192,7 @@ impl MigrationStep {
             Self::ScheduledMessages => steps_late::migrate_v34_to_v35_scheduled_messages(tx),
             Self::ScheduledStateColumn => steps_late::migrate_v35_to_v36_scheduled_state(tx),
             Self::GlobalMediaIndexes => steps_late::migrate_v36_to_v37_global_media_indexes(tx),
+            Self::AddMessageSeq => steps_late::migrate_v37_to_v38_message_seq(tx),
         }
     }
 }

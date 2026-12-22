@@ -93,10 +93,16 @@ impl Worker {
                 oldest_id,
                 oldest_from_me,
                 oldest_timestamp,
+                oldest_seq,
                 count,
-            } => {
-                self.fetch_remote_history(chat, oldest_id, oldest_from_me, oldest_timestamp, count)
-            }
+            } => self.fetch_remote_history(
+                chat,
+                oldest_id,
+                oldest_from_me,
+                oldest_timestamp,
+                oldest_seq,
+                count,
+            ),
             UiCommand::Search {
                 request_id,
                 query,

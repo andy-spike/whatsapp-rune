@@ -23,6 +23,7 @@ fn cross_chat_reply_sets_remote_jid_and_stages_origin_chat() {
         sender_name: "Ana".into(),
         outgoing: false,
         timestamp: 1_700_000_000,
+        seq: 0,
         kind: MessageKind::Text("hello group".into()),
         reply_to: None,
         reactions: Vec::new(),

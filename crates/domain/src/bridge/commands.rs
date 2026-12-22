@@ -42,6 +42,7 @@ pub enum UiCommand {
         oldest_id: MessageId,
         oldest_from_me: bool,
         oldest_timestamp: i64,
+        oldest_seq: i64,
         count: u32,
     },
     Search {

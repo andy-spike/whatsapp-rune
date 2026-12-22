@@ -234,12 +234,12 @@ fn global_media_query_plans_search_indexes_without_table_scan() {
             for has_cursor in [false, true] {
                 let placeholder = match (sort, has_cursor) {
                     (MediaViewSort::Newest | MediaViewSort::Oldest, false) => "?2",
-                    (MediaViewSort::Newest | MediaViewSort::Oldest, true) => "?5",
+                    (MediaViewSort::Newest | MediaViewSort::Oldest, true) => "?6",
                     (MediaViewSort::Largest, false) => "?2",
-                    (MediaViewSort::Largest, true) => "?6",
+                    (MediaViewSort::Largest, true) => "?7",
                 };
                 let mut sql = global_media_query_sql(now, filter, sort, has_cursor, placeholder);
-                for index in 1..=6 {
+                for index in 1..=7 {
                     sql = sql.replace(&format!("?{index}"), "0");
                 }
                 let lines = plan(&sql);

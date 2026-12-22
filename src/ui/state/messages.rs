@@ -188,7 +188,7 @@ impl AppUiState {
             .messages
             .get(chat_id)
             .and_then(|list| list.first())
-            .map(|m| (m.id.clone(), m.outgoing, m.timestamp))
+            .map(|m| (m.id.clone(), m.outgoing, m.timestamp, m.seq))
         else {
             return;
         };
@@ -198,6 +198,7 @@ impl AppUiState {
             oldest_id: oldest.0,
             oldest_from_me: oldest.1,
             oldest_timestamp: oldest.2,
+            oldest_seq: oldest.3,
             count: DEFAULT_MESSAGE_PAGE_SIZE as u32,
         });
     }

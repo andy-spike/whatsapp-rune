@@ -32,20 +32,22 @@ pub(super) fn merge_with_existing(
     conn: &Connection,
     message: &MessageItem,
     media: &MediaColumns,
-) -> Result<(ReceiptState, Option<String>)> {
-    let stored: Option<(String, Option<String>, Option<String>)> = conn
+) -> Result<(ReceiptState, Option<String>, Option<i64>)> {
+    let stored: Option<(String, Option<String>, Option<String>, i64)> = conn
         .prepare_cached(
-            "SELECT receipt, media_local_path, media_status_json FROM messages
+            "SELECT receipt, media_local_path, media_status_json, seq FROM messages
              WHERE chat_id = ?1 AND id = ?2",
         )?
         .query_row([&message.chat_id.0, &message.id.0], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })
         .optional()?;
 
     let mut receipt = message.receipt;
     let mut status_json = media.status.as_ref().map(to_json).transpose()?;
-    if let Some((old_receipt, old_path, old_status)) = stored {
+    let mut existing_seq = None;
+    if let Some((old_receipt, old_path, old_status, old_seq)) = stored {
+        existing_seq = Some(old_seq);
         receipt = serde_json::from_str::<ReceiptState>(&old_receipt)?.advance(receipt);
         let old_was_deleted = old_status
             .as_deref()
@@ -59,7 +61,18 @@ pub(super) fn merge_with_existing(
             status_json = old_status;
         }
     }
-    Ok((receipt, status_json))
+    Ok((receipt, status_json, existing_seq))
+}
+
+pub(super) fn next_message_seq(conn: &Connection) -> Result<i64> {
+    let seq: i64 = conn.query_row(
+        "INSERT INTO message_seq (id, value) VALUES (1, 1)
+         ON CONFLICT(id) DO UPDATE SET value = value + 1
+         RETURNING value",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(seq)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,8 +84,8 @@ pub(super) enum WriteMode {
 const MERGE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name,
          outgoing, kind_json, reply_json, receipt, edited, deleted, starred, media_local_path,
          media_thumbnail_path, media_status_json, forwarded, mentions_json, view_once,
-         view_once_opened, kept, ephemeral_expiration, link_preview_json, ephemeral_start)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+         view_once_opened, kept, ephemeral_expiration, link_preview_json, ephemeral_start, seq)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
      ON CONFLICT (chat_id, id) DO UPDATE SET
          timestamp = CASE
              WHEN messages.outgoing = 1 AND messages.kind_json != '\"Unavailable\"' THEN excluded.timestamp
@@ -111,8 +124,8 @@ const MERGE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender
 const REPLACE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name,
          outgoing, kind_json, reply_json, receipt, edited, deleted, starred, media_local_path,
          media_thumbnail_path, media_status_json, forwarded, mentions_json, view_once,
-         view_once_opened, kept, ephemeral_expiration, link_preview_json, ephemeral_start)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+         view_once_opened, kept, ephemeral_expiration, link_preview_json, ephemeral_start, seq)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
      ON CONFLICT (chat_id, id) DO UPDATE SET
          timestamp = excluded.timestamp,
          sender_id = excluded.sender_id,
@@ -148,7 +161,11 @@ pub(super) fn write_message_as(
 ) -> Result<()> {
     let mut kind = message.kind.clone();
     let media = take_media_columns(&mut kind);
-    let (receipt, status_json) = merge_with_existing(conn, message, &media)?;
+    let (receipt, status_json, existing_seq) = merge_with_existing(conn, message, &media)?;
+    let seq = match existing_seq {
+        Some(seq) => seq,
+        None => next_message_seq(conn)?,
+    };
     let sql = match mode {
         WriteMode::Merge => MERGE_UPSERT,
         WriteMode::Replace => REPLACE_UPSERT,
@@ -183,6 +200,7 @@ pub(super) fn write_message_as(
                 message.ephemeral_expiration,
                 message.link_preview.as_ref().map(to_json).transpose()?,
                 message.ephemeral_start,
+                seq,
             ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;

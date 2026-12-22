@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 37;
+pub(super) const SCHEMA_VERSION: u32 = 38;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -73,10 +73,11 @@ CREATE TABLE messages (
     ephemeral_expiration INTEGER NOT NULL DEFAULT 0,
     link_preview_json    TEXT,
     ephemeral_start      INTEGER NOT NULL DEFAULT 0,
+    seq                  INTEGER NOT NULL DEFAULT 0,
     UNIQUE (chat_id, id)
 );
-CREATE INDEX messages_page ON messages (chat_id, timestamp, id);
-CREATE INDEX messages_active_ts ON messages (timestamp DESC, id DESC) WHERE deleted = 0;
+CREATE INDEX messages_page ON messages (chat_id, timestamp, seq, id);
+CREATE INDEX messages_active_ts ON messages (timestamp DESC, seq DESC, id DESC) WHERE deleted = 0;
 CREATE INDEX messages_expiry_due
     ON messages (((CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) + ephemeral_expiration))
     WHERE ephemeral_expiration > 0 AND kept = 0;
@@ -96,7 +97,7 @@ CREATE INDEX messages_replies
     ON messages (chat_id)
     WHERE reply_json IS NOT NULL;
 CREATE INDEX messages_starred
-    ON messages (starred, timestamp DESC)
+    ON messages (starred, timestamp DESC, seq DESC, id DESC)
     WHERE starred = 1;
 CREATE INDEX messages_media_sha256
     ON messages (media_sha256, timestamp DESC)
@@ -113,17 +114,22 @@ CREATE INDEX messages_unindexed_media_raw
       AND media_status_json IS NOT NULL
       AND media_sha256 IS NULL;
 CREATE INDEX messages_global_media_ts
-    ON messages (timestamp DESC, id DESC, chat_id DESC)
+    ON messages (timestamp DESC, seq DESC, id DESC, chat_id DESC)
     WHERE deleted = 0 AND view_once = 0
       AND (kind_json LIKE '{\"Image\"%' OR kind_json LIKE '{\"Video\"%'
            OR kind_json LIKE '{\"Document\"%' OR link_preview_json IS NOT NULL
            OR kind_json LIKE '%http%');
 CREATE INDEX messages_global_media_size
-    ON messages ((COALESCE(CAST(json_extract(kind_json, '$.Image.media.size_bytes') AS INTEGER), CAST(json_extract(kind_json, '$.Video.media.size_bytes') AS INTEGER), CAST(json_extract(kind_json, '$.Document.media.size_bytes') AS INTEGER), 0)) DESC, timestamp DESC, id DESC, chat_id DESC)
+    ON messages ((COALESCE(CAST(json_extract(kind_json, '$.Image.media.size_bytes') AS INTEGER), CAST(json_extract(kind_json, '$.Video.media.size_bytes') AS INTEGER), CAST(json_extract(kind_json, '$.Document.media.size_bytes') AS INTEGER), 0)) DESC, timestamp DESC, seq DESC, id DESC, chat_id DESC)
     WHERE deleted = 0 AND view_once = 0
       AND (kind_json LIKE '{\"Image\"%' OR kind_json LIKE '{\"Video\"%'
            OR kind_json LIKE '{\"Document\"%' OR link_preview_json IS NOT NULL
            OR kind_json LIKE '%http%');
+
+CREATE TABLE message_seq (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    value INTEGER NOT NULL
+);
 
 CREATE TABLE message_secrets (
     chat_id    TEXT NOT NULL,
@@ -308,7 +314,7 @@ pub(super) const CHAT_BASE_COLUMNS: &str = "id, kind, title, avatar_path, initia
 pub(super) const MESSAGE_COLUMNS: &str = "chat_id, id, timestamp, sender_id, sender_name, outgoing, \
      kind_json, reply_json, receipt, edited, deleted, starred, media_local_path, \
      media_thumbnail_path, media_status_json, forwarded, mentions_json, view_once, \
-     view_once_opened, kept, ephemeral_expiration, link_preview_json";
+     view_once_opened, kept, ephemeral_expiration, link_preview_json, seq";
 
 pub(super) const MARK_START: char = '\u{1}';
 pub(super) const MARK_END: char = '\u{2}';

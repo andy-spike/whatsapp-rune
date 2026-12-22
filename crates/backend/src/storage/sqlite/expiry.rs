@@ -68,15 +68,15 @@ pub(super) fn expired_messages(
         "SELECT {MESSAGE_COLUMNS}, row_id, ephemeral_start FROM messages
          WHERE ephemeral_expiration > 0 AND kept = 0 AND {start} > 0 AND {deadline} <= ?1
            AND kind_json NOT LIKE '{system}' AND kind_json NOT LIKE '{call}'
-         ORDER BY timestamp ASC, row_id ASC LIMIT ?2"
+         ORDER BY timestamp ASC, seq ASC, id ASC LIMIT ?2"
     );
     let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = stmt.query(params![now, sql_limit(limit)])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         let mut message = message_from_row(row)?;
-        let row_id: i64 = row.get(22)?;
-        message.ephemeral_start = row.get(23)?;
+        let row_id: i64 = row.get(23)?;
+        message.ephemeral_start = row.get(24)?;
         out.push(ExpiredMessage { row_id, message });
     }
     Ok(out)
@@ -228,7 +228,7 @@ pub(super) fn refresh_chat_previews(
         let latest_sql = format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE chat_id = ?1 AND {filter}
-             ORDER BY timestamp DESC, id DESC LIMIT 1"
+             ORDER BY timestamp DESC, seq DESC, id DESC LIMIT 1"
         );
         let latest = query_messages(conn, &latest_sql, params![chat.id.0])?.pop();
         match latest {
@@ -442,7 +442,7 @@ mod tests {
         }
         let filter = not_expired_sql("", now);
         let timeline = format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = 'c' AND {filter} ORDER BY timestamp DESC, id DESC LIMIT 50"
+            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = 'c' AND {filter} ORDER BY timestamp DESC, seq DESC, id DESC LIMIT 50"
         );
         let chat_list = format!(
             "SELECT {CHAT_COLUMNS} FROM chats WHERE archived = 0 AND is_locked = 0 ORDER BY pinned DESC, last_message_ts DESC, id"
@@ -457,7 +457,7 @@ mod tests {
             )
         };
         let purge = format!(
-            "SELECT {MESSAGE_COLUMNS}, row_id FROM messages WHERE ephemeral_expiration > 0 AND kept = 0 AND {start} > 0 AND {deadline} <= {now} AND kind_json NOT LIKE '{system}' AND kind_json NOT LIKE '{call}' ORDER BY timestamp ASC, row_id ASC LIMIT 200",
+            "SELECT {MESSAGE_COLUMNS}, row_id FROM messages WHERE ephemeral_expiration > 0 AND kept = 0 AND {start} > 0 AND {deadline} <= {now} AND kind_json NOT LIKE '{system}' AND kind_json NOT LIKE '{call}' ORDER BY timestamp ASC, seq ASC, id ASC LIMIT 200",
             start = expiry_start_sql(""),
             deadline = expiry_deadline_sql(""),
             system = "{\"System\"%",
@@ -466,7 +466,7 @@ mod tests {
         );
         let search_filter = not_expired_sql("m.", now);
         let search = format!(
-            "SELECT m.chat_id, m.id FROM messages_fts JOIN messages m ON m.row_id = messages_fts.rowid WHERE messages_fts MATCH 'hello' AND {search_filter} ORDER BY m.timestamp DESC LIMIT 20"
+            "SELECT m.chat_id, m.id FROM messages_fts JOIN messages m ON m.row_id = messages_fts.rowid WHERE messages_fts MATCH 'hello' AND {search_filter} ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC LIMIT 20"
         );
         for (name, sql) in [
             ("timeline", timeline),

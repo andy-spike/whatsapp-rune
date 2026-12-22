@@ -123,6 +123,7 @@ pub fn comments(s: &mut AppUiState) {
         sender_name: "You".into(),
         outgoing: true,
         timestamp: now_ts() - 600,
+        seq: 0,
         kind: text("Welcome to the community! Share your work in the groups below."),
         reply_to: None,
         reactions: Vec::new(),

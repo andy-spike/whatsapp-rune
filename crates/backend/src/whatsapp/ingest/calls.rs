@@ -475,6 +475,7 @@ pub fn sync_call_to_chat_message(core: &Core, record: &CallRecord, allow_create_
         },
         outgoing,
         timestamp: record.started_at,
+        seq: 0,
         kind: MessageKind::Call {
             call_id: Some(record.call_id.clone()),
             is_video: record.is_video,

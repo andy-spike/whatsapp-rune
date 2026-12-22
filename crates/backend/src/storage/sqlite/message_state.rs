@@ -187,19 +187,19 @@ pub(super) fn list_chat_gallery(
     let filter = not_expired_sql("m.", now);
     let batch = 256usize;
     let mut out = Vec::new();
-    let mut before: Option<(i64, String)> = None;
+    let mut before: Option<(i64, i64, String)> = None;
     loop {
         let rows = match &before {
-            Some((timestamp, id)) => query_rows(
+            Some((timestamp, seq, id)) => query_rows(
                 &conn,
                 &format!(
                     "SELECT {MESSAGE_COLUMNS} FROM messages m
                      WHERE m.chat_id = ?1 AND m.deleted = 0
-                       AND (m.timestamp < ?2 OR (m.timestamp = ?2 AND m.id < ?3))
+                       AND (m.timestamp, m.seq, m.id) < (?2, ?3, ?4)
                        AND {GALLERY_FILTER_SQL} AND {filter}
-                     ORDER BY m.timestamp DESC, m.id DESC LIMIT ?4"
+                     ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC LIMIT ?5"
                 ),
-                params![chat.0, timestamp, id, sql_limit(batch)],
+                params![chat.0, timestamp, seq, id, sql_limit(batch)],
                 message_from_row,
             )?,
             None => query_rows(
@@ -208,7 +208,7 @@ pub(super) fn list_chat_gallery(
                     "SELECT {MESSAGE_COLUMNS} FROM messages m
                      WHERE m.chat_id = ?1 AND m.deleted = 0 AND {GALLERY_FILTER_SQL}
                        AND {filter}
-                     ORDER BY m.timestamp DESC, m.id DESC LIMIT ?2"
+                     ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC LIMIT ?2"
                 ),
                 params![chat.0, sql_limit(batch)],
                 message_from_row,
@@ -219,7 +219,7 @@ pub(super) fn list_chat_gallery(
         }
         let fetched = rows.len();
         if let Some(last) = rows.last() {
-            before = Some((last.timestamp, last.id.0.clone()));
+            before = Some((last.timestamp, last.seq, last.id.0.clone()));
         }
         for message in rows {
             if !message_in_gallery(&message) {
@@ -253,7 +253,7 @@ pub(super) fn find_message_on_or_after(
         .prepare_cached(&format!(
             "SELECT id FROM messages
              WHERE chat_id = ?1 AND deleted = 0 AND timestamp >= ?2 AND {filter}
-             ORDER BY timestamp ASC, id ASC LIMIT 1"
+             ORDER BY timestamp ASC, seq ASC, id ASC LIMIT 1"
         ))?
         .query_row(params![chat.0, timestamp], |row| row.get(0))
         .optional()?;
@@ -264,7 +264,7 @@ pub(super) fn find_message_on_or_after(
         .prepare_cached(&format!(
             "SELECT id FROM messages
              WHERE chat_id = ?1 AND deleted = 0 AND timestamp < ?2 AND {filter}
-             ORDER BY timestamp DESC, id DESC LIMIT 1"
+             ORDER BY timestamp DESC, seq DESC, id DESC LIMIT 1"
         ))?
         .query_row(params![chat.0, timestamp], |row| row.get(0))
         .optional()?;

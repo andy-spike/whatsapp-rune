@@ -56,6 +56,7 @@ impl MediaViewSort {
 pub struct MediaViewCursor {
     pub sort_value: i64,
     pub timestamp: i64,
+    pub seq: i64,
     pub id: MessageId,
     pub chat_id: ChatId,
 }
@@ -68,6 +69,7 @@ impl MediaViewCursor {
                 MediaViewSort::Newest | MediaViewSort::Oldest => message.timestamp,
             },
             timestamp: message.timestamp,
+            seq: message.seq,
             id: message.id.clone(),
             chat_id: message.chat_id.clone(),
         }

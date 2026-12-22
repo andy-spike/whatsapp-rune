@@ -101,6 +101,7 @@ impl Worker {
         oldest_id: MessageId,
         oldest_from_me: bool,
         oldest_timestamp: i64,
+        oldest_seq: i64,
         count: u32,
     ) {
         let core = self.core.clone();
@@ -121,6 +122,7 @@ impl Worker {
                     phase: RemoteHistoryPhase::Requesting,
                     before: MessageCursor {
                         timestamp: oldest_timestamp,
+                        seq: oldest_seq,
                         id: oldest_id.clone(),
                     },
                     limit,

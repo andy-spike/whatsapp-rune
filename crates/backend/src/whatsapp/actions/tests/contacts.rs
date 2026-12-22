@@ -119,6 +119,7 @@ fn contacts_and_starred_loads_return_sorted_and_scoped_results() {
         sender_name: "Ana".into(),
         outgoing: false,
         timestamp: ts,
+        seq: 0,
         kind: MessageKind::Text(id.into()),
         reply_to: None,
         reactions: Vec::new(),

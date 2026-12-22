@@ -132,12 +132,31 @@ pub fn history_conversation(
     let group = address.is_group();
     let initial_chat = core.resolve_merged(&ChatId::new(core.canonical(&address, pn.as_ref())));
 
-    let mut entries: Vec<&wa::WebMessageInfo> = conversation
+    let mut entries: Vec<(&wa::HistorySyncMsg, &wa::WebMessageInfo)> = conversation
         .messages
         .iter()
-        .filter_map(|m| m.message.as_option())
+        .filter_map(|outer| outer.message.as_option().map(|info| (outer, info)))
         .collect();
-    entries.sort_by_key(|m| m.message_timestamp.unwrap_or(0));
+    entries.sort_by_key(|(_, info)| info.message_timestamp.unwrap_or(0));
+    let mut start = 0usize;
+    while start < entries.len() {
+        let timestamp = entries[start].1.message_timestamp.unwrap_or(0);
+        let mut end = start + 1;
+        while end < entries.len() && entries[end].1.message_timestamp.unwrap_or(0) == timestamp {
+            end += 1;
+        }
+        if end - start > 1 {
+            if entries[start..end]
+                .iter()
+                .all(|(outer, _)| outer.msg_order_id.is_some())
+            {
+                entries[start..end].sort_by_key(|(outer, _)| outer.msg_order_id);
+            } else {
+                entries[start..end].reverse();
+            }
+        }
+        start = end;
+    }
 
     let unread_count = conversation.unread_count.unwrap_or(0) as usize;
     let prepared = prepare_history_entries(core, &initial_chat, group, &entries, unread_count)?;
@@ -284,7 +303,7 @@ pub fn prepare_history_entries(
     core: &Core,
     chat: &ChatId,
     group: bool,
-    entries: &[&wa::WebMessageInfo],
+    entries: &[(&wa::HistorySyncMsg, &wa::WebMessageInfo)],
     unread_count: usize,
 ) -> Option<PreparedHistory> {
     let own = core.own();
@@ -301,7 +320,7 @@ pub fn prepare_history_entries(
     let candidate_ids: Vec<MessageId> = {
         let mut seen: HashSet<MessageId> = HashSet::new();
         let mut ids: Vec<MessageId> = Vec::new();
-        for entry in entries {
+        for (_, entry) in entries {
             let Some(id) = entry
                 .key
                 .as_option()
@@ -326,7 +345,7 @@ pub fn prepare_history_entries(
     let mut changes: Vec<(Author, Content, bool, i64)> = Vec::new();
     let mut existing_updates: Vec<HistoryExistingUpdate> = Vec::new();
     let mut secrets: Vec<(MessageId, Vec<u8>)> = Vec::new();
-    for entry in entries {
+    for (_, entry) in entries {
         let Some(key) = entry.key.as_option() else {
             continue;
         };

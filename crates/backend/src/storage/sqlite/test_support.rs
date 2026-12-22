@@ -49,6 +49,7 @@ pub(super) fn message(id: &str, ts: i64, kind: MessageKind) -> MessageItem {
         sender_name: "Ana".into(),
         outgoing: true,
         timestamp: ts,
+        seq: 0,
         kind,
         reply_to: None,
         reactions: Vec::new(),

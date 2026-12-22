@@ -93,7 +93,7 @@ pub(super) fn find_media_by_sha256(
          WHERE media_sha256 = ?1
            AND NOT (chat_id = ?2 AND id = ?3)
            AND (media_local_path IS NOT NULL OR raw_proto IS NOT NULL)
-         ORDER BY (media_local_path IS NOT NULL) DESC, timestamp DESC
+         ORDER BY (media_local_path IS NOT NULL) DESC, timestamp DESC, seq DESC, id DESC
          LIMIT ?4",
     )?;
     let rows = stmt.query_map(
@@ -125,7 +125,7 @@ pub(super) fn list_unindexed_media_raw(
          WHERE raw_proto IS NOT NULL
            AND media_status_json IS NOT NULL
            AND media_sha256 IS NULL
-         ORDER BY timestamp DESC
+         ORDER BY timestamp DESC, seq DESC, id DESC
          LIMIT ?1",
     )?;
     let rows = stmt.query_map([sql_limit(limit)], |row| {

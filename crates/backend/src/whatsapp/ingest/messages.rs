@@ -99,6 +99,7 @@ pub fn item(
         sender_name: sender.1.to_owned(),
         outgoing,
         timestamp,
+        seq: 0,
         kind,
         reply_to: message.and_then(|m| quoted(core, chat, m)),
         reactions: Vec::new(),

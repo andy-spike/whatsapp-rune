@@ -107,6 +107,7 @@ fn worker_serves_message_loads_and_search_asynchronously() {
             sender_name: "Ana".into(),
             outgoing: false,
             timestamp: 100,
+            seq: 0,
             kind: MessageKind::Text("hello searchable world".into()),
             reply_to: None,
             reactions: Vec::new(),

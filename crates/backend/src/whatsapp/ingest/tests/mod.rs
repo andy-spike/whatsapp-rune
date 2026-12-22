@@ -5,6 +5,7 @@ mod history;
 mod location;
 mod messages;
 mod notifications;
+mod ordering;
 mod privacy;
 mod receipts;
 mod statuses;

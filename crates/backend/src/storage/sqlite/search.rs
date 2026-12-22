@@ -27,7 +27,7 @@ pub(super) fn search_messages(
          JOIN messages m ON m.row_id = messages_fts.rowid
          LEFT JOIN chats c ON c.id = m.chat_id
          WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2) AND {filter}
-         ORDER BY m.timestamp DESC, m.id DESC
+         ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC
          LIMIT ?3"
     );
     query_rows(
@@ -64,7 +64,7 @@ pub(super) fn search_messages_filtered(
                  FROM messages m
                  LEFT JOIN chats c ON c.id = m.chat_id
                  WHERE m.chat_id = ?1 AND m.deleted = 0 AND {predicate} AND {expiry}
-                 ORDER BY m.timestamp DESC, m.id DESC"
+                 ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC"
             )
         } else {
             format!(
@@ -73,7 +73,7 @@ pub(super) fn search_messages_filtered(
                  FROM messages m
                  LEFT JOIN chats c ON c.id = m.chat_id
                  WHERE m.deleted = 0 AND {predicate} AND {expiry}
-                 ORDER BY m.timestamp DESC, m.id DESC"
+                 ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC"
             )
         };
         let mut stmt = conn.prepare_cached(&sql)?;
@@ -116,7 +116,7 @@ pub(super) fn search_messages_filtered(
          LEFT JOIN chats c ON c.id = m.chat_id
          WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2) AND m.deleted = 0
            AND {predicate} AND {expiry}
-         ORDER BY m.timestamp DESC, m.id DESC"
+         ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC"
     );
     let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = stmt.query(params![expression, chat.map(ChatId::as_str)])?;
@@ -173,7 +173,7 @@ pub(super) fn list_starred_messages(
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE starred = 1 AND deleted = 0 AND (?1 IS NULL OR chat_id = ?1) AND {filter}
-             ORDER BY timestamp DESC, id DESC LIMIT ?2"
+             ORDER BY timestamp DESC, seq DESC, id DESC LIMIT ?2"
         ),
         params![chat.map(ChatId::as_str), sql_limit(limit)],
     )
@@ -199,7 +199,7 @@ pub(super) fn list_labeled_messages(
                      AND message_labels.message_id = messages.id
                      AND message_labels.label_id = ?1
                )
-             ORDER BY timestamp DESC, id DESC LIMIT ?2"
+             ORDER BY timestamp DESC, seq DESC, id DESC LIMIT ?2"
         ),
         params![label_id, sql_limit(limit)],
     )

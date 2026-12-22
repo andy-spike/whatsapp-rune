@@ -97,6 +97,7 @@ fn demo_media_item(
         sender_name: name.into(),
         outgoing: false,
         timestamp: ts,
+        seq: 0,
         kind,
         reply_to: None,
         reactions: Vec::new(),

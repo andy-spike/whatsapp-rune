@@ -30,6 +30,7 @@ fn base_message(chat: &ChatId, id: &str, ts: i64, kind: MessageKind, exp: u32) -
         sender_name: "Ana".into(),
         outgoing: false,
         timestamp: ts,
+        seq: 0,
         kind,
         reply_to: None,
         reactions: Vec::new(),

@@ -145,6 +145,7 @@ async fn set_favorite_sticker_and_sent_sticker_update_catalog() {
         sender_name: "Ana".into(),
         outgoing: false,
         timestamp: 1_700_000_000,
+        seq: 0,
         kind: MessageKind::Sticker {
             media: MediaMeta {
                 mime_type: "image/webp".into(),

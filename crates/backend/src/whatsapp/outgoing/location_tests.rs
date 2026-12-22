@@ -13,6 +13,7 @@ fn location_builds_optimistic_row_raw_payload_and_reply_context() {
         sender_name: "Ana".into(),
         outgoing: false,
         timestamp: 1_700_000_000,
+        seq: 0,
         kind: MessageKind::Text("where are you?".into()),
         reply_to: None,
         reactions: Vec::new(),

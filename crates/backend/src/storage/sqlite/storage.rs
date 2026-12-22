@@ -36,7 +36,7 @@ pub(super) fn media_references(
         })
     }
     if let Some(chat) = chat {
-        let sql = format!("{base} AND m.chat_id = ?1 ORDER BY m.timestamp, m.id");
+        let sql = format!("{base} AND m.chat_id = ?1 ORDER BY m.timestamp, m.seq, m.id");
         let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params![chat.0], mapper)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -46,7 +46,7 @@ pub(super) fn media_references(
              AND NOT EXISTS (
                  SELECT 1 FROM chats c WHERE c.id = m.chat_id AND c.is_locked = 1
              )
-             ORDER BY m.chat_id, m.timestamp, m.id"
+             ORDER BY m.chat_id, m.timestamp, m.seq, m.id"
         );
         let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map([], mapper)?;

@@ -33,6 +33,7 @@ fn fixture(cards: Vec<crate::domain::InteractiveCard>) -> Fixture {
         sender_name: "Acme Coffee".into(),
         outgoing: false,
         timestamp: 1_700_000_000,
+        seq: 0,
         kind: MessageKind::Interactive { cards },
         reply_to: None,
         reactions: Vec::new(),

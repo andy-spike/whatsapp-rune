@@ -90,6 +90,10 @@ impl Core {
             .unwrap_or_else(|| self.blank_chat(&chat));
         change(&mut summary, &mut item);
         self.checked(self.store.save_message_with_chat(&item, raw, &summary))?;
+        let item = self
+            .checked(self.store.get_message(&chat, &item.id))
+            .flatten()
+            .unwrap_or(item);
         self.wake_expiry();
         if track_sending {
             lock(&self.sending).insert(item.id.0.clone(), chat.clone());

@@ -23,6 +23,7 @@ use whatsapp_rust::async_channel::{Receiver, Sender};
 
 mod controls;
 mod helpers;
+mod mute;
 mod pump;
 mod screen_actions;
 mod screen_share;
@@ -34,6 +35,7 @@ mod waitroom;
 
 use self::controls::*;
 use self::helpers::*;
+use self::mute::*;
 use self::pump::*;
 use self::screen_actions::*;
 use self::screen_share::*;
@@ -47,6 +49,8 @@ use self::waitroom::*;
 mod tests;
 #[cfg(test)]
 mod tests_controls;
+#[cfg(test)]
+mod tests_mute;
 #[cfg(test)]
 mod tests_screen;
 #[cfg(test)]
@@ -137,6 +141,7 @@ pub(super) enum PendingStartCancel {
 pub(super) struct VoipInner {
     pub(super) slot: CallSlot,
     pub(super) pending_cancel: PendingStartCancel,
+    pub(super) mute: MuteController,
 }
 
 impl VoipInner {
@@ -192,6 +197,8 @@ pub struct VoipManager {
     audio: Arc<dyn VoipAudioOpener>,
     video: Arc<dyn VoipVideoOpener>,
     screen: Arc<dyn ScreenShareProvider>,
+    mute_lock: Arc<tokio::sync::Mutex<()>>,
+    control_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for VoipManager {
@@ -227,6 +234,8 @@ impl VoipManager {
             audio,
             video,
             screen,
+            mute_lock: Arc::new(tokio::sync::Mutex::new(())),
+            control_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -358,55 +367,12 @@ impl VoipManager {
         let _ = handle.terminate().await;
     }
 
-    pub fn set_call_muted(&self, core: &Arc<Core>, muted: bool) {
-        let Some((seq, handle, lock)) = ({
-            let guard = lock_voip(&self.inner);
-            match &guard.slot {
-                CallSlot::Active(active) => {
-                    Some((active.seq, active.handle.clone(), active.video.lock.clone()))
-                }
-                _ => None,
-            }
-        }) else {
-            return;
-        };
-        let core = core.clone();
-        let inner = self.inner.clone();
-        tokio::spawn(async move {
-            let _action = lock.lock().await;
-            if handle.set_muted(muted).await.is_err() {
-                toast(&core, "Couldn't update the microphone", true);
-                return;
-            }
-            let state = {
-                let mut guard = lock_voip(&inner);
-                match &mut guard.slot {
-                    CallSlot::Active(active) if active.seq == seq => {
-                        let had_state = active.state.muted == muted;
-                        active.bridge.set_mic_muted(muted);
-                        active.state.muted = muted;
-                        let participant_changed = apply_local_mute(&core, &mut active.state, muted);
-                        if had_state && !participant_changed {
-                            None
-                        } else {
-                            Some(active.state.clone())
-                        }
-                    }
-                    _ => None,
-                }
-            };
-            if let Some(state) = state {
-                core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
-            }
-        });
-    }
-
     pub fn set_call_hand_raised(&self, core: &Arc<Core>, raised: bool) {
         let Some((seq, handle, lock)) = ({
             let guard = lock_voip(&self.inner);
             match &guard.slot {
                 CallSlot::Active(active) if active.state.is_group => {
-                    Some((active.seq, active.handle.clone(), active.video.lock.clone()))
+                    Some((active.seq, active.handle.clone(), self.control_lock.clone()))
                 }
                 _ => None,
             }
@@ -647,7 +613,7 @@ impl VoipManager {
                         .as_ref()
                         .is_some_and(|room| room.is_admin) =>
                 {
-                    Some((active.seq, active.handle.clone(), active.video.lock.clone()))
+                    Some((active.seq, active.handle.clone(), self.control_lock.clone()))
                 }
                 _ => None,
             }
@@ -690,8 +656,14 @@ impl VoipManager {
                         .as_ref()
                         .is_some_and(|room| room.is_admin) =>
                 {
-                    waiting_room_jid(core, &active.handle, &user)
-                        .map(|jid| (active.seq, active.handle.clone(), active.video.lock.clone(), jid))
+                    waiting_room_jid(core, &active.handle, &user).map(|jid| {
+                        (
+                            active.seq,
+                            active.handle.clone(),
+                            self.control_lock.clone(),
+                            jid,
+                        )
+                    })
                 }
                 _ => None,
             }

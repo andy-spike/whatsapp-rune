@@ -81,6 +81,9 @@ impl AppUiState {
             BackendEvent::ChatUpserted(chat) => self.on_chat_upserted(chat),
             BackendEvent::ChatRemoved(chat_id) => self.on_chat_removed(chat_id),
             BackendEvent::ChatStarted(chat_id) => {
+                if self.media_view.is_open() {
+                    self.close_global_media();
+                }
                 self.chat_list.nav_section = NavSection::Chats;
                 self.close_new_chat();
                 self.groups.create_group_dialog.close();
@@ -189,7 +192,11 @@ impl AppUiState {
                     message_id: message_id.clone(),
                 });
                 gallery_changed |= self.apply_effect(fx);
-                (visible && removed) || starred_changed || gallery_changed
+                let media_view_changed = self.media_view_step(GlobalMediaEvent::MessageRemoved {
+                    chat: chat.clone(),
+                    message_id: message_id.clone(),
+                });
+                (visible && removed) || starred_changed || gallery_changed || media_view_changed
             }
             BackendEvent::ReceiptChanged {
                 chat,
@@ -287,7 +294,14 @@ impl AppUiState {
                     media: media.clone(),
                 });
                 gallery_changed |= self.apply_effect(fx);
-                (updated && self.chat.active_chat.id() == Some(&chat)) || gallery_changed
+                let media_view_changed = self.media_view_step(GlobalMediaEvent::MediaUpdated {
+                    chat: chat.clone(),
+                    message_id: message_id.clone(),
+                    media,
+                });
+                (updated && self.chat.active_chat.id() == Some(&chat))
+                    || gallery_changed
+                    || media_view_changed
             }
             BackendEvent::SearchResults { request_id, hits } => {
                 self.on_search_results(request_id, hits)
@@ -306,6 +320,19 @@ impl AppUiState {
                 changed |= self.apply_effect(fx);
                 changed
             }
+            BackendEvent::GlobalMediaLoaded {
+                filter,
+                sort,
+                before,
+                messages,
+                has_more,
+            } => self.media_view_step(GlobalMediaEvent::Loaded {
+                filter,
+                sort,
+                before,
+                messages,
+                has_more,
+            }),
             BackendEvent::CommonGroupsLoaded { user, groups } => {
                 let changed = self.contacts.common_groups.get(&user) != Some(&groups);
                 self.contacts.common_groups.insert(user, groups);

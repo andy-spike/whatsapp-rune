@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 36;
+pub(super) const SCHEMA_VERSION: u32 = 37;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -112,6 +112,18 @@ CREATE INDEX messages_unindexed_media_raw
     WHERE raw_proto IS NOT NULL
       AND media_status_json IS NOT NULL
       AND media_sha256 IS NULL;
+CREATE INDEX messages_global_media_ts
+    ON messages (timestamp DESC, id DESC, chat_id DESC)
+    WHERE deleted = 0 AND view_once = 0
+      AND (kind_json LIKE '{\"Image\"%' OR kind_json LIKE '{\"Video\"%'
+           OR kind_json LIKE '{\"Document\"%' OR link_preview_json IS NOT NULL
+           OR kind_json LIKE '%http%');
+CREATE INDEX messages_global_media_size
+    ON messages ((COALESCE(CAST(json_extract(kind_json, '$.Image.media.size_bytes') AS INTEGER), CAST(json_extract(kind_json, '$.Video.media.size_bytes') AS INTEGER), CAST(json_extract(kind_json, '$.Document.media.size_bytes') AS INTEGER), 0)) DESC, timestamp DESC, id DESC, chat_id DESC)
+    WHERE deleted = 0 AND view_once = 0
+      AND (kind_json LIKE '{\"Image\"%' OR kind_json LIKE '{\"Video\"%'
+           OR kind_json LIKE '{\"Document\"%' OR link_preview_json IS NOT NULL
+           OR kind_json LIKE '%http%');
 
 CREATE TABLE message_secrets (
     chat_id    TEXT NOT NULL,

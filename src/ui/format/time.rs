@@ -64,6 +64,10 @@ pub fn format_time(ts: i64) -> String {
     format_time_in(ts, system_tz())
 }
 
+pub fn format_month(ts: i64) -> String {
+    strftime(ts, system_tz(), "%B %Y")
+}
+
 pub fn format_chat_timestamp(ts: i64, now_ts: i64) -> String {
     format_chat_timestamp_in(ts, now_ts, system_tz())
 }

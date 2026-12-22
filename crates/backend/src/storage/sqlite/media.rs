@@ -182,7 +182,7 @@ pub(super) fn irreplaceable_media_paths(store: &SqliteChatStore) -> Result<Vec<P
 }
 
 pub(super) fn message_in_gallery(message: &MessageItem) -> bool {
-    if message.deleted {
+    if message.deleted || message.view_once {
         return false;
     }
     matches!(

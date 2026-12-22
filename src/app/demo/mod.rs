@@ -196,6 +196,14 @@ pub const SCENES: &[Scene] = &[
     ("camera-failed", camera_failed),
     ("camera-failed-light", camera_failed_light),
     ("settings-media-light", settings_media_light),
+    ("global-media", global_media_dark),
+    ("global-media-light", global_media_light),
+    ("global-media-selected", global_media_selected_dark),
+    ("global-media-selected-light", global_media_selected_light),
+    ("media-delete-confirm", media_delete_confirm_dark),
+    ("media-delete-confirm-light", media_delete_confirm_light),
+    ("gallery-selection", gallery_selection_dark),
+    ("gallery-selection-light", gallery_selection_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

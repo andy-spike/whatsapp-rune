@@ -59,6 +59,12 @@ pub enum UiCommand {
         chat: ChatId,
         limit: usize,
     },
+    LoadGlobalMedia {
+        filter: crate::domain::MediaViewFilter,
+        sort: crate::domain::MediaViewSort,
+        before: Option<crate::domain::MediaViewCursor>,
+        limit: usize,
+    },
     LoadCommonGroups {
         user: UserId,
     },

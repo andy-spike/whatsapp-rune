@@ -1,6 +1,8 @@
 use super::*;
-use crate::domain::{ChatId, ThemePreference};
-use crate::ui::state::{CameraEvent, SettingsTab};
+use crate::domain::{ChatId, MediaViewFilter, MediaViewSort, ThemePreference};
+use crate::ui::state::{
+    CameraEvent, GlobalMediaEvent, GlobalMediaPhase, NavSection, SettingsTab,
+};
 
 pub fn camera_preview(s: &mut AppUiState) {
     chat_dark(s);
@@ -75,4 +77,212 @@ pub fn settings_media_light(s: &mut AppUiState) {
     s.settings.theme = ThemePreference::Light;
     let _ = s.settings_step(SettingsEvent::Open);
     let _ = s.settings_step(SettingsEvent::SelectTab(SettingsTab::Media));
+}
+
+fn demo_media_item(
+    id: &str,
+    chat: &str,
+    sender: &str,
+    name: &str,
+    ts: i64,
+    kind: MessageKind,
+) -> MessageItem {
+    MessageItem {
+        id: MessageId::new(id),
+        chat_id: ChatId::new(chat),
+        sender_id: UserId::new(sender),
+        sender_name: name.into(),
+        outgoing: false,
+        timestamp: ts,
+        kind,
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Read,
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
+        link_preview: None,
+        label_ids: Vec::new(),
+    }
+}
+
+fn seed_global_media(s: &mut AppUiState) {
+    let now = now_ts();
+    let image_media = |size: u64| MediaMeta {
+        mime_type: "image/jpeg".into(),
+        size_bytes: Some(size),
+        width: Some(1600),
+        height: Some(1000),
+        status: MediaStatus::NotDownloaded,
+        ..MediaMeta::default()
+    };
+    let items = vec![
+        demo_media_item(
+            "gm-doc",
+            MIA,
+            MIA,
+            "Mia Chen",
+            now - 2 * 3_600,
+            MessageKind::Document {
+                media: MediaMeta {
+                    mime_type: "application/pdf".into(),
+                    size_bytes: Some(2_450_000),
+                    status: MediaStatus::NotDownloaded,
+                    ..MediaMeta::default()
+                },
+                file_name: "launch-brief.pdf".into(),
+                caption: None,
+            },
+        ),
+        demo_media_item(
+            "gm-image-1",
+            TEAM,
+            ADA,
+            "Ada Lovelace",
+            now - 5 * 3_600,
+            MessageKind::Image {
+                media: image_media(482_113),
+                caption: Some("Release notes preview".into()),
+            },
+        ),
+        demo_media_item(
+            "gm-video",
+            ADA,
+            ADA,
+            "Ada Lovelace",
+            now - 26 * 3_600,
+            MessageKind::Video {
+                media: MediaMeta {
+                    mime_type: "video/mp4".into(),
+                    size_bytes: Some(12_400_000),
+                    status: MediaStatus::NotDownloaded,
+                    ..MediaMeta::default()
+                },
+                caption: Some("Demo clip".into()),
+                duration_secs: Some(18),
+                gif_playback: false,
+                ptv: false,
+            },
+        ),
+        demo_media_item(
+            "gm-link",
+            BOB,
+            BOB,
+            "Bob Martínez",
+            now - 30 * 3_600,
+            MessageKind::Text("Read the launch post https://example.com/launch".into()),
+        ),
+        demo_media_item(
+            "gm-image-2",
+            TEAM,
+            BOB,
+            "Bob Martínez",
+            now - 40 * 86_400,
+            MessageKind::Image {
+                media: image_media(310_000),
+                caption: Some("Team offsite".into()),
+            },
+        ),
+    ];
+    s.chat_list.nav_section = NavSection::Media;
+    s.media_view.phase = GlobalMediaPhase::Loaded;
+    s.media_view.filter = MediaViewFilter::All;
+    s.media_view.sort = MediaViewSort::Newest;
+    s.media_view.messages = items;
+    s.media_view.has_more = false;
+    s.media_view.loading_more = false;
+    s.media_view.selected.clear();
+}
+
+pub fn global_media_dark(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_global_media(s);
+}
+
+pub fn global_media_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_global_media(s);
+}
+
+pub fn global_media_selected_dark(s: &mut AppUiState) {
+    global_media_dark(s);
+    let _ = s.media_view.step(GlobalMediaEvent::ToggleSelect {
+        chat: ChatId::new(MIA),
+        message_id: MessageId::new("gm-doc"),
+    });
+    let _ = s.media_view.step(GlobalMediaEvent::ToggleSelect {
+        chat: ChatId::new(TEAM),
+        message_id: MessageId::new("gm-image-1"),
+    });
+}
+
+pub fn global_media_selected_light(s: &mut AppUiState) {
+    global_media_light(s);
+    let _ = s.media_view.step(GlobalMediaEvent::ToggleSelect {
+        chat: ChatId::new(MIA),
+        message_id: MessageId::new("gm-doc"),
+    });
+    let _ = s.media_view.step(GlobalMediaEvent::ToggleSelect {
+        chat: ChatId::new(TEAM),
+        message_id: MessageId::new("gm-image-1"),
+    });
+}
+
+pub fn media_delete_confirm_dark(s: &mut AppUiState) {
+    global_media_selected_dark(s);
+    let _ = s.media_view.step(GlobalMediaEvent::RequestDelete);
+}
+
+pub fn media_delete_confirm_light(s: &mut AppUiState) {
+    global_media_selected_light(s);
+    let _ = s.media_view.step(GlobalMediaEvent::RequestDelete);
+}
+
+pub fn gallery_selection_dark(s: &mut AppUiState) {
+    chat_dark(s);
+    let team = ChatId::new(TEAM);
+    let messages = s.chat.messages.get(&team).cloned().unwrap_or_default();
+    s.media.gallery_cache.insert(team.clone(), messages.clone());
+    s.open_gallery(team.clone());
+    let effect = s.media.gallery.step(crate::ui::state::GalleryEvent::Loaded {
+        chat: team.clone(),
+        messages,
+    });
+    s.apply_effect(effect);
+    if let Some(id) = s
+        .media
+        .gallery
+        .state()
+        .and_then(|gallery| gallery.messages.first().map(|m| m.id.clone()))
+    {
+        s.toggle_gallery_selection(&team, &id);
+    }
+}
+
+pub fn gallery_selection_light(s: &mut AppUiState) {
+    chat_light(s);
+    let team = ChatId::new(TEAM);
+    let messages = s.chat.messages.get(&team).cloned().unwrap_or_default();
+    s.media.gallery_cache.insert(team.clone(), messages.clone());
+    s.open_gallery(team.clone());
+    let effect = s.media.gallery.step(crate::ui::state::GalleryEvent::Loaded {
+        chat: team.clone(),
+        messages,
+    });
+    s.apply_effect(effect);
+    if let Some(id) = s
+        .media
+        .gallery
+        .state()
+        .and_then(|gallery| gallery.messages.first().map(|m| m.id.clone()))
+    {
+        s.toggle_gallery_selection(&team, &id);
+    }
 }

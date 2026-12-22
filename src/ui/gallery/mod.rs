@@ -10,6 +10,7 @@ use crate::ui::format::{
     DOWNLOAD_ICON, format_date_divider, format_file_size, format_time, now_ts, open_link,
     phone_display,
 };
+use crate::ui::media_actions::{selection_checkbox, selection_toolbar};
 use crate::ui::state::{AppUiState, GalleryTab, LightboxState};
 use crate::ui::typo;
 use crate::ui::widgets::{open_external, path_is_file_cached};
@@ -169,16 +170,28 @@ pub fn gallery_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         }
     };
 
-    let content = col()
+    let mut content = col()
         .key("gallery-content")
         .w_full()
-        .child(el().w_full().px(GALLERY_PAD).py(12.0).child(tabs))
+        .child(el().w_full().px(GALLERY_PAD).py(12.0).child(tabs));
+    if let Some(toolbar) = selection_toolbar(s, t) {
+        content = content.child(toolbar);
+    }
+    let content = content
         .child(el().w_full().h(1.0).fill(t.separator))
         .child(
             col()
                 .key("gallery-scroll")
                 .w_full()
-                .h(GALLERY_BODY_HEIGHT)
+                .h(if s.media
+                    .gallery
+                    .state()
+                    .is_some_and(|gallery| !gallery.selected.is_empty())
+                {
+                    GALLERY_BODY_HEIGHT - 40.0
+                } else {
+                    GALLERY_BODY_HEIGHT
+                })
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(body)

@@ -10,7 +10,7 @@ use super::sql::{query_rows, sql_limit};
 use crate::domain::{ChatId, MessageId, MessageItem, Reaction};
 use crate::storage::Result;
 
-const GALLERY_FILTER_SQL: &str = "(m.kind_json LIKE '{\"Image\"%' OR m.kind_json LIKE '{\"Video\"%' OR m.kind_json LIKE '{\"Document\"%' OR m.link_preview_json IS NOT NULL OR m.kind_json LIKE '%.%')";
+const GALLERY_FILTER_SQL: &str = "(m.kind_json LIKE '{\"Image\"%' OR m.kind_json LIKE '{\"Video\"%' OR m.kind_json LIKE '{\"Document\"%' OR m.link_preview_json IS NOT NULL OR m.kind_json LIKE '%.%') AND m.view_once = 0";
 
 pub(super) fn set_reaction(
     store: &SqliteChatStore,

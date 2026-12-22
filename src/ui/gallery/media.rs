@@ -188,6 +188,26 @@ fn media_tile(
     }
     let chat = message.chat_id.clone();
     let id = message.id.clone();
+    let selected = s
+        .media
+        .gallery
+        .state()
+        .is_some_and(|gallery| gallery.is_selected(&chat, &id));
+    let select_chat = chat.clone();
+    let select_id = id.clone();
+    let select = el()
+        .key(format!("gallery-media-select-{}", message.id))
+        .pin(Some(6.0), Some(6.0), None, None)
+        .child(selection_checkbox(
+            format!("gallery-media-check-{}", message.id),
+            selected,
+            "Select media",
+            t,
+            true,
+            move |s: &mut AppUiState| {
+                s.toggle_gallery_selection(&select_chat, &select_id);
+            },
+        ));
     let jump = el()
         .key(format!("gallery-media-jump-{}", message.id))
         .pin(None, Some(6.0), Some(6.0), None)
@@ -209,5 +229,6 @@ fn media_tile(
     el().key(format!("gallery-media-cell-{}", message.id))
         .size(size, size)
         .child(tile)
+        .child(select)
         .child(jump)
 }

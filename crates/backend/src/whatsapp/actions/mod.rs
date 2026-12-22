@@ -12,7 +12,8 @@ use crate::domain::{
     ChannelRole, ChannelSummary, ChatFilter, ChatId, ChatKind, ChatLabel, ChatSummary, CommentItem,
     CommunitySubgroup, CommunitySummary, ContactInfo, EventRsvp, EventRsvpStatus, GroupInfo,
     GroupInvitePreview, GroupJoinRequest, GroupParticipant, GroupParticipantAction,
-    MUTED_FOREVER, MediaMeta, Mention, MediaStatus, MessageId, MessageItem, MessageKind, OwnProfile,
+    MUTED_FOREVER, MediaMeta, MediaViewCursor, MediaViewFilter, MediaViewSort, Mention, MediaStatus,
+    MessageId, MessageItem, MessageKind, OwnProfile,
     PollOption, PollVote, PresenceState, PrivacyListLoadState, PrivacyScope, PrivacySettingKind,
     PrivacySettings, Reaction, ReceiptState, ReportedGroupMessageEntry, STATUS_TTL_SECS,
     ScheduledMessageItem, ScheduledSendOutcome, ScheduledState, SearchMediaFilter, StatusAudience,
@@ -70,6 +71,7 @@ mod group_history;
 mod groups;
 mod labels;
 mod media;
+mod media_view;
 mod message_ops;
 mod messages;
 mod notices;
@@ -107,6 +109,7 @@ pub use self::group_history::*;
 pub use self::groups::*;
 pub use self::labels::*;
 pub use self::media::*;
+pub use self::media_view::*;
 pub use self::message_ops::*;
 pub use self::messages::*;
 pub use self::notices::*;

@@ -18,11 +18,25 @@ pub struct ChatGalleryState {
     pub tab: GalleryTab,
     pub messages: Vec<MessageItem>,
     pub phase: GalleryPhase,
+    pub selected: HashSet<(ChatId, MessageId)>,
+    pub confirm_delete: ConfirmPhase,
 }
 
 impl ChatGalleryState {
     pub fn is_loading(&self) -> bool {
         self.phase == GalleryPhase::Loading
+    }
+
+    pub fn selected_messages(&self) -> Vec<MessageItem> {
+        self.messages
+            .iter()
+            .filter(|m| self.selected.contains(&(m.chat_id.clone(), m.id.clone())))
+            .cloned()
+            .collect()
+    }
+
+    pub fn is_selected(&self, chat: &ChatId, id: &MessageId) -> bool {
+        self.selected.contains(&(chat.clone(), id.clone()))
     }
 }
 
@@ -84,6 +98,13 @@ pub enum GalleryEvent {
         message_id: MessageId,
         media: MediaMeta,
     },
+    ToggleSelect {
+        chat: ChatId,
+        message_id: MessageId,
+    },
+    ClearSelection,
+    RequestDelete,
+    CancelDelete,
 }
 
 impl GallerySlot {
@@ -100,6 +121,8 @@ impl GallerySlot {
                     tab: GalleryTab::Media,
                     messages: cached.unwrap_or_default(),
                     phase,
+                    selected: HashSet::new(),
+                    confirm_delete: ConfirmPhase::default(),
                 });
                 Effect::changed(true).command(UiCommand::LoadChatGallery {
                     chat,
@@ -125,6 +148,9 @@ impl GallerySlot {
                 {
                     gallery.messages = messages;
                     gallery.phase = GalleryPhase::Loaded;
+                    gallery
+                        .selected
+                        .retain(|key| gallery.messages.iter().any(|m| (m.chat_id.clone(), m.id.clone()) == *key));
                     return Effect::changed(true);
                 }
                 Effect::none()
@@ -153,6 +179,7 @@ impl GallerySlot {
                     gallery
                         .messages
                         .retain(|m| !(m.chat_id == chat && m.id == message_id));
+                    gallery.selected.remove(&(chat, message_id));
                     return Effect::changed(gallery.messages.len() != before);
                 }
                 Effect::none()
@@ -170,6 +197,50 @@ impl GallerySlot {
                 {
                     *slot = media;
                     return Effect::changed(true);
+                }
+                Effect::none()
+            }
+            GalleryEvent::ToggleSelect { chat, message_id } => {
+                if let Self::Open(gallery) = self
+                    && gallery.chat == chat
+                {
+                    if !gallery
+                        .messages
+                        .iter()
+                        .any(|m| m.chat_id == chat && m.id == message_id)
+                    {
+                        return Effect::none();
+                    }
+                    let key = (chat, message_id);
+                    if !gallery.selected.remove(&key) {
+                        gallery.selected.insert(key);
+                    }
+                    return Effect::changed(true);
+                }
+                Effect::none()
+            }
+            GalleryEvent::ClearSelection => {
+                if let Self::Open(gallery) = self {
+                    let changed =
+                        !gallery.selected.is_empty() || gallery.confirm_delete.is_open();
+                    gallery.selected.clear();
+                    let _ = gallery.confirm_delete.step(ConfirmEvent::Cancel);
+                    return Effect::changed(changed);
+                }
+                Effect::none()
+            }
+            GalleryEvent::RequestDelete => {
+                if let Self::Open(gallery) = self {
+                    if gallery.selected.is_empty() {
+                        return Effect::none();
+                    }
+                    return gallery.confirm_delete.step(ConfirmEvent::Request);
+                }
+                Effect::none()
+            }
+            GalleryEvent::CancelDelete => {
+                if let Self::Open(gallery) = self {
+                    return gallery.confirm_delete.step(ConfirmEvent::Cancel);
                 }
                 Effect::none()
             }
@@ -191,6 +262,29 @@ impl AppUiState {
 
     pub fn select_gallery_tab(&mut self, tab: GalleryTab) {
         let effect = self.media.gallery.step(GalleryEvent::SelectTab(tab));
+        self.apply_effect(effect);
+    }
+
+    pub fn toggle_gallery_selection(&mut self, chat: &ChatId, id: &MessageId) {
+        let effect = self.media.gallery.step(GalleryEvent::ToggleSelect {
+            chat: chat.clone(),
+            message_id: id.clone(),
+        });
+        self.apply_effect(effect);
+    }
+
+    pub fn clear_gallery_selection(&mut self) {
+        let effect = self.media.gallery.step(GalleryEvent::ClearSelection);
+        self.apply_effect(effect);
+    }
+
+    pub fn request_gallery_delete(&mut self) {
+        let effect = self.media.gallery.step(GalleryEvent::RequestDelete);
+        self.apply_effect(effect);
+    }
+
+    pub fn cancel_gallery_delete(&mut self) {
+        let effect = self.media.gallery.step(GalleryEvent::CancelDelete);
         self.apply_effect(effect);
     }
 

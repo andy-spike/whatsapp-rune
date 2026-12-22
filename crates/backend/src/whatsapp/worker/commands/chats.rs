@@ -124,6 +124,16 @@ impl Worker {
                     actions::load_gallery(&core, chat, limit);
                 });
             }
+            UiCommand::LoadGlobalMedia {
+                filter,
+                sort,
+                before,
+                limit,
+            } => {
+                self.spawn_blocking_read(move || {
+                    actions::load_global_media(&core, filter, sort, before, limit);
+                });
+            }
             UiCommand::LoadCommonGroups { user } => {
                 self.spawn_blocking_read(move || {
                     actions::load_common_groups(&core, user);

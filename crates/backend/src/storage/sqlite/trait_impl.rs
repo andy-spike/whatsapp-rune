@@ -402,6 +402,15 @@ impl ChatStore for SqliteChatStore {
     fn list_chat_gallery(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>> {
         super::message_state::list_chat_gallery(self, chat, limit)
     }
+    fn list_global_media(
+        &self,
+        filter: crate::domain::MediaViewFilter,
+        sort: crate::domain::MediaViewSort,
+        before: Option<&crate::domain::MediaViewCursor>,
+        limit: usize,
+    ) -> Result<crate::domain::MediaViewPage> {
+        super::media_view::list_global_media(self, filter, sort, before, limit)
+    }
     fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>> {
         super::message_state::find_message_on_or_after(self, chat, timestamp)
     }

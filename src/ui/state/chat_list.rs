@@ -10,6 +10,7 @@ pub enum NavSection {
     Status,
     Channels,
     Communities,
+    Media,
 }
 
 impl NavSection {
@@ -20,6 +21,7 @@ impl NavSection {
             Self::Status => "Status",
             Self::Channels => "Channels",
             Self::Communities => "Communities",
+            Self::Media => "Media",
         }
     }
 
@@ -36,6 +38,9 @@ impl NavSection {
                 "Follow channels for updates from people and organizations you care about."
             }
             Self::Communities => "Stay connected with communities and their announcement groups.",
+            Self::Media => {
+                "Photos, videos, documents and links shared across all of your chats."
+            }
         }
     }
 }
@@ -63,6 +68,13 @@ impl AppUiState {
     }
 
     pub fn nav_to(&mut self, section: NavSection) {
+        if section == NavSection::Media {
+            self.open_global_media();
+            return;
+        }
+        if self.media_view.is_open() {
+            self.close_global_media();
+        }
         self.chat_list.nav_section = section;
         if section == NavSection::Calls {
             self.calls_step(CallEvent::MarkMissedSeen);
@@ -80,6 +92,9 @@ impl AppUiState {
     }
 
     pub fn go_to_chats(&mut self) {
+        if self.media_view.is_open() {
+            self.close_global_media();
+        }
         self.chat_list.nav_section = NavSection::Chats;
         if matches!(
             self.chat_list.filter,
@@ -502,13 +517,15 @@ impl AppUiState {
             }
         }
         if let Some(fwd) = self.dialogs.forward_dialog.as_mut() {
-            if fwd.from_chat == from {
-                fwd.from_chat = into_id.clone();
-            }
+            fwd.rebind_chat(&from, &into_id);
             if fwd.selected.remove(&from) {
                 fwd.selected.insert(into_id.clone());
             }
         }
+        self.media_view_step(GlobalMediaEvent::ChatMerged {
+            from: from.clone(),
+            into: into_id.clone(),
+        });
         self.chat.selection.step(SelectionEvent::ChatMerged {
             from: from.clone(),
             into: into_id.clone(),
@@ -711,6 +728,9 @@ impl AppUiState {
             self.close_message_info();
         }
         self.starred.step(StarredEvent::ChatRemoved {
+            chat: chat_id.clone(),
+        });
+        self.media_view_step(GlobalMediaEvent::ChatRemoved {
             chat: chat_id.clone(),
         });
         self.media.gallery_cache.remove(&chat_id);

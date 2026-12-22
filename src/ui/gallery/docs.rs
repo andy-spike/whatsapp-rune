@@ -140,6 +140,23 @@ fn doc_row(s: &AppUiState, t: &WhatsAppTheme, message: &MessageItem, now: i64) -
                 let _ = s.request_gallery_download(&chat, &id);
             })
     };
+    let selected = s
+        .media
+        .gallery
+        .state()
+        .is_some_and(|gallery| gallery.is_selected(&message.chat_id, &message.id));
+    let select_chat = message.chat_id.clone();
+    let select_id = message.id.clone();
+    let select = selection_checkbox(
+        format!("gallery-doc-select-{}", message.id),
+        selected,
+        &format!("Select {file_name}"),
+        t,
+        false,
+        move |s: &mut AppUiState| {
+            s.toggle_gallery_selection(&select_chat, &select_id);
+        },
+    );
     row()
         .key(format!("gallery-doc-{}", message.id))
         .w_full()
@@ -149,6 +166,7 @@ fn doc_row(s: &AppUiState, t: &WhatsAppTheme, message: &MessageItem, now: i64) -
         .center_y()
         .radius(8.0)
         .hover(t.tok.hover)
+        .child(select)
         .child(
             el().size(40.0, 40.0)
                 .radius(8.0)

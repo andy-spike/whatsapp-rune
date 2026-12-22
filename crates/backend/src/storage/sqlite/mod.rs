@@ -8,6 +8,7 @@ mod expiry;
 mod history_staging;
 mod labels;
 mod media;
+mod media_view;
 mod message_query;
 mod message_state;
 mod message_write;

@@ -13,7 +13,7 @@ mod reactions;
 pub use chat_actions::{
     message_text, set_archived, set_favorite, set_locked, set_muted, set_pinned,
 };
-pub use forward::{forward_candidates, open_forward_dialog};
+pub use forward::{forward_candidates, open_forward_dialog, open_forward_dialog_sources};
 pub use reactions::QUICK_REACTIONS;
 
 pub fn overlays_view(
@@ -28,6 +28,7 @@ pub fn overlays_view(
     forward::forward_dialog_overlay(s, t, layer);
     confirms::pin_picker_overlay(s, t, layer);
     confirms::delete_confirm_overlays(s, t, layer);
+    crate::ui::media_actions::selection_confirm_overlay(s, t, layer);
     crate::ui::message_info::overlay(s, t, layer);
 }
 

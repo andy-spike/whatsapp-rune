@@ -22,6 +22,7 @@ mod interactive;
 mod labels;
 mod machine;
 mod media;
+mod media_view;
 mod messages;
 mod notices;
 mod pending_actions;
@@ -54,7 +55,8 @@ use crate::domain::{
     ChatDraft, ChatLabel, ChatSummary, ChatTheme, CommentItem, CommunitySubgroup, CommunitySummary,
     ConnectionState, ContactInfo, Coordinates, DraftEntry, DraftMention, GroupInfo,
     GroupInvitePreview, GroupJoinRequest, GroupParticipant, IncomingCallAlert, LocationParseError,
-    MediaMeta, MediaStatus, Mention, parse_location_input, MessageId, MessageItem, MessageKind,
+    MediaMeta, MediaStatus, MediaViewCursor, MediaViewFilter, MediaViewSort, Mention,
+    parse_location_input, MessageId, MessageItem, MessageKind,
     MessageReceiptEntry, OwnProfile, PresenceState, PrivacyScope, PrivacySettingKind,
     PrivacySettings, QuotedMessage, ReportedGroupMessageEntry, ScheduledMessageItem,
     ScheduledSendOutcome, SearchHit, SearchMediaFilter, StatusAudience, StatusAudienceChoice,
@@ -118,6 +120,9 @@ pub use dialogs::{
     MessageInfoPhase, MessageInfoState, ReportSpamState,
 };
 pub use gallery::{ChatGalleryState, GalleryEvent, GalleryPhase, GallerySlot, GalleryTab};
+pub use media_view::{
+    GLOBAL_MEDIA_PAGE_SIZE, GlobalMediaEvent, GlobalMediaPhase, GlobalMediaState,
+};
 pub use groups::{
     AddParticipantsDialogState, CreateGroupDialogState, GroupsState, JoinGroupDialogState,
     JoinGroupPhase, MemberLabelDialogState,
@@ -211,6 +216,7 @@ pub struct AppUiState {
     pub starred: StarredState,
     pub label_messages: LabelMessagesPhase,
     pub media: MediaState,
+    pub media_view: GlobalMediaState,
     pub audio: AudioState,
     pub typing: TypingState,
     pub toasts: ToastState,

@@ -76,6 +76,13 @@ pub enum BackendEvent {
         chat: ChatId,
         messages: Vec<MessageItem>,
     },
+    GlobalMediaLoaded {
+        filter: crate::domain::MediaViewFilter,
+        sort: crate::domain::MediaViewSort,
+        before: Option<crate::domain::MediaViewCursor>,
+        messages: Vec<MessageItem>,
+        has_more: bool,
+    },
     CommonGroupsLoaded {
         user: UserId,
         groups: Vec<GroupInfo>,

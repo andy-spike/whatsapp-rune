@@ -109,7 +109,7 @@ pub(super) fn links_list(
 }
 
 fn link_row(
-    _s: &AppUiState,
+    s: &AppUiState,
     t: &WhatsAppTheme,
     chat: &ChatId,
     link: &GalleryLink,
@@ -181,6 +181,23 @@ fn link_row(
         .color(t.text_secondary)
         .truncate(),
     );
+    let selected = s
+        .media
+        .gallery
+        .state()
+        .is_some_and(|gallery| gallery.is_selected(chat, &link.message_id));
+    let select_chat = chat.clone();
+    let select_id = link.message_id.clone();
+    let select = selection_checkbox(
+        format!("gallery-link-select-{}-{index}", link.message_id),
+        selected,
+        "Select link message",
+        t,
+        false,
+        move |s: &mut AppUiState| {
+            s.toggle_gallery_selection(&select_chat, &select_id);
+        },
+    );
     row()
         .key(format!("gallery-link-row-{index}"))
         .w_full()
@@ -190,6 +207,7 @@ fn link_row(
         .center_y()
         .radius(8.0)
         .hover(t.tok.hover)
+        .child(select)
         .child(body)
         .child(jump_button(
             t,

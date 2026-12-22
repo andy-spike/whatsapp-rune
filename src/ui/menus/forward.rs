@@ -14,11 +14,17 @@ use crate::ui::typo;
 use crate::ui::widgets::{chat_avatar, format_chat_preview, row_surface};
 
 pub fn open_forward_dialog(s: &mut AppUiState, from_chat: ChatId, message_ids: Vec<MessageId>) {
+    open_forward_dialog_sources(s, vec![(from_chat, message_ids)]);
+}
+
+pub fn open_forward_dialog_sources(
+    s: &mut AppUiState,
+    sources: Vec<(ChatId, Vec<MessageId>)>,
+) {
     let mut query = TextEdit::default();
     query.focused = true;
     s.dialogs.forward_dialog.open(ForwardDialogState {
-        from_chat,
-        message_ids,
+        sources,
         query,
         selected: Default::default(),
     });
@@ -75,20 +81,34 @@ fn submit_forward(s: &mut AppUiState) {
         }
     }
     let n = to.len();
-    let from = fd.from_chat.clone();
-    s.dispatch(UiCommand::ForwardMessages {
-        from: fd.from_chat,
-        message_ids: fd.message_ids,
-        to,
-    });
-    if s.selection_active_for(&from) {
+    let single_chat = fd.sources.len() == 1;
+    let single_source = fd
+        .sources
+        .first()
+        .map(|(chat, _)| chat.clone());
+    let single_count = fd
+        .sources
+        .first()
+        .map_or(0, |(_, ids)| ids.len());
+    for (from_chat, message_ids) in fd.sources {
+        s.dispatch(UiCommand::ForwardMessages {
+            from: from_chat,
+            message_ids,
+            to: to.clone(),
+        });
+    }
+    if let Some(from) = &single_source
+        && s.selection_active_for(from)
+    {
         s.cancel_message_selection();
     }
     s.push_toast(
-        if n == 1 {
+        if n == 1 && single_chat && single_count == 1 {
             "Message forwarded".to_owned()
+        } else if n == 1 {
+            "Messages forwarded".to_owned()
         } else {
-            format!("Message forwarded to {n} chats")
+            format!("Messages forwarded to {n} chats")
         },
         false,
     );

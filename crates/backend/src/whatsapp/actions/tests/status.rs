@@ -326,3 +326,122 @@ pub fn status_reply_quotes_status_in_a_direct_chat() {
     assert_eq!(quoted.preview, "Hello status");
     assert_eq!(quoted.remote_jid, Some(ChatId::new("status@broadcast")));
 }
+
+#[tokio::test]
+pub async fn archived_own_statuses_keep_viewers_and_likes_and_respect_the_setting() {
+    let (core, store, app) = status_core();
+    let own = "15559999999@s.whatsapp.net";
+    let ana = "15550001111@s.whatsapp.net";
+    let now = now();
+    let old_own = item("old-own", own, now - STATUS_TTL_SECS - 500, true, true);
+    let old_other = item("old-ana", ana, now - STATUS_TTL_SECS - 500, false, false);
+    let recent_own = item("recent-own", own, now - 500, true, true);
+    store.upsert_status(&old_own, Some(&[1])).unwrap();
+    store.upsert_status(&old_other, None).unwrap();
+    store.upsert_status(&recent_own, Some(&[2])).unwrap();
+    store
+        .upsert_contact(&ContactInfo {
+            id: UserId::new(ana),
+            name: Some("Ana Lovelace".into()),
+            push_name: None,
+            phone: None,
+            about: None,
+            avatar_path: None,
+            username: None,
+        })
+        .unwrap();
+    let viewer = UserId::new(ana);
+    store.record_status_viewer(&old_own.id, &viewer, now - 1000).unwrap();
+    store.set_status_reaction(&old_own.id, &viewer, "❤️", now - 900).unwrap();
+    load_statuses(&core);
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    let archived = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            BackendEvent::ArchivedStatusesLoaded(archived) => Some(archived.clone()),
+            _ => None,
+        })
+        .expect("archived statuses loaded");
+    assert_eq!(archived.len(), 1);
+    assert_eq!(archived[0].status.id.as_str(), "old-own");
+    assert_eq!(archived[0].viewers.len(), 1);
+    assert_eq!(archived[0].viewers[0].name, "Ana Lovelace");
+    assert_eq!(archived[0].viewers[0].reaction.as_deref(), Some("❤️"));
+    assert_eq!(archived[0].likes(), 1);
+    let active = store.list_active_statuses(now - STATUS_TTL_SECS).unwrap();
+    assert_eq!(
+        active.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+        ["recent-own"]
+    );
+    assert!(store.get_status(&old_other.id).unwrap().is_none());
+
+    delete_own_status(core.clone(), None, old_own.id.clone())
+        .await;
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Toast { message, .. } if message == "Status deleted"
+    )));
+    let archived = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            BackendEvent::ArchivedStatusesLoaded(archived) => Some(archived.clone()),
+            _ => None,
+        })
+        .expect("archived statuses reloaded");
+    assert!(archived.is_empty());
+    assert!(store.get_status(&old_own.id).unwrap().is_none());
+
+    let old_again = item("old-again", own, now - STATUS_TTL_SECS - 700, true, true);
+    store.upsert_status(&old_again, Some(&[3])).unwrap();
+    let mut settings = core.settings();
+    settings.status_archive_enabled = false;
+    core.set_settings(settings);
+    load_statuses(&core);
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    let archived = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            BackendEvent::ArchivedStatusesLoaded(archived) => Some(archived.clone()),
+            _ => None,
+        })
+        .expect("archived statuses reloaded after disabling");
+    assert!(archived.is_empty());
+    assert!(store.get_status(&old_again.id).unwrap().is_none());
+    assert!(store.get_status(&recent_own.id).unwrap().is_some());
+}
+
+#[test]
+pub fn clear_archived_statuses_removes_only_expired_own_statuses() {
+    let (core, store, app) = status_core();
+    let own = "15559999999@s.whatsapp.net";
+    let now = now();
+    store
+        .upsert_status(&item("old-1", own, now - STATUS_TTL_SECS - 10, true, true), None)
+        .unwrap();
+    store
+        .upsert_status(&item("old-2", own, now - STATUS_TTL_SECS - 20, true, true), None)
+        .unwrap();
+    store
+        .upsert_status(&item("recent", own, now - 10, true, true), None)
+        .unwrap();
+    let viewer = UserId::new("15550001111@s.whatsapp.net");
+    store.record_status_viewer(&MessageId::new("old-1"), &viewer, now).unwrap();
+    clear_archived_statuses(&core);
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Toast { message, .. } if message == "Archived statuses deleted"
+    )));
+    assert!(store.get_status(&MessageId::new("old-1")).unwrap().is_none());
+    assert!(store.get_status(&MessageId::new("old-2")).unwrap().is_none());
+    assert!(store.list_status_viewers(&MessageId::new("old-1")).unwrap().is_empty());
+    assert!(store.get_status(&MessageId::new("recent")).unwrap().is_some());
+}

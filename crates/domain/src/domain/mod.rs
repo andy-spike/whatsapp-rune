@@ -1,3 +1,5 @@
+pub mod app_lock;
+pub mod autostart;
 pub mod calls;
 pub mod channels;
 pub mod chat_lock;
@@ -25,10 +27,13 @@ pub mod profile;
 pub mod scheduled;
 pub mod search;
 pub mod settings;
+pub mod spell_check;
 pub mod status;
 pub mod storage;
 pub mod wake;
 
+pub use app_lock::*;
+pub use autostart::*;
 pub use calls::*;
 pub use channels::*;
 pub use chat_lock::*;
@@ -56,6 +61,7 @@ pub use profile::*;
 pub use scheduled::*;
 pub use search::*;
 pub use settings::*;
+pub use spell_check::*;
 pub use status::*;
 pub use storage::*;
 pub use wake::*;

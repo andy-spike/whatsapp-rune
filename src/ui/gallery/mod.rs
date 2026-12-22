@@ -193,7 +193,7 @@ pub fn gallery_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                     GALLERY_BODY_HEIGHT
                 })
                 .min_h(0.0)
-                .scroll(ScrollSpec::default())
+                .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                 .child(body)
                 .scroll_bar(k),
         );

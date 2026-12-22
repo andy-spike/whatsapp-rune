@@ -24,6 +24,7 @@ use crate::ui::typo;
 use crate::ui::widgets::{initials_of, open_external, photo_avatar};
 
 mod actions;
+mod archive;
 mod body;
 mod post_dialog;
 mod sidebar;
@@ -42,6 +43,7 @@ pub use actions::{
 pub use post_dialog::post_status_dialog;
 pub use sidebar::status_sidebar_view;
 pub use viewer::{status_center_view, status_viewer_overlay};
+pub use archive::archived_status_overlay;
 pub use viewers::status_viewers_overlay;
 
 static REFRESH_ICON: Icon = Icon {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::widgets::A11yActions;
 
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
     if s.communities.confirm_remove_member.is_some() {
@@ -59,7 +60,7 @@ pub(super) fn create_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
                 .map(|dialog| &mut dialog.name)
         })
         .on_submit(|s: &mut AppUiState, _tx| s.submit_create_community())
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("create-community-name");
     let description_input = TextArea::new(&dialog.description)
         .placeholder("Add a description (optional)")
@@ -72,7 +73,7 @@ pub(super) fn create_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
                 .as_mut()
                 .map(|dialog| &mut dialog.description)
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("create-community-description");
     let general_toggle = setting_row(
         t,
@@ -100,7 +101,7 @@ pub(super) fn create_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut AppUiState| s.close_create_community())
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("create-community-cancel"),
         )
         .child(
@@ -108,7 +109,7 @@ pub(super) fn create_community_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
                 .variant(ButtonVariant::Submit)
                 .disabled(!can_create)
                 .on_press(|s: &mut AppUiState| s.submit_create_community())
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("create-community-submit"),
         );
     Dialog::new("create-community", "New community")
@@ -151,14 +152,14 @@ pub(super) fn deactivate_community_overlay(s: &AppUiState, t: &WhatsAppTheme, la
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut AppUiState| s.cancel_deactivate_community())
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("deactivate-community-cancel"),
         )
         .child(
             Button::new("Deactivate")
                 .variant(ButtonVariant::Danger)
                 .on_press(|s: &mut AppUiState| s.confirm_deactivate_community())
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("deactivate-community-confirm"),
         );
     Dialog::new("deactivate-community", "Deactivate community")
@@ -188,7 +189,7 @@ pub(super) fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
                 .map(|dialog| &mut dialog.name)
         })
         .on_submit(|s: &mut AppUiState, _tx| s.submit_create_subgroup())
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("create-subgroup-name");
     let query_input = TextInput::new(&dialog.query)
         .placeholder("Search contacts")
@@ -210,7 +211,7 @@ pub(super) fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
                 dialog.query.focused = focused;
             }
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("create-subgroup-search");
     let contacts = filtered_contacts(&s.contacts.contact_directory, &dialog.query.text);
     let mut list = col()
@@ -218,7 +219,7 @@ pub(super) fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
         .w_full()
         .max_h(190.0)
         .gap(2.0)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity());
     if contacts.is_empty() {
         list = list.child(
             text("No contacts available")
@@ -327,7 +328,7 @@ pub(super) fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut AppUiState| s.close_create_subgroup())
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("create-subgroup-cancel"),
         )
         .child(
@@ -335,7 +336,7 @@ pub(super) fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
                 .variant(ButtonVariant::Submit)
                 .disabled(!can_create)
                 .on_press(|s: &mut AppUiState| s.submit_create_subgroup())
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("create-subgroup-submit"),
         );
     Dialog::new("create-subgroup", "New group")
@@ -360,7 +361,7 @@ pub(super) fn link_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
         .w_full()
         .max_h(260.0)
         .gap(2.0)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity());
     if candidates.is_empty() {
         list = list.child(
             text("No groups available to link")
@@ -397,7 +398,7 @@ pub(super) fn link_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
                         .on_press(move |s: &mut AppUiState| {
                             s.link_subgroup(community.clone(), target.clone());
                         })
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key(format!("link-subgroup-confirm-{}", chat.id)),
                 ),
         );
@@ -428,7 +429,7 @@ pub(super) fn link_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
         Button::new("Cancel")
             .variant(ButtonVariant::Ghost)
             .on_press(|s: &mut AppUiState| s.close_link_subgroup())
-            .build(k)
+            .build(k).with_a11y_actions()
             .key("link-subgroup-cancel"),
     );
     Dialog::new("link-subgroup", "Link existing group")

@@ -234,19 +234,35 @@ fn pause_controls(t: &WhatsAppTheme, paused: bool, paused_label: Option<String>)
 }
 
 pub(super) fn desktop(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let autostart_note = if s.settings.start_at_login {
+        Some("Opens in the tray when you log in")
+    } else {
+        Some("Open WhatsApp automatically when you log in")
+    };
     group(
         t,
         "settings-desktop",
         "Desktop",
-        vec![setting_row(
-            t,
-            "set-tray",
-            "Keep running in the background",
-            Some("Stay connected after you close the window"),
-            Toggle::new(s.settings.keep_running_in_tray).on_toggle(|s: &mut AppUiState| {
-                update_settings(s, |st| st.keep_running_in_tray = !st.keep_running_in_tray)
-            }),
-        )],
+        vec![
+            setting_row(
+                t,
+                "set-tray",
+                "Keep running in the background",
+                Some("Stay connected after you close the window"),
+                Toggle::new(s.settings.keep_running_in_tray).on_toggle(|s: &mut AppUiState| {
+                    update_settings(s, |st| st.keep_running_in_tray = !st.keep_running_in_tray)
+                }),
+            ),
+            setting_row(
+                t,
+                "set-autostart",
+                "Start at login",
+                autostart_note,
+                Toggle::new(s.settings.start_at_login).on_toggle(|s: &mut AppUiState| {
+                    update_settings(s, |st| st.start_at_login = !st.start_at_login)
+                }),
+            ),
+        ],
     )
 }
 

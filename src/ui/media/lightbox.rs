@@ -91,7 +91,7 @@ fn lightbox_caption_section(t: &WhatsAppTheme, caption: &str, width: f32) -> El 
                 .max_h(LIGHTBOX_CAPTION_MAX_H + 24.0)
                 .px(LIGHTBOX_CAPTION_PAD)
                 .py(12.0)
-                .scroll(ScrollSpec::default())
+                .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                 .child(formatted_body(t, caption, &[]).w_full().min_w(0.0)),
         )
 }

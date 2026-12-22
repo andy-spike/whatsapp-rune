@@ -1,4 +1,5 @@
 use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, row, text};
+use crate::ui::widgets::A11yActions;
 use super::overlays::dialog_field;
 use rune_kit::{Button, ButtonVariant, Dialog, TextArea, TextInput};
 
@@ -144,7 +145,7 @@ fn followers_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 .as_mut()
                 .map(|dialog| &mut dialog.query)
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("channel-followers-search");
     let list = followers_list_rows(s, t, &dialog.channel, &dialog.query.text, |_, el| el);
     let body = col()
@@ -155,7 +156,7 @@ fn followers_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             col()
                 .w_full()
                 .max_h(320.0)
-                .scroll(ScrollSpec::default())
+                .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                 .child(list)
                 .scroll_bar(k),
         );
@@ -163,7 +164,7 @@ fn followers_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         Button::new("Close")
             .variant(ButtonVariant::Ghost)
             .on_press(close_channel_followers)
-            .build(k)
+            .build(k).with_a11y_actions()
             .key("channel-followers-close"),
     );
     Dialog::new("channel-followers", "Channel followers")
@@ -267,7 +268,7 @@ fn admins_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 .as_mut()
                 .map(|dialog| &mut dialog.query)
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("channel-admins-search");
     body = body.child(query);
     let list = followers_list_rows(s, t, &dialog.channel, &dialog.query.text, |follower, row_el| {
@@ -290,7 +291,7 @@ fn admins_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                                 name.clone(),
                             );
                         })
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key(format!("channel-demote-{}", follower.user_id)),
                 )
                 .child(
@@ -304,7 +305,7 @@ fn admins_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                                 transfer_name.clone(),
                             );
                         })
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key(format!("channel-transfer-{}", follower.user_id)),
                 );
         }
@@ -320,7 +321,7 @@ fn admins_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         col()
             .w_full()
             .max_h(300.0)
-            .scroll(ScrollSpec::default())
+            .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
             .child(list)
             .scroll_bar(k),
     );
@@ -328,7 +329,7 @@ fn admins_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         Button::new("Close")
             .variant(ButtonVariant::Ghost)
             .on_press(close_channel_admins)
-            .build(k)
+            .build(k).with_a11y_actions()
             .key("channel-admins-close"),
     );
     Dialog::new("channel-admins", "Channel admins")
@@ -369,7 +370,7 @@ fn demote_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 .variant(ButtonVariant::Ghost)
                 .disabled(pending)
                 .on_press(close_demote_channel_admin)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-demote-cancel"),
         )
         .child(
@@ -377,7 +378,7 @@ fn demote_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 .variant(ButtonVariant::Danger)
                 .disabled(pending)
                 .on_press(confirm_demote_channel_admin)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-demote-confirm"),
         );
     Dialog::new("channel-demote", "Remove admin")
@@ -408,7 +409,7 @@ fn transfer_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 .map(|dialog| &mut dialog.confirmation)
         })
         .on_submit(|s: &mut AppUiState, _tx| submit_transfer_channel_ownership(s))
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("channel-transfer-confirmation");
     let pending = s.is_destructive_pending(
         &crate::ui::state::DestructiveAction::TransferChannelOwnership(
@@ -445,7 +446,7 @@ fn transfer_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 .variant(ButtonVariant::Ghost)
                 .disabled(pending)
                 .on_press(close_transfer_channel_ownership)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-transfer-cancel"),
         )
         .child(
@@ -457,7 +458,7 @@ fn transfer_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             .variant(ButtonVariant::Danger)
             .disabled(!confirmed || pending)
             .on_press(submit_transfer_channel_ownership)
-            .build(k)
+            .build(k).with_a11y_actions()
             .key("channel-transfer-confirm"),
         );
     Dialog::new("channel-transfer", "Transfer channel ownership")
@@ -487,7 +488,7 @@ pub(super) fn edit_post_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut V
                 .as_mut()
                 .map(|dialog| &mut dialog.text)
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("channel-edit-post-input");
     let body = col()
         .w_full()
@@ -501,7 +502,7 @@ pub(super) fn edit_post_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut V
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .on_press(close_edit_channel_post)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-edit-post-cancel"),
         )
         .child(
@@ -509,7 +510,7 @@ pub(super) fn edit_post_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut V
                 .variant(ButtonVariant::Submit)
                 .disabled(dialog.text.text.trim().is_empty())
                 .on_press(submit_edit_channel_post)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-edit-post-save"),
         );
     Dialog::new("channel-edit-post", "Edit post")
@@ -552,11 +553,12 @@ pub(super) fn media_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
                 }
             });
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("channel-media-choose");
     let caption = TextInput::new(&dialog.caption)
         .placeholder("Add a caption (optional)")
         .label("Caption")
+        .spellcheck(s.settings.spell_check_enabled)
         .clear_button()
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
@@ -565,7 +567,7 @@ pub(super) fn media_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
                 .as_mut()
                 .map(|dialog| &mut dialog.caption)
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("channel-media-caption");
     let body = col()
         .w_full()
@@ -605,7 +607,7 @@ pub(super) fn media_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .on_press(close_channel_media_dialog)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-media-cancel"),
         )
         .child(
@@ -613,7 +615,7 @@ pub(super) fn media_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
                 .variant(ButtonVariant::Submit)
                 .disabled(!can_publish)
                 .on_press(submit_channel_media)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-media-publish"),
         );
     Dialog::new("channel-media", "New photo or video post")

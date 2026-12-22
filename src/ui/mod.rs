@@ -1,4 +1,5 @@
 pub mod active_call;
+pub mod app_lock;
 mod active_call_video;
 mod active_call_waiting;
 mod active_call_view;
@@ -27,6 +28,7 @@ pub mod profile;
 pub mod rich_cards;
 pub mod root;
 pub mod search;
+pub mod shortcuts;
 pub mod settings;
 pub mod sidebar;
 pub mod starred;

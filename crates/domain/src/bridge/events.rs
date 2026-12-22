@@ -124,6 +124,7 @@ pub enum BackendEvent {
     },
     StickersLoaded(Vec<StickerEntry>),
     StatusesLoaded(Vec<StatusAuthorGroup>),
+    ArchivedStatusesLoaded(Vec<crate::domain::ArchivedStatus>),
     StatusViewersLoaded {
         status_id: MessageId,
         viewers: Vec<StatusViewerEntry>,
@@ -202,6 +203,9 @@ pub enum BackendEvent {
         counts: Vec<(MessageId, usize)>,
     },
     SettingsLoaded(AppSettings),
+    SettingsLoadFailed {
+        message: String,
+    },
     PrivacySettingsLoaded(PrivacySettings),
     AccountNoticesLoaded(AccountNotices),
     ChannelsLoaded(Vec<ChannelSummary>),

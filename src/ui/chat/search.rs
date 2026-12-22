@@ -1,4 +1,5 @@
 use rune::{El, Key, Tx, col, el, row, text};
+use crate::ui::widgets::A11yActions;
 use rune_kit::{IconButton, IconButtonVariant, TextInput, glyphs};
 
 use crate::theme::WhatsAppTheme;
@@ -66,7 +67,7 @@ fn date_jump_popover(s: &AppUiState, t: &WhatsAppTheme) -> El {
             }
             _ => false,
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("chat/search-date-input");
     let go = el()
         .key("chat/search-date-go")
@@ -177,7 +178,7 @@ pub(super) fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
             }
             _ => false,
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key(CHAT_SEARCH_INPUT_KEY);
     let date_toggle = IconButton::new(&glyphs::CALENDAR)
         .variant(IconButtonVariant::GhostMuted)
@@ -187,14 +188,14 @@ pub(super) fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .on_press(|s: &mut AppUiState| {
             s.search_step(SearchEvent::ChatDateToggle);
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("chat/search-date-toggle");
     let prev = IconButton::new(&glyphs::CHEVRON_UP)
         .variant(IconButtonVariant::GhostMuted)
         .label("Previous match")
         .disabled(total == 0)
         .on_press(|s: &mut AppUiState, tx: &mut Tx| step_chat_search(s, -1, tx))
-        .build(k)
+        .build(k).with_a11y_actions()
         .preserve_focus_on_press(true)
         .key("chat/search-prev");
     let next = IconButton::new(&glyphs::CHEVRON_DOWN)
@@ -202,14 +203,14 @@ pub(super) fn chat_search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .label("Next match")
         .disabled(total == 0)
         .on_press(|s: &mut AppUiState, tx: &mut Tx| step_chat_search(s, 1, tx))
-        .build(k)
+        .build(k).with_a11y_actions()
         .preserve_focus_on_press(true)
         .key("chat/search-next");
     let close = IconButton::new(&glyphs::CLOSE)
         .variant(IconButtonVariant::GhostMuted)
         .label("Close search")
         .on_press(close_chat_search)
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("chat/search-close");
 
     let mut bar = row()

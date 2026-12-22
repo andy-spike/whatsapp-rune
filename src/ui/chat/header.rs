@@ -79,13 +79,18 @@ pub(super) fn header(
             .gap(1.0)
             .child(text(title.clone()).font(TITLE).color(t.text).truncate());
         if !subtitle.is_empty() {
-            info = info.child(
-                text(subtitle)
-                    .key("chat/subtitle")
-                    .font(SUBTITLE)
-                    .color(if live { t.accent } else { t.text_secondary })
-                    .truncate(),
-            );
+            let mut subtitle_el = text(subtitle.clone())
+                .key("chat/subtitle")
+                .font(SUBTITLE)
+                .color(if live { t.accent } else { t.text_secondary })
+                .truncate();
+            if live {
+                subtitle_el = subtitle_el
+                    .role("status")
+                    .label(subtitle.clone())
+                    .live_region(rune::LiveRegion::Polite);
+            }
+            info = info.child(subtitle_el);
         }
         let toggle_info = move |s: &mut AppUiState, tx: &mut Tx| {
             drawer_commit_motion(tx, !s.chat.info_drawer.is_open());
@@ -97,6 +102,10 @@ pub(super) fn header(
             .shrink()
             .center_y()
             .gap(12.0)
+            .role("button")
+            .label(format!("Open info for {title}"))
+            .focusable(true)
+            .press_on_return()
             .cursor(rune::Cursor::Pointer)
             .on_press(toggle_info)
             .child(previewable_avatar(

@@ -1,4 +1,5 @@
 use rune::{El, Icon, Key, TextEdit, Tx, col, row, text};
+use crate::ui::widgets::A11yActions;
 use rune_kit::{Button, ButtonVariant, Dialog, TextInput, glyphs};
 
 use crate::domain::{
@@ -352,7 +353,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                     }
                     _ => false,
                 })
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("call-link-input");
             let create_row = row()
                 .w_full()
@@ -362,7 +363,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                         .variant(ButtonVariant::Outline)
                         .icon(&VOICE_CALL_ICON)
                         .on_press(|s: &mut AppUiState| create_call_link(s, false))
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("call-link-create-voice"),
                 )
                 .child(
@@ -370,7 +371,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                         .variant(ButtonVariant::Outline)
                         .icon(&VIDEO_CALL_ICON)
                         .on_press(|s: &mut AppUiState| create_call_link(s, true))
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("call-link-create-video"),
                 );
             body = body
@@ -425,7 +426,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                                         .on_press(move |_s: &mut AppUiState, tx: &mut Tx| {
                                             tx.copy(copy_url.clone());
                                         })
-                                        .build(k)
+                                        .build(k).with_a11y_actions()
                                         .key("call-link-copy"),
                                 ),
                         ),
@@ -453,7 +454,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                     Button::new("Cancel")
                         .variant(ButtonVariant::Ghost)
                         .on_press(close_call_link_dialog)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("call-link-cancel"),
                 )
                 .child(
@@ -461,7 +462,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                         .variant(ButtonVariant::Submit)
                         .disabled(!can_join)
                         .on_press(submit_join_call_link)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("call-link-join"),
                 );
         }
@@ -491,7 +492,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 Button::new("Cancel")
                     .variant(ButtonVariant::Ghost)
                     .on_press(close_call_link_dialog)
-                    .build(k)
+                    .build(k).with_a11y_actions()
                     .key("call-link-cancel"),
             );
         }
@@ -537,14 +538,14 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                     Button::new("Back")
                         .variant(ButtonVariant::Ghost)
                         .on_press(back_call_link_preview)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("call-link-back"),
                 )
                 .child(
                     Button::new("Join")
                         .variant(ButtonVariant::Submit)
                         .on_press(join_previewed_call_link)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("call-link-preview-join"),
                 );
         }

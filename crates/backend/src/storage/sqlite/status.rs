@@ -66,17 +66,21 @@ pub(super) fn list_active_statuses(
     store.with_tx(|tx| {
         tx.execute(
             "DELETE FROM status_viewers
-             WHERE status_id IN (SELECT id FROM status_items WHERE timestamp < ?1)",
+             WHERE status_id IN (SELECT id FROM status_items WHERE timestamp < ?1 AND outgoing = 0)",
             [since_ts],
         )?;
-        tx.execute("DELETE FROM status_items WHERE timestamp < ?1", [since_ts])?;
+        tx.execute(
+            "DELETE FROM status_items WHERE timestamp < ?1 AND outgoing = 0",
+            [since_ts],
+        )?;
         let mut stmt = tx.prepare_cached(
             "SELECT id, author_id, author_name, wire_author, outgoing, timestamp,
                     content_json, viewed, audience_json
              FROM status_items
+             WHERE timestamp >= ?1
              ORDER BY author_id ASC, timestamp ASC, id ASC",
         )?;
-        let mut rows = stmt.query([])?;
+        let mut rows = stmt.query([since_ts])?;
         let mut items = Vec::new();
         while let Some(row) = rows.next()? {
             let content_json: String = row.get(6)?;
@@ -100,6 +104,94 @@ pub(super) fn list_active_statuses(
             });
         }
         Ok(items)
+    })
+}
+
+pub(super) fn get_status(
+    store: &SqliteChatStore,
+    id: &MessageId,
+) -> Result<Option<StatusItem>> {
+    let conn = store.read_conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, author_id, author_name, wire_author, outgoing, timestamp,
+                content_json, viewed, audience_json
+         FROM status_items WHERE id = ?1",
+    )?;
+    let mut rows = stmt.query([&id.0])?;
+    let mut out = None;
+    if let Some(row) = rows.next()? {
+        let content_json: String = row.get(6)?;
+        let audience_json: Option<String> = row.get(8)?;
+        out = Some(StatusItem {
+            id: MessageId(row.get(0)?),
+            author: UserId(row.get(1)?),
+            author_name: row.get(2)?,
+            wire_author: row.get(3)?,
+            outgoing: row.get::<_, i64>(4)? != 0,
+            timestamp: row.get(5)?,
+            content: serde_json::from_str(&content_json)?,
+            viewed: row.get::<_, i64>(7)? != 0,
+            raw_proto: None,
+            audience: audience_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
+        });
+    }
+    Ok(out)
+}
+
+pub(super) fn list_archived_own_statuses(
+    store: &SqliteChatStore,
+    before_ts: i64,
+) -> Result<Vec<StatusItem>> {
+    let conn = store.read_conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, author_id, author_name, wire_author, outgoing, timestamp,
+                content_json, viewed, audience_json
+         FROM status_items
+         WHERE outgoing = 1 AND timestamp < ?1
+         ORDER BY timestamp DESC, id ASC",
+    )?;
+    let mut rows = stmt.query([before_ts])?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next()? {
+        let content_json: String = row.get(6)?;
+        let audience_json: Option<String> = row.get(8)?;
+        items.push(StatusItem {
+            id: MessageId(row.get(0)?),
+            author: UserId(row.get(1)?),
+            author_name: row.get(2)?,
+            wire_author: row.get(3)?,
+            outgoing: row.get::<_, i64>(4)? != 0,
+            timestamp: row.get(5)?,
+            content: serde_json::from_str(&content_json)?,
+            viewed: row.get::<_, i64>(7)? != 0,
+            raw_proto: None,
+            audience: audience_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
+        });
+    }
+    Ok(items)
+}
+
+pub(super) fn delete_archived_own_statuses(
+    store: &SqliteChatStore,
+    before_ts: i64,
+) -> Result<usize> {
+    store.with_tx(|tx| {
+        tx.execute(
+            "DELETE FROM status_viewers
+             WHERE status_id IN (SELECT id FROM status_items WHERE outgoing = 1 AND timestamp < ?1)",
+            [before_ts],
+        )?;
+        let removed = tx.execute(
+            "DELETE FROM status_items WHERE outgoing = 1 AND timestamp < ?1",
+            [before_ts],
+        )?;
+        Ok(removed)
     })
 }
 

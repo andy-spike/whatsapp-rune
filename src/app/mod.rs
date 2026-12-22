@@ -51,6 +51,15 @@ fn with_runtime<R>(f: impl FnOnce(&mut DesktopRuntime) -> R) -> Option<R> {
     RUNTIME.with(|rt| rt.borrow_mut().as_mut().map(f))
 }
 
+pub fn startup_state() -> AppUiState {
+    let mut state = AppUiState::default();
+    let has_scene = std::env::args().any(|arg| arg == "--scene" || arg == "--playground");
+    if !rune::is_headless() && !has_scene {
+        state.app_lock.state = crate::ui::state::AppLockState::Unknown;
+    }
+    state
+}
+
 pub fn start(handle: AppHandle<AppUiState>) {
     if RUNTIME.with(|rt| rt.borrow().is_some()) {
         return;
@@ -61,12 +70,13 @@ pub fn start(handle: AppHandle<AppUiState>) {
     let (app_bridge, media_cache_dir, startup_error, video_display) =
         worker::init_worker_and_cache(&wake);
     let (notifier, notify_rx) = DesktopNotifier::register(Some(wake.clone()));
-    let (tray, tray_rx) = match desktop::spawn_tray(0, false, Some(wake.clone())) {
+    let (tray, tray_rx) = match desktop::spawn_tray(0, false, false, Some(wake.clone())) {
         Some((tray, rx)) => (Some(tray), Some(rx)),
         None => (None, None),
     };
     let photo_camera = Arc::new(Mutex::new(None));
     let shared_photo_camera = photo_camera.clone();
+    let start_hidden = rune::extra_args().iter().any(|arg| arg == "--hidden") && tray.is_some();
     let mut playback = AudioPlayback::new();
     playback.set_waker(wake.clone());
     let mut preview = AudioPlayback::new();
@@ -114,7 +124,11 @@ pub fn start(handle: AppHandle<AppUiState>) {
     });
 
     let video_wake = wake.clone();
+    let hide_handle = handle.clone();
     handle.update(move |s: &mut AppUiState, _tx| {
+        if start_hidden {
+            let _ = s.window_step(crate::ui::state::WindowEvent::HideAndBlur);
+        }
         s.runtime.image_cache = Some(rune::ImageCache::new(image_wake));
         s.media.media_cache_dir = Some(ui_cache_dir.clone());
         s.media.video_waker = Some(video_wake.clone());
@@ -148,6 +162,9 @@ pub fn start(handle: AppHandle<AppUiState>) {
             s.push_toast(message, true);
         }
     });
+    if start_hidden {
+        hide_handle.hide();
+    }
 }
 
 pub fn join_worker(timeout: Duration) {
@@ -173,6 +190,9 @@ pub fn poll(s: &mut AppUiState, t: f64, tx: &mut Tx) -> bool {
     changed |= s.poll_video_playback(t, tx);
     changed |= s.media.lightbox.waiting();
     changed |= s.poll_location_lookup();
+    changed |= s.app_lock_poll(t, tx);
+    s.sync_spell_check_language();
+    changed |= s.flush_announcements(tx);
     if s.composer
         .create_location_dialog
         .as_ref()
@@ -225,6 +245,11 @@ fn apply_view_requests(s: &mut AppUiState, tx: &mut Tx) {
             tx.focus(COMPOSER_INPUT_KEY, false);
         }
     }
+}
+
+pub fn on_ime_activity(s: &mut AppUiState, _ime: &rune::Ime, _tx: &mut Tx) -> bool {
+    s.app_lock_note_activity();
+    false
 }
 
 pub fn on_focus(s: &mut AppUiState, focused: bool, _tx: &mut Tx) {

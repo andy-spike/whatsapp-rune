@@ -17,6 +17,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 qrcode = "0.15"
 jiff = "1"
 sha2 = "0.11"
+zeroize = "1"
 emojis = "0.9"
 linkify = "0.12"
 open = "5"
@@ -57,6 +58,7 @@ rusqlite = { workspace = true }
 qrcode = { workspace = true }
 jiff = { workspace = true }
 sha2 = { workspace = true }
+zeroize = { workspace = true }
 emojis = { workspace = true }
 linkify = { workspace = true }
 open = { workspace = true }

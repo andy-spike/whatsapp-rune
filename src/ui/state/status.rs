@@ -273,6 +273,8 @@ impl AppUiState {
 
 pub struct StatusState {
     pub statuses: Vec<StatusAuthorGroup>,
+    pub archived: Vec<ArchivedStatus>,
+    pub archive_view: DialogSlot<MessageId>,
     pub load: LoadState,
     pub muted_expanded: DisclosurePhase,
     pub status_viewer: DialogSlot<StatusViewerState>,
@@ -288,6 +290,8 @@ impl Default for StatusState {
     fn default() -> Self {
         Self {
             statuses: Vec::new(),
+            archived: Vec::new(),
+            archive_view: DialogSlot::default(),
             load: LoadState::Idle,
             muted_expanded: DisclosurePhase::default(),
             status_viewer: DialogSlot::default(),
@@ -310,6 +314,28 @@ impl AppUiState {
         let changed = self.status.audience_sync != next;
         self.status.audience_sync = next;
         changed
+    }
+
+    pub fn apply_archived_statuses(&mut self, archived: Vec<ArchivedStatus>) -> bool {
+        let changed = self.status.archived != archived;
+        let closed = self
+            .status
+            .archive_view
+            .state()
+            .is_some_and(|id| !archived.iter().any(|entry| &entry.status.id == id));
+        self.status.archived = archived;
+        if closed {
+            self.status.archive_view.close();
+        }
+        changed || closed
+    }
+
+    pub fn open_archived_status(&mut self, status_id: MessageId) {
+        self.status.archive_view.open(status_id);
+    }
+
+    pub fn close_archived_status(&mut self) {
+        self.status.archive_view.close();
     }
 
     pub fn open_status_viewers(&mut self, status_id: MessageId) {

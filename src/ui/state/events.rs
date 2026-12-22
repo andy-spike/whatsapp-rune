@@ -50,7 +50,10 @@ impl AppUiState {
                 self.media.auto_retried_media.clear();
                 let changed = self.session_step(SessionEvent::LoggedOut);
                 let cleared_incoming = self.calls_step(CallEvent::ClearIncoming);
-                changed || cleared_incoming
+                let locked = self.app_lock_step(AppLockEvent::LoggedOut {
+                    has_password: self.settings.app_lock_hash.is_some(),
+                });
+                changed || cleared_incoming || locked
             }
             BackendEvent::ChatsLoaded { filter, chats } => {
                 if filter == ChatFilter::All || self.chat_list.chats.is_empty() {
@@ -362,6 +365,9 @@ impl AppUiState {
                 self.composer.stickers = stickers;
                 changed
             }
+            BackendEvent::ArchivedStatusesLoaded(archived) => {
+                self.apply_archived_statuses(archived)
+            }
             BackendEvent::StatusesLoaded(groups) => {
                 let changed = self.status.statuses != groups;
                 self.status.statuses = groups;
@@ -624,11 +630,17 @@ impl AppUiState {
                 result,
             }),
             BackendEvent::SettingsLoaded(settings) => {
-                if self.settings == settings {
-                    return false;
+                let has_password = settings.app_lock_hash.is_some();
+                let mut changed = false;
+                if self.settings != settings {
+                    self.settings = settings;
+                    changed = true;
                 }
-                self.settings = settings;
-                true
+                changed |= self.app_lock_step(AppLockEvent::SettingsLoaded { has_password });
+                changed
+            }
+            BackendEvent::SettingsLoadFailed { message } => {
+                self.app_lock_step(AppLockEvent::SettingsLoadFailed { message })
             }
             BackendEvent::PrivacySettingsLoaded(settings) => {
                 self.settings_step(SettingsEvent::PrivacyLoaded(settings))

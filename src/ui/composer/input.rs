@@ -254,8 +254,10 @@ fn composer_input(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .placeholder(placeholder)
         .plain()
         .auto_grow(1, 6)
+        .spellcheck(s.settings.spell_check_enabled)
         .on_edit(|s: &mut AppUiState| &mut s.composer.composer_draft)
         .on_change(|s: &mut AppUiState, _tx| {
+            s.app_lock_note_activity();
             if !s.composer.pending_attachments.is_empty() {
                 s.sync_selected_attachment_caption();
             }
@@ -300,30 +302,8 @@ fn composer_input(s: &AppUiState, t: &WhatsAppTheme) -> El {
 }
 
 fn composer_format_shortcut(s: &mut AppUiState, ev: &rune::KeyEvent) -> bool {
-    let m = ev.mods;
-    if !(m.cmd || m.ctrl) || m.alt {
+    let Some(marker) = crate::ui::shortcuts::composer_format_marker(ev) else {
         return false;
-    }
-    let c = match &ev.key {
-        Key::Command(c) => c.to_ascii_lowercase(),
-        Key::Text(text) if !text.is_empty() => {
-            let mut chars = text.chars();
-            let Some(first) = chars.next() else {
-                return false;
-            };
-            if chars.next().is_some() {
-                return false;
-            }
-            first.to_ascii_lowercase()
-        }
-        _ => return false,
-    };
-    let marker = match (c, m.shift) {
-        ('b', false) => '*',
-        ('i', false) => '_',
-        ('e', false) => '`',
-        ('x', true) => '~',
-        _ => return false,
     };
     wrap_composer_selection(s, marker)
 }

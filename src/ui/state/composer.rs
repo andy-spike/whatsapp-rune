@@ -39,6 +39,7 @@ pub struct EventDialogState {
     pub end: TextEdit,
     pub location: TextEdit,
     pub join_link: TextEdit,
+    pub extra_guests_allowed: bool,
 }
 
 pub struct ContactDialogState {

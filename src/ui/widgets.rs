@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -26,6 +26,15 @@ const FILE_EXISTS_CACHE_MAX: usize = 512;
 thread_local! {
     static FILE_EXISTS_CACHE: RefCell<HashMap<PathBuf, (bool, Instant)>> =
         RefCell::new(HashMap::new());
+    static SCROLL_ACTIVITY_TS: Cell<i64> = const { Cell::new(0) };
+}
+
+pub(crate) fn note_scroll_activity() {
+    SCROLL_ACTIVITY_TS.with(|cell| cell.set(crate::ui::format::now_ts()));
+}
+
+pub(crate) fn scroll_activity_ts() -> i64 {
+    SCROLL_ACTIVITY_TS.with(Cell::get)
 }
 
 pub(crate) fn path_is_file_cached(path: &Path) -> bool {
@@ -198,6 +207,27 @@ pub(crate) fn chat_avatar(
         size,
         scale,
     )
+}
+
+pub(crate) trait A11yActions {
+    fn with_a11y_actions(self) -> El;
+}
+
+fn fix_action_buttons(el: El) -> El {
+    let mut el = if el.key_ref() == Some("action") {
+        el.focusable(true).press_on_return()
+    } else {
+        el
+    };
+    let children = std::mem::take(&mut el.children);
+    el.children = children.into_iter().map(fix_action_buttons).collect();
+    el
+}
+
+impl A11yActions for El {
+    fn with_a11y_actions(self) -> El {
+        fix_action_buttons(self)
+    }
 }
 
 pub(crate) fn icon_disc(

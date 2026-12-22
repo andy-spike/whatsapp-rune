@@ -45,7 +45,7 @@ pub fn communities_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<A
         .min_h(0.0)
         .gap(2.0)
         .py(6.0)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity());
     if s.communities.items.is_empty() {
         let detail = if s.communities.load.is_loaded() {
             "You don't have any communities yet. Create one to bring your groups together."

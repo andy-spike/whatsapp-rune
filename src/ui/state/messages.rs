@@ -397,6 +397,22 @@ impl AppUiState {
         {
             return starred_changed;
         }
+        let announcement = (visible && incoming && was_new && self.runtime.window.is_visible())
+            .then(|| {
+                let sender = if msg.sender_name.trim().is_empty() {
+                    "Someone".to_owned()
+                } else {
+                    msg.sender_name.trim().to_owned()
+                };
+                let preview = msg.kind.preview();
+                let preview = preview.trim();
+                let mut announcement = format!("New message from {sender}");
+                if !preview.is_empty() {
+                    announcement.push_str(": ");
+                    announcement.push_str(preview);
+                }
+                announcement.chars().take(180).collect::<String>()
+            });
         upsert_message_vec(entry, msg);
         entry.sort_by_key(MessageItem::cursor);
         self.bump_messages_version(&chat_id);
@@ -415,6 +431,9 @@ impl AppUiState {
             let _ = self.schedule_gif_prefetch();
         }
         if visible && incoming && was_new {
+            if let Some(announcement) = announcement {
+                self.queue_polite_announcement(announcement);
+            }
             self.chat_list.manually_marked_unread.remove(&chat_id);
             if self.runtime.window.is_focused()
                 && self.runtime.window.is_visible()

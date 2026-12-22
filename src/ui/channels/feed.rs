@@ -337,7 +337,7 @@ pub fn channel_feed_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiSta
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec::stick_bottom())
+        .scroll(ScrollSpec::stick_bottom()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
         .child(content)
         .scroll_bar(&t.kit);
     let mut pane = col()

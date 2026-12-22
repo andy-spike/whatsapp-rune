@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::widgets::A11yActions;
 
 pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     participant_menu_overlay(s, t, layer);
@@ -30,7 +31,7 @@ pub(super) fn create_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                 .map(|dialog| &mut dialog.name)
         })
         .on_submit(|s: &mut AppUiState, _tx| submit_create_group(s))
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("create-group-name");
     let query_input = TextInput::new(&dialog.query)
         .placeholder("Search contacts")
@@ -52,7 +53,7 @@ pub(super) fn create_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                 dialog.query.focused = focused;
             }
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("create-group-search");
     let photo_label = dialog
         .avatar_path
@@ -68,7 +69,7 @@ pub(super) fn create_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         Button::new(photo_button_label)
             .variant(ButtonVariant::Outline)
             .on_press(|_s: &mut AppUiState, tx: &mut Tx| open_create_avatar_picker(tx))
-            .build(k)
+            .build(k).with_a11y_actions()
             .key("create-group-photo"),
     );
     if let Some(label) = photo_label {
@@ -91,7 +92,7 @@ pub(super) fn create_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                             dialog.avatar_path = None;
                         }
                     })
-                    .build(k)
+                    .build(k).with_a11y_actions()
                     .key("create-group-photo-remove"),
             );
     }
@@ -144,7 +145,7 @@ pub(super) fn create_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .on_press(close_create_group)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("create-group-cancel"),
         )
         .child(
@@ -152,7 +153,7 @@ pub(super) fn create_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                 .variant(ButtonVariant::Submit)
                 .disabled(!can_create)
                 .on_press(submit_create_group)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("create-group-submit"),
         );
     Dialog::new("create-group", "New group")
@@ -200,7 +201,7 @@ pub(super) fn join_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut 
                     }
                     _ => false,
                 })
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("join-group-input");
             let body = col()
                 .w_full()
@@ -223,7 +224,7 @@ pub(super) fn join_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut 
                     Button::new("Cancel")
                         .variant(ButtonVariant::Ghost)
                         .on_press(close_join_group)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("join-group-cancel"),
                 )
                 .child(
@@ -231,7 +232,7 @@ pub(super) fn join_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut 
                         .variant(ButtonVariant::Submit)
                         .disabled(!can_join)
                         .on_press(submit_join_group)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("join-group-submit"),
                 );
             Dialog::new("join-group", "Join group by link")
@@ -299,14 +300,14 @@ pub(super) fn join_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut 
                     Button::new("Back")
                         .variant(ButtonVariant::Ghost)
                         .on_press(back_to_join_input)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("join-group-preview-back"),
                 )
                 .child(
                     Button::new("Join group")
                         .variant(ButtonVariant::Submit)
                         .on_press(follow_group_from_preview)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("join-group-preview-join"),
                 );
             Dialog::new("join-group-preview", "Group invite")
@@ -338,14 +339,14 @@ pub(super) fn join_group_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut 
                     Button::new("Close")
                         .variant(ButtonVariant::Ghost)
                         .on_press(close_join_group)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("join-group-pending-close"),
                 )
                 .child(
                     Button::new("Cancel request")
                         .variant(ButtonVariant::Danger)
                         .on_press(cancel_pending_join_request)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("join-group-pending-cancel"),
                 );
             Dialog::new("join-group-pending", "Request sent")
@@ -387,7 +388,7 @@ pub(super) fn add_participants_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
                 dialog.query.focused = focused;
             }
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("add-participants-search");
     let contacts = selectable_contacts(
         &s.contacts.contact_directory,
@@ -439,7 +440,7 @@ pub(super) fn add_participants_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .on_press(close_add_participants)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("add-participants-cancel"),
         )
         .child(
@@ -447,7 +448,7 @@ pub(super) fn add_participants_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
                 .variant(ButtonVariant::Submit)
                 .disabled(!can_add)
                 .on_press(submit_add_participants)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("add-participants-submit"),
         );
     Dialog::new("add-participants", "Add participants")
@@ -502,7 +503,7 @@ pub(super) fn confirm_leave_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
                 .variant(ButtonVariant::Ghost)
                 .disabled(pending)
                 .on_press(close_leave_group)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("leave-group-cancel"),
         )
         .child(
@@ -510,7 +511,7 @@ pub(super) fn confirm_leave_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
                 .variant(ButtonVariant::Danger)
                 .disabled(pending)
                 .on_press(confirm_leave_group)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("leave-group-confirm"),
         );
     Dialog::new("leave-group", "Leave group")
@@ -552,7 +553,7 @@ pub(super) fn confirm_remove_participant_overlay(
                 .variant(ButtonVariant::Ghost)
                 .disabled(pending)
                 .on_press(close_remove_participant)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("remove-participant-cancel"),
         )
         .child(
@@ -560,7 +561,7 @@ pub(super) fn confirm_remove_participant_overlay(
                 .variant(ButtonVariant::Danger)
                 .disabled(pending)
                 .on_press(confirm_remove_participant)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("remove-participant-confirm"),
         );
     Dialog::new("remove-participant", "Remove participant")

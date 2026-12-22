@@ -1,4 +1,5 @@
 use super::*;
+use super::archive::archived_section;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn status_ring_avatar(
@@ -397,6 +398,9 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
         }
         list = list.child(toggle);
     }
+    if let Some(archived) = archived_section(s, t, now) {
+        list = list.child(archived);
+    }
     if !s.status.load.is_loaded() && s.status.statuses.is_empty() {
         list = list.child(
             col()
@@ -412,7 +416,7 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
                         .color(t.text_secondary),
                 ),
         );
-    } else if s.status.statuses.is_empty() {
+    } else if s.status.statuses.is_empty() && s.status.archived.is_empty() {
         list = list.child(
             col()
                 .key("status-sidebar-empty")
@@ -450,7 +454,7 @@ pub fn status_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiS
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .scroll(ScrollSpec::default())
+                .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                 .child(list)
                 .scroll_bar(k),
         )

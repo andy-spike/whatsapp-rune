@@ -36,6 +36,7 @@ pub fn open_event_dialog(s: &mut AppUiState) {
         end: TextEdit::default(),
         location: TextEdit::default(),
         join_link: TextEdit::default(),
+        extra_guests_allowed: false,
     }));
 }
 
@@ -181,6 +182,7 @@ pub(super) fn submit_event_dialog(s: &mut AppUiState) {
     let description = trimmed_edit(&dialog.description);
     let location_name = trimmed_edit(&dialog.location);
     let join_link = trimmed_edit(&dialog.join_link);
+    let extra_guests_allowed = dialog.extra_guests_allowed;
     s.composer_step(ComposerEvent::CloseEventDialog);
     s.prepare_for_send(&chat);
     s.dispatch(UiCommand::CreateEvent {
@@ -191,6 +193,7 @@ pub(super) fn submit_event_dialog(s: &mut AppUiState) {
         end_time,
         location_name,
         join_link,
+        extra_guests_allowed,
     });
 }
 

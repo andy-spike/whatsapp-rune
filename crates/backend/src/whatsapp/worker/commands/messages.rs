@@ -159,6 +159,7 @@ impl Worker {
                 end_time,
                 location_name,
                 join_link,
+                extra_guests_allowed,
             } => {
                 self.tasks.spawn(actions::create_event(
                     core,
@@ -170,15 +171,22 @@ impl Worker {
                     end_time,
                     location_name,
                     join_link,
+                    extra_guests_allowed,
                 ));
             }
             UiCommand::RespondEvent {
                 chat,
                 message_id,
                 status,
+                extra_guests,
             } => {
                 self.tasks.spawn(actions::respond_event(
-                    core, client, chat, message_id, status,
+                    core,
+                    client,
+                    chat,
+                    message_id,
+                    status,
+                    extra_guests,
                 ));
             }
             UiCommand::RespondInteractive {

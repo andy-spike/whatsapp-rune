@@ -190,6 +190,8 @@ fn header_media(
             tile = tile
                 .role("button")
                 .label("Play video")
+                .focusable(true)
+                .press_on_return()
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut AppUiState| {
                     s.open_video_lightbox(state.clone());
@@ -198,6 +200,8 @@ fn header_media(
             tile = tile
                 .role("button")
                 .label("View photo")
+                .focusable(true)
+                .press_on_return()
                 .cursor(Cursor::Pointer)
                 .on_press(open_header_image(msg, path, media, scale, frame_w));
         }
@@ -261,6 +265,8 @@ fn document_header(
             chip = chip
                 .role("button")
                 .label(format!("Open {file_name}"))
+                .focusable(true)
+                .press_on_return()
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut AppUiState| {
                     crate::ui::widgets::open_external(s, &path);
@@ -271,6 +277,8 @@ fn document_header(
             if media.status != MediaStatus::DeletedPermanently {
                 chip = chip
                     .role("button")
+                    .focusable(true)
+                    .press_on_return()
                     .label(if media.status == MediaStatus::Deleted {
                         format!("Download again {file_name}")
                     } else {

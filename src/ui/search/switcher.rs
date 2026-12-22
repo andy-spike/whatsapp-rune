@@ -145,7 +145,7 @@ pub fn quick_switcher_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
                 .w_full()
                 .h(392.0)
                 .min_h(0.0)
-                .scroll(rune::ScrollSpec::default())
+                .scroll(rune::ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                 .child(rows)
                 .scroll_bar(k),
         );
@@ -266,6 +266,7 @@ fn switcher_row(
         .key(format!("switcher-{}", chat.id))
         .role("option")
         .label(chat.title.clone())
+        .focusable(true)
         .press_on_return()
         .press_on_down()
         .w_full()

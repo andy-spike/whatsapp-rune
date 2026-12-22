@@ -279,6 +279,9 @@ impl Worker {
                 self.tasks
                     .spawn(actions::delete_own_status(core, client, id));
             }
+            UiCommand::ClearArchivedStatuses => {
+                actions::clear_archived_statuses(&core);
+            }
             UiCommand::LoadStatusViewers { status_id } => {
                 self.spawn_blocking_read(move || actions::load_status_viewers(&core, status_id));
             }

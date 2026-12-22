@@ -179,7 +179,7 @@ fn stickers_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .shrink()
                 .min_w(0.0)
                 .min_h(0.0)
-                .scroll(rune::ScrollSpec::default())
+                .scroll(rune::ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                 .child(content),
         )
         .child(row().w_full().px(10.0).pb(8.0).child(import))
@@ -202,7 +202,9 @@ fn sticker_grid(s: &AppUiState, entries: &[&StickerEntry], t: &WhatsAppTheme) ->
             .press(t.tok.press)
             .cursor(rune::Cursor::Pointer)
             .role("button")
-            .label("Send sticker");
+            .label("Send sticker")
+            .focusable(true)
+            .press_on_return();
         tile = match preview {
             Some(image) => tile.child(
                 el().absolute(0.0, 0.0)
@@ -257,7 +259,9 @@ fn gifs_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .press(t.tok.press)
                 .cursor(rune::Cursor::Pointer)
                 .role("button")
-                .label("Attach GIF");
+                .label("Attach GIF")
+                .focusable(true)
+                .press_on_return();
             tile = match preview {
                 Some(image) => tile.child(
                     el().absolute(0.0, 0.0)
@@ -304,7 +308,7 @@ fn gifs_picker_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .shrink()
                 .min_w(0.0)
                 .min_h(0.0)
-                .scroll(rune::ScrollSpec::default())
+                .scroll(rune::ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                 .child(content),
         )
         .child(row().w_full().px(10.0).pb(8.0).child(attach))

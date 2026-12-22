@@ -133,7 +133,7 @@ pub fn community_detail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppU
         .gap(14.0)
         .px(28.0)
         .py(24.0)
-        .scroll(ScrollSpec::default())
+        .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
         .child(header)
         .child(announcements_card(t, community, &subgroups))
         .child(subgroup_section(

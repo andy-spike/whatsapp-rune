@@ -22,6 +22,9 @@ const TAB_GAP: f32 = 20.0;
 
 pub fn update_settings(s: &mut AppUiState, f: impl FnOnce(&mut AppSettings)) {
     s.update_app_settings(f);
+    if let Err(error) = crate::desktop::autostart::sync(&s.settings) {
+        s.push_toast(format!("Couldn't update autostart: {error}"), true);
+    }
 }
 
 pub(crate) fn close(s: &mut AppUiState) {
@@ -48,6 +51,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
     let body = match s.settings_ui.settings_tab {
         SettingsTab::General => tab_body("settings-tab-general")
             .child(appearance(s, t))
+            .child(spell_check_section(s, t))
             .child(notifications(s, t))
             .child(desktop(s, t))
             .child(account(s, t)),
@@ -188,15 +192,19 @@ fn note_badge(t: &WhatsAppTheme, message: &str) -> El {
         )
 }
 
+mod app_lock;
 mod general;
 mod media_storage;
 mod privacy;
 mod privacy_exceptions;
 mod quick_replies;
 mod shortcuts;
+mod spell_check;
 
+use app_lock::app_lock_section;
 use general::{account, appearance, desktop, notifications};
 use media_storage::media;
 use privacy::privacy;
 use quick_replies::quick_replies;
 use shortcuts::shortcuts;
+use spell_check::spell_check_section;

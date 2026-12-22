@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::widgets::A11yActions;
 
 pub(super) fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let mut input = TextInput::new(&s.search.search_input)
@@ -46,7 +47,7 @@ pub(super) fn search_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
             }
             _ => false,
         })
-        .build(&t.kit);
+        .build(&t.kit).with_a11y_actions();
     let focused = s.search.search_input.focused;
     el().key("sidebar-search").w_full().px(12.0).pb(10.0).child(
         el().w_full()
@@ -270,7 +271,7 @@ pub(super) fn filter_pills(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .label("Manage labels")
             .help("Manage labels")
             .on_press(|s: &mut AppUiState| open_manage_labels(s))
-            .build(&t.kit);
+            .build(&t.kit).with_a11y_actions();
         strip = strip.child(el().key("manage-labels").child(manage));
         strip
     })

@@ -1,4 +1,5 @@
 use rune::{Cursor, El, ScrollSpec, col, el, icon, row, text};
+use crate::ui::widgets::A11yActions;
 use rune_kit::{Button, ButtonVariant, Dialog, ScrollBar, TextInput, glyphs};
 
 use crate::domain::PrivacyListLoadState;
@@ -29,7 +30,7 @@ pub(super) fn privacy_exceptions_overlay(
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut AppUiState| s.close_privacy_exceptions())
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("privacy-exceptions-cancel"),
         )
         .child(
@@ -37,7 +38,7 @@ pub(super) fn privacy_exceptions_overlay(
                 .variant(ButtonVariant::Submit)
                 .disabled(!loaded)
                 .on_press(|s: &mut AppUiState| s.save_privacy_exceptions())
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("privacy-exceptions-save"),
         );
     let body = match load {
@@ -55,7 +56,7 @@ pub(super) fn privacy_exceptions_overlay(
                         .as_mut()
                         .map(|dialog| &mut dialog.query)
                 })
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("privacy-exceptions-search");
             let contacts =
                 filtered_contacts(&s.contacts.contact_directory, &dialog.query.text);
@@ -158,7 +159,7 @@ pub(super) fn privacy_exceptions_overlay(
                         .w_full()
                         .h(260.0)
                         .min_h(0.0)
-                        .scroll(ScrollSpec::default())
+                        .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                         .child(list)
                         .scroll_bar(k),
                 )
@@ -192,7 +193,7 @@ pub(super) fn privacy_exceptions_overlay(
                             .on_press(move |s: &mut AppUiState| {
                                 s.retry_privacy_exceptions(kind);
                             })
-                            .build(k)
+                            .build(k).with_a11y_actions()
                             .key("privacy-exceptions-retry"),
                     ),
                 )

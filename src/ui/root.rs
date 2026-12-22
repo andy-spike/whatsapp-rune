@@ -9,9 +9,10 @@ use crate::ui::state::{
     AppUiState, CallEvent, CallViewMode, ComposerEvent, NavSection, SettingsEvent,
 };
 use crate::ui::{
-    active_call, camera, calls, channels, chat, communities, composer, contacts, export, gallery,
-    global_media, group_admin, info_drawer, labels, linking, media, media_actions, menus, profile,
-    rich_cards, search, settings, sidebar, starred, status, storage, video_player,
+    active_call, app_lock, camera, calls, channels, chat, communities, composer, contacts, export,
+    gallery, global_media, group_admin, info_drawer, labels, linking, media, media_actions, menus,
+    profile, rich_cards, search, settings, shortcuts, sidebar, starred, status, storage,
+    video_player,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -163,6 +164,10 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         cx.system_dark(),
         cx.system_increased_contrast(),
     );
+    cx.focus_ring(2.0, 2.0, t.accent);
+    if s.is_app_lock_locked() {
+        return app_lock::lock_screen_view(s, t);
+    }
     let mut layer = Vec::new();
 
     let body = if shows_linking(s) {
@@ -172,6 +177,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     };
 
     settings::settings_overlay(s, t, &mut layer);
+    app_lock::password_setup_overlay(s, t, &mut layer);
     camera::camera_overlay(s, t, &mut layer);
     export::export_overlay(s, t, &mut layer);
     menus::overlays_view(s, t, cx, &mut layer);
@@ -189,12 +195,14 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     group_admin::overlays(s, t, &mut layer);
     channels::overlays(s, t, &mut layer);
     calls::incoming_call_overlay(s, t, &mut layer);
+    calls::favorites_overlay(s, t, &mut layer);
     profile::own_profile_overlay(s, t, &mut layer);
     labels::overlays(s, t, &mut layer);
     communities::overlays(s, t, &mut layer);
     status::post_status_dialog(s, t, &mut layer);
     status::status_viewer_overlay(s, t, cx, &mut layer);
     status::status_viewers_overlay(s, t, &mut layer);
+    status::archived_status_overlay(s, t, &mut layer);
     active_call::active_call_overlay(s, t, &mut layer);
     active_call::overlays(s, t, &mut layer);
     let mut toast_layer = Vec::new();
@@ -220,6 +228,18 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         .fill(t.chat_bg)
         .instant_changes()
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+        .on_spellcheck(
+            s.settings.spell_check_enabled,
+            |s: &mut AppUiState, on: bool, _tx: &mut Tx| {
+                settings::update_settings(s, |settings| settings.spell_check_enabled = on);
+            },
+        )
+        .on_pointer_move(|s: &mut AppUiState, _press| s.app_lock_note_activity())
+        .on_pressing_change(|s: &mut AppUiState, pressing, _tx| {
+            if pressing {
+                s.app_lock_note_activity();
+            }
+        })
         .child(host);
     for overlay in incoming_layer {
         root = root.child(scope_modals(overlay));
@@ -384,7 +404,7 @@ pub fn send_dropped_files(s: &mut AppUiState, paths: &[std::path::PathBuf]) {
     }
 }
 
-fn toggle_settings(s: &mut AppUiState) {
+pub(crate) fn toggle_settings(s: &mut AppUiState) {
     if s.settings_ui.is_open() {
         settings::close(s);
     } else {
@@ -394,7 +414,7 @@ fn toggle_settings(s: &mut AppUiState) {
     }
 }
 
-fn toggle_switcher(s: &mut AppUiState) {
+pub(crate) fn toggle_switcher(s: &mut AppUiState) {
     if s.search.quick_switcher.is_open() {
         search::close_switcher(s);
     } else {
@@ -412,6 +432,8 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         s.close_privacy_exceptions();
     } else if s.status.status_viewers_dialog.is_some() {
         s.close_status_viewers();
+    } else if s.status.archive_view.is_some() {
+        s.close_archived_status();
     } else if s.status.status_viewer.is_some() {
         status::close_viewer(s);
     } else if s.status.status_post_dialog.is_some() {
@@ -422,6 +444,8 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         s.cancel_clear_call_logs();
     } else if s.calls.link_dialog.is_open() {
         active_call::close_call_link_dialog(s);
+    } else if s.calls.favorites_dialog.is_some() {
+        s.close_call_favorites();
     } else if communities::close_topmost_overlay(s) {
         return true;
     } else if s.profile.panel.is_open() {
@@ -569,7 +593,7 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
     true
 }
 
-fn step_active_chat(s: &mut AppUiState, delta: isize) {
+pub(crate) fn step_active_chat(s: &mut AppUiState, delta: isize) {
     let order = sidebar::visible_chat_indices_rc(s);
     if order.is_empty() {
         return;
@@ -587,172 +611,18 @@ fn step_active_chat(s: &mut AppUiState, delta: isize) {
     s.select_chat(target);
 }
 
-fn command_char(ev: &KeyEvent) -> Option<char> {
-    match &ev.key {
-        Key::Command(c) => Some(c.to_ascii_lowercase()),
-        Key::Text(s) if ev.mods.cmd || ev.mods.ctrl => {
-            let mut chars = s.chars();
-            let first = chars.next()?;
-            chars.next().is_none().then(|| first.to_ascii_lowercase())
-        }
-        _ => None,
-    }
-}
-
 pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let handled = route_global_key(s, ev, tx);
+    if s.is_app_lock_locked() {
+        if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt {
+            return s.app_lock_step(crate::ui::state::AppLockEvent::CancelForgot);
+        }
+        return false;
+    }
+    s.app_lock_note_activity();
+    let handled = shortcuts::route_global_key(s, ev, tx);
     if handled {
         tx.instant();
     }
     handled
 }
 
-fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let m = ev.mods;
-    let primary = m.cmd || m.ctrl;
-
-    if ev.key == Key::Escape && !primary {
-        if close_topmost_overlay(s) {
-            if !s.has_blocking_modal() {
-                s.request_focus_composer();
-            }
-            return true;
-        }
-        return false;
-    }
-
-    if s.status.status_viewer.is_some() && !primary && !m.alt {
-        match ev.key {
-            Key::Left => {
-                status::viewer_prev(s);
-                return true;
-            }
-            Key::Right => {
-                status::viewer_next(s);
-                return true;
-            }
-            _ => {}
-        }
-    }
-
-    if s.media.lightbox.is_open() && !primary && !m.alt {
-        match ev.key {
-            Key::Left => {
-                let _ = media::step_lightbox(s, -1);
-                return true;
-            }
-            Key::Right => {
-                let _ = media::step_lightbox(s, 1);
-                return true;
-            }
-            _ => {}
-        }
-    }
-
-    if s.media.video_lightbox.is_open() && !primary && !m.alt {
-        match &ev.key {
-            Key::Text(value) if value == " " => {
-                s.toggle_video_lightbox_playback();
-                return true;
-            }
-            _ => {}
-        }
-    }
-
-    if s.has_blocking_modal() {
-        return false;
-    }
-
-    if let Some(c) = command_char(ev)
-        && !m.alt
-    {
-        match (c, m.shift) {
-            ('k', false) => {
-                toggle_switcher(s);
-                return true;
-            }
-            ('n', false) => {
-                contacts::open_new_chat(s);
-                return true;
-            }
-            ('f', false) if !s.search.quick_switcher.is_open() => {
-                if s.chat.active_chat.is_some() {
-                    chat::open_chat_search(s, tx);
-                } else {
-                    tx.focus(chat::SEARCH_FOCUS_KEY, false);
-                }
-                return true;
-            }
-            (',', false) => {
-                toggle_settings(s);
-                return true;
-            }
-            (digit @ '1'..='9', false) if !s.search.quick_switcher.is_open() => {
-                let n = digit as usize - '1' as usize;
-                let order = sidebar::visible_chat_indices_rc(s);
-                if let Some(&i) = order.get(n) {
-                    let target = s.chat_list.chats[i].id.clone();
-                    s.select_chat(target);
-                }
-                return true;
-            }
-            ('i', true) if !s.search.quick_switcher.is_open() => {
-                if s.chat.active_chat.is_some() {
-                    let is_group = s.is_active_chat_group();
-                    chat::toggle_info_drawer(s, is_group);
-                }
-                return true;
-            }
-            _ => {}
-        }
-    }
-
-    if primary && !m.alt && !s.search.quick_switcher.is_open() {
-        let delta = match ev.key {
-            Key::Tab if m.shift => -1,
-            Key::Tab => 1,
-            Key::PageUp => -1,
-            Key::PageDown => 1,
-            _ => 0,
-        };
-        if delta != 0 {
-            step_active_chat(s, delta);
-            return true;
-        }
-    }
-
-    if m.alt && !primary && !s.search.quick_switcher.is_open() {
-        match ev.key {
-            Key::Up => {
-                step_active_chat(s, -1);
-                return true;
-            }
-            Key::Down => {
-                step_active_chat(s, 1);
-                return true;
-            }
-            _ => {}
-        }
-    }
-
-    if s.search.quick_switcher.is_open() && !primary && !m.alt {
-        match ev.key {
-            Key::Up => {
-                search::switcher_move_and_scroll(s, -1, tx);
-                return true;
-            }
-            Key::Down => {
-                search::switcher_move_and_scroll(s, 1, tx);
-                return true;
-            }
-            Key::Enter => {
-                let i = s.search.quick_switcher.index;
-                search::switcher_choose(s, i);
-                return true;
-            }
-            _ => {}
-        }
-    }
-
-    false
-}

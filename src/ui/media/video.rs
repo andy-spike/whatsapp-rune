@@ -203,6 +203,8 @@ pub(super) fn gif_frame(
                 } else {
                     "Download GIF"
                 })
+                .focusable(true)
+                .press_on_return()
                 .cursor(Cursor::Pointer)
                 .on_press(download(msg));
         }
@@ -287,6 +289,8 @@ pub(super) fn video_frame(
                 } else {
                     "Download video"
                 })
+                .focusable(true)
+                .press_on_return()
                 .cursor(Cursor::Pointer)
                 .on_press(download(msg))
         } else {

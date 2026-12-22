@@ -140,6 +140,21 @@ impl Core {
         call_ids
     }
 
+    pub fn settings_load_error(&self) -> Option<String> {
+        lock(&self.settings_load_error).clone()
+    }
+
+    pub fn reload_settings(&self) -> Result<(), String> {
+        match self.store.load_settings() {
+            Ok(settings) => {
+                *lock(&self.settings_load_error) = None;
+                self.set_settings(settings);
+                Ok(())
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     pub fn set_settings(&self, settings: AppSettings) {
         if self.checked(self.store.save_settings(&settings)).is_some() {
             *lock(&self.settings) = settings;

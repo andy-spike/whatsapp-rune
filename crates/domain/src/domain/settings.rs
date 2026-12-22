@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::app_lock::AppLockTimeout;
 use super::ids::UserId;
 use super::media::MediaStatus;
 use super::messages::MessageKind;
@@ -288,6 +289,24 @@ pub struct AppSettings {
     pub channel_notifications: Vec<String>,
     #[serde(default)]
     pub video_camera: Option<String>,
+    #[serde(default)]
+    pub app_lock_hash: Option<String>,
+    #[serde(default)]
+    pub app_lock_timeout: AppLockTimeout,
+    #[serde(default)]
+    pub app_lock_failed_attempts: u32,
+    #[serde(default)]
+    pub app_lock_lockout_until: i64,
+    #[serde(default = "default_true")]
+    pub spell_check_enabled: bool,
+    #[serde(default)]
+    pub spell_check_language: Option<String>,
+    #[serde(default)]
+    pub start_at_login: bool,
+    #[serde(default = "default_true")]
+    pub status_archive_enabled: bool,
+    #[serde(default)]
+    pub call_favorite_contacts: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -317,6 +336,15 @@ impl Default for AppSettings {
             notifications_paused_until: None,
             channel_notifications: Vec::new(),
             video_camera: None,
+            app_lock_hash: None,
+            app_lock_timeout: AppLockTimeout::default(),
+            app_lock_failed_attempts: 0,
+            app_lock_lockout_until: 0,
+            spell_check_enabled: true,
+            spell_check_language: None,
+            start_at_login: false,
+            status_archive_enabled: true,
+            call_favorite_contacts: Vec::new(),
         }
     }
 }
@@ -336,6 +364,24 @@ impl AppSettings {
         self.channel_notifications.retain(|id| id != channel);
         if enabled {
             self.channel_notifications.push(channel.to_owned());
+        }
+    }
+
+    pub fn is_call_favorite(&self, user_id: &str) -> bool {
+        self.call_favorite_contacts.iter().any(|id| id == user_id)
+    }
+
+    pub fn toggle_call_favorite(&mut self, user_id: &str) -> bool {
+        if let Some(index) = self
+            .call_favorite_contacts
+            .iter()
+            .position(|id| id == user_id)
+        {
+            self.call_favorite_contacts.remove(index);
+            false
+        } else {
+            self.call_favorite_contacts.push(user_id.to_owned());
+            true
         }
     }
 

@@ -118,6 +118,13 @@ pub(super) fn message_row_version(
         r.sender_id.hash(&mut h);
     }
     hash_message_kind(&msg.kind, &mut h);
+    if matches!(msg.kind, MessageKind::Event { .. }) {
+        s.chat
+            .event_plus_ones
+            .get(&(msg.chat_id.clone(), msg.id.clone()))
+            .copied()
+            .hash(&mut h);
+    }
     if let MessageKind::Interactive { cards } = &msg.kind {
         for card_index in 0..cards.len() {
             format!(

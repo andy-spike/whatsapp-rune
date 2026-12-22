@@ -452,6 +452,15 @@ impl ChatStore for SqliteChatStore {
     fn list_active_statuses(&self, since_ts: i64) -> Result<Vec<StatusItem>> {
         super::status::list_active_statuses(self, since_ts)
     }
+    fn get_status(&self, id: &MessageId) -> Result<Option<StatusItem>> {
+        super::status::get_status(self, id)
+    }
+    fn list_archived_own_statuses(&self, before_ts: i64) -> Result<Vec<StatusItem>> {
+        super::status::list_archived_own_statuses(self, before_ts)
+    }
+    fn delete_archived_own_statuses(&self, before_ts: i64) -> Result<usize> {
+        super::status::delete_archived_own_statuses(self, before_ts)
+    }
     fn mark_status_viewed(&self, id: &MessageId) -> Result<bool> {
         super::status::mark_status_viewed(self, id)
     }

@@ -1,21 +1,33 @@
+mod app_lock;
 mod builders;
+mod calls_favorites;
 mod channels_calls;
 mod communities;
+mod events;
 mod group_calls;
 mod interactive;
 mod interactive_states;
 mod scenes;
+mod shortcuts;
+mod spell_check;
+mod status_archive;
 mod track_d;
 mod track_h;
 mod workspace;
 
+use app_lock::*;
 use builders::*;
+use calls_favorites::*;
 use channels_calls::*;
 use communities::*;
+use events::*;
 use group_calls::*;
 use interactive::*;
 use interactive_states::*;
 use scenes::*;
+use shortcuts::*;
+use spell_check::*;
+use status_archive::*;
 use track_d::*;
 use track_h::*;
 
@@ -244,6 +256,42 @@ pub const SCENES: &[Scene] = &[
     ("storage-confirm-second-light", storage_confirm_second_light),
     ("clear-chat-media", clear_chat_media_dark),
     ("clear-chat-media-light", clear_chat_media_light),
+    ("app-lock-dark", app_lock_dark),
+    ("app-lock-light", app_lock_light),
+    ("app-lock-forgot-dark", app_lock_forgot_dark),
+    ("app-lock-forgot-light", app_lock_forgot_light),
+    ("app-lock-call-dark", app_lock_call_dark),
+    ("app-lock-call-light", app_lock_call_light),
+    ("settings-privacy-app-lock-dark", settings_privacy_app_lock_dark),
+    ("settings-privacy-app-lock-light", settings_privacy_app_lock_light),
+    ("app-lock-setup-dark", app_lock_setup_dark),
+    ("app-lock-setup-light", app_lock_setup_light),
+    ("spell-check-settings-dark", spell_check_settings_dark),
+    ("spell-check-settings-light", spell_check_settings_light),
+    ("spell-check-composer-dark", spell_check_composer_dark),
+    ("spell-check-composer-light", spell_check_composer_light),
+    ("shortcuts-settings-dark", shortcuts_settings_dark),
+    ("shortcuts-settings-light", shortcuts_settings_light),
+    ("status-archive-dark", status_archive_dark),
+    ("status-archive-light", status_archive_light),
+    ("status-archive-detail-dark", status_archive_detail_dark),
+    ("status-archive-detail-light", status_archive_detail_light),
+    ("settings-privacy-status-dark", settings_privacy_status_dark),
+    ("settings-privacy-status-light", settings_privacy_status_light),
+    ("event-plus-one-dark", event_plus_one_dark),
+    ("event-plus-one-light", event_plus_one_light),
+    ("event-dialog-dark", event_dialog_dark),
+    ("event-dialog-light", event_dialog_light),
+    ("calls-favorites-dark", calls_favorites_dark),
+    ("calls-favorites-light", calls_favorites_light),
+    ("calls-favorites-dialog-dark", calls_favorites_dialog_dark),
+    ("calls-favorites-dialog-light", calls_favorites_dialog_light),
+    ("app-lock-unknown-dark", app_lock_unknown_dark),
+    ("app-lock-unknown-light", app_lock_unknown_light),
+    ("app-lock-load-failed-dark", app_lock_load_failed_dark),
+    ("app-lock-load-failed-light", app_lock_load_failed_light),
+    ("app-lock-logging-out-dark", app_lock_logging_out_dark),
+    ("app-lock-logging-out-light", app_lock_logging_out_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

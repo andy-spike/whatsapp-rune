@@ -291,7 +291,7 @@ pub fn overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             .w_full()
             .max_h(360.0)
             .min_h(0.0)
-            .scroll(ScrollSpec::default())
+            .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
             .scroll_bar(&t.kit)
             .child(sections)
     };

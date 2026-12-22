@@ -37,7 +37,7 @@ pub(super) fn comments_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
         .h(260.0)
         .gap(10.0)
         .py(4.0)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity());
     if dialog.is_loading() && dialog.comments.is_empty() {
         list = list.child(
             row()

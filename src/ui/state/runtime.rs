@@ -128,6 +128,9 @@ pub struct RuntimeState {
     pub location_lookup: Option<std::sync::mpsc::Receiver<Result<Coordinates, String>>>,
     pub waker: Option<Waker>,
     pub stop_photo_camera: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    pub spell_check_synced: Option<Option<String>>,
+    pub polite_announcements: Vec<String>,
+    pub clear_notifications: bool,
 }
 
 impl Default for RuntimeState {
@@ -141,11 +144,53 @@ impl Default for RuntimeState {
             location_lookup: None,
             waker: None,
             stop_photo_camera: None,
+            spell_check_synced: None,
+            polite_announcements: Vec::new(),
+            clear_notifications: false,
         }
     }
 }
 
 impl AppUiState {
+    pub fn queue_polite_announcement(&mut self, text: impl Into<String>) {
+        if self.is_app_lock_locked() {
+            return;
+        }
+        let text = text.into();
+        if text.trim().is_empty() {
+            return;
+        }
+        self.runtime.polite_announcements.push(text);
+    }
+
+    pub fn flush_announcements(&mut self, tx: &mut rune::Tx) -> bool {
+        if self.is_app_lock_locked() {
+            let had = !self.runtime.polite_announcements.is_empty();
+            self.runtime.polite_announcements.clear();
+            return had;
+        }
+        let pending = std::mem::take(&mut self.runtime.polite_announcements);
+        if pending.is_empty() {
+            return false;
+        }
+        for text in pending {
+            tx.announce(text, rune::LiveRegion::Polite);
+        }
+        true
+    }
+
+    pub fn sync_spell_check_language(&mut self) {
+        let desired = self.settings.spell_check_language.clone();
+        if self.runtime.spell_check_synced.as_ref() == Some(&desired) {
+            return;
+        }
+        match &desired {
+            Some(tag) => rune::spell::set_languages(std::slice::from_ref(tag)),
+            None => rune::spell::set_languages(&[]),
+        }
+        self.runtime.spell_check_synced = Some(desired);
+    }
+
     pub fn window_step(&mut self, event: WindowEvent) -> bool {
         let effect = self.runtime.window.step(event);
         self.apply_effect(effect)

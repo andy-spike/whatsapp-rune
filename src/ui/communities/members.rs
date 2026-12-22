@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::widgets::A11yActions;
 
 fn field(t: &WhatsAppTheme, label: &str, input: El) -> El {
     col()
@@ -30,7 +31,7 @@ pub(super) fn members_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
                 .as_mut()
                 .map(|dialog| &mut dialog.query)
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("community-members-search");
     let members = s
         .communities
@@ -144,7 +145,7 @@ pub(super) fn members_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
                             name.clone(),
                         );
                     })
-                    .build(k)
+                    .build(k).with_a11y_actions()
                     .key(format!("community-member-remove-{}", member.id)),
             );
         }
@@ -158,7 +159,7 @@ pub(super) fn members_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
             col()
                 .w_full()
                 .max_h(300.0)
-                .scroll(ScrollSpec::default())
+                .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                 .child(list)
                 .scroll_bar(k),
         );
@@ -166,7 +167,7 @@ pub(super) fn members_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
         Button::new("Close")
             .variant(ButtonVariant::Ghost)
             .on_press(|s: &mut AppUiState| s.close_community_members())
-            .build(k)
+            .build(k).with_a11y_actions()
             .key("community-members-close"),
     );
     Dialog::new("community-members", "Community members")
@@ -218,7 +219,7 @@ pub(super) fn confirm_remove_member_overlay(
                 .variant(ButtonVariant::Ghost)
                 .disabled(pending)
                 .on_press(|s: &mut AppUiState| s.cancel_remove_community_member())
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("community-remove-member-cancel"),
         )
         .child(
@@ -226,7 +227,7 @@ pub(super) fn confirm_remove_member_overlay(
                 .variant(ButtonVariant::Danger)
                 .disabled(pending)
                 .on_press(|s: &mut AppUiState| s.confirm_remove_community_member())
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("community-remove-member-confirm"),
         );
     Dialog::new("community-remove-member", "Remove community member")

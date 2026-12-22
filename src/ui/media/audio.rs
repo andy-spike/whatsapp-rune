@@ -208,6 +208,8 @@ pub(super) fn audio_card(
             el().key(format!("audio-speed/{}", msg.id))
                 .role("button")
                 .label("Playback speed")
+                .focusable(true)
+                .press_on_return()
                 .cursor(rune::Cursor::Pointer)
                 .h(18.0)
                 .px(6.0)
@@ -462,7 +464,12 @@ pub(super) fn document_card(
         .child(info);
     let is_ready = ready.is_some();
     if let Some(path) = ready {
+        let open_label = format!("Open {file_name}");
         main = main
+            .role("button")
+            .label(open_label)
+            .focusable(true)
+            .press_on_return()
             .cursor(Cursor::Pointer)
             .on_press(move |s: &mut AppUiState| open_external(s, &path));
     }

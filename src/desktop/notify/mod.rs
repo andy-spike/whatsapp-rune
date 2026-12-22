@@ -11,15 +11,21 @@ use self::state::{
     NotificationState, transition_activation_token, transition_notification,
 };
 use super::APP_ID;
-use crate::domain::{AppSettings, ChatId, NotificationPayload, WakeFn};
+use crate::domain::{AppSettings, ChatId, NotificationPayload, WakeFn, locked_notification_text};
 
 const CHAT_KEY: &str = "chat";
+const CALL_KEY: &str = "call";
 const REPLY_ID: &str = "reply";
+const ANSWER_ACTION: &str = "answer";
+const DECLINE_ACTION: &str = "decline";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotificationAction {
     FocusChat(ChatId),
     QuickReply { chat: ChatId, text: String },
+    OpenLocked,
+    AnswerCall(String),
+    DeclineCall(String),
 }
 
 pub struct DesktopNotifier {
@@ -33,7 +39,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn action_for(click: &Click) -> Option<NotificationAction> {
-    let chat = ChatId::new(click.get(CHAT_KEY)?);
+    if let Some(action) = click.action() {
+        let call = click.get(CALL_KEY)?;
+        return match action {
+            ANSWER_ACTION => Some(NotificationAction::AnswerCall(call.to_owned())),
+            DECLINE_ACTION => Some(NotificationAction::DeclineCall(call.to_owned())),
+            _ => None,
+        };
+    }
+    let Some(chat) = click.get(CHAT_KEY).map(ChatId::new) else {
+        return Some(NotificationAction::OpenLocked);
+    };
     Some(match click.input(REPLY_ID).map(str::trim) {
         Some(text) if !text.is_empty() => NotificationAction::QuickReply {
             chat,
@@ -98,7 +114,11 @@ impl DesktopNotifier {
         active_chat: Option<&ChatId>,
         window_focused: bool,
         settings: &AppSettings,
+        locked: bool,
     ) -> bool {
+        if locked {
+            return settings.notifications_enabled;
+        }
         settings.notifications_enabled && !(window_focused && active_chat == Some(&payload.chat_id))
     }
 
@@ -108,17 +128,22 @@ impl DesktopNotifier {
         active_chat: Option<&ChatId>,
         window_focused: bool,
         settings: &AppSettings,
+        locked: bool,
     ) -> bool {
         let message_id = payload.message_id.as_str();
         if let Some(call_id) = message_id.strip_prefix("call-missed-") {
             self.clear_call(call_id);
         }
-        if !Self::should_notify(payload, active_chat, window_focused, settings) {
+        if !Self::should_notify(payload, active_chat, window_focused, settings, locked) {
             return false;
         }
-        let id = format!("{}/{}", payload.chat_id, payload.message_id);
+        let id = if locked {
+            format!("app-lock/{}", payload.message_id)
+        } else {
+            format!("{}/{}", payload.chat_id, payload.message_id)
+        };
         let sound = settings.notification_sound;
-        let avatar = if payload.private {
+        let avatar = if locked || payload.private {
             None
         } else {
             payload
@@ -127,14 +152,28 @@ impl DesktopNotifier {
                 .filter(|path| path.is_file())
                 .map(NotificationImage::path)
         };
-        if let Some(call_id) = message_id.strip_prefix("call-ringing-") {
+        let ringing_call_id = message_id.strip_prefix("call-ringing-");
+        if let Some(call_id) = ringing_call_id {
             if let Some(previous) = lock(&self.call_notifications).remove(call_id) {
                 remove_notifications(&[previous]);
             }
-            let mut notification = Notification::new(id.clone(), payload.title.clone())
-                .body(payload.body.clone())
-                .info(CHAT_KEY, payload.chat_id.as_str())
+            let (title, body) = if locked {
+                let (title, body) = locked_notification_text(true);
+                (title.to_owned(), body.to_owned())
+            } else {
+                (payload.title.clone(), payload.body.clone())
+            };
+            let mut notification = Notification::new(id.clone(), title)
+                .body(body)
                 .sound(sound);
+            if locked {
+                notification = notification
+                    .info(CALL_KEY, call_id)
+                    .action(ANSWER_ACTION, "Answer")
+                    .action(DECLINE_ACTION, "Decline");
+            } else {
+                notification = notification.info(CHAT_KEY, payload.chat_id.as_str());
+            }
             if let Some(avatar) = avatar {
                 notification = notification.avatar(avatar);
             }
@@ -144,15 +183,30 @@ impl DesktopNotifier {
             lock(&self.call_notifications).insert(call_id.to_owned(), id);
             return true;
         }
+        let (title, body) = if locked {
+            let (title, body) = locked_notification_text(false);
+            (title.to_owned(), body.to_owned())
+        } else {
+            (payload.title.clone(), payload.body.clone())
+        };
         let is_call = message_id.starts_with("call-missed-");
-        let no_reply = is_call
+        let no_reply = locked
+            || is_call
             || payload.private
             || message_id.starts_with("channel-")
             || message_id.starts_with("reaction-");
-        let mut notification = Notification::new(id.clone(), payload.title.clone())
-            .body(payload.body.clone())
-            .info(CHAT_KEY, payload.chat_id.as_str())
+        let mut notification = Notification::new(id.clone(), title)
+            .body(body)
             .sound(sound);
+        if locked {
+            if is_call
+                && let Some(call_id) = message_id.strip_prefix("call-missed-")
+            {
+                notification = notification.info(CALL_KEY, call_id);
+            }
+        } else {
+            notification = notification.info(CHAT_KEY, payload.chat_id.as_str());
+        }
         if let Some(avatar) = avatar {
             notification = notification.avatar(avatar);
         }
@@ -202,6 +256,26 @@ impl DesktopNotifier {
             .drain()
             .map(|(_, id)| id)
             .collect();
+        if !ids.is_empty() {
+            remove_notifications(&ids);
+        }
+    }
+
+    pub fn clear_all(&self) {
+        let mut ids = Vec::new();
+        {
+            let mut posted = lock(&self.posted);
+            for (_, state) in posted.drain() {
+                if let NotificationState::Posted { ids: mut list } = state {
+                    ids.append(&mut list);
+                }
+            }
+        }
+        ids.extend(
+            lock(&self.call_notifications)
+                .drain()
+                .map(|(_, id)| id),
+        );
         if !ids.is_empty() {
             remove_notifications(&ids);
         }

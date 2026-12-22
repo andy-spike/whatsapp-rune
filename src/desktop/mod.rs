@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod autostart;
 pub mod clipboard;
 pub mod location;
 pub mod notify;

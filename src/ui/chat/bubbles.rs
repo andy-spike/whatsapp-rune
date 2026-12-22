@@ -78,7 +78,11 @@ pub(super) fn group_sender_avatar_slot(
         let chat_id = msg.chat_id.clone();
         let sender_id = msg.sender_id.clone();
         slot = slot
+            .role("button")
+            .label(format!("Open info for {display_name}"))
             .help(display_name)
+            .focusable(true)
+            .press_on_return()
             .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut AppUiState| {
                 if s.groups
@@ -219,6 +223,8 @@ pub(super) fn message_row(
                     .fill(t.header.alpha(0.35));
             }
             line = line
+                .role("button")
+                .label("Select message")
                 .focusable(true)
                 .press_on_return()
                 .cursor(rune::Cursor::Pointer)
@@ -278,6 +284,8 @@ fn hover_actions(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem) -> El {
             .role("button")
             .label(label)
             .help(label)
+            .focusable(true)
+            .press_on_return()
             .cursor(rune::Cursor::Pointer)
             .hover(t.tok.hover)
             .press(t.tok.press)

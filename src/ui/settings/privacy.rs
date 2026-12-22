@@ -89,21 +89,29 @@ fn privacy_choice_row(
         .as_ref()
         .and_then(|scope| privacy_index(kind, scope));
     let labels = privacy_labels(kind);
-    let picker = el().key(format!("{key}-picker")).child(
-        SegmentedControl::new(labels, selected)
-            .label(title)
-            .fit()
-            .on_pick(move |s: &mut AppUiState, index: usize, _tx| {
-                if let Some(scope) = privacy_scope_at(kind, index) {
-                    let open_exceptions = scope == PrivacyScope::ContactsExcept;
-                    dispatch_privacy_scope(s, kind, scope);
-                    if open_exceptions && PrivacySettings::supports_exceptions(kind) {
-                        s.open_privacy_exceptions(kind);
-                    }
+    let mut picker = row()
+        .key(format!("{key}-picker"))
+        .w_full()
+        .gap(6.0)
+        .flex_wrap();
+    for (index, label) in labels.iter().enumerate() {
+        let Some(scope) = privacy_scope_at(kind, index) else {
+            continue;
+        };
+        let open_exceptions = scope == PrivacyScope::ContactsExcept;
+        picker = picker.child(choice_chip(
+            t,
+            format!("{key}-option-{index}"),
+            label,
+            selected == Some(index),
+            move |s: &mut AppUiState| {
+                dispatch_privacy_scope(s, kind, scope.clone());
+                if open_exceptions && PrivacySettings::supports_exceptions(kind) {
+                    s.open_privacy_exceptions(kind);
                 }
-            })
-            .build(&t.kit),
-    );
+            },
+        ));
+    }
     let mut container = col().w_full().gap(8.0).child(
         col()
             .key(key)
@@ -229,26 +237,66 @@ fn privacy_read_receipts_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
     container
 }
 
+fn choice_chip(
+    t: &WhatsAppTheme,
+    key: String,
+    label: &str,
+    selected: bool,
+    on_press: impl Fn(&mut AppUiState) + 'static,
+) -> El {
+    let mut chip = el()
+        .key(key)
+        .h(30.0)
+        .px(10.0)
+        .radius(15.0)
+        .center_y()
+        .role("radio")
+        .label(label.to_owned())
+        .checked(selected)
+        .focusable(true)
+        .press_on_return()
+        .cursor(rune::Cursor::Pointer)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .on_press(move |s: &mut AppUiState| on_press(s))
+        .child(
+            text(label.to_owned())
+                .font(typo::CAPTION_STRONG)
+                .color(if selected { t.accent } else { t.text_secondary }),
+        );
+    chip = if selected {
+        chip.border(1.0, t.accent).fill(t.accent.alpha(0.10))
+    } else {
+        chip.border(1.0, t.separator)
+    };
+    chip
+}
+
 fn disappearing_row(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let selected = DISAPPEARING_SECS
         .iter()
         .position(|secs| *secs == s.settings_ui.privacy.default_disappearing_secs);
-    let picker = el().key("set-disappearing-picker").child(
-        SegmentedControl::new(DISAPPEARING_LABELS, selected)
-            .label("Default disappearing messages")
-            .fit()
-            .on_pick(|s: &mut AppUiState, index: usize, _tx| {
-                if let Some(secs) = DISAPPEARING_SECS.get(index).copied() {
-                    let _ = s.settings_step(SettingsEvent::SetDefaultDisappearingSecs(secs));
-                }
-            })
-            .build(&t.kit),
-    );
-    row()
+    let mut picker = row()
+        .key("set-disappearing-picker")
+        .w_full()
+        .gap(6.0)
+        .flex_wrap();
+    for (index, label) in DISAPPEARING_LABELS.iter().enumerate() {
+        let secs = DISAPPEARING_SECS[index];
+        picker = picker.child(choice_chip(
+            t,
+            format!("set-disappearing-option-{index}"),
+            label,
+            selected == Some(index),
+            move |s: &mut AppUiState| {
+                let _ = s.settings_step(SettingsEvent::SetDefaultDisappearingSecs(secs));
+            },
+        ));
+    }
+    col()
         .key("set-disappearing")
         .w_full()
-        .gap(16.0)
-        .center_y()
+        .gap(8.0)
         .child(label_copy(
             t,
             "Default disappearing messages",
@@ -371,6 +419,7 @@ pub(super) fn privacy(s: &AppUiState, t: &WhatsAppTheme) -> El {
             ),
         ],
     ))
+    .child(app_lock_section(s, t))
     .child(group(
         t,
         "settings-privacy-chats",
@@ -399,6 +448,23 @@ pub(super) fn privacy(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 }),
             ),
         ],
+    ))
+    .child(group(
+        t,
+        "settings-privacy-status",
+        "Status",
+        vec![setting_row(
+            t,
+            "set-status-archive",
+            "Status archive",
+            Some("Keep your statuses after 24 hours with viewers and likes"),
+            Toggle::new(s.settings.status_archive_enabled).on_toggle(|s: &mut AppUiState| {
+                update_settings(s, |settings| {
+                    settings.status_archive_enabled = !settings.status_archive_enabled;
+                });
+                s.dispatch(UiCommand::LoadStatuses);
+            }),
+        )],
     ))
     .child(blocked_contacts(s, t))
 }

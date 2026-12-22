@@ -21,9 +21,9 @@ use super::jid::{self, LidMap};
 use crate::bridge::{BackendEvent, EventSink};
 
 use crate::domain::{
-    AppSettings, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary,
-    CommentItem, ContactInfo, Mention, MessageId, MessageItem, PresenceState, PrivacySettings,
-    ReceiptState, StickerEntry, UserId,
+    AppLockTimeout, AppSettings, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel,
+    ChatSummary, CommentItem, ContactInfo, Mention, MessageId, MessageItem, PresenceState,
+    PrivacySettings, ReceiptState, StickerEntry, UserId,
 };
 
 use crate::media::StickerCatalog;
@@ -206,6 +206,7 @@ pub struct Core {
     comment_catalog: Mutex<CommentCatalog>,
     storage_failures: std::sync::atomic::AtomicU64,
     settings: Mutex<AppSettings>,
+    settings_load_error: Mutex<Option<String>>,
     privacy: Mutex<PrivacySettings>,
     lids: Mutex<LidMap>,
     own: Mutex<Own>,
@@ -235,10 +236,13 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Core {
     pub fn new(store: Arc<dyn ChatStore>, sink: EventSink, media_cache_dir: PathBuf) -> Self {
-        let settings = store.load_settings().unwrap_or_else(|error| {
-            tracing::warn!(%error, "could not load settings");
-            AppSettings::default()
-        });
+        let (settings, settings_load_error) = match store.load_settings() {
+            Ok(settings) => (settings, None),
+            Err(error) => {
+                tracing::warn!(%error, "could not load settings");
+                (AppSettings::default(), Some(error.to_string()))
+            }
+        };
         let lids = match store.load_lid_pn_map() {
             Ok(entries) => {
                 let mut map = LidMap::default();
@@ -261,6 +265,7 @@ impl Core {
             comment_catalog: Mutex::new(comment_catalog),
             storage_failures: std::sync::atomic::AtomicU64::new(0),
             settings: Mutex::new(settings),
+            settings_load_error: Mutex::new(settings_load_error),
             privacy: Mutex::default(),
             lids: Mutex::new(lids),
             own: Mutex::default(),
@@ -335,6 +340,18 @@ impl Core {
         lock(&self.incoming_calls).clear();
         lock(&self.interactive_guard).clear();
         self.reset_linking();
+        let mut settings = self.settings();
+        if settings.app_lock_hash.is_some()
+            || settings.app_lock_failed_attempts != 0
+            || settings.app_lock_lockout_until != 0
+            || settings.app_lock_timeout != AppLockTimeout::default()
+        {
+            settings.app_lock_hash = None;
+            settings.app_lock_timeout = AppLockTimeout::default();
+            settings.app_lock_failed_attempts = 0;
+            settings.app_lock_lockout_until = 0;
+            self.set_settings(settings);
+        }
     }
 }
 

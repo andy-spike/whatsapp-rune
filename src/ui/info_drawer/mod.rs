@@ -89,7 +89,7 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
         .min_h(0.0)
         .gap(8.0)
         .pb(16.0)
-        .scroll(ScrollSpec::default())
+        .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
         .child(profile(s, t, chat_id, is_group, group, contact));
 
     if is_group {

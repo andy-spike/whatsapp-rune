@@ -496,7 +496,7 @@ pub fn video_lightbox_overlay(
             el().key("video-lb-caption")
                 .w_full()
                 .max_h(caption_h)
-                .scroll(ScrollSpec::default())
+                .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                 .child(
                     text(caption.to_owned())
                         .font(MESSAGE_TEXT)

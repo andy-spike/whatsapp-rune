@@ -539,6 +539,18 @@ pub trait ChatStore: Send + Sync {
         let _ = since_ts;
         Ok(Vec::new())
     }
+    fn get_status(&self, id: &MessageId) -> Result<Option<StatusItem>> {
+        let _ = id;
+        Ok(None)
+    }
+    fn list_archived_own_statuses(&self, before_ts: i64) -> Result<Vec<StatusItem>> {
+        let _ = before_ts;
+        Ok(Vec::new())
+    }
+    fn delete_archived_own_statuses(&self, before_ts: i64) -> Result<usize> {
+        let _ = before_ts;
+        Ok(0)
+    }
     fn mark_status_viewed(&self, id: &MessageId) -> Result<bool> {
         let _ = id;
         Ok(false)

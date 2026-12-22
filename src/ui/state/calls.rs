@@ -34,6 +34,11 @@ pub struct CallVideoTile {
 }
 
 #[derive(Default)]
+pub struct CallFavoritesDialogState {
+    pub query: TextEdit,
+}
+
+#[derive(Default)]
 pub enum CallSelection {
     #[default]
     None,
@@ -254,6 +259,7 @@ pub struct CallsState {
     pub reaction_picker: CallReactionPickerPhase,
     pub reactions: Vec<CallReactionFloat>,
     pub next_reaction_id: u64,
+    pub favorites_dialog: DialogSlot<CallFavoritesDialogState>,
 }
 
 impl Default for CallsState {
@@ -277,6 +283,7 @@ impl Default for CallsState {
             reaction_picker: CallReactionPickerPhase::Closed,
             reactions: Vec::new(),
             next_reaction_id: 1,
+            favorites_dialog: DialogSlot::default(),
         }
     }
 }
@@ -724,6 +731,24 @@ impl AppUiState {
             });
         }
         self.select_chat(chat_id);
+    }
+
+    pub fn open_call_favorites(&mut self) {
+        self.calls.favorites_dialog.open(CallFavoritesDialogState {
+            query: TextEdit::default(),
+        });
+        self.dispatch(UiCommand::LoadContacts);
+    }
+
+    pub fn close_call_favorites(&mut self) {
+        self.calls.favorites_dialog.close();
+    }
+
+    pub fn toggle_call_favorite(&mut self, user_id: &UserId) -> bool {
+        let added = self.settings.toggle_call_favorite(user_id.as_str());
+        let settings = self.settings.clone();
+        self.dispatch(UiCommand::UpdateSettings(settings));
+        added
     }
 
     pub fn request_clear_call_logs(&mut self) {

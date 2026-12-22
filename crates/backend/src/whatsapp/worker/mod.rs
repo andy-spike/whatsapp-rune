@@ -115,7 +115,16 @@ fn load_secondary_startup_data(core: &Core) {
 
 pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bridge: WorkerBridge) {
     let core = Arc::new(Core::new(store, bridge.sink(), config.media_cache_dir));
-    core.emit(BackendEvent::SettingsLoaded(core.settings()));
+    if let Some(error) = core.settings_load_error() {
+        core.emit(BackendEvent::SettingsLoadFailed {
+            message: errors::friendly_action_error(
+                "Couldn't load your settings. Try again.",
+                &error,
+            ),
+        });
+    } else {
+        core.emit(BackendEvent::SettingsLoaded(core.settings()));
+    }
     core.load_chats(ChatFilter::All);
     actions::load_contacts(&core);
     core.emit_labels();

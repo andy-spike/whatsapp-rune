@@ -64,6 +64,8 @@ fn product_media(
         tile = tile
             .role("button")
             .label("View product photo")
+            .focusable(true)
+            .press_on_return()
             .cursor(Cursor::Pointer)
             .on_press(open_header_image(msg, path, media, scale, width));
     }

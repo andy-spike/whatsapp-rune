@@ -64,6 +64,7 @@ pub fn start(handle: AppHandle<AppUiState>) {
         Some((tray, rx)) => (Some(tray), Some(rx)),
         None => (None, None),
     };
+    let start_hidden = rune::extra_args().iter().any(|arg| arg == "--hidden") && tray.is_some();
     let mut playback = AudioPlayback::new();
     playback.set_waker(wake.clone());
     let mut preview = AudioPlayback::new();
@@ -107,7 +108,11 @@ pub fn start(handle: AppHandle<AppUiState>) {
     });
 
     let video_wake = wake.clone();
+    let hide_handle = handle.clone();
     handle.update(move |s: &mut AppUiState, _tx| {
+        if start_hidden {
+            let _ = s.window_step(crate::ui::state::WindowEvent::HideAndBlur);
+        }
         s.runtime.image_cache = Some(rune::ImageCache::new(image_wake));
         s.media.media_cache_dir = Some(ui_cache_dir.clone());
         s.media.video_waker = Some(video_wake.clone());
@@ -137,6 +142,9 @@ pub fn start(handle: AppHandle<AppUiState>) {
             s.push_toast(message, true);
         }
     });
+    if start_hidden {
+        hide_handle.hide();
+    }
 }
 
 pub fn join_worker(timeout: Duration) {

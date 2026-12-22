@@ -21,6 +21,9 @@ mod app_lock_tests;
 mod spell_check_tests;
 
 #[cfg(test)]
+mod track_i_tests;
+
+#[cfg(test)]
 mod tests_phone;
 
 use std::path::PathBuf;

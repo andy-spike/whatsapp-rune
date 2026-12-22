@@ -1,4 +1,5 @@
 pub mod app_lock;
+pub mod autostart;
 pub mod calls;
 pub mod channels;
 pub mod chat_lock;
@@ -29,6 +30,7 @@ pub mod status;
 pub mod wake;
 
 pub use app_lock::*;
+pub use autostart::*;
 pub use calls::*;
 pub use channels::*;
 pub use chat_lock::*;

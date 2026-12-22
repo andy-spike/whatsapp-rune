@@ -22,6 +22,9 @@ const TAB_GAP: f32 = 20.0;
 
 pub fn update_settings(s: &mut AppUiState, f: impl FnOnce(&mut AppSettings)) {
     s.update_app_settings(f);
+    if let Err(error) = crate::desktop::autostart::sync(&s.settings) {
+        s.push_toast(format!("Couldn't update autostart: {error}"), true);
+    }
 }
 
 pub(crate) fn close(s: &mut AppUiState) {

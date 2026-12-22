@@ -300,6 +300,12 @@ pub struct AppSettings {
     pub spell_check_enabled: bool,
     #[serde(default)]
     pub spell_check_language: Option<String>,
+    #[serde(default)]
+    pub start_at_login: bool,
+    #[serde(default = "default_true")]
+    pub status_archive_enabled: bool,
+    #[serde(default)]
+    pub call_favorite_contacts: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -335,6 +341,9 @@ impl Default for AppSettings {
             app_lock_lockout_until: 0,
             spell_check_enabled: true,
             spell_check_language: None,
+            start_at_login: false,
+            status_archive_enabled: true,
+            call_favorite_contacts: Vec::new(),
         }
     }
 }

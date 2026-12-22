@@ -52,7 +52,8 @@ fn with_runtime<R>(f: impl FnOnce(&mut DesktopRuntime) -> R) -> Option<R> {
 
 pub fn startup_state() -> AppUiState {
     let mut state = AppUiState::default();
-    if !rune::is_headless() {
+    let has_scene = std::env::args().any(|arg| arg == "--scene" || arg == "--playground");
+    if !rune::is_headless() && !has_scene {
         state.app_lock.state = crate::ui::state::AppLockState::Unknown;
     }
     state

@@ -256,8 +256,8 @@ fn unreadable_settings_are_an_error_not_disabled_lock_and_reload_recovers() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn worker_logout_removes_app_lock_hash_with_the_data_wipe() {
+#[tokio::test]
+async fn worker_logout_removes_app_lock_hash_with_the_data_wipe() {
     use crate::bridge;
     use crate::storage::ChatStore;
     use crate::whatsapp::test_support::MemStore;
@@ -277,29 +277,26 @@ fn worker_logout_removes_app_lock_hash_with_the_data_wipe() {
         voip_audio: crate::media::unavailable_voip_audio(),
         voip_video: crate::media::unavailable_voip_video(),
     };
-    futures_lite_block_on(run_worker(config, store.clone(), worker));
+    run_worker(config, store.clone(), worker).await;
     let stored = store.load_settings().unwrap();
     assert_eq!(stored.app_lock_hash, None);
     let mut events = Vec::new();
     app.drain_events(&mut events);
-    assert!(events.iter().any(|event| matches!(
+    let locked_before = events.iter().position(|event| matches!(
         event,
         crate::bridge::BackendEvent::SettingsLoaded(settings) if settings.app_lock_hash.is_some()
-    )));
-    assert!(events.iter().any(|event| matches!(
-        event,
-        crate::bridge::BackendEvent::LoggedOut
-    )));
-    assert!(events.iter().any(|event| matches!(
+    ));
+    let cleared = events.iter().position(|event| matches!(
         event,
         crate::bridge::BackendEvent::SettingsLoaded(settings) if settings.app_lock_hash.is_none()
-    )));
-}
-
-fn futures_lite_block_on<F: std::future::Future>(future: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(future)
+    ));
+    let logged_out = events.iter().position(|event| matches!(
+        event,
+        crate::bridge::BackendEvent::LoggedOut
+    ));
+    let locked_before = locked_before.expect("initial settings with app lock");
+    let cleared = cleared.expect("settings cleared with wipe");
+    let logged_out = logged_out.expect("logged out event");
+    assert!(locked_before < cleared);
+    assert!(cleared < logged_out);
 }

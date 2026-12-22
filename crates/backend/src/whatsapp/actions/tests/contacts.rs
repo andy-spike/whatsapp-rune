@@ -130,6 +130,7 @@ fn contacts_and_starred_loads_return_sorted_and_scoped_results() {
         view_once_opened: false,
         kept: false,
         ephemeral_expiration: 0,
+        ephemeral_start: 0,
         link_preview: None,
     };
     let mut deleted = make("deleted", ANA, 90, true);

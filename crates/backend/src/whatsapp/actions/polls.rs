@@ -45,6 +45,7 @@ pub fn record_sent_creation(
         view_once_opened: false,
         kept: false,
         ephemeral_expiration,
+        ephemeral_start: 0,
         link_preview: None,
     };
     let encoded = whatsapp_rust::waproto::protobuf::Message::encode_to_vec(raw);

@@ -55,7 +55,7 @@ pub fn user_presence(core: &Core, update: &whatsapp_rust::types::events::Presenc
     );
 }
 
-pub fn handle_app_state_event(core: &Core, event: &Event) {
+pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
     match event {
         Event::PinUpdate(update) => core.set_flags(
             &chat_id(core, &update.jid),
@@ -344,6 +344,83 @@ pub fn handle_app_state_event(core: &Core, event: &Event) {
             let filehash = update.filehash.clone();
             core.update_sticker_catalog(|catalog| catalog.remove_recent(&filehash, cutoff));
         }
+        Event::ContactUpdated(update) => {
+            let user = core.canonical(&update.jid, None);
+            let chat = ChatId::new(user.clone());
+            core.set_presence(
+                &chat,
+                &UserId::new(user.clone()),
+                PresenceState::Unavailable,
+            );
+            return vec![Signal::RefreshAvatar { chat, removed: false }];
+        }
+        Event::UserAboutUpdate(update) => {
+            let user = core.canonical(&update.jid, None);
+            core.set_contact_about(&user, Some(update.status.as_str()));
+        }
+        Event::SelfPushNameUpdated(update) => {
+            let own = core.own();
+            let id = own.id();
+            if !id.is_empty() {
+                super::actions::apply_own_push_name(core, &UserId::new(id), &update.new_name);
+                super::actions::emit_own_profile(core, None);
+            }
+        }
+        Event::IdentityChange(update) if !update.implicit => {
+            let user = core.canonical(&update.user, update.lid_user.as_ref());
+            return vec![Signal::RefreshAvatar {
+                chat: ChatId::new(user),
+                removed: false,
+            }];
+        }
+        Event::DisappearingModeChanged(update) => {
+            let chat = ChatId::new(core.canonical(&update.from, None));
+            if core.get_chat(&chat).is_some() {
+                core.set_chat_ephemeral(&chat, update.duration);
+            }
+        }
+        Event::ClientExpirationChanged(update) => {
+            tracing::warn!(
+                expires_at = ?update.expires_at,
+                withdrawn = update.withdrawn,
+                version = ?update.version,
+                "client build expiration changed"
+            );
+        }
+        Event::StreamError(error) => {
+            tracing::warn!(code = %error.code, "received a stream error");
+        }
+        Event::OfflineSyncPreview(preview) => {
+            tracing::debug!(
+                total = preview.total,
+                messages = preview.messages,
+                receipts = preview.receipts,
+                calls = preview.calls,
+                "offline sync preview received"
+            );
+        }
+        Event::FullHistorySyncOnDemandResponse(response) => {
+            tracing::debug!(
+                request_id = ?response.request_id,
+                stanza_id = ?response.stanza_id,
+                has_code = response.response_code.is_some(),
+                "history sync on demand response received"
+            );
+        }
+        Event::LabelSublistUpdate(update) => {
+            tracing::debug!(
+                predefined_id = update.predefined_id,
+                "label sublist update received"
+            );
+        }
+        Event::CompanionCodeRequest(_) => {
+            tracing::debug!("companion code request ignored by this client");
+        }
+        Event::NoteEditUpdate(_)
+        | Event::ChatAssignmentUpdate(_)
+        | Event::DeviceAgentUpdate(_) => {
+            tracing::debug!("business event ignored by this client");
+        }
         Event::UserStatusMuteUpdate(update) => {
             let user = UserId::new(core.canonical(&update.jid, None));
             let muted = update.action.muted.unwrap_or(false);
@@ -356,6 +433,7 @@ pub fn handle_app_state_event(core: &Core, event: &Event) {
         }
         _ => {}
     }
+    Vec::new()
 }
 
 pub fn is_custom_label_action(

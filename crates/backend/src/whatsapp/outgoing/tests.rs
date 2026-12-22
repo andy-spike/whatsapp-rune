@@ -36,6 +36,7 @@ fn cross_chat_reply_sets_remote_jid_and_stages_origin_chat() {
         view_once_opened: false,
         kept: false,
         ephemeral_expiration: 0,
+        ephemeral_start: 0,
         link_preview: None,
     };
     store.upsert_message(&original).unwrap();

@@ -2,7 +2,6 @@ use whatsapp_rust::prelude::MessageBuilderExt;
 use whatsapp_rust::waproto::protobuf::MessageField;
 
 use super::*;
-use crate::domain::{ChatId, ChatKind};
 
 fn key(id: &str) -> MessageField<wa::MessageKey> {
     let mut key = wa::MessageKey::default();
@@ -350,55 +349,6 @@ fn converts_mute_timestamps() {
         history_muted_until(Some(1_700_000_000_000)),
         Some(1_700_000_000)
     );
-}
-
-#[test]
-fn redacts_and_suppresses_notifications() {
-    let mut chat = ChatSummary {
-        id: ChatId::new("1@s.whatsapp.net"),
-        kind: ChatKind::Direct,
-        title: "Ana".into(),
-        avatar_path: None,
-        initials: "A".into(),
-        last_message_preview: String::new(),
-        last_mentions: Vec::new(),
-        last_sender: None,
-        last_media: None,
-        last_message_ts: 0,
-        last_message_outgoing: false,
-        last_receipt: None,
-        unread_count: 0,
-        pinned: false,
-        muted_until: None,
-        archived: false,
-        typing_users: Vec::new(),
-        ephemeral_expiration: 0,
-        pinned_message_id: None,
-        pinned_until: None,
-        favorite: false,
-        locked: false,
-        label_ids: Vec::new(),
-    };
-    let kind = MessageKind::Text("secret".into());
-    let mut settings = AppSettings::default();
-    let body = |s: &AppSettings, c: &ChatSummary, who| notification_body(s, c, who, &kind, 100);
-
-    assert_eq!(body(&settings, &chat, None).as_deref(), Some("secret"));
-    assert_eq!(
-        body(&settings, &chat, Some("Bo")).as_deref(),
-        Some("Bo: secret")
-    );
-    settings.notification_preview = false;
-    assert_eq!(
-        body(&settings, &chat, Some("Bo")).as_deref(),
-        Some("New message")
-    );
-    chat.muted_until = Some(MUTED_FOREVER);
-    assert_eq!(body(&settings, &chat, None), None);
-    chat.muted_until = Some(50);
-    assert!(body(&settings, &chat, None).is_some(), "mute expired");
-    settings.notifications_enabled = false;
-    assert_eq!(body(&settings, &chat, None), None);
 }
 
 #[test]

@@ -44,37 +44,193 @@ pub(super) fn appearance(s: &AppUiState, t: &WhatsAppTheme) -> El {
 
 pub(super) fn notifications(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let on = s.settings.notifications_enabled;
-    group(
-        t,
-        "settings-notifications",
-        "Notifications",
-        vec![
-            setting_row(
-                t,
-                "set-notifications",
-                "Desktop notifications",
-                Some("Show a notification when a new message arrives"),
-                Toggle::new(on).on_toggle(|s: &mut AppUiState| {
-                    update_settings(s, |st| st.notifications_enabled = !st.notifications_enabled)
+    let paused = s
+        .settings
+        .notifications_paused_until
+        .is_some_and(|until| until > crate::ui::format::now_ts());
+    let mut rows = vec![
+        setting_row(
+            t,
+            "set-notifications",
+            "Desktop notifications",
+            Some("Show notifications for new messages and calls"),
+            Toggle::new(on).on_toggle(|s: &mut AppUiState| {
+                update_settings(s, |st| st.notifications_enabled = !st.notifications_enabled)
+            }),
+        ),
+        setting_row(
+            t,
+            "set-messages",
+            "Message notifications",
+            Some("New messages, mentions and replies"),
+            Toggle::new(on && s.settings.notification_messages)
+                .disabled(!on)
+                .on_toggle(|s: &mut AppUiState| {
+                    if s.settings.notifications_enabled {
+                        update_settings(s, |st| {
+                            st.notification_messages = !st.notification_messages;
+                        });
+                    }
                 }),
+        ),
+        setting_row(
+            t,
+            "set-preview",
+            "Show message preview",
+            Some("Include the message text in notifications"),
+            Toggle::new(on && s.settings.notification_preview)
+                .disabled(!on)
+                .on_toggle(|s: &mut AppUiState| {
+                    if s.settings.notifications_enabled {
+                        update_settings(s, |st| {
+                            st.notification_preview = !st.notification_preview;
+                        });
+                    }
+                }),
+        ),
+        setting_row(
+            t,
+            "set-reactions",
+            "Reaction notifications",
+            Some("When someone reacts to your message"),
+            Toggle::new(on && s.settings.notification_reactions)
+                .disabled(!on)
+                .on_toggle(|s: &mut AppUiState| {
+                    if s.settings.notifications_enabled {
+                        update_settings(s, |st| {
+                            st.notification_reactions = !st.notification_reactions;
+                        });
+                    }
+                }),
+        ),
+        setting_row(
+            t,
+            "set-calls",
+            "Call notifications",
+            Some("Incoming and missed calls"),
+            Toggle::new(on && s.settings.notification_calls)
+                .disabled(!on)
+                .on_toggle(|s: &mut AppUiState| {
+                    if s.settings.notifications_enabled {
+                        update_settings(s, |st| {
+                            st.notification_calls = !st.notification_calls;
+                        });
+                    }
+                }),
+        ),
+        setting_row(
+            t,
+            "set-channels",
+            "Channel notifications",
+            Some("New posts in channels you turn notifications on for"),
+            Toggle::new(on && s.settings.notification_channels)
+                .disabled(!on)
+                .on_toggle(|s: &mut AppUiState| {
+                    if s.settings.notifications_enabled {
+                        update_settings(s, |st| {
+                            st.notification_channels = !st.notification_channels;
+                        });
+                    }
+                }),
+        ),
+        setting_row(
+            t,
+            "set-sound",
+            "Notification sound",
+            Some("Play a sound with notifications"),
+            Toggle::new(s.settings.notification_sound).on_toggle(|s: &mut AppUiState| {
+                update_settings(s, |st| st.notification_sound = !st.notification_sound)
+            }),
+        ),
+    ];
+    let paused_label = s
+        .settings
+        .notifications_paused_until
+        .filter(|until| *until > crate::ui::format::now_ts())
+        .map(|until| {
+            let remaining = until - crate::ui::format::now_ts();
+            let hours = remaining / 3600;
+            let minutes = (remaining % 3600) / 60;
+            if hours > 0 {
+                format!("Notifications paused for {hours}h {minutes}m")
+            } else {
+                format!("Notifications paused for {}m", minutes.max(1))
+            }
+        });
+    let pause_buttons = pause_controls(t, paused, paused_label);
+    rows.push(pause_buttons);
+    group(t, "settings-notifications", "Notifications", rows)
+}
+
+fn pause_until(secs: i64) -> i64 {
+    crate::ui::format::now_ts().saturating_add(secs)
+}
+
+fn pause_until_tomorrow() -> i64 {
+    if let Ok(tomorrow) = jiff::ZonedDateTime::now().tomorrow()
+        && let Ok(datetime) = tomorrow.date().at(0, 0, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::system())
+    {
+        return datetime.timestamp().as_second();
+    }
+    pause_until(86_400)
+}
+
+fn pause_controls(t: &WhatsAppTheme, paused: bool, paused_label: Option<String>) -> El {
+    let mut buttons = row().gap(6.0).flex_wrap();
+    for (label, key, secs) in [
+        ("1 hour", "pause-1h", 3_600),
+        ("8 hours", "pause-8h", 28_800),
+    ] {
+        buttons = buttons.child(
+            el().key(key).child(
+                Button::new(label)
+                    .variant(ButtonVariant::Outline)
+                    .on_press(move |s: &mut AppUiState| {
+                        let until = pause_until(secs);
+                        update_settings(s, |st| st.notifications_paused_until = Some(until));
+                    })
+                    .build(&t.kit),
             ),
-            setting_row(
-                t,
-                "set-preview",
-                "Show message preview",
-                Some("Include the message text in notifications"),
-                Toggle::new(on && s.settings.notification_preview)
-                    .disabled(!on)
-                    .on_toggle(|s: &mut AppUiState| {
-                        if s.settings.notifications_enabled {
-                            update_settings(s, |st| {
-                                st.notification_preview = !st.notification_preview;
-                            });
-                        }
-                    }),
+        );
+    }
+    buttons = buttons.child(
+        el().key("pause-tomorrow").child(
+            Button::new("Until tomorrow")
+                .variant(ButtonVariant::Outline)
+                .on_press(|s: &mut AppUiState| {
+                    let until = pause_until_tomorrow();
+                    update_settings(s, |st| st.notifications_paused_until = Some(until));
+                })
+                .build(&t.kit),
+        ),
+    );
+    if paused {
+        buttons = buttons.child(
+            el().key("pause-resume").child(
+                Button::new("Resume")
+                    .variant(ButtonVariant::Submit)
+                    .on_press(|s: &mut AppUiState| {
+                        update_settings(s, |st| st.notifications_paused_until = None);
+                    })
+                    .build(&t.kit),
             ),
-        ],
-    )
+        );
+    }
+    let mut copy = col().grow(1.0).shrink().min_w(0.0).gap(2.0).a11y_hidden().child(
+        text("Pause notifications")
+            .font(BODY)
+            .color(t.text)
+            .wrap()
+            .w_full(),
+    );
+    copy = copy.child(
+        text(paused_label.unwrap_or_else(|| "Mute desktop alerts temporarily".to_owned()))
+            .font(NOTE)
+            .color(t.text_secondary)
+            .wrap()
+            .w_full(),
+    );
+    row().w_full().gap(12.0).center_y().child(copy).child(buttons)
 }
 
 pub(super) fn desktop(s: &AppUiState, t: &WhatsAppTheme) -> El {

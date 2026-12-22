@@ -1,4 +1,5 @@
 use super::*;
+use crate::whatsapp::notifications;
 
 pub struct Author {
     pub id: String,
@@ -19,6 +20,9 @@ pub fn quoted(core: &Core, chat: &ChatId, message: &wa::Message) -> Option<Quote
     let (id, participant, preview) = convert::quote(message)?;
     let id = MessageId::new(id);
     let original = core.get_message(chat, &id);
+    if original.is_none() && core.is_message_expired(chat, &id) {
+        return None;
+    }
     let sender_name = match (participant, &original) {
         (Some(participant), _) => {
             let participant = core.canonical_str(&participant);
@@ -114,6 +118,7 @@ pub fn item(
         ephemeral_expiration: message
             .and_then(|m| m.get_ephemeral_expiration())
             .unwrap_or(0),
+        ephemeral_start: 0,
         link_preview: None,
     };
     if let Some(bytes) = message.and_then(convert::thumbnail) {
@@ -275,16 +280,15 @@ pub fn announce_new(
     new: &MessageItem,
     name: &str,
 ) -> Option<Signal> {
-    let who = (summary.kind == ChatKind::Group).then_some(name);
     let settings = core.settings();
-    if let Some(body) = convert::notification_body(&settings, summary, who, &new.kind, now()) {
-        core.emit(BackendEvent::Notify(NotificationPayload {
-            chat_id: new.chat_id.clone(),
-            message_id: new.id.clone(),
-            title: summary.title.clone(),
-            body,
-            avatar_path: summary.avatar_path.clone(),
-        }));
+    if let Some(payload) = notifications::message_payload(
+        core,
+        summary,
+        new,
+        name,
+        core.effective_now(),
+    ) {
+        core.emit(BackendEvent::Notify(payload));
     }
     (!new.view_once && settings.should_auto_download(&new.kind))
         .then(|| Signal::AutoDownload(new.chat_id.clone(), new.id.clone()))
@@ -475,6 +479,10 @@ pub fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Sign
         status_message(core, inbound);
         return None;
     }
+    if source.chat.is_newsletter() {
+        ingest_channel_post(core, inbound, live);
+        return None;
+    }
     if !jid::is_chat(&source.chat) {
         return None;
     }
@@ -519,7 +527,15 @@ pub fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Sign
             None
         }
         Content::Reaction { target, emoji } => {
-            react(core, &chat, &MessageId::new(target), &author, emoji, ts);
+            react(
+                core,
+                &chat,
+                &MessageId::new(target),
+                &author,
+                emoji,
+                ts,
+                effective_live,
+            );
             None
         }
         Content::PollVote {

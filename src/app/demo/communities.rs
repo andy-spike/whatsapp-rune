@@ -125,6 +125,7 @@ pub fn comments(s: &mut AppUiState) {
         view_once_opened: false,
         kept: false,
         ephemeral_expiration: 0,
+        ephemeral_start: 0,
         link_preview: None,
     };
     s.chat.messages.insert(chat_id.clone(), vec![post]);

@@ -193,6 +193,12 @@ pub(super) fn reconcile_duplicate_message(
             params![&into.0, &message.id.0, message.ephemeral_expiration],
         )?;
     }
+    if message.ephemeral_start > 0 && message.ephemeral_start != existing.ephemeral_start {
+        tx.execute(
+            "UPDATE messages SET ephemeral_start = ?3 WHERE chat_id = ?1 AND id = ?2",
+            params![&into.0, &message.id.0, message.ephemeral_start],
+        )?;
+    }
     if existing.link_preview.is_none() && message.link_preview.is_some() {
         tx.execute(
             "UPDATE messages SET link_preview_json = ?3 WHERE chat_id = ?1 AND id = ?2",
@@ -313,6 +319,31 @@ pub(super) fn merge_chat_summaries(
             if chat.pinned_message_id.is_none() {
                 chat.pinned_message_id = old.pinned_message_id.clone();
                 chat.pinned_until = old.pinned_until;
+            }
+            for pin in old.pinned_messages {
+                if !chat
+                    .pinned_messages
+                    .iter()
+                    .any(|existing| existing.message_id == pin.message_id)
+                {
+                    chat.pinned_messages.push(pin);
+                }
+            }
+            while chat.pinned_messages.len() > 4 {
+                let oldest = chat
+                    .pinned_messages
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, pin)| (pin.pinned_at, pin.message_id.as_str()))
+                    .map(|(index, _)| index)
+                    .unwrap_or(0);
+                chat.pinned_messages.remove(oldest);
+            }
+            chat.sync_legacy_pin();
+            if chat.notify_for == crate::domain::ChatNotify::All
+                && old.notify_for != crate::domain::ChatNotify::All
+            {
+                chat.notify_for = old.notify_for;
             }
             chat.favorite |= old.favorite;
             chat.locked |= old.locked;

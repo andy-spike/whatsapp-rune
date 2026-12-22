@@ -1,4 +1,5 @@
 use super::*;
+use crate::whatsapp::notifications;
 
 pub fn stage_pending_mutation(
     core: &Core,
@@ -35,7 +36,7 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
                 revoke(core, chat, target, &author, admin, mutation.timestamp);
             }
             PendingMutationKind::React { emoji } => {
-                react(core, chat, target, &author, emoji, mutation.timestamp);
+                react(core, chat, target, &author, emoji, mutation.timestamp, false);
             }
             PendingMutationKind::PollVote {
                 enc_payload,
@@ -192,21 +193,16 @@ pub fn revoke(
 
 pub fn pin_changed(core: &Core, chat: &ChatId, target: &MessageId, pin: bool, duration_secs: u32) {
     if pin {
-        let secs = if duration_secs == 0 {
-            convert::DEFAULT_PIN_DURATION_SECS
-        } else {
-            duration_secs
-        };
-        let until = now().saturating_add(i64::from(secs));
-        core.set_chat_pinned_message(chat, Some(target), Some(until));
+        core.pin_chat_message(chat, target, duration_secs, now());
     } else {
-        core.set_chat_pinned_message(chat, None, None);
+        core.unpin_chat_message(chat, target);
     }
 }
 
 pub fn keep_changed(core: &Core, chat: &ChatId, target: &MessageId, keep: bool) {
     if core.checked(core.store.set_message_kept(chat, target, keep)) == Some(true) {
         core.emit_message(chat, target);
+        core.wake_expiry();
     }
 }
 
@@ -217,8 +213,9 @@ pub fn react(
     author: &Author,
     emoji: String,
     ts: i64,
+    live: bool,
 ) {
-    if core.get_message(chat, target).is_none() {
+    let Some(original) = core.get_message(chat, target) else {
         stage_pending_mutation(
             core,
             chat,
@@ -228,14 +225,30 @@ pub fn react(
             PendingMutationKind::React { emoji },
         );
         return;
-    }
+    };
+    let reactor_name = sender_name(core, &author.id, author.from_me, "");
     let reaction = Reaction {
-        emoji,
+        emoji: emoji.clone(),
         sender_id: UserId::new(author.id.as_str()),
-        sender_name: Some(sender_name(core, &author.id, author.from_me, "")),
+        sender_name: Some(reactor_name.clone()),
     };
     if core.checked(core.store.set_reaction(chat, target, &reaction)) == Some(true) {
         core.emit_message(chat, target);
+        if live && !author.from_me && !emoji.is_empty() && original.outgoing {
+            let updated = core.get_message(chat, target).unwrap_or(original);
+            if let Some(summary) = core.get_chat(chat)
+                && let Some(payload) = notifications::reaction_payload(
+                    core,
+                    &summary,
+                    &updated,
+                    &reactor_name,
+                    &emoji,
+                    now(),
+                )
+            {
+                core.emit(BackendEvent::Notify(payload));
+            }
+        }
     }
 }
 

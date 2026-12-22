@@ -40,6 +40,7 @@ const AVATAR_BATCH_LIMIT: usize = 80;
 mod commands;
 mod durability;
 mod events;
+mod expiry;
 mod identities;
 mod lifecycle;
 mod remote_history;
@@ -81,6 +82,7 @@ struct Worker {
     priority_download_permits: Arc<Semaphore>,
     online: bool,
     open_chat: Option<ChatId>,
+    pairing_phone: Option<String>,
     startup_housekeeping: Option<oneshot::Receiver<()>>,
     startup_reads: Option<oneshot::Receiver<()>>,
     voip: VoipManager,
@@ -135,6 +137,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         priority_download_permits: Arc::new(Semaphore::new(PRIORITY_CONCURRENCY)),
         online: false,
         open_chat: None,
+        pairing_phone: None,
         startup_housekeeping: None,
         startup_reads: None,
         voip: VoipManager::with_audio(config.voip_audio),
@@ -151,6 +154,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     });
     worker.startup_housekeeping = Some(housekeeping_rx);
     worker.startup_reads = Some(reads_rx);
+    worker.spawn_expiry_scheduler();
     let backfill_core = worker.core.clone();
     worker.tasks.spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;

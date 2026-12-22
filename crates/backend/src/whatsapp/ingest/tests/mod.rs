@@ -3,5 +3,7 @@ mod calls_trace;
 mod events;
 mod history;
 mod messages;
+mod notifications;
+mod privacy;
 mod receipts;
 mod statuses;

@@ -2,6 +2,7 @@ use super::SqliteChatStore;
 use rusqlite::{OptionalExtension, params};
 
 use super::media::message_in_gallery;
+use super::expiry::not_expired_sql;
 use super::message_query::{attach_reactions, message_from_row};
 use super::message_write::write_reaction;
 use super::schema::MESSAGE_COLUMNS;
@@ -182,6 +183,8 @@ pub(super) fn list_chat_gallery(
         return Ok(Vec::new());
     }
     let conn = store.read_conn();
+    let now = store.query_now();
+    let filter = not_expired_sql("m.", now);
     let batch = 256usize;
     let mut out = Vec::new();
     let mut before: Option<(i64, String)> = None;
@@ -193,7 +196,7 @@ pub(super) fn list_chat_gallery(
                     "SELECT {MESSAGE_COLUMNS} FROM messages m
                      WHERE m.chat_id = ?1 AND m.deleted = 0
                        AND (m.timestamp < ?2 OR (m.timestamp = ?2 AND m.id < ?3))
-                       AND {GALLERY_FILTER_SQL}
+                       AND {GALLERY_FILTER_SQL} AND {filter}
                      ORDER BY m.timestamp DESC, m.id DESC LIMIT ?4"
                 ),
                 params![chat.0, timestamp, id, sql_limit(batch)],
@@ -204,6 +207,7 @@ pub(super) fn list_chat_gallery(
                 &format!(
                     "SELECT {MESSAGE_COLUMNS} FROM messages m
                      WHERE m.chat_id = ?1 AND m.deleted = 0 AND {GALLERY_FILTER_SQL}
+                       AND {filter}
                      ORDER BY m.timestamp DESC, m.id DESC LIMIT ?2"
                 ),
                 params![chat.0, sql_limit(batch)],
@@ -241,23 +245,24 @@ pub(super) fn find_message_on_or_after(
     timestamp: i64,
 ) -> Result<Option<MessageId>> {
     let conn = store.read_conn();
+    let filter = not_expired_sql("", store.query_now());
     let after: Option<String> = conn
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT id FROM messages
-             WHERE chat_id = ?1 AND deleted = 0 AND timestamp >= ?2
-             ORDER BY timestamp ASC, id ASC LIMIT 1",
-        )?
+             WHERE chat_id = ?1 AND deleted = 0 AND timestamp >= ?2 AND {filter}
+             ORDER BY timestamp ASC, id ASC LIMIT 1"
+        ))?
         .query_row(params![chat.0, timestamp], |row| row.get(0))
         .optional()?;
     if let Some(id) = after {
         return Ok(Some(MessageId(id)));
     }
     let before: Option<String> = conn
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT id FROM messages
-             WHERE chat_id = ?1 AND deleted = 0 AND timestamp < ?2
-             ORDER BY timestamp DESC, id DESC LIMIT 1",
-        )?
+             WHERE chat_id = ?1 AND deleted = 0 AND timestamp < ?2 AND {filter}
+             ORDER BY timestamp DESC, id DESC LIMIT 1"
+        ))?
         .query_row(params![chat.0, timestamp], |row| row.get(0))
         .optional()?;
     Ok(before.map(MessageId))

@@ -169,6 +169,7 @@ async fn set_favorite_sticker_and_sent_sticker_update_catalog() {
         view_once_opened: false,
         kept: false,
         ephemeral_expiration: 0,
+        ephemeral_start: 0,
         link_preview: None,
     };
     core.store.upsert_message(&message).unwrap();

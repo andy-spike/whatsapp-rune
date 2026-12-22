@@ -85,6 +85,7 @@ fn history_conversation_batches_existing_updates_new_messages_and_wire_senders()
             view_once_opened: false,
             kept: false,
             ephemeral_expiration: 0,
+            ephemeral_start: 0,
             link_preview: None,
         })
         .unwrap();
@@ -109,6 +110,7 @@ fn history_conversation_batches_existing_updates_new_messages_and_wire_senders()
             view_once_opened: false,
             kept: false,
             ephemeral_expiration: 0,
+            ephemeral_start: 0,
             link_preview: None,
         })
         .unwrap();

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
+use super::expiry::not_expired_sql;
 use super::schema::MESSAGE_COLUMNS;
 use super::sql::{from_json_opt, query_rows, sql_limit};
 use crate::domain::{ChatId, MessageCursor, MessageId, MessageItem, MessageKind, Reaction, UserId};
@@ -35,6 +36,7 @@ pub(super) fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
         kept: row.get(19)?,
         ephemeral_expiration: row.get(20)?,
         link_preview: from_json_opt(row.get(21)?)?,
+        ephemeral_start: 0,
     })
 }
 
@@ -43,9 +45,43 @@ pub(super) fn query_messages(
     sql: &str,
     params: impl rusqlite::Params,
 ) -> Result<Vec<MessageItem>> {
+    let mut messages = query_messages_timeline(conn, sql, params)?;
+    hydrate_ephemeral_start(conn, &mut messages)?;
+    Ok(messages)
+}
+
+pub(super) fn query_messages_timeline(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<MessageItem>> {
     let mut messages = query_rows(conn, sql, params, message_from_row)?;
     attach_reactions(conn, &mut messages)?;
     Ok(messages)
+}
+
+pub(super) fn hydrate_ephemeral_start(
+    conn: &Connection,
+    messages: &mut [MessageItem],
+) -> Result<()> {
+    let mut stmt = None;
+    for message in messages
+        .iter_mut()
+        .filter(|message| message.ephemeral_expiration > 0)
+    {
+        if stmt.is_none() {
+            stmt = Some(conn.prepare_cached(
+                "SELECT ephemeral_start FROM messages WHERE chat_id = ?1 AND id = ?2",
+            )?);
+        }
+        let start: Option<i64> = stmt
+            .as_mut()
+            .expect("prepared above")
+            .query_row([&message.chat_id.0, &message.id.0], |row| row.get(0))
+            .optional()?;
+        message.ephemeral_start = start.unwrap_or(0);
+    }
+    Ok(())
 }
 
 pub(super) fn attach_reactions(conn: &Connection, messages: &mut [MessageItem]) -> Result<()> {
@@ -175,26 +211,42 @@ pub(super) fn read_message(
     Ok(query_messages(conn, &sql, [&chat.0, &id.0])?.pop())
 }
 
+pub(super) fn read_message_at(
+    conn: &Connection,
+    now: i64,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<Option<MessageItem>> {
+    let filter = not_expired_sql("", now);
+    let sql = format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages
+         WHERE chat_id = ?1 AND id = ?2 AND {filter}"
+    );
+    Ok(query_messages(conn, &sql, [&chat.0, &id.0])?.pop())
+}
+
 pub(super) fn older_than(
     conn: &Connection,
+    now: i64,
     chat: &ChatId,
     before: Option<&MessageCursor>,
     limit: usize,
 ) -> Result<Vec<MessageItem>> {
+    let filter = not_expired_sql("", now);
     let mut page = match before {
-        Some(cursor) => query_messages(
+        Some(cursor) => query_messages_timeline(
             conn,
             &format!(
                 "SELECT {MESSAGE_COLUMNS} FROM messages
-                 WHERE chat_id = ?1 AND (timestamp, id) < (?2, ?3)
+                 WHERE chat_id = ?1 AND (timestamp, id) < (?2, ?3) AND {filter}
                  ORDER BY timestamp DESC, id DESC LIMIT ?4"
             ),
             params![chat.0, cursor.timestamp, cursor.id.0, sql_limit(limit)],
         )?,
-        None => query_messages(
+        None => query_messages_timeline(
             conn,
             &format!(
-                "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1
+                "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 AND {filter}
                  ORDER BY timestamp DESC, id DESC LIMIT ?2"
             ),
             params![chat.0, sql_limit(limit)],

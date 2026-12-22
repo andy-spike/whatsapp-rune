@@ -256,3 +256,205 @@ fn migrate_v22_to_v23_backfills_call_logs_into_chat_messages() {
     drop(rerun);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn migrate_v23_to_v24_adds_notify_for_and_defaults_existing_rows() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v24-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        store.upsert_chat(&chat("c", 10)).unwrap();
+        let conn = store.conn();
+        conn.execute_batch(
+            "DROP INDEX chats_extras;
+             ALTER TABLE chats DROP COLUMN notify_for_json;
+             ALTER TABLE chats DROP COLUMN pinned_messages_json;
+             PRAGMA user_version = 23;",
+        )
+        .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    let saved = reopened.get_chat(&ChatId::new("c")).unwrap().unwrap();
+    assert_eq!(saved.notify_for, ChatNotify::All);
+    assert!(saved.pinned_messages.is_empty());
+    reopened
+        .set_chat_notify_for(&ChatId::new("c"), ChatNotify::Highlights)
+        .unwrap();
+    assert_eq!(
+        reopened.get_chat(&ChatId::new("c")).unwrap().unwrap().notify_for,
+        ChatNotify::Highlights
+    );
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrate_v24_to_v25_backfills_single_legacy_pin_into_pin_list() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v25-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        let mut saved = chat("c", 10);
+        saved.pinned_message_id = Some(MessageId::new("old"));
+        saved.pinned_until = Some(500);
+        store.upsert_chat(&saved).unwrap();
+        let conn = store.conn();
+        conn.execute_batch(
+            "DROP INDEX chats_extras;
+             ALTER TABLE chats DROP COLUMN pinned_messages_json;
+             UPDATE chats SET pinned_message_id = 'old', pinned_until = 500;
+             PRAGMA user_version = 24;",
+        )
+        .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    let saved = reopened.get_chat(&ChatId::new("c")).unwrap().unwrap();
+    assert_eq!(saved.pinned_message_id, Some(MessageId::new("old")));
+    assert_eq!(saved.pinned_until, Some(500));
+    assert_eq!(
+        saved.pinned_messages,
+        vec![ChatPin {
+            message_id: MessageId::new("old"),
+            pinned_at: 0,
+            pinned_until: Some(500),
+        }]
+    );
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrate_v25_to_v26_adds_ephemeral_start_defaulting_to_zero() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v26-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut item = text("m1", now, "hi");
+        item.ephemeral_expiration = 100;
+        store.upsert_message(&item).unwrap();
+        let conn = store.conn();
+        conn.execute_batch(
+            "DROP INDEX messages_expiry_due;
+             ALTER TABLE messages DROP COLUMN ephemeral_start;
+             PRAGMA user_version = 25;",
+        )
+        .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    let saved = reopened
+        .get_message(&c(), &MessageId::new("m1"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.ephemeral_expiration, 100);
+    assert_eq!(saved.ephemeral_start, 0);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrate_v26_to_v27_adds_expiry_partial_index() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v27-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        store.conn().execute_batch(
+            "DROP INDEX messages_expiry_due;
+             DROP INDEX messages_media_local_path;
+             DROP INDEX messages_media_thumbnail_path;
+             DROP INDEX messages_link_preview_thumbnail;
+             PRAGMA user_version = 26;",
+        )
+        .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    let sql: String = reopened
+        .conn()
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'messages_expiry_due'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(sql.contains("WHERE ephemeral_expiration > 0 AND kept = 0"));
+    for index in [
+        "messages_media_local_path",
+        "messages_media_thumbnail_path",
+        "messages_link_preview_thumbnail",
+    ] {
+        let found: bool = reopened
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+                [index],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(found, "{index}");
+    }
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrate_v27_to_v28_adds_pending_file_deletes_table() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v28-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        store.conn().execute_batch(
+            "DROP TABLE pending_file_deletes;
+             PRAGMA user_version = 27;",
+        )
+        .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    let found: bool = reopened
+        .conn()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_file_deletes')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(found);
+    assert!(reopened.pending_file_deletes().unwrap().is_empty());
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrate_v28_to_v29_adds_chat_extras_partial_index() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v29-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        store.conn().execute_batch(
+            "DROP INDEX chats_extras;
+             PRAGMA user_version = 28;",
+        )
+        .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    let sql: String = reopened
+        .conn()
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chats_extras'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(sql.contains("notify_for_json != '\"All\"'"));
+    assert!(sql.contains("pinned_messages_json IS NOT NULL"));
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}

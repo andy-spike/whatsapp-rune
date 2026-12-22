@@ -5,7 +5,7 @@ use rune::{El, Tx, col, icon, row, text};
 use rune_kit::{IconButton, IconButtonVariant, glyphs};
 
 use crate::bridge::UiCommand;
-use crate::domain::{ChatId, ChatSummary, ConnectionState, PresenceState, UserId};
+use crate::domain::{ChatId, ChatPin, ChatSummary, ConnectionState, PresenceState, UserId};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{
     INFO_ICON, format_jid_phone, format_last_seen, now_ts, phone_display,
@@ -218,10 +218,28 @@ pub(super) fn pinned_banner(
     summary: Option<&ChatSummary>,
 ) -> Option<El> {
     let summary = summary?;
-    let message_id = summary.pinned_message_id.as_ref()?;
-    if summary.pinned_until.is_some_and(|until| until <= now_ts()) {
+    let now = now_ts();
+    let mut pins: Vec<ChatPin> = summary
+        .active_pins(now)
+        .into_iter()
+        .cloned()
+        .collect();
+    if pins.is_empty()
+        && let Some(message_id) = &summary.pinned_message_id
+        && summary.pinned_until.is_none_or(|until| until > now)
+    {
+        pins.push(ChatPin {
+            message_id: message_id.clone(),
+            pinned_at: 0,
+            pinned_until: summary.pinned_until,
+        });
+    }
+    if pins.is_empty() {
         return None;
     }
+    let index = s.chat.pin_banner_index % pins.len();
+    let pin = &pins[index];
+    let message_id = &pin.message_id;
     let preview = s
         .message(chat_id, message_id)
         .filter(|message| !message.deleted)
@@ -238,7 +256,11 @@ pub(super) fn pinned_banner(
         .center_y()
         .cursor(rune::Cursor::Pointer)
         .role("button")
-        .label("Pinned message")
+        .label(if pins.len() > 1 {
+            format!("Pinned message {} of {}", index + 1, pins.len())
+        } else {
+            "Pinned message".to_owned()
+        })
         .focusable(true)
         .press_on_return()
         .hover(t.tok.hover)
@@ -253,12 +275,39 @@ pub(super) fn pinned_banner(
                 .min_w(0.0)
                 .gap(0.0)
                 .child(
-                    text("Pinned message")
-                        .font(typo::META_STRONG)
-                        .color(t.accent),
+                    text(if pins.len() > 1 {
+                        format!("Pinned {} of {}", index + 1, pins.len())
+                    } else {
+                        "Pinned message".to_owned()
+                    })
+                    .font(typo::META_STRONG)
+                    .color(t.accent),
                 )
                 .child(text(preview).font(META).color(t.text_secondary).truncate()),
         );
+    let mut controls = row().gap(2.0).center_y();
+    if pins.len() > 1 {
+        let count = pins.len();
+        let prev = IconButton::new(&glyphs::CHEVRON_LEFT)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Previous pinned message")
+            .help("Previous pinned message")
+            .on_press(move |s: &mut AppUiState| {
+                s.chat.pin_banner_index = (s.chat.pin_banner_index + count - 1) % count;
+            })
+            .build(&t.kit)
+            .key("chat/pinned-prev");
+        let next = IconButton::new(&glyphs::CHEVRON_RIGHT)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Next pinned message")
+            .help("Next pinned message")
+            .on_press(move |s: &mut AppUiState| {
+                s.chat.pin_banner_index = (s.chat.pin_banner_index + 1) % count;
+            })
+            .build(&t.kit)
+            .key("chat/pinned-next");
+        controls = controls.child(prev).child(next);
+    }
     let unpin_chat = chat_id.clone();
     let unpin_id = message_id.clone();
     let unpin = IconButton::new(&glyphs::CLOSE)
@@ -281,6 +330,7 @@ pub(super) fn pinned_banner(
             .fill(t.header)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.separator)
             .child(open)
+            .child(controls)
             .child(unpin),
     )
 }

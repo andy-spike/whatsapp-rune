@@ -30,6 +30,14 @@ impl Core {
         self.checked(self.store.get_message(chat, id)).flatten()
     }
 
+    pub fn is_message_expired(&self, chat: &ChatId, id: &MessageId) -> bool {
+        self.checked(
+            self.store
+                .is_message_expired(chat, id, self.effective_now()),
+        )
+        .unwrap_or(false)
+    }
+
     pub fn get_group(&self, id: &ChatId) -> Option<crate::domain::GroupInfo> {
         self.checked(self.store.get_group(id)).flatten()
     }
@@ -128,6 +136,30 @@ impl Core {
         }
     }
 
+    pub fn set_contact_about(&self, user: &str, about: Option<&str>) {
+        let about = about
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        let id = UserId::new(user);
+        let old = self.contact(user);
+        let mut contact = old.clone().unwrap_or_else(|| ContactInfo {
+            id,
+            name: None,
+            push_name: None,
+            phone: jid::phone_of(user),
+            about: None,
+            avatar_path: None,
+        });
+        if contact.about == about && old.is_some() {
+            return;
+        }
+        contact.about = about;
+        if self.checked(self.store.upsert_contact(&contact)).is_some() {
+            self.emit(BackendEvent::ContactInfoLoaded(contact));
+        }
+    }
+
     pub fn forget_contact_name(&self, user: &str) {
         let Some(mut contact) = self.contact(user) else {
             return;
@@ -197,6 +229,8 @@ impl Core {
             favorite: false,
             locked: false,
             label_ids: Vec::new(),
+            notify_for: Default::default(),
+            pinned_messages: Vec::new(),
         };
         if let Some(flags) = lock(&self.deferred).remove(id) {
             flags.apply(&mut chat);
@@ -281,42 +315,54 @@ impl Core {
         }
     }
 
-    pub fn set_chat_pinned_message(
+    pub fn pin_chat_message(
         &self,
         id: &ChatId,
-        message_id: Option<&MessageId>,
-        until: Option<i64>,
+        message_id: &MessageId,
+        duration_secs: u32,
+        at: i64,
     ) {
-        let mut updated = None;
-        {
-            let _guard = lock(&self.writes);
-            match self.checked(self.store.get_chat(id)) {
-                Some(Some(mut chat)) => {
-                    if (chat.pinned_message_id.as_ref() != message_id || chat.pinned_until != until)
-                        && self.checked(self.store.set_chat_pinned_message(id, message_id, until))
-                            == Some(true)
-                    {
-                        chat.pinned_message_id = message_id.cloned();
-                        chat.pinned_until = until;
-                        updated = Some(chat);
-                    }
-                }
-                Some(None) => {
-                    if let Some(message_id) = message_id {
-                        let mut chat = self.blank_chat(id);
-                        chat.pinned_message_id = Some(message_id.clone());
-                        chat.pinned_until = until;
-                        if self.checked(self.store.upsert_chat(&chat)).is_some() {
-                            updated = Some(chat);
-                        }
-                    }
-                }
-                None => {}
+        let until = (duration_secs > 0).then(|| at.saturating_add(i64::from(duration_secs)));
+        self.update_chat(id, |chat| {
+            chat.pinned_messages.retain(|pin| pin.active(at));
+            chat.pinned_messages
+                .retain(|pin| &pin.message_id != message_id);
+            chat.pinned_messages.push(crate::domain::ChatPin {
+                message_id: message_id.clone(),
+                pinned_at: at,
+                pinned_until: until,
+            });
+            while chat.pinned_messages.len() > 4 {
+                let oldest = chat
+                    .pinned_messages
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, pin)| (pin.pinned_at, pin.message_id.as_str()))
+                    .map(|(index, _)| index)
+                    .unwrap_or(0);
+                chat.pinned_messages.remove(oldest);
             }
-        }
-        if let Some(chat) = updated {
-            self.emit_chat(chat);
-        }
+            chat.sync_legacy_pin();
+            true
+        });
+    }
+
+    pub fn unpin_chat_message(&self, id: &ChatId, message_id: &MessageId) {
+        self.update_chat(id, |chat| {
+            let before = chat.pinned_messages.len();
+            chat.remove_pin(message_id);
+            before != chat.pinned_messages.len() || chat.pinned_message_id != Some(message_id.clone())
+        });
+    }
+
+    pub fn set_chat_notify_for(&self, id: &ChatId, notify_for: crate::domain::ChatNotify) {
+        self.update_chat(id, |chat| {
+            if chat.notify_for == notify_for {
+                return false;
+            }
+            chat.notify_for = notify_for;
+            true
+        });
     }
 
     pub fn set_flags(&self, id: &ChatId, flags: ChatFlags) {

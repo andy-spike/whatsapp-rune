@@ -312,6 +312,7 @@ pub(super) fn migrate_v22_to_v23(tx: &Transaction<'_>) -> Result<()> {
             view_once_opened: false,
             kept: false,
             ephemeral_expiration: 0,
+            ephemeral_start: 0,
             link_preview: None,
         };
         let kind_json = serde_json::to_string(&message.kind)?;
@@ -396,6 +397,104 @@ pub(super) fn repair_stale_unread_after_outgoing(tx: &Transaction<'_>) -> Result
                  AND m.deleted = 0
                  AND m.timestamp > chats.last_message_ts
            );",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v23_to_v24_chat_notify(tx: &Transaction<'_>) -> Result<()> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name = 'notify_for_json')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        tx.execute_batch(
+            "ALTER TABLE chats ADD COLUMN notify_for_json TEXT NOT NULL DEFAULT '\"All\"';",
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn migrate_v24_to_v25_pinned_messages(tx: &Transaction<'_>) -> Result<()> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name = 'pinned_messages_json')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        tx.execute_batch("ALTER TABLE chats ADD COLUMN pinned_messages_json TEXT;")?;
+    }
+    let rows: Vec<(String, String, Option<i64>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, pinned_message_id, pinned_until FROM chats
+             WHERE pinned_message_id IS NOT NULL
+               AND (pinned_messages_json IS NULL OR pinned_messages_json = '[]')",
+        )?;
+        let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+    for (chat_id, message_id, pinned_until) in rows {
+        let pins = vec![crate::domain::ChatPin {
+            message_id: crate::domain::MessageId::new(message_id),
+            pinned_at: 0,
+            pinned_until,
+        }];
+        let json = serde_json::to_string(&pins)?;
+        tx.execute(
+            "UPDATE chats SET pinned_messages_json = ?2 WHERE id = ?1",
+            rusqlite::params![chat_id, json],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn migrate_v25_to_v26_ephemeral_start(tx: &Transaction<'_>) -> Result<()> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'ephemeral_start')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        tx.execute_batch(
+            "ALTER TABLE messages ADD COLUMN ephemeral_start INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn migrate_v26_to_v27_expiry_index(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_expiry_due
+             ON messages (((CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) + ephemeral_expiration))
+             WHERE ephemeral_expiration > 0 AND kept = 0;
+         CREATE INDEX IF NOT EXISTS messages_media_local_path
+             ON messages (media_local_path)
+             WHERE media_local_path IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS messages_media_thumbnail_path
+             ON messages (media_thumbnail_path)
+             WHERE media_thumbnail_path IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS messages_link_preview_thumbnail
+             ON messages (json_extract(link_preview_json, '$.thumbnail_path'))
+             WHERE link_preview_json IS NOT NULL;",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v27_to_v28_pending_file_deletes(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pending_file_deletes (
+             path      TEXT PRIMARY KEY NOT NULL,
+             queued_at INTEGER NOT NULL
+         );",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v28_to_v29_chat_extras_index(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS chats_extras
+             ON chats (id)
+             WHERE notify_for_json != '\"All\"' OR pinned_messages_json IS NOT NULL;",
     )?;
     Ok(())
 }

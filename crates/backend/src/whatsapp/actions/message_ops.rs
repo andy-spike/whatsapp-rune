@@ -270,7 +270,7 @@ pub async fn delete_remote(
     {
         return core.error(
             Some(chat),
-            "Messages can only be deleted for everyone within 2 days",
+            "Messages can only be deleted for everyone within 2 days and 12 hours",
         );
     }
     let Some(client) = client else {

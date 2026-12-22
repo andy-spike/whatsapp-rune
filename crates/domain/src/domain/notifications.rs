@@ -11,4 +11,6 @@ pub struct NotificationPayload {
     pub title: String,
     pub body: String,
     pub avatar_path: Option<PathBuf>,
+    #[serde(default)]
+    pub private: bool,
 }

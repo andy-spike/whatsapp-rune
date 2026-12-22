@@ -253,6 +253,10 @@ impl Worker {
                     ChatFlags::muted(until),
                 ));
             }
+            UiCommand::SetChatNotify { chat, notify_for } => {
+                let chat = core.resolve_merged(&chat);
+                core.set_chat_notify_for(&chat, notify_for);
+            }
             other => self.command_groups(other, core, client).await,
         }
     }

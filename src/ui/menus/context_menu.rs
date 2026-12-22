@@ -2,7 +2,7 @@ use rune::{El, Tx, el};
 use rune_kit::{MenuItem, context_menu, glyphs};
 
 use crate::bridge::UiCommand;
-use crate::domain::{ChatId, MUTED_FOREVER, MessageId, MessageKind, QuotedMessage};
+use crate::domain::{ChatId, ChatKind, ChatNotify, MUTED_FOREVER, MessageId, MessageKind, QuotedMessage};
 use crate::theme::WhatsAppTheme;
 use crate::ui::chat::REPLY_ICON;
 use crate::ui::format::{
@@ -13,7 +13,8 @@ use crate::ui::sidebar::{LABELS, LOCK, MUTED, PIN};
 use crate::ui::state::{AppUiState, ComposerEvent, ContextMenuTarget, SettingsEvent};
 
 use super::chat_actions::{
-    message_text, set_archived, set_favorite, set_locked, set_muted, set_pinned, unpin_message,
+    message_text, set_archived, set_chat_notify_for, set_favorite, set_locked, set_muted,
+    set_pinned, unpin_message,
 };
 use super::forward::open_forward_dialog;
 
@@ -102,6 +103,29 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
                         set_muted(s, &id, Some(until));
                     })
                     .icon(&MUTED),
+                ));
+            }
+        }
+
+        if c.kind == ChatKind::Group {
+            for (mode, label, key) in [
+                (ChatNotify::All, "Notify for: All messages", "ctx-notify-all"),
+                (
+                    ChatNotify::Highlights,
+                    "Notify for: Highlights (mentions and replies)",
+                    "ctx-notify-highlights",
+                ),
+            ] {
+                let id = chat.clone();
+                items.push(Some(
+                    MenuItem::new(label)
+                        .key(key)
+                        .icon(&BELL_ICON)
+                        .radio(c.notify_for == mode)
+                        .on_select(move |s: &mut AppUiState| {
+                            set_chat_notify_for(s, &id, mode);
+                            close_menu(s);
+                        }),
                 ));
             }
         }
@@ -298,8 +322,13 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
         ));
 
         let pinned_here = s.chat_by_id(chat).is_some_and(|summary| {
-            summary.pinned_message_id.as_ref() == Some(id)
-                && summary.pinned_until.is_none_or(|until| until > now_ts())
+            summary
+                .active_pins(now_ts())
+                .iter()
+                .any(|pin| &pin.message_id == id)
+                || (summary.pinned_messages.is_empty()
+                    && summary.pinned_message_id.as_ref() == Some(id)
+                    && summary.pinned_until.is_none_or(|until| until > now_ts()))
         });
         let (c, i) = (chat.clone(), id.clone());
         if pinned_here {

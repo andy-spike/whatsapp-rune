@@ -225,6 +225,7 @@ pub struct Core {
     channels: Mutex<Vec<ChannelSummary>>,
     channel_posts: Mutex<HashMap<ChatId, Vec<ChannelPost>>>,
     incoming_calls: Mutex<HashMap<String, IncomingCall>>,
+    expiry_wake: tokio::sync::Notify,
 }
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -278,6 +279,7 @@ impl Core {
             channels: Mutex::default(),
             channel_posts: Mutex::default(),
             incoming_calls: Mutex::default(),
+            expiry_wake: tokio::sync::Notify::new(),
         }
     }
 
@@ -361,3 +363,17 @@ pub use self::paths::jid_of;
 
 #[cfg(test)]
 mod tests;
+
+impl Core {
+    pub fn effective_now(&self) -> i64 {
+        now()
+    }
+
+    pub fn wake_expiry(&self) {
+        self.expiry_wake.notify_one();
+    }
+
+    pub fn expiry_wake_notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.expiry_wake.notified()
+    }
+}

@@ -2,13 +2,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::domain::{
-    AppSettings, CallRecord, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, GroupInfo,
-    MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind, MessageReceiptEntry, Reaction,
-    ReceiptState, SearchHit, SearchMediaFilter, StatusItem, UserId,
+    AppSettings, CallRecord, ChatFilter, ChatId, ChatLabel, ChatPin, ChatNotify, ChatSummary,
+    ContactInfo, GroupInfo, MediaStatus, MessageCursor, MessageId, MessageItem,
+    MessageKind, MessageReceiptEntry, Reaction, ReceiptState, SearchHit, SearchMediaFilter,
+    StatusItem, UserId,
 };
 use crate::storage::{
-    ChatStore, HistoryExistingUpdate, MediaShaSibling, PendingMutation, Result, StagedHistoryChunk,
-    StagedHistoryKey, StagedHistoryMeta, StagedHistoryNotification,
+    ChatStore, ExpiredMessage, HistoryExistingUpdate, MediaShaSibling, PendingDeleteFile,
+    PendingFileDelete, PendingMutation, Result, StagedHistoryChunk, StagedHistoryKey,
+    StagedHistoryMeta, StagedHistoryNotification,
 };
 
 use super::SqliteChatStore;
@@ -106,6 +108,12 @@ impl ChatStore for SqliteChatStore {
         until: Option<i64>,
     ) -> Result<bool> {
         super::chats::set_chat_pinned_message(self, chat, id, until)
+    }
+    fn set_chat_pinned_messages(&self, chat: &ChatId, pins: &[ChatPin]) -> Result<bool> {
+        super::chats::set_chat_pinned_messages(self, chat, pins)
+    }
+    fn set_chat_notify_for(&self, chat: &ChatId, notify_for: ChatNotify) -> Result<bool> {
+        super::chats::set_chat_notify_for(self, chat, notify_for)
     }
     fn upsert_message(&self, message: &MessageItem) -> Result<()> {
         super::messages::upsert_message(self, message)
@@ -396,6 +404,47 @@ impl ChatStore for SqliteChatStore {
     }
     fn irreplaceable_media_paths(&self) -> Result<Vec<PathBuf>> {
         super::media::irreplaceable_media_paths(self)
+    }
+    fn expired_messages(&self, now: i64, limit: usize) -> Result<Vec<ExpiredMessage>> {
+        super::expiry::expired_messages(self, now, limit)
+    }
+    fn next_expiration(&self, now: i64) -> Result<Option<i64>> {
+        super::expiry::next_expiration(self, now)
+    }
+    fn media_path_referenced(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        path: &Path,
+    ) -> Result<bool> {
+        super::expiry::media_path_referenced(self, chat, id, path)
+    }
+    fn max_message_timestamp(&self) -> Result<i64> {
+        super::expiry::max_message_timestamp(self)
+    }
+    fn is_message_expired(&self, chat: &ChatId, id: &MessageId, now: i64) -> Result<bool> {
+        super::expiry::is_message_expired(self, chat, id, now)
+    }
+    fn expired_chat_ids(&self, now: i64) -> Result<Vec<ChatId>> {
+        super::expiry::expired_chat_ids(self, now)
+    }
+    fn delete_expired_message(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        files: &[PendingDeleteFile],
+        now: i64,
+    ) -> Result<bool> {
+        super::pending_files::delete_expired_message(self, chat, id, files, now)
+    }
+    fn pending_file_deletes(&self) -> Result<Vec<PendingFileDelete>> {
+        super::pending_files::pending_file_deletes(self)
+    }
+    fn remove_pending_file_delete(&self, path: &Path) -> Result<bool> {
+        super::pending_files::remove_pending_file_delete(self, path)
+    }
+    fn media_path_referenced_any(&self, path: &Path) -> Result<bool> {
+        super::expiry::path_referenced_any(self, path)
     }
     fn load_settings(&self) -> Result<AppSettings> {
         super::settings::load_settings(self)

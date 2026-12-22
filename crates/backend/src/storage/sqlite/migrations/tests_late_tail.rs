@@ -267,7 +267,8 @@ fn migrate_v23_to_v24_adds_notify_for_and_defaults_existing_rows() {
         store.upsert_chat(&chat("c", 10)).unwrap();
         let conn = store.conn();
         conn.execute_batch(
-            "ALTER TABLE chats DROP COLUMN notify_for_json;
+            "DROP INDEX chats_extras;
+             ALTER TABLE chats DROP COLUMN notify_for_json;
              ALTER TABLE chats DROP COLUMN pinned_messages_json;
              PRAGMA user_version = 23;",
         )
@@ -301,7 +302,8 @@ fn migrate_v24_to_v25_backfills_single_legacy_pin_into_pin_list() {
         store.upsert_chat(&saved).unwrap();
         let conn = store.conn();
         conn.execute_batch(
-            "ALTER TABLE chats DROP COLUMN pinned_messages_json;
+            "DROP INDEX chats_extras;
+             ALTER TABLE chats DROP COLUMN pinned_messages_json;
              UPDATE chats SET pinned_message_id = 'old', pinned_until = 500;
              PRAGMA user_version = 24;",
         )
@@ -425,6 +427,34 @@ fn migrate_v27_to_v28_adds_pending_file_deletes_table() {
         .unwrap();
     assert!(found);
     assert!(reopened.pending_file_deletes().unwrap().is_empty());
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrate_v28_to_v29_adds_chat_extras_partial_index() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v29-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        store.conn().execute_batch(
+            "DROP INDEX chats_extras;
+             PRAGMA user_version = 28;",
+        )
+        .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    let sql: String = reopened
+        .conn()
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chats_extras'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(sql.contains("notify_for_json != '\"All\"'"));
+    assert!(sql.contains("pinned_messages_json IS NOT NULL"));
     drop(reopened);
     let _ = std::fs::remove_dir_all(&dir);
 }

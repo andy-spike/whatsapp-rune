@@ -489,3 +489,12 @@ pub(super) fn migrate_v27_to_v28_pending_file_deletes(tx: &Transaction<'_>) -> R
     )?;
     Ok(())
 }
+
+pub(super) fn migrate_v28_to_v29_chat_extras_index(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS chats_extras
+             ON chats (id)
+             WHERE notify_for_json != '\"All\"' OR pinned_messages_json IS NOT NULL;",
+    )?;
+    Ok(())
+}

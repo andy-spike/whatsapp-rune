@@ -6,8 +6,8 @@ use rusqlite::{OptionalExtension, params};
 use super::chats::write_chat;
 use super::expiry::not_expired_sql;
 use super::message_query::{
-    attach_reactions, mark_deleted_in_tx, message_from_row, older_than, query_messages,
-    read_message_at, update_message_timestamp_in_tx,
+    attach_reactions, hydrate_ephemeral_start, mark_deleted_in_tx, message_from_row, older_than,
+    query_messages_timeline, read_message_at, update_message_timestamp_in_tx,
 };
 use super::message_write::{
     WriteMode, apply_body_edit, reindex, take_media_columns, write_message, write_message_as,
@@ -99,7 +99,7 @@ pub(super) fn list_messages_around(
     let cursor = target.cursor();
     let mut older = older_than(&conn, now, chat, Some(&cursor), limit - 1)?;
     let filter = not_expired_sql("", now);
-    let mut newer = query_messages(
+    let mut newer = query_messages_timeline(
         &conn,
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
@@ -155,6 +155,7 @@ pub(super) fn get_messages_by_ids(
             rusqlite::params_from_iter(params_vec),
             message_from_row,
         )?;
+        hydrate_ephemeral_start(&conn, &mut messages)?;
         attach_reactions(&conn, &mut messages)?;
         for message in messages {
             out.insert(message.id.clone(), message);

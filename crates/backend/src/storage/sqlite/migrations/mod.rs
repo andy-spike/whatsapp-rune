@@ -53,6 +53,7 @@ pub(super) enum MigrationStep {
     AddEphemeralStart,
     AddExpiryIndex,
     AddPendingFileDeletes,
+    AddChatExtrasIndex,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -83,6 +84,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::AddEphemeralStart,
     MigrationStep::AddExpiryIndex,
     MigrationStep::AddPendingFileDeletes,
+    MigrationStep::AddChatExtrasIndex,
 ];
 
 impl MigrationStep {
@@ -115,6 +117,7 @@ impl MigrationStep {
             Self::AddEphemeralStart => 26,
             Self::AddExpiryIndex => 27,
             Self::AddPendingFileDeletes => 28,
+            Self::AddChatExtrasIndex => 29,
         }
     }
 
@@ -149,6 +152,7 @@ impl MigrationStep {
             Self::AddEphemeralStart => steps_late::migrate_v25_to_v26_ephemeral_start(tx),
             Self::AddExpiryIndex => steps_late::migrate_v26_to_v27_expiry_index(tx),
             Self::AddPendingFileDeletes => steps_late::migrate_v27_to_v28_pending_file_deletes(tx),
+            Self::AddChatExtrasIndex => steps_late::migrate_v28_to_v29_chat_extras_index(tx),
         }
     }
 }

@@ -29,12 +29,8 @@ pub(super) fn expiry_deadline_sql(prefix: &str) -> String {
 
 pub(super) fn not_expired_sql(prefix: &str, now: i64) -> String {
     let p = prefix;
-    let start = expiry_start_sql(p);
-    let deadline = expiry_deadline_sql(p);
-    let system = "{\"System\"%";
-    let call = "{\"Call\"%";
     format!(
-        "NOT ({p}ephemeral_expiration > 0 AND {p}kept = 0 AND {start} > 0 AND {deadline} <= {now} AND {p}kind_json NOT LIKE '{system}' AND {p}kind_json NOT LIKE '{call}')"
+        "NOT ({p}ephemeral_expiration > 0 AND {p}kept = 0 AND (CASE WHEN {p}ephemeral_start > 0 THEN {p}ephemeral_start ELSE {p}timestamp END) > 0 AND ((CASE WHEN {p}ephemeral_start > 0 THEN {p}ephemeral_start ELSE {p}timestamp END) + {p}ephemeral_expiration) <= {now} AND {p}kind_json NOT LIKE '{{\"System\"%' AND {p}kind_json NOT LIKE '{{\"Call\"%')"
     )
 }
 
@@ -69,7 +65,7 @@ pub(super) fn expired_messages(
     let system = "{\"System\"%";
     let call = "{\"Call\"%";
     let sql = format!(
-        "SELECT {MESSAGE_COLUMNS}, row_id FROM messages
+        "SELECT {MESSAGE_COLUMNS}, row_id, ephemeral_start FROM messages
          WHERE ephemeral_expiration > 0 AND kept = 0 AND {start} > 0 AND {deadline} <= ?1
            AND kind_json NOT LIKE '{system}' AND kind_json NOT LIKE '{call}'
          ORDER BY timestamp ASC, row_id ASC LIMIT ?2"
@@ -78,8 +74,9 @@ pub(super) fn expired_messages(
     let mut rows = stmt.query(params![now, sql_limit(limit)])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
-        let message = message_from_row(row)?;
-        let row_id: i64 = row.get(23)?;
+        let mut message = message_from_row(row)?;
+        let row_id: i64 = row.get(22)?;
+        message.ephemeral_start = row.get(23)?;
         out.push(ExpiredMessage { row_id, message });
     }
     Ok(out)

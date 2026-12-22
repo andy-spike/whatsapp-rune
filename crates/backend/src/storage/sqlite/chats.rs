@@ -2,7 +2,7 @@ use super::SqliteChatStore;
 use rusqlite::{Connection, Row, params};
 
 use super::labels::attach_label_ids;
-use super::schema::CHAT_COLUMNS;
+use super::schema::{CHAT_BASE_COLUMNS, CHAT_COLUMNS};
 use super::sql::{from_json_opt, path_text, query_rows, to_json};
 use crate::domain::{ChatFilter, ChatId, ChatPin, ChatNotify, ChatSummary, MediaPreview, MessageId};
 use crate::storage::Result;
@@ -16,59 +16,60 @@ pub(super) fn list_chats(store: &SqliteChatStore, filter: ChatFilter) -> Result<
     let mut chats = match &filter {
         ChatFilter::All => {
             let sql = format!(
-                "SELECT {CHAT_COLUMNS} FROM chats WHERE archived = 0 AND is_locked = 0
+                "SELECT {CHAT_BASE_COLUMNS} FROM chats WHERE archived = 0 AND is_locked = 0
                  ORDER BY pinned DESC, last_message_ts DESC, id"
             );
-            query_rows(&conn, &sql, [], chat_from_row)?
+            query_rows(&conn, &sql, [], chat_from_base_row)?
         }
         ChatFilter::Unread => {
             let sql = format!(
-                "SELECT {CHAT_COLUMNS} FROM chats
+                "SELECT {CHAT_BASE_COLUMNS} FROM chats
                  WHERE archived = 0 AND is_locked = 0 AND unread_count > 0
                  ORDER BY pinned DESC, last_message_ts DESC, id"
             );
-            query_rows(&conn, &sql, [], chat_from_row)?
+            query_rows(&conn, &sql, [], chat_from_base_row)?
         }
         ChatFilter::Groups => {
             let sql = format!(
-                "SELECT {CHAT_COLUMNS} FROM chats
+                "SELECT {CHAT_BASE_COLUMNS} FROM chats
                  WHERE archived = 0 AND is_locked = 0 AND kind = '\"Group\"'
                  ORDER BY pinned DESC, last_message_ts DESC, id"
             );
-            query_rows(&conn, &sql, [], chat_from_row)?
+            query_rows(&conn, &sql, [], chat_from_base_row)?
         }
         ChatFilter::Archived => {
             let sql = format!(
-                "SELECT {CHAT_COLUMNS} FROM chats WHERE archived = 1 AND is_locked = 0
+                "SELECT {CHAT_BASE_COLUMNS} FROM chats WHERE archived = 1 AND is_locked = 0
                  ORDER BY pinned DESC, last_message_ts DESC, id"
             );
-            query_rows(&conn, &sql, [], chat_from_row)?
+            query_rows(&conn, &sql, [], chat_from_base_row)?
         }
         ChatFilter::Favorites => {
             let sql = format!(
-                "SELECT {CHAT_COLUMNS} FROM chats
+                "SELECT {CHAT_BASE_COLUMNS} FROM chats
                  WHERE is_favorite = 1 AND archived = 0 AND is_locked = 0
                  ORDER BY pinned DESC, last_message_ts DESC, id"
             );
-            query_rows(&conn, &sql, [], chat_from_row)?
+            query_rows(&conn, &sql, [], chat_from_base_row)?
         }
         ChatFilter::Locked => {
             let sql = format!(
-                "SELECT {CHAT_COLUMNS} FROM chats WHERE is_locked = 1
+                "SELECT {CHAT_BASE_COLUMNS} FROM chats WHERE is_locked = 1
                  ORDER BY pinned DESC, last_message_ts DESC, id"
             );
-            query_rows(&conn, &sql, [], chat_from_row)?
+            query_rows(&conn, &sql, [], chat_from_base_row)?
         }
         ChatFilter::Label(label_id) => {
             let sql = format!(
-                "SELECT {CHAT_COLUMNS} FROM chats
+                "SELECT {CHAT_BASE_COLUMNS} FROM chats
                  WHERE id IN (SELECT chat_id FROM chat_labels WHERE label_id = ?1)
                    AND archived = 0 AND is_locked = 0
                  ORDER BY pinned DESC, last_message_ts DESC, id"
             );
-            query_rows(&conn, &sql, [label_id.as_str()], chat_from_row)?
+            query_rows(&conn, &sql, [label_id.as_str()], chat_from_base_row)?
         }
     };
+    attach_chat_extras(&conn, &mut chats)?;
     super::expiry::refresh_chat_previews(&conn, &mut chats, store.query_now())?;
     if matches!(filter, ChatFilter::Unread) {
         chats.retain(|chat| chat.unread_count > 0);
@@ -79,8 +80,9 @@ pub(super) fn list_chats(store: &SqliteChatStore, filter: ChatFilter) -> Result<
 
 pub(super) fn get_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<Option<ChatSummary>> {
     let conn = store.read_conn();
-    let sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE id = ?1");
-    let mut chats = query_rows(&conn, &sql, [&chat.0], chat_from_row)?;
+    let sql = format!("SELECT {CHAT_BASE_COLUMNS} FROM chats WHERE id = ?1");
+    let mut chats = query_rows(&conn, &sql, [&chat.0], chat_from_base_row)?;
+    attach_chat_extras(&conn, &mut chats)?;
     super::expiry::refresh_chat_previews(&conn, &mut chats, store.query_now())?;
     attach_label_ids(&conn, &mut chats)?;
     Ok(chats.pop())
@@ -234,7 +236,7 @@ pub(super) fn set_chat_notify_for(
     Ok(updated > 0)
 }
 
-pub(super) fn chat_from_row(row: &Row<'_>) -> Result<ChatSummary> {
+pub(super) fn chat_from_base_row(row: &Row<'_>) -> Result<ChatSummary> {
     Ok(ChatSummary {
         id: ChatId(row.get(0)?),
         kind: serde_json::from_str(&row.get::<_, String>(1)?)?,
@@ -262,17 +264,54 @@ pub(super) fn chat_from_row(row: &Row<'_>) -> Result<ChatSummary> {
         locked: row.get(19)?,
         last_mentions: from_json_opt(row.get(20)?)?.unwrap_or_default(),
         label_ids: Vec::new(),
-        notify_for: match row.get_ref(21)? {
-            rusqlite::types::ValueRef::Text(bytes) if bytes.contains(&b'H') => {
-                ChatNotify::Highlights
-            }
-            _ => ChatNotify::All,
-        },
-        pinned_messages: match row.get_ref(22)? {
-            rusqlite::types::ValueRef::Text(bytes) => serde_json::from_slice(bytes)?,
-            _ => Vec::new(),
-        },
+        notify_for: ChatNotify::All,
+        pinned_messages: Vec::new(),
     })
+}
+
+pub(super) fn chat_from_row(row: &Row<'_>) -> Result<ChatSummary> {
+    let mut chat = chat_from_base_row(row)?;
+    chat.notify_for = parse_notify_for(row.get_ref(21)?);
+    chat.pinned_messages = match row.get_ref(22)? {
+        rusqlite::types::ValueRef::Text(bytes) => serde_json::from_slice(bytes)?,
+        _ => Vec::new(),
+    };
+    Ok(chat)
+}
+
+fn parse_notify_for(value: rusqlite::types::ValueRef<'_>) -> ChatNotify {
+    match value {
+        rusqlite::types::ValueRef::Text(bytes) if bytes.contains(&b'H') => ChatNotify::Highlights,
+        _ => ChatNotify::All,
+    }
+}
+
+fn attach_chat_extras(conn: &Connection, chats: &mut [ChatSummary]) -> Result<()> {
+    if chats.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, notify_for_json, pinned_messages_json FROM chats
+         WHERE notify_for_json != '\"All\"' OR pinned_messages_json IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            parse_notify_for(row.get_ref(1)?),
+            row.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, notify_for, pinned) = row?;
+        let Some(chat) = chats.iter_mut().find(|chat| chat.id.0 == id) else {
+            continue;
+        };
+        chat.notify_for = notify_for;
+        if let Some(pinned) = pinned {
+            chat.pinned_messages = serde_json::from_str(&pinned)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn write_chat(conn: &Connection, chat: &ChatSummary) -> Result<()> {

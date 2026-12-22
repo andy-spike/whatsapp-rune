@@ -1,4 +1,5 @@
 use rune::{Color, Cursor, El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
+use crate::ui::widgets::A11yActions;
 use rune_kit::{Button, ButtonVariant, Dialog, SegmentedControl, TextInput};
 
 use crate::domain::TextStatusDuration;
@@ -142,7 +143,7 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                     Button::new("Change photo")
                         .variant(ButtonVariant::Outline)
                         .on_press(|_s: &mut AppUiState, tx: &mut Tx| open_avatar_picker(tx))
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("profile-change-photo"),
                 )
                 .child(
@@ -150,7 +151,7 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                         .variant(ButtonVariant::Ghost)
                         .disabled(!has_photo)
                         .on_press(|s: &mut AppUiState| s.remove_own_profile_picture())
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("profile-remove-photo"),
                 ),
         );
@@ -167,7 +168,7 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             s.profile.own_profile_name_input = TextEdit::default();
             s.mark_own_profile_dirty();
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("profile-name-input");
     let name_section = col()
         .key("profile-name-section")
@@ -184,7 +185,7 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                     Button::new("Save")
                         .variant(ButtonVariant::Submit)
                         .on_press(|s: &mut AppUiState| s.submit_own_profile_name())
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("profile-name-save"),
                 ),
         )
@@ -206,7 +207,7 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             s.profile.own_profile_about_input = TextEdit::default();
             s.mark_own_profile_dirty();
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("profile-about-input");
     let emoji_input = TextInput::new(&s.profile.own_profile_emoji_input)
         .placeholder("😀")
@@ -220,7 +221,7 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             s.profile.own_profile_emoji_input = TextEdit::default();
             s.mark_own_profile_dirty();
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("profile-emoji-input");
     let mut emojis = row().w_full().gap(6.0).center_y().child(emoji_input);
     for (index, emoji) in QUICK_EMOJIS.iter().enumerate() {
@@ -243,7 +244,7 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                     s.mark_own_profile_dirty();
                 }
             })
-            .build(k),
+            .build(k).with_a11y_actions(),
     );
     let about_section = col()
         .key("profile-about-section")
@@ -269,14 +270,14 @@ pub fn own_profile_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                     Button::new("Clear")
                         .variant(ButtonVariant::Ghost)
                         .on_press(|s: &mut AppUiState| s.clear_own_text_status())
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("profile-about-clear"),
                 )
                 .child(
                     Button::new("Save")
                         .variant(ButtonVariant::Submit)
                         .on_press(|s: &mut AppUiState| s.submit_own_text_status())
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("profile-about-save"),
                 ),
         );

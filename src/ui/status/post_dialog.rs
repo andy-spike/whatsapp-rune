@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::widgets::A11yActions;
 
 pub(super) fn post_tab_button(
     t: &WhatsAppTheme,
@@ -61,7 +62,7 @@ pub(super) fn text_status_editor(
             }
         })
         .on_submit(|s: &mut AppUiState, _tx| submit_post_status(s))
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("status-post-text");
     let preview_text = if dialog.text_input.text.trim().is_empty() {
         "Your status preview".to_owned()
@@ -221,7 +222,7 @@ pub(super) fn media_status_editor(
     let choose = Button::new("Choose photo or video")
         .variant(ButtonVariant::Outline)
         .on_press(|_s: &mut AppUiState, tx: &mut Tx| open_media_picker(tx))
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("status-choose-media");
     let file_card = row()
         .key("status-media-preview")
@@ -261,7 +262,7 @@ pub(super) fn media_status_editor(
                 .map(|dialog| &mut dialog.caption_input)
         })
         .on_submit(|s: &mut AppUiState, _tx| submit_post_status(s))
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("status-caption-input");
     col()
         .key("status-media-tab")
@@ -479,7 +480,7 @@ fn audience_section(
                 .as_mut()
                 .map(|dialog| &mut dialog.audience_query)
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("status-audience-search");
     let contacts = crate::ui::contacts::filtered_contacts(
         &s.contacts.contact_directory,
@@ -625,7 +626,7 @@ pub fn post_status_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut AppUiState| close_post_status(s))
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("status-post-cancel"),
         )
         .child(
@@ -633,7 +634,7 @@ pub fn post_status_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
                 .variant(ButtonVariant::Submit)
                 .disabled(!can_post)
                 .on_press(|s: &mut AppUiState| submit_post_status(s))
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("status-post-submit"),
         );
     Dialog::new("status-post", "New status")

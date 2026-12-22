@@ -73,6 +73,8 @@ pub(super) fn view_once_card(msg: &MessageItem, t: &WhatsAppTheme, card_w: f32) 
         let chat = msg.chat_id.clone();
         let message_id = msg.id.clone();
         card.role("button")
+            .focusable(true)
+            .press_on_return()
             .label("View once media")
             .cursor(Cursor::Pointer)
             .hover(t.tok.hover)
@@ -168,6 +170,8 @@ pub(super) fn status_overlay(
             .child(Spinner::new().size(18.0).color(Color::WHITE).build(&t.kit)),
         MediaStatus::Failed(_) => media_disc(format!("media-retry/{}", msg.id))
             .role("button")
+            .focusable(true)
+            .press_on_return()
             .label("Retry download")
             .cursor(rune::Cursor::Pointer)
             .hover(Color::BLACK.alpha(0.62))
@@ -177,12 +181,16 @@ pub(super) fn status_overlay(
         MediaStatus::Unavailable => media_disc(format!("media-retry/{}", msg.id))
             .fill(Color::BLACK.alpha(0.38))
             .role("button")
+            .focusable(true)
+            .press_on_return()
             .label("Retry download")
             .cursor(rune::Cursor::Pointer)
             .child(icon(&RETRY_ICON, 18.0).color(Color::WHITE.alpha(0.85)))
             .on_press(download(msg)),
         _ => media_disc(format!("media-download/{}", msg.id))
             .role("button")
+            .focusable(true)
+            .press_on_return()
             .label("Download")
             .cursor(rune::Cursor::Pointer)
             .hover(Color::BLACK.alpha(0.62))
@@ -365,6 +373,8 @@ pub(crate) fn album_tile(
             let _ = caption;
             tile = tile
                 .role("button")
+            .focusable(true)
+            .press_on_return()
                 .label("Open video")
                 .cursor(Cursor::Pointer)
                 .on_press(open);
@@ -374,6 +384,8 @@ pub(crate) fn album_tile(
         ) {
             tile = tile
                 .role("button")
+            .focusable(true)
+            .press_on_return()
                 .label("Download video")
                 .cursor(Cursor::Pointer)
                 .on_press(download(msg));
@@ -425,6 +437,8 @@ pub(crate) fn album_tile(
     if let Some(path) = ready {
         tile = tile
             .role("button")
+            .focusable(true)
+            .press_on_return()
             .label("View photo")
             .cursor(rune::Cursor::Pointer)
             .on_press(open_lightbox(
@@ -443,6 +457,8 @@ pub(crate) fn album_tile(
     ) {
         tile = tile
             .role("button")
+            .focusable(true)
+            .press_on_return()
             .label("Download photo")
             .cursor(rune::Cursor::Pointer)
             .on_press(download(msg));
@@ -496,6 +512,8 @@ pub(super) fn image_frame(
     if let Some(path) = ready {
         tile = tile
             .role("button")
+            .focusable(true)
+            .press_on_return()
             .label("View photo")
             .cursor(rune::Cursor::Pointer)
             .on_press(open_lightbox(
@@ -514,6 +532,8 @@ pub(super) fn image_frame(
     ) {
         tile = tile
             .role("button")
+            .focusable(true)
+            .press_on_return()
             .label("Download photo")
             .cursor(rune::Cursor::Pointer)
             .on_press(download(msg));
@@ -576,6 +596,8 @@ pub(super) fn sticker_frame(
                     ),
             )
             .role("button")
+            .focusable(true)
+            .press_on_return()
             .label(if playing { "Pause sound" } else { "Play sound" })
             .cursor(rune::Cursor::Pointer)
             .on_press(toggle_playback(msg));
@@ -587,6 +609,8 @@ pub(super) fn sticker_frame(
     {
         tile = tile
             .role("button")
+            .focusable(true)
+            .press_on_return()
             .label("Download sticker")
             .cursor(rune::Cursor::Pointer)
             .on_press(download(msg));

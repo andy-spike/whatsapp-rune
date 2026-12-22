@@ -7,7 +7,7 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::settings;
 use crate::ui::state::{
     AppUiState, ChatLabelsDialogState, LabelEditorTarget, LockAccessEvent, ManageLabelsEvent,
-    MessageLabelsDialogState, PasscodeDialogMode, PasscodeDialogState,
+    MessageLabelsDialogState, PasscodeDialogMode, PasscodeDialogState, secret_text_edit,
 };
 use crate::ui::typo;
 
@@ -95,9 +95,9 @@ pub fn open_passcode_dialog(s: &mut AppUiState) {
     };
     s.labels.passcode_dialog.open(PasscodeDialogState {
         mode,
-        current: TextEdit::default(),
-        next: TextEdit::default(),
-        confirm: TextEdit::default(),
+        current: secret_text_edit(),
+        next: secret_text_edit(),
+        confirm: secret_text_edit(),
         error: None,
     });
 }
@@ -658,7 +658,6 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         let input = TextInput::new(&dialog.current)
             .placeholder("Current passcode")
             .label("Current passcode")
-            .secure()
             .plain()
             .text_style(typo::UI)
             .width(None)
@@ -675,7 +674,6 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         let new_input = TextInput::new(&dialog.next)
             .placeholder("New passcode")
             .label("New passcode")
-            .secure()
             .plain()
             .text_style(typo::UI)
             .width(None)
@@ -689,7 +687,6 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         let confirm_input = TextInput::new(&dialog.confirm)
             .placeholder("Confirm passcode")
             .label("Confirm passcode")
-            .secure()
             .plain()
             .text_style(typo::UI)
             .width(None)
@@ -729,9 +726,9 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                     .on_press(|s: &mut AppUiState| {
                         s.labels.passcode_dialog.open(PasscodeDialogState {
                             mode: PasscodeDialogMode::Remove,
-                            current: TextEdit::default(),
-                            next: TextEdit::default(),
-                            confirm: TextEdit::default(),
+                            current: secret_text_edit(),
+                            next: secret_text_edit(),
+                            confirm: secret_text_edit(),
                             error: None,
                         });
                     })

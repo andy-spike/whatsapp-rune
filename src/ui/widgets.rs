@@ -200,6 +200,27 @@ pub(crate) fn chat_avatar(
     )
 }
 
+pub(crate) trait A11yActions {
+    fn with_a11y_actions(self) -> El;
+}
+
+fn fix_action_buttons(el: El) -> El {
+    let mut el = if el.key_ref() == Some("action") {
+        el.focusable(true).press_on_return()
+    } else {
+        el
+    };
+    let children = std::mem::take(&mut el.children);
+    el.children = children.into_iter().map(fix_action_buttons).collect();
+    el
+}
+
+impl A11yActions for El {
+    fn with_a11y_actions(self) -> El {
+        fix_action_buttons(self)
+    }
+}
+
 pub(crate) fn icon_disc(
     key: impl Into<String>,
     size: f32,

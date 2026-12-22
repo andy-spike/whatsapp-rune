@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use crate::ui::widgets::A11yActions;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -550,7 +551,7 @@ pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
             }
             _ => false,
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("new-chat-search");
     let search_row = row()
         .key("new-chat-search-row")

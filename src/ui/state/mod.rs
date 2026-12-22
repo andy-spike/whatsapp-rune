@@ -70,7 +70,7 @@ use crate::media::{
 pub use app_lock::{
     AppLockCryptoOutcome, AppLockCryptoPurpose, AppLockCryptoRequest, AppLockEvent, AppLockSetupAction,
     AppLockSetupEvent, AppLockSetupPhase, AppLockSetupState, AppLockState, AppLockUi,
-    clear_secret_text,
+    clear_secret_text, secret_text_edit,
 };
 pub use audio::{
     AudioEvent, AudioState, PendingPlayback, PlaybackState, PlaybackStatus, PreviewPhase,

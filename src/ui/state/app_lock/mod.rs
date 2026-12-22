@@ -11,9 +11,15 @@ use crate::domain::{
 
 pub const APP_LOCK_WAKE_KEY: WakeKey = WakeKey::new(0x41A1_0C01);
 
+pub fn secret_text_edit() -> TextEdit {
+    let mut edit = TextEdit::default();
+    edit.set_secure(true);
+    edit
+}
+
 pub fn clear_secret_text(text: &mut TextEdit) {
     text.text.zeroize();
-    *text = TextEdit::default();
+    *text = secret_text_edit();
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -99,13 +105,24 @@ pub enum AppLockSetupEvent {
     HashFinished(Result<String, AppLockPasswordError>),
 }
 
-#[derive(Default)]
 pub struct AppLockSetupState {
     pub phase: AppLockSetupPhase,
     pub current: TextEdit,
     pub next: TextEdit,
     pub confirm: TextEdit,
     pub error: Option<String>,
+}
+
+impl Default for AppLockSetupState {
+    fn default() -> Self {
+        Self {
+            phase: AppLockSetupPhase::default(),
+            current: secret_text_edit(),
+            next: secret_text_edit(),
+            confirm: secret_text_edit(),
+            error: None,
+        }
+    }
 }
 
 impl AppLockSetupState {
@@ -344,7 +361,7 @@ impl Default for AppLockUi {
     fn default() -> Self {
         Self {
             state: AppLockState::default(),
-            input: TextEdit::default(),
+            input: secret_text_edit(),
             error: None,
             forgot_confirm: ConfirmPhase::default(),
             setup: AppLockSetupState::default(),

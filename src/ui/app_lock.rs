@@ -47,7 +47,6 @@ pub fn lock_screen_view(s: &AppUiState, t: &WhatsAppTheme) -> El {
         let input = TextInput::new(&s.app_lock.input)
             .placeholder("Password")
             .label("Password")
-            .secure()
             .plain()
             .text_style(typo::BODY)
             .width(None)
@@ -55,7 +54,13 @@ pub fn lock_screen_view(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .on_submit(|s: &mut AppUiState, _tx| s.app_lock_submit())
             .build(k)
             .key(PASSWORD_KEY);
-        card = card.child(el().key("app-lock-password-wrap").w_full().child(input));
+        card = card.child(
+            el().key("app-lock-password-wrap")
+                .role("group")
+                .label("Password")
+                .w_full()
+                .child(input),
+        );
         if let Some(error) = &s.app_lock.error {
             card = card.child(
                 text(error.clone())
@@ -326,14 +331,19 @@ pub fn password_setup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
             let input = TextInput::new(&s.app_lock.setup.current)
                 .placeholder("Current password")
                 .label("Current password")
-                .secure()
                 .plain()
                 .text_style(typo::UI)
                 .width(None)
                 .on_edit(|s: &mut AppUiState| &mut s.app_lock.setup.current)
                 .on_submit(|s: &mut AppUiState, _tx| s.app_lock_setup_submit())
                 .build(k);
-            body = body.child(el().key("app-lock-current").w_full().child(input));
+            body = body.child(
+                el().key("app-lock-current")
+                    .role("group")
+                    .label("Current password")
+                    .w_full()
+                    .child(input),
+            );
         }
         AppLockSetupPhase::VerifyingCurrent { .. } => {
             body = body.child(
@@ -360,7 +370,6 @@ pub fn password_setup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
             let next_input = TextInput::new(&s.app_lock.setup.next)
                 .placeholder("New password")
                 .label("New password")
-                .secure()
                 .plain()
                 .text_style(typo::UI)
                 .width(None)
@@ -369,7 +378,6 @@ pub fn password_setup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
             let confirm_input = TextInput::new(&s.app_lock.setup.confirm)
                 .placeholder("Confirm new password")
                 .label("Confirm new password")
-                .secure()
                 .plain()
                 .text_style(typo::UI)
                 .width(None)
@@ -377,9 +385,17 @@ pub fn password_setup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
                 .on_submit(|s: &mut AppUiState, _tx| s.app_lock_setup_submit())
                 .build(k);
             body = body
-                .child(el().key("app-lock-setup-next").w_full().child(next_input))
+                .child(
+                    el().key("app-lock-setup-next")
+                        .role("group")
+                        .label("New password")
+                        .w_full()
+                        .child(next_input),
+                )
                 .child(
                     el().key("app-lock-setup-confirm")
+                        .role("group")
+                        .label("Confirm new password")
                         .w_full()
                         .child(confirm_input),
                 );

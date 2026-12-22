@@ -196,6 +196,8 @@ pub(super) fn gif_frame(
             tile = tile
                 .role("button")
                 .label("Download GIF")
+                .focusable(true)
+                .press_on_return()
                 .cursor(Cursor::Pointer)
                 .on_press(download(msg));
         }
@@ -273,6 +275,8 @@ pub(super) fn video_frame(
         ) {
             tile.role("button")
                 .label("Download video")
+                .focusable(true)
+                .press_on_return()
                 .cursor(Cursor::Pointer)
                 .on_press(download(msg))
         } else {

@@ -200,7 +200,7 @@ impl Default for LabelsState {
             chat_labels_dialog: DialogSlot::default(),
             message_labels_dialog: DialogSlot::default(),
             lock_access: LockAccessPhase::default(),
-            lock_gate_input: TextEdit::default(),
+            lock_gate_input: secret_text_edit(),
             passcode_dialog: DialogSlot::default(),
         }
     }

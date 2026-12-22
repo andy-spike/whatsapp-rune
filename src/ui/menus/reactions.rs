@@ -56,6 +56,8 @@ pub(super) fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
             } else {
                 format!("React with {emoji}")
             })
+            .focusable(true)
+            .press_on_return()
             .cursor(Cursor::Pointer)
             .hover(t.tok.hover)
             .press(t.tok.press)
@@ -85,6 +87,8 @@ pub(super) fn reaction_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
             "More reactions"
         })
         .help("All emojis")
+        .focusable(true)
+        .press_on_return()
         .cursor(Cursor::Pointer)
         .hover(t.tok.hover)
         .press(t.tok.press)

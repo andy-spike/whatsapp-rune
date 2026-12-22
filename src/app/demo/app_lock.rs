@@ -17,7 +17,7 @@ fn locked_scene(s: &mut AppUiState, dark: bool) {
     };
     s.settings.app_lock_hash = Some(FIXTURE_HASH.to_owned());
     s.app_lock.state = AppLockState::Locked;
-    s.app_lock.input = rune::TextEdit::new("fixture-password");
+    s.app_lock.input = rune::TextEdit::new("fixture-password").secure();
     s.app_lock.error = Some("Incorrect password".to_owned());
 }
 

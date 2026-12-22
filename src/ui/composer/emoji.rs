@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use crate::ui::widgets::A11yActions;
 use std::sync::OnceLock;
 
 use rune::tok::TextStyle;
@@ -147,7 +148,7 @@ pub(super) fn emoji_picker_content(
             s.request_focus_composer();
             true
         })
-        .build(&t.kit)
+        .build(&t.kit).with_a11y_actions()
         .key(format!("{prefix}/emoji-search"));
 
     let raw_query = emoji_search_field(s, target).text.trim();
@@ -228,6 +229,8 @@ fn emoji_tabs(
                 .hover(t.separator)
                 .label(*label)
                 .role("tab")
+                .focusable(true)
+                .press_on_return()
                 .opacity(if selected { 1.0 } else { 0.6 })
                 .child(text(*glyph).font(TextStyle::new(17.0, 400.0)))
                 .child(underline)
@@ -291,6 +294,9 @@ fn emoji_grid(query: &str, category: usize, t: &WhatsAppTheme, target: EmojiPick
                 .hover(t.separator)
                 .label(e.name())
                 .role("button")
+                .focusable(true)
+                .press_on_return()
+                .cursor(rune::Cursor::Pointer)
                 .child(text(glyph).font(typo::EMOJI_LARGE))
                 .on_press(move |s: &mut AppUiState| pick_emoji(s, target, glyph)),
         );

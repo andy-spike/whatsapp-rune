@@ -101,6 +101,8 @@ pub(super) fn quick_reply_picker(s: &AppUiState, t: &WhatsAppTheme) -> Option<El
                 .role("option")
                 .a11y_selected(on)
                 .label(format!("/{}", reply.shortcut))
+                .focusable(true)
+                .press_on_return()
                 .cursor(rune::Cursor::Pointer)
                 .preserve_focus_on_press(true)
                 .on_press(move |s: &mut AppUiState| {

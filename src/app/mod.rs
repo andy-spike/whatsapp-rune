@@ -164,6 +164,7 @@ pub fn poll(s: &mut AppUiState, t: f64, tx: &mut Tx) -> bool {
     changed |= s.poll_location_lookup();
     changed |= s.app_lock_poll(t, tx);
     s.sync_spell_check_language();
+    changed |= s.flush_announcements(tx);
     if s.composer
         .create_location_dialog
         .as_ref()

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::widgets::A11yActions;
 
 pub(super) fn dialog_field(t: &WhatsAppTheme, label: &str, input: El) -> El {
     col()
@@ -59,7 +60,7 @@ pub(super) fn join_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                     }
                     _ => false,
                 })
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-join-input");
             let body = col()
                 .w_full()
@@ -82,7 +83,7 @@ pub(super) fn join_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                     Button::new("Cancel")
                         .variant(ButtonVariant::Ghost)
                         .on_press(close_join_channel_dialog)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("channel-join-cancel"),
                 )
                 .child(
@@ -90,7 +91,7 @@ pub(super) fn join_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                         .variant(ButtonVariant::Submit)
                         .disabled(!can_join)
                         .on_press(submit_join_channel)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("channel-join-submit"),
                 );
             Dialog::new("channel-join", "Follow channel by link")
@@ -166,14 +167,14 @@ pub(super) fn join_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                     Button::new("Back")
                         .variant(ButtonVariant::Ghost)
                         .on_press(back_to_join_channel_input)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("channel-preview-back"),
                 )
                 .child(
                     Button::new("Follow channel")
                         .variant(ButtonVariant::Submit)
                         .on_press(follow_channel_from_preview)
-                        .build(k)
+                        .build(k).with_a11y_actions()
                         .key("channel-preview-follow"),
                 );
             Dialog::new("channel-join-preview", "Channel preview")
@@ -206,7 +207,7 @@ pub(super) fn channel_editor_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &
                 .map(|dialog| &mut dialog.name)
         })
         .on_submit(|s: &mut AppUiState, _tx| submit_channel_editor(s))
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("channel-editor-name");
     let description_input = TextInput::new(&dialog.description)
         .placeholder("Description (optional)")
@@ -219,7 +220,7 @@ pub(super) fn channel_editor_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &
                 .map(|dialog| &mut dialog.description)
         })
         .on_submit(|s: &mut AppUiState, _tx| submit_channel_editor(s))
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("channel-editor-description");
     let body = col()
         .w_full()
@@ -238,7 +239,7 @@ pub(super) fn channel_editor_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .on_press(close_channel_editor)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-editor-cancel"),
         )
         .child(
@@ -250,7 +251,7 @@ pub(super) fn channel_editor_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &
             .variant(ButtonVariant::Submit)
             .disabled(!can_save)
             .on_press(submit_channel_editor)
-            .build(k)
+            .build(k).with_a11y_actions()
             .key("channel-editor-submit"),
         );
     Dialog::new(
@@ -286,7 +287,7 @@ pub(super) fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                 .as_mut()
                 .map(|dialog| &mut dialog.question)
         })
-        .build(k)
+        .build(k).with_a11y_actions()
         .key("channel-poll-question");
     let mut options = col().w_full().gap(6.0);
     for index in 0..dialog.options.len() {
@@ -302,7 +303,7 @@ pub(super) fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                     .as_mut()
                     .and_then(|dialog| dialog.options.get_mut(index))
             })
-            .build(k)
+            .build(k).with_a11y_actions()
             .key(format!("channel-poll-option-{index}"));
         let mut option_row = row()
             .w_full()
@@ -350,7 +351,7 @@ pub(super) fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                         dialog.options.push(TextEdit::default());
                     }
                 })
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-poll-add"),
         );
     }
@@ -381,7 +382,7 @@ pub(super) fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .on_press(close_channel_poll_dialog)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-poll-cancel"),
         )
         .child(
@@ -389,7 +390,7 @@ pub(super) fn channel_poll_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                 .variant(ButtonVariant::Submit)
                 .disabled(!can_publish)
                 .on_press(submit_channel_poll)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-poll-submit"),
         );
     Dialog::new("channel-poll", "New channel poll")
@@ -435,7 +436,7 @@ pub(super) fn confirm_leave_channel_overlay(
                 .variant(ButtonVariant::Ghost)
                 .disabled(pending)
                 .on_press(close_leave_channel)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-leave-cancel"),
         )
         .child(
@@ -443,7 +444,7 @@ pub(super) fn confirm_leave_channel_overlay(
                 .variant(ButtonVariant::Danger)
                 .disabled(pending)
                 .on_press(confirm_leave_channel)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-leave-confirm"),
         );
     Dialog::new("channel-leave", "Unfollow channel")
@@ -484,14 +485,14 @@ pub(super) fn confirm_delete_channel_overlay(
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
                 .on_press(close_delete_channel)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-delete-cancel"),
         )
         .child(
             Button::new("Delete channel")
                 .variant(ButtonVariant::Danger)
                 .on_press(confirm_delete_channel)
-                .build(k)
+                .build(k).with_a11y_actions()
                 .key("channel-delete-confirm"),
         );
     Dialog::new("channel-delete", "Delete channel")
@@ -618,7 +619,7 @@ pub(super) fn channel_info_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                                 .on_press(move |_s: &mut AppUiState, tx: &mut Tx| {
                                     tx.copy(copy_link.clone());
                                 })
-                                .build(k)
+                                .build(k).with_a11y_actions()
                                 .key("channel-info-copy"),
                         ),
                 ),
@@ -652,7 +653,7 @@ pub(super) fn channel_info_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                             }
                         });
                     })
-                    .build(k)
+                    .build(k).with_a11y_actions()
                     .key("channel-info-photo-change"),
             );
         if has_photo {
@@ -665,7 +666,7 @@ pub(super) fn channel_info_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                             path: None,
                         });
                     })
-                    .build(k)
+                    .build(k).with_a11y_actions()
                     .key("channel-info-photo-remove"),
             );
         }
@@ -676,7 +677,7 @@ pub(super) fn channel_info_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                     .on_press(move |s: &mut AppUiState| {
                         open_channel_followers(s, followers_channel.clone());
                     })
-                    .build(k)
+                    .build(k).with_a11y_actions()
                     .key("channel-info-followers"),
             )
             .child(
@@ -685,7 +686,7 @@ pub(super) fn channel_info_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                     .on_press(move |s: &mut AppUiState| {
                         open_channel_admins(s, admins_channel.clone());
                     })
-                    .build(k)
+                    .build(k).with_a11y_actions()
                     .key("channel-info-admins"),
             );
         body = body.child(manager_actions);
@@ -694,7 +695,7 @@ pub(super) fn channel_info_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         Button::new("Close")
             .variant(ButtonVariant::Ghost)
             .on_press(close_channel_info)
-            .build(k)
+            .build(k).with_a11y_actions()
             .key("channel-info-close"),
     );
     Dialog::new("channel-info", "Channel info")

@@ -266,6 +266,7 @@ fn switcher_row(
         .key(format!("switcher-{}", chat.id))
         .role("option")
         .label(chat.title.clone())
+        .focusable(true)
         .press_on_return()
         .press_on_down()
         .w_full()

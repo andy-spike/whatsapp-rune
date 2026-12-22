@@ -163,6 +163,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         cx.system_dark(),
         cx.system_increased_contrast(),
     );
+    cx.focus_ring(2.0, 2.0, t.accent);
     if s.is_app_lock_locked() {
         return app_lock::lock_screen_view(s, t);
     }

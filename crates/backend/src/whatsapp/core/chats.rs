@@ -57,6 +57,7 @@ impl Core {
             phone: jid::phone_of(user),
             about: None,
             avatar_path: None,
+        username: None,
         });
         contact.name = name.or(contact.name);
         contact.push_name = push_name.or(contact.push_name);
@@ -108,6 +109,7 @@ impl Core {
                 phone: jid::phone_of(&user),
                 about: None,
                 avatar_path: None,
+            username: None,
             });
             contact.push_name = Some(name);
             if old.as_ref() == Some(&contact) {

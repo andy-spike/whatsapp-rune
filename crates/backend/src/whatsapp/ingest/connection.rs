@@ -47,7 +47,17 @@ pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>
         ),
         Event::PairPasskeyRequest(_) => auth(
             core,
-            AuthPrompt::Error("Passkey verification is not supported yet.".into()),
+            AuthPrompt::Error(
+                "This account uses a passkey, which this app can't verify yet. Link with the QR code or phone number code instead."
+                    .into(),
+            ),
+        ),
+        Event::PairPasskeyConfirmation(_) | Event::PairPasskeyError(_) => auth(
+            core,
+            AuthPrompt::Error(
+                "Passkey verification didn't complete. Link with the QR code or phone number code instead."
+                    .into(),
+            ),
         ),
         Event::PairSuccess(paired) => {
             core.set_own(Some(&paired.id), Some(&paired.lid));

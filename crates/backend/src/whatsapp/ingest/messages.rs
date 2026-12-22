@@ -418,24 +418,41 @@ pub fn undecryptable(core: &Core, event: &UndecryptableMessage) {
 pub fn status_message(core: &Core, inbound: &InboundMessage) {
     let info = &inbound.info;
     let source = &info.source;
-    if let Content::Revoke { target } = convert::classify(&inbound.message) {
-        if core.checked(core.store.delete_status(&MessageId::new(target))) == Some(true) {
-            super::actions::load_statuses(core);
-        }
-        return;
-    }
-    let Some(mut content) = convert::status_content(&inbound.message) else {
-        return;
-    };
+    let (ts, _, _) = resolve_inbound_timestamp(inbound);
+    let ts = if ts > 0 { ts } else { now() };
     if let Some(alt) = &source.sender_alt {
         core.learn(&source.sender, alt);
     }
     let from_me = source.is_from_me;
     let author = core.canonical(&source.sender, source.sender_alt.as_ref());
+    match convert::classify(&inbound.message) {
+        Content::Revoke { target } => {
+            if core.checked(core.store.delete_status(&MessageId::new(target))) == Some(true) {
+                super::actions::load_statuses(core);
+            }
+            return;
+        }
+        Content::Reaction { target, emoji } => {
+            if from_me {
+                return;
+            }
+            core.update_contact(&author, None, Some(info.push_name.as_str()));
+            let status_id = MessageId::new(target);
+            let viewer = UserId::new(author);
+            if core.checked(core.store.set_status_reaction(&status_id, &viewer, &emoji, ts))
+                == Some(true)
+            {
+                super::actions::emit_status_viewers(core, &status_id);
+            }
+            return;
+        }
+        _ => {}
+    }
+    let Some(mut content) = convert::status_content(&inbound.message) else {
+        return;
+    };
     let author_name = sender_name(core, &author, from_me, info.push_name.as_str());
     let id = MessageId::new(info.id.as_str());
-    let (ts, _, _) = resolve_inbound_timestamp(inbound);
-    let ts = if ts > 0 { ts } else { now() };
     if let Some(thumbnail) = convert::thumbnail(&inbound.message) {
         let path = core
             .status_media_path(&id, "jpg")
@@ -459,6 +476,7 @@ pub fn status_message(core: &Core, inbound: &InboundMessage) {
         content,
         viewed: from_me,
         raw_proto: None,
+        audience: None,
     };
     if core
         .checked(core.store.upsert_status(&item, Some(&raw_bytes)))

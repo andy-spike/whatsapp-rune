@@ -82,6 +82,7 @@ fn contacts_and_starred_loads_return_sorted_and_scoped_results() {
         phone: Some("15550001111".into()),
         about: None,
         avatar_path: None,
+    username: None,
     };
     let ana = ContactInfo {
         id: UserId::new(BOB),
@@ -90,6 +91,7 @@ fn contacts_and_starred_loads_return_sorted_and_scoped_results() {
         phone: Some("15550002222".into()),
         about: None,
         avatar_path: None,
+    username: None,
     };
     rig.store.upsert_contact(&zoe).unwrap();
     rig.store.upsert_contact(&ana).unwrap();

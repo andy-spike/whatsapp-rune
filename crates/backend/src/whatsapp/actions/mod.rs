@@ -7,14 +7,15 @@ use super::outgoing::{NOT_CONNECTED, encode_group_avatar, raw_message};
 use super::{convert, core, ingest, outgoing};
 use crate::bridge::{BackendEvent, OutgoingMediaKind};
 use crate::domain::{
-    CHANNEL_PAGE_SIZE, CallOutcome, CallRecord, ChannelPollOption, ChannelPost, ChannelPostKind,
-    ChannelReactionCount, ChannelRole, ChannelSummary, ChatFilter, ChatId, ChatKind, ChatLabel,
-    ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ContactInfo, EventRsvp,
-    EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipant, GroupParticipantAction,
+    CHANNEL_PAGE_SIZE, AccountNotices, CallOutcome, CallRecord, ChannelAdminInfo, ChannelFollower,
+    ChannelInvitePreview, ChannelPollOption, ChannelPost, ChannelPostKind, ChannelReactionCount,
+    ChannelRole, ChannelSummary, ChatFilter, ChatId, ChatKind, ChatLabel, ChatSummary, CommentItem,
+    CommunitySubgroup, CommunitySummary, ContactInfo, EventRsvp, EventRsvpStatus,     GroupInfo, GroupInvitePreview, GroupJoinRequest, GroupParticipant, GroupParticipantAction,
     MUTED_FOREVER, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind, OwnProfile,
     PollOption, PollVote, PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings,
-    Reaction, ReceiptState, STATUS_TTL_SECS, SearchMediaFilter, StatusAuthorGroup, StatusContent,
-    StatusItem, UserId, full_avatar_path,
+    Reaction, ReceiptState, ReportedGroupMessageEntry, STATUS_TTL_SECS, SearchMediaFilter,
+    StatusAudience, StatusAudienceMode, StatusAuthorGroup, StatusContent, StatusItem,
+    StatusViewerEntry, UserId, UsernameLookupOutcome, full_avatar_path,
 };
 use crate::media::StickerCatalog;
 use std::collections::{HashMap, HashSet};
@@ -36,60 +37,78 @@ use whatsapp_rust::waproto::protobuf::{Enumeration as _, MessageField};
 use whatsapp_rust::{
     BlockingError, ClearChatOptions, CommunityError, CreateCommunityOptions, CreateSubgroupOptions,
     EditRequest, EventCreationParams, EventResponseType, GroupCreateOptions, GroupDescription,
-    GroupError, GroupHierarchy, GroupParticipantOptions, GroupSubject, Jid, JoinGroupResult,
-    MediaRetryResult, MediaReuploadRequest, MemberAddMode, MembershipApprovalMode, MessageRef,
-    NewsletterMediaType, NewsletterMessage, NewsletterMessageType, NewsletterMetadata,
-    NewsletterMyAddOns, NewsletterRole, NewsletterVerification, PinDuration, PreviousDescription,
+    GroupError, GroupHierarchy, GroupHistoryAddResult, GroupHistoryShareOutcome,
+    GroupParticipantOptions, GroupSubject, Jid, JoinGroupResult, LinkSubgroupOptions,
+    MediaRetryResult, MediaReuploadRequest, MemberAddMode, MemberLinkMode,
+    MemberShareHistoryMode, MembershipApprovalMode, MessageRef, NewsletterMediaType,
+    NewsletterMessage, NewsletterMessageType, NewsletterMetadata, NewsletterMyAddOns,
+    NewsletterRole, NewsletterVerification, PinDuration, PreviousDescription,
     ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType,
     PushNameOutcome, SecurityCodeVersion, SpamFlow, SpamReportRequest, StarredMessages,
-    StatusPrivacySetting, StatusSendOptions, SubgroupKind, TextStatusExpiry,
+    StatusPrivacySetting, StatusSendOptions, SubgroupKind, SubgroupVisibility, TextStatusExpiry,
 };
 
 mod calls;
+mod channel_admin;
 mod channel_ops;
 mod channel_publish;
 mod channels;
 mod chats;
 mod comments;
 mod communities;
+mod community_features;
 mod community_manage;
 mod contacts;
 mod group_admin;
+mod group_features;
+mod group_history;
 mod groups;
 mod labels;
 mod media;
 mod message_ops;
 mod messages;
+mod notices;
 mod polls;
 mod privacy;
+mod privacy_exceptions;
 mod profile;
 mod safety;
 mod status_actions;
+mod status_viewers;
 mod statuses;
 mod stickers;
+mod usernames;
 
 pub use self::calls::*;
+pub use self::channel_admin::*;
 pub use self::channel_ops::*;
 pub use self::channel_publish::*;
 pub use self::channels::*;
 pub use self::chats::*;
 pub use self::comments::*;
 pub use self::communities::*;
+pub use self::community_features::*;
 pub use self::community_manage::*;
 pub use self::contacts::*;
 pub use self::group_admin::*;
+pub use self::group_features::*;
+pub use self::group_history::*;
 pub use self::groups::*;
 pub use self::labels::*;
 pub use self::media::*;
 pub use self::message_ops::*;
 pub use self::messages::*;
+pub use self::notices::*;
 pub use self::polls::*;
 pub use self::privacy::*;
+pub use self::privacy_exceptions::*;
 pub use self::profile::*;
 pub use self::safety::*;
 pub use self::status_actions::*;
+pub use self::status_viewers::*;
 pub use self::statuses::*;
 pub use self::stickers::*;
+pub use self::usernames::*;
 
 #[cfg(test)]
 mod tests;

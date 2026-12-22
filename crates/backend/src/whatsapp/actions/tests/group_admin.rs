@@ -99,6 +99,13 @@ pub fn metadata_projects_admin_flags_canonical_lids_and_preserves_invite_link() 
             is_community: false,
             is_announcement_group: false,
             linked_parent_id: None,
+            member_link_mode_all: false,
+            member_share_history_all: false,
+            allow_admin_reports: false,
+            limit_sharing: false,
+            has_group_history: false,
+            participant_label_enabled: false,
+            join_request_pending: false,
         })
         .unwrap();
 

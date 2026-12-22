@@ -26,6 +26,7 @@ pub async fn load_own_profile_offline_uses_local_contact_and_own_id() {
             phone: Some("15550000000".into()),
             about: Some("Local about".into()),
             avatar_path: Some(avatar.clone()),
+        username: None,
         })
         .unwrap();
     core.set_own_status_meta(OwnStatusMeta {

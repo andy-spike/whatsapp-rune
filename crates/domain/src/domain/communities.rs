@@ -13,6 +13,8 @@ pub struct CommunitySubgroup {
     pub is_general: bool,
     pub is_member: bool,
     pub participant_count: Option<u32>,
+    #[serde(default)]
+    pub is_hidden: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

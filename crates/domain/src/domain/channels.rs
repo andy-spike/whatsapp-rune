@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::ids::ChatId;
+use super::ids::{ChatId, UserId};
 
 pub const CHANNEL_PAGE_SIZE: usize = 50;
 
@@ -91,4 +91,33 @@ pub struct ChannelPost {
     pub reactions: Vec<ChannelReactionCount>,
     pub my_reaction: Option<String>,
     pub edited: bool,
+    #[serde(default)]
+    pub from_me: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelFollower {
+    pub user_id: UserId,
+    pub name: String,
+    pub username: Option<String>,
+    pub role: ChannelRole,
+    pub follow_time: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelAdminInfo {
+    pub admin_count: Option<u32>,
+    pub admin_profile_name: Option<String>,
+    pub admin_profiles_enabled: Option<bool>,
+    pub follower_activity_muted: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelInvitePreview {
+    pub code: String,
+    pub id: ChatId,
+    pub name: String,
+    pub description: Option<String>,
+    pub subscriber_count: u64,
+    pub verified: bool,
 }

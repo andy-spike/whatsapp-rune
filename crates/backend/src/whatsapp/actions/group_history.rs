@@ -1,0 +1,76 @@
+use super::*;
+
+pub const GROUP_HISTORY_MESSAGE_LIMIT: usize = 100;
+
+pub fn history_message_info(chat: &ChatId, message: &MessageItem) -> Option<wa::WebMessageInfo> {
+    if message.deleted || message.ephemeral_expiration > 0 {
+        return None;
+    }
+    let MessageKind::Text(text) = &message.kind else {
+        return None;
+    };
+    if text.trim().is_empty() || message.timestamp <= 0 {
+        return None;
+    }
+    let remote = jid_of(chat.as_str()).ok()?;
+    let mut key = wa::MessageKey::default();
+    key.remote_jid = Some(remote.to_string());
+    key.id = Some(message.id.0.clone());
+    key.from_me = Some(message.outgoing);
+    if !message.outgoing {
+        key.participant = Some(message.sender_id.0.clone());
+    }
+    let mut body = wa::Message::default();
+    body.conversation = Some(text.clone());
+    let mut info = wa::WebMessageInfo::default();
+    info.key = MessageField::some(key);
+    info.message = MessageField::some(body);
+    info.message_timestamp = u64::try_from(message.timestamp).ok();
+    info.status = Some(wa::web_message_info::Status::SERVER_ACK);
+    Some(info)
+}
+
+pub fn build_group_history_messages(
+    chat: &ChatId,
+    items: &[MessageItem],
+) -> Vec<wa::WebMessageInfo> {
+    let mut messages: Vec<wa::WebMessageInfo> = items
+        .iter()
+        .filter_map(|message| history_message_info(chat, message))
+        .collect();
+    messages.sort_by_key(|message| message.message_timestamp.unwrap_or(0));
+    let excess = messages.len().saturating_sub(GROUP_HISTORY_MESSAGE_LIMIT);
+    if excess > 0 {
+        messages.drain(..excess);
+    }
+    messages
+}
+
+pub fn group_history_messages(core: &Core, chat: &ChatId) -> Vec<wa::WebMessageInfo> {
+    let items = core
+        .checked(core.store.list_messages(chat, None, 200))
+        .unwrap_or_default();
+    build_group_history_messages(chat, &items)
+}
+
+pub fn history_share_label(outcome: &GroupHistoryShareOutcome) -> String {
+    match outcome {
+        GroupHistoryShareOutcome::Shared { .. } => {
+            "Participants added and history shared".to_owned()
+        }
+        GroupHistoryShareOutcome::NotRequested => "Participants added".to_owned(),
+        GroupHistoryShareOutcome::Skipped(_) => {
+            "Participants added, but history couldn't be shared".to_owned()
+        }
+        GroupHistoryShareOutcome::PreparationFailed { .. }
+        | GroupHistoryShareOutcome::UploadFailed { .. }
+        | GroupHistoryShareOutcome::BundleNotSent { .. }
+        | GroupHistoryShareOutcome::BundleRejected { .. }
+        | GroupHistoryShareOutcome::BundleRetryableRejection { .. }
+        | GroupHistoryShareOutcome::BundleIndeterminate { .. }
+        | GroupHistoryShareOutcome::BundlePartialFanout { .. } => {
+            "Participants added, but history sharing didn't finish".to_owned()
+        }
+        _ => "Participants added".to_owned(),
+    }
+}

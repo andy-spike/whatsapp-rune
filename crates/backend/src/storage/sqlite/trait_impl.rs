@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::domain::{
     AppSettings, CallRecord, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, GroupInfo,
     MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind, MessageReceiptEntry, Reaction,
-    ReceiptState, SearchHit, SearchMediaFilter, StatusItem, UserId,
+    ReceiptState, SearchHit, SearchMediaFilter, StatusItem, StatusViewerEntry, UserId,
 };
 use crate::storage::{
     ChatStore, HistoryExistingUpdate, MediaShaSibling, PendingMutation, Result, StagedHistoryChunk,
@@ -338,6 +338,26 @@ impl ChatStore for SqliteChatStore {
     }
     fn mark_status_viewed(&self, id: &MessageId) -> Result<bool> {
         super::status::mark_status_viewed(self, id)
+    }
+    fn record_status_viewer(
+        &self,
+        status_id: &MessageId,
+        viewer: &UserId,
+        at: i64,
+    ) -> Result<bool> {
+        super::status::record_status_viewer(self, status_id, viewer, at)
+    }
+    fn set_status_reaction(
+        &self,
+        status_id: &MessageId,
+        viewer: &UserId,
+        emoji: &str,
+        at: i64,
+    ) -> Result<bool> {
+        super::status::set_status_reaction(self, status_id, viewer, emoji, at)
+    }
+    fn list_status_viewers(&self, status_id: &MessageId) -> Result<Vec<StatusViewerEntry>> {
+        super::status::list_status_viewers(self, status_id)
     }
     fn set_status_muted(&self, user: &UserId, muted: bool) -> Result<()> {
         super::status::set_status_muted(self, user, muted)

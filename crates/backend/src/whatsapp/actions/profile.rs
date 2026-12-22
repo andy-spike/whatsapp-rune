@@ -16,6 +16,7 @@ pub async fn contact_info(core: Arc<Core>, client: Option<Arc<Client>>, user: Us
         phone: jid::phone_of(user.as_str()),
         about: None,
         avatar_path: None,
+    username: None,
     });
     core.emit(BackendEvent::ContactInfoLoaded(contact.clone()));
     let (Some(client), Ok(address)) = (client, jid_of(user.as_str())) else {
@@ -31,6 +32,12 @@ pub async fn contact_info(core: Arc<Core>, client: Option<Arc<Client>>, user: Us
                 return;
             };
             contact.about = info.status.or(contact.about);
+            if let Some(username) = info.username {
+                let username = username.to_string();
+                if !username.trim().is_empty() {
+                    contact.username = Some(username);
+                }
+            }
             core.checked(core.store.upsert_contact(&contact));
             core.emit(BackendEvent::ContactInfoLoaded(contact));
         }
@@ -187,6 +194,7 @@ pub fn own_contact(core: &Core, id: &UserId) -> ContactInfo {
         phone: jid::phone_of(id.as_str()),
         about: None,
         avatar_path: None,
+    username: None,
     })
 }
 

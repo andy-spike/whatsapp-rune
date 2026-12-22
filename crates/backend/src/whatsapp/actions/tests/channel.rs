@@ -223,6 +223,7 @@ pub fn channel_live_updates_replace_reactions_and_poll_tallies() {
             reactions: Vec::new(),
             my_reaction: None,
             edited: false,
+            from_me: false,
         },
         ChannelPost {
             server_id: 78,
@@ -233,6 +234,7 @@ pub fn channel_live_updates_replace_reactions_and_poll_tallies() {
             reactions: Vec::new(),
             my_reaction: None,
             edited: false,
+            from_me: false,
         },
     ];
     let update = NewsletterLiveUpdateMessage::builder()
@@ -352,6 +354,7 @@ fn newsletter_live_updates_merge_into_cached_channel_posts() {
             reactions: Vec::new(),
             my_reaction: Some("❤️".to_owned()),
             edited: false,
+            from_me: false,
         }],
     );
     let update = NewsletterLiveUpdate::builder()

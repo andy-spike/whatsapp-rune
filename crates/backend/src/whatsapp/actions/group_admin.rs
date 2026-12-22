@@ -94,10 +94,14 @@ pub async fn join_group_by_link(core: Arc<Core>, client: Option<Arc<Client>>, co
                 is_error: false,
             });
         }
-        Ok(JoinGroupResult::PendingApproval(_)) => core.emit(BackendEvent::Toast {
-            message: "Join request sent".to_owned(),
-            is_error: false,
-        }),
+        Ok(JoinGroupResult::PendingApproval(jid)) => {
+            let pending = ChatId::new(core.canonical(&jid, None));
+            mark_join_request_pending(&core, &pending);
+            core.emit(BackendEvent::Toast {
+                message: "Join request sent".to_owned(),
+                is_error: false,
+            });
+        }
         Err(error) => {
             tracing::warn!(error = %error, "could not join group by link");
             core.error(
@@ -331,6 +335,7 @@ pub async fn handle_group_join_request(
                                 is_admin: false,
                                 is_super_admin: false,
                                 wire: None,
+                                label: None,
                             });
                         }
                     });

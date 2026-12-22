@@ -280,6 +280,7 @@ pub fn map_channel_post(
         reactions,
         my_reaction,
         edited: matches!(&message.edit, EditAttribute::AdminEdit),
+        from_me: message.is_sender,
     }
 }
 
@@ -346,6 +347,7 @@ pub fn channel_live_placeholder(
         reactions,
         my_reaction: None,
         edited: false,
+        from_me: false,
     }
 }
 

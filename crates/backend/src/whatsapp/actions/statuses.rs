@@ -198,7 +198,67 @@ pub fn status_recipients(
     (privacy, recipients)
 }
 
-pub fn status_send_audience(core: &Core, client: &Client) -> (StatusPrivacySetting, Vec<Jid>) {
+pub fn status_audience_recipients(
+    own_jid: Option<&str>,
+    contacts: &[String],
+    audience: &StatusAudience,
+    canonical: &dyn Fn(&str) -> String,
+) -> (StatusPrivacySetting, Vec<String>) {
+    let normalize = |raw: &str| -> Option<String> {
+        let parsed = jid::parse(raw)?;
+        if parsed.is_group()
+            || parsed.is_status_broadcast()
+            || parsed.is_broadcast_list()
+            || parsed.is_newsletter()
+        {
+            return None;
+        }
+        Some(canonical(&parsed.to_non_ad_string()))
+    };
+    let selected: HashSet<String> = audience
+        .users
+        .iter()
+        .filter_map(|user| normalize(user.as_str()))
+        .collect();
+    let privacy = match audience.mode {
+        StatusAudienceMode::Contacts => StatusPrivacySetting::Contacts,
+        StatusAudienceMode::ContactsExcept => StatusPrivacySetting::DenyList,
+        StatusAudienceMode::OnlyWith => StatusPrivacySetting::AllowList,
+    };
+    let mut recipients = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(own) = own_jid.and_then(normalize) {
+        seen.insert(own.clone());
+        recipients.push(own);
+    }
+    for raw in contacts {
+        let Some(value) = normalize(raw) else {
+            continue;
+        };
+        let allowed = match audience.mode {
+            StatusAudienceMode::Contacts => true,
+            StatusAudienceMode::ContactsExcept => !selected.contains(&value),
+            StatusAudienceMode::OnlyWith => selected.contains(&value),
+        };
+        if allowed && seen.insert(value.clone()) {
+            recipients.push(value);
+        }
+    }
+    if audience.mode == StatusAudienceMode::OnlyWith {
+        for value in &selected {
+            if seen.insert(value.clone()) {
+                recipients.push(value.clone());
+            }
+        }
+    }
+    (privacy, recipients)
+}
+
+pub fn status_send_audience_for(
+    core: &Core,
+    client: &Client,
+    audience: Option<&StatusAudience>,
+) -> (StatusPrivacySetting, Vec<Jid>) {
     let contacts: Vec<String> = core
         .checked(core.store.list_contacts())
         .unwrap_or_default()
@@ -210,14 +270,18 @@ pub fn status_send_audience(core: &Core, client: &Client) -> (StatusPrivacySetti
         let id = own.id();
         (!id.is_empty()).then_some(id)
     });
-    let audience = client.status().audience();
     let canonical = |raw: &str| core.canonical_str(raw);
-    let (privacy, strings) = status_recipients(
-        own_jid.as_deref(),
-        &contacts,
-        audience.as_deref(),
-        &canonical,
-    );
+    let (privacy, strings) = match audience {
+        Some(audience) => {
+            status_audience_recipients(own_jid.as_deref(), &contacts, audience, &canonical)
+        }
+        None => status_recipients(
+            own_jid.as_deref(),
+            &contacts,
+            client.status().audience().as_deref(),
+            &canonical,
+        ),
+    };
     let mut recipients = Vec::new();
     for raw in strings {
         if let Some(parsed) = jid::parse(&raw)
@@ -246,6 +310,7 @@ pub async fn post_text_status(
     text: String,
     background_argb: u32,
     font: i32,
+    audience: StatusAudience,
 ) {
     let text = text.trim().to_owned();
     if text.is_empty() {
@@ -269,11 +334,11 @@ pub async fn post_text_status(
         );
         return;
     }
-    let (privacy, recipients) = status_send_audience(&core, &client);
+    let (privacy, recipients) = status_send_audience_for(&core, &client, Some(&audience));
     if recipients.is_empty() {
         status_toast(
             &core,
-            "No recipients are available for your status. Check your status privacy settings.",
+            "Choose at least one contact for this status",
             true,
         );
         return;
@@ -332,6 +397,7 @@ pub async fn post_text_status(
         },
         viewed: true,
         raw_proto: Some(raw.clone()),
+        audience: Some(audience),
     };
     if core
         .checked(core.store.upsert_status(&item, Some(&raw)))
@@ -366,6 +432,7 @@ pub async fn post_media_status(
     client: Option<Arc<Client>>,
     path: PathBuf,
     caption: Option<String>,
+    audience: StatusAudience,
 ) {
     let caption = caption
         .map(|text| text.trim().to_owned())
@@ -403,11 +470,11 @@ pub async fn post_media_status(
         );
         return;
     }
-    let (privacy, recipients) = status_send_audience(&core, &client);
+    let (privacy, recipients) = status_send_audience_for(&core, &client, Some(&audience));
     if recipients.is_empty() {
         status_toast(
             &core,
-            "No recipients are available for your status. Check your status privacy settings.",
+            "Choose at least one contact for this status",
             true,
         );
         return;
@@ -639,6 +706,7 @@ pub async fn post_media_status(
         content,
         viewed: true,
         raw_proto: Some(raw.clone()),
+        audience: Some(audience),
     };
     if core
         .checked(core.store.upsert_status(&item, Some(&raw)))

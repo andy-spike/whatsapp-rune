@@ -21,5 +21,7 @@ mod store;
 #[cfg(test)]
 mod test_support;
 mod trait_impl;
+#[cfg(test)]
+mod track_d_tests;
 
 pub use store::SqliteChatStore;

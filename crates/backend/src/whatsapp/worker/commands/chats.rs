@@ -173,6 +173,10 @@ impl Worker {
                 self.tasks
                     .spawn(actions::remove_contact(core, client, user));
             }
+            UiCommand::FindByUsername { username, key } => {
+                self.tasks
+                    .spawn(actions::find_by_username(core, client, username, key));
+            }
             UiCommand::LoadStarredMessages { chat, limit } => {
                 self.spawn_blocking_read(move || {
                     actions::load_starred(&core, chat, limit);
@@ -224,6 +228,7 @@ impl Worker {
                 text,
                 background_argb,
                 font,
+                audience,
             } => {
                 self.tasks.spawn(actions::post_text_status(
                     core,
@@ -231,15 +236,24 @@ impl Worker {
                     text,
                     background_argb,
                     font,
+                    audience,
                 ));
             }
-            UiCommand::PostMediaStatus { path, caption } => {
-                self.tasks
-                    .spawn(actions::post_media_status(core, client, path, caption));
+            UiCommand::PostMediaStatus {
+                path,
+                caption,
+                audience,
+            } => {
+                self.tasks.spawn(actions::post_media_status(
+                    core, client, path, caption, audience,
+                ));
             }
             UiCommand::DeleteOwnStatus { id } => {
                 self.tasks
                     .spawn(actions::delete_own_status(core, client, id));
+            }
+            UiCommand::LoadStatusViewers { status_id } => {
+                self.spawn_blocking_read(move || actions::load_status_viewers(&core, status_id));
             }
             other => self.command_messages(other, core, client).await,
         }

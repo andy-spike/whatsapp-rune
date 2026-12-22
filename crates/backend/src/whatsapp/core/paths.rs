@@ -103,6 +103,7 @@ impl Core {
                 phone: jid::phone_of(chat.as_str()),
                 about: None,
                 avatar_path: None,
+            username: None,
             });
             if contact.avatar_path != path {
                 contact.avatar_path = path;

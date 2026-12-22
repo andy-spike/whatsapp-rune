@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 23;
+pub(super) const SCHEMA_VERSION: u32 = 24;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -174,21 +174,31 @@ CREATE INDEX history_sync_staging_hash
     ON history_sync_staging (compressed_hash);
 
 CREATE TABLE status_items (
-    id           TEXT PRIMARY KEY NOT NULL,
-    author_id    TEXT NOT NULL,
-    author_name  TEXT NOT NULL,
-    wire_author  TEXT,
-    outgoing     INTEGER NOT NULL DEFAULT 0,
-    timestamp    INTEGER NOT NULL,
-    content_json TEXT NOT NULL,
-    viewed       INTEGER NOT NULL DEFAULT 0,
-    raw_proto    BLOB
+    id            TEXT PRIMARY KEY NOT NULL,
+    author_id     TEXT NOT NULL,
+    author_name   TEXT NOT NULL,
+    wire_author   TEXT,
+    outgoing      INTEGER NOT NULL DEFAULT 0,
+    timestamp     INTEGER NOT NULL,
+    content_json  TEXT NOT NULL,
+    viewed        INTEGER NOT NULL DEFAULT 0,
+    raw_proto     BLOB,
+    audience_json TEXT
 );
 CREATE INDEX status_items_author_ts ON status_items (author_id, timestamp);
 CREATE TABLE status_mutes (
     user_id TEXT PRIMARY KEY NOT NULL,
     muted   INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE status_viewers (
+    status_id  TEXT NOT NULL,
+    viewer_id  TEXT NOT NULL,
+    viewed_at  INTEGER,
+    reaction   TEXT,
+    reacted_at INTEGER,
+    PRIMARY KEY (status_id, viewer_id)
+);
+CREATE INDEX status_viewers_by_status ON status_viewers (status_id);
 
 CREATE TABLE call_logs (
     call_id           TEXT PRIMARY KEY NOT NULL,

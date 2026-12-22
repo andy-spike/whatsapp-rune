@@ -136,6 +136,7 @@ pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
              DELETE FROM history_sync_staging;
              DELETE FROM status_items;
              DELETE FROM status_mutes;
+             DELETE FROM status_viewers;
              DELETE FROM call_logs;",
         )?;
         Ok(())

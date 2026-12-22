@@ -130,6 +130,7 @@ pub async fn start_chat_by_phone(core: Arc<Core>, client: Option<Arc<Client>>, p
             phone: jid::phone_of(chat_id.as_str()),
             about: None,
             avatar_path: None,
+        username: None,
         });
         if contact.phone.is_none() {
             contact.phone = jid::phone_of(chat_id.as_str());
@@ -192,6 +193,7 @@ pub async fn save_contact(
         phone: jid::phone_of(pn_id.as_str()),
         about: None,
         avatar_path: None,
+    username: None,
     });
     contact.name = Some(name);
     if contact.phone.is_none() {
@@ -239,6 +241,7 @@ pub async fn remove_contact(core: Arc<Core>, client: Option<Arc<Client>>, user: 
         phone: jid::phone_of(pn_id.as_str()),
         about: None,
         avatar_path: None,
+    username: None,
     };
     match core.contact(pn_id.as_str()) {
         Some(mut contact) => {

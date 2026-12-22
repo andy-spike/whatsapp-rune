@@ -27,9 +27,16 @@ pub fn group_info_from_metadata(
                 is_admin: p.is_admin(),
                 is_super_admin: p.is_super_admin(),
                 wire: Some(p.jid.to_non_ad_string()),
+                label: p
+                    .details
+                    .as_ref()
+                    .and_then(|details| details.participant_label.as_ref())
+                    .map(|label| label.to_string())
+                    .filter(|label| !label.trim().is_empty()),
             }
         })
         .collect();
+    let cached = core.get_group(chat);
     GroupInfo {
         id: chat.clone(),
         subject: meta.subject.clone().unwrap_or_default(),
@@ -49,13 +56,25 @@ pub fn group_info_from_metadata(
         locked: meta.is_locked,
         membership_approval: meta.membership_approval,
         member_add_mode_all: matches!(meta.member_add_mode, Some(MemberAddMode::AllMemberAdd)),
-        invite_link: core.get_group(chat).and_then(|group| group.invite_link),
+        invite_link: cached
+            .as_ref()
+            .and_then(|group| group.invite_link.clone()),
         is_community: meta.is_parent_group,
         is_announcement_group: meta.is_default_sub_group,
         linked_parent_id: meta
             .parent_group_jid
             .as_ref()
             .map(|parent| ChatId::new(core.canonical(parent, None))),
+        member_link_mode_all: matches!(meta.member_link_mode, Some(MemberLinkMode::AllMemberLink)),
+        member_share_history_all: matches!(
+            meta.member_share_history_mode,
+            Some(MemberShareHistoryMode::AllMemberShare)
+        ),
+        allow_admin_reports: meta.allow_admin_reports,
+        limit_sharing: meta.is_limit_sharing_enabled,
+        has_group_history: meta.has_group_history,
+        participant_label_enabled: meta.participant_label_enabled,
+        join_request_pending: cached.is_some_and(|group| group.join_request_pending),
     }
 }
 
@@ -533,6 +552,7 @@ pub async fn update_group_participants(
                                 is_admin: false,
                                 is_super_admin: false,
                                 wire: None,
+                                label: None,
                             });
                         }
                     }

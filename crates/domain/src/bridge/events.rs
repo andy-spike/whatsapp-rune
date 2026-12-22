@@ -1,10 +1,12 @@
 use crate::domain::{
-    ActiveCallState, AppSettings, AuthPrompt, CallRecord, ChannelPost, ChannelSummary, ChatFilter,
-    ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary,
-    ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaMeta,
-    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, OwnProfile,
-    PresenceState, PrivacySettings, ReceiptState, SearchHit, StatusAuthorGroup, StickerEntry,
-    UserId,
+    AccountNotices, ActiveCallState, AppSettings, AuthPrompt, CallRecord, ChannelAdminInfo,
+    ChannelFollower, ChannelInvitePreview, ChannelPost, ChannelSummary, ChatFilter, ChatId,
+    ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState,
+    ContactInfo, GroupInfo, GroupInvitePreview, GroupJoinRequest, GroupParticipant,
+    IncomingCallAlert, MediaMeta, MessageCursor, MessageId, MessageItem, MessageReceiptEntry,
+    NotificationPayload, OwnProfile, PresenceState, PrivacySettings, ReceiptState,
+    ReportedGroupMessageEntry, SearchHit, StatusAuthorGroup, StatusViewerEntry, StickerEntry,
+    UserId, UsernameLookupOutcome,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,8 +90,16 @@ pub enum BackendEvent {
     },
     StickersLoaded(Vec<StickerEntry>),
     StatusesLoaded(Vec<StatusAuthorGroup>),
+    StatusViewersLoaded {
+        status_id: MessageId,
+        viewers: Vec<StatusViewerEntry>,
+    },
     LabelsLoaded(Vec<ChatLabel>),
     ContactsLoaded(Vec<ContactInfo>),
+    UsernameLookupFinished {
+        username: String,
+        outcome: UsernameLookupOutcome,
+    },
     PresenceChanged {
         chat: ChatId,
         user: UserId,
@@ -106,10 +116,25 @@ pub enum BackendEvent {
         chat: ChatId,
         requests: Vec<GroupJoinRequest>,
     },
+    GroupInvitePreviewLoaded(GroupInvitePreview),
+    GroupJoinRequestPending {
+        chat: ChatId,
+    },
+    GroupJoinRequestCancelled {
+        chat: ChatId,
+    },
+    GroupReportedMessagesLoaded {
+        chat: ChatId,
+        reports: Vec<ReportedGroupMessageEntry>,
+    },
     CommunitiesLoaded(Vec<CommunitySummary>),
     CommunitySubgroupsLoaded {
         community: ChatId,
         subgroups: Vec<CommunitySubgroup>,
+    },
+    CommunityMembersLoaded {
+        community: ChatId,
+        members: Vec<GroupParticipant>,
     },
     MessageCommentsLoaded {
         chat: ChatId,
@@ -122,11 +147,21 @@ pub enum BackendEvent {
     },
     SettingsLoaded(AppSettings),
     PrivacySettingsLoaded(PrivacySettings),
+    AccountNoticesLoaded(AccountNotices),
     ChannelsLoaded(Vec<ChannelSummary>),
     ChannelPostsLoaded {
         channel: ChatId,
         posts: Vec<ChannelPost>,
         append_older: bool,
+    },
+    ChannelInvitePreviewLoaded(ChannelInvitePreview),
+    ChannelFollowersLoaded {
+        channel: ChatId,
+        followers: Vec<ChannelFollower>,
+    },
+    ChannelAdminInfoLoaded {
+        channel: ChatId,
+        info: ChannelAdminInfo,
     },
     ChannelLiveUpdated {
         channel: ChatId,

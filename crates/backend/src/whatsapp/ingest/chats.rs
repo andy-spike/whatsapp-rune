@@ -140,6 +140,7 @@ pub fn group_update(core: &Core, update: &GroupUpdate) -> Option<Signal> {
                         is_admin: false,
                         is_super_admin: false,
                         wire: None,
+                        label: None,
                     });
                 }
             }

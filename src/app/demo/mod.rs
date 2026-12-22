@@ -211,6 +211,16 @@ pub const SCENES: &[Scene] = &[
     ("export-progress", export_progress_dark),
     ("export-progress-light", export_progress_light),
     ("export-cancelling", export_cancelling_dark),
+    ("storage", storage_manager_dark),
+    ("storage-light", storage_manager_light),
+    ("storage-chat", storage_chat_dark),
+    ("storage-chat-light", storage_chat_light),
+    ("storage-confirm-first", storage_confirm_first_dark),
+    ("storage-confirm-first-light", storage_confirm_first_light),
+    ("storage-confirm-second", storage_confirm_second_dark),
+    ("storage-confirm-second-light", storage_confirm_second_light),
+    ("clear-chat-media", clear_chat_media_dark),
+    ("clear-chat-media-light", clear_chat_media_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

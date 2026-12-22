@@ -495,6 +495,23 @@ pub trait ChatStore: Send + Sync {
         let _ = chat;
         Ok(0)
     }
+    fn media_references(
+        &self,
+        chat: Option<&ChatId>,
+        now: i64,
+    ) -> Result<Vec<crate::domain::MediaReference>> {
+        let _ = (chat, now);
+        Ok(Vec::new())
+    }
+    fn clear_media_for_paths(
+        &self,
+        chat: &ChatId,
+        paths: &[PathBuf],
+        now: i64,
+    ) -> Result<crate::domain::ClearedMedia> {
+        let _ = (chat, paths, now);
+        Ok(crate::domain::ClearedMedia::default())
+    }
     fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>>;
 
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()>;

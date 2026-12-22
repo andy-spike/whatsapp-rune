@@ -351,6 +351,23 @@ impl AppUiState {
                 export_id,
                 outcome,
             }),
+            BackendEvent::StorageOverviewLoaded(overview) => {
+                self.storage_step(StorageEvent::OverviewLoaded(overview))
+            }
+            BackendEvent::StorageChatFilesLoaded(files) => {
+                self.storage_step(StorageEvent::ChatLoaded(files))
+            }
+            BackendEvent::StorageMediaDeleted {
+                chat,
+                deleted,
+                freed_bytes,
+                skipped,
+            } => self.storage_step(StorageEvent::Deleted {
+                chat,
+                deleted,
+                freed_bytes,
+                skipped,
+            }),
             BackendEvent::CommonGroupsLoaded { user, groups } => {
                 let changed = self.contacts.common_groups.get(&user) != Some(&groups);
                 self.contacts.common_groups.insert(user, groups);

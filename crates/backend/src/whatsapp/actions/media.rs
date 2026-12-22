@@ -185,6 +185,9 @@ pub fn mark_downloading(core: &Core, chat: &ChatId, id: &MessageId, auto: bool) 
     let Some(media) = message.kind.media() else {
         return;
     };
+    if media.status == MediaStatus::DeletedPermanently {
+        return;
+    }
     let (_, effects) = step_download(
         DownloadPhase::Idle,
         DownloadEvent::Announce {
@@ -402,6 +405,9 @@ pub async fn download(
     let Some(media) = message.kind.media() else {
         return;
     };
+    if media.status == MediaStatus::DeletedPermanently {
+        return;
+    }
     let cap = if auto {
         AUTO_DOWNLOAD_MAX_BYTES
     } else {

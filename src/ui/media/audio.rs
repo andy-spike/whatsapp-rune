@@ -77,6 +77,25 @@ fn audio_play_button(
         )
         .fill(t.text.alpha(0.08))
         .on_press(download_and_play(msg)),
+        MediaStatus::Deleted => icon_disc(
+            key,
+            44.0,
+            "Download again",
+            &DOWNLOAD_ICON,
+            18.0,
+            ink,
+        )
+        .fill(fill)
+        .on_press(download_and_play(msg)),
+        MediaStatus::DeletedPermanently => icon_disc(
+            key,
+            44.0,
+            "Media deleted",
+            &glyphs::WARNING,
+            18.0,
+            t.text_secondary,
+        )
+        .fill(t.text.alpha(0.08)),
         _ if ptt => icon_disc(key, 44.0, "Play", &PLAY_ICON, 22.0, ink)
             .fill(fill)
             .on_press(download_and_play(msg)),
@@ -286,6 +305,10 @@ pub(super) fn document_card(
     let mut meta = Vec::new();
     if matches!(media.status, MediaStatus::Unavailable) {
         meta.push("Unavailable".to_owned());
+    } else if media.status == MediaStatus::Deleted {
+        meta.push("Download again".to_owned());
+    } else if media.status == MediaStatus::DeletedPermanently {
+        meta.push("Media deleted".to_owned());
     }
     if let Some(size) = media.size_bytes {
         meta.push(format_file_size(size));
@@ -384,6 +407,23 @@ pub(super) fn document_card(
             t.text_secondary,
         )
         .on_press(download(msg)),
+        MediaStatus::Deleted => action_btn(
+            format!("media-download/{}", msg.id),
+            "Download again",
+            &DOWNLOAD_ICON,
+            t.accent,
+        )
+        .on_press(download(msg)),
+        MediaStatus::DeletedPermanently => el()
+            .key(format!("media-deleted/{}", msg.id))
+            .h(28.0)
+            .px(8.0)
+            .center()
+            .child(
+                text("Media deleted")
+                    .font(PILL)
+                    .color(t.text_secondary),
+            ),
         _ => action_btn(
             format!("media-download/{}", msg.id),
             "Download",

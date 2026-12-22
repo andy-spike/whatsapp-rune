@@ -191,11 +191,18 @@ pub(super) fn gif_frame(
         }
         if matches!(
             media.status,
-            MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable
+            MediaStatus::NotDownloaded
+                | MediaStatus::Failed(_)
+                | MediaStatus::Unavailable
+                | MediaStatus::Deleted
         ) {
             tile = tile
                 .role("button")
-                .label("Download GIF")
+                .label(if media.status == MediaStatus::Deleted {
+                    "Download again"
+                } else {
+                    "Download GIF"
+                })
                 .cursor(Cursor::Pointer)
                 .on_press(download(msg));
         }
@@ -269,10 +276,17 @@ pub(super) fn video_frame(
         }
         return if matches!(
             media.status,
-            MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable
+            MediaStatus::NotDownloaded
+                | MediaStatus::Failed(_)
+                | MediaStatus::Unavailable
+                | MediaStatus::Deleted
         ) {
             tile.role("button")
-                .label("Download video")
+                .label(if media.status == MediaStatus::Deleted {
+                    "Download again"
+                } else {
+                    "Download video"
+                })
                 .cursor(Cursor::Pointer)
                 .on_press(download(msg))
         } else {

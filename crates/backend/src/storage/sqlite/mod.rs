@@ -25,6 +25,7 @@ mod search;
 mod settings;
 mod sql;
 mod status;
+mod storage;
 mod store;
 #[cfg(test)]
 mod test_support;

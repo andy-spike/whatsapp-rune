@@ -14,6 +14,7 @@ mod interactive;
 mod moderation;
 mod privacy;
 mod status;
+mod storage;
 mod stickers;
 mod track_d;
 mod track_d_more;

@@ -89,7 +89,9 @@ fn open_item(s: &mut AppUiState, chat: ChatId, id: MessageId) {
         }
         return;
     }
-    if !matches!(media.status, MediaStatus::Downloading(_)) {
+    if media.status != MediaStatus::DeletedPermanently
+        && !matches!(media.status, MediaStatus::Downloading(_))
+    {
         request_global_media_download(s, &chat, &id);
     }
 }
@@ -211,6 +213,7 @@ fn visual_tile(
                 .child(icon(&glyphs::TRIANGLE_RIGHT, 15.0).color(Color::WHITE)),
         );
     }
+    let status = media.map(|media| media.status.clone());
     if downloading {
         tile = tile.child(
             el().absolute((size - 30.0) / 2.0, (size - 30.0) / 2.0)
@@ -220,14 +223,30 @@ fn visual_tile(
                 .fill(Color::BLACK.alpha(0.5))
                 .child(Spinner::new().size(15.0).color(Color::WHITE).build(&t.kit)),
         );
+    } else if status == Some(MediaStatus::DeletedPermanently) {
+        tile = tile.child(
+            el().absolute((size - 92.0) / 2.0, (size - 22.0) / 2.0)
+                .h(22.0)
+                .px(8.0)
+                .center()
+                .radius(11.0)
+                .fill(Color::BLACK.alpha(0.58))
+                .child(
+                    text("Media deleted")
+                        .font(typo::META)
+                        .color(Color::WHITE),
+                ),
+        );
     } else if !ready {
         let (c, i) = (chat.clone(), id.clone());
         tile = tile
             .role("button")
-            .label(if video {
-                "Download video"
+            .label(if status == Some(MediaStatus::Deleted) {
+                "Download again".to_owned()
+            } else if video {
+                "Download video".to_owned()
             } else {
-                "Download photo"
+                "Download photo".to_owned()
             })
             .focusable(true)
             .press_on_return()
@@ -337,6 +356,11 @@ fn item_row(s: &AppUiState, t: &WhatsAppTheme, message: &MessageItem) -> El {
                         open_item(s, chat.clone(), id.clone());
                     },
                 )
+            } else if media.status == MediaStatus::DeletedPermanently {
+                el().h(28.0)
+                    .px(10.0)
+                    .center()
+                    .child(text("Media deleted").font(typo::LABEL).color(t.text_secondary))
             } else if matches!(media.status, MediaStatus::Downloading(_)) {
                 el().h(28.0)
                     .px(10.0)
@@ -346,7 +370,11 @@ fn item_row(s: &AppUiState, t: &WhatsAppTheme, message: &MessageItem) -> El {
                 let (chat, id) = (message.chat_id.clone(), message.id.clone());
                 action_button(
                     t,
-                    "Download",
+                    if media.status == MediaStatus::Deleted {
+                        "Download again"
+                    } else {
+                        "Download"
+                    },
                     format!("global-media-download/{}/{}", message.chat_id, message.id),
                     move |s| {
                         let _ = request_global_media_download(s, &chat, &id);
@@ -379,18 +407,24 @@ fn item_row(s: &AppUiState, t: &WhatsAppTheme, message: &MessageItem) -> El {
                                 .color(t.text_secondary)
                         }),
                 );
-            let (ready, downloading) = match media {
+            let (ready, downloading, deleted_permanently) = match media {
                 Some(media) => (
                     ready_path(s, media).is_some(),
                     matches!(media.status, MediaStatus::Downloading(_)),
+                    media.status == MediaStatus::DeletedPermanently,
                 ),
-                None => (false, false),
+                None => (false, false, false),
             };
             let action = if downloading {
                 el().h(28.0)
                     .px(10.0)
                     .center()
                     .child(text("Downloading…").font(typo::LABEL).color(t.text_secondary))
+            } else if deleted_permanently {
+                el().h(28.0)
+                    .px(10.0)
+                    .center()
+                    .child(text("Media deleted").font(typo::LABEL).color(t.text_secondary))
             } else if ready {
                 let (chat, id) = (message.chat_id.clone(), message.id.clone());
                 action_button(
@@ -405,7 +439,11 @@ fn item_row(s: &AppUiState, t: &WhatsAppTheme, message: &MessageItem) -> El {
                 let (chat, id) = (message.chat_id.clone(), message.id.clone());
                 action_button(
                     t,
-                    "Download",
+                    if media.is_some_and(|media| media.status == MediaStatus::Deleted) {
+                        "Download again"
+                    } else {
+                        "Download"
+                    },
                     format!("global-media-download/{}/{}", message.chat_id, message.id),
                     move |s| {
                         let _ = request_global_media_download(s, &chat, &id);

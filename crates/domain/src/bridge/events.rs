@@ -95,6 +95,14 @@ pub enum BackendEvent {
         chat: ChatId,
         outcome: ExportOutcome,
     },
+    StorageOverviewLoaded(crate::domain::StorageOverview),
+    StorageChatFilesLoaded(crate::domain::StorageChatFiles),
+    StorageMediaDeleted {
+        chat: Option<ChatId>,
+        deleted: u32,
+        freed_bytes: u64,
+        skipped: u32,
+    },
     CommonGroupsLoaded {
         user: UserId,
         groups: Vec<GroupInfo>,

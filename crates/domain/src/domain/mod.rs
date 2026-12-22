@@ -26,6 +26,7 @@ pub mod scheduled;
 pub mod search;
 pub mod settings;
 pub mod status;
+pub mod storage;
 pub mod wake;
 
 pub use calls::*;
@@ -56,4 +57,5 @@ pub use scheduled::*;
 pub use search::*;
 pub use settings::*;
 pub use status::*;
+pub use storage::*;
 pub use wake::*;

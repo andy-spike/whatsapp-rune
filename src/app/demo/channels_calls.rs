@@ -364,6 +364,8 @@ pub fn active_call_upgrade(s: &mut AppUiState) {
 pub fn settings_media(s: &mut AppUiState) {
     chat_dark(s);
     s.settings.theme = ThemePreference::System;
+    super::track_h::seed_storage_demo(s);
+    s.storage.phase = crate::ui::state::StorageDialogPhase::Closed;
     let _ = s.settings_step(SettingsEvent::Open);
     let _ = s.settings_step(SettingsEvent::SelectTab(SettingsTab::Media));
     s.calls.cameras = CallCamerasPhase::Loaded(vec![

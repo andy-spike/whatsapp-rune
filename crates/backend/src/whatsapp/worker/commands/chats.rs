@@ -134,6 +134,18 @@ impl Worker {
                     actions::load_global_media(&core, filter, sort, before, limit);
                 });
             }
+            UiCommand::LoadStorageOverview => {
+                self.spawn_blocking_read(move || actions::load_storage_overview(&core));
+            }
+            UiCommand::LoadStorageChat { chat } => {
+                self.spawn_blocking_read(move || actions::load_storage_chat(&core, chat));
+            }
+            UiCommand::DeleteStorageMedia { items } => {
+                self.spawn_blocking_read(move || actions::delete_storage_media(&core, items));
+            }
+            UiCommand::ClearChatMedia { chat } => {
+                self.spawn_blocking_read(move || actions::clear_chat_media(&core, chat));
+            }
             UiCommand::LoadCommonGroups { user } => {
                 self.spawn_blocking_read(move || {
                     actions::load_common_groups(&core, user);

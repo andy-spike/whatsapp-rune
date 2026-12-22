@@ -223,6 +223,8 @@ fn hash_media_meta(media: &MediaMeta, h: &mut impl Hasher) {
             err.hash(h);
         }
         MediaStatus::Unavailable => 4u8.hash(h),
+        MediaStatus::Deleted => 5u8.hash(h),
+        MediaStatus::DeletedPermanently => 6u8.hash(h),
     }
 }
 

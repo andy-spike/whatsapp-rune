@@ -149,16 +149,33 @@ fn media_tile(
         }
     } else if let Some(media) = media {
         let downloading = matches!(media.status, MediaStatus::Downloading(_));
-        if !downloading {
+        if media.status == MediaStatus::DeletedPermanently {
+            tile = tile.child(
+                el().absolute((size - 92.0) / 2.0, (size - 22.0) / 2.0)
+                    .h(22.0)
+                    .px(8.0)
+                    .center()
+                    .radius(11.0)
+                    .fill(Color::BLACK.alpha(0.58))
+                    .child(
+                        text("Media deleted")
+                            .font(typo::META)
+                            .color(Color::WHITE),
+                    ),
+            );
+        } else if !downloading {
             let chat = message.chat_id.clone();
             let id = message.id.clone();
+            let label = if media.status == MediaStatus::Deleted {
+                "Download again"
+            } else if video {
+                "Download video"
+            } else {
+                "Download photo"
+            };
             tile = tile
                 .role("button")
-                .label(if video {
-                    "Download video"
-                } else {
-                    "Download photo"
-                })
+                .label(label)
                 .focusable(true)
                 .press_on_return()
                 .cursor(Cursor::Pointer)

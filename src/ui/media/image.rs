@@ -26,6 +26,8 @@ pub(super) fn view_once_card(msg: &MessageItem, t: &WhatsAppTheme, card_w: f32) 
             Some(MediaStatus::Downloading(_)) => "Downloading…".to_owned(),
             Some(MediaStatus::Failed(_)) => "Tap to retry".to_owned(),
             Some(MediaStatus::Unavailable) => "Media unavailable".to_owned(),
+            Some(MediaStatus::Deleted) => "Deleted · Download again".to_owned(),
+            Some(MediaStatus::DeletedPermanently) => "Media deleted".to_owned(),
             _ => "Tap to view once".to_owned(),
         }
     };
@@ -181,6 +183,18 @@ pub(super) fn status_overlay(
             .cursor(rune::Cursor::Pointer)
             .child(icon(&RETRY_ICON, 18.0).color(Color::WHITE.alpha(0.85)))
             .on_press(download(msg)),
+        MediaStatus::Deleted => media_disc(format!("media-download/{}", msg.id))
+            .role("button")
+            .label("Download again")
+            .cursor(rune::Cursor::Pointer)
+            .hover(Color::BLACK.alpha(0.62))
+            .press(Color::BLACK.alpha(0.72))
+            .child(icon(&DOWNLOAD_ICON, 18.0).color(Color::WHITE))
+            .on_press(download(msg)),
+        MediaStatus::DeletedPermanently => media_disc(format!("media-deleted/{}", msg.id))
+            .fill(Color::BLACK.alpha(0.38))
+            .label("Media deleted")
+            .child(icon(&RETRY_ICON, 18.0).color(Color::WHITE.alpha(0.6))),
         _ => media_disc(format!("media-download/{}", msg.id))
             .role("button")
             .label("Download")
@@ -197,6 +211,8 @@ pub(super) fn status_overlay(
         } else {
             "Unavailable · View on phone".to_owned()
         }),
+        MediaStatus::Deleted => Some("Download again".to_owned()),
+        MediaStatus::DeletedPermanently => Some("Media deleted".to_owned()),
         _ => None,
     };
     let label_color = if on_dark {
@@ -370,11 +386,18 @@ pub(crate) fn album_tile(
                 .on_press(open);
         } else if matches!(
             media.status,
-            MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable
+            MediaStatus::NotDownloaded
+                | MediaStatus::Failed(_)
+                | MediaStatus::Unavailable
+                | MediaStatus::Deleted
         ) {
             tile = tile
                 .role("button")
-                .label("Download video")
+                .label(if media.status == MediaStatus::Deleted {
+                    "Download again"
+                } else {
+                    "Download video"
+                })
                 .cursor(Cursor::Pointer)
                 .on_press(download(msg));
         }
@@ -439,11 +462,18 @@ pub(crate) fn album_tile(
             ));
     } else if matches!(
         media.status,
-        MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable
+        MediaStatus::NotDownloaded
+            | MediaStatus::Failed(_)
+            | MediaStatus::Unavailable
+            | MediaStatus::Deleted
     ) {
         tile = tile
             .role("button")
-            .label("Download photo")
+            .label(if media.status == MediaStatus::Deleted {
+                "Download again"
+            } else {
+                "Download photo"
+            })
             .cursor(rune::Cursor::Pointer)
             .on_press(download(msg));
     }
@@ -510,11 +540,18 @@ pub(super) fn image_frame(
             ));
     } else if matches!(
         media.status,
-        MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable
+        MediaStatus::NotDownloaded
+            | MediaStatus::Failed(_)
+            | MediaStatus::Unavailable
+            | MediaStatus::Deleted
     ) {
         tile = tile
             .role("button")
-            .label("Download photo")
+            .label(if media.status == MediaStatus::Deleted {
+                "Download again"
+            } else {
+                "Download photo"
+            })
             .cursor(rune::Cursor::Pointer)
             .on_press(download(msg));
     }
@@ -582,12 +619,19 @@ pub(super) fn sticker_frame(
     } else if !ready
         && matches!(
             media.status,
-            MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable
+            MediaStatus::NotDownloaded
+                | MediaStatus::Failed(_)
+                | MediaStatus::Unavailable
+                | MediaStatus::Deleted
         )
     {
         tile = tile
             .role("button")
-            .label("Download sticker")
+            .label(if media.status == MediaStatus::Deleted {
+                "Download again"
+            } else {
+                "Download sticker"
+            })
             .cursor(rune::Cursor::Pointer)
             .on_press(download(msg));
     }

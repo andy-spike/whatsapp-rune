@@ -115,11 +115,64 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
             ),
         ],
     );
+    let cache_label = s
+        .storage
+        .overview
+        .as_ref()
+        .map(|overview| crate::ui::format::format_file_size(overview.total_cache_bytes))
+        .unwrap_or_else(|| {
+            if s.storage.overview_load.is_loading() {
+                "Calculating…".to_owned()
+            } else {
+                "—".to_owned()
+            }
+        });
+    let cache_row = row()
+        .key("set-media-cache")
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .a11y_hidden()
+                .child(text("Media cache").font(BODY).color(t.text))
+                .child(
+                    text("Photos, videos and other media saved for chats")
+                        .font(NOTE)
+                        .color(t.text_secondary)
+                        .wrap()
+                        .w_full(),
+                ),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(cache_label)
+                        .key("set-media-cache-size")
+                        .font(NOTE)
+                        .color(t.text_secondary),
+                )
+                .child(
+                    el().key("settings-media-storage-open").child(
+                        Button::new("Review storage")
+                            .variant(ButtonVariant::Outline)
+                            .on_press(|s: &mut AppUiState| s.open_storage())
+                            .build(&t.kit),
+                    ),
+                ),
+        );
     let storage = group(
         t,
         "settings-media-storage",
         "Storage",
         vec![
+            cache_row,
             row()
                 .key("set-download-dir")
                 .w_full()

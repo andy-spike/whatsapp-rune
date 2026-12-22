@@ -425,6 +425,21 @@ impl ChatStore for SqliteChatStore {
     fn count_export_excluded(&self, chat: &ChatId) -> Result<u64> {
         super::export::count_export_excluded(self, chat)
     }
+    fn media_references(
+        &self,
+        chat: Option<&ChatId>,
+        now: i64,
+    ) -> Result<Vec<crate::domain::MediaReference>> {
+        super::storage::media_references(self, chat, now)
+    }
+    fn clear_media_for_paths(
+        &self,
+        chat: &ChatId,
+        paths: &[PathBuf],
+        now: i64,
+    ) -> Result<crate::domain::ClearedMedia> {
+        super::storage::clear_media_for_paths(self, chat, paths, now)
+    }
     fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>> {
         super::message_state::find_message_on_or_after(self, chat, timestamp)
     }

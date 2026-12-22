@@ -37,6 +37,7 @@ mod session;
 mod settings;
 mod starred;
 mod status;
+mod storage;
 mod toasts;
 mod typing;
 mod video;
@@ -62,7 +63,8 @@ use crate::domain::{
     PrivacySettings, QuotedMessage, ReportedGroupMessageEntry, ScheduledMessageItem,
     ScheduledSendOutcome, SearchHit, SearchMediaFilter, StatusAudience, StatusAudienceChoice,
     StatusAudienceMode, StatusAudienceSync, StatusAuthorGroup, StatusContent, StatusItem,
-    StatusViewerEntry, StickerEntry, TextStatusDuration, UserId, UsernameLookupOutcome,
+    StatusViewerEntry, StickerEntry, StorageChatFiles, StorageFileEntry, StorageMediaRef,
+    StorageOverview, TextStatusDuration, UserId, UsernameLookupOutcome,
 };
 use crate::media::{
     DecodedAnimation, DecodedMedia, GIF_MAX_DIM, GIF_MAX_FRAMES, VIDEO_PREVIEW_FPS,
@@ -165,7 +167,8 @@ pub use search::{
 pub use selection::{SelectionEvent, SelectionState, message_selectable};
 pub use session::{PairingPhase, SessionEvent, SessionState};
 pub use settings::{
-    DeleteStarredChoice, SettingsDrawerPhase, SettingsEvent, SettingsTab, SettingsUiState,
+    ClearChatMode, DeleteStarredChoice, SettingsDrawerPhase, SettingsEvent, SettingsTab,
+    SettingsUiState,
 };
 pub use composer_actions::{
     LocationDialogState, LocationLookupPhase, PendingSchedule, ScheduleSendDialogState,
@@ -177,6 +180,9 @@ pub use starred::{
 pub use status::{
     StatusAudienceSyncState, StatusPostDialogState, StatusPostTab, StatusState, StatusViewerEvent,
     StatusViewerPlayback, StatusViewerState, StatusViewersDialogState, ViewerClock,
+};
+pub use storage::{
+    StorageConfirmPhase, StorageDialogPhase, StorageEvent, StorageState,
 };
 pub use toasts::{ToastEntry, ToastState};
 pub use typing::{TypingEvent, TypingPhase, TypingState, TypingStep};
@@ -203,6 +209,7 @@ pub struct AppUiState {
     pub calls: CallsState,
     pub camera: CameraState,
     pub export: ExportState,
+    pub storage: StorageState,
     pub status: StatusState,
     pub channels: ChannelsState,
     pub communities: CommunitiesState,

@@ -11,7 +11,7 @@ use crate::ui::state::{
 use crate::ui::{
     active_call, camera, calls, channels, chat, communities, composer, contacts, export, gallery,
     global_media, group_admin, info_drawer, labels, linking, media, media_actions, menus, profile,
-    rich_cards, search, settings, sidebar, starred, status, video_player,
+    rich_cards, search, settings, sidebar, starred, status, storage, video_player,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -175,6 +175,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     camera::camera_overlay(s, t, &mut layer);
     export::export_overlay(s, t, &mut layer);
     menus::overlays_view(s, t, cx, &mut layer);
+    storage::storage_overlay(s, t, &mut layer);
     search::quick_switcher_overlay(s, t, &mut layer);
     contacts::new_chat_overlay(s, t, &mut layer);
     starred::starred_overlay(s, t, &mut layer);
@@ -440,6 +441,10 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         camera::close_camera(s);
     } else if s.export.is_open() {
         s.cancel_export_dialog();
+    } else if s.storage.is_confirming() {
+        s.storage_cancel_confirm();
+    } else if s.storage.is_open() {
+        s.close_storage();
     } else if s.media_view.confirm_delete.is_open()
         || s.media
             .gallery

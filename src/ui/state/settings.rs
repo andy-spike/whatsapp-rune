@@ -54,6 +54,26 @@ impl DeleteStarredChoice {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClearChatMode {
+    #[default]
+    Messages,
+    MediaOnly,
+}
+
+impl ClearChatMode {
+    pub fn is_media_only(self) -> bool {
+        matches!(self, Self::MediaOnly)
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Messages => Self::MediaOnly,
+            Self::MediaOnly => Self::Messages,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsDrawerPhase {
     #[default]
     Closed,
@@ -93,6 +113,7 @@ pub enum SettingsEvent {
     RequestClearChat(ChatId),
     CancelClearChat,
     ToggleClearStarred,
+    ToggleClearMediaOnly,
     RequestDeleteForEveryone(ChatId, MessageId),
     CancelDeleteForEveryone,
     RequestBulkDelete(ChatId, Vec<MessageId>),
@@ -109,6 +130,7 @@ pub struct SettingsUiState {
     pub confirm_delete_chat: DialogSlot<ChatId>,
     pub confirm_clear_chat: DialogSlot<ChatId>,
     pub clear_chat_delete_starred: DeleteStarredChoice,
+    pub clear_chat_mode: ClearChatMode,
     pub confirm_delete_for_everyone: DialogSlot<(ChatId, MessageId)>,
     pub confirm_bulk_delete_for_everyone: DialogSlot<(ChatId, Vec<MessageId>)>,
 }
@@ -125,6 +147,7 @@ impl Default for SettingsUiState {
             confirm_delete_chat: DialogSlot::default(),
             confirm_clear_chat: DialogSlot::default(),
             clear_chat_delete_starred: DeleteStarredChoice::default(),
+            clear_chat_mode: ClearChatMode::default(),
             confirm_delete_for_everyone: DialogSlot::default(),
             confirm_bulk_delete_for_everyone: DialogSlot::default(),
         }
@@ -182,7 +205,9 @@ impl SettingsUiState {
                     return effect;
                 }
                 if tab == SettingsTab::Media {
-                    return Effect::changed(changed).command(UiCommand::LoadCallCameras);
+                    return Effect::changed(changed)
+                        .command(UiCommand::LoadCallCameras)
+                        .command(UiCommand::LoadStorageOverview);
                 }
                 Effect::changed(changed)
             }
@@ -224,18 +249,28 @@ impl SettingsUiState {
             }
             SettingsEvent::CancelDeleteChat => self.confirm_delete_chat.step(DialogEvent::Close),
             SettingsEvent::RequestClearChat(chat) => {
-                self.confirm_clear_chat.step(DialogEvent::Open(chat));
+                self.confirm_clear_chat.step(DialogEvent::Open(chat.clone()));
                 self.clear_chat_delete_starred = DeleteStarredChoice::Keep;
-                Effect::changed(true)
+                self.clear_chat_mode = ClearChatMode::Messages;
+                Effect::changed(true).command(UiCommand::LoadStorageChat { chat })
             }
             SettingsEvent::CancelClearChat => {
                 let changed = self.confirm_clear_chat.close()
-                    || self.clear_chat_delete_starred != DeleteStarredChoice::Keep;
+                    || self.clear_chat_delete_starred != DeleteStarredChoice::Keep
+                    || self.clear_chat_mode != ClearChatMode::Messages;
                 self.clear_chat_delete_starred = DeleteStarredChoice::Keep;
+                self.clear_chat_mode = ClearChatMode::Messages;
                 Effect::changed(changed)
             }
             SettingsEvent::ToggleClearStarred => {
                 self.clear_chat_delete_starred = self.clear_chat_delete_starred.toggle();
+                Effect::changed(true)
+            }
+            SettingsEvent::ToggleClearMediaOnly => {
+                self.clear_chat_mode = self.clear_chat_mode.toggle();
+                if self.clear_chat_mode.is_media_only() {
+                    self.clear_chat_delete_starred = DeleteStarredChoice::Keep;
+                }
                 Effect::changed(true)
             }
             SettingsEvent::RequestDeleteForEveryone(chat, message_id) => self
@@ -312,5 +347,9 @@ impl AppUiState {
 
     pub fn cancel_clear_chat(&mut self) {
         self.settings_step(SettingsEvent::CancelClearChat);
+    }
+
+    pub fn toggle_clear_media_only(&mut self) {
+        self.settings_step(SettingsEvent::ToggleClearMediaOnly);
     }
 }

@@ -165,6 +165,7 @@ pub(super) fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: 
             .find(|c| c.id == chat_id)
             .map_or_else(|| "this chat".to_owned(), |c| format!("“{}”", c.title));
         let delete_starred = s.settings_ui.clear_chat_delete_starred.is_delete();
+        let media_only = s.settings_ui.clear_chat_mode.is_media_only();
         let toggle_row = row()
             .key("clear-chat-starred")
             .role("checkbox")
@@ -195,6 +196,79 @@ pub(super) fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: 
                     .min_w(0.0),
             )
             .child(selection_mark(delete_starred, t));
+        let media_toggle = row()
+            .key("clear-chat-media-only")
+            .role("checkbox")
+            .label("Media only")
+            .checked(media_only)
+            .focusable(true)
+            .press_on_return()
+            .press_on_down()
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .py(10.0)
+            .px(8.0)
+            .gap(12.0)
+            .center_y()
+            .radius(8.0)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .on_press(|s: &mut AppUiState| s.toggle_clear_media_only())
+            .child(icon(&glyphs::FILE_IMAGE, 18.0).color(t.text_secondary))
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(text("Media only").font(typo::UI).color(t.text))
+                    .child(
+                        text("Delete downloaded files and keep the messages")
+                            .font(typo::CAPTION)
+                            .color(t.text_secondary),
+                    ),
+            )
+            .child(selection_mark(media_only, t));
+        let cached = s.storage.cached_chat_files(&chat_id).cloned();
+        let media_summary = if media_only {
+            match &cached {
+                None => Some((
+                    "Checking downloaded media…".to_owned(),
+                    "0 files · 0 B".to_owned(),
+                )),
+                Some(files) if files.files.is_empty() => Some((
+                    "No downloaded media in this chat.".to_owned(),
+                    "0 files · 0 B".to_owned(),
+                )),
+                Some(files) => {
+                    let count = files.files.len();
+                    let size: u64 = files.files.iter().map(|file| file.size_bytes).sum();
+                    let irreplaceable =
+                        files.files.iter().filter(|file| file.irreplaceable).count();
+                    let mut detail = format!(
+                        "{count} {} · {}",
+                        if count == 1 { "file" } else { "files" },
+                        crate::ui::format::format_file_size(size)
+                    );
+                    if irreplaceable > 0 {
+                        detail.push_str(&format!(
+                            " · {irreplaceable} can't download again"
+                        ));
+                    }
+                    Some((
+                        "Messages stay in the chat as \"Download again\" or \"Media deleted\"."
+                            .to_owned(),
+                        detail,
+                    ))
+                }
+            }
+        } else {
+            None
+        };
+        let can_clear_media = cached
+            .as_ref()
+            .is_some_and(|files| !files.files.is_empty());
+        let confirm_disabled = media_only && !can_clear_media;
         let footer = row()
             .w_full()
             .gap(8.0)
@@ -209,34 +283,72 @@ pub(super) fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: 
             )
             .child(
                 el().key("confirm-clear-chat").child(
-                    Button::new("Clear chat")
+                    Button::new(if media_only { "Delete media" } else { "Clear chat" })
                         .variant(ButtonVariant::Danger)
+                        .disabled(confirm_disabled)
                         .on_press(move |s: &mut AppUiState| {
                             let chat = s.settings_ui.confirm_clear_chat.state().cloned();
+                            let media_only = s.settings_ui.clear_chat_mode.is_media_only();
                             s.cancel_clear_chat();
                             if let Some(chat) = chat {
-                                s.dispatch(UiCommand::ClearChat {
-                                    chat,
-                                    delete_starred,
-                                });
+                                if media_only {
+                                    s.request_clear_chat_media(chat);
+                                } else {
+                                    s.dispatch(UiCommand::ClearChat {
+                                        chat,
+                                        delete_starred,
+                                    });
+                                }
                             }
                         })
                         .build(k),
                 ),
             );
-        let body = col()
+        let mut body = col()
             .w_full()
             .gap(12.0)
             .child(
-                text(format!(
-                    "Clear all messages in {title} for you across your linked devices?"
-                ))
+                text(if media_only {
+                    format!(
+                        "Delete downloaded media in {title}? Messages stay in the chat and can be downloaded again when available."
+                    )
+                } else {
+                    format!(
+                        "Clear all messages in {title} for you across your linked devices?"
+                    )
+                })
                 .font(typo::UI)
                 .color(t.text_secondary)
                 .wrap_anywhere()
                 .w_full(),
             )
-            .child(toggle_row);
+            .child(media_toggle);
+        if media_only {
+            if let Some((copy, detail)) = media_summary {
+                body = body.child(
+                    col()
+                        .w_full()
+                        .key("clear-chat-media-summary")
+                        .gap(2.0)
+                        .px(8.0)
+                        .child(
+                            text(detail)
+                                .font(typo::CAPTION_STRONG)
+                                .color(t.text)
+                                .key("clear-chat-media-count"),
+                        )
+                        .child(
+                            text(copy)
+                                .font(typo::CAPTION)
+                                .color(t.text_secondary)
+                                .wrap()
+                                .w_full(),
+                        ),
+                );
+            }
+        } else {
+            body = body.child(toggle_row);
+        }
         Dialog::new("confirm-clear-chat", "Clear chat?")
             .open(true)
             .width(420.0)

@@ -120,6 +120,8 @@ impl AppUiState {
             || self.settings_ui.is_open()
             || self.camera.is_open()
             || self.export.is_open()
+            || self.storage.is_open()
+            || self.storage.is_confirming()
             || self.settings_ui.privacy_exceptions_dialog.is_some()
             || self.profile.panel.is_open()
             || self.contacts.new_chat_phase.is_open()

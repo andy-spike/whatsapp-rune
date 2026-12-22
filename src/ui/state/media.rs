@@ -305,7 +305,9 @@ impl AppUiState {
                             }
                             MediaStatus::Downloading(_)
                             | MediaStatus::Ready
-                            | MediaStatus::Unavailable => false,
+                            | MediaStatus::Unavailable
+                            | MediaStatus::Deleted
+                            | MediaStatus::DeletedPermanently => false,
                         })
                 })
             })
@@ -436,7 +438,10 @@ impl AppUiState {
         let Some(media) = msg.kind.media_mut() else {
             return false;
         };
-        if matches!(media.status, MediaStatus::Downloading(_)) {
+        if matches!(
+            media.status,
+            MediaStatus::Downloading(_) | MediaStatus::DeletedPermanently
+        ) {
             return false;
         }
         if media.status == MediaStatus::Ready

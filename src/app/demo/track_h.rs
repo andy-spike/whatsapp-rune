@@ -1,7 +1,8 @@
 use super::*;
 use crate::domain::{ChatId, MediaViewFilter, MediaViewSort, ThemePreference};
 use crate::ui::state::{
-    CameraEvent, ExportDialogPhase, GlobalMediaEvent, GlobalMediaPhase, NavSection, SettingsTab,
+    CameraEvent, ExportDialogPhase, GlobalMediaEvent, GlobalMediaPhase, LoadState, NavSection,
+    SettingsTab, StorageDialogPhase,
 };
 
 pub fn camera_preview(s: &mut AppUiState) {
@@ -75,6 +76,8 @@ pub fn camera_failed_light(s: &mut AppUiState) {
 pub fn settings_media_light(s: &mut AppUiState) {
     chat_light(s);
     s.settings.theme = ThemePreference::Light;
+    seed_storage_demo(s);
+    s.storage.phase = StorageDialogPhase::Closed;
     let _ = s.settings_step(SettingsEvent::Open);
     let _ = s.settings_step(SettingsEvent::SelectTab(SettingsTab::Media));
 }
@@ -344,4 +347,166 @@ pub fn export_cancelling_dark(s: &mut AppUiState) {
         export_id: 1,
         chat: ChatId::new(TEAM),
     };
+}
+
+fn team_storage_files() -> crate::domain::StorageChatFiles {
+    let chat_id = ChatId::new(TEAM);
+    crate::domain::StorageChatFiles {
+        chat_id,
+        title: "Design Team".into(),
+        files: vec![
+            crate::domain::StorageFileEntry {
+                chat_id: ChatId::new(TEAM),
+                chat_title: "Design Team".into(),
+                path: std::path::PathBuf::from("/tmp/demo-media/workshop-cover.jpg"),
+                file_name: "workshop-cover.jpg".into(),
+                size_bytes: 7_200_000,
+                irreplaceable: true,
+                message_count: 2,
+            },
+            crate::domain::StorageFileEntry {
+                chat_id: ChatId::new(TEAM),
+                chat_title: "Design Team".into(),
+                path: std::path::PathBuf::from("/tmp/demo-media/demo-clip.mp4"),
+                file_name: "demo-clip.mp4".into(),
+                size_bytes: 5_200_000,
+                irreplaceable: false,
+                message_count: 1,
+            },
+            crate::domain::StorageFileEntry {
+                chat_id: ChatId::new(TEAM),
+                chat_title: "Design Team".into(),
+                path: std::path::PathBuf::from("/tmp/demo-media/mockups.pdf"),
+                file_name: "mockups.pdf".into(),
+                size_bytes: 120_000,
+                irreplaceable: false,
+                message_count: 1,
+            },
+        ],
+    }
+}
+
+pub(super) fn seed_storage_demo(s: &mut AppUiState) {
+    let team_files = team_storage_files();
+    let large_files: Vec<crate::domain::StorageFileEntry> = team_files
+        .files
+        .iter()
+        .filter(|file| file.size_bytes > crate::domain::LARGE_FILE_THRESHOLD_BYTES)
+        .cloned()
+        .collect();
+    let overview = crate::domain::StorageOverview {
+        total_cache_bytes: 18_400_000,
+        chats: vec![
+            crate::domain::StorageChatEntry {
+                chat_id: ChatId::new(TEAM),
+                title: "Design Team".into(),
+                size_bytes: 12_520_000,
+                file_count: 3,
+                irreplaceable_count: 1,
+            },
+            crate::domain::StorageChatEntry {
+                chat_id: ChatId::new(ADA),
+                title: "Ada Lovelace".into(),
+                size_bytes: 4_800_000,
+                file_count: 2,
+                irreplaceable_count: 0,
+            },
+            crate::domain::StorageChatEntry {
+                chat_id: ChatId::new(MIA),
+                title: "Mia Chen".into(),
+                size_bytes: 1_080_000,
+                file_count: 1,
+                irreplaceable_count: 1,
+            },
+        ],
+        large_files,
+    };
+    s.storage.chat_cache.insert(ChatId::new(TEAM), team_files);
+    s.storage.overview = Some(overview);
+    s.storage.overview_load = LoadState::Loaded;
+    s.storage.phase = StorageDialogPhase::Overview;
+    s.storage.selected.clear();
+}
+
+pub fn storage_manager_dark(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_storage_demo(s);
+}
+
+pub fn storage_manager_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_storage_demo(s);
+}
+
+fn seed_storage_chat(s: &mut AppUiState) {
+    seed_storage_demo(s);
+    let team = ChatId::new(TEAM);
+    let files = s.storage.chat_cache.get(&team).cloned().unwrap();
+    s.storage.phase = StorageDialogPhase::Chat { chat: team };
+    s.storage.chat_load = LoadState::Loaded;
+    s.storage.chat_files = Some(files);
+}
+
+pub fn storage_chat_dark(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_storage_chat(s);
+}
+
+pub fn storage_chat_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_storage_chat(s);
+}
+
+fn seed_storage_confirm(s: &mut AppUiState) {
+    seed_storage_chat(s);
+    let team = ChatId::new(TEAM);
+    if let Some(files) = s.storage.chat_files.as_ref() {
+        for file in &files.files {
+            s.storage
+                .selected
+                .insert((team.clone(), file.path.clone()));
+        }
+    }
+    let _ = s
+        .storage
+        .step(crate::ui::state::StorageEvent::RequestDelete);
+}
+
+pub fn storage_confirm_first_dark(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_storage_confirm(s);
+}
+
+pub fn storage_confirm_first_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_storage_confirm(s);
+}
+
+pub fn storage_confirm_second_dark(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_storage_confirm(s);
+    let _ = s.storage.step(crate::ui::state::StorageEvent::ConfirmNext);
+}
+
+pub fn storage_confirm_second_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_storage_confirm(s);
+    let _ = s.storage.step(crate::ui::state::StorageEvent::ConfirmNext);
+}
+
+fn seed_clear_chat_media(s: &mut AppUiState) {
+    seed_storage_demo(s);
+    s.storage.phase = StorageDialogPhase::Closed;
+    s.request_clear_chat(ChatId::new(TEAM));
+    s.toggle_clear_media_only();
+}
+
+pub fn clear_chat_media_dark(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_clear_chat_media(s);
+}
+
+pub fn clear_chat_media_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_clear_chat_media(s);
 }

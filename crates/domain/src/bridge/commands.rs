@@ -65,6 +65,16 @@ pub enum UiCommand {
         before: Option<crate::domain::MediaViewCursor>,
         limit: usize,
     },
+    LoadStorageOverview,
+    LoadStorageChat {
+        chat: ChatId,
+    },
+    DeleteStorageMedia {
+        items: Vec<crate::domain::StorageMediaRef>,
+    },
+    ClearChatMedia {
+        chat: ChatId,
+    },
     LoadCommonGroups {
         user: UserId,
     },

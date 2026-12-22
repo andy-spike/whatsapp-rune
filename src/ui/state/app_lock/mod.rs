@@ -276,33 +276,32 @@ impl AppLockCryptoRequest {
         }
     }
 
-    pub fn run(self) -> AppLockCryptoOutcome {
+    pub fn run(mut self) -> AppLockCryptoOutcome {
+        let outcome = match &self {
+            Self::VerifyUnlock { password, hash } | Self::VerifyCurrent { password, hash, .. } => {
+                AppLockCryptoOutcome::Verified {
+                    ok: verify_app_lock_password(password, hash),
+                }
+            }
+            Self::HashNew { password, .. } => AppLockCryptoOutcome::Hashed {
+                result: hash_app_lock_password(password),
+            },
+        };
+        match &mut self {
+            Self::VerifyUnlock { password, .. }
+            | Self::VerifyCurrent { password, .. }
+            | Self::HashNew { password, .. } => password.zeroize(),
+        }
+        outcome
+    }
+}
+
+impl Drop for AppLockCryptoRequest {
+    fn drop(&mut self) {
         match self {
-            Self::VerifyUnlock {
-                mut password,
-                hash,
-            } => {
-                let ok = verify_app_lock_password(&password, &hash);
-                password.zeroize();
-                AppLockCryptoOutcome::Verified { ok }
-            }
-            Self::VerifyCurrent {
-                mut password,
-                hash,
-                ..
-            } => {
-                let ok = verify_app_lock_password(&password, &hash);
-                password.zeroize();
-                AppLockCryptoOutcome::Verified { ok }
-            }
-            Self::HashNew {
-                mut password,
-                ..
-            } => {
-                let result = hash_app_lock_password(&password);
-                password.zeroize();
-                AppLockCryptoOutcome::Hashed { result }
-            }
+            Self::VerifyUnlock { password, .. }
+            | Self::VerifyCurrent { password, .. }
+            | Self::HashNew { password, .. } => password.zeroize(),
         }
     }
 }

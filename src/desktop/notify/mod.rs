@@ -199,10 +199,10 @@ impl DesktopNotifier {
             .body(body)
             .sound(sound);
         if locked {
-            if is_call {
-                if let Some(call_id) = message_id.strip_prefix("call-missed-") {
-                    notification = notification.info(CALL_KEY, call_id);
-                }
+            if is_call
+                && let Some(call_id) = message_id.strip_prefix("call-missed-")
+            {
+                notification = notification.info(CALL_KEY, call_id);
             }
         } else {
             notification = notification.info(CHAT_KEY, payload.chat_id.as_str());

@@ -58,6 +58,7 @@ async fn worker_hydrates_offline_then_shuts_down() {
                 chats: Vec::new()
             },
             BackendEvent::StatusesLoaded(Vec::new()),
+            BackendEvent::ArchivedStatusesLoaded(Vec::new()),
             BackendEvent::CallLogsLoaded(Vec::new()),
         ]
     );

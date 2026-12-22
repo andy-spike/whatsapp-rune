@@ -595,13 +595,13 @@ pub(crate) fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -
                 return false;
             }
             ShortcutAction::CloseOverlay => {
-                if ev.key == Key::Escape && !primary {
-                    if crate::ui::root::close_topmost_overlay(s) {
-                        if !s.has_blocking_modal() {
-                            s.request_focus_composer();
-                        }
-                        return true;
+                if ev.key != Key::Escape || primary {
+                } else if crate::ui::root::close_topmost_overlay(s) {
+                    if !s.has_blocking_modal() {
+                        s.request_focus_composer();
                     }
+                    return true;
+                } else {
                     return false;
                 }
             }

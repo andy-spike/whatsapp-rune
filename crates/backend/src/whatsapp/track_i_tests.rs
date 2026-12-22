@@ -100,3 +100,76 @@ fn call_favorites_toggle_and_round_trip_in_settings() {
     assert!(!settings.toggle_call_favorite("15550002222@s.whatsapp.net"));
     assert!(!settings.is_call_favorite("15550002222@s.whatsapp.net"));
 }
+
+#[tokio::test]
+async fn delete_for_everyone_window_accepts_past_48h_and_rejects_past_60h() {
+    use crate::domain::{ChatId, MessageId, MessageItem, MessageKind, ReceiptState, UserId};
+    use crate::storage::ChatStore;
+    use crate::whatsapp::actions::{REVOKE_WINDOW_SECS, delete_remote};
+    use crate::whatsapp::core::now;
+    use crate::whatsapp::test_support::Rig;
+
+    let rig = Rig::new();
+    let chat = ChatId::new(crate::whatsapp::test_support::ANA);
+    let sender = UserId::new(crate::whatsapp::test_support::ANA);
+    let message = |id: &str, timestamp: i64| MessageItem {
+        id: MessageId::new(id),
+        chat_id: chat.clone(),
+        sender_id: sender.clone(),
+        sender_name: "Ana".into(),
+        outgoing: true,
+        timestamp,
+        kind: MessageKind::Text("hi".into()),
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Sent,
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
+        link_preview: None,
+        label_ids: Vec::new(),
+    };
+    let too_old = message("too-old", now() - REVOKE_WINDOW_SECS - 60);
+    rig.store.upsert_message(&too_old).unwrap();
+    rig.events();
+    delete_remote(
+        rig.core.clone(),
+        None,
+        chat.clone(),
+        too_old.id.clone(),
+        too_old.clone(),
+        true,
+    )
+    .await;
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        crate::bridge::BackendEvent::Error { message, .. } if message.contains("2 days and 12 hours")
+    )));
+    assert!(rig.store.get_message(&chat, &too_old.id).unwrap().is_some());
+
+    let accepted = message("past-48h", now() - 2 * 86_400 - 3_600);
+    rig.store.upsert_message(&accepted).unwrap();
+    rig.events();
+    delete_remote(
+        rig.core.clone(),
+        None,
+        chat.clone(),
+        accepted.id.clone(),
+        accepted.clone(),
+        true,
+    )
+    .await;
+    let events = rig.events();
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        crate::bridge::BackendEvent::Error { message, .. } if message.contains("2 days and 12 hours")
+    )));
+}

@@ -260,11 +260,19 @@ pub(super) async fn join_call_link_task(
         whatsapp_rust::async_channel::bounded::<VoipVideoError>(8);
     let mut video_io: Option<Box<dyn VoipVideoIo>> = None;
     let mut video_state = VideoState::Off;
+    let deferred_camera = waiting_room && is_video;
     if is_video {
-        match open_call_video_async(core, &video, Some(video_failures.clone())).await {
+        let opened = if deferred_camera {
+            open_call_video_deferred_async(core, &video, Some(video_failures.clone())).await
+        } else {
+            open_call_video_async(core, &video, Some(video_failures.clone())).await
+        };
+        match opened {
             Ok(io) => {
                 video_io = Some(io);
-                video_state = VideoState::On(PeerVideo::On);
+                if !deferred_camera {
+                    video_state = VideoState::On(PeerVideo::On);
+                }
             }
             Err(message) => {
                 bridge.stop();
@@ -290,6 +298,21 @@ pub(super) async fn join_call_link_task(
     };
     match started {
         Ok(handle) => {
+            if deferred_camera
+                && let Some(io) = video_io.as_ref()
+            {
+                match io.restart_camera(core.settings().video_camera) {
+                    Ok(()) => video_state = VideoState::On(PeerVideo::On),
+                    Err(error) => {
+                        video_state = VideoState::Failed(PeerVideo::Off);
+                        toast(
+                            core,
+                            format!("{} Joined with voice instead.", error.message()),
+                            true,
+                        );
+                    }
+                }
+            }
             let (snapshot_chat, snapshot_title, participants) = snapshot_meta(core, &handle);
             let camera_on = video_io.is_some() && matches!(video_state, VideoState::On(_));
             let state = ActiveCallState {

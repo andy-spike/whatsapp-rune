@@ -21,9 +21,19 @@ pub(super) fn open_call_video(
     opener: &Arc<dyn VoipVideoOpener>,
     failures: Option<Sender<VoipVideoError>>,
 ) -> Result<Box<dyn VoipVideoIo>, String> {
+    open_call_video_with(core, opener, failures, false)
+}
+
+fn open_call_video_with(
+    core: &Core,
+    opener: &Arc<dyn VoipVideoOpener>,
+    failures: Option<Sender<VoipVideoError>>,
+    defer_camera: bool,
+) -> Result<Box<dyn VoipVideoIo>, String> {
     let request = VoipVideoRequest {
         camera: core.settings().video_camera,
         failures,
+        defer_camera,
     };
     opener.open(request).map_err(|error| {
         tracing::warn!(%error, "could not start call video");
@@ -39,6 +49,18 @@ pub(super) async fn open_call_video_async(
     let core = core.clone();
     let opener = opener.clone();
     tokio::task::spawn_blocking(move || open_call_video(&core, &opener, failures))
+        .await
+        .map_err(|_| "Couldn't start video capture.".to_owned())?
+}
+
+pub(super) async fn open_call_video_deferred_async(
+    core: &Arc<Core>,
+    opener: &Arc<dyn VoipVideoOpener>,
+    failures: Option<Sender<VoipVideoError>>,
+) -> Result<Box<dyn VoipVideoIo>, String> {
+    let core = core.clone();
+    let opener = opener.clone();
+    tokio::task::spawn_blocking(move || open_call_video_with(&core, &opener, failures, true))
         .await
         .map_err(|_| "Couldn't start video capture.".to_owned())?
 }

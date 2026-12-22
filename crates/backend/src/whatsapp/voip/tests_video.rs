@@ -541,6 +541,7 @@ fn ffmpeg_opener_reports_missing_camera_without_touching_devices() {
         .open(VoipVideoRequest {
             camera: Some("/dev/does-not-exist-rune".into()),
             failures: None,
+            defer_camera: false,
         })
         .err()
         .expect("missing camera");
@@ -557,4 +558,21 @@ fn video_prompt_sequence_advances_for_new_peer_requests() {
     assert_eq!(state.peer_request_token(), Some(first));
     let (next, _) = step_video(state, VideoEvent::PeerRequested(Some(second)));
     assert_eq!(next.peer_request_token(), Some(second));
+}
+
+#[test]
+fn deferred_camera_open_does_not_open_the_camera_until_after_admission() {
+    let opener = FfmpegVoipVideo::new();
+    let io = opener
+        .open(VoipVideoRequest {
+            camera: Some("/dev/does-not-exist-rune".into()),
+            failures: None,
+            defer_camera: true,
+        })
+        .expect("deferred open does not resolve the camera");
+    let error = io
+        .restart_camera(Some("/dev/does-not-exist-rune".into()))
+        .expect_err("camera is only resolved when later attached");
+    assert_eq!(error.message(), "No camera was found.");
+    io.stop();
 }

@@ -342,6 +342,7 @@ impl VideoSink for VoipVideoSink {
 pub struct VoipVideoRequest {
     pub camera: Option<String>,
     pub failures: Option<Sender<VoipVideoError>>,
+    pub defer_camera: bool,
 }
 
 pub trait VoipVideoIo: Send + Sync {
@@ -537,7 +538,11 @@ impl FfmpegVoipVideo {
 
 impl VoipVideoOpener for FfmpegVoipVideo {
     fn open(&self, request: VoipVideoRequest) -> Result<Box<dyn VoipVideoIo>, VoipVideoError> {
-        let camera = resolve_camera(request.camera)?;
+        let camera = if request.defer_camera {
+            None
+        } else {
+            Some(resolve_camera(request.camera)?)
+        };
         self.local_slot.clear();
         self.peer_slot.clear();
         let keyframe_requester: KeyframeRequesterSlot = Arc::new(Mutex::new(None));
@@ -579,7 +584,9 @@ impl VoipVideoOpener for FfmpegVoipVideo {
             local_slot: self.local_slot.clone(),
             peer_slot: self.peer_slot.clone(),
         };
-        if let Err(error) = io.start_camera(camera) {
+        if let Some(camera) = camera
+            && let Err(error) = io.start_camera(camera)
+        {
             io.stop();
             return Err(error);
         }

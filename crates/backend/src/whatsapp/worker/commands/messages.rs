@@ -30,6 +30,7 @@ impl Worker {
                 view_once,
                 hd,
                 gif_playback,
+                video_note,
             } => self.prepare_then_send(outgoing::attachment(
                 core,
                 client,
@@ -44,8 +45,60 @@ impl Worker {
                     view_once,
                     hd,
                     gif_playback,
+                    video_note,
                 },
             )),
+            UiCommand::ScheduleMessage {
+                chat,
+                text,
+                send_at,
+                reply_to,
+                reply_chat,
+                mentions,
+            } => {
+                self.tasks.spawn(actions::schedule_send(
+                    core,
+                    client,
+                    chat,
+                    text,
+                    send_at,
+                    reply_to,
+                    reply_chat,
+                    mentions,
+                ));
+            }
+            UiCommand::CancelScheduledMessage { chat, id } => {
+                self.tasks
+                    .spawn(actions::cancel_scheduled(core, client, chat, id));
+            }
+            UiCommand::LoadScheduledMessages => {
+                self.spawn_blocking_read(move || actions::emit_scheduled(&core, None));
+            }
+            UiCommand::SendAlbum {
+                chat,
+                items,
+                reply_to,
+                reply_chat,
+            } => {
+                let core = self.core.clone();
+                let client = self.client();
+                self.tasks.spawn(async move {
+                    let deliveries = outgoing::album(
+                        core.clone(),
+                        client.clone(),
+                        outgoing::AlbumRequest {
+                            chat,
+                            items,
+                            reply_to,
+                            reply_chat,
+                        },
+                    )
+                    .await;
+                    for delivery in deliveries {
+                        outgoing::deliver(core.clone(), client.clone(), delivery).await;
+                    }
+                });
+            }
             UiCommand::SendVoiceNote {
                 chat,
                 path,
@@ -67,6 +120,7 @@ impl Worker {
                     view_once: false,
                     hd: false,
                     gif_playback: false,
+                    video_note: false,
                 },
             )),
             UiCommand::RetrySend { chat, message_id } => {
@@ -139,6 +193,32 @@ impl Worker {
             } => {
                 let delivery = outgoing::contact_card(&core, &chat, display_name, phone);
                 self.send(delivery);
+            }
+            UiCommand::SendLocation {
+                chat,
+                latitude,
+                longitude,
+                name,
+                address,
+                reply_to,
+                reply_chat,
+            } => {
+                let delivery = outgoing::location(
+                    &core,
+                    outgoing::LocationRequest {
+                        chat,
+                        latitude,
+                        longitude,
+                        name,
+                        address,
+                        reply_to,
+                        reply_chat,
+                    },
+                );
+                self.send(delivery);
+            }
+            UiCommand::SaveDraft { chat, draft } => {
+                self.save_draft(core, chat, draft);
             }
             UiCommand::JoinGroupInvite {
                 chat,

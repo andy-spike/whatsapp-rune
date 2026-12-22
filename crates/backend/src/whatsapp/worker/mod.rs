@@ -6,7 +6,8 @@ use super::{actions, outgoing};
 use super::{core, errors, jid};
 use crate::bridge::{BackendEvent, OutgoingMediaKind, UiCommand, WorkerBridge};
 use crate::domain::{
-    AuthPrompt, ChatFilter, ChatId, ConnectionState, MessageCursor, MessageId, full_avatar_path,
+    AuthPrompt, ChatDraft, ChatFilter, ChatId, ConnectionState, MessageCursor, MessageId,
+    full_avatar_path,
 };
 use crate::storage::{ChatStore, StagedHistoryKey, StagedHistoryMeta};
 use std::collections::{HashMap, HashSet};
@@ -38,6 +39,7 @@ const PRIORITY_CONCURRENCY: usize = 4;
 const AVATAR_BATCH_LIMIT: usize = 80;
 
 mod commands;
+mod drafts;
 mod durability;
 mod events;
 mod identities;
@@ -51,6 +53,7 @@ mod tasks;
 pub(crate) use self::durability::recover_staged_chunks;
 pub(crate) use self::identities::learn_lid;
 
+use self::drafts::*;
 use self::durability::*;
 use self::events::*;
 use self::identities::*;
@@ -84,6 +87,7 @@ struct Worker {
     startup_housekeeping: Option<oneshot::Receiver<()>>,
     startup_reads: Option<oneshot::Receiver<()>>,
     voip: VoipManager,
+    draft_writes: DraftWrites,
 }
 
 fn startup_housekeeping(core: &Core) {
@@ -112,6 +116,21 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     core.load_chats(ChatFilter::All);
     actions::load_contacts(&core);
     core.emit_labels();
+    if let Some(drafts) = core.checked(core.store.list_drafts())
+        && !drafts.is_empty()
+    {
+        core.emit(BackendEvent::DraftsLoaded(drafts));
+    }
+    if let Some(scheduled) = core.checked(core.store.list_scheduled_messages(None))
+        && !scheduled.is_empty()
+    {
+        core.emit(BackendEvent::ScheduledMessagesLoaded(scheduled));
+    }
+    if let Some(themes) = core.checked(core.store.list_chat_themes())
+        && !themes.is_empty()
+    {
+        core.emit(BackendEvent::ChatThemesLoaded(themes));
+    }
 
     let (signals, mut signal_rx) = mpsc::unbounded_channel();
     let mut worker = Worker {
@@ -138,6 +157,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         startup_housekeeping: None,
         startup_reads: None,
         voip: VoipManager::with_audio(config.voip_audio),
+        draft_writes: DraftWrites::default(),
     };
     let (housekeeping_done, housekeeping_rx) = oneshot::channel();
     let (reads_done, reads_rx) = oneshot::channel();
@@ -176,6 +196,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     if let Some(done) = worker.startup_reads.take() {
         let _ = done.await;
     }
+    flush_drafts(&worker.core, &worker.draft_writes);
     worker.end_session(true).await;
 }
 

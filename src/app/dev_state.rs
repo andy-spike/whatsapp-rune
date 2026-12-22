@@ -58,6 +58,20 @@ pub fn restore_dev_state(s: &mut AppUiState, bytes: Vec<u8>) {
         .into_iter()
         .map(|(k, v)| (ChatId::new(k), v))
         .collect();
+    s.composer.draft_entries = s
+        .composer
+        .drafts
+        .iter()
+        .map(|(chat, text)| {
+            (
+                chat.clone(),
+                crate::domain::ChatDraft {
+                    text: text.clone(),
+                    ..crate::domain::ChatDraft::default()
+                },
+            )
+        })
+        .collect();
     s.composer.composer_draft = rune::TextEdit::new(snapshot.composer_draft);
     if snapshot.info_drawer_open {
         let _ = s.chat.info_drawer.step(InfoDrawerEvent::Open);

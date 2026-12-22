@@ -417,6 +417,7 @@ pub fn placeholder(chat: &ChatId, id: &str) -> MessageItem {
         kept: false,
         ephemeral_expiration: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     }
 }
 

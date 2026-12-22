@@ -213,3 +213,63 @@ pub async fn set_chat_label(
         }
     }
 }
+
+pub async fn set_message_label(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    message_id: MessageId,
+    label_id: String,
+    labeled: bool,
+) {
+    let chat = core.resolve_merged(&chat);
+    let Some(client) = client else {
+        core.error(
+            Some(chat),
+            errors::friendly_action_error(
+                "Couldn't update the label. Try again.",
+                NOT_CONNECTED,
+            ),
+        );
+        return;
+    };
+    let Ok(address) = jid_of(chat.as_str()) else {
+        core.error(Some(chat), "Could not update the label: Invalid chat address");
+        return;
+    };
+    let Ok(wire_id) = whatsapp_rust::MessageId::new(message_id.as_str()) else {
+        core.error(Some(chat), "Could not update the label: Invalid message");
+        return;
+    };
+    let result = if labeled {
+        client
+            .labels()
+            .add_message_label(&label_id, &address, &wire_id)
+            .await
+    } else {
+        client
+            .labels()
+            .remove_message_label(&label_id, &address, &wire_id)
+            .await
+    };
+    match result {
+        Ok(()) => {
+            if core
+                .checked(core.store.set_message_label(&chat, &message_id, &label_id, labeled))
+                == Some(true)
+            {
+                core.emit_message(&chat, &message_id);
+            }
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "could not update message label");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(
+                    "Couldn't update the label. Try again.",
+                    &error.to_string(),
+                ),
+            );
+        }
+    }
+}

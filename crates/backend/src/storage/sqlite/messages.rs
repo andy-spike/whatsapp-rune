@@ -149,6 +149,7 @@ pub(super) fn get_messages_by_ids(
             message_from_row,
         )?;
         attach_reactions(&conn, &mut messages)?;
+        super::labels::attach_message_labels(&conn, &mut messages)?;
         for message in messages {
             out.insert(message.id.clone(), message);
         }
@@ -227,6 +228,10 @@ pub(super) fn delete_message(
         )?;
         tx.execute(
             "DELETE FROM message_receipts WHERE chat_id = ?1 AND message_id = ?2",
+            [&chat.0, &id.0],
+        )?;
+        tx.execute(
+            "DELETE FROM message_labels WHERE chat_id = ?1 AND message_id = ?2",
             [&chat.0, &id.0],
         )?;
         let changed = tx.execute(

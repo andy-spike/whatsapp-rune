@@ -37,6 +37,7 @@ fn cross_chat_reply_sets_remote_jid_and_stages_origin_chat() {
         kept: false,
         ephemeral_expiration: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     };
     store.upsert_message(&original).unwrap();
     core.remember_wire_sender(&group, &original_id, &sender);
@@ -292,6 +293,7 @@ fn outgoing_media_wire_sets_gif_playback_and_image_thumbnail() {
         None,
         None,
         true,
+        false,
     );
     assert!(matches!(
         video_kind,

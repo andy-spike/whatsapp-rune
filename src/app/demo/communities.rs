@@ -126,6 +126,7 @@ pub fn comments(s: &mut AppUiState) {
         kept: false,
         ephemeral_expiration: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     };
     s.chat.messages.insert(chat_id.clone(), vec![post]);
     s.chat.has_more.insert(chat_id.clone(), false);

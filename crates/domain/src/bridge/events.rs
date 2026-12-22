@@ -1,10 +1,11 @@
 use crate::domain::{
     ActiveCallState, AppSettings, AuthPrompt, CallRecord, ChannelPost, ChannelSummary, ChatFilter,
-    ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary,
-    ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaMeta,
-    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, OwnProfile,
-    PresenceState, PrivacySettings, ReceiptState, SearchHit, StatusAuthorGroup, StickerEntry,
-    UserId,
+    ChatId, ChatLabel, ChatSummary, ChatThemeEntry, CommentItem, CommunitySubgroup, CommunitySummary,
+    ConnectionState, ContactInfo, DraftEntry, GroupInfo, GroupJoinRequest, IncomingCallAlert,
+    MediaMeta, MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload,
+    OwnProfile, PresenceState, PrivacySettings, ReceiptState, ScheduledMessageItem, SearchHit,
+    StatusAuthorGroup,
+    StickerEntry, UserId,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +90,13 @@ pub enum BackendEvent {
     StickersLoaded(Vec<StickerEntry>),
     StatusesLoaded(Vec<StatusAuthorGroup>),
     LabelsLoaded(Vec<ChatLabel>),
+    DraftsLoaded(Vec<DraftEntry>),
+    ChatThemesLoaded(Vec<ChatThemeEntry>),
+    ChatThemeUpdated {
+        chat: ChatId,
+        theme: Option<crate::domain::ChatTheme>,
+    },
+    ScheduledMessagesLoaded(Vec<ScheduledMessageItem>),
     ContactsLoaded(Vec<ContactInfo>),
     PresenceChanged {
         chat: ChatId,

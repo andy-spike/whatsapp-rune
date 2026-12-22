@@ -153,6 +153,50 @@ pub fn handle_app_state_event(core: &Core, event: &Event) {
                 core.refresh_chat(&chat);
             }
         }
+        Event::MessageLabelAssociationUpdate(update) => {
+            let chat = chat_id(core, &update.chat_jid);
+            let id = MessageId::new(update.message_id.as_str());
+            if core
+                .checked(core.store.set_message_label(
+                    &chat,
+                    &id,
+                    &update.label_id,
+                    update.action.labeled.unwrap_or(false),
+                ))
+                == Some(true)
+            {
+                core.emit_message(&chat, &id);
+            }
+        }
+        Event::ChatThemeUpdate(update) => {
+            let chat = chat_id(core, &update.chat);
+            let timestamp_ms = update
+                .setting_timestamp_ms
+                .unwrap_or_else(|| update.timestamp.as_secs().saturating_mul(1000));
+            if update.clear_theme || update.theme.is_none() {
+                if update.setting_timestamp_ms.is_none() && !update.clear_theme {
+                    return;
+                }
+                if update.clear_theme
+                    && core
+                        .checked(core.store.clear_chat_theme(&chat, timestamp_ms))
+                        .is_some()
+                {
+                    core.emit(BackendEvent::ChatThemeUpdated { chat, theme: None });
+                }
+            } else if let Some(theme) = &update.theme {
+                let converted = actions::convert_wire_theme(theme, timestamp_ms);
+                if core
+                    .checked(core.store.set_chat_theme(&chat, &converted))
+                    .is_some()
+                {
+                    core.emit(BackendEvent::ChatThemeUpdated {
+                        chat,
+                        theme: Some(converted),
+                    });
+                }
+            }
+        }
         Event::MarkChatAsReadUpdate(update) => {
             let chat = core.resolve_merged(&chat_id(core, &update.jid));
             let read = update.action.read.unwrap_or(true);

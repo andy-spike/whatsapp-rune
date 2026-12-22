@@ -123,10 +123,14 @@ pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
         tx.execute_batch(
             "DELETE FROM message_reactions;
              DELETE FROM message_receipts;
+             DELETE FROM message_labels;
              DELETE FROM message_secrets;
              DELETE FROM messages;
              DELETE FROM messages_fts;
              DELETE FROM chat_labels;
+             DELETE FROM drafts;
+             DELETE FROM scheduled_messages;
+             DELETE FROM chat_themes;
              DELETE FROM chats;
              DELETE FROM labels;
              DELETE FROM contacts;

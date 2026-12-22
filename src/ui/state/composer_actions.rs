@@ -2,8 +2,20 @@ use super::*;
 
 impl AppUiState {
     pub fn composer_step(&mut self, event: ComposerEvent) -> bool {
+        let synced = matches!(
+            event,
+            ComposerEvent::SetReply(_)
+                | ComposerEvent::ClearReply
+                | ComposerEvent::MentionPicked { .. }
+                | ComposerEvent::EndEdit
+                | ComposerEvent::CancelEdit
+        );
         let effect = self.composer.step(event);
-        self.apply_effect(effect)
+        let changed = self.apply_effect(effect);
+        if synced {
+            self.sync_active_draft();
+        }
+        changed
     }
 
     pub fn open_reaction_picker(&mut self, chat: ChatId, message_id: MessageId) {
@@ -113,6 +125,7 @@ impl AppUiState {
         }
         self.select_chat(target_chat);
         self.composer.set_reply(quote);
+        self.sync_active_draft();
         self.request_focus_composer();
         true
     }
@@ -157,6 +170,7 @@ impl AppUiState {
             hd: false,
             send_as_document: false,
             gif_playback,
+            video_note: false,
         });
         if self.composer.pending_attachments.len() == 1 {
             self.composer_step(ComposerEvent::AttachmentForceSelect(0));
@@ -222,6 +236,21 @@ impl AppUiState {
     pub fn toggle_attachment_document(&mut self, index: usize) {
         if let Some(attachment) = self.composer.pending_attachments.get_mut(index) {
             attachment.send_as_document = !attachment.send_as_document;
+            if attachment.send_as_document {
+                attachment.video_note = false;
+            }
+        }
+    }
+
+    pub fn toggle_attachment_video_note(&mut self, index: usize) {
+        if let Some(attachment) = self.composer.pending_attachments.get_mut(index)
+            && attachment.kind == OutgoingMediaKind::Video
+            && !attachment.send_as_document
+        {
+            attachment.video_note = !attachment.video_note;
+            if attachment.video_note {
+                attachment.view_once = false;
+            }
         }
     }
 
@@ -257,21 +286,4 @@ impl AppUiState {
         });
     }
 
-    pub(crate) fn append_to_active_draft(&mut self, extra: String) {
-        if extra.is_empty() {
-            return;
-        }
-        match &mut self.composer.mode {
-            ComposerMode::Editing { stashed_draft, .. } => {
-                *stashed_draft = merge_draft_strings(std::mem::take(stashed_draft), extra);
-            }
-            _ => {
-                let combined = merge_draft_strings(
-                    std::mem::take(&mut self.composer.composer_draft.text),
-                    extra,
-                );
-                self.composer.composer_draft = TextEdit::new(combined);
-            }
-        }
-    }
 }

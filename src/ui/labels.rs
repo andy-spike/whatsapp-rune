@@ -2,12 +2,12 @@ use rune::{Color, Cursor, El, TextEdit, col, el, icon, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
-use crate::domain::{ChatId, make_chat_lock_passcode, verify_chat_lock_passcode};
+use crate::domain::{ChatId, MessageId, make_chat_lock_passcode, verify_chat_lock_passcode};
 use crate::theme::WhatsAppTheme;
 use crate::ui::settings;
 use crate::ui::state::{
     AppUiState, ChatLabelsDialogState, LabelEditorTarget, LockAccessEvent, ManageLabelsEvent,
-    PasscodeDialogMode, PasscodeDialogState,
+    MessageLabelsDialogState, PasscodeDialogMode, PasscodeDialogState,
 };
 use crate::ui::typo;
 
@@ -74,6 +74,17 @@ pub fn open_chat_labels(s: &mut AppUiState, chat: ChatId) {
 
 pub fn close_chat_labels(s: &mut AppUiState) {
     s.labels.chat_labels_dialog.close();
+}
+
+pub fn open_message_labels(s: &mut AppUiState, chat: ChatId, message_id: MessageId) {
+    s.labels
+        .message_labels_dialog
+        .open(MessageLabelsDialogState { chat, message_id });
+    s.dispatch(UiCommand::LoadLabels);
+}
+
+pub fn close_message_labels(s: &mut AppUiState) {
+    s.labels.message_labels_dialog.close();
 }
 
 pub fn open_passcode_dialog(s: &mut AppUiState) {
@@ -165,6 +176,7 @@ fn save_passcode_dialog(s: &mut AppUiState) {
 pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     manage_labels_overlay(s, t, layer);
     chat_labels_overlay(s, t, layer);
+    message_labels_overlay(s, t, layer);
     passcode_overlay(s, t, layer);
 }
 
@@ -499,6 +511,103 @@ fn chat_labels_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         .child(content)
         .footer(footer)
         .on_close(close_chat_labels)
+        .build(k, layer);
+}
+
+fn message_labels_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(dialog) = s.labels.message_labels_dialog.state() else {
+        return;
+    };
+    let k = &t.kit;
+    let chat = dialog.chat.clone();
+    let message_id = dialog.message_id.clone();
+    let mut list = col().key("message-labels-list").w_full().gap(2.0);
+    if s.labels.items.is_empty() {
+        list = list.child(
+            text("No labels yet. Create one from a chat's menu.")
+                .font(typo::UI)
+                .color(t.text_secondary)
+                .wrap(),
+        );
+    }
+    for label in &s.labels.items {
+        let label_id = label.id.clone();
+        let chat_row = chat.clone();
+        let message_row = message_id.clone();
+        let checked = s
+            .message(&chat, &message_id)
+            .is_some_and(|message| message.label_ids.contains(&label.id));
+        let label_row = row()
+            .key(format!("message-label-row-{}", label.id))
+            .role("checkbox")
+            .label(label.name.clone())
+            .checked(checked)
+            .focusable(true)
+            .press_on_return()
+            .press_on_down()
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .h(42.0)
+            .px(8.0)
+            .gap(10.0)
+            .center_y()
+            .radius(8.0)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .on_press(move |s: &mut AppUiState| {
+                let currently = s
+                    .message(&chat_row, &message_row)
+                    .is_some_and(|message| message.label_ids.contains(&label_id));
+                let labeled = !currently;
+                if let Some(message) = s.message_mut(&chat_row, &message_row) {
+                    if labeled {
+                        if !message.label_ids.contains(&label_id) {
+                            message.label_ids.push(label_id.clone());
+                        }
+                    } else {
+                        message.label_ids.retain(|id| id != &label_id);
+                    }
+                }
+                s.dispatch(UiCommand::SetMessageLabel {
+                    chat: chat_row.clone(),
+                    message_id: message_row.clone(),
+                    label_id: label_id.clone(),
+                    labeled,
+                });
+            })
+            .child(
+                el().size(10.0, 10.0)
+                    .radius(5.0)
+                    .fill(label_color(t, label.color)),
+            )
+            .child(
+                text(label.name.clone())
+                    .font(typo::UI)
+                    .color(t.text)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(check_mark(checked, t));
+        list = list.child(label_row);
+    }
+    let footer = row().w_full().gap(8.0).child(el().grow(1.0)).child(
+        el().key("message-labels-close").child(
+            Button::new("Done")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close_message_labels)
+                .build(k),
+        ),
+    );
+    Dialog::new("message-labels", "Labels on this message")
+        .open(true)
+        .width(360.0)
+        .fit()
+        .body_padded(true)
+        .child(col().key("message-labels-content").w_full().gap(8.0).child(list))
+        .footer(footer)
+        .on_close(close_message_labels)
         .build(k, layer);
 }
 

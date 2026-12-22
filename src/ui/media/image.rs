@@ -297,6 +297,89 @@ pub(crate) fn album_tile(
     scale: f32,
     size: f32,
 ) -> El {
+    if let MessageKind::Video {
+        media,
+        caption,
+        duration_secs,
+        ..
+    } = &msg.kind
+    {
+        let ready = ready_path(s, media).cloned();
+        let poster = super::video::video_poster_source(s, media);
+        let image = poster
+            .as_ref()
+            .and_then(|p| load_image_scaled(s, p, size, scale));
+        let mut tile = el()
+            .key(format!("album-video/{}", msg.id))
+            .size(size, size)
+            .radius(FRAME_RADIUS)
+            .clip_rounded(FRAME_RADIUS)
+            .center()
+            .fill(Color::BLACK.alpha(0.55))
+            .border(1.0, t.bubble_border);
+        match &image {
+            Some(img) => tile = tile.child(photo_layer(img, SurfaceFit::Fill)),
+            None => {
+                tile = tile.child(icon(&VIDEO_ICON, 28.0).color(t.text_secondary.alpha(0.65)));
+            }
+        }
+        let overlay = status_overlay(s, msg, t, media, image.is_some(), false);
+        if let Some(overlay) = overlay {
+            if image.is_some() {
+                tile = tile.child(
+                    el().absolute(0.0, 0.0)
+                        .w_full()
+                        .h_full()
+                        .fill(Color::BLACK.alpha(0.28)),
+                );
+            }
+            tile = tile.child(overlay);
+        } else {
+            tile = tile.child(
+                el().size(30.0, 30.0)
+                    .radius(15.0)
+                    .center()
+                    .fill(Color::BLACK.alpha(0.55))
+                    .child(icon(&PLAY_ICON, 16.0).color(Color::WHITE).ml(1.5)),
+            );
+        }
+        if let Some(secs) = duration_secs
+            && ready.is_some()
+        {
+            tile = tile.child(
+                el().pin(None, None, Some(5.0), Some(5.0))
+                    .px(5.0)
+                    .h(17.0)
+                    .radius(8.5)
+                    .center()
+                    .fill(Color::BLACK.alpha(0.6))
+                    .child(
+                        text(format_duration(*secs))
+                            .font(BADGE)
+                            .color(Color::WHITE),
+                    ),
+            );
+        }
+        if let Some(path) = ready {
+            let open = super::video::open_video_lightbox_action(msg, path);
+            let _ = caption;
+            tile = tile
+                .role("button")
+                .label("Open video")
+                .cursor(Cursor::Pointer)
+                .on_press(open);
+        } else if matches!(
+            media.status,
+            MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable
+        ) {
+            tile = tile
+                .role("button")
+                .label("Download video")
+                .cursor(Cursor::Pointer)
+                .on_press(download(msg));
+        }
+        return tile;
+    }
     let MessageKind::Image { media, caption } = &msg.kind else {
         return el().size(size, size);
     };

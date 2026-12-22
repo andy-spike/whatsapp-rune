@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod clipboard;
+pub mod location;
 pub mod notify;
 pub mod paths;
 pub mod tray;

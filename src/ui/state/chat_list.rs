@@ -393,27 +393,36 @@ impl AppUiState {
                 .active_chat
                 .step(ActiveChatEvent::Open(into_id.clone()));
             self.apply_effect(effect);
-            let extra = [
-                self.composer.drafts.remove(&from),
-                self.composer.drafts.remove(&into_id),
-            ]
-            .into_iter()
-            .flatten()
-            .fold(String::new(), merge_draft_strings);
-            self.append_to_active_draft(extra);
-        } else if self.chat.active_chat.id() == Some(&into_id) {
-            if let Some(from_draft) = self.composer.drafts.remove(&from) {
-                self.append_to_active_draft(from_draft);
+        }
+        let _ = self.merge_local_drafts(&from, &into_id);
+        if self.chat.active_chat.id() == Some(&into_id) {
+            let draft = self.composer.draft_entries.get(&into_id).cloned();
+            self.composer.composer_draft = TextEdit::new(
+                draft
+                    .as_ref()
+                    .map(|draft| draft.text.clone())
+                    .unwrap_or_default(),
+            );
+            if let Some(reply) = draft.as_ref().and_then(|draft| draft.reply.clone()) {
+                self.composer.mode = ComposerMode::Reply(reply);
             }
-        } else if let Some(from_draft) = self.composer.drafts.remove(&from)
-            && !from_draft.is_empty()
-        {
-            let existing = self.composer.drafts.remove(&into_id).unwrap_or_default();
-            let combined = merge_draft_strings(existing, from_draft);
-            if !combined.is_empty() {
-                self.composer.drafts.insert(into_id.clone(), combined);
+            if let Some(draft) = draft {
+                self.composer.composer_mentions = draft
+                    .mentions
+                    .into_iter()
+                    .map(|mention| (mention.label, mention.token, mention.mention))
+                    .collect();
             }
         }
+        let merged_draft = self.composer.draft_entries.get(&into_id).cloned();
+        self.dispatch(UiCommand::SaveDraft {
+            chat: from.clone(),
+            draft: None,
+        });
+        self.dispatch(UiCommand::SaveDraft {
+            chat: into_id.clone(),
+            draft: merged_draft,
+        });
 
         if let Some(presence) = self.contacts.presences.remove(&from) {
             self.contacts
@@ -573,6 +582,7 @@ impl AppUiState {
         self.chat.fetching_remote_history.remove(&chat_id);
         self.chat.remote_history_exhausted.remove(&chat_id);
         self.composer.drafts.remove(&chat_id);
+        self.composer.draft_entries.remove(&chat_id);
         self.groups.group_info.remove(&chat_id);
         self.groups.group_invite_links.remove(&chat_id);
         self.groups.group_join_requests.remove(&chat_id);

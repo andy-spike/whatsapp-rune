@@ -109,6 +109,7 @@ async fn clear_chat_keeps_row_and_respects_starred_policy() {
         kept: false,
         ephemeral_expiration: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     };
     rig.store
         .upsert_messages(&[make("keep", now - 20, true), make("plain", now - 10, false)])

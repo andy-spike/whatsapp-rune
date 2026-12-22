@@ -61,6 +61,7 @@ pub(super) fn message(id: &str, ts: i64, kind: MessageKind) -> MessageItem {
         kept: false,
         ephemeral_expiration: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     }
 }
 

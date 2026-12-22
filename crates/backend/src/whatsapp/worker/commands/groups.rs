@@ -33,6 +33,25 @@ impl Worker {
             UiCommand::DeleteLabel { id } => {
                 self.tasks.spawn(actions::delete_label(core, client, id));
             }
+            UiCommand::SetChatTheme { chat, theme } => {
+                self.tasks
+                    .spawn(actions::set_chat_theme(core, client, chat, theme));
+            }
+            UiCommand::SetMessageLabel {
+                chat,
+                message_id,
+                label_id,
+                labeled,
+            } => {
+                self.tasks.spawn(actions::set_message_label(
+                    core,
+                    client,
+                    chat,
+                    message_id,
+                    label_id,
+                    labeled,
+                ));
+            }
             UiCommand::SetChatLabel {
                 chat,
                 label_id,

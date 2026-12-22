@@ -38,7 +38,7 @@ fn toggle_video_action(
     }
 }
 
-fn open_video_lightbox_action(
+pub(super) fn open_video_lightbox_action(
     msg: &MessageItem,
     path: PathBuf,
 ) -> impl Fn(&mut AppUiState) + 'static {
@@ -53,7 +53,7 @@ fn external_video_action(path: PathBuf) -> impl Fn(&mut AppUiState) + 'static {
     move |s: &mut AppUiState| open_external(s, &path)
 }
 
-fn video_poster_source(s: &AppUiState, media: &MediaMeta) -> Option<PathBuf> {
+pub(super) fn video_poster_source(s: &AppUiState, media: &MediaMeta) -> Option<PathBuf> {
     if let Some(thumbnail) = media.thumbnail_path.as_ref() {
         return Some(thumbnail.clone());
     }

@@ -414,6 +414,32 @@ impl AppUiState {
                 }
                 changed || viewer_changed
             }
+            BackendEvent::DraftsLoaded(entries) => self.apply_drafts_loaded(entries),
+            BackendEvent::ScheduledMessagesLoaded(items) => {
+                let changed = self.scheduled.items != items;
+                self.scheduled.items = items;
+                changed
+            }
+            BackendEvent::ChatThemesLoaded(entries) => {
+                let next: HashMap<ChatId, ChatTheme> = entries
+                    .into_iter()
+                    .map(|entry| (entry.chat_id, entry.theme))
+                    .collect();
+                let changed = self.chat_themes != next;
+                self.chat_themes = next;
+                changed
+            }
+            BackendEvent::ChatThemeUpdated { chat, theme } => match theme {
+                Some(theme) => {
+                    if self.chat_themes.get(&chat) == Some(&theme) {
+                        false
+                    } else {
+                        self.chat_themes.insert(chat, theme);
+                        true
+                    }
+                }
+                None => self.chat_themes.remove(&chat).is_some(),
+            },
             BackendEvent::LabelsLoaded(labels) => {
                 let changed = self.labels.items != labels;
                 self.labels.items = labels;

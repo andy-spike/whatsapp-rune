@@ -351,6 +351,7 @@ mod tests {
             caption: Some("surf clip".into()),
             duration_secs: Some(2),
             gif_playback: false,
+            ptv: false,
         };
         let gif = MessageKind::Video {
             media: MediaMeta {
@@ -360,6 +361,7 @@ mod tests {
             caption: Some("party gif".into()),
             duration_secs: None,
             gif_playback: true,
+            ptv: false,
         };
         let mut gif_msg = text("gif", 250, "party");
         gif_msg.kind = gif;
@@ -504,6 +506,7 @@ mod tests {
             caption: None,
             duration_secs: None,
             gif_playback: false,
+            ptv: false,
         };
         let mut video_gif_playback = text("vid-play", 300, "");
         video_gif_playback.kind = MessageKind::Video {
@@ -514,6 +517,7 @@ mod tests {
             caption: None,
             duration_secs: None,
             gif_playback: true,
+            ptv: false,
         };
         let mut photo = text("photo", 400, "");
         photo.kind = MessageKind::Image {
@@ -532,6 +536,7 @@ mod tests {
             caption: None,
             duration_secs: None,
             gif_playback: false,
+            ptv: false,
         };
         let domain = text("domain", 600, "look at github.com/org/repo");
         let mut preview = text("preview", 700, "no url in body");

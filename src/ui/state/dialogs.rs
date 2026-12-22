@@ -106,6 +106,7 @@ impl AppUiState {
     pub fn has_blocking_modal(&self) -> bool {
         self.labels.manage.is_open()
             || self.labels.chat_labels_dialog.is_some()
+            || self.labels.message_labels_dialog.is_some()
             || self.labels.passcode_dialog.is_some()
             || self.settings_ui.is_open()
             || self.profile.panel.is_open()
@@ -127,6 +128,9 @@ impl AppUiState {
             || self.composer.create_poll_dialog.is_some()
             || self.composer.create_event_dialog.is_some()
             || self.composer.create_contact_dialog.is_some()
+            || self.composer.create_location_dialog.is_some()
+            || self.scheduled.schedule_dialog.is_some()
+            || self.scheduled.list_dialog.is_some()
             || self.groups.create_group_dialog.is_some()
             || self.groups.join_group_dialog.is_some()
             || self.communities.create_community_dialog.is_some()

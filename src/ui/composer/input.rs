@@ -3,15 +3,18 @@ use rune_kit::{IconButton, IconButtonVariant, Placement, Popover, TextArea, glyp
 
 use crate::theme::WhatsAppTheme;
 use crate::ui::chat::TIMELINE_KEY;
-use crate::ui::format::{ATTACH_ICON, EMOJI_ICON, PERSON_ICON, SEND_ICON};
-use crate::ui::rich_cards::{POLL_ICON, open_contact_dialog, open_event_dialog, open_poll_dialog};
+use crate::ui::format::{ATTACH_ICON, EMOJI_ICON, PERSON_ICON, SEND_ICON, VIDEO_ICON};
+use crate::ui::rich_cards::{
+    LOCATION_ICON, POLL_ICON, open_contact_dialog, open_event_dialog, open_location_dialog,
+    open_poll_dialog, open_schedule_dialog,
+};
 use crate::ui::state::{AppUiState, AudioEvent, ComposerEvent};
 use crate::ui::typo;
 use crate::ui::widgets::icon_disc;
 
 use super::actions::{
-    cancel_banner, handle_composer_paste, note_draft_changed, open_attach_dialog, submit_and_focus,
-    wrap_composer_selection,
+    cancel_banner, handle_composer_paste, note_draft_changed, open_attach_dialog,
+    open_video_note_dialog, submit_and_focus, wrap_composer_selection,
 };
 use super::mentions::mention_key;
 use super::pickers::composer_picker;
@@ -20,6 +23,7 @@ use super::{
 };
 
 const SEND_TO_MIC_COOLDOWN_SECS: f64 = 0.65;
+pub const SCHEDULE_BUTTON_KEY: &str = "composer/schedule";
 
 pub(super) fn input_row(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
     row()
@@ -117,6 +121,35 @@ fn attach_menu(_s: &AppUiState, t: &WhatsAppTheme) -> El {
             &PERSON_ICON,
             open_contact_dialog,
         ))
+        .child(attach_menu_item(
+            t,
+            "composer/attach-location",
+            "Location",
+            &LOCATION_ICON,
+            open_location_dialog,
+        ))
+        .child(
+            el().key("composer/attach-video-note")
+                .w_full()
+                .h(34.0)
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(6.0)
+                .role("button")
+                .label("Video note")
+                .focusable(true)
+                .press_on_return()
+                .cursor(rune::Cursor::Pointer)
+                .hover(t.tok.hover)
+                .press(t.tok.press)
+                .on_press(|s: &mut AppUiState, tx: &mut Tx| {
+                    s.composer_step(ComposerEvent::CloseAttachMenu);
+                    open_video_note_dialog(s, tx);
+                })
+                .child(icon(&VIDEO_ICON, 16.0).color(t.text_secondary))
+                .child(text("Video note").font(typo::UI).color(t.text).grow(1.0)),
+        )
 }
 
 fn attach_control(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) -> El {
@@ -269,11 +302,23 @@ fn send_or_mic_action(s: &AppUiState, t: &WhatsAppTheme) -> El {
         } else {
             "Send"
         };
-        icon_disc(SEND_BUTTON_KEY, 40.0, label, &SEND_ICON, 20.0, t.on_accent)
+        let send = icon_disc(SEND_BUTTON_KEY, 40.0, label, &SEND_ICON, 20.0, t.on_accent)
             .fill(t.accent)
             .hover(t.accent.alpha(0.88))
             .press_scale(0.94)
-            .on_press(submit_and_focus)
+            .on_press(submit_and_focus);
+        let schedule = (!s.composer.is_editing()
+            && s.composer.pending_attachments.is_empty())
+        .then(|| {
+            IconButton::new(&glyphs::CLOCK)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Schedule send")
+                .help("Schedule send")
+                .on_press(open_schedule_dialog)
+                .build(&t.kit)
+                .key(SCHEDULE_BUTTON_KEY)
+        });
+        row().items_center().child(send).children(schedule)
     } else {
         IconButton::new(&glyphs::MIC)
             .variant(IconButtonVariant::GhostMuted)

@@ -499,6 +499,7 @@ pub fn sync_call_to_chat_message(core: &Core, record: &CallRecord, allow_create_
         kept: false,
         ephemeral_expiration: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     };
     let _ = core.insert_message_with_chat(item, None, false, |summary, saved| {
         if saved.timestamp >= summary.last_message_ts {

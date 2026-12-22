@@ -21,6 +21,11 @@ pub struct ChatLabelsDialogState {
     pub new_color: i32,
 }
 
+pub struct MessageLabelsDialogState {
+    pub chat: ChatId,
+    pub message_id: MessageId,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ManageLabelsPhase {
     #[default]
@@ -177,6 +182,7 @@ pub struct LabelsState {
     pub editor_target: LabelEditorTarget,
     pub label_editor_color: i32,
     pub chat_labels_dialog: DialogSlot<ChatLabelsDialogState>,
+    pub message_labels_dialog: DialogSlot<MessageLabelsDialogState>,
     pub lock_access: LockAccessPhase,
     pub lock_gate_input: TextEdit,
     pub passcode_dialog: DialogSlot<PasscodeDialogState>,
@@ -192,6 +198,7 @@ impl Default for LabelsState {
             editor_target: LabelEditorTarget::default(),
             label_editor_color: 0,
             chat_labels_dialog: DialogSlot::default(),
+            message_labels_dialog: DialogSlot::default(),
             lock_access: LockAccessPhase::default(),
             lock_gate_input: TextEdit::default(),
             passcode_dialog: DialogSlot::default(),

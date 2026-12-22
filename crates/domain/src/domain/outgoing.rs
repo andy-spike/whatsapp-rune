@@ -58,3 +58,12 @@ fn sniff(path: &Path) -> Option<OutgoingMediaKind> {
         None
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlbumItem {
+    pub path: std::path::PathBuf,
+    pub kind: OutgoingMediaKind,
+    pub caption: Option<String>,
+    pub hd: bool,
+    pub gif_playback: bool,
+}

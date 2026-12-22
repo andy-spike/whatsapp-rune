@@ -18,6 +18,7 @@ use super::{
 };
 
 const ATTACHMENT_TILE: f32 = 64.0;
+const ATTACHMENT_VIDEO_NOTE_KEY: &str = "composer/attachment-video-note";
 
 fn attachment_preview(
     s: &AppUiState,
@@ -272,6 +273,23 @@ pub(super) fn attachments_strip(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -
                 .shrink()
                 .truncate(),
         );
+        if item.kind == OutgoingMediaKind::Video
+            && !item.gif_playback
+            && !item.send_as_document
+        {
+            let video_note = item.video_note;
+            options = options.child(attachment_chip(
+                ATTACHMENT_VIDEO_NOTE_KEY,
+                if video_note {
+                    "Video note".to_owned()
+                } else {
+                    "Send as video note".to_owned()
+                },
+                video_note,
+                t,
+                move |s| s.toggle_attachment_video_note(index),
+            ));
+        }
         if matches!(
             item.kind,
             OutgoingMediaKind::Image | OutgoingMediaKind::Video

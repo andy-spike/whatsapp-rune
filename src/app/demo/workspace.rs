@@ -266,6 +266,66 @@ pub fn workspace(s: &mut AppUiState) {
         },
         Mention::everyone("all"),
     ];
+    m7.label_ids = vec!["launch".into()];
+    let m_location = msg(Msg {
+        id: "m_location",
+        from: ADA,
+        name: "Ada",
+        ago: 4 * 60,
+        kind: MessageKind::Location {
+            latitude: 4.711,
+            longitude: -74.0721,
+            name: Some("Botanical Garden".into()),
+            address: Some("Calle 63, Bogotá".into()),
+            live: false,
+            live_ended: false,
+            live_updated_at: None,
+            live_expires_at: None,
+        },
+    });
+    let m_live = msg(Msg {
+        id: "m_live",
+        from: BOB,
+        name: "Bob",
+        ago: 3 * 60,
+        kind: MessageKind::Location {
+            latitude: 4.6584,
+            longitude: -74.0937,
+            name: None,
+            address: None,
+            live: true,
+            live_ended: false,
+            live_updated_at: Some(now_ts() - 120),
+            live_expires_at: None,
+        },
+    });
+    s.labels.items = vec![
+        ChatLabel {
+            id: "launch".into(),
+            name: "Launch".into(),
+            color: 2,
+            order_index: 0,
+        },
+        ChatLabel {
+            id: "design".into(),
+            name: "Design".into(),
+            color: 6,
+            order_index: 1,
+        },
+    ];
+    s.composer.drafts.insert(
+        ChatId::new(ADA),
+        "Thanks! I'll review it tonight.".into(),
+    );
+    s.composer.draft_entries.insert(
+        ChatId::new(ADA),
+        ChatDraft {
+            text: "Thanks! I'll review it tonight.".into(),
+            reply: None,
+            mentions: Vec::new(),
+            updated_at: now_ts(),
+        },
+    );
     s.chat.messages.insert(
         ChatId::new(TEAM),
         vec![
@@ -278,6 +338,8 @@ pub fn workspace(s: &mut AppUiState) {
             video_call,
             m_sticker,
             m7,
+            m_location,
+            m_live,
             accepted_call,
             m8,
         ],

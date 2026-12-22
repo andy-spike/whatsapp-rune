@@ -256,6 +256,14 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
             })
             .icon(&glyphs::CHECK_SMALL),
         ));
+
+        let (c, i) = (chat.clone(), id.clone());
+        items.push(Some(
+            menu_action("Labels…", "ctx-message-labels", move |s| {
+                crate::ui::labels::open_message_labels(s, c.clone(), i.clone());
+            })
+            .icon(&LABELS),
+        ));
     }
 
     if let Some(body) = body.clone() {

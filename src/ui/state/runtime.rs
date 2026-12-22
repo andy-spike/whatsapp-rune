@@ -125,6 +125,8 @@ pub struct RuntimeState {
     pub window: WindowState,
     pub bridge: Option<AppBridge>,
     pub dispatched_commands: Vec<UiCommand>,
+    pub location_lookup: Option<std::sync::mpsc::Receiver<Result<Coordinates, String>>>,
+    pub waker: Option<Waker>,
 }
 
 impl Default for RuntimeState {
@@ -135,6 +137,8 @@ impl Default for RuntimeState {
             window: WindowState::default(),
             bridge: None,
             dispatched_commands: Vec::new(),
+            location_lookup: None,
+            waker: None,
         }
     }
 }

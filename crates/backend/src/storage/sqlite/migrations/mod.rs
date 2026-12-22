@@ -6,6 +6,8 @@ mod tests_early;
 #[cfg(test)]
 mod tests_late;
 #[cfg(test)]
+mod tests_late_composer;
+#[cfg(test)]
 mod tests_late_tail;
 
 use rusqlite::{Connection, Transaction};
@@ -48,6 +50,10 @@ pub(super) enum MigrationStep {
     StartupPartialIndexes,
     ActiveTimestampIndex,
     BackfillCallMessages,
+    Drafts,
+    MessageLabels,
+    ChatThemes,
+    ScheduledMessages,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -73,6 +79,10 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::StartupPartialIndexes,
     MigrationStep::ActiveTimestampIndex,
     MigrationStep::BackfillCallMessages,
+    MigrationStep::Drafts,
+    MigrationStep::MessageLabels,
+    MigrationStep::ChatThemes,
+    MigrationStep::ScheduledMessages,
 ];
 
 impl MigrationStep {
@@ -100,6 +110,10 @@ impl MigrationStep {
             Self::StartupPartialIndexes => 21,
             Self::ActiveTimestampIndex => 22,
             Self::BackfillCallMessages => 23,
+            Self::Drafts => 24,
+            Self::MessageLabels => 25,
+            Self::ChatThemes => 26,
+            Self::ScheduledMessages => 27,
         }
     }
 
@@ -129,6 +143,10 @@ impl MigrationStep {
             Self::StartupPartialIndexes => steps_late::migrate_v20_to_v21(tx),
             Self::ActiveTimestampIndex => steps_late::migrate_v21_to_v22(tx),
             Self::BackfillCallMessages => steps_late::migrate_v22_to_v23(tx),
+            Self::Drafts => steps_late::migrate_v23_to_v24_drafts(tx),
+            Self::MessageLabels => steps_late::migrate_v24_to_v25_message_labels(tx),
+            Self::ChatThemes => steps_late::migrate_v25_to_v26_chat_themes(tx),
+            Self::ScheduledMessages => steps_late::migrate_v26_to_v27_scheduled_messages(tx),
         }
     }
 }

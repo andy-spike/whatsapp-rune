@@ -6,14 +6,6 @@ pub(crate) fn remove_file_async(path: PathBuf) {
     });
 }
 
-pub(crate) fn merge_draft_strings(a: String, b: String) -> String {
-    match (a.is_empty(), b.is_empty()) {
-        (true, _) => b,
-        (_, true) => a,
-        (false, false) => format!("{a}\n{b}"),
-    }
-}
-
 pub(crate) fn upsert_chat_vec(chats: &mut Vec<ChatSummary>, chat: ChatSummary) {
     if let Some(existing) = chats.iter_mut().find(|c| c.id == chat.id) {
         let typing = std::mem::take(&mut existing.typing_users);

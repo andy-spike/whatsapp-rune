@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 23;
+pub(super) const SCHEMA_VERSION: u32 = 27;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -132,6 +132,41 @@ CREATE VIRTUAL TABLE messages_fts USING fts5 (
 CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
     DELETE FROM messages_fts WHERE rowid = old.row_id;
 END;
+
+CREATE TABLE drafts (
+    chat_id       TEXT PRIMARY KEY NOT NULL,
+    text          TEXT NOT NULL DEFAULT '',
+    reply_json    TEXT,
+    mentions_json TEXT,
+    updated_at    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE scheduled_messages (
+    id            TEXT PRIMARY KEY NOT NULL,
+    chat_id       TEXT NOT NULL,
+    preview       TEXT NOT NULL,
+    send_at       INTEGER NOT NULL,
+    reveal_key_id TEXT NOT NULL,
+    reveal_key    BLOB NOT NULL,
+    created_at    INTEGER NOT NULL
+);
+CREATE INDEX scheduled_messages_chat ON scheduled_messages (chat_id, send_at);
+CREATE INDEX scheduled_messages_reveal ON scheduled_messages (reveal_key_id);
+
+CREATE TABLE chat_themes (
+    chat_id      TEXT PRIMARY KEY NOT NULL,
+    theme_json   TEXT NOT NULL,
+    updated_ms   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE message_labels (
+    chat_id    TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    label_id   TEXT NOT NULL,
+    PRIMARY KEY (chat_id, message_id, label_id),
+    FOREIGN KEY (chat_id, message_id) REFERENCES messages (chat_id, id) ON DELETE CASCADE
+);
+CREATE INDEX message_labels_by_label ON message_labels (label_id);
 
 CREATE TABLE contacts (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);
 CREATE TABLE groups (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);

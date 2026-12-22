@@ -11,8 +11,9 @@ use crate::domain::{
     ChannelReactionCount, ChannelRole, ChannelSummary, ChatFilter, ChatId, ChatKind, ChatLabel,
     ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ContactInfo, EventRsvp,
     EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipant, GroupParticipantAction,
-    MUTED_FOREVER, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind, OwnProfile,
+    MUTED_FOREVER, MediaMeta, Mention, MediaStatus, MessageId, MessageItem, MessageKind, OwnProfile,
     PollOption, PollVote, PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings,
+    ScheduledMessageItem,
     Reaction, ReceiptState, STATUS_TTL_SECS, SearchMediaFilter, StatusAuthorGroup, StatusContent,
     StatusItem, UserId, full_avatar_path,
 };
@@ -49,6 +50,7 @@ mod calls;
 mod channel_ops;
 mod channel_publish;
 mod channels;
+mod chat_theme;
 mod chats;
 mod comments;
 mod communities;
@@ -64,6 +66,7 @@ mod polls;
 mod privacy;
 mod profile;
 mod safety;
+mod scheduled;
 mod status_actions;
 mod statuses;
 mod stickers;
@@ -72,6 +75,7 @@ pub use self::calls::*;
 pub use self::channel_ops::*;
 pub use self::channel_publish::*;
 pub use self::channels::*;
+pub use self::chat_theme::*;
 pub use self::chats::*;
 pub use self::comments::*;
 pub use self::communities::*;
@@ -87,6 +91,7 @@ pub use self::polls::*;
 pub use self::privacy::*;
 pub use self::profile::*;
 pub use self::safety::*;
+pub use self::scheduled::*;
 pub use self::status_actions::*;
 pub use self::statuses::*;
 pub use self::stickers::*;

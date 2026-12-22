@@ -313,6 +313,7 @@ pub(super) fn migrate_v22_to_v23(tx: &Transaction<'_>) -> Result<()> {
             kept: false,
             ephemeral_expiration: 0,
             link_preview: None,
+            label_ids: Vec::new(),
         };
         let kind_json = serde_json::to_string(&message.kind)?;
         let receipt_json = serde_json::to_string(&message.receipt)?;
@@ -396,6 +397,63 @@ pub(super) fn repair_stale_unread_after_outgoing(tx: &Transaction<'_>) -> Result
                  AND m.deleted = 0
                  AND m.timestamp > chats.last_message_ts
            );",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v23_to_v24_drafts(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS drafts (
+             chat_id       TEXT PRIMARY KEY NOT NULL,
+             text          TEXT NOT NULL DEFAULT '',
+             reply_json    TEXT,
+             mentions_json TEXT,
+             updated_at    INTEGER NOT NULL DEFAULT 0
+         );",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v24_to_v25_message_labels(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS message_labels (
+             chat_id    TEXT NOT NULL,
+             message_id TEXT NOT NULL,
+             label_id   TEXT NOT NULL,
+             PRIMARY KEY (chat_id, message_id, label_id),
+             FOREIGN KEY (chat_id, message_id) REFERENCES messages (chat_id, id) ON DELETE CASCADE
+         );
+         CREATE INDEX IF NOT EXISTS message_labels_by_label ON message_labels (label_id);",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v25_to_v26_chat_themes(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS chat_themes (
+             chat_id      TEXT PRIMARY KEY NOT NULL,
+             theme_json   TEXT NOT NULL,
+             updated_ms   INTEGER NOT NULL DEFAULT 0
+         );",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v26_to_v27_scheduled_messages(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS scheduled_messages (
+             id            TEXT PRIMARY KEY NOT NULL,
+             chat_id       TEXT NOT NULL,
+             preview       TEXT NOT NULL,
+             send_at       INTEGER NOT NULL,
+             reveal_key_id TEXT NOT NULL,
+             reveal_key    BLOB NOT NULL,
+             created_at    INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS scheduled_messages_chat
+             ON scheduled_messages (chat_id, send_at);
+         CREATE INDEX IF NOT EXISTS scheduled_messages_reveal
+             ON scheduled_messages (reveal_key_id);",
     )?;
     Ok(())
 }

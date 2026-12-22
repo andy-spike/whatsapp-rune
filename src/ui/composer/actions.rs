@@ -54,25 +54,58 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
             .take_reply()
             .map_or((None, None), |q| (Some(q.message_id), q.remote_jid));
         s.prepare_for_send(&chat);
-        for attachment in attachments {
-            let kind = if attachment.send_as_document {
-                OutgoingMediaKind::Document
-            } else {
-                attachment.kind
-            };
-            let caption = attachment.caption.trim();
-            let caption = (!caption.is_empty()).then(|| caption.to_owned());
-            s.dispatch(UiCommand::SendMedia {
-                chat: chat.clone(),
-                path: attachment.path,
-                kind,
-                caption,
+        let album = attachments.len() >= 2
+            && attachments.iter().all(|attachment| {
+                !attachment.send_as_document
+                    && !attachment.view_once
+                    && !attachment.gif_playback
+                    && matches!(
+                        attachment.kind,
+                        OutgoingMediaKind::Image | OutgoingMediaKind::Video
+                    )
+            });
+        if album {
+            let items = attachments
+                .into_iter()
+                .map(|attachment| {
+                    let caption = attachment.caption.trim();
+                    crate::domain::AlbumItem {
+                        path: attachment.path,
+                        kind: attachment.kind,
+                        caption: (!caption.is_empty()).then(|| caption.to_owned()),
+                        hd: attachment.hd,
+                        gif_playback: attachment.gif_playback,
+                    }
+                })
+                .collect();
+            s.dispatch(UiCommand::SendAlbum {
+                chat,
+                items,
                 reply_to: reply_to.take(),
                 reply_chat: reply_chat.take(),
-                view_once: attachment.view_once,
-                hd: attachment.hd,
-                gif_playback: attachment.gif_playback,
             });
+        } else {
+            for attachment in attachments {
+                let kind = if attachment.send_as_document {
+                    OutgoingMediaKind::Document
+                } else {
+                    attachment.kind
+                };
+                let caption = attachment.caption.trim();
+                let caption = (!caption.is_empty()).then(|| caption.to_owned());
+                s.dispatch(UiCommand::SendMedia {
+                    chat: chat.clone(),
+                    path: attachment.path,
+                    kind,
+                    caption,
+                    reply_to: reply_to.take(),
+                    reply_chat: reply_chat.take(),
+                    view_once: attachment.view_once,
+                    hd: attachment.hd,
+                    gif_playback: attachment.gif_playback,
+                    video_note: attachment.video_note,
+                });
+            }
         }
         false
     } else {
@@ -99,8 +132,8 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
         s.clear_scroll_bottom();
     }
     s.request_focus_composer();
-    if let Some(chat) = s.chat.active_chat.id() {
-        s.composer.drafts.remove(chat);
+    if !was_edit && let Some(chat) = s.chat.active_chat.id_cloned() {
+        s.clear_draft_after_send(&chat);
     }
     stop_typing(s);
     true
@@ -110,6 +143,9 @@ pub fn note_draft_changed(s: &mut AppUiState) {
     let Some(chat) = s.chat.active_chat.id_cloned() else {
         return;
     };
+    if s.composer.pending_attachments.is_empty() {
+        s.sync_active_draft();
+    }
     let empty = s.composer.composer_draft.text.trim().is_empty();
     if !empty {
         s.typing_draft_edited(chat, std::time::Instant::now());
@@ -139,6 +175,7 @@ pub fn cancel_banner(s: &mut AppUiState) -> bool {
         return true;
     }
     if s.composer.take_reply().is_some() {
+        s.sync_active_draft();
         s.request_focus_composer();
         return true;
     }
@@ -299,6 +336,7 @@ pub fn send_sticker(s: &mut AppUiState, entry: &StickerEntry) -> bool {
         view_once: false,
         hd: false,
         gif_playback: false,
+        video_note: false,
     });
     s.composer_step(ComposerEvent::CloseEmojiPicker);
     s.request_focus_composer();
@@ -401,6 +439,26 @@ pub(super) fn open_gif_dialog(_s: &AppUiState, tx: &mut Tx) {
         {
             s.composer_step(ComposerEvent::CloseEmojiPicker);
             s.request_focus_composer();
+        }
+    });
+}
+
+pub(super) fn open_video_note_dialog(_s: &AppUiState, tx: &mut Tx) {
+    let mut options = FileDialogOptions::new()
+        .filter("Videos", &["mp4", "mov", "mkv", "webm"])
+        .filter("All files", &["*"]);
+    options.title = "Choose a video for a video note".into();
+    tx.open_file(options, |s: &mut AppUiState, result, _tx| {
+        if let Ok(Some(path)) = result {
+            if infer_media_kind(&path) != OutgoingMediaKind::Video {
+                s.push_toast("Video notes need a video file", true);
+                return;
+            }
+            if stage_attachment(s, path, false) {
+                let index = s.composer.pending_attachments.len().saturating_sub(1);
+                s.toggle_attachment_video_note(index);
+                s.request_focus_composer();
+            }
         }
     });
 }

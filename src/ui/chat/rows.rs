@@ -22,12 +22,13 @@ fn album_eligible(msg: &MessageItem) -> bool {
     {
         return false;
     }
-    let MessageKind::Image { caption, .. } = &msg.kind else {
-        return false;
-    };
-    caption
-        .as_deref()
-        .is_none_or(|caption| caption.trim().is_empty())
+    match &msg.kind {
+        MessageKind::Image { .. } => true,
+        MessageKind::Video {
+            gif_playback, ptv, ..
+        } => !*gif_playback && !*ptv,
+        _ => false,
+    }
 }
 
 fn same_album_sender(a: &MessageItem, b: &MessageItem) -> bool {
@@ -98,6 +99,7 @@ pub(super) fn message_row_version(
     msg.view_once_opened.hash(&mut h);
     msg.kept.hash(&mut h);
     msg.ephemeral_expiration.hash(&mut h);
+    msg.label_ids.hash(&mut h);
     if let Some(preview) = &msg.link_preview {
         preview.url.hash(&mut h);
         preview.title.hash(&mut h);
@@ -230,12 +232,14 @@ fn hash_message_kind(kind: &MessageKind, h: &mut impl Hasher) {
             caption,
             duration_secs,
             gif_playback,
+            ptv,
         } => {
             2u8.hash(h);
             hash_media_meta(media, h);
             caption.hash(h);
             duration_secs.hash(h);
             gif_playback.hash(h);
+            ptv.hash(h);
         }
         MessageKind::Audio {
             media,
@@ -325,6 +329,9 @@ fn hash_message_kind(kind: &MessageKind, h: &mut impl Hasher) {
             name,
             address,
             live,
+            live_ended,
+            live_updated_at,
+            live_expires_at,
         } => {
             10u8.hash(h);
             latitude.to_bits().hash(h);
@@ -332,6 +339,9 @@ fn hash_message_kind(kind: &MessageKind, h: &mut impl Hasher) {
             name.hash(h);
             address.hash(h);
             live.hash(h);
+            live_ended.hash(h);
+            live_updated_at.hash(h);
+            live_expires_at.hash(h);
         }
         MessageKind::ContactCard { contacts } => {
             11u8.hash(h);

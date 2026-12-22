@@ -115,6 +115,7 @@ fn worker_serves_message_loads_and_search_asynchronously() {
             kept: false,
             ephemeral_expiration: 0,
             link_preview: None,
+            label_ids: Vec::new(),
         })
         .unwrap();
     let (app, worker) = bridge::channel(None);

@@ -11,16 +11,19 @@ mod composer_phases;
 mod contacts;
 mod core;
 mod dialogs;
+mod drafts;
 mod events;
 mod gallery;
 mod groups;
 mod helpers;
 mod labels;
+mod location;
 mod machine;
 mod media;
 mod messages;
 mod profile;
 mod runtime;
+mod scheduled;
 mod search;
 mod selection;
 mod session;
@@ -42,10 +45,12 @@ use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
     ActiveCallState, AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallOutcome, CallRecord,
     ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId,
-    ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState,
-    ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaMeta, MediaStatus, Mention,
+    ChatLabel, ChatSummary, ChatTheme, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState,
+    ContactInfo, Coordinates, ChatDraft, DraftEntry, DraftMention, GroupInfo, GroupJoinRequest,
+    IncomingCallAlert, LocationParseError, MediaMeta, MediaStatus, Mention, parse_location_input,
     MessageId, MessageItem, MessageKind, MessageReceiptEntry, OwnProfile, PresenceState,
-    PrivacyScope, PrivacySettingKind, PrivacySettings, QuotedMessage, SearchHit, SearchMediaFilter,
+    PrivacyScope, PrivacySettingKind, PrivacySettings, QuotedMessage, ScheduledMessageItem, SearchHit,
+    SearchMediaFilter,
     StatusAuthorGroup, StatusContent, StatusItem, StickerEntry, TextStatusDuration, UserId,
 };
 use crate::media::{
@@ -105,8 +110,10 @@ pub use groups::{
 };
 pub use labels::{
     ChatLabelsDialogState, LabelEditorTarget, LabelsState, LockAccessEvent, LockAccessPhase,
-    ManageLabelsEvent, ManageLabelsPhase, PasscodeDialogMode, PasscodeDialogState,
+    ManageLabelsEvent, ManageLabelsPhase, MessageLabelsDialogState, PasscodeDialogMode,
+    PasscodeDialogState,
 };
+pub use location::{LocationDialogState, LocationLookupPhase};
 pub use machine::{
     ConfirmEvent, ConfirmPhase, DialogEvent, DialogSlot, DisclosureEvent, DisclosurePhase,
     EditEvent, EditPhase, Effect, LoadEvent, LoadState, SelectedSlot, SideEffect,
@@ -126,6 +133,7 @@ pub use search::{
 };
 pub use selection::{SelectionEvent, SelectionState, message_selectable};
 pub use session::{PairingPhase, SessionEvent, SessionState};
+pub use scheduled::{ScheduleSendDialogState, ScheduledState};
 pub use settings::{
     DeleteStarredChoice, SettingsDrawerPhase, SettingsEvent, SettingsTab, SettingsUiState,
 };
@@ -142,7 +150,7 @@ pub(crate) use core::{
     PINNED_IMAGE_CAPACITY, PREFETCH_CHATS, STATUS_VIEWER_WAKE_KEY, TOAST_WAKE_KEY, VIDEO_WAKE_KEY,
 };
 pub(crate) use helpers::{
-    merge_draft_strings, remove_file_async, sort_contacts, upsert_chat_vec, upsert_message_vec,
+    remove_file_async, sort_contacts, upsert_chat_vec, upsert_message_vec,
 };
 pub(crate) use media::is_gif_file;
 
@@ -161,6 +169,8 @@ pub struct AppUiState {
     pub contacts: ContactsState,
     pub groups: GroupsState,
     pub labels: LabelsState,
+    pub chat_themes: HashMap<ChatId, ChatTheme>,
+    pub scheduled: ScheduledState,
     pub settings: AppSettings,
     pub settings_ui: SettingsUiState,
     pub dialogs: DialogsState,

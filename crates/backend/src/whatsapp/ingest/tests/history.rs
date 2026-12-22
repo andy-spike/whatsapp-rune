@@ -86,6 +86,7 @@ fn history_conversation_batches_existing_updates_new_messages_and_wire_senders()
             kept: false,
             ephemeral_expiration: 0,
             link_preview: None,
+            label_ids: Vec::new(),
         })
         .unwrap();
     store
@@ -110,6 +111,7 @@ fn history_conversation_batches_existing_updates_new_messages_and_wire_senders()
             kept: false,
             ephemeral_expiration: 0,
             link_preview: None,
+            label_ids: Vec::new(),
         })
         .unwrap();
 

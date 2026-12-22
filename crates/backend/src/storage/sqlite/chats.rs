@@ -94,6 +94,10 @@ pub(super) fn delete_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<bool
         )?;
         tx.execute("DELETE FROM message_receipts WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM chat_labels WHERE chat_id = ?1", [&chat.0])?;
+        tx.execute("DELETE FROM drafts WHERE chat_id = ?1", [&chat.0])?;
+        tx.execute("DELETE FROM scheduled_messages WHERE chat_id = ?1", [&chat.0])?;
+        tx.execute("DELETE FROM chat_themes WHERE chat_id = ?1", [&chat.0])?;
+        tx.execute("DELETE FROM message_labels WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&chat.0])?;
         Ok(tx.execute("DELETE FROM chats WHERE id = ?1", [&chat.0])? > 0)
     })
@@ -127,6 +131,10 @@ pub(super) fn clear_messages_before(
             )?;
             tx.execute(
                 "DELETE FROM message_receipts WHERE chat_id = ?1 AND message_id = ?2",
+                [&chat.0, msg_id],
+            )?;
+            tx.execute(
+                "DELETE FROM message_labels WHERE chat_id = ?1 AND message_id = ?2",
                 [&chat.0, msg_id],
             )?;
             tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;

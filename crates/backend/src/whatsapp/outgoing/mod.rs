@@ -21,10 +21,12 @@ use whatsapp_rust::waproto::codec;
 use whatsapp_rust::waproto::protobuf::{Message as _, MessageField};
 use whatsapp_rust::{SendOptions, SendRequest};
 
+mod album;
 mod attachment;
 mod contact;
 mod delivery;
 mod imaging;
+mod location;
 mod message;
 mod pipeline;
 mod preview;
@@ -32,10 +34,12 @@ mod resend;
 mod retry;
 mod status;
 
+pub use self::album::*;
 pub use self::attachment::*;
 pub use self::contact::*;
 pub use self::delivery::*;
 pub use self::imaging::*;
+pub use self::location::*;
 pub use self::message::*;
 pub use self::pipeline::*;
 pub use self::preview::*;
@@ -43,5 +47,9 @@ pub use self::resend::*;
 pub use self::retry::*;
 pub use self::status::*;
 
+#[cfg(test)]
+mod album_tests;
+#[cfg(test)]
+mod location_tests;
 #[cfg(test)]
 mod tests;

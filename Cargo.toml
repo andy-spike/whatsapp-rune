@@ -46,6 +46,7 @@ image = { workspace = true }
 rune = { git = "https://github.com/anomalyco/rune", rev = "88755652cd7e495d87e7ba2af0199b80e148bd85", features = ["audio-decode", "native-file-dialog", "ogg-audio"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "88755652cd7e495d87e7ba2af0199b80e148bd85", default-features = false }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "88755652cd7e495d87e7ba2af0199b80e148bd85" }
+rune-dbus = { git = "https://github.com/anomalyco/rune", rev = "88755652cd7e495d87e7ba2af0199b80e148bd85" }
 
 whatsapp-rust = { workspace = true }
 async-trait = { workspace = true }

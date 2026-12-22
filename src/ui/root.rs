@@ -410,6 +410,8 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         labels::close_passcode_dialog(s);
     } else if s.labels.chat_labels_dialog.is_some() {
         labels::close_chat_labels(s);
+    } else if s.labels.message_labels_dialog.is_some() {
+        labels::close_message_labels(s);
     } else if s.labels.manage.is_open() {
         labels::close_manage_labels(s);
     } else if s.composer.create_poll_dialog.is_some() {
@@ -418,6 +420,12 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         rich_cards::close_event_dialog(s);
     } else if s.composer.create_contact_dialog.is_some() {
         rich_cards::close_contact_dialog(s);
+    } else if s.composer.create_location_dialog.is_some() {
+        rich_cards::close_location_dialog(s);
+    } else if s.scheduled.schedule_dialog.is_some() {
+        rich_cards::close_schedule_dialog(s);
+    } else if s.scheduled.list_dialog.is_some() {
+        rich_cards::close_scheduled_list(s);
     } else if s.contacts.security_code.is_some() {
         gallery::close_security_code(s);
     } else if s.dialogs.report_dialog.is_some() {

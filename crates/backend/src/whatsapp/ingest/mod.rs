@@ -164,6 +164,13 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
         Event::IncomingCall(incoming) => return incoming_call_event(core, incoming),
         Event::MissedCall(missed) => return missed_call_event(core, missed),
         Event::CallEndedElsewhere(ended) => return call_ended_elsewhere_event(core, ended),
+        Event::ScheduledMessagePosted(posted) => {
+            actions::scheduled_posted(
+                core,
+                posted.reveal_key_id.as_str(),
+                posted.was_posted(),
+            );
+        }
         _ => handle_app_state_event(core, event),
     }
     Vec::new()

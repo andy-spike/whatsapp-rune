@@ -11,6 +11,7 @@ pub struct Attachment {
     pub view_once: bool,
     pub hd: bool,
     pub gif_playback: bool,
+    pub video_note: bool,
 }
 pub async fn validate_attachment(
     path: &Path,
@@ -36,6 +37,7 @@ pub fn build_attachment_kind(
     caption: Option<String>,
     voice: Option<(u32, Vec<u8>)>,
     gif_playback: bool,
+    video_note: bool,
 ) -> MessageKind {
     let caption = caption.filter(|c| !c.trim().is_empty());
     match kind {
@@ -45,6 +47,7 @@ pub fn build_attachment_kind(
             caption,
             duration_secs: None,
             gif_playback,
+            ptv: video_note && !gif_playback,
         },
         OutgoingMediaKind::Audio => {
             let ptt = voice.is_some();
@@ -80,6 +83,7 @@ pub async fn attachment(
         view_once,
         hd,
         gif_playback,
+        video_note,
     } = attachment;
     let (mut size, mut mime) = match validate_attachment(&path, kind).await {
         Ok(info) => info,
@@ -92,6 +96,10 @@ pub async fn attachment(
         .file_name()
         .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
 
+    if video_note && kind != OutgoingMediaKind::Video {
+        core.error(Some(chat), "Video notes need a video file");
+        return None;
+    }
     let mut item = pending(
         &core,
         &chat,
@@ -157,7 +165,7 @@ pub async fn attachment(
         status: MediaStatus::Ready,
         ..MediaMeta::default()
     };
-    item.kind = build_attachment_kind(kind, media, file_name, caption, voice, gif_playback);
+    item.kind = build_attachment_kind(kind, media, file_name, caption, voice, gif_playback, video_note);
     item.view_once =
         view_once && matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video);
     let saved_chat = record(&core, &item, None)?;
@@ -391,6 +399,7 @@ pub fn media_message_fields(
             caption,
             duration_secs,
             gif_playback,
+            ptv,
         } => {
             let mut video = wa::message::VideoMessage::default();
             upload_fields!(video);
@@ -399,7 +408,11 @@ pub fn media_message_fields(
             video.seconds = *duration_secs;
             video.gif_playback = gif_playback.then_some(true);
             video.streaming_sidecar = up.streaming_sidecar;
-            message.video_message = MessageField::some(video);
+            if *ptv {
+                message.ptv_message = MessageField::some(video);
+            } else {
+                message.video_message = MessageField::some(video);
+            }
         }
         MessageKind::Audio {
             media,

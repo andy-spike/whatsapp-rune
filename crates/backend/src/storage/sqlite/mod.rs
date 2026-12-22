@@ -1,7 +1,9 @@
 mod calls;
 mod chat_merge;
+mod chat_themes;
 mod chats;
 mod contacts;
+mod drafts;
 mod history_staging;
 mod labels;
 mod media;
@@ -12,6 +14,7 @@ mod messages;
 mod migrations;
 mod mutations;
 mod receipts;
+mod scheduled;
 mod schema;
 mod search;
 mod settings;

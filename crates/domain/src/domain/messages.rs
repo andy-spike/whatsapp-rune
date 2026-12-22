@@ -39,6 +39,8 @@ pub struct MessageItem {
     pub ephemeral_expiration: u32,
     #[serde(default)]
     pub link_preview: Option<LinkPreview>,
+    #[serde(default)]
+    pub label_ids: Vec<String>,
 }
 
 impl MessageItem {
@@ -69,6 +71,8 @@ pub enum MessageKind {
         duration_secs: Option<u32>,
         #[serde(default)]
         gif_playback: bool,
+        #[serde(default)]
+        ptv: bool,
     },
     Audio {
         media: MediaMeta,
@@ -129,6 +133,12 @@ pub enum MessageKind {
         address: Option<String>,
         #[serde(default)]
         live: bool,
+        #[serde(default)]
+        live_ended: bool,
+        #[serde(default)]
+        live_updated_at: Option<i64>,
+        #[serde(default)]
+        live_expires_at: Option<i64>,
     },
     ContactCard {
         #[serde(default)]

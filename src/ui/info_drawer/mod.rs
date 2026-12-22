@@ -32,11 +32,15 @@ mod media;
 mod overlays;
 mod participants;
 mod profile;
+mod scheduled;
+mod theme;
 
 use actions::*;
 use media::*;
 use participants::*;
 use profile::*;
+use scheduled::scheduled_section;
+use theme::chat_theme;
 
 pub use overlays::overlays;
 pub use participants::{Role, participant_role, sorted_participants};
@@ -176,8 +180,10 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
         body = body.child(groups);
     }
     body = body.child(quick_actions(s, t, chat_id));
+    body = body.child(chat_theme(s, t, chat_id));
     body = body.child(disappearing(s, t, chat_id));
     body = body.child(chat_actions(t, chat_id));
+    body = body.child(scheduled_section(s, t, chat_id));
     if !is_group {
         body = body.child(contact_actions(s, t, chat_id, contact));
     }

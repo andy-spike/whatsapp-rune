@@ -110,6 +110,7 @@ pub fn start(handle: AppHandle<AppUiState>) {
         s.media.media_cache_dir = Some(ui_cache_dir.clone());
         s.media.video_waker = Some(video_wake.clone());
         s.media.video_playback.set_waker(video_wake.clone());
+        s.runtime.waker = Some(wake.clone());
         if let Some(app_bridge) = app_bridge {
             s.runtime.bridge = Some(app_bridge);
             s.dispatch(UiCommand::Connect);
@@ -158,6 +159,14 @@ pub fn poll(s: &mut AppUiState, t: f64, tx: &mut Tx) -> bool {
     changed |= s.poll_incoming_call(t, tx);
     changed |= s.poll_video_playback(t, tx);
     changed |= s.media.lightbox.waiting();
+    changed |= s.poll_location_lookup();
+    if s.composer
+        .create_location_dialog
+        .as_ref()
+        .is_some_and(|dialog| dialog.is_looking_up())
+    {
+        tx.wake_after(Duration::from_millis(100));
+    }
     changed |= with_runtime(|rt| rt.poll(s, tx)).unwrap_or(false);
     apply_view_requests(s, tx);
     changed

@@ -107,6 +107,7 @@ pub enum CallViewMode {
     Fullscreen,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Default)]
 pub enum ActiveCallPhase {
     #[default]
@@ -185,6 +186,8 @@ pub enum CallEvent {
     DeclineIncoming,
     StartCallVideo,
     StopCallVideo,
+    StartScreenShare,
+    StopScreenShare,
     AcceptCallVideo,
     DismissVideoPrompt,
     CamerasLoaded(Vec<CallCamera>),
@@ -484,6 +487,20 @@ impl CallsState {
             CallEvent::StopCallVideo => {
                 if matches!(self.active, ActiveCallPhase::Active { .. }) {
                     Effect::changed(true).command(UiCommand::StopCallVideo)
+                } else {
+                    Effect::none()
+                }
+            }
+            CallEvent::StartScreenShare => {
+                if matches!(self.active, ActiveCallPhase::Active { .. }) {
+                    Effect::changed(true).command(UiCommand::StartCallScreenShare)
+                } else {
+                    Effect::none()
+                }
+            }
+            CallEvent::StopScreenShare => {
+                if matches!(self.active, ActiveCallPhase::Active { .. }) {
+                    Effect::changed(true).command(UiCommand::StopCallScreenShare)
                 } else {
                     Effect::none()
                 }

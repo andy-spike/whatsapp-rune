@@ -49,6 +49,8 @@ fn demo_state(participants: Vec<ActiveCallParticipant>) -> ActiveCallState {
         call_link_url: None,
         video: CallVideoState::Off,
         video_prompt: 0,
+        local_video_state: crate::domain::CallLocalVideoState::Off,
+        remote_screen_share: None,
     }
 }
 

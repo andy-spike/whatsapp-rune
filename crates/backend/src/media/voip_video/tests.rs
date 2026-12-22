@@ -194,12 +194,12 @@ fn decoder_args_match_video_call_contract() {
     assert!(has_pair("-pix_fmt", "rgba"));
     assert!(has_pair("-f", "rawvideo"));
     assert_eq!(args.last().map(String::as_str), Some("pipe:1"));
-    assert_eq!((PEER_VIDEO_WIDTH, PEER_VIDEO_HEIGHT), (960, 720));
+    assert_eq!((PEER_VIDEO_WIDTH, PEER_VIDEO_HEIGHT), (1280, 720));
     let filter = args
         .iter()
-        .find(|arg| arg.contains("scale=960:720"))
+        .find(|arg| arg.contains("scale=1280:720"))
         .expect("scale filter");
-    assert!(filter.contains("pad=960:720"));
+    assert!(filter.contains("pad=1280:720"));
 }
 
 #[test]
@@ -530,7 +530,7 @@ fn decoder_stop_kills_child_blocked_on_stdin_promptly() {
 }
 
 #[test]
-fn peer_decoder_decodes_720p_to_960x720() {
+fn peer_decoder_decodes_720p_to_1280x720() {
     if !ffmpeg_has_encoder("libx264") {
         return;
     }
@@ -618,7 +618,7 @@ fn peer_decoder_decodes_720p_to_960x720() {
     decoder.stop();
     let _ = sender.join();
     let frame = seen.expect("720p decoded frame");
-    assert_eq!((frame.width, frame.height), (960, 720));
+    assert_eq!((frame.width, frame.height), (1280, 720));
 }
 
 #[test]

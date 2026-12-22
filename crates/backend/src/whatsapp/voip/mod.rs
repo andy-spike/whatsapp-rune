@@ -11,18 +11,21 @@ use super::core::{Core, jid_of, now};
 use super::jid;
 use crate::bridge::BackendEvent;
 use crate::domain::{
-    ActiveCallParticipant, ActiveCallState, CallDirection, CallLinkPreviewInfo, CallPhaseUi,
-    CallVideoState, ChatId, ChatKind, UserId, parse_call_link_token,
+    ActiveCallParticipant, ActiveCallState, CallDirection, CallLinkPreviewInfo,
+    CallLocalVideoState, CallPhaseUi, CallVideoState, ChatId, ChatKind, UserId,
+    parse_call_link_token,
 };
 use crate::media::{
-    VoipAudioIo, VoipAudioOpener, VoipVideoError, VoipVideoIo, VoipVideoOpener,
-    unavailable_voip_video,
+    ScreenShareProvider, VoipAudioIo, VoipAudioOpener, VoipVideoError,
+    VoipVideoIo, VoipVideoOpener, unavailable_screen_share, unavailable_voip_video,
 };
 use whatsapp_rust::async_channel::{Receiver, Sender};
 
 mod controls;
 mod helpers;
 mod pump;
+mod screen_actions;
+mod screen_share;
 mod state;
 mod tasks;
 mod video_actions;
@@ -32,6 +35,8 @@ mod waitroom;
 use self::controls::*;
 use self::helpers::*;
 use self::pump::*;
+use self::screen_actions::*;
+use self::screen_share::*;
 use self::state::*;
 use self::tasks::*;
 use self::video_actions::*;
@@ -42,6 +47,8 @@ use self::waitroom::*;
 mod tests;
 #[cfg(test)]
 mod tests_controls;
+#[cfg(test)]
+mod tests_screen;
 #[cfg(test)]
 mod tests_video;
 #[cfg(test)]
@@ -93,6 +100,7 @@ pub(super) struct ActiveCall {
     pub(super) seq: u64,
     pub(super) started_at: i64,
     pub(super) direction: CallDirection,
+    pub(super) local_video: LocalVideoState,
 }
 
 #[derive(Default)]
@@ -183,6 +191,7 @@ pub struct VoipManager {
     next_seq: Arc<AtomicU64>,
     audio: Arc<dyn VoipAudioOpener>,
     video: Arc<dyn VoipVideoOpener>,
+    screen: Arc<dyn ScreenShareProvider>,
 }
 
 impl Default for VoipManager {
@@ -204,11 +213,20 @@ impl VoipManager {
         audio: Arc<dyn VoipAudioOpener>,
         video: Arc<dyn VoipVideoOpener>,
     ) -> Self {
+        Self::with_media_and_screen(audio, video, unavailable_screen_share())
+    }
+
+    pub fn with_media_and_screen(
+        audio: Arc<dyn VoipAudioOpener>,
+        video: Arc<dyn VoipVideoOpener>,
+        screen: Arc<dyn ScreenShareProvider>,
+    ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(VoipInner::default())),
             next_seq: Arc::new(AtomicU64::new(1)),
             audio,
             video,
+            screen,
         }
     }
 
@@ -571,6 +589,8 @@ impl VoipManager {
                 call_link_url: Some(link_url.clone()),
                 video: CallVideoState::Off,
                 video_prompt: 0,
+                local_video_state: CallLocalVideoState::Off,
+                remote_screen_share: None,
             })));
         }
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();

@@ -2,14 +2,14 @@ use rune::{Color, El, Icon, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, glyphs};
 
 use crate::bridge::UiCommand;
-use crate::domain::{ActiveCallState, CallMuteState, CallPhaseUi};
+use crate::domain::{ActiveCallState, CallLocalVideoState, CallMuteState, CallPhaseUi};
 use crate::theme::WhatsAppTheme;
 use crate::ui::active_call::{
     active_call_participant_name, active_call_title, call_status_label, CALL_LINK_ICON,
-    HANGUP_ICON, SPEAKER_ICON, open_call_link_dialog,
+    HANGUP_ICON, SCREEN_SHARE_ICON, SPEAKER_ICON, open_call_link_dialog,
 };
 use crate::ui::active_call_video;
-use crate::ui::active_call_waiting::{waiting_overlay, waiting_room_section};
+use crate::ui::active_call_waiting::{sharing_banner, waiting_overlay, waiting_room_section};
 use crate::ui::state::{AppUiState, CallEvent, CallViewMode};
 use crate::ui::typo;
 use crate::ui::widgets::initials_of;
@@ -208,6 +208,44 @@ fn react_hand_buttons(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState)
     buttons
 }
 
+fn screen_share_button(t: &WhatsAppTheme, call: &ActiveCallState) -> Option<El> {
+    if !call.is_group || !call.is_video || call.phase == CallPhaseUi::WaitingRoom {
+        return None;
+    }
+    let (label, active, disabled, press) = match call.local_video_state {
+        CallLocalVideoState::Screen => ("Stop sharing", true, false, Some(false)),
+        CallLocalVideoState::StartingScreen { .. } => {
+            ("Starting screen share", true, true, None)
+        }
+        CallLocalVideoState::StoppingScreen { .. } => {
+            ("Stopping screen share", false, true, None)
+        }
+        CallLocalVideoState::Off | CallLocalVideoState::Camera => {
+            ("Share screen", false, false, Some(true))
+        }
+    };
+    let mut button = IconButton::new(&SCREEN_SHARE_ICON)
+        .variant(if active {
+            IconButtonVariant::Submit
+        } else {
+            IconButtonVariant::GhostMuted
+        })
+        .pressed(active)
+        .disabled(disabled)
+        .label(label)
+        .help(label);
+    if let Some(start) = press {
+        button = button.on_press(move |s: &mut AppUiState| {
+            if start {
+                s.calls_step(CallEvent::StartScreenShare);
+            } else {
+                s.calls_step(CallEvent::StopScreenShare);
+            }
+        });
+    }
+    Some(button.build(&t.kit).key("call-screen-share"))
+}
+
 fn controls_row(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState) -> El {
     let mut controls = row()
         .key("active-call-controls")
@@ -222,6 +260,9 @@ fn controls_row(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState) -> El
     }
     for button in react_hand_buttons(s, t, call) {
         controls = controls.child(button);
+    }
+    if let Some(screen) = screen_share_button(t, call) {
+        controls = controls.child(screen);
     }
     controls.child(hangup_button(t))
 }
@@ -450,8 +491,14 @@ fn compact_overlay(
     if let Some(camera) = active_call_video::camera_icon_button(s, t, call) {
         compact = compact.child(camera);
     }
+    if let Some(screen) = screen_share_button(t, call) {
+        compact = compact.child(screen);
+    }
     compact = compact.child(expand).child(hangup_button(t));
-    let mut card = col().w(if call_video { 400.0 } else { 360.0 }).gap(6.0);
+    let mut card = col().w(if call_video { 420.0 } else { 360.0 }).gap(6.0);
+    if let Some(banner) = sharing_banner(t, call) {
+        card = card.child(banner);
+    }
     if let Some(strip) = reaction_strip(s, t) {
         card = card.child(strip);
     }
@@ -480,6 +527,9 @@ fn expanded_overlay(
         .w_full()
         .gap(10.0)
         .child(expanded_header(t, title, status, status_color));
+    if let Some(banner) = sharing_banner(t, call) {
+        body = body.child(banner);
+    }
     if call_video {
         body = body.child(active_call_video::remote_stage(s, t, call, title));
     }
@@ -580,6 +630,9 @@ fn fullscreen_overlay(
         .gap(10.0)
         .fill(t.chat_bg)
         .child(fullscreen_header(t, title, status, status_color));
+    if let Some(banner) = sharing_banner(t, call) {
+        body = body.child(banner);
+    }
     if call_video {
         body = body.child(active_call_video::fullscreen_stage(s, t, call, title));
     } else {

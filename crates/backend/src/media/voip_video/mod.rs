@@ -3,6 +3,7 @@ pub mod decoder;
 pub mod devices;
 pub mod encoder;
 pub mod flow;
+pub mod screen;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -29,6 +30,12 @@ pub use encoder::{
     ENCODE_FPS, ENCODE_HEIGHT, ENCODE_WIDTH, EncoderSession, EncoderSource, encoder_args,
 };
 pub use flow::{AuFlow, AuFlowAction, AuQueue, step_au_flow};
+pub use screen::{
+    PortalResponseCode, PortalValue, SCREEN_HEIGHT, SCREEN_MISSING_MESSAGE, SCREEN_WIDTH,
+    ScreenInput, ScreenShareError, ScreenShareProvider, ScreenSource, ScreenSourceLease, ensure_screen_tools, missing_gst_elements, portal_first_stream_node,
+    portal_request_path, portal_response_code, portal_response_error, portal_session_handle,
+    screen_pipeline_args, unavailable_screen_share,
+};
 
 pub(crate) struct DecodeInput {
     pub data: Vec<u8>,
@@ -279,10 +286,8 @@ impl VoipVideoSource {
         Self { frames }
     }
 
-    fn closed() -> Self {
-        let (sender, frames) = whatsapp_rust::async_channel::bounded::<Vec<u8>>(1);
-        drop(sender);
-        Self { frames }
+    fn close(&self) {
+        self.frames.close();
     }
 }
 
@@ -324,6 +329,11 @@ pub trait VoipVideoIo: Send + Sync {
     fn sink(&self) -> VoipVideoSink;
     fn restart_camera(&self, camera: Option<String>) -> Result<(), VoipVideoError>;
     fn stop_camera(&self);
+    fn start_screen(&self, lease: screen::ScreenSourceLease) -> Result<(), VoipVideoError> {
+        drop(lease);
+        Err(VoipVideoError::new("Screen sharing is unavailable."))
+    }
+    fn stop_screen(&self) {}
     fn stop(&self);
     fn set_keyframe_requester(&self, requester: Arc<dyn Fn() + Send + Sync>);
 }
@@ -359,30 +369,68 @@ fn resolve_camera(camera: Option<String>) -> Result<String, VoipVideoError> {
     }
 }
 
-struct LocalCapture {
-    encoder: EncoderSession,
-    preview: DecoderSession,
-    _bridge: Option<JoinHandle<()>>,
+enum LocalCapture {
+    Camera {
+        encoder: EncoderSession,
+        preview: DecoderSession,
+        bridge: Option<JoinHandle<()>>,
+    },
+    Screen {
+        capture: screen::ScreenCapture,
+        preview: DecoderSession,
+        bridge: Option<JoinHandle<()>>,
+    },
 }
 
-fn spawn_au_bridge(queue: AuQueue<Vec<u8>>) -> (Receiver<Vec<u8>>, Option<JoinHandle<()>>) {
-    let (sender, receiver) = whatsapp_rust::async_channel::bounded::<Vec<u8>>(4);
-    let handle = std::thread::Builder::new()
+impl LocalCapture {
+    fn stop(self) {
+        match self {
+            Self::Camera {
+                encoder,
+                preview,
+                bridge,
+            } => {
+                encoder.stop();
+                preview.stop();
+                if let Some(bridge) = bridge {
+                    let _ = bridge.join();
+                }
+            }
+            Self::Screen {
+                capture,
+                preview,
+                bridge,
+            } => {
+                capture.stop();
+                preview.stop();
+                if let Some(bridge) = bridge {
+                    let _ = bridge.join();
+                }
+            }
+        }
+    }
+}
+
+fn spawn_au_bridge(
+    queue: AuQueue<Vec<u8>>,
+    dest: Sender<Vec<u8>>,
+) -> Option<JoinHandle<()>> {
+    std::thread::Builder::new()
         .name("voip-video-au-out".into())
         .spawn(move || {
             while let Some(au) = queue.pop_blocking() {
-                if sender.send_blocking(au).is_err() {
+                if dest.send_blocking(au).is_err() {
                     break;
                 }
             }
         })
-        .ok();
-    (receiver, handle)
+        .ok()
 }
 
 pub struct FfmpegVideoIo {
     local: Mutex<Option<LocalCapture>>,
     source: Mutex<VoipVideoSource>,
+    out_tx: Mutex<Option<Sender<Vec<u8>>>>,
     peer_decoder: DecoderSession,
     sink: VoipVideoSink,
     failures: Option<Sender<VoipVideoError>>,
@@ -393,17 +441,48 @@ pub struct FfmpegVideoIo {
 }
 
 impl FfmpegVideoIo {
-    fn start_camera(&self, path: String) -> Result<(), VoipVideoError> {
+    fn outbound_sender(&self) -> Result<Sender<Vec<u8>>, VoipVideoError> {
+        self.out_tx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| VoipVideoError::new("Video calling is unavailable."))
+    }
+
+    fn stop_local_capture(&self) {
+        let capture = self
+            .local
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(capture) = capture {
+            capture.stop();
+        }
         self.local_slot.clear();
+    }
+
+    fn start_camera(&self, path: String) -> Result<(), VoipVideoError> {
+        self.stop_local_capture();
+        let dest = self.outbound_sender()?;
         let outbound = AuQueue::new(4, None);
         let preview_feed = AuQueue::new(4, None);
-        let (outgoing_rx, bridge) = spawn_au_bridge(outbound.clone());
-        let encoder = EncoderSession::spawn(
+        let bridge = spawn_au_bridge(outbound.clone(), dest);
+        let encoder = match EncoderSession::spawn(
             EncoderSource::Camera(PathBuf::from(path)),
-            outbound,
+            outbound.clone(),
             preview_feed.clone(),
             self.failures.clone(),
-        )?;
+        ) {
+            Ok(encoder) => encoder,
+            Err(error) => {
+                outbound.close();
+                preview_feed.close();
+                if let Some(bridge) = bridge {
+                    let _ = bridge.join();
+                }
+                return Err(error);
+            }
+        };
         let preview = match DecoderSession::spawn_preview(
             PREVIEW_VIDEO_WIDTH,
             PREVIEW_VIDEO_HEIGHT,
@@ -413,17 +492,75 @@ impl FfmpegVideoIo {
             Ok(preview) => preview,
             Err(error) => {
                 encoder.stop();
+                if let Some(bridge) = bridge {
+                    let _ = bridge.join();
+                }
                 self.local_slot.clear();
                 return Err(error);
             }
         };
-        *self.source.lock().unwrap_or_else(PoisonError::into_inner) =
-            VoipVideoSource::new(outgoing_rx);
-        *self.local.lock().unwrap_or_else(PoisonError::into_inner) = Some(LocalCapture {
-            encoder,
-            preview,
-            _bridge: bridge,
-        });
+        *self.local.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(LocalCapture::Camera {
+                encoder,
+                preview,
+                bridge,
+            });
+        Ok(())
+    }
+
+    fn start_screen_capture(
+        &self,
+        lease: screen::ScreenSourceLease,
+    ) -> Result<(), VoipVideoError> {
+        self.stop_local_capture();
+        let dest = match self.outbound_sender() {
+            Ok(dest) => dest,
+            Err(error) => {
+                drop(lease);
+                return Err(error);
+            }
+        };
+        let outbound = AuQueue::new(4, None);
+        let preview_feed = AuQueue::new(4, None);
+        let bridge = spawn_au_bridge(outbound.clone(), dest);
+        let capture = match screen::ScreenCapture::spawn(
+            lease,
+            outbound.clone(),
+            preview_feed.clone(),
+            self.failures.clone(),
+        ) {
+            Ok(capture) => capture,
+            Err(error) => {
+                outbound.close();
+                preview_feed.close();
+                if let Some(bridge) = bridge {
+                    let _ = bridge.join();
+                }
+                return Err(error);
+            }
+        };
+        let preview = match DecoderSession::spawn_preview(
+            PREVIEW_VIDEO_WIDTH,
+            PREVIEW_VIDEO_HEIGHT,
+            self.local_slot.clone(),
+            preview_feed,
+        ) {
+            Ok(preview) => preview,
+            Err(error) => {
+                capture.stop();
+                if let Some(bridge) = bridge {
+                    let _ = bridge.join();
+                }
+                self.local_slot.clear();
+                return Err(error);
+            }
+        };
+        *self.local.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(LocalCapture::Screen {
+                capture,
+                preview,
+                bridge,
+            });
         Ok(())
     }
 }
@@ -447,24 +584,42 @@ impl VoipVideoIo for FfmpegVideoIo {
     }
 
     fn stop_camera(&self) {
-        let capture = self
-            .local
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(capture) = capture {
-            capture.encoder.stop();
-            capture.preview.stop();
+        self.stop_local_capture();
+    }
+
+    fn start_screen(
+        &self,
+        lease: screen::ScreenSourceLease,
+    ) -> Result<(), VoipVideoError> {
+        self.start_screen_capture(lease)
+    }
+
+    fn stop_screen(&self) {
+        let is_screen = matches!(
+            self.local
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref(),
+            Some(LocalCapture::Screen { .. })
+        );
+        if is_screen {
+            self.stop_local_capture();
         }
-        self.local_slot.clear();
-        *self.source.lock().unwrap_or_else(PoisonError::into_inner) = VoipVideoSource::closed();
     }
 
     fn stop(&self) {
         if self.stopped.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.stop_camera();
+        self.stop_local_capture();
+        self.out_tx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .close();
         self.sink.close();
         self.peer_decoder.stop();
         self.peer_slot.clear();
@@ -534,9 +689,11 @@ impl VoipVideoOpener for FfmpegVoipVideo {
             self.peer_slot.clone(),
             keyframe_requester.clone(),
         )?;
+        let (out_tx, out_rx) = whatsapp_rust::async_channel::bounded::<Vec<u8>>(4);
         let io = FfmpegVideoIo {
             local: Mutex::new(None),
-            source: Mutex::new(VoipVideoSource::closed()),
+            source: Mutex::new(VoipVideoSource::new(out_rx)),
+            out_tx: Mutex::new(Some(out_tx)),
             peer_decoder,
             sink: VoipVideoSink::new(peer_sender),
             failures: request.failures,
@@ -589,3 +746,5 @@ pub fn unavailable_voip_video() -> Arc<dyn VoipVideoOpener> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_screen;

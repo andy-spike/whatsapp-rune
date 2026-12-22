@@ -70,6 +70,7 @@ pub(super) fn init_worker_and_cache(
                     media_cache_dir: paths.media_cache_dir.clone(),
                     voip_audio: Arc::new(crate::media::RuneVoipAudio),
                     voip_video: Arc::new(voip_video),
+                    screen_share: Arc::new(desktop::screencast::ScreenCastPortal::new()),
                 },
                 store,
                 worker_end,

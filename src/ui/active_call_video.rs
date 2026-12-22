@@ -1,19 +1,21 @@
 use rune::{Color, El, SurfaceFit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant};
 
-use crate::domain::{ActiveCallState, CallVideoState};
+use crate::domain::{ActiveCallState, CallLocalVideoState, CallVideoState};
 use crate::theme::WhatsAppTheme;
-use crate::ui::active_call::{VIDEO_CALL_ICON};
+use crate::ui::active_call::{VIDEO_CALL_ICON, active_call_user_name};
 use crate::ui::state::{AppUiState, CallEvent};
 use crate::ui::typo;
 use crate::ui::widgets::initials_of;
 
 pub(super) fn shows_video(call: &ActiveCallState) -> bool {
-    call.is_video || call.video.shows_video()
+    call.is_video || call.video.shows_video() || call.remote_screen_share.is_some()
 }
 
 pub(super) fn compact_status(call: &ActiveCallState, default: &str) -> String {
-    if call.video == CallVideoState::PeerRequesting {
+    if let Some(sharer) = &call.remote_screen_share {
+        format!("{} is sharing their screen", sharer.name)
+    } else if call.video == CallVideoState::PeerRequesting {
         "Video request".to_owned()
     } else {
         default.to_owned()
@@ -71,7 +73,9 @@ fn self_preview(
                 .pixels_fit(image.pixels(), SurfaceFit::Fill),
         );
     } else {
-        let caption = if call.video == CallVideoState::Requesting {
+        let caption = if matches!(call.local_video_state, CallLocalVideoState::Screen) {
+            "Screen"
+        } else if call.video == CallVideoState::Requesting {
             "Waiting…"
         } else {
             "Starting…"
@@ -104,7 +108,36 @@ fn build_stage(
     } else {
         stage = stage.h(220.0);
     }
-    if call.video.peer_camera_on() {
+    let remote_sharer = call.remote_screen_share.as_ref().map(|sharer| {
+        active_call_user_name(s, &sharer.user_id, &sharer.name)
+    });
+    if let Some(sharer_name) = &remote_sharer {
+        if let Some(image) = &s.calls.video_remote {
+            stage = stage.child(
+                el().key("call-screen-remote-image")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .pixels_fit(image.pixels(), SurfaceFit::Fit),
+            );
+        } else {
+            stage = stage.child(peer_avatar(t, title, "Starting screen…", fullscreen));
+        }
+        stage = stage.child(
+            el().key("call-screen-remote-caption")
+                .pin(None, None, Some(8.0), None)
+                .px(10.0)
+                .py(5.0)
+                .radius(8.0)
+                .fill(Color::BLACK.alpha(0.72))
+                .child(
+                    text(format!("{sharer_name} is sharing their screen"))
+                        .key("call-screen-remote-label")
+                        .font(typo::META)
+                        .color(Color::WHITE),
+                ),
+        );
+    } else if call.video.peer_camera_on() {
         if let Some(image) = &s.calls.video_remote {
             stage = stage.child(
                 el().absolute(0.0, 0.0)
@@ -118,7 +151,13 @@ fn build_stage(
     } else {
         stage = stage.child(peer_avatar(t, title, "Camera off", fullscreen));
     }
-    if call.video.local_camera_on() {
+    let local_screen = matches!(
+        call.local_video_state,
+        CallLocalVideoState::Screen
+            | CallLocalVideoState::StartingScreen { .. }
+            | CallLocalVideoState::StoppingScreen { .. }
+    );
+    if call.video.local_camera_on() || local_screen {
         stage = stage.child(self_preview(s, call, fullscreen));
     }
     let local_failed = matches!(call.video, CallVideoState::Failed(_));

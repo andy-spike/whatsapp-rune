@@ -10,7 +10,7 @@ use whatsapp_rust::voip::VideoFrame;
 use super::annexb::{au_carries_parameter_or_idr, au_has_idr, AUD_NAL};
 use super::{AuQueue, ChildGuard, DecodeInput, LatestFrameSlot, VoipVideoError, spawn_stderr_drain};
 
-pub const PEER_VIDEO_WIDTH: u32 = 960;
+pub const PEER_VIDEO_WIDTH: u32 = 1280;
 pub const PEER_VIDEO_HEIGHT: u32 = 720;
 pub const PREVIEW_VIDEO_WIDTH: u32 = 256;
 pub const PREVIEW_VIDEO_HEIGHT: u32 = 192;

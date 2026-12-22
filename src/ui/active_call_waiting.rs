@@ -2,7 +2,7 @@ use rune::{Color, El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant};
 
 use crate::bridge::UiCommand;
-use crate::domain::{ActiveCallParticipant, ActiveCallState, CallMuteState};
+use crate::domain::{ActiveCallParticipant, ActiveCallState, CallLocalVideoState, CallMuteState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::active_call::active_call_participant_name;
 use crate::ui::active_call_view::{call_avatar, expanded_header, fullscreen_header};
@@ -234,3 +234,37 @@ pub(super) fn waiting_overlay(
     let _ = call;
 }
 
+
+pub(super) fn sharing_banner(t: &WhatsAppTheme, call: &ActiveCallState) -> Option<El> {
+    if !matches!(call.local_video_state, CallLocalVideoState::Screen) {
+        return None;
+    }
+    Some(
+        row()
+            .key("call-sharing-banner")
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .padding(8.0)
+            .radius(10.0)
+            .fill(t.accent.alpha(0.18))
+            .border(1.0, t.accent.alpha(0.35))
+            .child(
+                text("You're sharing your screen")
+                    .key("call-sharing-banner-text")
+                    .font(typo::CAPTION_STRONG)
+                    .color(t.text)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(
+                Button::new("Stop sharing")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(|s: &mut AppUiState| s.dispatch(UiCommand::StopCallScreenShare))
+                    .build(&t.kit)
+                    .key("call-sharing-stop"),
+            ),
+    )
+}

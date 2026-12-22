@@ -96,6 +96,53 @@ pub struct CallCamera {
     pub name: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallLocalVideoRole {
+    #[default]
+    Off,
+    Camera,
+    Screen,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallLocalVideoState {
+    #[default]
+    Off,
+    Camera,
+    Screen,
+    StartingScreen {
+        previous: CallLocalVideoRole,
+    },
+    StoppingScreen {
+        returning: CallLocalVideoRole,
+    },
+}
+
+impl CallLocalVideoState {
+    pub fn role(self) -> CallLocalVideoRole {
+        match self {
+            Self::Off => CallLocalVideoRole::Off,
+            Self::Camera => CallLocalVideoRole::Camera,
+            Self::Screen | Self::StoppingScreen { .. } => CallLocalVideoRole::Screen,
+            Self::StartingScreen { previous } => previous,
+        }
+    }
+
+    pub fn is_sharing_screen(self) -> bool {
+        matches!(self, Self::Screen)
+    }
+
+    pub fn is_transitioning(self) -> bool {
+        matches!(self, Self::StartingScreen { .. } | Self::StoppingScreen { .. })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallScreenSharer {
+    pub user_id: UserId,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveCallState {
     pub call_id: String,
@@ -117,6 +164,10 @@ pub struct ActiveCallState {
     pub video: CallVideoState,
     #[serde(default)]
     pub video_prompt: u64,
+    #[serde(default)]
+    pub local_video_state: CallLocalVideoState,
+    #[serde(default)]
+    pub remote_screen_share: Option<CallScreenSharer>,
 }
 
 pub fn parse_call_link_token(input: &str) -> Option<String> {

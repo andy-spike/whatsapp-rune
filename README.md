@@ -98,8 +98,8 @@ The UI thread never touches the network or database.
 
 ## Known limitations
 
-- One-to-one calls carry video and need `ffmpeg` with `libx264` on `PATH` and a V4L2 camera (`/dev/video*`).
-- Group video and screen sharing are not available.
+- Calls (one-to-one, group and call links) carry video and need `ffmpeg` with `libx264` on `PATH` and a V4L2 camera (`/dev/video*`).
+- Sending screen shares needs GStreamer (`gst-launch-1.0`, `gst-inspect-1.0`) with PipeWire and x264 elements, plus the XDG ScreenCast desktop portal.
 - Video playback needs `ffmpeg` on `PATH`.
 - Business catalogs and collections are not shown: `whatsapp-rust` requires a visitor catalog token for other businesses that the client does not obtain (`BusinessError::CatalogVisitorTokenRequired`).
 

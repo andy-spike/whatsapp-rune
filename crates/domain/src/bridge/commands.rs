@@ -694,6 +694,8 @@ pub enum UiCommand {
     AcceptCallVideo,
     StartCallVideo,
     StopCallVideo,
+    StartCallScreenShare,
+    StopCallScreenShare,
     LoadCallCameras,
     HangUpCall,
     SetCallMuted(bool),

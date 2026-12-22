@@ -28,6 +28,12 @@ pub static CALL_LINK_ICON: Icon = Icon {
     body: r#"<path d="M6.5 9.5a3 3 0 0 0 4.2 0l2.1-2.1a3 3 0 1 0-4.2-4.2l-.8.8M9.5 6.5a3 3 0 0 0-4.2 0L3.2 8.6a3 3 0 0 0 4.2 4.2l.8-.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
 };
 
+pub static SCREEN_SHARE_ICON: Icon = Icon {
+    name: "wa-screen-share",
+    view: 16.0,
+    body: r#"<rect x="1.5" y="2.5" width="13" height="9" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 13.5h5M8 11.5v2M8 5v4.2M6.2 7.4 8 9.2l1.8-1.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 pub static HANGUP_ICON: Icon = Icon {
     name: "wa-call-hangup",
     view: 16.0,
@@ -266,7 +272,10 @@ pub fn active_call_title(s: &AppUiState, call: &ActiveCallState) -> String {
 }
 
 pub(super) fn active_call_participant_name(s: &AppUiState, participant: &ActiveCallParticipant) -> String {
-    let user = &participant.user_id;
+    active_call_user_name(s, &participant.user_id, &participant.name)
+}
+
+pub(super) fn active_call_user_name(s: &AppUiState, user: &UserId, fallback: &str) -> String {
     if s.session.own_user_id.as_ref() == Some(user) {
         return "You".to_owned();
     }
@@ -281,7 +290,7 @@ pub(super) fn active_call_participant_name(s: &AppUiState, participant: &ActiveC
         return phone_display(saved_name);
     }
     let jid = user.as_str();
-    let raw = participant.name.trim();
+    let raw = fallback.trim();
     if let Some(phone) = phone_from_label(raw) {
         return phone;
     }

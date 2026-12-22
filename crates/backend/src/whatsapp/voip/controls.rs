@@ -108,11 +108,12 @@ pub(super) fn apply_hand_raised(
     let target = canonical_user(core, participant);
     let mut changed = false;
     for entry in &mut state.participants {
-        if matches_jid(core, &entry.user_id, participant) || same_user(core, &entry.user_id, &target) {
-            if entry.hand_raised != raised {
-                entry.hand_raised = raised;
-                changed = true;
-            }
+        if (matches_jid(core, &entry.user_id, participant)
+            || same_user(core, &entry.user_id, &target))
+            && entry.hand_raised != raised
+        {
+            entry.hand_raised = raised;
+            changed = true;
         }
     }
     changed
@@ -135,11 +136,12 @@ pub(super) fn apply_peer_mute(
     };
     let mut changed = false;
     for entry in &mut state.participants {
-        if matches_jid(core, &entry.user_id, participant) || same_user(core, &entry.user_id, &target) {
-            if entry.muted != next {
-                entry.muted = next;
-                changed = true;
-            }
+        if (matches_jid(core, &entry.user_id, participant)
+            || same_user(core, &entry.user_id, &target))
+            && entry.muted != next
+        {
+            entry.muted = next;
+            changed = true;
         }
     }
     changed

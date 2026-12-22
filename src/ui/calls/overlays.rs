@@ -174,36 +174,85 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
                 .truncate(),
         );
     }
+    let busy = s.calls.active.is_active();
     let accept_call_id = alert.call_id.clone();
-    let actions = row()
-        .w_full()
-        .justify_end()
-        .gap(8.0)
-        .child(
-            Button::new("Accept")
-                .variant(ButtonVariant::Submit)
-                .disabled(s.calls.active.is_active())
-                .on_press(move |s: &mut AppUiState| {
-                    let _ = &accept_call_id;
-                    s.calls_step(CallEvent::AcceptIncoming);
-                })
-                .build(&t.kit)
-                .key("incoming-call-accept"),
-        )
-        .child(
-            Button::new("Silence")
-                .variant(ButtonVariant::Outline)
-                .on_press(|s: &mut AppUiState| s.silence_incoming_call())
-                .build(&t.kit)
-                .key("incoming-call-silence"),
-        )
-        .child(
-            Button::new("Decline")
-                .variant(ButtonVariant::Danger)
-                .on_press(|s: &mut AppUiState| s.decline_incoming_call())
-                .build(&t.kit)
-                .key("incoming-call-decline"),
-        );
+    let video_accept = alert.is_video && !alert.is_group;
+    let actions = if video_accept {
+        col()
+            .key("incoming-call-video-actions")
+            .w_full()
+            .gap(8.0)
+            .child(
+                row()
+                    .w_full()
+                    .justify_end()
+                    .gap(8.0)
+                    .child(
+                        Button::new("Decline")
+                            .variant(ButtonVariant::Danger)
+                            .on_press(|s: &mut AppUiState| s.decline_incoming_call())
+                            .build(&t.kit)
+                            .key("incoming-call-decline"),
+                    )
+                    .child(
+                        Button::new("Accept with video")
+                            .variant(ButtonVariant::Submit)
+                            .disabled(busy)
+                            .on_press(|s: &mut AppUiState| {
+                                s.calls_step(CallEvent::AcceptIncomingVideo { with_video: true });
+                            })
+                            .build(&t.kit)
+                            .key("incoming-call-accept-video"),
+                    ),
+            )
+            .child(
+                row().w_full().justify_end().child(
+                    Button::new("Accept voice only")
+                        .variant(ButtonVariant::Outline)
+                        .disabled(busy)
+                        .on_press(|s: &mut AppUiState| {
+                            s.calls_step(CallEvent::AcceptIncomingVideo { with_video: false });
+                        })
+                        .build(&t.kit)
+                        .key("incoming-call-accept-voice"),
+                ),
+            )
+    } else {
+        let accept_label = if alert.is_video {
+            "Accept voice only"
+        } else {
+            "Accept"
+        };
+        row()
+            .w_full()
+            .justify_end()
+            .gap(8.0)
+            .child(
+                Button::new(accept_label)
+                    .variant(ButtonVariant::Submit)
+                    .disabled(busy)
+                    .on_press(move |s: &mut AppUiState| {
+                        let _ = &accept_call_id;
+                        s.calls_step(CallEvent::AcceptIncoming);
+                    })
+                    .build(&t.kit)
+                    .key("incoming-call-accept"),
+            )
+            .child(
+                Button::new("Silence")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(|s: &mut AppUiState| s.silence_incoming_call())
+                    .build(&t.kit)
+                    .key("incoming-call-silence"),
+            )
+            .child(
+                Button::new("Decline")
+                    .variant(ButtonVariant::Danger)
+                    .on_press(|s: &mut AppUiState| s.decline_incoming_call())
+                    .build(&t.kit)
+                    .key("incoming-call-decline"),
+            )
+    };
     layer.push(
         col()
             .key("incoming-call-overlay")

@@ -250,6 +250,7 @@ pub(crate) fn call_card(msg: &MessageItem, t: &WhatsAppTheme, max_w: f32) -> El 
     } else {
         &VOICE_CALL_ICON
     };
+    let call_video = *is_video && !*is_group;
     let chat = msg.chat_id.clone();
     row()
         .key(format!("call-card/{}", msg.id))
@@ -267,7 +268,12 @@ pub(crate) fn call_card(msg: &MessageItem, t: &WhatsAppTheme, max_w: f32) -> El 
         .press(t.text.alpha(0.09))
         .help("Click to call back")
         .on_press(move |s: &mut AppUiState| {
-            s.dispatch(UiCommand::StartVoiceCall { chat: chat.clone() });
+            let chat = chat.clone();
+            if call_video {
+                s.dispatch(UiCommand::StartVideoCall { chat });
+            } else {
+                s.dispatch(UiCommand::StartVoiceCall { chat });
+            }
         })
         .child(
             el().size(36.0, 36.0)

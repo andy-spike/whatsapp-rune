@@ -1,4 +1,5 @@
 pub mod active_call;
+mod active_call_video;
 pub mod calls;
 pub mod channels;
 pub mod chat;

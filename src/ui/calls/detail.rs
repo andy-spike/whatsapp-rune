@@ -183,31 +183,51 @@ pub(super) fn call_detail(
         details = details.child(participants);
     }
     let call_back_chat = chat_id.clone();
-    details = details.child(
-        row()
-            .key("call-actions")
-            .gap(8.0)
-            .center_y()
-            .child(
-                Button::new("Voice call")
-                    .variant(ButtonVariant::Submit)
-                    .disabled(s.calls.active.is_active())
-                    .on_press(move |s: &mut AppUiState| {
-                        s.dispatch(UiCommand::StartVoiceCall {
-                            chat: call_back_chat.clone(),
-                        });
-                    })
-                    .build(&t.kit)
-                    .key("call-back-voice"),
-            )
-            .child(
-                Button::new("Message")
-                    .variant(ButtonVariant::Outline)
-                    .on_press(move |s: &mut AppUiState| s.message_call_peer(chat_id.clone()))
-                    .build(&t.kit)
-                    .key("call-message"),
-            )
-            .child(
+    let video_callback = record.is_video && !record.is_group;
+    let voice_chat = chat_id.clone();
+    let mut call_buttons = row()
+        .gap(8.0)
+        .center_y()
+        .child(
+            Button::new("Voice call")
+                .variant(ButtonVariant::Submit)
+                .disabled(s.calls.active.is_active())
+                .on_press(move |s: &mut AppUiState| {
+                    s.dispatch(UiCommand::StartVoiceCall {
+                        chat: voice_chat.clone(),
+                    });
+                })
+                .build(&t.kit)
+                .key("call-back-voice"),
+        );
+    if video_callback {
+        let video_chat = call_back_chat.clone();
+        call_buttons = call_buttons.child(
+            Button::new("Video call")
+                .variant(ButtonVariant::Outline)
+                .disabled(s.calls.active.is_active())
+                .on_press(move |s: &mut AppUiState| {
+                    s.dispatch(UiCommand::StartVideoCall {
+                        chat: video_chat.clone(),
+                    });
+                })
+                .build(&t.kit)
+                .key("call-back-video"),
+        );
+    }
+    let actions = col()
+        .key("call-actions")
+        .gap(8.0)
+        .center()
+        .child(call_buttons.child(
+            Button::new("Message")
+                .variant(ButtonVariant::Outline)
+                .on_press(move |s: &mut AppUiState| s.message_call_peer(chat_id.clone()))
+                .build(&t.kit)
+                .key("call-message"),
+        ))
+        .child(
+            row().gap(8.0).child(
                 Button::new("Remove from log")
                     .variant(ButtonVariant::Outline)
                     .on_press(move |s: &mut AppUiState| {
@@ -216,7 +236,8 @@ pub(super) fn call_detail(
                     .build(&t.kit)
                     .key("call-remove"),
             ),
-    );
+        );
+    details = details.child(actions);
     col()
         .w_full()
         .h_full()

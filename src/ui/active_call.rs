@@ -7,6 +7,7 @@ use crate::domain::{
     parse_call_link_token,
 };
 use crate::theme::WhatsAppTheme;
+use crate::ui::active_call_video;
 use crate::ui::format::phone_display;
 use crate::ui::state::{AppUiState, CallEvent};
 use crate::ui::typo;
@@ -425,7 +426,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         )
         .child(field(t, "Call link or token", input).key("call-link-input-field"))
         .child(
-            text("Paste a https://call.whatsapp.com/voice/... link or its token")
+            text("Paste a WhatsApp voice or video call link, or its token")
                 .key("call-link-hint")
                 .font(typo::CAPTION)
                 .color(t.text_secondary)
@@ -490,6 +491,7 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
     let group = call.is_group;
     let link_url = call.call_link_url.clone();
     let participants = call.participants.clone();
+    let call_video = active_call_video::shows_video(call);
     let toggle_button = || {
         IconButton::new(if s.calls.active.is_expanded() {
             &glyphs::CHEVRON_DOWN
@@ -569,6 +571,9 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             )
             .child(toggle_button());
         let mut body = col().w_full().gap(10.0).child(header);
+        if call_video {
+            body = body.child(active_call_video::remote_stage(s, t, call, &title));
+        }
         if group {
             let mut list = col()
                 .key("call-participants")
@@ -637,6 +642,9 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                     .truncate(),
             );
         }
+        if let Some(prompt) = active_call_video::upgrade_prompt(s, t, call) {
+            body = body.child(prompt);
+        }
         body = body
             .child(
                 row()
@@ -646,24 +654,27 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
                     .child(mic_button)
                     .child(speaker_button)
                     .child(hangup),
-            )
-            .child(
-                row().w_full().child(
-                    Button::new("Create / Join call link")
-                        .variant(ButtonVariant::Ghost)
-                        .icon(&CALL_LINK_ICON)
-                        .on_press(open_call_link_dialog)
-                        .build(k)
-                        .key("active-call-link"),
-                ),
             );
+        if let Some(camera) = active_call_video::expanded_camera_button(s, t, call) {
+            body = body.child(row().w_full().child(camera));
+        }
+        body = body.child(
+            row().w_full().child(
+                Button::new("Create / Join call link")
+                    .variant(ButtonVariant::Ghost)
+                    .icon(&CALL_LINK_ICON)
+                    .on_press(open_call_link_dialog)
+                    .build(k)
+                    .key("active-call-link"),
+            ),
+        );
         layer.push(
             el().key("active-call-overlay")
                 .pin(None, None, Some(24.0), Some(24.0))
                 .child(
                     col()
                         .key("active-call-expanded")
-                        .w(360.0)
+                        .w(if call_video { 420.0 } else { 360.0 })
                         .padding(14.0)
                         .radius(16.0)
                         .gap(10.0)
@@ -714,47 +725,48 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
             .on_press(|s: &mut AppUiState| s.dispatch(UiCommand::HangUpCall))
             .build(k)
             .key("call-hangup");
+        let mut compact = row()
+            .key("active-call-compact")
+            .w(if call_video { 400.0 } else { 360.0 })
+            .padding(10.0)
+            .radius(16.0)
+            .gap(8.0)
+            .center_y()
+            .fill(t.tok.card)
+            .border(1.0, t.separator)
+            .shadow(8.0, 28.0, rune::Color::BLACK.alpha(0.32))
+            .child(avatar)
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(
+                        text(title)
+                            .key("active-call-title")
+                            .font(typo::ROW_TITLE)
+                            .color(t.text)
+                            .truncate(),
+                    )
+                    .child(
+                        text(active_call_video::compact_status(call, &status))
+                            .key("call-status")
+                            .font(typo::CAPTION)
+                            .color(status_color)
+                            .truncate(),
+                    ),
+            )
+            .child(mic_button)
+            .child(speaker_button);
+        if let Some(camera) = active_call_video::compact_camera_button(s, t, call) {
+            compact = compact.child(camera);
+        }
+        compact = compact.child(toggle_button()).child(hangup);
         layer.push(
             el().key("active-call-overlay")
                 .pin(None, None, Some(24.0), Some(24.0))
-                .child(
-                    row()
-                        .key("active-call-compact")
-                        .w(360.0)
-                        .padding(10.0)
-                        .radius(16.0)
-                        .gap(8.0)
-                        .center_y()
-                        .fill(t.tok.card)
-                        .border(1.0, t.separator)
-                        .shadow(8.0, 28.0, rune::Color::BLACK.alpha(0.32))
-                        .child(avatar)
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .shrink()
-                                .min_w(0.0)
-                                .gap(1.0)
-                                .child(
-                                    text(title)
-                                        .key("active-call-title")
-                                        .font(typo::ROW_TITLE)
-                                        .color(t.text)
-                                        .truncate(),
-                                )
-                                .child(
-                                    text(status)
-                                        .key("call-status")
-                                        .font(typo::CAPTION)
-                                        .color(status_color)
-                                        .truncate(),
-                                ),
-                        )
-                        .child(mic_button)
-                        .child(speaker_button)
-                        .child(toggle_button())
-                        .child(hangup),
-                ),
+                .child(compact),
         );
     }
 }

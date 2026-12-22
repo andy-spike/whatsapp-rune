@@ -202,3 +202,52 @@ fn logout_wipe_removes_the_app_lock_hash_with_the_data_wipe() {
         crate::bridge::BackendEvent::SettingsLoaded(settings) if settings.app_lock_hash.is_none()
     )));
 }
+
+#[test]
+fn unreadable_settings_are_an_error_not_disabled_lock_and_reload_recovers() {
+    use crate::bridge;
+    use crate::storage::SqliteChatStore;
+    use crate::whatsapp::core::Core;
+    let dir = std::env::temp_dir().join(format!(
+        "whatsapp-rune-settings-fail-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("app.db");
+    let store = std::sync::Arc::new(SqliteChatStore::open(&path).unwrap());
+    let external = rusqlite::Connection::open(&path).unwrap();
+    external
+        .execute(
+            "INSERT OR REPLACE INTO settings (id, json) VALUES (1, ?1)",
+            ["{not-json"],
+        )
+        .unwrap();
+    let (app, worker) = bridge::channel(None);
+    let core = Core::new(store.clone(), worker.sink(), dir.clone());
+    assert!(core.settings_load_error().is_some());
+    assert_eq!(core.settings().app_lock_hash, None);
+    assert!(core.reload_settings().is_err());
+    let mut settings = AppSettings::default();
+    settings.app_lock_hash = Some("$argon2id$fixture".to_owned());
+    external
+        .execute(
+            "INSERT OR REPLACE INTO settings (id, json) VALUES (1, ?1)",
+            [serde_json::to_string(&settings).unwrap()],
+        )
+        .unwrap();
+    assert!(core.reload_settings().is_ok());
+    assert!(core.settings_load_error().is_none());
+    assert_eq!(
+        core.settings().app_lock_hash.as_deref(),
+        Some("$argon2id$fixture")
+    );
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        crate::bridge::BackendEvent::SettingsLoaded(settings)
+            if settings.app_lock_hash.as_deref() == Some("$argon2id$fixture")
+    )));
+    let _ = std::fs::remove_dir_all(&dir);
+}

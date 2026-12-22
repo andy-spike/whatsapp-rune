@@ -14,6 +14,62 @@ const PASSWORD_KEY: &str = "app-lock-password";
 
 pub fn lock_screen_view(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let k = &t.kit;
+    if matches!(s.app_lock.state, AppLockState::Unknown) {
+        let Some(message) = &s.app_lock.settings_error else {
+            return col()
+                .key("app-lock-root")
+                .w_full()
+                .h_full()
+                .fill(t.chat_bg);
+        };
+        return col()
+            .key("app-lock-root")
+            .w_full()
+            .h_full()
+            .fill(t.chat_bg)
+            .padding(24.0)
+            .center()
+            .child(
+                col()
+                    .key("app-lock-card")
+                    .w(380.0)
+                    .gap(12.0)
+                    .padding(28.0)
+                    .radius(16.0)
+                    .fill(t.sidebar)
+                    .border(1.0, t.separator)
+                    .shadow(12.0, 40.0, t.tok.shadow_soft)
+                    .items_center()
+                    .child(icon(&glyphs::WARNING, 28.0).color(t.danger))
+                    .child(
+                        text("Couldn't load settings")
+                            .key("app-lock-settings-error-title")
+                            .font(typo::TITLE)
+                            .color(t.text),
+                    )
+                    .child(
+                        text(message.clone())
+                            .key("app-lock-settings-error")
+                            .role("alert")
+                            .label(message.clone())
+                            .font(typo::UI)
+                            .color(t.text_secondary)
+                            .align(rune::Align::Center)
+                            .wrap()
+                            .w_full(),
+                    )
+                    .child(
+                        Button::new("Retry")
+                            .variant(ButtonVariant::Submit)
+                            .on_press(|s: &mut AppUiState| {
+                                s.app_lock.settings_error = None;
+                                s.dispatch(UiCommand::ReloadSettings);
+                            })
+                            .build(k)
+                            .key("app-lock-retry"),
+                    ),
+            );
+    }
     if matches!(s.app_lock.state, AppLockState::LoggingOut) {
         return col()
             .key("app-lock-root")

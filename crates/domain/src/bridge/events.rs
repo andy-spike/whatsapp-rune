@@ -175,6 +175,9 @@ pub enum BackendEvent {
         counts: Vec<(MessageId, usize)>,
     },
     SettingsLoaded(AppSettings),
+    SettingsLoadFailed {
+        message: String,
+    },
     PrivacySettingsLoaded(PrivacySettings),
     AccountNoticesLoaded(AccountNotices),
     ChannelsLoaded(Vec<ChannelSummary>),

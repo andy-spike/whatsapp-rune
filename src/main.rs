@@ -6,7 +6,7 @@ use rune::{App, AppSpec};
 use tracing_subscriber::EnvFilter;
 use whatsapp_rune::app;
 use whatsapp_rune::desktop::APP_ID;
-use whatsapp_rune::ui::{AppUiState, root::handle_global_key, root_view};
+use whatsapp_rune::ui::{root::handle_global_key, root_view};
 
 fn main() {
     let filter = EnvFilter::try_from_default_env()
@@ -26,7 +26,7 @@ fn main() {
         min_size: Some((760.0, 520.0)),
         scenes: app::demo::SCENES,
         poll: Some(app::poll),
-        ..AppSpec::new("WhatsApp", (1280.0, 820.0), AppUiState::default, root_view)
+        ..AppSpec::new("WhatsApp", (1280.0, 820.0), app::startup_state, root_view)
     };
 
     let app = App::new(spec)

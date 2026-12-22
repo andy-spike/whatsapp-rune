@@ -110,3 +110,49 @@ pub fn app_lock_setup_light(s: &mut AppUiState) {
     privacy_scene(s, false, false);
     s.app_lock_setup_start(AppLockSetupAction::Set);
 }
+
+pub fn app_lock_unknown_dark(s: &mut AppUiState) {
+    workspace(s);
+    s.settings.theme = ThemePreference::Dark;
+    s.app_lock.state = AppLockState::Unknown;
+}
+
+pub fn app_lock_unknown_light(s: &mut AppUiState) {
+    workspace(s);
+    s.settings.theme = ThemePreference::Light;
+    s.app_lock.state = AppLockState::Unknown;
+}
+
+fn load_failed_scene(s: &mut AppUiState, dark: bool) {
+    workspace(s);
+    s.settings.theme = if dark {
+        ThemePreference::Dark
+    } else {
+        ThemePreference::Light
+    };
+    s.app_lock.state = AppLockState::Unknown;
+    s.app_lock.settings_error = Some("Couldn't load your settings. Try again.".to_owned());
+}
+
+pub fn app_lock_load_failed_dark(s: &mut AppUiState) {
+    load_failed_scene(s, true);
+}
+
+pub fn app_lock_load_failed_light(s: &mut AppUiState) {
+    load_failed_scene(s, false);
+}
+
+fn logging_out_scene(s: &mut AppUiState, dark: bool) {
+    locked_scene(s, dark);
+    s.app_lock.input = rune::TextEdit::default();
+    s.app_lock.error = None;
+    s.app_lock.state = AppLockState::LoggingOut;
+}
+
+pub fn app_lock_logging_out_dark(s: &mut AppUiState) {
+    logging_out_scene(s, true);
+}
+
+pub fn app_lock_logging_out_light(s: &mut AppUiState) {
+    logging_out_scene(s, false);
+}

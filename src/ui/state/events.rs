@@ -620,6 +620,9 @@ impl AppUiState {
                 changed |= self.app_lock_step(AppLockEvent::SettingsLoaded { has_password });
                 changed
             }
+            BackendEvent::SettingsLoadFailed { message } => {
+                self.app_lock_step(AppLockEvent::SettingsLoadFailed { message })
+            }
             BackendEvent::PrivacySettingsLoaded(settings) => {
                 self.settings_step(SettingsEvent::PrivacyLoaded(settings))
             }

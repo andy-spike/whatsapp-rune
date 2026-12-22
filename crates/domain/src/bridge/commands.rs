@@ -560,6 +560,7 @@ pub enum UiCommand {
     RemoveOwnProfilePicture,
 
     LoadSettings,
+    ReloadSettings,
     UpdateSettings(AppSettings),
     LoadPrivacySettings,
     SetPrivacySetting {

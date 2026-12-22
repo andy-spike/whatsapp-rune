@@ -50,6 +50,19 @@ impl Worker {
             UiCommand::LoadSettings => {
                 core.emit(BackendEvent::SettingsLoaded(core.settings()));
             }
+            UiCommand::ReloadSettings => {
+                let read_core = core.clone();
+                self.spawn_blocking_read(move || {
+                    if let Err(error) = read_core.reload_settings() {
+                        read_core.emit(BackendEvent::SettingsLoadFailed {
+                            message: errors::friendly_action_error(
+                                "Couldn't load your settings. Try again.",
+                                &error,
+                            ),
+                        });
+                    }
+                });
+            }
             UiCommand::UpdateSettings(settings) => {
                 let previous = core.settings();
                 let disabled = settings.disable_link_previews;

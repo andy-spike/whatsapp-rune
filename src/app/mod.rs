@@ -50,6 +50,14 @@ fn with_runtime<R>(f: impl FnOnce(&mut DesktopRuntime) -> R) -> Option<R> {
     RUNTIME.with(|rt| rt.borrow_mut().as_mut().map(f))
 }
 
+pub fn startup_state() -> AppUiState {
+    let mut state = AppUiState::default();
+    if !rune::is_headless() {
+        state.app_lock.state = crate::ui::state::AppLockState::Unknown;
+    }
+    state
+}
+
 pub fn start(handle: AppHandle<AppUiState>) {
     if RUNTIME.with(|rt| rt.borrow().is_some()) {
         return;

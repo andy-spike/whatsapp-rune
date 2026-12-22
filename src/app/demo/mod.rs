@@ -229,6 +229,12 @@ pub const SCENES: &[Scene] = &[
     ("calls-favorites-light", calls_favorites_light),
     ("calls-favorites-dialog-dark", calls_favorites_dialog_dark),
     ("calls-favorites-dialog-light", calls_favorites_dialog_light),
+    ("app-lock-unknown-dark", app_lock_unknown_dark),
+    ("app-lock-unknown-light", app_lock_unknown_light),
+    ("app-lock-load-failed-dark", app_lock_load_failed_dark),
+    ("app-lock-load-failed-light", app_lock_load_failed_light),
+    ("app-lock-logging-out-dark", app_lock_logging_out_dark),
+    ("app-lock-logging-out-light", app_lock_logging_out_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

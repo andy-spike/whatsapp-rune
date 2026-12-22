@@ -351,6 +351,9 @@ pub enum AppLockEvent {
     LoggedOut {
         has_password: bool,
     },
+    SettingsLoadFailed {
+        message: String,
+    },
 }
 
 pub struct AppLockUi {
@@ -362,6 +365,7 @@ pub struct AppLockUi {
     pub last_activity: i64,
     pub crypto_rx: Option<Receiver<AppLockCryptoResult>>,
     pub crypto_generation: u64,
+    pub settings_error: Option<String>,
 }
 
 impl Default for AppLockUi {
@@ -375,6 +379,7 @@ impl Default for AppLockUi {
             last_activity: 0,
             crypto_rx: None,
             crypto_generation: 0,
+            settings_error: None,
         }
     }
 }
@@ -409,17 +414,31 @@ impl AppLockUi {
     pub fn step(&mut self, event: AppLockEvent) -> Effect {
         match event {
             AppLockEvent::SettingsLoaded { has_password } => {
+                let error_cleared = self.settings_error.take().is_some();
                 if !has_password {
                     if matches!(self.state, AppLockState::Unknown | AppLockState::Disabled) {
-                        return Effect::changed(self.disable());
+                        return Effect::changed(self.disable() || error_cleared);
                     }
-                    return Effect::none();
+                    return Effect::changed(error_cleared);
                 }
                 if matches!(self.state, AppLockState::Unknown | AppLockState::Disabled) {
+                    self.error = None;
                     self.state = AppLockState::Locked;
                     return Effect::changed(true);
                 }
-                Effect::none()
+                Effect::changed(error_cleared)
+            }
+            AppLockEvent::SettingsLoadFailed { message } => {
+                if !matches!(self.state, AppLockState::Unknown) {
+                    return Effect::none();
+                }
+                clear_secret_text(&mut self.input);
+                self.error = None;
+                self.forgot_confirm = ConfirmPhase::Closed;
+                self.setup.step(AppLockSetupEvent::Close);
+                let changed = self.settings_error.as_deref() != Some(message.as_str());
+                self.settings_error = Some(message);
+                Effect::changed(changed)
             }
             AppLockEvent::LockNow { has_password } => {
                 if has_password && matches!(self.state, AppLockState::Unlocked) {

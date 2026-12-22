@@ -1,5 +1,5 @@
-use rune::{El, Icon, Key, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, TextInput, glyphs};
+use rune::{El, Icon, Key, TextEdit, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, Dialog, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
 use crate::domain::{
@@ -10,7 +10,6 @@ use crate::theme::WhatsAppTheme;
 use crate::ui::format::phone_display;
 use crate::ui::state::{AppUiState, CallEvent};
 use crate::ui::typo;
-use crate::ui::widgets::initials_of;
 
 pub static VOICE_CALL_ICON: Icon = Icon {
     name: "wa-voice-call",
@@ -36,7 +35,7 @@ pub static HANGUP_ICON: Icon = Icon {
     body: r#"<path d="M1.7 9.4c3.2-2.6 9.4-2.6 12.6 0l.3.3c.4.4.4 1 .1 1.4l-1.2 1.2c-.3.3-.8.4-1.2.2l-1.6-.8c-.4-.2-.6-.6-.6-1v-.9c-1.4-.4-3-.4-4.4 0v.9c0 .4-.2.8-.6 1l-1.6.8c-.4.2-.9.1-1.2-.2L1.3 11.1c-.3-.4-.3-1 .1-1.4l.3-.3Z" fill="currentColor"/>"#,
 };
 
-static SPEAKER_ICON: Icon = Icon {
+pub(super) static SPEAKER_ICON: Icon = Icon {
     name: "wa-call-speaker",
     view: 16.0,
     body: r#"<path d="M2 6h2.2L7.5 3.3v9.4L4.2 10H2a.8.8 0 0 1-.8-.8V6.8A.8.8 0 0 1 2 6ZM10.2 5.4a3.8 3.8 0 0 1 0 5.2M12.4 3.4a6.4 6.4 0 0 1 0 9.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
@@ -261,7 +260,7 @@ pub fn active_call_title(s: &AppUiState, call: &ActiveCallState) -> String {
     active_call_direct_title(s, peer_chat, raw_title, "Unknown caller")
 }
 
-fn active_call_participant_name(s: &AppUiState, participant: &ActiveCallParticipant) -> String {
+pub(super) fn active_call_participant_name(s: &AppUiState, participant: &ActiveCallParticipant) -> String {
     let user = &participant.user_id;
     if s.session.own_user_id.as_ref() == Some(user) {
         return "You".to_owned();
@@ -425,7 +424,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         )
         .child(field(t, "Call link or token", input).key("call-link-input-field"))
         .child(
-            text("Paste a https://call.whatsapp.com/voice/... link or its token")
+            text("Paste a WhatsApp voice or video call link, or its token")
                 .key("call-link-hint")
                 .font(typo::CAPTION)
                 .color(t.text_secondary)
@@ -464,297 +463,5 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
 }
 
 pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some(call) = s.calls.active.call() else {
-        return;
-    };
-    let k = &t.kit;
-    let title = active_call_title(s, call);
-    let status = call_status_label(call, s.calls.active.elapsed_secs());
-    let status_color = if call.phase == CallPhaseUi::Connected {
-        t.accent
-    } else {
-        t.text_secondary
-    };
-    let avatar = el()
-        .size(34.0, 34.0)
-        .radius(17.0)
-        .center()
-        .fill(t.accent.alpha(if t.dark { 0.20 } else { 0.14 }))
-        .child(
-            text(initials_of(&title))
-                .font(typo::META_STRONG)
-                .color(t.accent_ink),
-        );
-    let muted = call.muted;
-    let speaker_muted = call.speaker_muted;
-    let group = call.is_group;
-    let link_url = call.call_link_url.clone();
-    let participants = call.participants.clone();
-    let toggle_button = || {
-        IconButton::new(if s.calls.active.is_expanded() {
-            &glyphs::CHEVRON_DOWN
-        } else {
-            &glyphs::CHEVRON_UP
-        })
-        .variant(IconButtonVariant::GhostMuted)
-        .label(if s.calls.active.is_expanded() {
-            "Minimize call"
-        } else {
-            "Expand call"
-        })
-        .on_press(|s: &mut AppUiState| {
-            s.calls_step(CallEvent::ToggleExpanded);
-        })
-        .build(k)
-        .key("call-toggle-expand")
-    };
-    if s.calls.active.is_expanded() {
-        let mic_button = Button::new(if muted { "Unmute mic" } else { "Mute mic" })
-            .variant(if muted {
-                ButtonVariant::Submit
-            } else {
-                ButtonVariant::Ghost
-            })
-            .on_press(move |s: &mut AppUiState| {
-                s.dispatch(UiCommand::SetCallMuted(!muted));
-            })
-            .build(k)
-            .key("call-toggle-mute");
-        let speaker_button = Button::new(if speaker_muted {
-            "Unmute speaker"
-        } else {
-            "Mute speaker"
-        })
-        .variant(if speaker_muted {
-            ButtonVariant::Submit
-        } else {
-            ButtonVariant::Ghost
-        })
-        .on_press(move |s: &mut AppUiState| {
-            s.dispatch(UiCommand::SetCallSpeakerMuted(!speaker_muted));
-        })
-        .build(k)
-        .key("call-toggle-speaker");
-        let hangup = Button::new("Hang Up")
-            .variant(ButtonVariant::Danger)
-            .icon(&HANGUP_ICON)
-            .on_press(|s: &mut AppUiState| s.dispatch(UiCommand::HangUpCall))
-            .build(k)
-            .key("call-hangup");
-        let header = row()
-            .w_full()
-            .gap(10.0)
-            .center_y()
-            .child(avatar)
-            .child(
-                col()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(
-                        text(title.clone())
-                            .key("active-call-title")
-                            .font(typo::ROW_TITLE)
-                            .color(t.text)
-                            .truncate(),
-                    )
-                    .child(
-                        text(status.clone())
-                            .key("call-status")
-                            .font(typo::CAPTION)
-                            .color(status_color)
-                            .truncate(),
-                    ),
-            )
-            .child(toggle_button());
-        let mut body = col().w_full().gap(10.0).child(header);
-        if group {
-            let mut list = col()
-                .key("call-participants")
-                .w_full()
-                .gap(4.0)
-                .padding(8.0)
-                .radius(10.0)
-                .fill(t.text.alpha(if t.dark { 0.04 } else { 0.03 }));
-            if participants.is_empty() {
-                list = list.child(
-                    text("Waiting for participants…")
-                        .font(typo::CAPTION)
-                        .color(t.text_secondary),
-                );
-            } else {
-                for participant in &participants {
-                    let name = active_call_participant_name(s, participant);
-                    let note = if participant.muted {
-                        "Muted"
-                    } else if !participant.connected {
-                        "Connecting"
-                    } else {
-                        ""
-                    };
-                    let mut line = row()
-                        .key(format!("call-participant-{}", participant.user_id))
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(
-                            el().size(8.0, 8.0)
-                                .radius(4.0)
-                                .fill(if participant.connected {
-                                    t.accent
-                                } else {
-                                    t.text_secondary.alpha(0.5)
-                                }),
-                        )
-                        .child(
-                            text(name)
-                                .font(typo::UI)
-                                .color(t.text)
-                                .grow(1.0)
-                                .shrink()
-                                .min_w(0.0)
-                                .truncate(),
-                        );
-                    if !note.is_empty() {
-                        line = line.child(
-                            text(note.to_owned())
-                                .font(typo::META)
-                                .color(t.text_secondary),
-                        );
-                    }
-                    list = list.child(line);
-                }
-            }
-            body = body.child(list);
-        }
-        if let Some(url) = link_url {
-            body = body.child(
-                text(url)
-                    .key("active-call-link-url")
-                    .font(typo::CAPTION)
-                    .color(t.link)
-                    .truncate(),
-            );
-        }
-        body = body
-            .child(
-                row()
-                    .w_full()
-                    .gap(6.0)
-                    .center_y()
-                    .child(mic_button)
-                    .child(speaker_button)
-                    .child(hangup),
-            )
-            .child(
-                row().w_full().child(
-                    Button::new("Create / Join call link")
-                        .variant(ButtonVariant::Ghost)
-                        .icon(&CALL_LINK_ICON)
-                        .on_press(open_call_link_dialog)
-                        .build(k)
-                        .key("active-call-link"),
-                ),
-            );
-        layer.push(
-            el().key("active-call-overlay")
-                .pin(None, None, Some(24.0), Some(24.0))
-                .child(
-                    col()
-                        .key("active-call-expanded")
-                        .w(360.0)
-                        .padding(14.0)
-                        .radius(16.0)
-                        .gap(10.0)
-                        .fill(t.tok.card)
-                        .border(1.0, t.separator)
-                        .shadow(8.0, 28.0, rune::Color::BLACK.alpha(0.32))
-                        .child(body),
-                ),
-        );
-    } else {
-        let mic_button = IconButton::new(&glyphs::MIC)
-            .variant(if muted {
-                IconButtonVariant::Submit
-            } else {
-                IconButtonVariant::GhostMuted
-            })
-            .pressed(muted)
-            .label(if muted {
-                "Unmute microphone"
-            } else {
-                "Mute microphone"
-            })
-            .on_press(move |s: &mut AppUiState| {
-                s.dispatch(UiCommand::SetCallMuted(!muted));
-            })
-            .build(k)
-            .key("call-toggle-mute");
-        let speaker_button = IconButton::new(&SPEAKER_ICON)
-            .variant(if speaker_muted {
-                IconButtonVariant::Submit
-            } else {
-                IconButtonVariant::GhostMuted
-            })
-            .pressed(speaker_muted)
-            .label(if speaker_muted {
-                "Unmute speaker"
-            } else {
-                "Mute speaker"
-            })
-            .on_press(move |s: &mut AppUiState| {
-                s.dispatch(UiCommand::SetCallSpeakerMuted(!speaker_muted));
-            })
-            .build(k)
-            .key("call-toggle-speaker");
-        let hangup = IconButton::new(&HANGUP_ICON)
-            .variant(IconButtonVariant::Danger)
-            .label("Hang Up")
-            .on_press(|s: &mut AppUiState| s.dispatch(UiCommand::HangUpCall))
-            .build(k)
-            .key("call-hangup");
-        layer.push(
-            el().key("active-call-overlay")
-                .pin(None, None, Some(24.0), Some(24.0))
-                .child(
-                    row()
-                        .key("active-call-compact")
-                        .w(360.0)
-                        .padding(10.0)
-                        .radius(16.0)
-                        .gap(8.0)
-                        .center_y()
-                        .fill(t.tok.card)
-                        .border(1.0, t.separator)
-                        .shadow(8.0, 28.0, rune::Color::BLACK.alpha(0.32))
-                        .child(avatar)
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .shrink()
-                                .min_w(0.0)
-                                .gap(1.0)
-                                .child(
-                                    text(title)
-                                        .key("active-call-title")
-                                        .font(typo::ROW_TITLE)
-                                        .color(t.text)
-                                        .truncate(),
-                                )
-                                .child(
-                                    text(status)
-                                        .key("call-status")
-                                        .font(typo::CAPTION)
-                                        .color(status_color)
-                                        .truncate(),
-                                ),
-                        )
-                        .child(mic_button)
-                        .child(speaker_button)
-                        .child(toggle_button())
-                        .child(hangup),
-                ),
-        );
-    }
+    crate::ui::active_call_view::active_call_overlay(s, t, layer);
 }

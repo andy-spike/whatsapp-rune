@@ -1,12 +1,12 @@
 use crate::domain::{
-    AccountNotices, ActiveCallState, AppSettings, AuthPrompt, BusinessProfile, CallRecord,
-    ChannelAdminInfo, ChannelFollower, ChannelInvitePreview, ChannelPost, ChannelSummary,
-    ChatFilter, ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary,
-    ConnectionState, ContactInfo, GroupInfo, GroupInvitePreview, GroupJoinRequest,
-    GroupParticipant, IncomingCallAlert, MediaMeta, MessageCursor, MessageId, MessageItem,
-    MessageReceiptEntry, NotificationPayload, OrderDetails, OwnProfile, PresenceState,
-    PrivacySettings, QuickReply, ReceiptState, ReportedGroupMessageEntry, SearchHit,
-    StatusAudienceSync, StatusAuthorGroup, StatusViewerEntry, StickerEntry, UserId,
+    AccountNotices, ActiveCallState, AppSettings, AuthPrompt, BusinessProfile, CallCamera,
+    CallRecord, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview, ChannelPost,
+    ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup,
+    CommunitySummary, ConnectionState, ContactInfo, GroupInfo, GroupInvitePreview,
+    GroupJoinRequest, GroupParticipant, IncomingCallAlert, MediaMeta, MessageCursor, MessageId,
+    MessageItem, MessageReceiptEntry, NotificationPayload, OrderDetails, OwnProfile,
+    PresenceState, PrivacySettings, QuickReply, ReceiptState, ReportedGroupMessageEntry,
+    SearchHit, StatusAudienceSync, StatusAuthorGroup, StatusViewerEntry, StickerEntry, UserId,
     UsernameLookupOutcome,
 };
 
@@ -186,6 +186,7 @@ pub enum BackendEvent {
         reason: String,
     },
     ActiveCallUpdated(Option<ActiveCallState>),
+    CallCamerasLoaded(Vec<CallCamera>),
     CallLinkCreated {
         url: String,
         is_video: bool,

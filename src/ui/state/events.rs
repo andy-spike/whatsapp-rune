@@ -765,6 +765,9 @@ impl AppUiState {
             BackendEvent::ActiveCallUpdated(call) => {
                 self.calls_step(CallEvent::ActiveUpdated(call))
             }
+            BackendEvent::CallCamerasLoaded(cameras) => {
+                self.calls_step(CallEvent::CamerasLoaded(cameras))
+            }
             BackendEvent::CallLinkCreated { url, is_video } => {
                 self.calls_step(CallEvent::CallLinkCreated { url, is_video })
             }

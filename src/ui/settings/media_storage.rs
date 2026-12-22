@@ -145,10 +145,113 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .child(dir_buttons),
         ],
     );
+    let cameras = s.calls.cameras.cameras();
+    let mut labels: Vec<String> = vec!["Automatic".to_owned()];
+    for camera in cameras {
+        let name = camera.name.trim();
+        let duplicate = cameras
+            .iter()
+            .filter(|other| other.name.trim() == name)
+            .count()
+            > 1;
+        let short: String = if duplicate {
+            camera
+                .path
+                .rsplit('/')
+                .next()
+                .map(str::to_owned)
+                .unwrap_or_else(|| camera.path.clone())
+        } else if name.chars().count() > 22 {
+            let mut text: String = name.chars().take(21).collect();
+            text.push('…');
+            text
+        } else {
+            name.to_owned()
+        };
+        labels.push(if short.is_empty() {
+            camera.path.clone()
+        } else {
+            short
+        });
+    }
+    let selected = s
+        .settings
+        .video_camera
+        .as_deref()
+        .and_then(|chosen| cameras.iter().position(|camera| camera.path == chosen))
+        .map_or(0, |index| index + 1);
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let camera_row = if cameras.is_empty() {
+        row()
+            .key("settings-camera")
+            .w_full()
+            .gap(16.0)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .a11y_hidden()
+                    .child(text("Camera").font(BODY).color(t.text))
+                    .child(
+                        text(if s.calls.cameras.is_loaded() {
+                            "No camera found. Calls use voice instead."
+                        } else {
+                            "Looking for cameras…"
+                        })
+                        .font(NOTE)
+                        .color(t.text_secondary)
+                        .wrap()
+                        .w_full(),
+                    ),
+            )
+    } else {
+        row()
+            .key("settings-camera")
+            .w_full()
+            .gap(16.0)
+            .center_y()
+            .child(label_copy(
+                t,
+                "Camera",
+                Some("Camera used for video calls"),
+            ))
+            .child(
+                el().key("settings-camera-picker").child(
+                    SegmentedControl::new(&label_refs, Some(selected))
+                        .label("Call camera")
+                        .width(None)
+                        .on_pick(|s: &mut AppUiState, index: usize, _tx| {
+                            let chosen = if index == 0 {
+                                None
+                            } else {
+                                s.calls
+                                    .cameras
+                                    .cameras()
+                                    .get(index - 1)
+                                    .map(|camera| camera.path.clone())
+                            };
+                            if s.settings.video_camera != chosen {
+                                update_settings(s, |st| st.video_camera = chosen);
+                            }
+                        })
+                        .build(&t.kit),
+                ),
+            )
+    };
+    let calls = group(
+        t,
+        "settings-media-calls",
+        "Calls",
+        vec![camera_row],
+    );
     col()
         .key("settings-media")
         .w_full()
         .gap(TAB_GAP)
+        .child(calls)
         .child(downloads)
         .child(storage)
 }

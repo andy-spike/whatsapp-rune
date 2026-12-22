@@ -53,6 +53,12 @@ pub fn chat_info(s: &mut AppUiState) {
     let _ = s.info_drawer_step(InfoDrawerEvent::Open);
 }
 
+pub fn direct_chat(s: &mut AppUiState) {
+    chat_dark(s);
+    s.settings.theme = ThemePreference::System;
+    let _ = s.chat.active_chat.step(ActiveChatEvent::Open(ChatId::new(ADA)));
+}
+
 pub fn new_chat(s: &mut AppUiState) {
     chat_dark(s);
     s.session.own_user_id = Some(UserId::new(ME));

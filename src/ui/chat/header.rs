@@ -129,6 +129,33 @@ pub(super) fn header(
             })
             .build(k)
             .key("chat-voice-call");
+        let video_call = if is_group {
+            None
+        } else {
+            let video_call_chat = chat_id.clone();
+            Some(
+                IconButton::new(&crate::ui::active_call::VIDEO_CALL_ICON)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .label("Video call")
+                    .help("Video call")
+                    .disabled(call_disabled)
+                    .on_press(move |s: &mut AppUiState| {
+                        if s.calls.active.is_active()
+                            || !matches!(
+                                s.session.connection,
+                                ConnectionState::Connected | ConnectionState::Syncing { .. }
+                            )
+                        {
+                            return;
+                        }
+                        s.dispatch(UiCommand::StartVideoCall {
+                            chat: video_call_chat.clone(),
+                        });
+                    })
+                    .build(k)
+                    .key("chat-video-call"),
+            )
+        };
         let search = IconButton::new(&glyphs::SEARCH)
             .variant(IconButtonVariant::GhostMuted)
             .label("Search in chat")
@@ -186,7 +213,11 @@ pub(super) fn header(
                 );
             bar = bar.child(indicator);
         }
-        bar.child(voice_call).child(search).child(info_button)
+        bar = bar.child(voice_call);
+        if let Some(video_call) = video_call {
+            bar = bar.child(video_call);
+        }
+        bar.child(search).child(info_button)
     })
 }
 

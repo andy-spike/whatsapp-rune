@@ -46,16 +46,16 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
-    AccountNotices, ActiveCallState, AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallOutcome,
-    CallRecord, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview, ChannelPost,
-    ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId, ChatLabel,
-    ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo,
-    GroupInfo, GroupInvitePreview, GroupJoinRequest, GroupParticipant, IncomingCallAlert,
-    MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind, MessageReceiptEntry,
-    OwnProfile, PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings, QuotedMessage,
-    ReportedGroupMessageEntry, SearchHit, SearchMediaFilter, StatusAudience,
-    StatusAudienceChoice, StatusAudienceMode, StatusAudienceSync, StatusAuthorGroup,
-    StatusContent, StatusItem, StatusViewerEntry, StickerEntry,
+    AccountNotices, ActiveCallState, AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallCamera,
+    CallOutcome, CallRecord, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview,
+    ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId,
+    ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState,
+    ContactInfo, GroupInfo, GroupInvitePreview, GroupJoinRequest, GroupParticipant,
+    IncomingCallAlert, MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
+    MessageReceiptEntry, OwnProfile, PresenceState, PrivacyScope, PrivacySettingKind,
+    PrivacySettings, QuotedMessage, ReportedGroupMessageEntry, SearchHit, SearchMediaFilter,
+    StatusAudience, StatusAudienceChoice, StatusAudienceMode, StatusAudienceSync,
+    StatusAuthorGroup, StatusContent, StatusItem, StatusViewerEntry, StickerEntry,
     TextStatusDuration, UserId, UsernameLookupOutcome,
 };
 use crate::media::{
@@ -69,8 +69,9 @@ pub use audio::{
     RecordingPhase, RecordingState, SeekState, VoiceRecordingAction, next_audio_speed,
 };
 pub use calls::{
-    ActiveCallPhase, CallEvent, CallFilter, CallLinkDialogPhase, CallLinkDialogState,
-    CallSelection, CallsState, IncomingCallPhase, MissedCallsBadge,
+    ActiveCallPhase, CallCamerasPhase, CallEvent, CallFilter, CallLinkDialogPhase,
+    CallLinkDialogState, CallSelection, CallViewMode, CallsState, IncomingCallPhase,
+    MissedCallsBadge,
 };
 pub use channels::{
     ChannelAdminsDialogState, ChannelEditPostDialogState, ChannelEditorDialogState,

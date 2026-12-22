@@ -151,7 +151,7 @@ impl SettingsUiState {
         match event {
             SettingsEvent::Open => {
                 self.drawer = SettingsDrawerPhase::Open { synced: false };
-                Effect::changed(true)
+                Effect::changed(true).command(UiCommand::LoadCallCameras)
             }
             SettingsEvent::Close => {
                 let changed = self.drawer.is_open()
@@ -180,6 +180,9 @@ impl SettingsUiState {
                     let mut effect = self.start_privacy_request();
                     effect.changed = true;
                     return effect;
+                }
+                if tab == SettingsTab::Media {
+                    return Effect::changed(changed).command(UiCommand::LoadCallCameras);
                 }
                 Effect::changed(changed)
             }

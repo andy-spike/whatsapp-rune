@@ -103,6 +103,26 @@ impl IncomingCallPhase {
     }
 }
 
+#[derive(Default)]
+pub enum CallCamerasPhase {
+    #[default]
+    Idle,
+    Loaded(Vec<CallCamera>),
+}
+
+impl CallCamerasPhase {
+    pub fn cameras(&self) -> &[CallCamera] {
+        match self {
+            Self::Idle => &[],
+            Self::Loaded(cameras) => cameras,
+        }
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        matches!(self, Self::Loaded(_))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MissedCallsBadge {
     #[default]
@@ -116,13 +136,21 @@ impl MissedCallsBadge {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CallViewMode {
+    Compact,
+    #[default]
+    Expanded,
+    Fullscreen,
+}
+
 #[derive(Default)]
 pub enum ActiveCallPhase {
     #[default]
     Idle,
     Active {
         call: ActiveCallState,
-        expanded: bool,
+        mode: CallViewMode,
         elapsed_secs: u64,
     },
 }
@@ -139,8 +167,19 @@ impl ActiveCallPhase {
         matches!(self, Self::Active { .. })
     }
 
+    pub fn view_mode(&self) -> CallViewMode {
+        match self {
+            Self::Active { mode, .. } => *mode,
+            Self::Idle => CallViewMode::Expanded,
+        }
+    }
+
     pub fn is_expanded(&self) -> bool {
-        matches!(self, Self::Active { expanded: true, .. })
+        matches!(self, Self::Active { mode: CallViewMode::Expanded, .. })
+    }
+
+    pub fn is_fullscreen(&self) -> bool {
+        matches!(self, Self::Active { mode: CallViewMode::Fullscreen, .. })
     }
 
     pub fn elapsed_secs(&self) -> u64 {
@@ -161,6 +200,7 @@ pub enum CallEvent {
     SetFilter(CallFilter),
     ToggleExpanded,
     SetExpanded(bool),
+    SetViewMode(CallViewMode),
     ActiveUpdated(Option<ActiveCallState>),
     ActiveTimer {
         connected_at: Option<i64>,
@@ -175,8 +215,16 @@ pub enum CallEvent {
     IncomingTimeout,
     ClearIncoming,
     AcceptIncoming,
+    AcceptIncomingVideo {
+        with_video: bool,
+    },
     SilenceIncoming,
     DeclineIncoming,
+    StartCallVideo,
+    StopCallVideo,
+    AcceptCallVideo,
+    DismissVideoPrompt,
+    CamerasLoaded(Vec<CallCamera>),
     RequestClearLogs,
     CancelClearLogs,
     MarkMissedSeen,
@@ -202,6 +250,10 @@ pub struct CallsState {
     pub incoming_started_clock: Option<f64>,
     pub missed: MissedCallsBadge,
     pub confirm_clear: ConfirmPhase,
+    pub cameras: CallCamerasPhase,
+    pub video_remote: Option<Image>,
+    pub video_local: Option<Image>,
+    pub dismissed_video_prompt: u64,
 }
 
 impl Default for CallsState {
@@ -217,6 +269,10 @@ impl Default for CallsState {
             incoming_started_clock: None,
             missed: MissedCallsBadge::default(),
             confirm_clear: ConfirmPhase::default(),
+            cameras: CallCamerasPhase::default(),
+            video_remote: None,
+            video_local: None,
+            dismissed_video_prompt: 0,
         }
     }
 }
@@ -272,19 +328,34 @@ impl CallsState {
                 Effect::changed(changed)
             }
             CallEvent::ToggleExpanded => {
-                if let ActiveCallPhase::Active { expanded, .. } = &mut self.active {
-                    *expanded = !*expanded;
-                    return Effect::changed(true);
+                if let ActiveCallPhase::Active { mode, .. } = &mut self.active {
+                    let next = match *mode {
+                        CallViewMode::Compact | CallViewMode::Fullscreen => CallViewMode::Expanded,
+                        CallViewMode::Expanded => CallViewMode::Compact,
+                    };
+                    let changed = *mode != next;
+                    *mode = next;
+                    return Effect::changed(changed);
                 }
                 Effect::none()
             }
             CallEvent::SetExpanded(expanded) => {
-                if let ActiveCallPhase::Active {
-                    expanded: current, ..
-                } = &mut self.active
-                {
-                    let changed = *current != expanded;
-                    *current = expanded;
+                let next = if expanded {
+                    CallViewMode::Expanded
+                } else {
+                    CallViewMode::Compact
+                };
+                if let ActiveCallPhase::Active { mode, .. } = &mut self.active {
+                    let changed = *mode != next;
+                    *mode = next;
+                    return Effect::changed(changed);
+                }
+                Effect::none()
+            }
+            CallEvent::SetViewMode(next) => {
+                if let ActiveCallPhase::Active { mode, .. } = &mut self.active {
+                    let changed = *mode != next;
+                    *mode = next;
                     return Effect::changed(changed);
                 }
                 Effect::none()
@@ -295,16 +366,24 @@ impl CallsState {
                 match call {
                     Some(active) => {
                         let was_idle = !self.active.is_active();
-                        let (mut expanded, mut elapsed_secs) = match &self.active {
+                        let same_call = old
+                            .as_ref()
+                            .is_some_and(|old| old.call_id == active.call_id);
+                        if !same_call {
+                            self.video_remote = None;
+                            self.video_local = None;
+                            self.dismissed_video_prompt = 0;
+                        }
+                        let (mut mode, mut elapsed_secs) = match &self.active {
                             ActiveCallPhase::Active {
-                                expanded,
+                                mode,
                                 elapsed_secs,
                                 ..
-                            } => (*expanded, *elapsed_secs),
-                            ActiveCallPhase::Idle => (true, 0),
+                            } => (*mode, *elapsed_secs),
+                            ActiveCallPhase::Idle => (CallViewMode::Expanded, 0),
                         };
                         if was_idle {
-                            expanded = true;
+                            mode = CallViewMode::Expanded;
                             elapsed_secs = 0;
                         }
                         if active.connected_at.is_none() {
@@ -318,12 +397,15 @@ impl CallsState {
                         }
                         self.active = ActiveCallPhase::Active {
                             call: active,
-                            expanded,
+                            mode,
                             elapsed_secs,
                         };
                     }
                     None => {
                         self.active = ActiveCallPhase::Idle;
+                        self.video_remote = None;
+                        self.video_local = None;
+                        self.dismissed_video_prompt = 0;
                     }
                 }
                 Effect::changed(changed)
@@ -379,16 +461,55 @@ impl CallsState {
                     Effect::none()
                 }
             }
-            CallEvent::AcceptIncoming => {
+            CallEvent::AcceptIncoming
+            | CallEvent::AcceptIncomingVideo { .. } => {
+                let with_video = matches!(event, CallEvent::AcceptIncomingVideo { with_video: true });
                 self.incoming_started_clock = None;
                 match std::mem::take(&mut self.incoming) {
                     IncomingCallPhase::Idle => Effect::none(),
                     IncomingCallPhase::Ringing(alert) => {
                         Effect::changed(true).command(UiCommand::AcceptCall {
                             call_id: alert.call_id,
+                            with_video,
                         })
                     }
                 }
+            }
+            CallEvent::StartCallVideo => {
+                if matches!(self.active, ActiveCallPhase::Active { .. }) {
+                    Effect::changed(true).command(UiCommand::StartCallVideo)
+                } else {
+                    Effect::none()
+                }
+            }
+            CallEvent::StopCallVideo => {
+                if matches!(self.active, ActiveCallPhase::Active { .. }) {
+                    Effect::changed(true).command(UiCommand::StopCallVideo)
+                } else {
+                    Effect::none()
+                }
+            }
+            CallEvent::AcceptCallVideo => {
+                if matches!(self.active, ActiveCallPhase::Active { .. }) {
+                    Effect::changed(true).command(UiCommand::AcceptCallVideo)
+                } else {
+                    Effect::none()
+                }
+            }
+            CallEvent::DismissVideoPrompt => {
+                if let Some(call) = self.active.call() {
+                    let prompt = call.video_prompt;
+                    if prompt != self.dismissed_video_prompt {
+                        self.dismissed_video_prompt = prompt;
+                        return Effect::changed(true);
+                    }
+                }
+                Effect::none()
+            }
+            CallEvent::CamerasLoaded(cameras) => {
+                let changed = !matches!(&self.cameras, CallCamerasPhase::Loaded(old) if old == &cameras);
+                self.cameras = CallCamerasPhase::Loaded(cameras);
+                Effect::changed(changed)
             }
             CallEvent::SilenceIncoming => {
                 self.incoming_started_clock = None;

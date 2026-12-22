@@ -4,17 +4,19 @@ pub mod rune_backed;
 
 pub use whatsapp_rune_backend::media::core;
 pub use whatsapp_rune_backend::media::{
-    DecodedAnimation, DecodedFrame, DecodedMedia, DecodedVideo, GIF_DEFAULT_DELAY_MS,
-    GIF_MAX_DELAY_MS, GIF_MAX_DIM, GIF_MAX_FRAMES, GIF_MIN_DELAY_MS, MediaError, OutgoingMediaKind,
-    Result, StickerCatalog, VIDEO_POSTER_DIR, VIDEO_PREVIEW_FPS, VIDEO_PREVIEW_MAX_DIM,
-    VIDEO_PREVIEW_MAX_FPS, VIDEO_PREVIEW_MAX_FRAMES, VIDEO_PREVIEW_MAX_SECS, VOIP_FRAME_MILLIS,
-    VOIP_FRAME_SAMPLES, VOIP_SAMPLE_RATE, VideoDecodeJob, VideoDecodeOutcome, VideoProbeInfo,
-    VoipAudioError, VoipAudioIo, VoipAudioOpener, VoipAudioSink, VoipAudioSource, WAVEFORM_BINS,
-    base64_encode, compute_waveform, decode_gif_frames, decode_video_preview, extract_video_poster,
-    infer_outgoing_kind, is_webp, normalize_gif_delay_ms, open_externally, probe_video,
-    prune_cache, prune_cache_paths, save_temp_attachment, scaled_dimensions, spawn_video_decode,
-    sticker_dimensions, sticker_filehash, sticker_filehash_of_path, touch, unavailable_voip_audio,
-    video_poster_cache_path,
+    DecodedAnimation, DecodedFrame, DecodedMedia, DecodedVideo, FfmpegVoipVideo, GIF_DEFAULT_DELAY_MS,
+    GIF_MAX_DELAY_MS, GIF_MAX_DIM, GIF_MAX_FRAMES, GIF_MIN_DELAY_MS, LatestFrameSlot, MediaError,
+    OutgoingMediaKind, Result, StickerCatalog, VIDEO_POSTER_DIR, VIDEO_PREVIEW_FPS,
+    VIDEO_PREVIEW_MAX_DIM, VIDEO_PREVIEW_MAX_FPS, VIDEO_PREVIEW_MAX_FRAMES, VIDEO_PREVIEW_MAX_SECS,
+    VOIP_FRAME_MILLIS, VOIP_FRAME_SAMPLES, VOIP_SAMPLE_RATE, VideoDecodeJob, VideoDecodeOutcome,
+    VideoProbeInfo, VoipAudioError, VoipAudioIo, VoipAudioOpener, VoipAudioSink, VoipAudioSource,
+    VoipVideoError, VoipVideoIo, VoipVideoOpener, VoipVideoRequest, VoipVideoSink, VoipVideoSource,
+    WAVEFORM_BINS, base64_encode, compute_waveform, decode_gif_frames, decode_video_preview,
+    flip_rgba_horizontal,
+    extract_video_poster, infer_outgoing_kind, is_webp, normalize_gif_delay_ms, open_externally,
+    probe_video, prune_cache, prune_cache_paths, save_temp_attachment, scaled_dimensions,
+    spawn_video_decode, sticker_dimensions, sticker_filehash, sticker_filehash_of_path, touch,
+    unavailable_voip_audio, unavailable_voip_video, video_poster_cache_path,
 };
 pub use whatsapp_rune_backend::media::{cache, stickers};
 
@@ -24,8 +26,9 @@ pub use rune_backed::recorder::{
 };
 pub use rune_backed::video::{VideoAdvance, VideoPlayback, VideoPlaybackStatus};
 pub use rune_backed::voip_audio::{RuneVoipAudio, VoipAudioBridge};
+pub use rune_backed::voip_video::CallVideoDisplay;
 
-pub use rune_backed::{audio, recorder, voip_audio};
+pub use rune_backed::{audio, recorder, voip_audio, voip_video};
 
 pub mod video {
     pub use super::core::video_decode::*;

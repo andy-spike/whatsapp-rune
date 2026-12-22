@@ -1,5 +1,10 @@
 use super::*;
 
+use crate::domain::{
+    ActiveCallState, CallCamera, CallPeerVideo, CallPhaseUi, CallVideoState,
+};
+use crate::ui::state::{ActiveCallPhase, CallCamerasPhase, CallViewMode, SettingsTab};
+
 pub fn channels(s: &mut AppUiState) {
     s.session_step(SessionEvent::ConnectionChanged(ConnectionState::Connected));
     s.session_step(SessionEvent::AuthUpdated(AuthPrompt::None));
@@ -141,6 +146,7 @@ pub fn channels(s: &mut AppUiState) {
 
 pub fn calls(s: &mut AppUiState) {
     chat_dark(s);
+    s.settings.theme = ThemePreference::System;
     s.chat_list.nav_section = NavSection::Calls;
     s.calls.load = LoadState::Loaded;
     let now = now_ts();
@@ -215,4 +221,159 @@ pub fn incoming_call(s: &mut AppUiState) {
         received_at: now_ts(),
     });
     let _ = CallEvent::MarkMissedSeen;
+}
+
+pub fn incoming_video_call(s: &mut AppUiState) {
+    incoming_call(s);
+    s.settings.theme = ThemePreference::System;
+}
+
+fn synthetic_video_frame(width: u32, height: u32, remote: bool) -> rune::Image {
+    let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let fx = x as f32 / width.max(1) as f32;
+            let fy = y as f32 / height.max(1) as f32;
+            let (r, g, b) = if remote {
+                let dx = fx - 0.5;
+                let dy = fy - 0.48;
+                if dx * dx + dy * dy < 0.055 {
+                    (238.0, 196.0, 156.0)
+                } else if dx * dx + (dy - 0.18) * (dy - 0.18) < 0.09 {
+                    (56.0, 42.0, 38.0)
+                } else if dx * dx + dy * dy < 0.16 {
+                    let shade = 0.75 + 0.25 * (fy * 6.0).sin();
+                    (52.0 * shade, 120.0 * shade, 156.0 * shade)
+                } else {
+                    (
+                        24.0 + 54.0 * (1.0 - fy),
+                        72.0 + 98.0 * (1.0 - fx),
+                        118.0 + 92.0 * fy,
+                    )
+                }
+            } else {
+                let stripe = if ((x / 8) + (y / 8)) % 2 == 0 { 14.0 } else { -14.0 };
+                (
+                    214.0 - 60.0 * fx + stripe,
+                    142.0 + 52.0 * fy,
+                    84.0 + 70.0 * (1.0 - fx),
+                )
+            };
+            let index = ((y as usize) * (width as usize) + x as usize) * 4;
+            rgba[index] = r.clamp(0.0, 255.0) as u8;
+            rgba[index + 1] = g.clamp(0.0, 255.0) as u8;
+            rgba[index + 2] = b.clamp(0.0, 255.0) as u8;
+            rgba[index + 3] = 255;
+        }
+    }
+    let waker: rune::Waker = std::sync::Arc::new(|| {});
+    let cache = rune::ImageCache::new(waker);
+    cache.rgba(width, height, rgba)
+}
+
+pub fn active_video_call(s: &mut AppUiState) {
+    chat_dark(s);
+    s.settings.theme = ThemePreference::System;
+    s.session.own_user_id = Some(UserId::new(ME));
+    s.calls.video_remote = Some(synthetic_video_frame(160, 120, true));
+    s.calls.video_local = Some(synthetic_video_frame(80, 60, false));
+    let now = now_ts();
+    let call = ActiveCallState {
+        call_id: "demo-video-call".into(),
+        peer_chat: Some(ChatId::new(ADA)),
+        title: "Ada Lovelace".into(),
+        is_group: false,
+        is_video: true,
+        phase: CallPhaseUi::Connected,
+        connected_at: Some(now - 125),
+        muted: false,
+        speaker_muted: false,
+        participants: Vec::new(),
+        call_link_url: None,
+        video: CallVideoState::On(CallPeerVideo::On),
+        video_prompt: 0,
+    };
+    s.calls.active = ActiveCallPhase::Active {
+        call,
+        mode: CallViewMode::Expanded,
+        elapsed_secs: 125,
+    };
+}
+
+pub fn active_video_call_peer_off(s: &mut AppUiState) {
+    active_video_call(s);
+    if let ActiveCallPhase::Active { call, .. } = &mut s.calls.active {
+        call.video = CallVideoState::On(CallPeerVideo::Off);
+    }
+    s.calls.video_remote = None;
+}
+
+
+pub fn active_video_call_compact(s: &mut AppUiState) {
+    active_video_call(s);
+    if let ActiveCallPhase::Active { mode, .. } = &mut s.calls.active {
+        *mode = CallViewMode::Compact;
+    }
+}
+
+pub fn active_video_call_fullscreen(s: &mut AppUiState) {
+    active_video_call(s);
+    if let ActiveCallPhase::Active { mode, .. } = &mut s.calls.active {
+        *mode = CallViewMode::Fullscreen;
+    }
+}
+
+pub fn active_video_call_failed(s: &mut AppUiState) {
+    active_video_call(s);
+    if let ActiveCallPhase::Active { call, .. } = &mut s.calls.active {
+        call.is_video = true;
+        call.video = CallVideoState::Failed(CallPeerVideo::Off);
+        call.video_prompt = 0;
+    }
+    s.calls.video_local = None;
+    s.calls.video_remote = None;
+}
+
+pub fn active_call_upgrade(s: &mut AppUiState) {
+    chat_dark(s);
+    s.settings.theme = ThemePreference::System;
+    s.session.own_user_id = Some(UserId::new(ME));
+    let now = now_ts();
+    let call = ActiveCallState {
+        call_id: "demo-upgrade-call".into(),
+        peer_chat: Some(ChatId::new(ADA)),
+        title: "Ada Lovelace".into(),
+        is_group: false,
+        is_video: false,
+        phase: CallPhaseUi::Connected,
+        connected_at: Some(now - 42),
+        muted: false,
+        speaker_muted: false,
+        participants: Vec::new(),
+        call_link_url: None,
+        video: CallVideoState::PeerRequesting,
+        video_prompt: 1,
+    };
+    s.calls.active = ActiveCallPhase::Active {
+        call,
+        mode: CallViewMode::Expanded,
+        elapsed_secs: 42,
+    };
+}
+
+pub fn settings_media(s: &mut AppUiState) {
+    chat_dark(s);
+    s.settings.theme = ThemePreference::System;
+    let _ = s.settings_step(SettingsEvent::Open);
+    let _ = s.settings_step(SettingsEvent::SelectTab(SettingsTab::Media));
+    s.calls.cameras = CallCamerasPhase::Loaded(vec![
+        CallCamera {
+            path: "/dev/video0".into(),
+            name: "Integrated Camera".into(),
+        },
+        CallCamera {
+            path: "/dev/video2".into(),
+            name: "USB Webcam".into(),
+        },
+    ]);
 }

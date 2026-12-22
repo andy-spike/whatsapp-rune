@@ -26,7 +26,7 @@ The UI thread never touches SQLite or the network. It dispatches `UiCommand` thr
 
 - `storage/` — `mod.rs` defines the `ChatStore` trait and storage errors; `sqlite/` implements it split by table/concern (chats, messages, search, receipts, status, settings, ...); `sqlite/schema.rs` holds the baseline schema and `SCHEMA_VERSION`; `sqlite/migrations/` holds ordered migration steps and their tests; `comments.rs` caches comment payloads.
 - `whatsapp/` — the protocol worker. `worker/` owns the Tokio task lifecycle, `commands/` routes `UiCommand`, `events.rs` pumps `whatsapp-rust` events, plus sync/durability/session; `ingest/` converts inbound wire events into store writes and side effects; `actions/` implements command handlers against `whatsapp-rust`; `outgoing/` handles sends, uploads, retries, previews; `convert/` maps wire messages to domain types; `notification_policy.rs` is the pure notification-routing table and `notifications.rs` formats payloads; `expiry.rs` holds disappearing-message expiry rules; `core/` holds shared worker state and linking; `jid.rs` normalizes JIDs; `voip/` handles calls; `test_support/` provides test rigs.
-- `media/` — Rune-free media core: `core/` has cache, audio/video/recorder state machines and decoding, stickers, waveforms; `voip_audio.rs` defines audio I/O traits; `error.rs`.
+- `media/` — Rune-free media core: `core/` has cache, audio/video/recorder state machines and decoding, stickers, waveforms; `voip_audio.rs` defines audio I/O traits; `voip_video/` handles call video capture, Annex-B H.264 encode/decode and camera discovery; `error.rs`.
 
 ## Which file do I touch?
 

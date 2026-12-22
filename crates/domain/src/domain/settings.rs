@@ -285,6 +285,8 @@ pub struct AppSettings {
     pub notifications_paused_until: Option<i64>,
     #[serde(default)]
     pub channel_notifications: Vec<String>,
+    #[serde(default)]
+    pub video_camera: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -313,6 +315,7 @@ impl Default for AppSettings {
             notification_sound: true,
             notifications_paused_until: None,
             channel_notifications: Vec::new(),
+            video_camera: None,
         }
     }
 }

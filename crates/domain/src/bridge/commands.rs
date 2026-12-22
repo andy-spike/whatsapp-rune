@@ -636,9 +636,17 @@ pub enum UiCommand {
     StartVoiceCall {
         chat: ChatId,
     },
+    StartVideoCall {
+        chat: ChatId,
+    },
     AcceptCall {
         call_id: String,
+        with_video: bool,
     },
+    AcceptCallVideo,
+    StartCallVideo,
+    StopCallVideo,
+    LoadCallCameras,
     HangUpCall,
     SetCallMuted(bool),
     SetCallSpeakerMuted(bool),

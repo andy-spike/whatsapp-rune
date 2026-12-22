@@ -272,9 +272,19 @@ impl Worker {
             UiCommand::StartVoiceCall { chat } => {
                 self.voip.start_voice_call(&core, client, chat);
             }
-            UiCommand::AcceptCall { call_id } => {
-                self.voip.accept_call(&core, client, call_id);
+            UiCommand::StartVideoCall { chat } => {
+                self.voip.start_video_call(&core, client, chat);
             }
+            UiCommand::AcceptCall {
+                call_id,
+                with_video,
+            } => {
+                self.voip.accept_call(&core, client, call_id, with_video);
+            }
+            UiCommand::AcceptCallVideo => self.voip.accept_call_video(&core),
+            UiCommand::StartCallVideo => self.voip.start_call_video(&core),
+            UiCommand::StopCallVideo => self.voip.stop_call_video(&core),
+            UiCommand::LoadCallCameras => self.voip.load_call_cameras(&core),
             UiCommand::HangUpCall => self.voip.hang_up(&core),
             UiCommand::SetCallMuted(muted) => self.voip.set_call_muted(&core, muted),
             UiCommand::SetCallSpeakerMuted(muted) => {

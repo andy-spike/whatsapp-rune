@@ -1,11 +1,18 @@
 use super::*;
 
+enum FailurePoll {
+    Error(VoipVideoError),
+    Closed,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_call_pump(
     mut events: Option<CallEvents>,
     handle: CallHandle,
     seq: u64,
     inner: Arc<Mutex<VoipInner>>,
     core: Arc<Core>,
+    mut video_failures: Option<Receiver<VoipVideoError>>,
 ) {
     sync_call_phase(&handle, seq, &inner, &core);
     let mut ticker = tokio::time::interval(Duration::from_millis(250));
@@ -23,6 +30,15 @@ pub(super) async fn run_call_pump(
                 None => std::future::pending().await,
             }
         };
+        let next_failure = async {
+            match video_failures.as_ref() {
+                Some(receiver) => match receiver.recv().await {
+                    Ok(error) => FailurePoll::Error(error),
+                    Err(_) => FailurePoll::Closed,
+                },
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             _ = handle.wait_ended() => {
                 ended = true;
@@ -35,11 +51,24 @@ pub(super) async fn run_call_pump(
                         ended = true;
                         break;
                     }
-                    Some(Ok(event)) => apply_call_event(&core, &inner, seq, event),
+                    Some(Ok(event)) => apply_call_event(&core, &inner, seq, event).await,
                     Some(Err(())) => break,
                     None => {}
                 }
             }
+            polled = next_failure => match polled {
+                FailurePoll::Error(error) => {
+                    handle_local_video_failure(
+                        &core,
+                        &inner,
+                        seq,
+                        handle.clone(),
+                        error.message().to_owned(),
+                    )
+                    .await;
+                }
+                FailurePoll::Closed => video_failures = None,
+            },
             _ = ticker.tick() => {
                 sync_call_phase(&handle, seq, &inner, &core);
             }

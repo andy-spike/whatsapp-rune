@@ -1,0 +1,91 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::domain::CallCamera;
+
+fn sysfs_name(file_name: &str) -> String {
+    let path = format!("/sys/class/video4linux/{file_name}/name");
+    fs::read_to_string(path)
+        .ok()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Camera".to_owned())
+}
+
+pub fn scan_camera_nodes(dir: &Path) -> Vec<(PathBuf, u32)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut nodes: Vec<(PathBuf, u32)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(suffix) = name.strip_prefix("video") else {
+            continue;
+        };
+        if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(index) = suffix.parse::<u32>() else {
+            continue;
+        };
+        nodes.push((path, index));
+    }
+    nodes.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    nodes
+}
+
+pub fn probe_capture(path: &Path) -> bool {
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-f", "v4l2", "-list_formats", "all", "-i"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output();
+    let Ok(output) = output else {
+        return false;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    stdout
+        .lines()
+        .chain(stderr.lines())
+        .any(|line| line.contains("Raw :") || line.contains("Compressed:"))
+}
+
+pub fn list_cameras_in(dir: &Path, probe: impl Fn(&Path) -> bool) -> Vec<CallCamera> {
+    scan_camera_nodes(dir)
+        .into_iter()
+        .filter(|(path, _)| probe(path))
+        .map(|(path, _)| {
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("video0");
+            CallCamera {
+                path: path.to_string_lossy().into_owned(),
+                name: sysfs_name(file_name),
+            }
+        })
+        .collect()
+}
+
+pub fn list_cameras() -> Vec<CallCamera> {
+    list_cameras_in(Path::new("/dev"), probe_capture)
+}
+
+pub fn default_camera() -> Option<CallCamera> {
+    list_cameras().into_iter().next()
+}
+
+pub fn camera_path_exists(path: &str) -> bool {
+    let path = Path::new(path);
+    path.starts_with("/dev") && path.is_file()
+}

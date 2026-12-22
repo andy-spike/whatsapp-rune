@@ -53,6 +53,7 @@ pub const SCENES: &[Scene] = &[
     ("chat-dark", chat_dark),
     ("chat-light", chat_light),
     ("chat-info", chat_info),
+    ("direct-chat", direct_chat),
     ("new-chat", new_chat),
     ("starred", starred),
     ("clear-chat", clear_chat),
@@ -165,6 +166,14 @@ pub const SCENES: &[Scene] = &[
     ),
     ("interactive-states", interactive_states),
     ("interactive-states-light", interactive_states_light),
+    ("incoming-video-call", incoming_video_call),
+    ("active-video-call", active_video_call),
+    ("active-video-call-peer-off", active_video_call_peer_off),
+    ("active-video-call-compact", active_video_call_compact),
+    ("active-video-call-fullscreen", active_video_call_fullscreen),
+    ("active-video-call-failed", active_video_call_failed),
+    ("active-call-upgrade", active_call_upgrade),
+    ("settings-media", settings_media),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

@@ -25,6 +25,7 @@ async fn worker_hydrates_offline_then_shuts_down() {
         session_db_path: PathBuf::from("/nonexistent/never-opened.db"),
         media_cache_dir: std::env::temp_dir().join("whatsapp-rune-test-media"),
         voip_audio: crate::media::unavailable_voip_audio(),
+        voip_video: crate::media::unavailable_voip_video(),
     };
     let settings = AppSettings {
         notification_preview: false,
@@ -126,6 +127,7 @@ fn worker_serves_message_loads_and_search_asynchronously() {
         session_db_path: PathBuf::from("/nonexistent/never-opened.db"),
         media_cache_dir: std::env::temp_dir().join("whatsapp-rune-test-media"),
         voip_audio: crate::media::unavailable_voip_audio(),
+        voip_video: crate::media::unavailable_voip_video(),
     };
     let handle = spawn_worker(config, store, worker);
     assert!(app.send(UiCommand::LoadMessages {

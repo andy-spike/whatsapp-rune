@@ -90,6 +90,16 @@ impl SqliteChatStore {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_add_pending_delete(&self, path: &Path, at: i64) {
+        self.conn()
+            .execute(
+                "INSERT OR REPLACE INTO pending_file_deletes (path, queued_at) VALUES (?1, ?2)",
+                rusqlite::params![path.to_str().unwrap(), at],
+            )
+            .unwrap();
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_message_rows(&self, chat: &ChatId, id: &MessageId) -> i64 {
         self.conn()
             .query_row(

@@ -1,7 +1,8 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::SqliteChatStore;
 use super::message_query::message_from_row;
@@ -16,18 +17,24 @@ pub(super) fn current_secs() -> i64 {
         .map_or(0, |duration| duration.as_secs() as i64)
 }
 
+pub(super) fn expiry_start_sql(prefix: &str) -> String {
+    let p = prefix;
+    format!("(CASE WHEN {p}ephemeral_start > 0 THEN {p}ephemeral_start ELSE {p}timestamp END)")
+}
+
+pub(super) fn expiry_deadline_sql(prefix: &str) -> String {
+    let start = expiry_start_sql(prefix);
+    format!("({start} + {prefix}ephemeral_expiration)")
+}
+
 pub(super) fn not_expired_sql(prefix: &str, now: i64) -> String {
     let p = prefix;
-    let start = format!(
-        "(CASE WHEN {p}ephemeral_start > 0 THEN {p}ephemeral_start ELSE {p}timestamp END)"
-    );
-    let effective = format!(
-        "MAX({now}, COALESCE((SELECT MAX(timestamp) FROM messages WHERE deleted = 0), 0))"
-    );
+    let start = expiry_start_sql(p);
+    let deadline = expiry_deadline_sql(p);
     let system = "{\"System\"%";
     let call = "{\"Call\"%";
     format!(
-        "NOT ({p}ephemeral_expiration > 0 AND {p}kept = 0 AND {start} > 0 AND {start} + {p}ephemeral_expiration <= {effective} AND {p}kind_json NOT LIKE '{system}' AND {p}kind_json NOT LIKE '{call}')"
+        "NOT ({p}ephemeral_expiration > 0 AND {p}kept = 0 AND {start} > 0 AND {deadline} <= {now} AND {p}kind_json NOT LIKE '{system}' AND {p}kind_json NOT LIKE '{call}')"
     )
 }
 
@@ -57,14 +64,18 @@ pub(super) fn expired_messages(
         return Ok(Vec::new());
     }
     let conn = store.read_conn();
-    let expiry = not_expired_sql("m.", now);
+    let start = expiry_start_sql("");
+    let deadline = expiry_deadline_sql("");
+    let system = "{\"System\"%";
+    let call = "{\"Call\"%";
     let sql = format!(
-        "SELECT {MESSAGE_COLUMNS}, m.row_id FROM messages m
-         WHERE NOT ({expiry})
-         ORDER BY m.timestamp ASC, m.row_id ASC LIMIT ?1"
+        "SELECT {MESSAGE_COLUMNS}, row_id FROM messages
+         WHERE ephemeral_expiration > 0 AND kept = 0 AND {start} > 0 AND {deadline} <= ?1
+           AND kind_json NOT LIKE '{system}' AND kind_json NOT LIKE '{call}'
+         ORDER BY timestamp ASC, row_id ASC LIMIT ?2"
     );
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt.query([sql_limit(limit)])?;
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query(params![now, sql_limit(limit)])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         let message = message_from_row(row)?;
@@ -74,21 +85,82 @@ pub(super) fn expired_messages(
     Ok(out)
 }
 
+pub(super) fn expired_chat_ids(store: &SqliteChatStore, now: i64) -> Result<Vec<ChatId>> {
+    expired_chat_ids_conn(&store.read_conn(), now)
+}
+
+pub(super) fn expired_chat_ids_conn(conn: &Connection, now: i64) -> Result<Vec<ChatId>> {
+    let start = expiry_start_sql("");
+    let deadline = expiry_deadline_sql("");
+    let system = "{\"System\"%";
+    let call = "{\"Call\"%";
+    let sql = format!(
+        "SELECT DISTINCT chat_id FROM messages
+         WHERE ephemeral_expiration > 0 AND kept = 0 AND {start} > 0 AND {deadline} <= ?1
+           AND kind_json NOT LIKE '{system}' AND kind_json NOT LIKE '{call}'"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt.query_map([now], |row| Ok(ChatId(row.get(0)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub(super) fn next_expiration(store: &SqliteChatStore, now: i64) -> Result<Option<i64>> {
     let conn = store.read_conn();
-    let effective = format!(
-        "MAX({now}, COALESCE((SELECT MAX(timestamp) FROM messages WHERE deleted = 0), 0))"
-    );
+    let start = expiry_start_sql("");
+    let deadline = expiry_deadline_sql("");
+    let system = "{\"System\"%";
+    let call = "{\"Call\"%";
     let sql = format!(
-        "SELECT MIN((CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) + ephemeral_expiration) FROM messages
-         WHERE ephemeral_expiration > 0 AND kept = 0
-           AND (CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) > 0
-           AND kind_json NOT LIKE '{{\"System\"%'
-           AND kind_json NOT LIKE '{{\"Call\"%'
-           AND (CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) + ephemeral_expiration > {effective}"
+        "SELECT MIN({deadline}) FROM messages
+         WHERE ephemeral_expiration > 0 AND kept = 0 AND {start} > 0 AND {deadline} > ?1
+           AND kind_json NOT LIKE '{system}' AND kind_json NOT LIKE '{call}'"
     );
-    let next: Option<i64> = conn.query_row(&sql, [], |row| row.get(0))?;
+    let next: Option<i64> = conn.query_row(&sql, [now], |row| row.get(0))?;
     Ok(next)
+}
+
+pub(super) fn path_referenced(
+    conn: &Connection,
+    path: &Path,
+    exclude: Option<(&ChatId, &MessageId)>,
+) -> Result<bool> {
+    let Some(text) = path.to_str() else {
+        return Ok(false);
+    };
+    let check = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<bool> {
+        let found: bool = conn.prepare_cached(sql)?.query_row(params, |row| row.get(0))?;
+        Ok(found)
+    };
+    let (sql_local, sql_thumb, sql_link) = match exclude {
+        Some(_) => (
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE media_local_path = ?1 AND NOT (chat_id = ?2 AND id = ?3))",
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE media_thumbnail_path = ?1 AND NOT (chat_id = ?2 AND id = ?3))",
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE link_preview_json IS NOT NULL AND json_extract(link_preview_json, '$.thumbnail_path') = ?1 AND NOT (chat_id = ?2 AND id = ?3))",
+        ),
+        None => (
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE media_local_path = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE media_thumbnail_path = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE link_preview_json IS NOT NULL AND json_extract(link_preview_json, '$.thumbnail_path') = ?1)",
+        ),
+    };
+    match exclude {
+        Some((chat, id)) => {
+            let chat_id = chat.as_str();
+            let msg_id = id.as_str();
+            let local_params: [&dyn rusqlite::ToSql; 3] = [&text, &chat_id, &msg_id];
+            if check(sql_local, &local_params)? || check(sql_thumb, &local_params)? {
+                return Ok(true);
+            }
+            check(sql_link, &local_params)
+        }
+        None => {
+            let link_params: [&dyn rusqlite::ToSql; 1] = [&text];
+            if check(sql_local, &link_params)? || check(sql_thumb, &link_params)? {
+                return Ok(true);
+            }
+            check(sql_link, &link_params)
+        }
+    }
 }
 
 pub(super) fn media_path_referenced(
@@ -97,19 +169,11 @@ pub(super) fn media_path_referenced(
     id: &MessageId,
     path: &Path,
 ) -> Result<bool> {
-    let Some(text) = path.to_str() else {
-        return Ok(false);
-    };
-    let conn = store.read_conn();
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM messages
-         WHERE NOT (chat_id = ?1 AND id = ?2)
-           AND (media_local_path = ?3 OR media_thumbnail_path = ?3
-                OR (link_preview_json IS NOT NULL AND instr(link_preview_json, ?3) > 0))",
-        params![chat.0, id.0, text],
-        |row| row.get(0),
-    )?;
-    Ok(count > 0)
+    path_referenced(&store.read_conn(), path, Some((chat, id)))
+}
+
+pub(super) fn path_referenced_any(store: &SqliteChatStore, path: &Path) -> Result<bool> {
+    path_referenced(&store.read_conn(), path, None)
 }
 
 pub(super) fn is_message_expired(
@@ -130,28 +194,26 @@ pub(super) fn is_message_expired(
 }
 
 pub(super) fn refresh_chat_previews(
-    conn: &rusqlite::Connection,
+    conn: &Connection,
     chats: &mut [crate::domain::ChatSummary],
     now: i64,
 ) -> Result<()> {
     use super::message_query::query_messages;
     use super::schema::MESSAGE_COLUMNS;
     use crate::domain::{MediaPreview, ReceiptState, last_sender_of};
+    if chats.is_empty() {
+        return Ok(());
+    }
+    let affected: HashSet<ChatId> = expired_chat_ids_conn(conn, now)?.into_iter().collect();
+    if affected.is_empty() {
+        return Ok(());
+    }
     let read_json = serde_json::to_string(&ReceiptState::Read)?;
-    for chat in chats.iter_mut() {
-        let filter = not_expired_sql("", now);
-        let near_sql = format!(
-            "SELECT EXISTS(SELECT 1 FROM messages
-             WHERE chat_id = ?1 AND timestamp >= ?2 AND NOT ({filter}))"
-        );
-        let stale: bool = conn.query_row(
-            &near_sql,
-            params![chat.id.0, chat.last_message_ts],
-            |row| row.get(0),
-        )?;
-        if !stale {
-            continue;
-        }
+    let filter = not_expired_sql("", now);
+    for chat in chats
+        .iter_mut()
+        .filter(|chat| affected.contains(&chat.id))
+    {
         let latest_sql = format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE chat_id = ?1 AND {filter}
@@ -205,17 +267,17 @@ pub(super) fn max_message_timestamp(store: &SqliteChatStore) -> Result<i64> {
     let value: Option<i64> = store
         .read_conn()
         .query_row(
-            "SELECT MAX(timestamp) FROM messages WHERE deleted = 0",
+            "SELECT timestamp FROM messages WHERE deleted = 0 ORDER BY timestamp DESC LIMIT 1",
             [],
             |row| row.get(0),
         )
-        .optional()?
-        .flatten();
+        .optional()?;
     Ok(value.unwrap_or(0))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{expiry_deadline_sql, expiry_start_sql, not_expired_sql};
     use crate::domain::*;
     use crate::storage::ChatStore;
     use crate::storage::sqlite::test_support::*;
@@ -318,18 +380,23 @@ mod tests {
     }
 
     #[test]
-    fn clock_before_newest_message_does_not_resurrect_expired_rows() {
+    fn future_dated_row_does_not_expire_others_and_reads_use_plain_clock() {
         let store = store();
         store.upsert_chat(&chat("c", 10)).unwrap();
-        let expired = expiring("expired", 100, 100);
-        let newer = expiring("newer", 2_000, 100);
-        store.upsert_messages(&[expired, newer]).unwrap();
-        store.set_test_now(50);
-        assert!(store.get_message(&c(), &m("expired")).unwrap().is_none());
-        assert!(store.get_message(&c(), &m("newer")).unwrap().is_some());
-        let batch = store.expired_messages(50, 10).unwrap();
+        let mut normal = expiring("normal", 100, 100);
+        normal.outgoing = false;
+        let mut future = expiring("future", 10_000_000_000, 100);
+        future.timestamp = 10_000_000_000;
+        store.upsert_messages(&[normal, future]).unwrap();
+        store.set_test_now(199);
+        assert!(store.get_message(&c(), &m("normal")).unwrap().is_some());
+        assert_eq!(store.expired_messages(199, 10).unwrap().len(), 0);
+        store.set_test_now(200);
+        assert!(store.get_message(&c(), &m("normal")).unwrap().is_none());
+        assert!(store.get_message(&c(), &m("future")).unwrap().is_some());
+        let batch = store.expired_messages(200, 10).unwrap();
         assert_eq!(batch.len(), 1);
-        assert_eq!(batch[0].message.id, m("expired"));
+        assert_eq!(batch[0].message.id, m("normal"));
     }
 
     #[test]
@@ -347,6 +414,64 @@ mod tests {
         store.set_test_now(600);
         assert!(store.get_message(&c(), &m("delayed")).unwrap().is_none());
         assert_eq!(store.expired_messages(600, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn expiry_query_plans_use_indexes_without_scanning_messages() {
+        use super::super::schema::{CHAT_COLUMNS, MESSAGE_COLUMNS};
+        let store = store();
+        let now = 1_000i64;
+        let conn = store.conn();
+        fn plan(conn: &rusqlite::Connection, sql: &str) -> Vec<String> {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap();
+            rows.map(Result::unwrap).collect()
+        }
+        let filter = not_expired_sql("", now);
+        let timeline = format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = 'c' AND {filter} ORDER BY timestamp DESC, id DESC LIMIT 50"
+        );
+        let chat_list = format!(
+            "SELECT {CHAT_COLUMNS} FROM chats WHERE archived = 0 AND is_locked = 0 ORDER BY pinned DESC, last_message_ts DESC, id"
+        );
+        let expired_chats = {
+            let start = expiry_start_sql("");
+            let deadline = expiry_deadline_sql("");
+            let system = "{\"System\"%";
+            let call = "{\"Call\"%";
+            format!(
+                "SELECT DISTINCT chat_id FROM messages WHERE ephemeral_expiration > 0 AND kept = 0 AND {start} > 0 AND {deadline} <= {now} AND kind_json NOT LIKE '{system}' AND kind_json NOT LIKE '{call}'"
+            )
+        };
+        let purge = format!(
+            "SELECT {MESSAGE_COLUMNS}, row_id FROM messages WHERE ephemeral_expiration > 0 AND kept = 0 AND {start} > 0 AND {deadline} <= {now} AND kind_json NOT LIKE '{system}' AND kind_json NOT LIKE '{call}' ORDER BY timestamp ASC, row_id ASC LIMIT 200",
+            start = expiry_start_sql(""),
+            deadline = expiry_deadline_sql(""),
+            system = "{\"System\"%",
+            call = "{\"Call\"%",
+            now = now,
+        );
+        let search_filter = not_expired_sql("m.", now);
+        let search = format!(
+            "SELECT m.chat_id, m.id FROM messages_fts JOIN messages m ON m.row_id = messages_fts.rowid WHERE messages_fts MATCH 'hello' AND {search_filter} ORDER BY m.timestamp DESC LIMIT 20"
+        );
+        for (name, sql) in [
+            ("timeline", timeline),
+            ("chat list", chat_list),
+            ("expired chats", expired_chats),
+            ("purge", purge),
+            ("search", search),
+        ] {
+            let lines = plan(&conn, &sql);
+            let scans_messages = lines.iter().any(|line| {
+                let mut words = line.split_whitespace();
+                words.next() == Some("SCAN")
+                    && matches!(words.next(), Some("messages" | "m"))
+            });
+            assert!(!scans_messages, "{name} scans messages: {lines:?}");
+        }
     }
 
     #[test]

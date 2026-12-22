@@ -12,6 +12,7 @@ mod message_write;
 mod messages;
 mod migrations;
 mod mutations;
+mod pending_files;
 mod receipts;
 mod schema;
 mod search;

@@ -51,6 +51,8 @@ pub(super) enum MigrationStep {
     AddChatNotify,
     AddPinnedMessages,
     AddEphemeralStart,
+    AddExpiryIndex,
+    AddPendingFileDeletes,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -79,6 +81,8 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::AddChatNotify,
     MigrationStep::AddPinnedMessages,
     MigrationStep::AddEphemeralStart,
+    MigrationStep::AddExpiryIndex,
+    MigrationStep::AddPendingFileDeletes,
 ];
 
 impl MigrationStep {
@@ -109,6 +113,8 @@ impl MigrationStep {
             Self::AddChatNotify => 24,
             Self::AddPinnedMessages => 25,
             Self::AddEphemeralStart => 26,
+            Self::AddExpiryIndex => 27,
+            Self::AddPendingFileDeletes => 28,
         }
     }
 
@@ -141,6 +147,8 @@ impl MigrationStep {
             Self::AddChatNotify => steps_late::migrate_v23_to_v24_chat_notify(tx),
             Self::AddPinnedMessages => steps_late::migrate_v24_to_v25_pinned_messages(tx),
             Self::AddEphemeralStart => steps_late::migrate_v25_to_v26_ephemeral_start(tx),
+            Self::AddExpiryIndex => steps_late::migrate_v26_to_v27_expiry_index(tx),
+            Self::AddPendingFileDeletes => steps_late::migrate_v27_to_v28_pending_file_deletes(tx),
         }
     }
 }

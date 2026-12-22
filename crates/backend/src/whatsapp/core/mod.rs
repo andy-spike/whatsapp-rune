@@ -366,10 +366,7 @@ mod tests;
 
 impl Core {
     pub fn effective_now(&self) -> i64 {
-        let newest = self
-            .checked(self.store.max_message_timestamp())
-            .unwrap_or(0);
-        now().max(newest)
+        now()
     }
 
     pub fn wake_expiry(&self) {

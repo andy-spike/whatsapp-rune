@@ -461,3 +461,31 @@ pub(super) fn migrate_v25_to_v26_ephemeral_start(tx: &Transaction<'_>) -> Result
     }
     Ok(())
 }
+
+pub(super) fn migrate_v26_to_v27_expiry_index(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_expiry_due
+             ON messages (((CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) + ephemeral_expiration))
+             WHERE ephemeral_expiration > 0 AND kept = 0;
+         CREATE INDEX IF NOT EXISTS messages_media_local_path
+             ON messages (media_local_path)
+             WHERE media_local_path IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS messages_media_thumbnail_path
+             ON messages (media_thumbnail_path)
+             WHERE media_thumbnail_path IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS messages_link_preview_thumbnail
+             ON messages (json_extract(link_preview_json, '$.thumbnail_path'))
+             WHERE link_preview_json IS NOT NULL;",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v27_to_v28_pending_file_deletes(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS pending_file_deletes (
+             path      TEXT PRIMARY KEY NOT NULL,
+             queued_at INTEGER NOT NULL
+         );",
+    )?;
+    Ok(())
+}

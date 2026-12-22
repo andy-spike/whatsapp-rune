@@ -339,7 +339,8 @@ fn migrate_v25_to_v26_adds_ephemeral_start_defaulting_to_zero() {
         store.upsert_message(&item).unwrap();
         let conn = store.conn();
         conn.execute_batch(
-            "ALTER TABLE messages DROP COLUMN ephemeral_start;
+            "DROP INDEX messages_expiry_due;
+             ALTER TABLE messages DROP COLUMN ephemeral_start;
              PRAGMA user_version = 25;",
         )
         .unwrap();
@@ -351,6 +352,79 @@ fn migrate_v25_to_v26_adds_ephemeral_start_defaulting_to_zero() {
         .unwrap();
     assert_eq!(saved.ephemeral_expiration, 100);
     assert_eq!(saved.ephemeral_start, 0);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrate_v26_to_v27_adds_expiry_partial_index() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v27-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        store.conn().execute_batch(
+            "DROP INDEX messages_expiry_due;
+             DROP INDEX messages_media_local_path;
+             DROP INDEX messages_media_thumbnail_path;
+             DROP INDEX messages_link_preview_thumbnail;
+             PRAGMA user_version = 26;",
+        )
+        .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    let sql: String = reopened
+        .conn()
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'messages_expiry_due'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(sql.contains("WHERE ephemeral_expiration > 0 AND kept = 0"));
+    for index in [
+        "messages_media_local_path",
+        "messages_media_thumbnail_path",
+        "messages_link_preview_thumbnail",
+    ] {
+        let found: bool = reopened
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+                [index],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(found, "{index}");
+    }
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrate_v27_to_v28_adds_pending_file_deletes_table() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v28-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        store.conn().execute_batch(
+            "DROP TABLE pending_file_deletes;
+             PRAGMA user_version = 27;",
+        )
+        .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    let found: bool = reopened
+        .conn()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_file_deletes')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(found);
+    assert!(reopened.pending_file_deletes().unwrap().is_empty());
     drop(reopened);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 26;
+pub(super) const SCHEMA_VERSION: u32 = 28;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -74,6 +74,18 @@ CREATE TABLE messages (
 );
 CREATE INDEX messages_page ON messages (chat_id, timestamp, id);
 CREATE INDEX messages_active_ts ON messages (timestamp DESC, id DESC) WHERE deleted = 0;
+CREATE INDEX messages_expiry_due
+    ON messages (((CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) + ephemeral_expiration))
+    WHERE ephemeral_expiration > 0 AND kept = 0;
+CREATE INDEX messages_media_local_path
+    ON messages (media_local_path)
+    WHERE media_local_path IS NOT NULL;
+CREATE INDEX messages_media_thumbnail_path
+    ON messages (media_thumbnail_path)
+    WHERE media_thumbnail_path IS NOT NULL;
+CREATE INDEX messages_link_preview_thumbnail
+    ON messages (json_extract(link_preview_json, '$.thumbnail_path'))
+    WHERE link_preview_json IS NOT NULL;
 CREATE INDEX messages_irreplaceable_media
     ON messages (media_local_path)
     WHERE media_local_path IS NOT NULL AND raw_proto IS NULL;
@@ -207,6 +219,11 @@ CREATE TABLE call_logs (
     participants_json TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX call_logs_started_at ON call_logs(started_at DESC);
+
+CREATE TABLE pending_file_deletes (
+    path      TEXT PRIMARY KEY NOT NULL,
+    queued_at INTEGER NOT NULL
+);
 ";
 
 pub(super) const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \

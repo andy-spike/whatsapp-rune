@@ -204,6 +204,12 @@ fn failed_file_deletion_still_removes_the_expired_row() {
     assert_eq!(store.test_message_rows(&chat, &MessageId::new("blocked")), 0);
     assert!(blocked.is_dir());
     assert!(!thumb.exists());
+    assert_eq!(store.pending_file_deletes().unwrap().len(), 1);
+    std::fs::remove_dir(&blocked).unwrap();
+    std::fs::write(&blocked, b"later").unwrap();
+    assert_eq!(expire_messages(&core), 0);
+    assert!(!blocked.exists());
+    assert!(store.pending_file_deletes().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -231,6 +237,87 @@ fn expiry_cleanup_runs_after_restart_and_clock_rollback_keeps_expired_hidden() {
     assert_eq!(store.test_message_rows(&chat, &MessageId::new("old")), 0);
     assert_eq!(store.test_message_rows(&chat, &MessageId::new("fresh")), 1);
     drop(core);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clock_behind_newest_message_skips_purge_and_deletes_nothing() {
+    let (core, store, _app, dir) = sqlite_rig();
+    let chat = ChatId::new("15550001111@s.whatsapp.net");
+    store.upsert_chat(&domain_chat(&chat, 100)).unwrap();
+    let now = crate::whatsapp::core::now();
+    let old = base_message(
+        &chat,
+        "old",
+        now - 500,
+        MessageKind::Text("old".into()),
+        100,
+    );
+    let future = base_message(
+        &chat,
+        "future",
+        now + 10 * 365 * 86_400,
+        MessageKind::Text("future".into()),
+        100,
+    );
+    store.upsert_messages(&[old, future]).unwrap();
+    assert_eq!(expire_messages(&core), 0);
+    assert_eq!(store.test_message_rows(&chat, &MessageId::new("old")), 1);
+    assert_eq!(store.test_message_rows(&chat, &MessageId::new("future")), 1);
+    assert!(next_wake(&core).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pending_deletes_retry_respect_cache_folder_still_referenced_and_missing() {
+    let (core, store, _app, dir) = sqlite_rig();
+    let chat = ChatId::new("15550001111@s.whatsapp.net");
+    store.upsert_chat(&domain_chat(&chat, 100)).unwrap();
+    let media_dir = core.media_dir.clone();
+    std::fs::create_dir_all(&media_dir).unwrap();
+    let outside = dir.join("outside.jpg");
+    std::fs::write(&outside, b"outside").unwrap();
+    let shared = media_dir.join("shared-pending.jpg");
+    std::fs::write(&shared, b"shared").unwrap();
+    let missing = media_dir.join("missing-pending.jpg");
+    let now = crate::whatsapp::core::now();
+    let old_ts = now - 500;
+    for (id, path) in [("keep", shared.clone()), ("gone", outside.clone())] {
+        let message = media_message(&chat, id, old_ts, path, media_dir.join("t.jpg"), 100);
+        store.upsert_message(&message).unwrap();
+    }
+    let referenced = base_message(
+        &chat,
+        "other",
+        now - 10,
+        MessageKind::Text("other".into()),
+        0,
+    );
+    store.upsert_message(&referenced).unwrap();
+    store.test_add_pending_delete(&outside, now);
+    store.test_add_pending_delete(&shared, now);
+    store.test_add_pending_delete(&missing, now);
+    assert_eq!(retry_pending_file_deletes(&core), 0);
+    assert!(outside.exists());
+    assert!(shared.exists());
+    let pending: Vec<_> = store
+        .pending_file_deletes()
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    assert!(pending.contains(&outside));
+    assert!(pending.contains(&shared));
+    assert!(!pending.contains(&missing));
+    store.test_add_pending_delete(&outside, now);
+    assert_eq!(expire_messages(&core), 2);
+    assert!(outside.exists());
+    assert!(!shared.exists());
+    assert!(store
+        .pending_file_deletes()
+        .unwrap()
+        .iter()
+        .all(|entry| entry.path == outside));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

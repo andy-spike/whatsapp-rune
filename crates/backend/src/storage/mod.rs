@@ -64,6 +64,18 @@ pub struct ExpiredMessage {
     pub message: MessageItem,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingFileDelete {
+    pub path: PathBuf,
+    pub queued_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingDeleteFile {
+    pub path: PathBuf,
+    pub owner: Option<PathBuf>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingMutation {
     pub chat_id: ChatId,
@@ -474,6 +486,31 @@ pub trait ChatStore: Send + Sync {
     }
     fn is_message_expired(&self, chat: &ChatId, id: &MessageId, now: i64) -> Result<bool> {
         let _ = (chat, id, now);
+        Ok(false)
+    }
+    fn expired_chat_ids(&self, now: i64) -> Result<Vec<ChatId>> {
+        let _ = now;
+        Ok(Vec::new())
+    }
+    fn delete_expired_message(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        files: &[PendingDeleteFile],
+        now: i64,
+    ) -> Result<bool> {
+        let _ = (files, now);
+        self.delete_message(chat, id)
+    }
+    fn pending_file_deletes(&self) -> Result<Vec<PendingFileDelete>> {
+        Ok(Vec::new())
+    }
+    fn remove_pending_file_delete(&self, path: &Path) -> Result<bool> {
+        let _ = path;
+        Ok(false)
+    }
+    fn media_path_referenced_any(&self, path: &Path) -> Result<bool> {
+        let _ = path;
         Ok(false)
     }
 

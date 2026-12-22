@@ -1,17 +1,31 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::bridge::BackendEvent;
-use crate::domain::{ChatId, MessageId, MessageItem};
-use crate::whatsapp::core::Core;
+use crate::domain::{ChatId, MessageItem};
+use crate::storage::PendingDeleteFile;
+use crate::whatsapp::core::{Core, now};
 
 const BATCH_LIMIT: usize = 200;
+pub const CLOCK_SKEW_LIMIT_SECS: i64 = 86_400;
+const CLOCK_SKEW_RETRY: Duration = Duration::from_secs(3_600);
+
+pub fn clock_behind(core: &Core) -> bool {
+    let newest = core
+        .checked(core.store.max_message_timestamp())
+        .unwrap_or(0);
+    newest > now().saturating_add(CLOCK_SKEW_LIMIT_SECS)
+}
 
 pub fn expire_messages(core: &Core) -> usize {
+    if clock_behind(core) {
+        return 0;
+    }
     let mut total = 0;
     loop {
-        let query_now = core.effective_now();
-        let Some(batch) = core.checked(core.store.expired_messages(query_now, BATCH_LIMIT)) else {
+        let current = now();
+        let Some(batch) = core.checked(core.store.expired_messages(current, BATCH_LIMIT)) else {
             break;
         };
         if batch.is_empty() {
@@ -21,8 +35,13 @@ pub fn expire_messages(core: &Core) -> usize {
         let mut deleted_any = false;
         for expired in batch {
             let message = expired.message;
-            remove_message_media(core, &message);
-            if core.checked(core.store.delete_message(&message.chat_id, &message.id)) == Some(true)
+            let files = cached_files(core, &message);
+            if core.checked(core.store.delete_expired_message(
+                &message.chat_id,
+                &message.id,
+                &files,
+                current,
+            )) == Some(true)
             {
                 deleted_any = true;
                 total += 1;
@@ -36,82 +55,112 @@ pub fn expire_messages(core: &Core) -> usize {
         for chat in chats {
             core.refresh_preview(&chat);
         }
+        retry_pending_file_deletes(core);
         if !deleted_any {
             break;
         }
     }
+    retry_pending_file_deletes(core);
     total
 }
 
-fn remove_message_media(core: &Core, message: &MessageItem) {
-    let mut paths: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+fn cached_files(core: &Core, message: &MessageItem) -> Vec<PendingDeleteFile> {
+    let Ok(cache_root) = std::fs::canonicalize(&core.media_dir) else {
+        return Vec::new();
+    };
+    let mut raw: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     if let Some(media) = message.kind.media() {
         if let Some(path) = &media.local_path {
-            paths.push((path.clone(), None));
+            raw.push((path.clone(), None));
             if let Some(sound) = message.kind.sound_path() {
-                paths.push((sound, Some(path.clone())));
+                raw.push((sound, Some(path.clone())));
             }
         }
         if let Some(path) = &media.thumbnail_path {
-            paths.push((path.clone(), None));
+            raw.push((path.clone(), None));
         }
     }
     if let Some(preview) = &message.link_preview
         && let Some(path) = &preview.thumbnail_path
     {
-        paths.push((path.clone(), None));
+        raw.push((path.clone(), None));
     }
-    paths.sort();
-    paths.dedup();
-    for (path, owner) in paths {
-        if let Some(owner) = owner
-            && core
-                .checked(core.store.media_path_referenced(
-                    &message.chat_id,
-                    &message.id,
-                    &owner,
-                ))
-                .unwrap_or(true)
-        {
+    raw.sort();
+    raw.dedup();
+    let mut files = Vec::new();
+    for (path, owner) in raw {
+        let Ok(canonical) = std::fs::canonicalize(&path) else {
+            continue;
+        };
+        if !canonical.starts_with(&cache_root) {
             continue;
         }
-        delete_cached_media(core, &message.chat_id, &message.id, &path);
+        files.push(PendingDeleteFile {
+            path,
+            owner,
+        });
     }
+    files
 }
 
-fn delete_cached_media(core: &Core, chat: &ChatId, id: &MessageId, path: &Path) {
+pub fn retry_pending_file_deletes(core: &Core) -> usize {
+    let Some(pending) = core.checked(core.store.pending_file_deletes()) else {
+        return 0;
+    };
+    if pending.is_empty() {
+        return 0;
+    }
     let Ok(cache_root) = std::fs::canonicalize(&core.media_dir) else {
-        return;
+        return 0;
     };
-    let Ok(file) = std::fs::canonicalize(path) else {
-        return;
-    };
-    if !file.starts_with(&cache_root) {
-        return;
+    let mut deleted = 0;
+    for entry in pending {
+        let path = entry.path;
+        let canonical = match std::fs::canonicalize(&path) {
+            Ok(canonical) => canonical,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let _ = core.checked(core.store.remove_pending_file_delete(&path));
+                continue;
+            }
+            Err(_) => continue,
+        };
+        if !canonical.starts_with(&cache_root) {
+            continue;
+        }
+        let referenced_original = core
+            .checked(core.store.media_path_referenced_any(&path))
+            .unwrap_or(true);
+        let referenced_canonical = core
+            .checked(core.store.media_path_referenced_any(&canonical))
+            .unwrap_or(true);
+        if referenced_original || referenced_canonical {
+            continue;
+        }
+        match std::fs::remove_file(&canonical) {
+            Ok(()) => {
+                let _ = core.checked(core.store.remove_pending_file_delete(&path));
+                deleted += 1;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let _ = core.checked(core.store.remove_pending_file_delete(&path));
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not remove cached media of an expired message");
+            }
+        }
     }
-    if core
-        .checked(core.store.media_path_referenced(chat, id, path))
-        .unwrap_or(true)
-    {
-        return;
-    }
-    if core
-        .checked(core.store.media_path_referenced(chat, id, &file))
-        .unwrap_or(true)
-    {
-        return;
-    }
-    if let Err(error) = std::fs::remove_file(&file) {
-        tracing::warn!(%error, "could not remove cached media of an expired message");
-    }
+    deleted
 }
 
-pub fn next_wake(core: &Core) -> Option<std::time::Duration> {
-    let effective = core.effective_now();
+pub fn next_wake(core: &Core) -> Option<Duration> {
+    if clock_behind(core) {
+        return Some(CLOCK_SKEW_RETRY);
+    }
+    let current = now();
     let next = core
-        .checked(core.store.next_expiration(effective))
+        .checked(core.store.next_expiration(current))
         .flatten()?;
-    Some(std::time::Duration::from_secs(
-        (next.saturating_sub(effective)).max(0) as u64,
+    Some(Duration::from_secs(
+        (next.saturating_sub(current)).max(0) as u64,
     ))
 }

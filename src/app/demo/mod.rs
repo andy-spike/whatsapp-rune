@@ -13,7 +13,7 @@ use crate::domain::{
     AuthPrompt, CallDirection, CallOutcome, CallRecord, ChannelPollOption, ChannelPost,
     ChannelPostKind, ChannelReactionCount, ChannelRole, ChannelSummary, ChatId, ChatKind,
     ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo,
-    ChatDraft, ChatLabel, GroupInfo, GroupParticipant, IncomingCallAlert, LinkPreview, MediaMeta, MediaPreview,
+    ChatDraft, ChatFilter, ChatLabel, GroupInfo, GroupParticipant, IncomingCallAlert, LinkPreview, MediaMeta, MediaPreview,
     MediaStatus, Mention, MessageId, MessageItem, MessageKind, OwnProfile, PresenceState,
     QuotedMessage, Reaction, ReceiptState, ScheduledMessageItem, StickerSound, TextStatusDuration, ThemePreference,
     UserId,
@@ -67,6 +67,8 @@ pub const SCENES: &[Scene] = &[
     ("message-labels-light", message_labels_light),
     ("schedule-dialog", schedule_dialog),
     ("schedule-dialog-light", schedule_dialog_light),
+    ("labeled-messages", labeled_messages),
+    ("labeled-messages-light", labeled_messages_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";
@@ -78,7 +80,8 @@ pub const COMMUNITY_EVENTS: &str = "120363200000000005@g.us";
 pub use channels_calls::incoming_call;
 pub use communities::comments;
 pub use scenes::{
-    location_dialog, location_dialog_light, message_labels, message_labels_light, schedule_dialog,
-    schedule_dialog_light, scheduled_list, scheduled_list_light, syncing, syncing_dark,
+    labeled_messages, labeled_messages_light, location_dialog, location_dialog_light,
+    message_labels, message_labels_light, schedule_dialog, schedule_dialog_light, scheduled_list,
+    scheduled_list_light, syncing, syncing_dark,
 };
 pub use workspace::workspace;

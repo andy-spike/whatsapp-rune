@@ -16,6 +16,7 @@ const FIX_TIMEOUT: Duration = Duration::from_secs(8);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocationError {
     Unavailable,
+    Disabled,
     Denied,
     Timeout,
     Invalid,
@@ -25,6 +26,7 @@ impl LocationError {
     pub fn message(self) -> &'static str {
         match self {
             Self::Unavailable => "Location services aren't available on this computer.",
+            Self::Disabled => "Location services are turned off. Turn them on in system settings.",
             Self::Denied => "Location access was denied. Check your system location settings.",
             Self::Timeout => "Couldn't get your location in time. Try again.",
             Self::Invalid => "Your location service returned an invalid position.",
@@ -33,14 +35,7 @@ impl LocationError {
 }
 
 pub fn current_location() -> Result<Coordinates, LocationError> {
-    let conn = Connection::session_timeout(CONNECT_TIMEOUT)
-        .map_err(|_| LocationError::Unavailable)?;
-    if !conn
-        .name_has_owner(SERVICE, RPC_TIMEOUT)
-        .map_err(|_| LocationError::Unavailable)?
-    {
-        return Err(LocationError::Unavailable);
-    }
+    let conn = Connection::system_timeout(CONNECT_TIMEOUT).map_err(|error| classify(&error))?;
     let client: ObjectPath = conn
         .call(
             Some(SERVICE),
@@ -77,32 +72,30 @@ pub fn current_location() -> Result<Coordinates, LocationError> {
     let subscription = conn
         .subscribe(rule, RPC_TIMEOUT)
         .map_err(|error| classify(&error))?;
-    let started = conn.call::<_, ()>(
-        Some(SERVICE),
-        client_path,
-        Some(CLIENT_IFACE),
-        "Start",
-        &(),
-        RPC_TIMEOUT,
-    );
-    if let Err(error) = started {
-        conn.unsubscribe(subscription);
-        return Err(classify(&error));
-    }
-    let signal = conn
-        .wait_signal(subscription, Some(FIX_TIMEOUT), None)
-        .map_err(|error| classify(&error));
-    conn.unsubscribe(subscription);
-    let signal = signal?;
-    let (_, location): (ObjectPath, ObjectPath) = signal
-        .decode_body()
-        .map_err(|_| LocationError::Invalid)?;
-    let latitude: f64 = conn
-        .get_property(SERVICE, location.as_str(), LOCATION_IFACE, "Latitude", RPC_TIMEOUT)
+    let outcome = (|| -> Result<Coordinates, LocationError> {
+        conn.call::<_, ()>(
+            Some(SERVICE),
+            client_path,
+            Some(CLIENT_IFACE),
+            "Start",
+            &(),
+            RPC_TIMEOUT,
+        )
         .map_err(|error| classify(&error))?;
-    let longitude: f64 = conn
-        .get_property(SERVICE, location.as_str(), LOCATION_IFACE, "Longitude", RPC_TIMEOUT)
-        .map_err(|error| classify(&error))?;
+        let signal = conn
+            .wait_signal(subscription, Some(FIX_TIMEOUT), None)
+            .map_err(|error| classify(&error))?;
+        let (_, location): (ObjectPath, ObjectPath) = signal
+            .decode_body()
+            .map_err(|_| LocationError::Invalid)?;
+        let latitude: f64 = conn
+            .get_property(SERVICE, location.as_str(), LOCATION_IFACE, "Latitude", RPC_TIMEOUT)
+            .map_err(|error| classify(&error))?;
+        let longitude: f64 = conn
+            .get_property(SERVICE, location.as_str(), LOCATION_IFACE, "Longitude", RPC_TIMEOUT)
+            .map_err(|error| classify(&error))?;
+        Coordinates::new(latitude, longitude).ok_or(LocationError::Invalid)
+    })();
     let _ = conn.call::<_, ()>(
         Some(SERVICE),
         client_path,
@@ -111,28 +104,30 @@ pub fn current_location() -> Result<Coordinates, LocationError> {
         &(),
         RPC_TIMEOUT,
     );
-    Coordinates::new(latitude, longitude).ok_or(LocationError::Invalid)
+    conn.unsubscribe(subscription);
+    outcome
 }
 
 fn classify(error: &rune_dbus::Error) -> LocationError {
-    let text = error.to_string().to_ascii_lowercase();
-    if text.contains("timed out") || text.contains("timeout") {
-        return LocationError::Timeout;
+    match error {
+        rune_dbus::Error::TimedOut | rune_dbus::Error::Cancelled => LocationError::Timeout,
+        rune_dbus::Error::Io(_) | rune_dbus::Error::Protocol(_) => LocationError::Unavailable,
+        rune_dbus::Error::MethodError { name, .. } => match name.as_str() {
+            "org.freedesktop.DBus.Error.AccessDenied"
+            | "org.freedesktop.GeoClue2.Error.NotAuthorized"
+            | "org.freedesktop.GeoClue2.Error.ClientNotAllowed"
+            | "org.freedesktop.portal.Error.NotAllowed" => LocationError::Denied,
+            "org.freedesktop.GeoClue2.Error.Disabled" => LocationError::Disabled,
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+            | "org.freedesktop.DBus.Error.NameHasNoOwner"
+            | "org.freedesktop.DBus.Error.Spawn.ServiceNotFound"
+            | "org.freedesktop.DBus.Error.Spawn.ExecFailed"
+            | "org.freedesktop.DBus.Error.UnknownObject"
+            | "org.freedesktop.DBus.Error.UnknownInterface"
+            | "org.freedesktop.DBus.Error.UnknownMethod"
+            | "org.freedesktop.DBus.Error.UnknownProperty"
+            | "org.freedesktop.DBus.Error.NotSupported" => LocationError::Unavailable,
+            _ => LocationError::Unavailable,
+        },
     }
-    if text.contains("accessdenied")
-        || text.contains("notallowed")
-        || text.contains("not authorized")
-        || text.contains("permission")
-    {
-        return LocationError::Denied;
-    }
-    if text.contains("serviceunknown")
-        || text.contains("namehasnoowner")
-        || text.contains("service")
-        || text.contains("connection")
-        || text.contains("no such")
-    {
-        return LocationError::Unavailable;
-    }
-    LocationError::Unavailable
 }

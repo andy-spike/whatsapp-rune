@@ -82,22 +82,16 @@ impl Worker {
             } => {
                 let core = self.core.clone();
                 let client = self.client();
-                self.tasks.spawn(async move {
-                    let deliveries = outgoing::album(
-                        core.clone(),
-                        client.clone(),
-                        outgoing::AlbumRequest {
-                            chat,
-                            items,
-                            reply_to,
-                            reply_chat,
-                        },
-                    )
-                    .await;
-                    for delivery in deliveries {
-                        outgoing::deliver(core.clone(), client.clone(), delivery).await;
-                    }
-                });
+                self.tasks.spawn(outgoing::album(
+                    core,
+                    client,
+                    outgoing::AlbumRequest {
+                        chat,
+                        items,
+                        reply_to,
+                        reply_chat,
+                    },
+                ));
             }
             UiCommand::SendVoiceNote {
                 chat,

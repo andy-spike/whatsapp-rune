@@ -1,5 +1,4 @@
 use super::*;
-
 fn ui_contains(lower: &str, markers: &[&str]) -> bool {
     markers.iter().any(|marker| lower.contains(marker))
 }
@@ -363,6 +362,13 @@ impl AppUiState {
             BackendEvent::StarredMessagesLoaded { chat, messages } => {
                 self.starred_step(StarredEvent::Loaded { chat, messages })
             }
+            BackendEvent::LabeledMessagesLoaded {
+                label_id,
+                messages,
+            } => self.starred_step(StarredEvent::LabeledLoaded {
+                label_id,
+                messages,
+            }),
             BackendEvent::StickersLoaded(stickers) => {
                 self.composer.stickers_load = LoadState::Loaded;
                 let changed = self.composer.stickers != stickers;
@@ -415,6 +421,9 @@ impl AppUiState {
                 changed || viewer_changed
             }
             BackendEvent::DraftsLoaded(entries) => self.apply_drafts_loaded(entries),
+            BackendEvent::ScheduleSendResult { chat, outcome } => {
+                self.apply_schedule_result(chat, outcome)
+            }
             BackendEvent::ScheduledMessagesLoaded(items) => {
                 let changed = self.scheduled.items != items;
                 self.scheduled.items = items;
@@ -448,6 +457,8 @@ impl AppUiState {
                 if let ChatFilter::Label(id) = &self.chat_list.filter
                     && !self.labels.items.iter().any(|label| &label.id == id)
                 {
+                    let removed = id.clone();
+                    self.starred_step(StarredEvent::LabelDeleted { label_id: removed });
                     self.chat_list.filter = ChatFilter::All;
                     filter_reset = true;
                 }

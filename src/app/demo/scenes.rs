@@ -240,6 +240,16 @@ fn seed_scheduled(s: &mut AppUiState) {
         reveal_key_id: "rk-demo".into(),
         reveal_key: vec![0; 32],
         created_at: now_ts(),
+        state: crate::domain::ScheduledState::Scheduled,
+    }, ScheduledMessageItem {
+        id: MessageId::new("scheduled-2"),
+        chat_id: chat.clone(),
+        preview: "Couldn't confirm this one yet".into(),
+        send_at: now_ts() + 7_200,
+        reveal_key_id: "rk-demo-2".into(),
+        reveal_key: vec![1; 32],
+        created_at: now_ts(),
+        state: crate::domain::ScheduledState::Unconfirmed,
     }];
     s.scheduled.list_dialog.open(chat);
 }
@@ -285,4 +295,34 @@ pub fn schedule_dialog(s: &mut AppUiState) {
 pub fn schedule_dialog_light(s: &mut AppUiState) {
     chat_light(s);
     seed_schedule_dialog(s);
+}
+
+fn seed_labeled_messages(s: &mut AppUiState) {
+    let chat = ChatId::new(TEAM);
+    s.chat_list.filter = ChatFilter::Label("launch".into());
+    s.starred.phase = StarredPhase::LoadedLabel {
+        label_id: "launch".into(),
+    };
+    s.starred.messages = s
+        .chat
+        .messages
+        .get(&chat)
+        .map(|messages| {
+            messages
+                .iter()
+                .filter(|message| message.label_ids.iter().any(|id| id == "launch"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+}
+
+pub fn labeled_messages(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_labeled_messages(s);
+}
+
+pub fn labeled_messages_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_labeled_messages(s);
 }

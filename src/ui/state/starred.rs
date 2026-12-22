@@ -10,6 +10,12 @@ pub enum StarredPhase {
     Loaded {
         chat: Option<ChatId>,
     },
+    LoadingLabel {
+        label_id: String,
+    },
+    LoadedLabel {
+        label_id: String,
+    },
 }
 
 impl StarredPhase {
@@ -18,7 +24,10 @@ impl StarredPhase {
     }
 
     pub fn is_loading(&self) -> bool {
-        matches!(self, Self::Loading { .. })
+        matches!(
+            self,
+            Self::Loading { .. } | Self::LoadingLabel { .. }
+        )
     }
 
     pub fn is_all(&self) -> bool {
@@ -30,8 +39,19 @@ impl StarredPhase {
 
     pub fn chat(&self) -> Option<&ChatId> {
         match self {
-            Self::Closed => None,
+            Self::Closed
+            | Self::LoadingLabel { .. }
+            | Self::LoadedLabel { .. } => None,
             Self::Loading { chat } | Self::Loaded { chat } => chat.as_ref(),
+        }
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        match self {
+            Self::LoadingLabel { label_id } | Self::LoadedLabel { label_id } => {
+                Some(label_id.as_str())
+            }
+            _ => None,
         }
     }
 }
@@ -41,9 +61,16 @@ pub enum StarredEvent {
     Open {
         chat: Option<ChatId>,
     },
+    OpenLabel {
+        label_id: String,
+    },
     Close,
     Loaded {
         chat: Option<ChatId>,
+        messages: Vec<MessageItem>,
+    },
+    LabeledLoaded {
+        label_id: String,
         messages: Vec<MessageItem>,
     },
     MessageUpserted(MessageItem),
@@ -57,6 +84,9 @@ pub enum StarredEvent {
     },
     ChatRemoved {
         chat: ChatId,
+    },
+    LabelDeleted {
+        label_id: String,
     },
 }
 
@@ -79,6 +109,10 @@ impl StarredState {
         self.phase.is_all()
     }
 
+    pub fn label(&self) -> Option<&str> {
+        self.phase.label()
+    }
+
     pub fn step(&mut self, event: StarredEvent) -> Effect {
         match event {
             StarredEvent::Open { chat } => {
@@ -86,6 +120,16 @@ impl StarredState {
                 self.messages.clear();
                 Effect::changed(true).command(UiCommand::LoadStarredMessages {
                     chat,
+                    limit: crate::ui::starred::STARRED_LIMIT,
+                })
+            }
+            StarredEvent::OpenLabel { label_id } => {
+                self.phase = StarredPhase::LoadingLabel {
+                    label_id: label_id.clone(),
+                };
+                self.messages.clear();
+                Effect::changed(true).command(UiCommand::LoadLabeledMessages {
+                    label_id,
                     limit: crate::ui::starred::STARRED_LIMIT,
                 })
             }
@@ -105,9 +149,48 @@ impl StarredState {
                 }
                 _ => Effect::none(),
             },
+            StarredEvent::LabeledLoaded { label_id, messages } => match &self.phase {
+                StarredPhase::LoadingLabel {
+                    label_id: active,
+                }
+                | StarredPhase::LoadedLabel {
+                    label_id: active,
+                } if active == &label_id => {
+                    self.messages = messages;
+                    self.phase = StarredPhase::LoadedLabel { label_id };
+                    Effect::changed(true)
+                }
+                _ => Effect::none(),
+            },
             StarredEvent::MessageUpserted(msg) => {
                 if !self.phase.is_open() {
                     return Effect::none();
+                }
+                if let Some(label_id) = self.phase.label().map(str::to_owned) {
+                    let carries = !msg.deleted && msg.label_ids.iter().any(|id| id == &label_id);
+                    if !carries {
+                        let before = self.messages.len();
+                        self.messages
+                            .retain(|m| !(m.chat_id == msg.chat_id && m.id == msg.id));
+                        return Effect::changed(self.messages.len() != before);
+                    }
+                    let existing = self
+                        .messages
+                        .iter()
+                        .position(|m| m.chat_id == msg.chat_id && m.id == msg.id);
+                    let changed = existing
+                        .map(|index| self.messages[index] != msg)
+                        .unwrap_or(true);
+                    if changed {
+                        match existing {
+                            Some(index) => self.messages[index] = msg,
+                            None => self.messages.push(msg),
+                        }
+                        self.messages.sort_by(|a, b| {
+                            b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id))
+                        });
+                    }
+                    return Effect::changed(changed);
                 }
                 let in_scope = self.phase.chat().is_none_or(|c| c == &msg.chat_id);
                 if !msg.starred || msg.deleted {
@@ -164,6 +247,14 @@ impl StarredState {
                 }
                 Effect::none()
             }
+            StarredEvent::LabelDeleted { label_id } => {
+                if self.phase.label() == Some(label_id.as_str()) {
+                    self.phase = StarredPhase::Closed;
+                    self.messages.clear();
+                    return Effect::changed(true);
+                }
+                Effect::none()
+            }
         }
     }
 }
@@ -176,6 +267,10 @@ impl AppUiState {
 
     pub fn open_starred(&mut self, chat: Option<ChatId>) {
         self.starred_step(StarredEvent::Open { chat });
+    }
+
+    pub fn open_labeled_messages(&mut self, label_id: String) {
+        self.starred_step(StarredEvent::OpenLabel { label_id });
     }
 
     pub fn close_starred(&mut self) {

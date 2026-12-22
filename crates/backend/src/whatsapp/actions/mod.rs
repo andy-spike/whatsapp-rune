@@ -13,7 +13,7 @@ use crate::domain::{
     EventRsvpStatus, GroupInfo, GroupJoinRequest, GroupParticipant, GroupParticipantAction,
     MUTED_FOREVER, MediaMeta, Mention, MediaStatus, MessageId, MessageItem, MessageKind, OwnProfile,
     PollOption, PollVote, PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings,
-    ScheduledMessageItem,
+    ScheduledMessageItem, ScheduledSendOutcome, ScheduledState,
     Reaction, ReceiptState, STATUS_TTL_SECS, SearchMediaFilter, StatusAuthorGroup, StatusContent,
     StatusItem, UserId, full_avatar_path,
 };

@@ -121,6 +121,8 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     {
         core.emit(BackendEvent::DraftsLoaded(drafts));
     }
+    let _ = core
+        .checked(core.store.mark_publishing_scheduled_unconfirmed());
     if let Some(scheduled) = core.checked(core.store.list_scheduled_messages(None))
         && !scheduled.is_empty()
     {

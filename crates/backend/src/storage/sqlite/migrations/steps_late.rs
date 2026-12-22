@@ -448,12 +448,27 @@ pub(super) fn migrate_v26_to_v27_scheduled_messages(tx: &Transaction<'_>) -> Res
              send_at       INTEGER NOT NULL,
              reveal_key_id TEXT NOT NULL,
              reveal_key    BLOB NOT NULL,
-             created_at    INTEGER NOT NULL
+             created_at    INTEGER NOT NULL,
+             state         TEXT NOT NULL DEFAULT 'scheduled'
          );
          CREATE INDEX IF NOT EXISTS scheduled_messages_chat
              ON scheduled_messages (chat_id, send_at);
          CREATE INDEX IF NOT EXISTS scheduled_messages_reveal
              ON scheduled_messages (reveal_key_id);",
     )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v27_to_v28_scheduled_state(tx: &Transaction<'_>) -> Result<()> {
+    let has_column: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('scheduled_messages') WHERE name = 'state')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_column {
+        tx.execute_batch(
+            "ALTER TABLE scheduled_messages ADD COLUMN state TEXT NOT NULL DEFAULT 'scheduled';",
+        )?;
+    }
     Ok(())
 }

@@ -1,6 +1,7 @@
 use super::*;
 use crate::domain::ScheduledMessageItem;
 use crate::ui::format::{encode_mentions, format_local_datetime_input, format_scheduled_time};
+use crate::ui::state::PendingSchedule;
 
 pub fn open_schedule_dialog(s: &mut AppUiState) {
     let Some(_) = s.chat.active_chat.id() else {
@@ -65,11 +66,14 @@ pub(super) fn submit_schedule_dialog(s: &mut AppUiState) {
     let (text, mentions) = encode_mentions(&body, &s.composer.composer_mentions);
     let (reply_to, reply_chat) = s
         .composer
-        .take_reply()
+        .reply()
+        .cloned()
         .map_or((None, None), |quote| (Some(quote.message_id), quote.remote_jid));
+    s.scheduled.pending = Some(PendingSchedule {
+        chat: chat.clone(),
+        draft_text: body,
+    });
     close_schedule_dialog(s);
-    s.composer_step(ComposerEvent::ClearAfterSend);
-    s.clear_draft_after_send(&chat);
     s.dispatch(UiCommand::ScheduleMessage {
         chat,
         text,
@@ -207,35 +211,55 @@ fn scheduled_row(item: &ScheduledMessageItem, t: &WhatsAppTheme) -> El {
     } else {
         item.preview.clone()
     };
+    let publishing = item.state.is_publishing();
+    let unconfirmed = item.state.is_unconfirmed();
+    let ink = if unconfirmed { t.danger } else { t.accent };
+    let mut info = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(
+            text(format_scheduled_time(item.send_at))
+                .font(typo::CAPTION_STRONG)
+                .color(ink)
+                .truncate(),
+        );
+    if unconfirmed {
+        info = info.child(
+            text("Couldn't confirm. It may still be sent.")
+                .font(typo::CAPTION)
+                .color(t.danger)
+                .wrap()
+                .w_full(),
+        );
+    } else if publishing {
+        info = info.child(
+            text("Scheduling…")
+                .font(typo::CAPTION)
+                .color(t.text_secondary)
+                .wrap()
+                .w_full(),
+        );
+    }
+    info = info.child(
+        text(preview)
+            .font(typo::BODY)
+            .color(t.text)
+            .wrap()
+            .w_full(),
+    );
     row()
         .key(format!("scheduled-row-{}", item.id))
         .w_full()
         .gap(10.0)
         .center_y()
         .py(6.0)
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(format_scheduled_time(item.send_at))
-                        .font(typo::CAPTION_STRONG)
-                        .color(t.accent)
-                        .truncate(),
-                )
-                .child(
-                    text(preview)
-                        .font(typo::BODY)
-                        .color(t.text)
-                        .wrap()
-                        .w_full(),
-                ),
-        )
+        .child(info)
         .child(
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
+                .disabled(publishing)
                 .on_press(move |s: &mut AppUiState| {
                     s.dispatch(UiCommand::CancelScheduledMessage {
                         chat: chat.clone(),

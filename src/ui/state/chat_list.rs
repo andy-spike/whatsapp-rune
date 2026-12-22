@@ -102,6 +102,11 @@ impl AppUiState {
 
     pub fn set_chat_filter(&mut self, filter: ChatFilter) {
         if self.chat_list.filter == filter {
+            if let ChatFilter::Label(label_id) = &filter
+                && self.starred.label() != Some(label_id.as_str())
+            {
+                self.open_labeled_messages(label_id.clone());
+            }
             return;
         }
         if filter != ChatFilter::Locked {
@@ -109,7 +114,17 @@ impl AppUiState {
         }
         let needs_load = self.chat_list.chats.is_empty()
             || matches!(filter, ChatFilter::Archived | ChatFilter::Locked);
-        self.chat_list.filter = filter;
+        self.chat_list.filter = filter.clone();
+        match &filter {
+            ChatFilter::Label(label_id) => {
+                self.open_labeled_messages(label_id.clone());
+            }
+            _ => {
+                if self.starred.label().is_some() {
+                    self.close_starred();
+                }
+            }
+        }
         if needs_load {
             self.dispatch(UiCommand::LoadChats {
                 filter: self.chat_list.filter.clone(),

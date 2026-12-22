@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 27;
+pub(super) const SCHEMA_VERSION: u32 = 28;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -148,7 +148,8 @@ CREATE TABLE scheduled_messages (
     send_at       INTEGER NOT NULL,
     reveal_key_id TEXT NOT NULL,
     reveal_key    BLOB NOT NULL,
-    created_at    INTEGER NOT NULL
+    created_at    INTEGER NOT NULL,
+    state         TEXT NOT NULL DEFAULT 'scheduled'
 );
 CREATE INDEX scheduled_messages_chat ON scheduled_messages (chat_id, send_at);
 CREATE INDEX scheduled_messages_reveal ON scheduled_messages (reveal_key_id);

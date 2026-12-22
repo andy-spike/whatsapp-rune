@@ -3,8 +3,8 @@ use crate::domain::{
     ChatId, ChatLabel, ChatSummary, ChatThemeEntry, CommentItem, CommunitySubgroup, CommunitySummary,
     ConnectionState, ContactInfo, DraftEntry, GroupInfo, GroupJoinRequest, IncomingCallAlert,
     MediaMeta, MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload,
-    OwnProfile, PresenceState, PrivacySettings, ReceiptState, ScheduledMessageItem, SearchHit,
-    StatusAuthorGroup,
+    OwnProfile, PresenceState, PrivacySettings, ReceiptState, ScheduledMessageItem,
+    ScheduledSendOutcome, SearchHit, StatusAuthorGroup,
     StickerEntry, UserId,
 };
 
@@ -87,6 +87,10 @@ pub enum BackendEvent {
         chat: Option<ChatId>,
         messages: Vec<MessageItem>,
     },
+    LabeledMessagesLoaded {
+        label_id: String,
+        messages: Vec<MessageItem>,
+    },
     StickersLoaded(Vec<StickerEntry>),
     StatusesLoaded(Vec<StatusAuthorGroup>),
     LabelsLoaded(Vec<ChatLabel>),
@@ -97,6 +101,10 @@ pub enum BackendEvent {
         theme: Option<crate::domain::ChatTheme>,
     },
     ScheduledMessagesLoaded(Vec<ScheduledMessageItem>),
+    ScheduleSendResult {
+        chat: ChatId,
+        outcome: ScheduledSendOutcome,
+    },
     ContactsLoaded(Vec<ContactInfo>),
     PresenceChanged {
         chat: ChatId,

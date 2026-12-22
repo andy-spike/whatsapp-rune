@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use crate::domain::{
     AppSettings, CallRecord, ChatDraft, ChatFilter, ChatId, ChatLabel, ChatSummary, ChatTheme,
-    ChatThemeEntry, ContactInfo, DraftEntry, GroupInfo, ScheduledMessageItem, MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind,
+    ChatThemeEntry, ContactInfo, DraftEntry, GroupInfo, ScheduledMessageItem, ScheduledState,
+    MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind,
     MessageReceiptEntry, Reaction, ReceiptState, SearchHit, SearchMediaFilter, StatusItem, UserId,
 };
 use crate::storage::{
@@ -113,6 +114,12 @@ impl ChatStore for SqliteChatStore {
     }
     fn delete_scheduled_message(&self, id: &MessageId) -> Result<bool> {
         super::scheduled::delete_scheduled_message(self, id)
+    }
+    fn update_scheduled_state(&self, id: &MessageId, state: ScheduledState) -> Result<bool> {
+        super::scheduled::update_scheduled_state(self, id, state)
+    }
+    fn mark_publishing_scheduled_unconfirmed(&self) -> Result<usize> {
+        super::scheduled::mark_publishing_unconfirmed(self)
     }
     fn delete_scheduled_by_reveal(&self, reveal_key_id: &str) -> Result<bool> {
         super::scheduled::delete_scheduled_by_reveal(self, reveal_key_id)
@@ -350,6 +357,9 @@ impl ChatStore for SqliteChatStore {
         limit: usize,
     ) -> Result<Vec<MessageItem>> {
         super::search::list_starred_messages(self, chat, limit)
+    }
+    fn list_labeled_messages(&self, label_id: &str, limit: usize) -> Result<Vec<MessageItem>> {
+        super::search::list_labeled_messages(self, label_id, limit)
     }
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()> {
         super::contacts::upsert_contact(self, contact)

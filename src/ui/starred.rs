@@ -65,7 +65,28 @@ fn unstar(s: &mut AppUiState, chat: ChatId, message_id: MessageId) {
     });
 }
 
-fn starred_row(s: &AppUiState, msg: &MessageItem, t: &WhatsAppTheme, now: i64) -> El {
+fn unlabel(s: &mut AppUiState, chat: ChatId, message_id: MessageId, label_id: String) {
+    s.starred
+        .messages
+        .retain(|msg| !(msg.chat_id == chat && msg.id == message_id));
+    if let Some(message) = s.message_mut(&chat, &message_id) {
+        message.label_ids.retain(|id| id != &label_id);
+    }
+    s.dispatch(UiCommand::SetMessageLabel {
+        chat,
+        message_id,
+        label_id,
+        labeled: false,
+    });
+}
+
+fn starred_row(
+    s: &AppUiState,
+    msg: &MessageItem,
+    t: &WhatsAppTheme,
+    now: i64,
+    label_mode: Option<&str>,
+) -> El {
     let title = phone_display(&chat_title(s, &msg.chat_id));
     let sender = sender_label(msg);
     let timestamp = timestamp_label(msg, now);
@@ -119,16 +140,37 @@ fn starred_row(s: &AppUiState, msg: &MessageItem, t: &WhatsAppTheme, now: i64) -
                 .w_full(),
         );
 
-    let unstar_chat = msg.chat_id.clone();
-    let unstar_message = msg.id.clone();
-    let unstar_button = IconButton::new(&glyphs::STAR_FILLED)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Unstar")
-        .help("Unstar")
-        .on_press(move |s: &mut AppUiState| {
-            unstar(s, unstar_chat.clone(), unstar_message.clone());
-        })
-        .build(&t.kit);
+    let action_chat = msg.chat_id.clone();
+    let action_message = msg.id.clone();
+    let action = if let Some(label_id) = label_mode {
+        let label = label_id.to_owned();
+        let button = IconButton::new(&glyphs::CLOSE)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Remove label")
+            .help("Remove label")
+            .on_press(move |s: &mut AppUiState| {
+                unlabel(
+                    s,
+                    action_chat.clone(),
+                    action_message.clone(),
+                    label.clone(),
+                );
+            })
+            .build(&t.kit);
+        el().key(format!("starred-unlabel-{}-{}", msg.chat_id, msg.id))
+            .child(button)
+    } else {
+        let button = IconButton::new(&glyphs::STAR_FILLED)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Unstar")
+            .help("Unstar")
+            .on_press(move |s: &mut AppUiState| {
+                unstar(s, action_chat.clone(), action_message.clone());
+            })
+            .build(&t.kit);
+        el().key(format!("starred-unstar-{}-{}", msg.chat_id, msg.id))
+            .child(button)
+    };
     row()
         .key(format!("starred-row-{}-{}", msg.chat_id, msg.id))
         .w_full()
@@ -140,10 +182,7 @@ fn starred_row(s: &AppUiState, msg: &MessageItem, t: &WhatsAppTheme, now: i64) -
         .radius(10.0)
         .hover(t.tok.hover)
         .child(clickable)
-        .child(
-            el().key(format!("starred-unstar-{}-{}", msg.chat_id, msg.id))
-                .child(unstar_button),
-        )
+        .child(action)
 }
 
 pub fn starred_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
@@ -152,6 +191,29 @@ pub fn starred_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     }
     let k = &t.kit;
     let now = now_ts();
+    let label_mode = s.starred.label().map(str::to_owned);
+    let (title, loading, empty_title, empty_detail) = if let Some(label_id) = &label_mode {
+        let name = s
+            .labels
+            .items
+            .iter()
+            .find(|label| &label.id == label_id)
+            .map(|label| label.name.clone())
+            .unwrap_or_else(|| "Label".to_owned());
+        (
+            format!("Messages labeled {name}"),
+            "Loading labeled messages…",
+            "No labeled messages",
+            "Label a message from its menu to find it here.",
+        )
+    } else {
+        (
+            "Starred messages".to_owned(),
+            "Loading starred messages…",
+            "No starred messages",
+            "Star messages from a chat to find them here.",
+        )
+    };
     let mut list = col().key("starred-list").w_full().gap(2.0).px(8.0).py(8.0);
     if s.starred.is_loading() && s.starred.messages.is_empty() {
         list = list.child(
@@ -160,7 +222,7 @@ pub fn starred_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 .py(48.0)
                 .center()
                 .child(
-                    text("Loading starred messages…")
+                    text(loading)
                         .font(typo::UI)
                         .color(t.text_secondary),
                 ),
@@ -174,12 +236,12 @@ pub fn starred_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 .gap(6.0)
                 .center()
                 .child(
-                    text("No starred messages")
+                    text(empty_title)
                         .font(typo::HEADING)
                         .color(t.text),
                 )
                 .child(
-                    text("Star messages from a chat to find them here.")
+                    text(empty_detail)
                         .font(typo::UI)
                         .color(t.text_secondary)
                         .align(rune::Align::Center),
@@ -187,7 +249,7 @@ pub fn starred_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         );
     } else {
         for msg in &s.starred.messages {
-            list = list.child(starred_row(s, msg, t, now));
+            list = list.child(starred_row(s, msg, t, now, label_mode.as_deref()));
         }
     }
 
@@ -200,7 +262,7 @@ pub fn starred_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         ),
     );
 
-    Dialog::new("starred", "Starred messages")
+    Dialog::new("starred", title)
         .open(true)
         .width(480.0)
         .fit()

@@ -49,7 +49,8 @@ use crate::domain::{
     ContactInfo, Coordinates, ChatDraft, DraftEntry, DraftMention, GroupInfo, GroupJoinRequest,
     IncomingCallAlert, LocationParseError, MediaMeta, MediaStatus, Mention, parse_location_input,
     MessageId, MessageItem, MessageKind, MessageReceiptEntry, OwnProfile, PresenceState,
-    PrivacyScope, PrivacySettingKind, PrivacySettings, QuotedMessage, ScheduledMessageItem, SearchHit,
+    PrivacyScope, PrivacySettingKind, PrivacySettings, QuotedMessage, ScheduledMessageItem,
+    ScheduledSendOutcome, SearchHit,
     SearchMediaFilter,
     StatusAuthorGroup, StatusContent, StatusItem, StickerEntry, TextStatusDuration, UserId,
 };
@@ -133,7 +134,7 @@ pub use search::{
 };
 pub use selection::{SelectionEvent, SelectionState, message_selectable};
 pub use session::{PairingPhase, SessionEvent, SessionState};
-pub use scheduled::{ScheduleSendDialogState, ScheduledState};
+pub use scheduled::{PendingSchedule, ScheduleSendDialogState, ScheduledState};
 pub use settings::{
     DeleteStarredChoice, SettingsDrawerPhase, SettingsEvent, SettingsTab, SettingsUiState,
 };

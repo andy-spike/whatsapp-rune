@@ -12,7 +12,8 @@ use crate::domain::{
     AppSettings, CallRecord, ChatDraft, ChatFilter, ChatId, ChatLabel, ChatSummary, ChatTheme,
     ChatThemeEntry, ContactInfo,
     DraftEntry, GroupInfo, MediaStatus, MessageCursor, MessageId, MessageItem, MessageReceiptEntry,
-    Reaction, ReceiptState, ScheduledMessageItem, SearchHit, SearchMediaFilter, StatusItem, UserId,
+    Reaction, ReceiptState, ScheduledMessageItem, ScheduledState, SearchHit, SearchMediaFilter,
+    StatusItem, UserId,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -186,6 +187,13 @@ pub trait ChatStore: Send + Sync {
     fn delete_scheduled_message(&self, id: &MessageId) -> Result<bool> {
         let _ = id;
         Ok(false)
+    }
+    fn update_scheduled_state(&self, id: &MessageId, state: ScheduledState) -> Result<bool> {
+        let _ = (id, state);
+        Ok(false)
+    }
+    fn mark_publishing_scheduled_unconfirmed(&self) -> Result<usize> {
+        Ok(0)
     }
     fn delete_scheduled_by_reveal(&self, reveal_key_id: &str) -> Result<bool> {
         let _ = reveal_key_id;
@@ -432,6 +440,10 @@ pub trait ChatStore: Send + Sync {
         chat: Option<&ChatId>,
         limit: usize,
     ) -> Result<Vec<MessageItem>>;
+    fn list_labeled_messages(&self, label_id: &str, limit: usize) -> Result<Vec<MessageItem>> {
+        let _ = (label_id, limit);
+        Ok(Vec::new())
+    }
     fn list_chat_gallery(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>>;
     fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>>;
 

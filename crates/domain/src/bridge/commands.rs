@@ -90,6 +90,10 @@ pub enum UiCommand {
         chat: Option<ChatId>,
         limit: usize,
     },
+    LoadLabeledMessages {
+        label_id: String,
+        limit: usize,
+    },
     LoadStickers,
     ImportSticker {
         path: PathBuf,

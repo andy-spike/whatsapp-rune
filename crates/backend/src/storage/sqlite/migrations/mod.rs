@@ -54,6 +54,7 @@ pub(super) enum MigrationStep {
     MessageLabels,
     ChatThemes,
     ScheduledMessages,
+    ScheduledStateColumn,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -83,6 +84,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::MessageLabels,
     MigrationStep::ChatThemes,
     MigrationStep::ScheduledMessages,
+    MigrationStep::ScheduledStateColumn,
 ];
 
 impl MigrationStep {
@@ -114,6 +116,7 @@ impl MigrationStep {
             Self::MessageLabels => 25,
             Self::ChatThemes => 26,
             Self::ScheduledMessages => 27,
+            Self::ScheduledStateColumn => 28,
         }
     }
 
@@ -147,6 +150,7 @@ impl MigrationStep {
             Self::MessageLabels => steps_late::migrate_v24_to_v25_message_labels(tx),
             Self::ChatThemes => steps_late::migrate_v25_to_v26_chat_themes(tx),
             Self::ScheduledMessages => steps_late::migrate_v26_to_v27_scheduled_messages(tx),
+            Self::ScheduledStateColumn => steps_late::migrate_v27_to_v28_scheduled_state(tx),
         }
     }
 }

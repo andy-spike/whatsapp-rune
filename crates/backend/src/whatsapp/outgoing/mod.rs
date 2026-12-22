@@ -10,6 +10,7 @@ use crate::domain::{
 };
 use image::GenericImageView;
 use std::path::{Path, PathBuf};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use whatsapp_rust::download::MediaType;

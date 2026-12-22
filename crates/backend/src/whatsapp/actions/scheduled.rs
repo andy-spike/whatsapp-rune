@@ -50,11 +50,141 @@ pub fn schedule_error_message(error: &ScheduledError) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishEvent {
+    Accepted,
+    Rejected,
+    Indeterminate,
+    ErrorBeforeHandoff,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishEffect {
+    SetState(ScheduledState),
+    RemoveRow,
+    EmitOutcome(ScheduledSendOutcome),
+}
+
+pub fn step_publish(
+    state: ScheduledState,
+    event: PublishEvent,
+) -> (Option<ScheduledState>, Vec<PublishEffect>) {
+    match (state, event) {
+        (ScheduledState::Publishing, PublishEvent::Accepted) => (
+            Some(ScheduledState::Scheduled),
+            vec![
+                PublishEffect::SetState(ScheduledState::Scheduled),
+                PublishEffect::EmitOutcome(ScheduledSendOutcome::Scheduled),
+            ],
+        ),
+        (ScheduledState::Publishing, PublishEvent::Rejected) => (
+            Some(ScheduledState::Rejected),
+            vec![
+                PublishEffect::SetState(ScheduledState::Rejected),
+                PublishEffect::RemoveRow,
+                PublishEffect::EmitOutcome(ScheduledSendOutcome::Failed),
+            ],
+        ),
+        (ScheduledState::Publishing, PublishEvent::Indeterminate) => (
+            Some(ScheduledState::Unconfirmed),
+            vec![
+                PublishEffect::SetState(ScheduledState::Unconfirmed),
+                PublishEffect::EmitOutcome(ScheduledSendOutcome::Unconfirmed),
+            ],
+        ),
+        (ScheduledState::Publishing, PublishEvent::ErrorBeforeHandoff) => (
+            None,
+            vec![
+                PublishEffect::RemoveRow,
+                PublishEffect::EmitOutcome(ScheduledSendOutcome::Failed),
+            ],
+        ),
+        (other, _) => (Some(other), Vec::new()),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelEvent {
+    Accepted,
+    Rejected,
+    Indeterminate,
+    ErrorBeforeHandoff,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelNotice {
+    Cancelled,
+    NotCancelled,
+    Unconfirmed,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelEffect {
+    SetState(ScheduledState),
+    RemoveRow,
+    Notice(CancelNotice),
+}
+
+pub fn step_cancel(
+    state: ScheduledState,
+    event: CancelEvent,
+) -> (Option<ScheduledState>, Vec<CancelEffect>) {
+    match event {
+        CancelEvent::Accepted => (
+            None,
+            vec![CancelEffect::RemoveRow, CancelEffect::Notice(CancelNotice::Cancelled)],
+        ),
+        CancelEvent::Rejected => (
+            Some(state),
+            vec![CancelEffect::Notice(CancelNotice::NotCancelled)],
+        ),
+        CancelEvent::Indeterminate => (
+            Some(ScheduledState::Unconfirmed),
+            vec![
+                CancelEffect::SetState(ScheduledState::Unconfirmed),
+                CancelEffect::Notice(CancelNotice::Unconfirmed),
+            ],
+        ),
+        CancelEvent::ErrorBeforeHandoff => (
+            Some(state),
+            vec![CancelEffect::Notice(CancelNotice::Error)],
+        ),
+    }
+}
+
 pub fn emit_scheduled(core: &Core, chat: Option<&ChatId>) {
     let items = core
         .checked(core.store.list_scheduled_messages(chat))
         .unwrap_or_default();
     core.emit(BackendEvent::ScheduledMessagesLoaded(items));
+}
+
+fn emit_outcome(core: &Core, chat: &ChatId, outcome: ScheduledSendOutcome) {
+    core.emit(BackendEvent::ScheduleSendResult {
+        chat: chat.clone(),
+        outcome,
+    });
+}
+
+fn apply_publish_effects(
+    core: &Core,
+    chat: &ChatId,
+    id: &MessageId,
+    effects: &[PublishEffect],
+) {
+    for effect in effects {
+        match effect {
+            PublishEffect::SetState(state) => {
+                let _ = core
+                    .checked(core.store.update_scheduled_state(id, *state));
+            }
+            PublishEffect::RemoveRow => {
+                let _ = core.checked(core.store.delete_scheduled_message(id));
+            }
+            PublishEffect::EmitOutcome(outcome) => emit_outcome(core, chat, *outcome),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -71,19 +201,23 @@ pub async fn schedule_send(
     let chat = core.resolve_merged(&chat);
     let text = text.trim().to_owned();
     if text.is_empty() {
-        core.error(Some(chat), "Type a message to schedule");
+        core.error(Some(chat.clone()), "Type a message to schedule");
+        emit_outcome(&core, &chat, ScheduledSendOutcome::Failed);
         return;
     }
     let Some(client) = client else {
         offline(&core, &chat, "schedule the message");
+        emit_outcome(&core, &chat, ScheduledSendOutcome::Failed);
         return;
     };
     let Ok(address) = jid_of(chat.as_str()) else {
-        core.error(Some(chat), "Invalid chat address");
+        core.error(Some(chat.clone()), "Invalid chat address");
+        emit_outcome(&core, &chat, ScheduledSendOutcome::Failed);
         return;
     };
     let Ok(send_ts) = u64::try_from(send_at) else {
-        core.error(Some(chat), "Choose a valid date and time");
+        core.error(Some(chat.clone()), "Choose a valid date and time");
+        emit_outcome(&core, &chat, ScheduledSendOutcome::Failed);
         return;
     };
     let mut context = super::outgoing::reply_context(&core, &chat, reply_to.as_ref(), reply_chat.as_ref());
@@ -98,7 +232,8 @@ pub async fn schedule_send(
         Ok(prepared) => prepared,
         Err(error) => {
             tracing::warn!(error = %error, "could not prepare scheduled message");
-            core.error(Some(chat), schedule_error_message(&error));
+            core.error(Some(chat.clone()), schedule_error_message(&error));
+            emit_outcome(&core, &chat, ScheduledSendOutcome::Failed);
             return;
         }
     };
@@ -106,55 +241,75 @@ pub async fn schedule_send(
         Ok(reference) => MessageId::new(reference.id().as_str()),
         Err(error) => {
             core.error(
-                Some(chat),
+                Some(chat.clone()),
                 errors::friendly_action_error("Couldn't schedule the message. Try again.", &error.to_string()),
             );
+            emit_outcome(&core, &chat, ScheduledSendOutcome::Failed);
             return;
         }
     };
     let reveal_key_id = prepared.reveal_key_id().to_owned();
     let reveal_key = prepared.reveal_key().as_bytes().to_vec();
-    match prepared.publish().await {
+    let item = ScheduledMessageItem {
+        id: message_id.clone(),
+        chat_id: chat.clone(),
+        preview: text,
+        send_at,
+        reveal_key_id,
+        reveal_key,
+        created_at: now(),
+        state: ScheduledState::Publishing,
+    };
+    if core
+        .checked(core.store.save_scheduled_message(&item))
+        .is_none()
+    {
+        core.error(
+            Some(chat.clone()),
+            "Couldn't save the scheduled message. Check your storage and try again.",
+        );
+        emit_outcome(&core, &chat, ScheduledSendOutcome::Failed);
+        return;
+    }
+    emit_scheduled(&core, None);
+    let event = match prepared.publish().await {
         Ok(result) => match result.acknowledgement {
-            ScheduledAcknowledgement::Accepted => {
-                let item = ScheduledMessageItem {
-                    id: message_id,
-                    chat_id: chat.clone(),
-                    preview: text,
-                    send_at,
-                    reveal_key_id,
-                    reveal_key,
-                    created_at: now(),
-                };
-                if core
-                    .checked(core.store.save_scheduled_message(&item))
-                    .is_some()
-                {
-                    emit_scheduled(&core, None);
-                    core.emit(BackendEvent::Toast {
-                        message: "Message scheduled".to_owned(),
-                        is_error: false,
-                    });
-                }
-            }
+            ScheduledAcknowledgement::Accepted => PublishEvent::Accepted,
             ScheduledAcknowledgement::Rejected { code } => {
                 tracing::warn!(code = %code, "server rejected scheduled message");
-                core.error(
-                    Some(chat),
-                    "WhatsApp didn't accept this scheduled message. Try again.",
-                );
+                PublishEvent::Rejected
             }
-            _ => {
-                core.error(
-                    Some(chat),
-                    "Couldn't confirm the scheduled message. Try again.",
-                );
-            }
+            _ => PublishEvent::Indeterminate,
         },
         Err(error) => {
             tracing::warn!(error = %error, "could not publish scheduled message");
-            core.error(Some(chat), schedule_error_message(&error));
+            core.error(Some(chat.clone()), schedule_error_message(&error));
+            PublishEvent::ErrorBeforeHandoff
         }
+    };
+    let (_, effects) = step_publish(ScheduledState::Publishing, event);
+    let explicit_message = match event {
+        PublishEvent::Rejected => {
+            Some("WhatsApp didn't accept this scheduled message.".to_owned())
+        }
+        _ => None,
+    };
+    if let Some(message) = explicit_message {
+        core.error(Some(chat.clone()), message);
+    }
+    if event == PublishEvent::Indeterminate {
+        core.emit(BackendEvent::Toast {
+            message: "Couldn't confirm. It may still be sent.".to_owned(),
+            is_error: true,
+        });
+    }
+    apply_publish_effects(&core, &chat, &message_id, &effects);
+    emit_scheduled(&core, None);
+    if event == PublishEvent::Accepted {
+        core.emit(BackendEvent::Toast {
+            message: "Message scheduled".to_owned(),
+            is_error: false,
+        });
     }
 }
 
@@ -195,49 +350,63 @@ pub async fn cancel_scheduled(
             return;
         }
     };
-    match client
+    let (event, error_text) = match client
         .scheduled()
         .unschedule(&target, &item.reveal_key_id)
         .await
     {
         Ok(result) => match result.acknowledgement {
-            ScheduledAcknowledgement::Accepted => {
-                if core
-                    .checked(core.store.delete_scheduled_message(&id))
-                    .is_some()
-                {
-                    emit_scheduled(&core, None);
-                    core.emit(BackendEvent::Toast {
-                        message: "Scheduled message cancelled".to_owned(),
-                        is_error: false,
-                    });
-                }
-            }
+            ScheduledAcknowledgement::Accepted => (CancelEvent::Accepted, None),
             ScheduledAcknowledgement::Rejected { code } => {
                 tracing::warn!(code = %code, "server rejected scheduled cancel");
-                core.error(
-                    Some(chat),
-                    "WhatsApp didn't cancel this scheduled message. Try again.",
-                );
+                (CancelEvent::Rejected, None)
             }
-            _ => {
-                core.error(
-                    Some(chat),
-                    "Couldn't confirm the cancellation. Try again.",
-                );
-            }
+            _ => (CancelEvent::Indeterminate, None),
         },
         Err(error) => {
             tracing::warn!(error = %error, "could not cancel scheduled message");
-            core.error(
-                Some(chat),
-                errors::friendly_action_error(
+            (
+                CancelEvent::ErrorBeforeHandoff,
+                Some(errors::friendly_action_error(
                     "Couldn't cancel the scheduled message. Try again.",
                     &error.to_string(),
-                ),
-            );
+                )),
+            )
+        }
+    };
+    let (_, effects) = step_cancel(item.state, event);
+    for effect in effects {
+        match effect {
+            CancelEffect::SetState(state) => {
+                let _ = core.checked(core.store.update_scheduled_state(&id, state));
+            }
+            CancelEffect::RemoveRow => {
+                let _ = core.checked(core.store.delete_scheduled_message(&id));
+            }
+            CancelEffect::Notice(notice) => match notice {
+                CancelNotice::Cancelled => core.emit(BackendEvent::Toast {
+                    message: "Scheduled message cancelled".to_owned(),
+                    is_error: false,
+                }),
+                CancelNotice::NotCancelled => {
+                    core.error(Some(chat.clone()), "WhatsApp didn't cancel this scheduled message.");
+                }
+                CancelNotice::Unconfirmed => {
+                    core.error(
+                        Some(chat.clone()),
+                        "Couldn't confirm the cancellation. It may still be sent.",
+                    );
+                }
+                CancelNotice::Error => {
+                    let message = error_text
+                        .clone()
+                        .unwrap_or_else(|| "Couldn't cancel the scheduled message. Try again.".to_owned());
+                    core.error(Some(chat.clone()), message);
+                }
+            },
         }
     }
+    emit_scheduled(&core, None);
 }
 
 pub fn scheduled_posted(core: &Core, reveal_key_id: &str, was_posted: bool) {
@@ -255,6 +424,61 @@ pub fn scheduled_posted(core: &Core, reveal_key_id: &str, was_posted: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publish_state_machine_handles_every_ack_and_failure() {
+        let (state, effects) =
+            step_publish(ScheduledState::Publishing, PublishEvent::Accepted);
+        assert_eq!(state, Some(ScheduledState::Scheduled));
+        assert!(effects.contains(&PublishEffect::SetState(ScheduledState::Scheduled)));
+        assert!(effects.contains(&PublishEffect::EmitOutcome(ScheduledSendOutcome::Scheduled)));
+
+        let (state, effects) =
+            step_publish(ScheduledState::Publishing, PublishEvent::Indeterminate);
+        assert_eq!(state, Some(ScheduledState::Unconfirmed));
+        assert!(effects.contains(&PublishEffect::SetState(ScheduledState::Unconfirmed)));
+        assert!(effects.contains(&PublishEffect::EmitOutcome(ScheduledSendOutcome::Unconfirmed)));
+        assert!(!effects.contains(&PublishEffect::RemoveRow));
+
+        let (state, effects) =
+            step_publish(ScheduledState::Publishing, PublishEvent::Rejected);
+        assert_eq!(state, Some(ScheduledState::Rejected));
+        assert!(effects.contains(&PublishEffect::SetState(ScheduledState::Rejected)));
+        assert!(effects.contains(&PublishEffect::RemoveRow));
+        assert!(effects.contains(&PublishEffect::EmitOutcome(ScheduledSendOutcome::Failed)));
+
+        let (state, effects) = step_publish(
+            ScheduledState::Publishing,
+            PublishEvent::ErrorBeforeHandoff,
+        );
+        assert_eq!(state, None);
+        assert!(effects.contains(&PublishEffect::RemoveRow));
+    }
+
+    #[test]
+    fn cancel_state_machine_keeps_row_on_uncertain_and_rejected() {
+        let (state, effects) = step_cancel(ScheduledState::Scheduled, CancelEvent::Accepted);
+        assert_eq!(state, None);
+        assert!(effects.contains(&CancelEffect::RemoveRow));
+        assert!(effects.contains(&CancelEffect::Notice(CancelNotice::Cancelled)));
+
+        let (state, effects) = step_cancel(ScheduledState::Scheduled, CancelEvent::Rejected);
+        assert_eq!(state, Some(ScheduledState::Scheduled));
+        assert!(effects.contains(&CancelEffect::Notice(CancelNotice::NotCancelled)));
+        assert!(!effects.contains(&CancelEffect::RemoveRow));
+
+        let (state, effects) = step_cancel(ScheduledState::Scheduled, CancelEvent::Indeterminate);
+        assert_eq!(state, Some(ScheduledState::Unconfirmed));
+        assert!(effects.contains(&CancelEffect::SetState(ScheduledState::Unconfirmed)));
+        assert!(effects.contains(&CancelEffect::Notice(CancelNotice::Unconfirmed)));
+        assert!(!effects.contains(&CancelEffect::RemoveRow));
+
+        let (state, effects) =
+            step_cancel(ScheduledState::Scheduled, CancelEvent::ErrorBeforeHandoff);
+        assert_eq!(state, Some(ScheduledState::Scheduled));
+        assert!(effects.contains(&CancelEffect::Notice(CancelNotice::Error)));
+        assert!(!effects.contains(&CancelEffect::RemoveRow));
+    }
 
     #[test]
     fn schedule_errors_are_friendly() {
@@ -296,6 +520,7 @@ mod tests {
             reveal_key_id: "rk1".into(),
             reveal_key: vec![1; 32],
             created_at: 1,
+            state: ScheduledState::Scheduled,
         };
         store.save_scheduled_message(&item).unwrap();
         scheduled_posted(&core, "rk1", false);
@@ -314,7 +539,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schedule_offline_reports_friendly_error() {
+    async fn schedule_offline_reports_friendly_error_and_failure_outcome() {
         let rig = crate::whatsapp::test_support::Rig::new();
         schedule_send(
             rig.core.clone(),
@@ -333,5 +558,33 @@ mod tests {
             BackendEvent::Error { message, .. }
                 if message.contains("offline")
         )), "{events:?}");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::ScheduleSendResult {
+                outcome: ScheduledSendOutcome::Failed,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn startup_conversion_keeps_reveal_key_and_marks_publishing_unconfirmed() {
+        use crate::storage::{ChatStore, SqliteChatStore};
+        let store = SqliteChatStore::open_in_memory().unwrap();
+        let item = ScheduledMessageItem {
+            id: MessageId::new("S1"),
+            chat_id: ChatId::new("c"),
+            preview: "later".into(),
+            send_at: 1,
+            reveal_key_id: "rk1".into(),
+            reveal_key: vec![9; 32],
+            created_at: 1,
+            state: ScheduledState::Publishing,
+        };
+        store.save_scheduled_message(&item).unwrap();
+        assert_eq!(store.mark_publishing_scheduled_unconfirmed().unwrap(), 1);
+        let loaded = store.get_scheduled_message(&MessageId::new("S1")).unwrap().unwrap();
+        assert_eq!(loaded.state, ScheduledState::Unconfirmed);
+        assert_eq!(loaded.reveal_key, vec![9; 32]);
     }
 }

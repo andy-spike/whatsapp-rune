@@ -1,4 +1,5 @@
 use super::*;
+use async_trait::async_trait;
 
 pub struct AlbumRequest {
     pub chat: ChatId,
@@ -7,17 +8,62 @@ pub struct AlbumRequest {
     pub reply_chat: Option<ChatId>,
 }
 
-struct PreparedAlbumItem {
-    kind: MessageKind,
-    wrapped: wa::Message,
-    id: MessageId,
+#[async_trait]
+pub trait AlbumTransport: MediaUploader + Send + Sync {
+    async fn send_message(
+        &self,
+        chat: ChatId,
+        id: MessageId,
+        message: wa::Message,
+        ephemeral: u32,
+    ) -> Result<(), String>;
 }
 
-pub async fn album(
-    core: Arc<Core>,
+struct ClientTransport {
+    uploader: ClientUploader,
     client: Option<Arc<Client>>,
+}
+
+#[async_trait]
+impl MediaUploader for ClientTransport {
+    async fn upload_media(
+        &self,
+        id: &MessageId,
+        bytes: Vec<u8>,
+        media_type: MediaType,
+    ) -> Result<UploadFields, String> {
+        self.uploader.upload_media(id, bytes, media_type).await
+    }
+}
+
+#[async_trait]
+impl AlbumTransport for ClientTransport {
+    async fn send_message(
+        &self,
+        chat: ChatId,
+        id: MessageId,
+        message: wa::Message,
+        ephemeral: u32,
+    ) -> Result<(), String> {
+        send(self.client.as_deref(), &chat, &id, message, ephemeral).await
+    }
+}
+
+pub async fn album(core: Arc<Core>, client: Option<Arc<Client>>, request: AlbumRequest) {
+    let transport = Arc::new(ClientTransport {
+        uploader: ClientUploader {
+            client: client.clone(),
+        },
+        client,
+    });
+    album_with(core, transport, request).await;
+}
+
+pub async fn album_with(
+    core: Arc<Core>,
+    transport: Arc<dyn AlbumTransport>,
     request: AlbumRequest,
-) -> Vec<Delivery> {
+) {
     let AlbumRequest {
         chat,
         items,
@@ -27,7 +73,7 @@ pub async fn album(
     let chat = core.resolve_merged(&chat);
     if items.len() < 2 {
         core.error(Some(chat), "An album needs at least two photos or videos");
-        return Vec::new();
+        return;
     }
     if items.iter().any(|item| {
         !matches!(
@@ -36,51 +82,123 @@ pub async fn album(
         )
     }) {
         core.error(Some(chat), "Albums can only contain photos and videos");
-        return Vec::new();
+        return;
     }
-    let Some(client_ref) = client.as_deref() else {
-        core.error(Some(chat), NOT_CONNECTED);
-        return Vec::new();
-    };
     let Ok(address) = jid_of(chat.as_str()) else {
         core.error(Some(chat), "Invalid chat address");
-        return Vec::new();
+        return;
     };
+    let mut staged: Vec<MessageItem> = Vec::new();
+    for item in items {
+        let attachment = Attachment {
+            chat: chat.clone(),
+            path: item.path,
+            kind: item.kind,
+            caption: item.caption,
+            reply_to: None,
+            reply_chat: None,
+            voice: None,
+            view_once: false,
+            hd: item.hd,
+            gif_playback: item.gif_playback,
+            video_note: false,
+        };
+        if let Some(staged_item) = stage_attachment(&core, attachment).await {
+            staged.push(staged_item);
+        }
+    }
+    if staged.is_empty() {
+        return;
+    }
+    if staged.len() == 1 {
+        let item = staged.remove(0);
+        let uploader: &dyn MediaUploader = transport.as_ref();
+        if let Some(delivery) = upload_with(&core, uploader, &item).await {
+            deliver_transport(core.clone(), transport.clone(), delivery).await;
+        }
+        return;
+    }
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(2));
+    let mut jobs = tokio::task::JoinSet::new();
+    for (position, item) in staged.iter().enumerate() {
+        let transport = transport.clone();
+        let semaphore = semaphore.clone();
+        let media = item.kind.media().cloned();
+        let media_type = media_type_for(&item.kind);
+        let item_id = item.id.clone();
+        jobs.spawn(async move {
+            let _permit = semaphore.acquire_owned().await;
+            let _ = _permit;
+            let Some(media) = media else {
+                return (position, Err("Nothing to upload".to_owned()));
+            };
+            let Some(path) = media.local_path else {
+                return (position, Err("The file is gone".to_owned()));
+            };
+            let bytes = match tokio::fs::read(&path).await {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    tracing::warn!(error = %error, "could not read album attachment for upload");
+                    return (position, Err("Could not read the file".to_owned()));
+                }
+            };
+            (position, transport.upload_media(&item_id, bytes, media_type).await)
+        });
+    }
+    let mut results: Vec<Option<Result<UploadFields, String>>> =
+        (0..staged.len()).map(|_| None).collect();
+    while let Some(joined) = jobs.join_next().await {
+        if let Ok((position, result)) = joined {
+            results[position] = Some(result);
+        }
+    }
+    let mut successes: Vec<(MessageItem, wa::Message)> = Vec::new();
+    for (position, item) in staged.into_iter().enumerate() {
+        let result = results[position]
+            .take()
+            .unwrap_or_else(|| Err("Upload failed".to_owned()));
+        match result {
+            Ok(uploaded) => match media_message_fields(&item.kind, uploaded, None) {
+                Some(inner) => successes.push((item, inner)),
+                None => fail(&core, &chat, &item.id, "Nothing to upload"),
+            },
+            Err(error) => fail(&core, &chat, &item.id, &error),
+        }
+    }
+    if successes.is_empty() {
+        return;
+    }
+    if successes.len() == 1 {
+        let (item, inner) = successes.remove(0);
+        let _ = core.checked(
+            core.store
+                .set_raw_message(&chat, &item.id, &inner.encode_to_vec()),
+        );
+        deliver_transport(
+            core.clone(),
+            transport.clone(),
+            Delivery {
+                chat: chat.clone(),
+                id: item.id,
+                message: inner,
+            },
+        )
+        .await;
+        return;
+    }
+    let images = successes
+        .iter()
+        .filter(|(item, _)| matches!(item.kind, MessageKind::Image { .. }))
+        .count() as u32;
+    let videos = successes
+        .iter()
+        .filter(|(item, _)| matches!(item.kind, MessageKind::Video { .. }))
+        .count() as u32;
     let parent_id = new_message_id();
     let mut parent_key = wa::MessageKey::default();
     parent_key.remote_jid = Some(address.to_non_ad_string());
     parent_key.from_me = Some(true);
     parent_key.id = Some(parent_id.0.clone());
-    let mut prepared = Vec::new();
-    for item in items {
-        let Some(child) = prepare_album_child(&core, client_ref, &chat, item, &parent_key).await
-        else {
-            continue;
-        };
-        prepared.push(child);
-    }
-    if prepared.len() < 2 {
-        for child in prepared {
-            if core
-                .checked(core.store.delete_message(&chat, &child.id))
-                .is_some()
-            {
-                core.emit(BackendEvent::MessageRemoved {
-                    chat: chat.clone(),
-                    message_id: child.id,
-                });
-            }
-        }
-        return Vec::new();
-    }
-    let images = prepared
-        .iter()
-        .filter(|child| matches!(child.kind, MessageKind::Image { .. }))
-        .count() as u32;
-    let videos = prepared
-        .iter()
-        .filter(|child| matches!(child.kind, MessageKind::Video { .. }))
-        .count() as u32;
     let mut album_message = wa::message::AlbumMessage::default();
     album_message.expected_image_count = Some(images);
     album_message.expected_video_count = Some(videos);
@@ -90,157 +208,47 @@ pub async fn album(
     let mut parent = wa::Message::default();
     parent.album_message = MessageField::some(album_message);
     let ephemeral = core.get_chat(&chat).map_or(0, |c| c.ephemeral_expiration);
-    if let Err(error) = send(
-        Some(client_ref),
-        &chat,
-        &parent_id,
-        parent,
-        ephemeral,
-    )
-    .await
+    if let Err(error) = transport
+        .send_message(chat.clone(), parent_id, parent, ephemeral)
+        .await
     {
-        for child in &prepared {
-            fail(&core, &chat, &child.id, &error);
+        for (item, _) in &successes {
+            fail(&core, &chat, &item.id, &error);
         }
-        return Vec::new();
+        return;
     }
-    prepared
-        .into_iter()
-        .map(|child| Delivery {
-            chat: chat.clone(),
-            id: child.id,
-            message: child.wrapped,
-        })
-        .collect()
+    for (item, inner) in successes {
+        let wrapped =
+            whatsapp_rust::wacore::proto_helpers::wrap_as_album_child(inner, parent_key.clone());
+        let _ = core.checked(
+            core.store
+                .set_raw_message(&chat, &item.id, &wrapped.encode_to_vec()),
+        );
+        deliver_transport(
+            core.clone(),
+            transport.clone(),
+            Delivery {
+                chat: chat.clone(),
+                id: item.id,
+                message: wrapped,
+            },
+        )
+        .await;
+    }
 }
 
-async fn prepare_album_child(
-    core: &Core,
-    client: &Client,
-    chat: &ChatId,
-    item: crate::domain::AlbumItem,
-    parent_key: &wa::MessageKey,
-) -> Option<PreparedAlbumItem> {
-    let (mut size, mut mime) = match validate_attachment(&item.path, item.kind).await {
-        Ok(info) => info,
-        Err(message) => {
-            core.error(Some(chat.clone()), message);
-            return None;
+async fn deliver_transport(
+    core: Arc<Core>,
+    transport: Arc<dyn AlbumTransport>,
+    delivery: Delivery,
+) {
+    deliver_with(core, delivery, move |chat, id, message, ephemeral| {
+        let transport = transport.clone();
+        async move {
+            transport
+                .send_message(chat, id, message, ephemeral)
+                .await
         }
-    };
-    let file_name = item
-        .path
-        .file_name()
-        .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
-    let prepared_image = if item.kind == OutgoingMediaKind::Image {
-        process_outgoing_image(&item.path, item.hd)
-    } else {
-        None
-    };
-    let mut extension = item
-        .path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_owned();
-    if prepared_image
-        .as_ref()
-        .is_some_and(|image| image.encoded.is_some())
-    {
-        extension = "jpg".to_owned();
-        mime = "image/jpeg";
-    }
-    let item_id = new_message_id();
-    let cached = core.media_path(chat, &item_id, &extension);
-    let copied = tokio::fs::create_dir_all(&core.media_dir).await.is_ok()
-        && match prepared_image.as_ref().and_then(|image| image.encoded.as_ref()) {
-            Some(bytes) => tokio::fs::write(&cached, bytes).await.is_ok(),
-            None => tokio::fs::copy(&item.path, &cached).await.is_ok(),
-        };
-    if let Some(prepared) = &prepared_image
-        && prepared.encoded.is_some()
-        && copied
-        && let Ok(metadata) = tokio::fs::metadata(&cached).await
-    {
-        size = metadata.len();
-    }
-    let mut dimensions = prepared_image.as_ref().map(|image| (image.width, image.height));
-    if dimensions.is_none() && item.kind == OutgoingMediaKind::Image {
-        dimensions = image_dimensions(&item.path);
-    }
-    if dimensions.is_none() && item.kind == OutgoingMediaKind::Image {
-        dimensions = read_head(&item.path).await.and_then(|bytes| image_size(&bytes));
-    }
-    let mut thumbnail_path = None;
-    if copied
-        && let Some(thumbnail) = prepared_image
-            .as_ref()
-            .map(|image| image.thumbnail.as_slice())
-    {
-        let thumb_path = cached.with_extension("thumb.jpg");
-        if tokio::fs::write(&thumb_path, thumbnail).await.is_ok() {
-            thumbnail_path = Some(thumb_path);
-        }
-    }
-    let bytes = match tokio::fs::read(if copied { &cached } else { &item.path }).await {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            tracing::warn!(error = %error, "could not read album item");
-            core.error(Some(chat.clone()), "Could not read the file");
-            return None;
-        }
-    };
-    let media_type = match item.kind {
-        OutgoingMediaKind::Image => MediaType::Image,
-        _ => MediaType::Video,
-    };
-    let uploaded = match tokio::time::timeout(
-        UPLOAD_TIMEOUT,
-        client.upload(bytes, media_type, UploadOptions::new()),
-    )
-    .await
-    {
-        Ok(Ok(uploaded)) => uploaded,
-        Ok(Err(error)) => {
-            tracing::warn!(error = %error, "album media upload failed");
-            core.error(Some(chat.clone()), "Could not upload the album");
-            return None;
-        }
-        Err(_) => {
-            core.error(Some(chat.clone()), "Upload timed out");
-            return None;
-        }
-    };
-    let media = MediaMeta {
-        mime_type: mime.to_owned(),
-        size_bytes: Some(size),
-        width: dimensions.map(|d| d.0),
-        height: dimensions.map(|d| d.1),
-        local_path: Some(if copied { cached } else { item.path }),
-        thumbnail_path,
-        status: MediaStatus::Ready,
-        ..MediaMeta::default()
-    };
-    let kind = build_attachment_kind(
-        item.kind,
-        media,
-        file_name,
-        item.caption,
-        None,
-        item.gif_playback,
-        false,
-    );
-    let inner = media_message_fields(&kind, uploaded.into(), None)?;
-    let wrapped = whatsapp_rust::wacore::proto_helpers::wrap_as_album_child(
-        inner,
-        parent_key.clone(),
-    );
-    let mut pending_item = pending(core, chat, kind.clone(), None, None);
-    pending_item.id = item_id.clone();
-    record(core, &pending_item, Some(&wrapped))?;
-    Some(PreparedAlbumItem {
-        kind,
-        wrapped,
-        id: pending_item.id,
     })
+    .await;
 }

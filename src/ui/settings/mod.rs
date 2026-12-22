@@ -55,6 +55,9 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         SettingsTab::Media => tab_body("settings-tab-media").child(media(s, t)),
         SettingsTab::Shortcuts => tab_body("settings-tab-shortcuts").child(shortcuts(t)),
         SettingsTab::Account => tab_body("settings-tab-account").child(account(s, t)),
+        SettingsTab::QuickReplies => {
+            tab_body("settings-tab-quick-replies").child(quick_replies(s, t))
+        }
     };
     let content = col()
         .key("settings-content")
@@ -187,9 +190,11 @@ fn note_badge(t: &WhatsAppTheme, message: &str) -> El {
 mod general;
 mod media_storage;
 mod privacy;
+mod quick_replies;
 mod shortcuts;
 
 use general::{account, appearance, desktop, notifications};
 use media_storage::media;
 use privacy::privacy;
+use quick_replies::quick_replies;
 use shortcuts::shortcuts;

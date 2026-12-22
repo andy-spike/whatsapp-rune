@@ -1,12 +1,14 @@
 mod builders;
 mod channels_calls;
 mod communities;
+mod interactive;
 mod scenes;
 mod workspace;
 
 use builders::*;
 use channels_calls::*;
 use communities::*;
+use interactive::*;
 use scenes::*;
 
 use crate::domain::{
@@ -59,6 +61,52 @@ pub const SCENES: &[Scene] = &[
     ("channels", channels),
     ("calls", calls),
     ("incoming-call", incoming_call),
+    ("interactive", interactive),
+    ("interactive-light", interactive_light),
+    ("interactive-cards1", interactive_cards1),
+    ("interactive-cards1-light", interactive_cards1_light),
+    ("interactive-cards2", interactive_cards2),
+    ("interactive-cards2-light", interactive_cards2_light),
+    ("interactive-cards3", interactive_cards3),
+    ("interactive-cards3-light", interactive_cards3_light),
+    ("interactive-info", interactive_info),
+    ("interactive-info-light", interactive_info_light),
+    ("interactive-list-dialog", interactive_list_dialog),
+    (
+        "interactive-list-dialog-light",
+        interactive_list_dialog_light,
+    ),
+    ("interactive-product-dialog", interactive_product_dialog),
+    (
+        "interactive-product-dialog-light",
+        interactive_product_dialog_light,
+    ),
+    ("interactive-order-dialog", interactive_order_dialog),
+    (
+        "interactive-order-dialog-light",
+        interactive_order_dialog_light,
+    ),
+    ("interactive-quick-replies", interactive_quick_replies),
+    (
+        "interactive-quick-replies-light",
+        interactive_quick_replies_light,
+    ),
+    (
+        "interactive-settings-quick-replies",
+        interactive_settings_quick_replies,
+    ),
+    (
+        "interactive-settings-quick-replies-light",
+        interactive_settings_quick_replies_light,
+    ),
+    (
+        "interactive-settings-quick-replies-edit",
+        interactive_settings_quick_replies_edit,
+    ),
+    (
+        "interactive-settings-quick-replies-edit-light",
+        interactive_settings_quick_replies_edit_light,
+    ),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

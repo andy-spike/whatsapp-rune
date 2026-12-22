@@ -95,6 +95,7 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
         false
     };
     s.composer_step(ComposerEvent::ClearAfterSend);
+    s.sync_quick_reply_picker();
     if was_edit {
         s.clear_scroll_bottom();
     }

@@ -612,6 +612,21 @@ impl AppUiState {
                 }
                 changed
             }
+            BackendEvent::QuickRepliesLoaded(replies) => {
+                self.quick_replies_step(QuickReplyEvent::Loaded(replies))
+            }
+            BackendEvent::BusinessProfileLoaded { user, profile } => {
+                self.interactive_step(InteractiveEvent::BusinessProfileLoaded { user, profile })
+            }
+            BackendEvent::OrderDetailsLoaded {
+                chat,
+                message_id,
+                result,
+            } => self.interactive_step(InteractiveEvent::OrderLoaded {
+                chat,
+                message_id,
+                result,
+            }),
             BackendEvent::SettingsLoaded(settings) => {
                 if self.settings == settings {
                     return false;

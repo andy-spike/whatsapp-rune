@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use rune::{Cursor, El, Icon, TextEdit, col, el, icon, row, text};
+use rune::{Cursor, El, Icon, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, SegmentedControl, TextArea, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
@@ -8,7 +8,8 @@ use crate::domain::{EventRsvpStatus, MessageItem, MessageKind, PollVote, SharedC
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{PERSON_ICON, now_ts, open_link, phone_display};
 use crate::ui::state::{
-    AppUiState, ComposerEvent, ContactDialogState, EventDialogState, PollDialogState,
+    AppUiState, ComposerEvent, ContactDialogState, EventDialogState, LightboxPreview,
+    LightboxState, PollDialogState, VideoLightboxState,
 };
 use crate::ui::typo;
 use crate::ui::widgets::{Toggle, initials_of, photo_avatar, setting_row};
@@ -19,7 +20,7 @@ pub static POLL_ICON: Icon = Icon {
     body: r#"<path d="M6 19V11M12 19V5M18 19V14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M4 21h16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
 };
 
-static LOCATION_ICON: Icon = Icon {
+pub(crate) static LOCATION_ICON: Icon = Icon {
     name: "wa-location",
     view: 24.0,
     body: r#"<path d="M12 21s6.5-5.4 6.5-10.5A6.5 6.5 0 0 0 5.5 10.5C5.5 15.6 12 21 12 21Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="12" cy="10.5" r="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/>"#,
@@ -54,6 +55,9 @@ mod contacts;
 mod dialogs;
 mod event_dialog;
 mod events;
+mod interactive;
+mod interactive_dialogs;
+mod interactive_product;
 mod poll_dialog;
 mod polls;
 
@@ -69,4 +73,6 @@ pub use dialogs::{
     open_event_dialog, open_poll_dialog, overlays,
 };
 pub use events::event_card;
+pub use interactive::interactive_card;
+pub use interactive_product::{order_card, product_card};
 pub use polls::poll_card;

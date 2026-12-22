@@ -294,9 +294,9 @@ pub fn toggle_info_drawer(s: &mut AppUiState, is_group: bool) {
         if is_group {
             s.dispatch(UiCommand::FetchGroupInfo { chat });
         } else {
-            s.dispatch(UiCommand::FetchContactInfo {
-                user: UserId::new(chat.as_str()),
-            });
+            let user = UserId::new(chat.as_str());
+            s.dispatch(UiCommand::FetchContactInfo { user: user.clone() });
+            s.dispatch(UiCommand::FetchBusinessProfile { user });
         }
     }
 }

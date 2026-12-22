@@ -11,6 +11,7 @@ mod emoji;
 mod input;
 mod mentions;
 mod pickers;
+mod quick_replies;
 
 pub use actions::{
     cancel_banner, infer_media_kind, insert_emoji, note_draft_changed, recent_gif_paths,
@@ -19,10 +20,14 @@ pub use actions::{
 pub use emoji::EMOJI_CATEGORIES;
 pub(crate) use emoji::reaction_emoji_picker;
 pub use mentions::{MENTION_PICKER_KEY, MentionCandidate, mention_candidates, pick_mention};
+pub use quick_replies::{
+    QUICK_REPLY_PICKER_KEY, pick_quick_reply, quick_reply_candidates, quick_reply_query_active,
+};
 
 use attachments::{attachments_strip, banner};
 use input::input_row;
 use mentions::mention_picker;
+use quick_replies::quick_reply_picker;
 
 pub const COMPOSER_INPUT_KEY: &str = "composer/input";
 pub const SEND_BUTTON_KEY: &str = "composer/send";
@@ -58,6 +63,9 @@ pub fn composer_view(
         .px(12.0)
         .py(8.0)
         .gap(6.0);
+    if let Some(picker) = quick_reply_picker(s, t) {
+        bar = bar.child(picker);
+    }
     if let Some(picker) = mention_picker(s, t) {
         bar = bar.child(picker);
     }

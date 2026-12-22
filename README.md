@@ -100,6 +100,7 @@ The UI thread never touches the network or database.
 
 - Calls carry audio only: no video or screen sharing yet.
 - Video playback needs `ffmpeg` on `PATH`.
+- Business catalogs and collections are not shown: `whatsapp-rust` requires a visitor catalog token for other businesses that the client does not obtain (`BusinessError::CatalogVisitorTokenRequired`).
 
 ## Rune pin
 

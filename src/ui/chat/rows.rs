@@ -374,6 +374,10 @@ fn hash_message_kind(kind: &MessageKind, h: &mut impl Hasher) {
             outcome.hash(h);
             duration_secs.hash(h);
         }
+        MessageKind::Interactive { .. } | MessageKind::Product(_) | MessageKind::Order(_) => {
+            14u8.hash(h);
+            format!("{kind:?}").hash(h);
+        }
     }
 }
 pub fn own_user_id(msgs: &[MessageItem]) -> Option<UserId> {

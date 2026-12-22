@@ -148,6 +148,7 @@ impl AppUiState {
             || self.channels.confirm_delete_channel.is_some()
             || self.calls.confirm_clear.is_open()
             || self.calls.link_dialog.is_open()
+            || self.interactive.modal_open()
     }
 
     pub fn open_report_dialog(

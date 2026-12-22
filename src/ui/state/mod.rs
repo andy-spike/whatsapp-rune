@@ -15,11 +15,13 @@ mod events;
 mod gallery;
 mod groups;
 mod helpers;
+mod interactive;
 mod labels;
 mod machine;
 mod media;
 mod messages;
 mod profile;
+mod quick_replies;
 mod runtime;
 mod search;
 mod selection;
@@ -103,6 +105,10 @@ pub use gallery::{ChatGalleryState, GalleryEvent, GalleryPhase, GallerySlot, Gal
 pub use groups::{
     AddParticipantsDialogState, CreateGroupDialogState, GroupsState, JoinGroupDialogState,
 };
+pub use interactive::{
+    InteractiveEvent, InteractiveModal, InteractiveUiState, ListPickerState, OrderDialogPhase,
+    OrderDialogState, ProductDialogState,
+};
 pub use labels::{
     ChatLabelsDialogState, LabelEditorTarget, LabelsState, LockAccessEvent, LockAccessPhase,
     ManageLabelsEvent, ManageLabelsPhase, PasscodeDialogMode, PasscodeDialogState,
@@ -117,6 +123,9 @@ pub use media::{
     VideoLightboxEvent, VideoLightboxPhase, VideoLightboxState, ViewOnceRequest,
 };
 pub use profile::{ProfileEvent, ProfilePanelPhase, ProfileState};
+pub use quick_replies::{
+    QuickRepliesState, QuickReplyEditorPhase, QuickReplyEvent, QuickReplyPickerPhase,
+};
 pub use runtime::{
     ImagePinCache, RuntimeState, WindowEvent, WindowFocus, WindowState, WindowVisibility,
 };
@@ -152,7 +161,9 @@ pub struct AppUiState {
     pub chat_list: ChatListState,
     pub profile: ProfileState,
     pub chat: ChatState,
+    pub interactive: InteractiveUiState,
     pub search: SearchState,
+    pub quick_replies: QuickRepliesState,
     pub composer: ComposerState,
     pub calls: CallsState,
     pub status: StatusState,

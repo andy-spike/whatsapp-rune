@@ -8,15 +8,17 @@ pub enum SettingsTab {
     Media,
     Shortcuts,
     Account,
+    QuickReplies,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::General,
         Self::Privacy,
         Self::Media,
         Self::Shortcuts,
         Self::Account,
+        Self::QuickReplies,
     ];
 
     pub fn label(self) -> &'static str {
@@ -26,6 +28,7 @@ impl SettingsTab {
             Self::Media => "Media",
             Self::Shortcuts => "Shortcuts",
             Self::Account => "Account",
+            Self::QuickReplies => "Replies",
         }
     }
 }

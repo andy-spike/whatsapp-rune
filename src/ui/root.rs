@@ -191,6 +191,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     group_admin::overlays(s, t, &mut layer);
     channels::overlays(s, t, &mut layer);
     calls::incoming_call_overlay(s, t, &mut layer);
+    calls::favorites_overlay(s, t, &mut layer);
     profile::own_profile_overlay(s, t, &mut layer);
     labels::overlays(s, t, &mut layer);
     communities::overlays(s, t, &mut layer);
@@ -431,6 +432,8 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         s.cancel_clear_call_logs();
     } else if s.calls.link_dialog.is_open() {
         active_call::close_call_link_dialog(s);
+    } else if s.calls.favorites_dialog.is_some() {
+        s.close_call_favorites();
     } else if communities::close_topmost_overlay(s) {
         return true;
     } else if s.profile.panel.is_open() {

@@ -12,6 +12,7 @@ use crate::ui::typo;
 use crate::ui::widgets::{initials_of, photo_avatar};
 
 mod detail;
+mod favorites;
 mod helpers;
 mod overlays;
 mod sidebar;
@@ -20,6 +21,7 @@ use helpers::*;
 
 pub(crate) use helpers::format_call_notification;
 pub use detail::call_detail_view;
+pub use favorites::favorites_overlay;
 pub use overlays::incoming_call_overlay;
 pub use sidebar::calls_sidebar_view;
 

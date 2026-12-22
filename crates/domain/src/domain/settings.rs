@@ -366,6 +366,24 @@ impl AppSettings {
         }
     }
 
+    pub fn is_call_favorite(&self, user_id: &str) -> bool {
+        self.call_favorite_contacts.iter().any(|id| id == user_id)
+    }
+
+    pub fn toggle_call_favorite(&mut self, user_id: &str) -> bool {
+        if let Some(index) = self
+            .call_favorite_contacts
+            .iter()
+            .position(|id| id == user_id)
+        {
+            self.call_favorite_contacts.remove(index);
+            false
+        } else {
+            self.call_favorite_contacts.push(user_id.to_owned());
+            true
+        }
+    }
+
     pub fn should_auto_download(&self, kind: &MessageKind) -> bool {
         if !self.auto_download_images {
             return false;

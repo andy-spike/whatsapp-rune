@@ -1,5 +1,6 @@
 mod app_lock;
 mod builders;
+mod calls_favorites;
 mod channels_calls;
 mod communities;
 mod events;
@@ -14,6 +15,7 @@ mod workspace;
 
 use app_lock::*;
 use builders::*;
+use calls_favorites::*;
 use channels_calls::*;
 use communities::*;
 use events::*;
@@ -223,6 +225,10 @@ pub const SCENES: &[Scene] = &[
     ("event-plus-one-light", event_plus_one_light),
     ("event-dialog-dark", event_dialog_dark),
     ("event-dialog-light", event_dialog_light),
+    ("calls-favorites-dark", calls_favorites_dark),
+    ("calls-favorites-light", calls_favorites_light),
+    ("calls-favorites-dialog-dark", calls_favorites_dialog_dark),
+    ("calls-favorites-dialog-light", calls_favorites_dialog_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

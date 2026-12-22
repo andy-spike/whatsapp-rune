@@ -87,3 +87,16 @@ fn event_creation_and_rsvp_carry_the_plus_one_flag_and_count() {
         0
     );
 }
+
+#[test]
+fn call_favorites_toggle_and_round_trip_in_settings() {
+    let mut settings = AppSettings::default();
+    assert!(!settings.is_call_favorite("15550002222@s.whatsapp.net"));
+    assert!(settings.toggle_call_favorite("15550002222@s.whatsapp.net"));
+    assert!(settings.is_call_favorite("15550002222@s.whatsapp.net"));
+    let round: AppSettings =
+        serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+    assert!(round.is_call_favorite("15550002222@s.whatsapp.net"));
+    assert!(!settings.toggle_call_favorite("15550002222@s.whatsapp.net"));
+    assert!(!settings.is_call_favorite("15550002222@s.whatsapp.net"));
+}

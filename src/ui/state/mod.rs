@@ -77,9 +77,9 @@ pub use audio::{
     RecordingPhase, RecordingState, SeekState, VoiceRecordingAction, next_audio_speed,
 };
 pub use calls::{
-    ActiveCallPhase, CallCamerasPhase, CallEvent, CallFilter, CallLinkDialogPhase,
-    CallLinkDialogState, CallSelection, CallViewMode, CallsState, IncomingCallPhase,
-    MissedCallsBadge,
+    ActiveCallPhase, CallCamerasPhase, CallEvent, CallFavoritesDialogState, CallFilter,
+    CallLinkDialogPhase, CallLinkDialogState, CallSelection, CallViewMode, CallsState,
+    IncomingCallPhase, MissedCallsBadge,
 };
 pub use channels::{
     ChannelAdminsDialogState, ChannelEditPostDialogState, ChannelEditorDialogState,

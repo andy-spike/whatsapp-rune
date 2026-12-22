@@ -25,6 +25,11 @@ impl CallFilter {
 }
 
 #[derive(Default)]
+pub struct CallFavoritesDialogState {
+    pub query: TextEdit,
+}
+
+#[derive(Default)]
 pub struct CallLinkDialogState {
     pub input: TextEdit,
     pub created_url: Option<String>,
@@ -254,6 +259,7 @@ pub struct CallsState {
     pub video_remote: Option<Image>,
     pub video_local: Option<Image>,
     pub dismissed_video_prompt: u64,
+    pub favorites_dialog: DialogSlot<CallFavoritesDialogState>,
 }
 
 impl Default for CallsState {
@@ -273,6 +279,7 @@ impl Default for CallsState {
             video_remote: None,
             video_local: None,
             dismissed_video_prompt: 0,
+            favorites_dialog: DialogSlot::default(),
         }
     }
 }
@@ -624,6 +631,24 @@ impl AppUiState {
             });
         }
         self.select_chat(chat_id);
+    }
+
+    pub fn open_call_favorites(&mut self) {
+        self.calls.favorites_dialog.open(CallFavoritesDialogState {
+            query: TextEdit::default(),
+        });
+        self.dispatch(UiCommand::LoadContacts);
+    }
+
+    pub fn close_call_favorites(&mut self) {
+        self.calls.favorites_dialog.close();
+    }
+
+    pub fn toggle_call_favorite(&mut self, user_id: &UserId) -> bool {
+        let added = self.settings.toggle_call_favorite(user_id.as_str());
+        let settings = self.settings.clone();
+        self.dispatch(UiCommand::UpdateSettings(settings));
+        added
     }
 
     pub fn request_clear_call_logs(&mut self) {

@@ -69,6 +69,7 @@ impl SettingsDrawerPhase {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum SettingsEvent {
     Open,
     Close,
@@ -100,6 +101,7 @@ pub struct SettingsUiState {
     pub settings_tab: SettingsTab,
     pub privacy: PrivacySettings,
     pub privacy_load: LoadState,
+    pub privacy_exceptions_dialog: DialogSlot<PrivacyExceptionsDialogState>,
     pub confirm_logout: ConfirmPhase,
     pub confirm_delete_chat: DialogSlot<ChatId>,
     pub confirm_clear_chat: DialogSlot<ChatId>,
@@ -115,6 +117,7 @@ impl Default for SettingsUiState {
             settings_tab: SettingsTab::General,
             privacy: PrivacySettings::default(),
             privacy_load: LoadState::Idle,
+            privacy_exceptions_dialog: DialogSlot::default(),
             confirm_logout: ConfirmPhase::default(),
             confirm_delete_chat: DialogSlot::default(),
             confirm_clear_chat: DialogSlot::default(),
@@ -154,6 +157,7 @@ impl SettingsUiState {
                 self.drawer = SettingsDrawerPhase::Closed;
                 self.confirm_logout = ConfirmPhase::Closed;
                 self.privacy_load = LoadState::Idle;
+                self.privacy_exceptions_dialog.close();
                 Effect::changed(changed)
             }
             SettingsEvent::ToggleOpen => {
@@ -251,7 +255,15 @@ impl AppUiState {
         if !was_loading && self.settings_ui.privacy_load.is_loading() {
             self.contacts.blocklist_load = LoadState::Idle;
         }
-        self.apply_effect(effect)
+        let changed = self.apply_effect(effect);
+        if self.settings_ui.drawer.is_open()
+            && self.settings_ui.settings_tab == SettingsTab::Account
+            && !self.notices.load.is_loaded()
+            && !self.notices.load.is_loading()
+        {
+            self.request_account_notices();
+        }
+        changed
     }
 
     pub fn open_settings(&mut self) {

@@ -80,5 +80,6 @@ pub(super) fn participant(id: &str, name: &str, admin: bool) -> GroupParticipant
         is_admin: admin,
         is_super_admin: false,
         wire: None,
+        label: None,
     }
 }

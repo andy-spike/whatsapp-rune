@@ -101,6 +101,16 @@ pub fn community_detail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppU
                         ),
                 ),
         );
+    let members_id = community.id.clone();
+    header = header.child(
+        Button::new("View members")
+            .variant(ButtonVariant::Outline)
+            .on_press(move |s: &mut AppUiState| {
+                s.open_community_members(members_id.clone());
+            })
+            .build(&t.kit)
+            .key("community-members"),
+    );
     if community.is_admin {
         let id = community.id.clone();
         header = header.child(
@@ -436,6 +446,9 @@ pub(super) fn subgroup_meta(subgroup: &CommunitySubgroup) -> String {
         parts.push("Announcements".to_owned());
     } else if subgroup.is_general {
         parts.push("General".to_owned());
+    }
+    if subgroup.is_hidden {
+        parts.push("Hidden".to_owned());
     }
     if let Some(count) = subgroup.participant_count {
         parts.push(match count {

@@ -1,7 +1,11 @@
 use super::*;
 
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
-    if s.communities.comments_dialog.is_some() {
+    if s.communities.confirm_remove_member.is_some() {
+        s.cancel_remove_community_member();
+    } else if s.communities.members_dialog.is_some() {
+        s.close_community_members();
+    } else if s.communities.comments_dialog.is_some() {
         s.close_comments_dialog();
     } else if s.communities.create_subgroup_dialog.is_some() {
         s.close_create_subgroup();
@@ -23,6 +27,8 @@ pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     create_subgroup_overlay(s, t, layer);
     link_subgroup_overlay(s, t, layer);
     comments_dialog_overlay(s, t, layer);
+    super::members::members_overlay(s, t, layer);
+    super::members::confirm_remove_member_overlay(s, t, layer);
 }
 
 pub(super) fn field(t: &WhatsAppTheme, label: &str, input: El) -> El {
@@ -301,6 +307,17 @@ pub(super) fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
             )
             .key("create-subgroup-members-field"),
         );
+    let body = body.child(setting_row(
+        t,
+        "create-subgroup-hidden",
+        "Hide from non-members",
+        Some("Only members can see this group in the community"),
+        Toggle::new(dialog.hidden).on_toggle(|s: &mut AppUiState| {
+            if let Some(dialog) = s.communities.create_subgroup_dialog.as_mut() {
+                dialog.hidden = !dialog.hidden;
+            }
+        }),
+    ));
     let can_create = !dialog.name.text.trim().is_empty();
     let footer = row()
         .w_full()
@@ -395,7 +412,18 @@ pub(super) fn link_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
                 .wrap()
                 .w_full(),
         )
-        .child(list.scroll_bar(k));
+        .child(list.scroll_bar(k))
+        .child(setting_row(
+            t,
+            "link-subgroup-hidden",
+            "Hide from non-members",
+            Some("Only members can see the linked group"),
+            Toggle::new(dialog.hidden).on_toggle(|s: &mut AppUiState| {
+                if let Some(dialog) = s.communities.link_subgroup_dialog.as_mut() {
+                    dialog.hidden = !dialog.hidden;
+                }
+            }),
+        ));
     let footer = row().w_full().justify_end().child(
         Button::new("Cancel")
             .variant(ButtonVariant::Ghost)

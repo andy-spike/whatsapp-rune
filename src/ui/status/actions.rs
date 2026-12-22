@@ -1,4 +1,7 @@
+use std::collections::HashSet;
+
 use super::*;
+use crate::domain::{StatusAudience, StatusAudienceMode};
 
 pub fn open_post_status(s: &mut AppUiState) {
     let mut input = TextEdit::new("");
@@ -10,7 +13,11 @@ pub fn open_post_status(s: &mut AppUiState) {
         font: 0,
         media_path: None,
         caption_input: TextEdit::default(),
+        audience_mode: StatusAudienceMode::Contacts,
+        audience_query: TextEdit::default(),
+        audience_selected: HashSet::new(),
     });
+    s.dispatch(UiCommand::LoadContacts);
 }
 
 pub fn close_post_status(s: &mut AppUiState) {
@@ -21,6 +28,15 @@ pub fn submit_post_status(s: &mut AppUiState) {
     let Some(dialog) = s.status.status_post_dialog.take() else {
         return;
     };
+    let audience = StatusAudience {
+        mode: dialog.audience_mode,
+        users: dialog.audience_selected.iter().cloned().collect(),
+    };
+    if dialog.audience_mode != StatusAudienceMode::Contacts && audience.users.is_empty() {
+        s.status.status_post_dialog.open(dialog);
+        s.push_toast("Choose at least one contact", true);
+        return;
+    }
     match dialog.tab {
         StatusPostTab::Text => {
             let text = dialog.text_input.text.trim().to_owned();
@@ -33,6 +49,7 @@ pub fn submit_post_status(s: &mut AppUiState) {
                 text,
                 background_argb: dialog.background_argb,
                 font: dialog.font,
+                audience,
             });
         }
         StatusPostTab::Media => {
@@ -43,9 +60,38 @@ pub fn submit_post_status(s: &mut AppUiState) {
             };
             let caption = dialog.caption_input.text.trim();
             let caption = (!caption.is_empty()).then(|| caption.to_owned());
-            s.dispatch(UiCommand::PostMediaStatus { path, caption });
+            s.dispatch(UiCommand::PostMediaStatus {
+                path,
+                caption,
+                audience,
+            });
         }
     }
+}
+
+pub fn open_current_status_viewers(s: &mut AppUiState) {
+    let Some((group, item)) = s.current_status() else {
+        return;
+    };
+    if !group.is_own && !item.outgoing {
+        return;
+    }
+    let id = item.id.clone();
+    s.open_status_viewers(id);
+}
+
+pub fn open_own_status_viewers(s: &mut AppUiState) {
+    let Some(item) = s
+        .status
+        .statuses
+        .iter()
+        .find(|group| group.is_own)
+        .and_then(|group| group.items.last())
+    else {
+        return;
+    };
+    let id = item.id.clone();
+    s.open_status_viewers(id);
 }
 
 pub fn open_status_viewer(s: &mut AppUiState, author: UserId) {

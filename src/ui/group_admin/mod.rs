@@ -10,7 +10,7 @@ use rune_kit::{
 use crate::bridge::UiCommand;
 use crate::domain::{
     ChatId, ContactInfo, GroupInfo, GroupJoinRequest, GroupParticipant, GroupParticipantAction,
-    UserId,
+    MessageId, UserId,
 };
 use crate::theme::WhatsAppTheme;
 use crate::ui::contacts::filtered_contacts;
@@ -18,6 +18,7 @@ use crate::ui::format::{format_date_divider, now_ts, phone_display};
 use crate::ui::info_drawer::close_info_drawer;
 use crate::ui::state::{
     AddParticipantsDialogState, AppUiState, CreateGroupDialogState, EditEvent, JoinGroupDialogState,
+    JoinGroupPhase, MemberLabelDialogState,
 };
 use crate::ui::typo;
 use crate::ui::widgets::{Toggle, initials_of, photo_avatar, setting_row};
@@ -25,6 +26,8 @@ use crate::ui::widgets::{Toggle, initials_of, photo_avatar, setting_row};
 mod actions;
 mod edit;
 mod helpers;
+mod member_label;
+mod reports;
 mod overlays;
 mod sections;
 mod widgets;
@@ -35,9 +38,12 @@ use widgets::*;
 
 pub use actions::{
     close_add_participants, close_create_group, close_join_group, close_leave_group,
-    open_add_participants, open_create_group, open_join_group_dialog,
+    close_member_label_dialog, open_add_participants, open_create_group, open_join_group_dialog,
+    open_member_label_dialog,
 };
 pub use edit::{edit_section, settings_section};
+pub use member_label::member_label_section;
+pub use reports::reports_section;
 pub use helpers::{
     apply_participant_action, can_add_participants, can_edit_group_info, contact_is_member,
     is_group_admin, is_own_participant, selectable_contacts,

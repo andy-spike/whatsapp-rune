@@ -21,6 +21,7 @@ pub fn communities(s: &mut AppUiState) {
                 is_general: false,
                 is_member: true,
                 participant_count: Some(128),
+                is_hidden: false,
             },
             CommunitySubgroup {
                 id: ChatId::new(COMMUNITY_GENERAL),
@@ -30,6 +31,7 @@ pub fn communities(s: &mut AppUiState) {
                 is_general: true,
                 is_member: true,
                 participant_count: Some(96),
+                is_hidden: false,
             },
             CommunitySubgroup {
                 id: ChatId::new(COMMUNITY_GUILD),
@@ -39,6 +41,7 @@ pub fn communities(s: &mut AppUiState) {
                 is_general: false,
                 is_member: true,
                 participant_count: Some(42),
+                is_hidden: false,
             },
             CommunitySubgroup {
                 id: ChatId::new(COMMUNITY_EVENTS),
@@ -48,6 +51,7 @@ pub fn communities(s: &mut AppUiState) {
                 is_general: false,
                 is_member: false,
                 participant_count: Some(64),
+                is_hidden: true,
             },
         ],
     }];
@@ -76,6 +80,13 @@ pub fn communities(s: &mut AppUiState) {
             is_community: false,
             is_announcement_group: true,
             linked_parent_id: Some(ChatId::new(COMMUNITY)),
+            member_link_mode_all: false,
+            member_share_history_all: false,
+            allow_admin_reports: false,
+            limit_sharing: false,
+            has_group_history: false,
+            participant_label_enabled: false,
+            join_request_pending: false,
         },
     );
     s.chat_list.chats.push(chat(

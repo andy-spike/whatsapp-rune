@@ -239,6 +239,23 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
                 })
                 .icon(&REPLY_ICON),
             ));
+            if s.groups
+                .group_info
+                .get(chat)
+                .is_some_and(|group| group.allow_admin_reports)
+            {
+                let (c, i) = (chat.clone(), id.clone());
+                items.push(Some(
+                    menu_action("Report to admins", "ctx-report-admins", move |s| {
+                        s.dispatch(UiCommand::ReportMessageToAdmins {
+                            chat: c.clone(),
+                            message_id: i.clone(),
+                        });
+                        s.push_toast("Reported to group admins", false);
+                    })
+                    .icon(&glyphs::WARNING),
+                ));
+            }
         }
 
         let (c, i) = (chat.clone(), id.clone());

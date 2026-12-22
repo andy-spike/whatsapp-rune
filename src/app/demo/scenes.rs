@@ -75,6 +75,7 @@ pub fn new_chat(s: &mut AppUiState) {
                 phone: Some(phone.into()),
                 about: None,
                 avatar_path: None,
+                username: None,
             },
         );
     }

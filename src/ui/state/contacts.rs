@@ -28,6 +28,32 @@ impl SecurityCodeState {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UsernameLookupPhase {
+    #[default]
+    Idle,
+    LookingUp {
+        username: String,
+    },
+    KeyRequired {
+        username: String,
+        key_input: String,
+    },
+    NotFound {
+        username: String,
+    },
+    Failed {
+        username: String,
+        message: String,
+    },
+}
+
+impl UsernameLookupPhase {
+    pub fn reset(&mut self) {
+        *self = Self::Idle;
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NewChatPhase {
     #[default]
@@ -165,6 +191,8 @@ pub struct ContactsState {
     pub blocklist_load: LoadState,
     pub confirm_block_user: DialogSlot<UserId>,
     pub security_code: DialogSlot<SecurityCodeState>,
+    pub username_lookup: UsernameLookupPhase,
+    pub username_key_input: TextEdit,
 }
 
 impl Default for ContactsState {
@@ -183,6 +211,41 @@ impl Default for ContactsState {
             blocklist_load: LoadState::Idle,
             confirm_block_user: DialogSlot::default(),
             security_code: DialogSlot::default(),
+            username_lookup: UsernameLookupPhase::default(),
+            username_key_input: TextEdit::default(),
         }
+    }
+}
+
+impl AppUiState {
+    pub fn lookup_username(&mut self, username: String, key: Option<String>) {
+        let username = username
+            .trim()
+            .trim_start_matches('@')
+            .trim()
+            .to_ascii_lowercase();
+        if username.is_empty() {
+            self.push_toast("Enter a username", true);
+            return;
+        }
+        self.contacts.username_lookup = UsernameLookupPhase::LookingUp {
+            username: username.clone(),
+        };
+        self.dispatch(UiCommand::FindByUsername { username, key });
+    }
+
+    pub fn submit_username_key(&mut self) {
+        let UsernameLookupPhase::KeyRequired { username, .. } = &self.contacts.username_lookup
+        else {
+            return;
+        };
+        let username = username.clone();
+        let key = self.contacts.username_key_input.text.trim().to_owned();
+        if key.is_empty() {
+            self.push_toast("Enter the username key", true);
+            return;
+        }
+        self.contacts.username_key_input = TextEdit::default();
+        self.lookup_username(username, Some(key));
     }
 }

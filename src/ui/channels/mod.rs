@@ -1,22 +1,25 @@
-use rune::{Color, Cursor, Cx, El, Icon, Key, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, Cx, El, FileDialogOptions, Icon, Key, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, ScrollBar, TextInput, glyphs,
 };
 
 use crate::bridge::UiCommand;
 use crate::domain::{
-    ChannelPollOption, ChannelPost, ChannelPostKind, ChannelRole, ChannelSummary, ChatId,
+    ChannelFollower, ChannelPollOption, ChannelPost,
+    ChannelPostKind, ChannelRole, ChannelSummary, ChatId, UserId,
 };
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{format_date_divider, format_time, now_ts};
 use crate::ui::state::{
-    AppUiState, ChannelEditorDialogState, ChannelEditorTarget, ChannelJoinDialogState,
-    ChannelPollDialogState,
+    AppUiState, ChannelAdminsDialogState, ChannelEditPostDialogState, ChannelEditorDialogState,
+    ChannelEditorTarget, ChannelFollowersDialogState, ChannelJoinDialogState, ChannelJoinPhase,
+    ChannelMediaDialogState, ChannelPollDialogState, ChannelTransferDialogState, LoadState,
 };
 use crate::ui::typo;
 use crate::ui::widgets::{Toggle, formatted_body, initials_of, photo_avatar, setting_row};
 
 mod actions;
+mod admin_dialogs;
 mod feed;
 mod helpers;
 mod overlays;
@@ -28,9 +31,13 @@ use helpers::*;
 use post::*;
 
 pub use actions::{
-    close_channel_editor, close_channel_poll_dialog, close_delete_channel,
-    close_join_channel_dialog, close_leave_channel, open_channel_poll_dialog,
-    open_create_channel_dialog, open_edit_channel_dialog, open_join_channel_dialog,
+    close_channel_admins, close_channel_editor, close_channel_followers, close_channel_media_dialog,
+    close_channel_poll_dialog, close_delete_channel, close_demote_channel_admin,
+    close_edit_channel_post, close_join_channel_dialog, close_leave_channel,
+    close_transfer_channel_ownership, open_channel_admins, open_channel_followers,
+    open_channel_media_dialog, open_channel_poll_dialog, open_create_channel_dialog,
+    open_edit_channel_dialog, open_edit_channel_post, open_join_channel_dialog,
+    open_transfer_channel_ownership, request_demote_channel_admin,
 };
 pub use feed::channel_feed_view;
 pub use overlays::{close_channel_info, overlays};

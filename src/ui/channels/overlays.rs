@@ -19,6 +19,7 @@ pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     confirm_leave_channel_overlay(s, t, layer);
     confirm_delete_channel_overlay(s, t, layer);
     channel_info_overlay(s, t, layer);
+    super::admin_dialogs::overlays(s, t, layer);
 }
 
 pub fn close_channel_info(s: &mut AppUiState) {
@@ -30,75 +31,162 @@ pub(super) fn join_channel_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         return;
     };
     let k = &t.kit;
-    let input = TextInput::new(&dialog.input)
-        .placeholder("https://whatsapp.com/channel/...")
-        .label("Invite link or code")
-        .clear_button()
-        .width(None)
-        .on_edit_opt(|s: &mut AppUiState| {
-            s.channels
-                .channel_join_dialog
-                .as_mut()
-                .map(|dialog| &mut dialog.input)
-        })
-        .on_action(|s: &mut AppUiState, _tx| {
-            if let Some(dialog) = s.channels.channel_join_dialog.as_mut() {
-                let focused = dialog.input.focused;
-                dialog.input = TextEdit::default();
-                dialog.input.focused = focused;
-            }
-        })
-        .on_submit(|s: &mut AppUiState, _tx| submit_join_channel(s))
-        .on_key(|s: &mut AppUiState, key, _tx| match key.key {
-            Key::Escape => {
-                close_join_channel_dialog(s);
-                true
-            }
-            _ => false,
-        })
-        .build(k)
-        .key("channel-join-input");
-    let body = col()
-        .w_full()
-        .gap(10.0)
-        .child(dialog_field(t, "Invite link or code", input).key("channel-join-input-field"))
-        .child(
-            text("Paste a https://whatsapp.com/channel/... invite link or enter its invite code. WhatsApp's linked-device API has no public channel directory search.")
-                .key("channel-join-hint")
-                .font(typo::CAPTION)
-                .color(t.text_secondary)
-                .wrap()
-                .w_full(),
-        );
-    let can_join = !dialog.input.text.trim().is_empty();
-    let footer = row()
-        .w_full()
-        .justify_end()
-        .gap(8.0)
-        .child(
-            Button::new("Cancel")
-                .variant(ButtonVariant::Ghost)
-                .on_press(close_join_channel_dialog)
+    match &dialog.phase {
+        ChannelJoinPhase::Input => {
+            let input = TextInput::new(&dialog.input)
+                .placeholder("https://whatsapp.com/channel/...")
+                .label("Invite link or code")
+                .clear_button()
+                .width(None)
+                .on_edit_opt(|s: &mut AppUiState| {
+                    s.channels
+                        .channel_join_dialog
+                        .as_mut()
+                        .map(|dialog| &mut dialog.input)
+                })
+                .on_action(|s: &mut AppUiState, _tx| {
+                    if let Some(dialog) = s.channels.channel_join_dialog.as_mut() {
+                        let focused = dialog.input.focused;
+                        dialog.input = TextEdit::default();
+                        dialog.input.focused = focused;
+                    }
+                })
+                .on_submit(|s: &mut AppUiState, _tx| submit_join_channel(s))
+                .on_key(|s: &mut AppUiState, key, _tx| match key.key {
+                    Key::Escape => {
+                        close_join_channel_dialog(s);
+                        true
+                    }
+                    _ => false,
+                })
                 .build(k)
-                .key("channel-join-cancel"),
-        )
-        .child(
-            Button::new("Follow channel")
-                .variant(ButtonVariant::Submit)
-                .disabled(!can_join)
-                .on_press(submit_join_channel)
-                .build(k)
-                .key("channel-join-submit"),
-        );
-    Dialog::new("channel-join", "Follow channel by link")
-        .open(true)
-        .width(450.0)
-        .fit()
-        .body_padded(true)
-        .child(body)
-        .footer(footer)
-        .on_close(close_join_channel_dialog)
-        .build(k, layer);
+                .key("channel-join-input");
+            let body = col()
+                .w_full()
+                .gap(10.0)
+                .child(dialog_field(t, "Invite link or code", input).key("channel-join-input-field"))
+                .child(
+                    text("Paste a https://whatsapp.com/channel/... invite link or enter its invite code. WhatsApp's linked-device API has no public channel directory search.")
+                        .key("channel-join-hint")
+                        .font(typo::CAPTION)
+                        .color(t.text_secondary)
+                        .wrap()
+                        .w_full(),
+                );
+            let can_join = !dialog.input.text.trim().is_empty();
+            let footer = row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(close_join_channel_dialog)
+                        .build(k)
+                        .key("channel-join-cancel"),
+                )
+                .child(
+                    Button::new("Preview channel")
+                        .variant(ButtonVariant::Submit)
+                        .disabled(!can_join)
+                        .on_press(submit_join_channel)
+                        .build(k)
+                        .key("channel-join-submit"),
+                );
+            Dialog::new("channel-join", "Follow channel by link")
+                .open(true)
+                .width(450.0)
+                .fit()
+                .body_padded(true)
+                .child(body)
+                .footer(footer)
+                .on_close(close_join_channel_dialog)
+                .build(k, layer);
+        }
+        ChannelJoinPhase::Preview { preview } => {
+            let initials = initials_of(&preview.name);
+            let mut name_row = row().w_full().gap(6.0).center_y().child(
+                text(preview.name.clone())
+                    .key("channel-preview-name")
+                    .font(typo::HEADING)
+                    .color(t.text)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            );
+            if preview.verified {
+                name_row = name_row.child(icon(&VERIFIED_ICON, 16.0).color(t.accent));
+            }
+            let header = row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(photo_avatar(
+                    s,
+                    t,
+                    preview.id.as_str(),
+                    &initials,
+                    None,
+                    52.0,
+                    2.0,
+                ))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(name_row)
+                        .child(
+                            text(followers_text(preview.subscriber_count))
+                                .font(typo::UI)
+                                .color(t.text_secondary),
+                        ),
+                );
+            let mut body = col().w_full().gap(12.0).child(header);
+            if let Some(description) = preview
+                .description
+                .clone()
+                .filter(|description| !description.trim().is_empty())
+            {
+                body = body.child(
+                    text(description)
+                        .key("channel-preview-description")
+                        .font(typo::BODY)
+                        .color(t.text)
+                        .wrap_anywhere()
+                        .w_full(),
+                );
+            }
+            let footer = row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(
+                    Button::new("Back")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(back_to_join_channel_input)
+                        .build(k)
+                        .key("channel-preview-back"),
+                )
+                .child(
+                    Button::new("Follow channel")
+                        .variant(ButtonVariant::Submit)
+                        .on_press(follow_channel_from_preview)
+                        .build(k)
+                        .key("channel-preview-follow"),
+                );
+            Dialog::new("channel-join-preview", "Channel preview")
+                .open(true)
+                .width(460.0)
+                .fit()
+                .body_padded(true)
+                .child(body)
+                .footer(footer)
+                .on_close(close_join_channel_dialog)
+                .build(k, layer);
+        }
+    }
 }
 
 pub(super) fn channel_editor_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
@@ -530,6 +618,72 @@ pub(super) fn channel_info_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
                         ),
                 ),
         );
+    }
+    if channel.role.can_manage() {
+        let change_channel = channel.id.clone();
+        let remove_channel = channel.id.clone();
+        let has_photo = channel.avatar_path.is_some();
+        let followers_channel = channel.id.clone();
+        let admins_channel = channel.id.clone();
+        let mut manager_actions = row()
+            .key("channel-info-manage")
+            .w_full()
+            .gap(8.0)
+            .flex_wrap()
+            .child(
+                Button::new("Change photo")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(move |_s: &mut AppUiState, tx: &mut Tx| {
+                        let mut options = FileDialogOptions::new()
+                            .filter("Images", &["jpg", "jpeg", "png", "webp", "gif"]);
+                        options.title = "Choose channel photo".into();
+                        let target = change_channel.clone();
+                        tx.open_file(options, move |s: &mut AppUiState, result, _tx| {
+                            if let Ok(Some(path)) = result {
+                                s.dispatch(UiCommand::SetChannelAvatar {
+                                    channel: target.clone(),
+                                    path: Some(path),
+                                });
+                            }
+                        });
+                    })
+                    .build(k)
+                    .key("channel-info-photo-change"),
+            );
+        if has_photo {
+            manager_actions = manager_actions.child(
+                Button::new("Remove photo")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |s: &mut AppUiState| {
+                        s.dispatch(UiCommand::SetChannelAvatar {
+                            channel: remove_channel.clone(),
+                            path: None,
+                        });
+                    })
+                    .build(k)
+                    .key("channel-info-photo-remove"),
+            );
+        }
+        manager_actions = manager_actions
+            .child(
+                Button::new("Followers")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(move |s: &mut AppUiState| {
+                        open_channel_followers(s, followers_channel.clone());
+                    })
+                    .build(k)
+                    .key("channel-info-followers"),
+            )
+            .child(
+                Button::new("Admins")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(move |s: &mut AppUiState| {
+                        open_channel_admins(s, admins_channel.clone());
+                    })
+                    .build(k)
+                    .key("channel-info-admins"),
+            );
+        body = body.child(manager_actions);
     }
     let footer = row().w_full().justify_end().child(
         Button::new("Close")

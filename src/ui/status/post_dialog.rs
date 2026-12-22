@@ -275,6 +275,183 @@ pub(super) fn media_status_editor(
         .child(caption)
 }
 
+
+fn audience_mode_button(
+    t: &WhatsAppTheme,
+    mode: StatusAudienceMode,
+    selected: bool,
+) -> El {
+    el().key(format!("status-audience-{}", mode.label()))
+        .px(10.0)
+        .py(7.0)
+        .radius(9.0)
+        .fill(if selected {
+            t.row_selected
+        } else {
+            Color::default()
+        })
+        .border(1.0, if selected { t.accent } else { t.separator })
+        .role("radio")
+        .label(mode.label().to_owned())
+        .checked(selected)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .on_press(move |s: &mut AppUiState| {
+            if let Some(dialog) = s.status.status_post_dialog.as_mut() {
+                dialog.audience_mode = mode;
+            }
+        })
+        .child(
+            text(mode.label().to_owned())
+                .font(typo::CAPTION_STRONG)
+                .color(if selected { t.accent } else { t.text }),
+        )
+}
+
+fn audience_section(
+    dialog: &StatusPostDialogState,
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    k: &rune_kit::Kit,
+) -> El {
+    let mut choices = row().key("status-audience-choices").w_full().gap(6.0).flex_wrap();
+    for mode in [
+        StatusAudienceMode::Contacts,
+        StatusAudienceMode::ContactsExcept,
+        StatusAudienceMode::OnlyWith,
+    ] {
+        choices = choices.child(audience_mode_button(
+            t,
+            mode,
+            dialog.audience_mode == mode,
+        ));
+    }
+    let mut section = col()
+        .key("status-audience")
+        .w_full()
+        .gap(8.0)
+        .child(
+            text("Who can see this status")
+                .font(typo::CAPTION_STRONG)
+                .color(t.text_secondary),
+        )
+        .child(choices);
+    if dialog.audience_mode == StatusAudienceMode::Contacts {
+        return section;
+    }
+    let query = TextInput::new(&dialog.audience_query)
+        .placeholder("Search contacts")
+        .label("Search contacts")
+        .clear_button()
+        .plain()
+        .text_style(typo::BODY)
+        .width(None)
+        .on_edit_opt(|s: &mut AppUiState| {
+            s.status
+                .status_post_dialog
+                .as_mut()
+                .map(|dialog| &mut dialog.audience_query)
+        })
+        .build(k)
+        .key("status-audience-search");
+    let contacts = crate::ui::contacts::filtered_contacts(
+        &s.contacts.contact_directory,
+        &dialog.audience_query.text,
+    );
+    let mut list = col().key("status-audience-list").w_full().gap(2.0);
+    if contacts.is_empty() {
+        list = list.child(
+            text("No contacts found")
+                .font(typo::UI)
+                .color(t.text_secondary)
+                .w_full()
+                .py(16.0)
+                .align(rune::Align::Center),
+        );
+    }
+    for contact in contacts {
+        let selected = dialog.audience_selected.contains(&contact.id);
+        let name = crate::ui::format::phone_display(&contact.display_name());
+        let initials = initials_of(&name);
+        let user = contact.id.clone();
+        list = list.child(
+            row()
+                .key(format!("status-audience-contact-{}", contact.id))
+                .role("checkbox")
+                .label(name.clone())
+                .checked(selected)
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .h(42.0)
+                .px(8.0)
+                .gap(10.0)
+                .center_y()
+                .radius(8.0)
+                .hover(t.tok.hover)
+                .press(t.tok.press)
+                .on_press(move |s: &mut AppUiState| {
+                    if let Some(dialog) = s.status.status_post_dialog.as_mut()
+                        && !dialog.audience_selected.remove(&user)
+                    {
+                        dialog.audience_selected.insert(user.clone());
+                    }
+                })
+                .child(
+                    el().size(18.0, 18.0)
+                        .radius(5.0)
+                        .border(
+                            1.5,
+                            if selected {
+                                t.accent
+                            } else {
+                                t.text.alpha(0.28)
+                            },
+                        )
+                        .fill(if selected { t.accent } else { t.accent.alpha(0.0) })
+                        .center()
+                        .child(
+                            icon(&glyphs::CHECK, 12.0)
+                                .color(t.on_accent)
+                                .opacity(if selected { 1.0 } else { 0.0 }),
+                        ),
+                )
+                .child(photo_avatar(
+                    s,
+                    t,
+                    contact.id.as_str(),
+                    &initials,
+                    contact.avatar_path.as_deref(),
+                    30.0,
+                    2.0,
+                ))
+                .child(
+                    text(name)
+                        .font(typo::BODY)
+                        .color(t.text)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        );
+    }
+    section = section.child(query).child(
+        col()
+            .w_full()
+            .h(150.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(list)
+            .scroll_bar(k),
+    );
+    section
+}
+
 pub fn post_status_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     let Some(dialog) = s.status.status_post_dialog.as_ref() else {
         return;
@@ -326,7 +503,14 @@ pub fn post_status_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         .fit()
         .body_padded(true)
         .body_scrollable(true)
-        .child(col().w_full().gap(12.0).child(tabs).child(editor))
+        .child(
+            col()
+                .w_full()
+                .gap(12.0)
+                .child(tabs)
+                .child(editor)
+                .child(audience_section(dialog, s, t, k)),
+        )
         .footer(footer)
         .on_close(close_post_status)
         .build(k, layer);

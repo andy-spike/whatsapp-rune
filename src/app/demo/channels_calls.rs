@@ -73,6 +73,7 @@ pub fn channels(s: &mut AppUiState) {
                 ],
                 my_reaction: None,
                 edited: false,
+                from_me: false,
             },
             ChannelPost {
                 server_id: 101,
@@ -89,6 +90,7 @@ pub fn channels(s: &mut AppUiState) {
                 }],
                 my_reaction: None,
                 edited: false,
+                from_me: false,
             },
             ChannelPost {
                 server_id: 102,
@@ -116,6 +118,7 @@ pub fn channels(s: &mut AppUiState) {
                 reactions: Vec::new(),
                 my_reaction: None,
                 edited: false,
+                from_me: false,
             },
             ChannelPost {
                 server_id: 103,
@@ -126,6 +129,7 @@ pub fn channels(s: &mut AppUiState) {
                 reactions: Vec::new(),
                 my_reaction: None,
                 edited: false,
+                from_me: false,
             },
         ],
     );

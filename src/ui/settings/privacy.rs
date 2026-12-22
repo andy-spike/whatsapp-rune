@@ -1,6 +1,6 @@
 use super::*;
 
-const AUDIENCE_LABELS: &[&str] = &["Everyone", "Contacts", "Nobody"];
+const AUDIENCE_LABELS: &[&str] = &["Everyone", "Contacts", "My contacts except…", "Nobody"];
 const ONLINE_LABELS: &[&str] = &["Everyone", "Same as last seen"];
 const RECEIPTS_LABELS: &[&str] = &["Everyone", "Nobody"];
 const CALLS_LABELS: &[&str] = &["Everyone", "Contacts"];
@@ -51,7 +51,8 @@ fn privacy_scope_at(kind: PrivacySettingKind, index: usize) -> Option<PrivacySco
         | PrivacySettingKind::GroupAdd => match index {
             0 => Some(PrivacyScope::Everyone),
             1 => Some(PrivacyScope::Contacts),
-            2 => Some(PrivacyScope::Nobody),
+            2 => Some(PrivacyScope::ContactsExcept),
+            3 => Some(PrivacyScope::Nobody),
             _ => None,
         },
     }
@@ -64,9 +65,6 @@ fn privacy_index(kind: PrivacySettingKind, scope: &PrivacyScope) -> Option<usize
 
 fn privacy_note(kind: PrivacySettingKind, scope: Option<&PrivacyScope>) -> Option<String> {
     match scope {
-        Some(PrivacyScope::ContactsExcept) => {
-            Some("My contacts except… (manage exceptions on phone)".to_owned())
-        }
         Some(current) if privacy_index(kind, current).is_none() => {
             Some(format!("Current: {}", current.label()))
         }
@@ -97,22 +95,61 @@ fn privacy_choice_row(
             .fit()
             .on_pick(move |s: &mut AppUiState, index: usize, _tx| {
                 if let Some(scope) = privacy_scope_at(kind, index) {
+                    let open_exceptions = scope == PrivacyScope::ContactsExcept;
                     dispatch_privacy_scope(s, kind, scope);
+                    if open_exceptions && PrivacySettings::supports_exceptions(kind) {
+                        s.open_privacy_exceptions(kind);
+                    }
                 }
             })
             .build(&t.kit),
     );
-    let mut container = col().w_full().gap(6.0).child(
-        row()
+    let mut container = col().w_full().gap(8.0).child(
+        col()
             .key(key)
             .w_full()
-            .gap(16.0)
-            .center_y()
+            .gap(8.0)
             .child(label_copy(t, title, Some(description)))
             .child(picker),
     );
     if let Some(note) = privacy_note(kind, current.as_ref()) {
         container = container.child(note_badge(t, &note));
+    }
+    if matches!(current, Some(PrivacyScope::ContactsExcept))
+        && PrivacySettings::supports_exceptions(kind)
+    {
+        let excluded = s.settings_ui.privacy.exceptions(kind).len();
+        let summary = match excluded {
+            0 => "No contacts excluded yet".to_owned(),
+            1 => "1 contact excluded".to_owned(),
+            count => format!("{count} contacts excluded"),
+        };
+        let edit_key = format!("{key}-exceptions");
+        container = container.child(
+            row()
+                .key(format!("{key}-exceptions-row"))
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(summary)
+                        .font(typo::CAPTION)
+                        .color(t.text_secondary)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    Button::new("Edit exceptions")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(move |s: &mut AppUiState| {
+                            s.open_privacy_exceptions(kind);
+                        })
+                        .build(&t.kit)
+                        .key(edit_key),
+                ),
+        );
     }
     container
 }
@@ -204,12 +241,6 @@ pub(super) fn privacy(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let mut notes = Vec::new();
     if let Some(status) = privacy_status(s, t) {
         notes.push(status);
-    }
-    if s.settings_ui.privacy.has_contacts_except() {
-        notes.push(note_badge(
-            t,
-            "Some settings use “My contacts except…”. Manage exceptions on your phone; you can switch them here.",
-        ));
     }
     if !notes.is_empty() {
         let mut stack = col().w_full().gap(8.0).px(4.0);

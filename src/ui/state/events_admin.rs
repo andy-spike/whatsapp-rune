@@ -1,0 +1,123 @@
+use super::*;
+
+#[allow(clippy::large_enum_variant)]
+pub enum AdminEventOutcome {
+    Handled(bool),
+    Unhandled(BackendEvent),
+}
+
+pub fn handle_admin_event(state: &mut AppUiState, event: BackendEvent) -> AdminEventOutcome {
+    let changed = match event {
+            BackendEvent::GroupInvitePreviewLoaded(preview) => {
+                let Some(dialog) = state.groups.join_group_dialog.as_mut() else {
+                    return AdminEventOutcome::Handled(false);
+                };
+                dialog.phase = JoinGroupPhase::Preview { preview };
+                true
+            }
+            BackendEvent::GroupJoinRequestPending { chat } => {
+                let Some(dialog) = state.groups.join_group_dialog.as_mut() else {
+                    return AdminEventOutcome::Handled(false);
+                };
+                let name = match &dialog.phase {
+                    JoinGroupPhase::Preview { preview } => preview.subject.clone(),
+                    _ => "this group".to_owned(),
+                };
+                dialog.phase = JoinGroupPhase::Pending { chat, name };
+                true
+            }
+            BackendEvent::GroupJoinRequestCancelled { chat } => {
+                if matches!(
+                    state.groups.join_group_dialog.as_ref(),
+                    Some(JoinGroupDialogState {
+                        phase: JoinGroupPhase::Pending { chat: pending, .. },
+                        ..
+                    }) if pending == &chat
+                ) {
+                    state.groups.join_group_dialog.close();
+                    return AdminEventOutcome::Handled(true);
+                }
+                false
+            }
+            BackendEvent::GroupReportedMessagesLoaded { chat, reports } => {
+                let changed = state.groups.reported_messages.get(&chat) != Some(&reports);
+                state.groups.reported_messages_loaded.insert(chat.clone());
+                state.groups.reported_messages.insert(chat, reports);
+                changed
+            }
+            BackendEvent::CommunityMembersLoaded { community, members } => {
+                let changed =
+                    state.communities.community_members.get(&community) != Some(&members);
+                state.communities
+                    .community_members
+                    .insert(community.clone(), members);
+                state.communities
+                    .community_members_load
+                    .insert(community.clone(), LoadState::Loaded);
+                changed
+                    && state
+                        .communities
+                        .members_dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.community == community)
+            }
+            BackendEvent::UsernameLookupFinished { username, outcome } => {
+                match outcome {
+                    UsernameLookupOutcome::Found { .. } => {
+                        state.contacts.username_lookup = UsernameLookupPhase::Idle;
+                    }
+                    UsernameLookupOutcome::KeyRequired => {
+                        let mut input = TextEdit::default();
+                        input.focused = true;
+                        state.contacts.username_key_input = input;
+                        state.contacts.username_lookup = UsernameLookupPhase::KeyRequired {
+                            username,
+                            key_input: String::new(),
+                        };
+                    }
+                    UsernameLookupOutcome::NotFound => {
+                        state.contacts.username_lookup =
+                            UsernameLookupPhase::NotFound { username };
+                    }
+                    UsernameLookupOutcome::Failed(message) => {
+                        state.contacts.username_lookup = UsernameLookupPhase::Failed {
+                            username,
+                            message,
+                        };
+                    }
+                }
+                true
+            }
+            BackendEvent::AccountNoticesLoaded(notices) => state.apply_account_notices(notices),
+            BackendEvent::StatusViewersLoaded { status_id, viewers } => {
+                state.apply_status_viewers(status_id, viewers)
+            }
+            BackendEvent::ChannelInvitePreviewLoaded(preview) => {
+                let Some(dialog) = state.channels.channel_join_dialog.as_mut() else {
+                    return AdminEventOutcome::Handled(false);
+                };
+                dialog.phase = ChannelJoinPhase::Preview { preview };
+                true
+            }
+            BackendEvent::ChannelFollowersLoaded { channel, followers } => {
+                let changed = state.channels.channel_followers.get(&channel) != Some(&followers);
+                state.channels
+                    .channel_followers
+                    .insert(channel.clone(), followers);
+                state.channels
+                    .channel_followers_load
+                    .insert(channel.clone(), LoadState::Loaded);
+                changed
+            }
+            BackendEvent::ChannelAdminInfoLoaded { channel, info } => {
+                let changed = state.channels.channel_admin_info.get(&channel) != Some(&info);
+                state.channels.channel_admin_info.insert(channel.clone(), info);
+                state.channels
+                    .channel_admin_info_load
+                    .insert(channel.clone(), LoadState::Loaded);
+                changed
+            }
+        other => return AdminEventOutcome::Unhandled(other),
+    };
+    AdminEventOutcome::Handled(changed)
+}

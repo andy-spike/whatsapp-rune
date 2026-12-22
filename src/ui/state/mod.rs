@@ -12,6 +12,7 @@ mod contacts;
 mod core;
 mod dialogs;
 mod events;
+mod events_admin;
 mod gallery;
 mod groups;
 mod helpers;
@@ -19,6 +20,8 @@ mod labels;
 mod machine;
 mod media;
 mod messages;
+mod notices;
+mod privacy_exceptions;
 mod profile;
 mod runtime;
 mod search;
@@ -40,13 +43,16 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
-    ActiveCallState, AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallOutcome, CallRecord,
-    ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId,
-    ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState,
-    ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaMeta, MediaStatus, Mention,
-    MessageId, MessageItem, MessageKind, MessageReceiptEntry, OwnProfile, PresenceState,
-    PrivacyScope, PrivacySettingKind, PrivacySettings, QuotedMessage, SearchHit, SearchMediaFilter,
-    StatusAuthorGroup, StatusContent, StatusItem, StickerEntry, TextStatusDuration, UserId,
+    AccountNotices, ActiveCallState, AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallOutcome,
+    CallRecord, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview, ChannelPost,
+    ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId, ChatLabel,
+    ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo,
+    GroupInfo, GroupInvitePreview, GroupJoinRequest, GroupParticipant, IncomingCallAlert,
+    MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind, MessageReceiptEntry,
+    OwnProfile, PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings, QuotedMessage,
+    ReportedGroupMessageEntry, SearchHit, SearchMediaFilter, StatusAudienceMode,
+    StatusAuthorGroup, StatusContent, StatusItem, StatusViewerEntry, StickerEntry,
+    TextStatusDuration, UserId, UsernameLookupOutcome,
 };
 use crate::media::{
     DecodedAnimation, DecodedMedia, GIF_MAX_DIM, GIF_MAX_FRAMES, VIDEO_PREVIEW_FPS,
@@ -63,8 +69,10 @@ pub use calls::{
     CallSelection, CallsState, IncomingCallPhase, MissedCallsBadge,
 };
 pub use channels::{
-    ChannelEditorDialogState, ChannelEditorTarget, ChannelFeedPhase, ChannelJoinDialogState,
-    ChannelPollDialogState, ChannelsState,
+    ChannelAdminsDialogState, ChannelEditPostDialogState, ChannelEditorDialogState,
+    ChannelEditorTarget, ChannelFeedPhase, ChannelFollowersDialogState, ChannelJoinDialogState,
+    ChannelJoinPhase, ChannelMediaDialogState, ChannelPollDialogState,
+    ChannelTransferDialogState, ChannelsState,
 };
 pub use chat_list::{ChatListState, NavSection};
 pub use chat_view::{
@@ -76,8 +84,8 @@ pub use chat_view_requests::{
     InfoDrawerEvent, InfoDrawerPhase, RequestPhase, RevealRequest, ViewRequestEvent, ViewRequests,
 };
 pub use communities::{
-    CommentsDialogState, CommentsPhase, CommunitiesState, CreateCommunityDialogState,
-    CreateSubgroupDialogState, LinkSubgroupDialogState,
+    CommentsDialogState, CommentsPhase, CommunitiesState, CommunityMembersDialogState,
+    CreateCommunityDialogState, CreateSubgroupDialogState, LinkSubgroupDialogState,
 };
 pub use composer::{
     ComposerEvent, ComposerMode, ComposerPickerTab, ComposerState, ContactDialogState,
@@ -89,6 +97,7 @@ pub use composer_phases::{
 };
 pub use contacts::{
     ContactsState, NewChatEvent, NewChatPhase, SecurityCodePhase, SecurityCodeState,
+    UsernameLookupPhase,
 };
 pub use core::{
     DEFAULT_MESSAGE_PAGE_SIZE, HIGHLIGHT_HOLD_SECS, STATUS_DEFAULT_BACKGROUND,
@@ -102,6 +111,7 @@ pub use dialogs::{
 pub use gallery::{ChatGalleryState, GalleryEvent, GalleryPhase, GallerySlot, GalleryTab};
 pub use groups::{
     AddParticipantsDialogState, CreateGroupDialogState, GroupsState, JoinGroupDialogState,
+    JoinGroupPhase, MemberLabelDialogState,
 };
 pub use labels::{
     ChatLabelsDialogState, LabelEditorTarget, LabelsState, LockAccessEvent, LockAccessPhase,
@@ -116,6 +126,8 @@ pub use media::{
     LightboxWait, MediaState, PendingVideoDecode, VideoDecodePurpose, VideoDecodeSlot,
     VideoLightboxEvent, VideoLightboxPhase, VideoLightboxState, ViewOnceRequest,
 };
+pub use notices::NoticesState;
+pub use privacy_exceptions::PrivacyExceptionsDialogState;
 pub use profile::{ProfileEvent, ProfilePanelPhase, ProfileState};
 pub use runtime::{
     ImagePinCache, RuntimeState, WindowEvent, WindowFocus, WindowState, WindowVisibility,
@@ -132,7 +144,7 @@ pub use settings::{
 pub use starred::{StarredEvent, StarredPhase, StarredState};
 pub use status::{
     StatusPostDialogState, StatusPostTab, StatusState, StatusViewerEvent, StatusViewerPlayback,
-    StatusViewerState, ViewerClock,
+    StatusViewerState, StatusViewersDialogState, ViewerClock,
 };
 pub use toasts::{ToastEntry, ToastState};
 pub use typing::{TypingEvent, TypingPhase, TypingState, TypingStep};
@@ -163,6 +175,7 @@ pub struct AppUiState {
     pub labels: LabelsState,
     pub settings: AppSettings,
     pub settings_ui: SettingsUiState,
+    pub notices: NoticesState,
     pub dialogs: DialogsState,
     pub starred: StarredState,
     pub media: MediaState,

@@ -11,6 +11,7 @@ use crate::bridge::UiCommand;
 use crate::domain::{ChatId, ContactInfo};
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::phone_display;
+use crate::ui::contacts_username::username_lookup_rows;
 use crate::ui::state::AppUiState;
 use crate::ui::typo;
 use crate::ui::widgets::{initials_of, photo_avatar};
@@ -273,6 +274,8 @@ fn submit_new_chat(s: &mut AppUiState) {
         && let Some(contact) = matches.into_iter().next()
     {
         start_chat_with_contact(s, contact);
+    } else if query.starts_with('@') {
+        s.lookup_username(query, None);
     }
 }
 
@@ -323,7 +326,7 @@ fn section_label(label: &str, t: &WhatsAppTheme) -> El {
     )
 }
 
-fn entry_row(
+pub(super) fn entry_row(
     key: String,
     title: String,
     subtitle: Option<String>,
@@ -446,6 +449,7 @@ fn contact_row_version(s: &AppUiState, contact: &ContactInfo, t: &WhatsAppTheme)
     contact.name.hash(&mut hasher);
     contact.push_name.hash(&mut hasher);
     contact.phone.hash(&mut hasher);
+    contact.username.hash(&mut hasher);
     contact.avatar_path.hash(&mut hasher);
     t.dark.hash(&mut hasher);
     t.increase_contrast.hash(&mut hasher);
@@ -459,7 +463,16 @@ fn contact_row(s: &AppUiState, contact: &ContactInfo, t: &WhatsAppTheme) -> El {
         .phone
         .as_deref()
         .map(|phone| phone_display(&format!("+{phone}")));
-    let subtitle = phone.filter(|phone| phone != &display);
+    let username = contact
+        .username
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| format!("@{}", name.trim_start_matches('@')));
+    let subtitle = match (username, phone.filter(|phone| phone != &display)) {
+        (Some(username), Some(phone)) => Some(format!("{username} · {phone}")),
+        (Some(username), None) => Some(username),
+        (None, phone) => phone,
+    };
     let initials = initials_of(&display);
     let avatar = photo_avatar(
         s,
@@ -482,6 +495,34 @@ fn contact_row(s: &AppUiState, contact: &ContactInfo, t: &WhatsAppTheme) -> El {
     )
 }
 
+fn new_chat_notices(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
+    let lines = s.account_notice_lines();
+    if lines.is_empty() {
+        return None;
+    }
+    let mut card = col()
+        .key("new-chat-notices")
+        .w_full()
+        .gap(4.0)
+        .mx(8.0)
+        .my(6.0)
+        .px(10.0)
+        .py(8.0)
+        .radius(8.0)
+        .fill(t.warning.alpha(if t.dark { 0.10 } else { 0.12 }))
+        .border(1.0, t.warning.alpha(0.30));
+    for line in lines {
+        card = card.child(
+            text(line)
+                .font(typo::CAPTION)
+                .color(t.text)
+                .wrap()
+                .w_full(),
+        );
+    }
+    Some(card)
+}
+
 pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     if !s.contacts.new_chat_phase.is_open() {
         return;
@@ -495,7 +536,11 @@ pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .text_style(typo::BODY)
         .width(None)
         .on_edit(|s: &mut AppUiState| &mut s.contacts.new_chat_query)
-        .on_change(|_s: &mut AppUiState, _tx| {})
+        .on_change(|s: &mut AppUiState, _tx| {
+            if !matches!(s.contacts.username_lookup, crate::ui::state::UsernameLookupPhase::Idle) {
+                s.contacts.username_lookup.reset();
+            }
+        })
         .on_action(|s: &mut AppUiState, _tx| clear_new_chat_query(s))
         .on_submit(|s: &mut AppUiState, _tx| submit_new_chat(s))
         .on_key(|s: &mut AppUiState, key, _tx| match key.key {
@@ -551,6 +596,12 @@ pub fn new_chat_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
             t,
             crate::ui::active_call::open_call_link_dialog,
         ));
+    if let Some(row) = username_lookup_rows(s, t, &query) {
+        list = list.child(row);
+    }
+    if let Some(notices) = new_chat_notices(s, t) {
+        list = list.child(notices);
+    }
     if show_self {
         list = list.child(self_row(s, t));
     }

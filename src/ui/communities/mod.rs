@@ -2,7 +2,7 @@ use rune::{Cursor, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, ScrollBar, Spinner, TextArea, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
-use crate::domain::{ChatId, ChatKind, CommunitySubgroup, CommunitySummary};
+use crate::domain::{ChatId, ChatKind, CommunitySubgroup, CommunitySummary, GroupParticipant};
 use crate::theme::WhatsAppTheme;
 use crate::ui::contacts::filtered_contacts;
 use crate::ui::format::{format_time, phone_display};
@@ -14,6 +14,7 @@ use crate::ui::widgets::{Toggle, initials_of, photo_avatar, setting_row};
 mod comments;
 mod detail;
 mod helpers;
+mod members;
 mod overlays;
 mod sidebar;
 

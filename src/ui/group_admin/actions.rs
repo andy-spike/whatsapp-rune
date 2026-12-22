@@ -23,7 +23,10 @@ pub fn open_join_group_dialog(s: &mut AppUiState) {
     input.focused = true;
     s.groups
         .join_group_dialog
-        .open(JoinGroupDialogState { input });
+        .open(JoinGroupDialogState {
+            input,
+            phase: JoinGroupPhase::Input,
+        });
 }
 
 pub fn close_join_group(s: &mut AppUiState) {
@@ -38,6 +41,7 @@ pub fn open_add_participants(s: &mut AppUiState, chat: ChatId) {
             chat,
             query: TextEdit::default(),
             selected: HashSet::new(),
+            share_history: false,
         });
     s.dispatch(UiCommand::LoadContacts);
 }
@@ -110,8 +114,36 @@ pub(super) fn submit_join_group(s: &mut AppUiState) {
         s.push_toast("Paste an invite link or code", true);
         return;
     }
-    s.groups.join_group_dialog.close();
+    s.dispatch(UiCommand::PreviewGroupInvite { code_or_url });
+}
+
+pub(super) fn follow_group_from_preview(s: &mut AppUiState) {
+    let Some(dialog) = s.groups.join_group_dialog.as_ref() else {
+        return;
+    };
+    let JoinGroupPhase::Preview { preview } = &dialog.phase else {
+        return;
+    };
+    let code_or_url = preview.code.clone();
     s.dispatch(UiCommand::JoinGroupByLink { code_or_url });
+}
+
+pub(super) fn back_to_join_input(s: &mut AppUiState) {
+    let Some(dialog) = s.groups.join_group_dialog.as_mut() else {
+        return;
+    };
+    dialog.phase = JoinGroupPhase::Input;
+}
+
+pub(super) fn cancel_pending_join_request(s: &mut AppUiState) {
+    let Some(dialog) = s.groups.join_group_dialog.as_ref() else {
+        return;
+    };
+    let JoinGroupPhase::Pending { chat, .. } = &dialog.phase else {
+        return;
+    };
+    let chat = chat.clone();
+    s.dispatch(UiCommand::CancelJoinRequest { chat });
 }
 
 pub(super) fn submit_add_participants(s: &mut AppUiState) {
@@ -125,13 +157,22 @@ pub(super) fn submit_add_participants(s: &mut AppUiState) {
         return;
     }
     let users = ordered_selected(&s.contacts.contact_directory, &selected);
+    let share_history = dialog.share_history
+        && s.groups
+            .group_info
+            .get(&chat)
+            .is_some_and(|group| group.has_group_history);
     s.groups.add_participants_dialog.close();
     apply_participant_action(s, &chat, GroupParticipantAction::Add, &users);
-    s.dispatch(UiCommand::UpdateGroupParticipants {
-        chat,
-        action: GroupParticipantAction::Add,
-        users,
-    });
+    if share_history {
+        s.dispatch(UiCommand::AddGroupParticipantsWithHistory { chat, users });
+    } else {
+        s.dispatch(UiCommand::UpdateGroupParticipants {
+            chat,
+            action: GroupParticipantAction::Add,
+            users,
+        });
+    }
 }
 
 pub(super) fn confirm_leave_group(s: &mut AppUiState) {
@@ -209,4 +250,48 @@ pub(super) fn open_dm_with_participant(s: &mut AppUiState, user: &UserId) {
         return;
     }
     s.dispatch(UiCommand::StartChatByPhone { phone: digits });
+}
+
+
+pub fn open_member_label_dialog(s: &mut AppUiState, chat: &ChatId) {
+    let current = own_member_label(s, chat).unwrap_or_default();
+    let mut input = TextEdit::new(current);
+    input.focused = true;
+    s.groups
+        .member_label_dialog
+        .open(MemberLabelDialogState {
+            chat: chat.clone(),
+            input,
+        });
+}
+
+pub fn close_member_label_dialog(s: &mut AppUiState) {
+    s.groups.member_label_dialog.close();
+}
+
+pub fn save_member_label(s: &mut AppUiState) {
+    let Some(dialog) = s.groups.member_label_dialog.as_ref() else {
+        return;
+    };
+    let label = dialog.input.text.trim().to_owned();
+    if label.chars().count() > 100 {
+        s.push_toast("Label must be 100 characters or fewer", true);
+        return;
+    }
+    let Some(dialog) = s.groups.member_label_dialog.take() else {
+        return;
+    };
+    if let Some(group) = s.groups.group_info.get_mut(&dialog.chat)
+        && let Some(own) = s
+            .session
+            .own_user_id
+            .as_ref()
+            .and_then(|own| group.participants.iter_mut().find(|p| &p.id == own))
+    {
+        own.label = (!label.is_empty()).then_some(label.clone());
+    }
+    s.dispatch(UiCommand::SetGroupMemberLabel {
+        chat: dialog.chat,
+        label,
+    });
 }

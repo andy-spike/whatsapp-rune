@@ -14,6 +14,15 @@ pub struct StatusPostDialogState {
     pub font: i32,
     pub media_path: Option<PathBuf>,
     pub caption_input: TextEdit,
+    pub audience_mode: StatusAudienceMode,
+    pub audience_query: TextEdit,
+    pub audience_selected: HashSet<UserId>,
+}
+
+pub struct StatusViewersDialogState {
+    pub status_id: MessageId,
+    pub viewers: Vec<StatusViewerEntry>,
+    pub load: LoadState,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -224,6 +233,7 @@ pub struct StatusState {
     pub status_viewer_elapsed: f64,
     pub status_viewer_last_tick: ViewerClock,
     pub status_post_dialog: DialogSlot<StatusPostDialogState>,
+    pub status_viewers_dialog: DialogSlot<StatusViewersDialogState>,
 }
 
 impl Default for StatusState {
@@ -237,6 +247,41 @@ impl Default for StatusState {
             status_viewer_elapsed: 0.0,
             status_viewer_last_tick: ViewerClock::Unset,
             status_post_dialog: DialogSlot::default(),
+            status_viewers_dialog: DialogSlot::default(),
         }
+    }
+}
+
+impl AppUiState {
+    pub fn open_status_viewers(&mut self, status_id: MessageId) {
+        self.status
+            .status_viewers_dialog
+            .open(StatusViewersDialogState {
+                status_id: status_id.clone(),
+                viewers: Vec::new(),
+                load: LoadState::Loading,
+            });
+        self.dispatch(UiCommand::LoadStatusViewers { status_id });
+    }
+
+    pub fn close_status_viewers(&mut self) {
+        self.status.status_viewers_dialog.close();
+    }
+
+    pub fn apply_status_viewers(
+        &mut self,
+        status_id: MessageId,
+        viewers: Vec<StatusViewerEntry>,
+    ) -> bool {
+        let Some(dialog) = self.status.status_viewers_dialog.as_mut() else {
+            return false;
+        };
+        if dialog.status_id != status_id {
+            return false;
+        }
+        let changed = dialog.viewers != viewers || dialog.load.is_loading();
+        dialog.viewers = viewers;
+        dialog.load = LoadState::Loaded;
+        changed
     }
 }

@@ -11,10 +11,17 @@ pub struct CreateSubgroupDialogState {
     pub name: TextEdit,
     pub query: TextEdit,
     pub selected: HashSet<UserId>,
+    pub hidden: bool,
 }
 
 pub struct LinkSubgroupDialogState {
     pub community: ChatId,
+    pub hidden: bool,
+}
+
+pub struct CommunityMembersDialogState {
+    pub community: ChatId,
+    pub query: TextEdit,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -127,6 +134,7 @@ impl AppUiState {
                 name,
                 query: TextEdit::default(),
                 selected: HashSet::new(),
+                hidden: false,
             });
         self.dispatch(UiCommand::LoadContacts);
     }
@@ -145,6 +153,7 @@ impl AppUiState {
             return;
         }
         let community = dialog.community.clone();
+        let hidden = dialog.hidden;
         let mut participants: Vec<UserId> = self
             .contacts
             .contact_directory
@@ -165,13 +174,17 @@ impl AppUiState {
             community,
             name,
             participants,
+            hidden,
         });
     }
 
     pub fn open_link_subgroup(&mut self, community: ChatId) {
         self.communities
             .link_subgroup_dialog
-            .open(LinkSubgroupDialogState { community });
+            .open(LinkSubgroupDialogState {
+                community,
+                hidden: false,
+            });
     }
 
     pub fn close_link_subgroup(&mut self) {
@@ -179,11 +192,58 @@ impl AppUiState {
     }
 
     pub fn link_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
+        let hidden = self
+            .communities
+            .link_subgroup_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.hidden);
         self.communities.link_subgroup_dialog.close();
         self.dispatch(UiCommand::LinkCommunitySubgroup {
             community,
             subgroup,
+            hidden,
         });
+    }
+
+    pub fn open_community_members(&mut self, community: ChatId) {
+        let mut query = TextEdit::default();
+        query.focused = true;
+        self.communities
+            .members_dialog
+            .open(CommunityMembersDialogState { community: community.clone(), query });
+        self.communities
+            .community_members_load
+            .insert(community.clone(), LoadState::Loading);
+        self.dispatch(UiCommand::LoadCommunityMembers { community });
+    }
+
+    pub fn close_community_members(&mut self) {
+        self.communities.members_dialog.close();
+    }
+
+    pub fn request_remove_community_member(
+        &mut self,
+        community: ChatId,
+        user: UserId,
+        name: String,
+    ) {
+        self.communities
+            .confirm_remove_member
+            .open((community, user, name));
+    }
+
+    pub fn cancel_remove_community_member(&mut self) {
+        self.communities.confirm_remove_member.close();
+    }
+
+    pub fn confirm_remove_community_member(&mut self) {
+        let Some((community, user, _)) = self.communities.confirm_remove_member.take() else {
+            return;
+        };
+        if let Some(members) = self.communities.community_members.get_mut(&community) {
+            members.retain(|member| member.id != user);
+        }
+        self.dispatch(UiCommand::RemoveCommunityMember { community, user });
     }
 
     pub fn unlink_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
@@ -262,6 +322,10 @@ pub struct CommunitiesState {
     pub confirm_deactivate_community: DialogSlot<ChatId>,
     pub create_subgroup_dialog: DialogSlot<CreateSubgroupDialogState>,
     pub link_subgroup_dialog: DialogSlot<LinkSubgroupDialogState>,
+    pub members_dialog: DialogSlot<CommunityMembersDialogState>,
+    pub confirm_remove_member: DialogSlot<(ChatId, UserId, String)>,
+    pub community_members: HashMap<ChatId, Vec<GroupParticipant>>,
+    pub community_members_load: HashMap<ChatId, LoadState>,
     pub comments_dialog: DialogSlot<CommentsDialogState>,
     pub comment_counts: HashMap<(ChatId, MessageId), usize>,
 }
@@ -277,6 +341,10 @@ impl Default for CommunitiesState {
             confirm_deactivate_community: DialogSlot::default(),
             create_subgroup_dialog: DialogSlot::default(),
             link_subgroup_dialog: DialogSlot::default(),
+            members_dialog: DialogSlot::default(),
+            confirm_remove_member: DialogSlot::default(),
+            community_members: HashMap::new(),
+            community_members_load: HashMap::new(),
             comments_dialog: DialogSlot::default(),
             comment_counts: HashMap::new(),
         }

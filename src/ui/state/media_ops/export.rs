@@ -41,6 +41,14 @@ impl ExportState {
     pub fn is_open(&self) -> bool {
         self.phase.is_open()
     }
+
+    pub fn active_export_id(&self) -> Option<u64> {
+        match &self.phase {
+            ExportDialogPhase::Exporting { export_id, .. }
+            | ExportDialogPhase::Cancelling { export_id, .. } => Some(*export_id),
+            _ => None,
+        }
+    }
 }
 
 pub enum ExportEvent {

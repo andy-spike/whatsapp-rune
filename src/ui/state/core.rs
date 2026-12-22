@@ -89,6 +89,7 @@ impl AppUiState {
     }
 
     pub(crate) fn reset_account(&mut self) {
+        self.prepare_logout();
         let old = std::mem::take(self);
         let toasts = old.toasts;
         let chat_themes = old.chat_themes;

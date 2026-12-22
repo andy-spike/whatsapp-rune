@@ -1,5 +1,6 @@
 use whatsapp_rune_domain::domain::{
-    AppSettings, EventRsvpStatus, MessageKind, autostart_desktop_entry, autostart_desktop_path,
+    AppSettings, ChatId, EventRsvpStatus, MediaMeta, MediaStatus, MessageId, MessageItem,
+    MessageKind, ReceiptState, StatusItem, UserId, autostart_desktop_entry, autostart_desktop_path,
     quote_desktop_exec_arg,
 };
 
@@ -300,4 +301,196 @@ async fn worker_logout_removes_app_lock_hash_with_the_data_wipe() {
     let logged_out = logged_out.expect("logged out event");
     assert!(locked_before < cleared);
     assert!(cleared < logged_out);
+}
+
+#[test]
+fn failed_wipe_keeps_app_lock_hash_and_reports_error() {
+    use crate::bridge;
+    use crate::domain::{AppLockTimeout, StatusContent};
+    use crate::storage::{ChatStore, SqliteChatStore};
+    use crate::whatsapp::core::Core;
+    let dir = std::env::temp_dir().join(format!(
+        "whatsapp-rune-wipe-failure-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("app.db");
+    let store = std::sync::Arc::new(SqliteChatStore::open(&path).unwrap());
+    let settings = AppSettings {
+        app_lock_hash: Some("$argon2id$fixture".to_owned()),
+        app_lock_failed_attempts: 2,
+        app_lock_lockout_until: 55,
+        app_lock_timeout: AppLockTimeout::OneHour,
+        ..AppSettings::default()
+    };
+    store.save_settings(&settings).unwrap();
+    let status = StatusItem {
+        id: MessageId::new("status-1"),
+        author: UserId::new("15550001111@s.whatsapp.net"),
+        author_name: "Ana".into(),
+        wire_author: None,
+        outgoing: true,
+        timestamp: 100,
+        content: StatusContent::Text {
+            text: "fixture".into(),
+            background_argb: 0,
+            font: 0,
+        },
+        viewed: false,
+        raw_proto: None,
+        audience: None,
+    };
+    store.upsert_status(&status, None).unwrap();
+    let external = rusqlite::Connection::open(&path).unwrap();
+    external
+        .execute(
+            "CREATE TRIGGER fail_status_delete BEFORE DELETE ON status_items
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            [],
+        )
+        .unwrap();
+    drop(external);
+    let (app, worker) = bridge::channel(None);
+    let core = Core::new(store.clone(), worker.sink(), dir.join("cache"));
+    std::fs::create_dir_all(&core.media_dir).unwrap();
+    let cached = core.media_dir.join("cached.bin");
+    std::fs::write(&cached, b"fixture").unwrap();
+    core.wipe();
+    let stored = store.load_settings().unwrap();
+    assert_eq!(stored.app_lock_hash.as_deref(), Some("$argon2id$fixture"));
+    assert_eq!(stored.app_lock_failed_attempts, 2);
+    assert_eq!(stored.app_lock_lockout_until, 55);
+    assert_eq!(stored.app_lock_timeout, AppLockTimeout::OneHour);
+    assert_eq!(
+        core.settings().app_lock_hash.as_deref(),
+        Some("$argon2id$fixture")
+    );
+    assert!(store.get_status(&MessageId::new("status-1")).unwrap().is_some());
+    assert!(cached.exists());
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        crate::bridge::BackendEvent::Error { message, .. }
+            if message == "Couldn't erase local data. Try again."
+    )));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        crate::bridge::BackendEvent::SettingsLoaded(settings)
+            if settings.app_lock_hash.is_none()
+    )));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn worker_logout_cancels_a_running_export() {
+    use crate::bridge;
+    use crate::storage::{ChatStore, SqliteChatStore};
+    use crate::whatsapp::{WorkerConfig, run_worker};
+    let dir = std::env::temp_dir().join(format!(
+        "whatsapp-rune-logout-export-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let media_dir = dir.join("cache");
+    let wa_dir = media_dir.join("wa");
+    std::fs::create_dir_all(&wa_dir).unwrap();
+    let big = wa_dir.join("big.bin");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len(32 * 1024 * 1024).unwrap();
+    drop(file);
+    let store = std::sync::Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let chat = ChatId::new("15550001111@s.whatsapp.net");
+    store
+        .upsert_message(&MessageItem {
+            id: MessageId::new("m1"),
+            chat_id: chat.clone(),
+            sender_id: UserId::new("15550001111@s.whatsapp.net"),
+            sender_name: "Ana".into(),
+            outgoing: false,
+            timestamp: 10,
+            kind: MessageKind::Image {
+                media: MediaMeta {
+                    mime_type: "application/octet-stream".into(),
+                    local_path: Some(big.clone()),
+                    status: MediaStatus::Ready,
+                    ..MediaMeta::default()
+                },
+                caption: None,
+            },
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Read,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+            mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            ephemeral_start: 0,
+            link_preview: None,
+            label_ids: Vec::new(),
+        })
+        .unwrap();
+    let target = dir.join("export.zip");
+    let (app, worker) = bridge::channel(None);
+    let config = WorkerConfig {
+        session_db_path: dir.join("session.db"),
+        media_cache_dir: media_dir.clone(),
+        voip_audio: crate::media::unavailable_voip_audio(),
+        voip_video: crate::media::unavailable_voip_video(),
+        screen_share: crate::media::unavailable_screen_share(),
+    };
+    let handle = tokio::task::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(run_worker(config, store, worker));
+    });
+    assert!(app.send(crate::bridge::UiCommand::ExportChat {
+        export_id: 7,
+        chat,
+        include_media: true,
+        path: target.clone(),
+    }));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut events = Vec::new();
+    let mut started = false;
+    let mut cancelled = false;
+    let mut logout_sent = false;
+    while tokio::time::Instant::now() < deadline {
+        app.drain_events(&mut events);
+        for event in events.drain(..) {
+            match event {
+                crate::bridge::BackendEvent::ExportProgress { export_id: 7, .. } => {
+                    if !logout_sent {
+                        started = true;
+                        assert!(app.send(crate::bridge::UiCommand::Logout));
+                        logout_sent = true;
+                    }
+                }
+                crate::bridge::BackendEvent::ExportFinished {
+                    export_id: 7,
+                    outcome: crate::domain::ExportOutcome::Cancelled,
+                    ..
+                } => cancelled = true,
+                _ => {}
+            }
+        }
+        if cancelled {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    assert!(started, "export never reported progress");
+    assert!(cancelled, "logout did not cancel the running export");
+    assert!(!target.exists());
+    assert!(app.send(crate::bridge::UiCommand::Shutdown));
+    handle.await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }

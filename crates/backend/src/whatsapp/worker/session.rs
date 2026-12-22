@@ -262,7 +262,16 @@ impl Worker {
         }
     }
 
+    fn cancel_exports(&self) {
+        let mut cancels = lock(&self.export_cancels);
+        for cancel in cancels.values() {
+            cancel.store(true, Ordering::Release);
+        }
+        cancels.clear();
+    }
+
     pub(super) async fn logged_out(&mut self) {
+        self.cancel_exports();
         let (next, effects) = step_worker(self.lifecycle, WorkerEvent::LoggedOut);
         self.lifecycle = next;
         for effect in effects {

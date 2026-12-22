@@ -310,9 +310,20 @@ impl Core {
     }
 
     pub fn wipe(&self) {
-        {
+        let wiped = {
             let _guard = lock(&self.writes);
-            self.checked(self.store.clear_account_data());
+            match self.store.clear_account_data() {
+                Ok(()) => true,
+                Err(error) => {
+                    self.storage_failures.fetch_add(1, Ordering::SeqCst);
+                    tracing::warn!(%error, "storage operation failed");
+                    self.error(None, "Couldn't erase local data. Try again.");
+                    false
+                }
+            }
+        };
+        if !wiped {
+            return;
         }
         if let Err(error) = std::fs::remove_dir_all(&self.media_dir)
             && error.kind() != std::io::ErrorKind::NotFound

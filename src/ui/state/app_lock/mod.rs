@@ -452,6 +452,28 @@ impl AppUiState {
         app_lock_lockout_remaining(until, now)
     }
 
+    pub fn prepare_logout(&mut self) {
+        let call = self
+            .calls
+            .active
+            .call()
+            .map(|call| call.local_video_state.is_sharing_screen());
+        if let Some(sharing) = call {
+            if sharing {
+                self.dispatch(UiCommand::StopCallScreenShare);
+            }
+            self.dispatch(UiCommand::HangUpCall);
+        }
+        if let Some(export_id) = self.export.active_export_id() {
+            self.dispatch(UiCommand::CancelExport { export_id });
+        }
+        if self.camera.is_open() {
+            self.close_camera_dialog();
+        }
+        self.release_photo_camera();
+        self.calls_step(CallEvent::ClearIncoming);
+    }
+
     pub fn app_lock_forgot_logout(&mut self) {
         if !matches!(self.app_lock.state, AppLockState::Locked) {
             return;
@@ -461,7 +483,7 @@ impl AppUiState {
         self.app_lock.error = None;
         self.app_lock.forgot_confirm = ConfirmPhase::Closed;
         self.app_lock.state = AppLockState::LoggingOut;
-        self.close_camera_if_locked();
+        self.prepare_logout();
         self.dispatch(UiCommand::Logout);
     }
 

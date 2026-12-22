@@ -50,9 +50,11 @@ impl AppUiState {
                 self.media.auto_retried_media.clear();
                 let changed = self.session_step(SessionEvent::LoggedOut);
                 let cleared_incoming = self.calls_step(CallEvent::ClearIncoming);
-                let locked = self.app_lock_step(AppLockEvent::LoggedOut {
-                    has_password: self.settings.app_lock_hash.is_some(),
-                });
+                let has_password = self.settings.app_lock_hash.is_some();
+                let locked = self.app_lock_step(AppLockEvent::LoggedOut { has_password });
+                if has_password && self.app_lock.state == AppLockState::Locked {
+                    self.app_lock.error = Some("Couldn't erase local data. Try again.".to_owned());
+                }
                 changed || cleared_incoming || locked
             }
             BackendEvent::ChatsLoaded { filter, chats } => {

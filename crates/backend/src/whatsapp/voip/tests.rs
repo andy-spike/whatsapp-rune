@@ -100,6 +100,18 @@ fn call_slot_transition_reserves_installs_and_finishes_only_matching_call() {
 }
 
 #[test]
+fn call_slot_shutdown_stops_active_and_releases_starting() {
+    let (state, effects) =
+        step_call_slot(CallSlotState::Active { seq: 3 }, CallSlotEvent::Shutdown);
+    assert_eq!(state, CallSlotState::Idle);
+    assert_eq!(effects, vec![CallSlotEffect::StopActive]);
+    let (state, effects) =
+        step_call_slot(CallSlotState::Starting { seq: 3 }, CallSlotEvent::Shutdown);
+    assert_eq!(state, CallSlotState::Idle);
+    assert!(effects.is_empty());
+}
+
+#[test]
 fn call_phase_transition_preserves_reconnecting_and_connected_clock() {
     let machine = CallPhaseMachine::new(CallPhaseUi::Dialing, None);
     let (machine, effects) = step_call_phase(

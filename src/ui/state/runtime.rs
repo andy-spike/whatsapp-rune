@@ -127,6 +127,7 @@ pub struct RuntimeState {
     pub dispatched_commands: Vec<UiCommand>,
     pub location_lookup: Option<std::sync::mpsc::Receiver<Result<Coordinates, String>>>,
     pub waker: Option<Waker>,
+    pub stop_photo_camera: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for RuntimeState {
@@ -139,6 +140,7 @@ impl Default for RuntimeState {
             dispatched_commands: Vec::new(),
             location_lookup: None,
             waker: None,
+            stop_photo_camera: None,
         }
     }
 }

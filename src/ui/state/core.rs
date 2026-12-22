@@ -76,6 +76,7 @@ impl AppUiState {
             bridge: old.runtime.bridge,
             dispatched_commands: old.runtime.dispatched_commands,
             waker: old.runtime.waker,
+            stop_photo_camera: old.runtime.stop_photo_camera,
             ..RuntimeState::default()
         };
         *self = Self {

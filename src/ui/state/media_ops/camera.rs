@@ -120,15 +120,33 @@ impl CameraState {
 
 impl AppUiState {
     pub fn camera_step(&mut self, event: CameraEvent) -> bool {
+        let release = matches!(&event, CameraEvent::Close | CameraEvent::Retake);
         let effect = self.camera.step(event);
-        self.apply_effect(effect)
+        let changed = self.apply_effect(effect);
+        if release {
+            self.release_photo_camera();
+        }
+        changed
+    }
+
+    pub fn call_blocks_photo_camera(&self) -> bool {
+        self.calls
+            .active
+            .call()
+            .is_some_and(crate::domain::ActiveCallState::blocks_camera)
+    }
+
+    pub fn release_photo_camera(&self) {
+        if let Some(stop) = &self.runtime.stop_photo_camera {
+            stop();
+        }
     }
 
     pub fn open_camera_dialog(&mut self) -> bool {
         let Some(chat) = self.chat.active_chat.id_cloned() else {
             return false;
         };
-        if self.calls.active.is_active() {
+        if self.call_blocks_photo_camera() {
             self.push_toast("End the call before using the camera", false);
             return false;
         }

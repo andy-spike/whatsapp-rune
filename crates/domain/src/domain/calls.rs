@@ -174,6 +174,20 @@ pub struct ActiveCallState {
     pub remote_screen_share: Option<CallScreenSharer>,
 }
 
+impl ActiveCallState {
+    pub fn blocks_camera(&self) -> bool {
+        matches!(
+            self.phase,
+            CallPhaseUi::Dialing
+                | CallPhaseUi::Ringing
+                | CallPhaseUi::Connecting
+                | CallPhaseUi::WaitingRoom
+                | CallPhaseUi::Connected
+                | CallPhaseUi::Reconnecting
+        )
+    }
+}
+
 pub fn parse_call_link_token(input: &str) -> Option<String> {
     let value = input.trim();
     if value.is_empty() {

@@ -199,6 +199,8 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     active_call::overlays(s, t, &mut layer);
     let mut toast_layer = Vec::new();
     menus::toast_overlay(s, t, &mut toast_layer);
+    let mut incoming_layer = Vec::new();
+    calls::incoming_call_alert_overlay(s, t, &mut incoming_layer);
 
     let mut host = col()
         .key(SHELL_HOST_KEY)
@@ -210,7 +212,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         host = host.child(scope_modals(overlay));
     }
 
-    col()
+    let mut root = col()
         .key("root")
         .w_full()
         .h_full()
@@ -218,8 +220,11 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         .fill(t.chat_bg)
         .instant_changes()
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
-        .child(host)
-        .children(toast_layer)
+        .child(host);
+    for overlay in incoming_layer {
+        root = root.child(scope_modals(overlay));
+    }
+    root.children(toast_layer)
 }
 
 fn scope_modals(el: El) -> El {

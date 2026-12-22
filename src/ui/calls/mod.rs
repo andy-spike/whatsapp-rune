@@ -20,7 +20,7 @@ use helpers::*;
 
 pub(crate) use helpers::format_call_notification;
 pub use detail::call_detail_view;
-pub use overlays::incoming_call_overlay;
+pub use overlays::{incoming_call_alert_overlay, incoming_call_overlay};
 pub use sidebar::calls_sidebar_view;
 
 static CALLS_ICON: Icon = Icon {

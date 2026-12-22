@@ -99,3 +99,43 @@ fn stop_before_any_frame_is_idempotent() {
     camera.stop();
     assert!(camera.latest().is_none());
 }
+
+
+#[test]
+fn call_phases_block_photo_camera_until_the_call_ends() {
+    use crate::domain::{ActiveCallState, CallPhaseUi};
+    let base = ActiveCallState {
+        call_id: "call-1".into(),
+        peer_chat: None,
+        title: "Ada".into(),
+        is_group: false,
+        is_video: true,
+        phase: CallPhaseUi::Connected,
+        connected_at: Some(1),
+        muted: false,
+        speaker_muted: false,
+        participants: Vec::new(),
+        hand_raised: false,
+        waiting_room: None,
+        call_link_url: None,
+        video: crate::domain::CallVideoState::default(),
+        video_prompt: 0,
+        local_video_state: crate::domain::CallLocalVideoState::default(),
+        remote_screen_share: None,
+    };
+    for (phase, blocks) in [
+        (CallPhaseUi::Dialing, true),
+        (CallPhaseUi::Ringing, true),
+        (CallPhaseUi::Connecting, true),
+        (CallPhaseUi::WaitingRoom, true),
+        (CallPhaseUi::Connected, true),
+        (CallPhaseUi::Reconnecting, true),
+        (CallPhaseUi::Ended, false),
+    ] {
+        let call = ActiveCallState {
+            phase,
+            ..base.clone()
+        };
+        assert_eq!(call.blocks_camera(), blocks, "{phase:?}");
+    }
+}

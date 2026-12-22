@@ -48,6 +48,9 @@ pub(super) fn confirm_clear_calls_overlay(s: &AppUiState, t: &WhatsAppTheme, lay
 
 pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     confirm_clear_calls_overlay(s, t, layer);
+}
+
+pub fn incoming_call_alert_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     let Some(alert) = s.calls.incoming.alert() else {
         return;
     };

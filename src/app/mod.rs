@@ -65,6 +65,8 @@ pub fn start(handle: AppHandle<AppUiState>) {
         Some((tray, rx)) => (Some(tray), Some(rx)),
         None => (None, None),
     };
+    let photo_camera = Arc::new(Mutex::new(None));
+    let shared_photo_camera = photo_camera.clone();
     let mut playback = AudioPlayback::new();
     playback.set_waker(wake.clone());
     let mut preview = AudioPlayback::new();
@@ -92,7 +94,7 @@ pub fn start(handle: AppHandle<AppUiState>) {
             preview_playing: false,
             audio_speed: 1.0,
             recorder: VoiceRecorder::new(media_cache_dir.clone()),
-            photo_camera: None,
+            photo_camera,
             camera_frame_seq: 0,
             media_cache_dir,
             wake: wake.clone(),
@@ -118,6 +120,10 @@ pub fn start(handle: AppHandle<AppUiState>) {
         s.media.video_waker = Some(video_wake.clone());
         s.media.video_playback.set_waker(video_wake.clone());
         s.runtime.waker = Some(wake.clone());
+        let stop_camera = shared_photo_camera.clone();
+        s.runtime.stop_photo_camera = Some(Arc::new(move || {
+            camera::stop_shared_photo_camera(&stop_camera);
+        }));
         if let Some(app_bridge) = app_bridge {
             s.runtime.bridge = Some(app_bridge);
             s.dispatch(UiCommand::Connect);

@@ -80,29 +80,29 @@ fn tile_for_sharer<'a>(
 
 fn peer_avatar(_t: &WhatsAppTheme, title: &str, caption: &str, fullscreen: bool) -> El {
     let side = if fullscreen { 88.0 } else { 64.0 };
-    col()
-        .center()
-        .gap(10.0)
-        .child(
-            el().size(side, side)
-                .radius(side / 2.0)
-                .center()
-                .fill(Color::WHITE.alpha(0.16))
-                .child(
-                    text(initials_of(title))
-                        .font(if fullscreen {
-                            typo::DISPLAY
-                        } else {
-                            typo::HEADING
-                        })
-                        .color(Color::WHITE),
-                ),
-        )
-        .child(
+    let mut avatar = col().center().gap(10.0).child(
+        el().size(side, side)
+            .radius(side / 2.0)
+            .center()
+            .fill(Color::WHITE.alpha(0.16))
+            .child(
+                text(initials_of(title))
+                    .font(if fullscreen {
+                        typo::DISPLAY
+                    } else {
+                        typo::HEADING
+                    })
+                    .color(Color::WHITE),
+            ),
+    );
+    if !caption.is_empty() {
+        avatar = avatar.child(
             text(caption.to_owned())
                 .font(typo::CAPTION)
                 .color(Color::WHITE.alpha(0.78)),
-        )
+        );
+    }
+    avatar
 }
 
 fn self_preview(
@@ -210,7 +210,7 @@ fn build_stage(
     } else {
         stage = stage.child(peer_avatar(t, title, "Camera off", fullscreen));
     }
-    if local_video_visible(call) {
+    if call.remote_screen_share.is_none() && local_video_visible(call) {
         stage = stage.child(self_preview(s, call, fullscreen));
     }
     let local_failed = matches!(call.video, CallVideoState::Failed(_));
@@ -233,19 +233,16 @@ fn build_stage(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn video_tile(
-    s: &AppUiState,
+fn tile_view(
     t: &WhatsAppTheme,
+    title: &str,
     participant: Option<&ActiveCallParticipant>,
-    fallback_title: &str,
-    image: Option<&CallVideoTile>,
+    image: Option<&rune::Image>,
     small: bool,
     fullscreen: bool,
+    empty_caption: &str,
     key: String,
 ) -> El {
-    let title = participant
-        .map(|participant| active_call_participant_name(s, participant))
-        .unwrap_or_else(|| fallback_title.to_owned());
     let mut tile = el()
         .key(key)
         .grow(1.0)
@@ -262,10 +259,11 @@ fn video_tile(
             el().absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
-                .pixels_fit(image.image.pixels(), SurfaceFit::Fit),
+                .pixels_fit(image.pixels(), SurfaceFit::Fit),
         );
     } else {
-        tile = tile.child(peer_avatar(t, &title, "Camera off", fullscreen && !small));
+        let caption = if small { "" } else { empty_caption };
+        tile = tile.child(peer_avatar(t, title, caption, fullscreen && !small));
     }
     let mut label = row()
         .key("tile-label")
@@ -276,7 +274,7 @@ fn video_tile(
         .radius(6.0)
         .fill(Color::BLACK.alpha(0.66))
         .child(
-            text(title)
+            text(title.to_owned())
                 .font(if small { typo::META } else { typo::CAPTION_STRONG })
                 .color(Color::WHITE)
                 .grow(1.0)
@@ -301,6 +299,60 @@ fn video_tile(
         }
     }
     tile.child(label)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn video_tile(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    participant: Option<&ActiveCallParticipant>,
+    fallback_title: &str,
+    image: Option<&CallVideoTile>,
+    small: bool,
+    fullscreen: bool,
+    key: String,
+) -> El {
+    let title = participant
+        .map(|participant| active_call_participant_name(s, participant))
+        .unwrap_or_else(|| fallback_title.to_owned());
+    tile_view(
+        t,
+        &title,
+        participant,
+        image.map(|tile| &tile.image),
+        small,
+        fullscreen,
+        "Camera off",
+        key,
+    )
+}
+
+fn self_grid_tile(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    call: &ActiveCallState,
+    small: bool,
+    fullscreen: bool,
+    key: String,
+) -> El {
+    let participant = call.participants.iter().find(|entry| is_own(s, entry));
+    let title = participant
+        .map(|participant| active_call_participant_name(s, participant))
+        .unwrap_or_else(|| "You".to_owned());
+    tile_view(
+        t,
+        &title,
+        participant,
+        s.calls.video_local.as_ref(),
+        small,
+        fullscreen,
+        "Camera off",
+        key,
+    )
+}
+
+fn grid_spacer() -> El {
+    el().grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0)
 }
 
 fn group_grid(
@@ -328,6 +380,7 @@ fn group_grid(
     } else {
         container = container.h(240.0);
     }
+    let own_visible = local_video_visible(call);
     if remote.is_empty() {
         let mut stage = el()
             .w_full()
@@ -339,6 +392,9 @@ fn group_grid(
             .fill(Color::BLACK);
         stage = stage.child(peer_avatar(t, &call.title, "Waiting for participants…", fullscreen));
         container = container.child(stage);
+        if own_visible {
+            container = container.child(self_preview(s, call, fullscreen));
+        }
     } else if remote.len() == 1 {
         let participant = remote[0];
         let tile = video_tile(
@@ -352,55 +408,44 @@ fn group_grid(
             format!("call-video-tile-{}", participant.user_id),
         );
         container = container.child(tile);
-    } else if remote.len() == 2 {
-        let mut line = row().w_full().gap(6.0).grow(1.0).min_h(0.0);
-        for participant in &remote {
-            line = line.child(video_tile(
-                s,
-                t,
-                Some(participant),
-                &call.title,
-                tile_for_participant(s, participant),
-                false,
-                fullscreen,
-                format!("call-video-tile-{}", participant.user_id),
-            ));
+        if own_visible {
+            container = container.child(self_preview(s, call, fullscreen));
         }
-        container = container.child(line);
     } else {
+        let total = remote.len() + usize::from(own_visible);
         let mut layout = col().w_full().gap(6.0).grow(1.0).min_h(0.0);
-        for chunk in remote.chunks(2) {
+        for start in (0..total).step_by(2) {
             let mut line = row().w_full().gap(6.0).grow(1.0).min_h(0.0);
-            for participant in chunk {
-                line = line.child(video_tile(
-                    s,
-                    t,
-                    Some(participant),
-                    &call.title,
-                    tile_for_participant(s, participant),
-                    false,
-                    fullscreen,
-                    format!("call-video-tile-{}", participant.user_id),
-                ));
+            let end = (start + 2).min(total);
+            for slot in start..end {
+                if let Some(participant) = remote.get(slot) {
+                    line = line.child(video_tile(
+                        s,
+                        t,
+                        Some(participant),
+                        &call.title,
+                        tile_for_participant(s, participant),
+                        false,
+                        fullscreen,
+                        format!("call-video-tile-{}", participant.user_id),
+                    ));
+                } else {
+                    line = line.child(self_grid_tile(
+                        s,
+                        t,
+                        call,
+                        false,
+                        fullscreen,
+                        "call-video-tile-self".into(),
+                    ));
+                }
             }
-            if chunk.len() == 1 {
-                line = line.child(
-                    el()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .h_full()
-                        .min_h(0.0)
-                        .radius(10.0)
-                        .fill(Color::BLACK.alpha(0.12)),
-                );
+            if end - start == 1 {
+                line = line.child(grid_spacer());
             }
             layout = layout.child(line);
         }
         container = container.child(layout);
-    }
-    if local_video_visible(call) {
-        container = container.child(self_preview(s, call, fullscreen));
     }
     container
 }
@@ -446,9 +491,6 @@ fn group_screen_stage(
     } else {
         screen_stage = screen_stage.child(peer_avatar(t, &screen_name, "Starting screen…", fullscreen));
     }
-    if local_video_visible(call) {
-        screen_stage = screen_stage.child(self_preview(s, call, fullscreen));
-    }
     body = body.child(screen_stage);
     let others: Vec<&ActiveCallParticipant> = call
         .participants
@@ -464,8 +506,19 @@ fn group_screen_stage(
         })
         .take(MAX_GROUP_TILES)
         .collect();
-    if !others.is_empty() {
+    let own_visible = local_video_visible(call);
+    if !others.is_empty() || own_visible {
         let mut row = row().key("call-screen-others").w_full().gap(6.0).h(68.0);
+        if own_visible {
+            row = row.child(self_grid_tile(
+                s,
+                t,
+                call,
+                true,
+                false,
+                "call-screen-self".into(),
+            ));
+        }
         for entry in others {
             let key = format!("call-screen-other-{}", entry.user_id);
             row = row.child(video_tile(
@@ -482,6 +535,31 @@ fn group_screen_stage(
         body = body.child(row);
     }
     body
+}
+
+fn screen_self_row(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState) -> Option<El> {
+    if call.remote_screen_share.is_none() || !local_video_visible(call) {
+        return None;
+    }
+    Some(
+        row().key("call-screen-self-row")
+            .w_full()
+            .h(68.0)
+            .gap(6.0)
+            .justify_end()
+            .child(
+                el().w(120.0)
+                    .h_full()
+                    .child(self_grid_tile(
+                        s,
+                        t,
+                        call,
+                        true,
+                        false,
+                        "call-screen-self".into(),
+                    )),
+            ),
+    )
 }
 
 fn group_stage(
@@ -509,7 +587,11 @@ pub(super) fn remote_stage(
     if let Some(sharer) = &call.remote_screen_share {
         wrapper = wrapper.child(screen_caption(s, t, sharer));
     }
-    wrapper.child(build_stage(s, t, call, title, false))
+    let mut wrapper = wrapper.child(build_stage(s, t, call, title, false));
+    if let Some(row) = screen_self_row(s, t, call) {
+        wrapper = wrapper.child(row);
+    }
+    wrapper
 }
 
 pub(super) fn fullscreen_stage(
@@ -530,7 +612,11 @@ pub(super) fn fullscreen_stage(
     if let Some(sharer) = &call.remote_screen_share {
         wrapper = wrapper.child(screen_caption(s, t, sharer));
     }
-    wrapper.child(build_stage(s, t, call, title, true))
+    let mut wrapper = wrapper.child(build_stage(s, t, call, title, true));
+    if let Some(row) = screen_self_row(s, t, call) {
+        wrapper = wrapper.child(row);
+    }
+    wrapper
 }
 
 pub(super) fn upgrade_prompt(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState) -> Option<El> {

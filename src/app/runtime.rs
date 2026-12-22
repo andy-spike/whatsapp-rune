@@ -14,7 +14,7 @@ pub struct DesktopRuntime {
     pub(super) preview_playing: bool,
     pub(super) audio_speed: f32,
     pub(super) recorder: VoiceRecorder,
-    pub(super) photo_camera: Option<crate::media::PhotoCamera>,
+    pub(super) photo_camera: Arc<Mutex<Option<crate::media::PhotoCamera>>>,
     pub(super) camera_frame_seq: u64,
     pub(super) media_cache_dir: PathBuf,
     pub(super) wake: rune::Waker,

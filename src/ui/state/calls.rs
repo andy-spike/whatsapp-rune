@@ -668,6 +668,18 @@ impl CallsState {
 
 impl AppUiState {
     pub fn calls_step(&mut self, event: CallEvent) -> bool {
+        let closes_camera = matches!(
+            &event,
+            CallEvent::AcceptIncoming
+                | CallEvent::AcceptIncomingVideo { .. }
+                | CallEvent::AcceptCallVideo
+                | CallEvent::StartCallVideo
+                | CallEvent::StartScreenShare
+                | CallEvent::JoinPreviewedCallLink
+        );
+        if closes_camera && self.camera.is_open() {
+            self.close_camera_dialog();
+        }
         let effect = self.calls.step(event);
         self.apply_effect(effect)
     }

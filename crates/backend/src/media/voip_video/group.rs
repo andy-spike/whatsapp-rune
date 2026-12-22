@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -56,19 +56,43 @@ struct GroupState {
 
 struct GroupShared {
     state: Mutex<GroupState>,
+    expiry: Condvar,
     requester: Mutex<KeyframeRequesterSlot>,
     waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     stale: Duration,
 }
 
 struct Maintenance {
+    shared: Arc<GroupShared>,
     stop: Arc<AtomicBool>,
     thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Maintenance {
+    fn ensure_running(&self) {
+        let mut slot = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if slot.as_ref().is_some_and(|handle| !handle.is_finished()) {
+            return;
+        }
+        if let Some(previous) = slot.take() {
+            let _ = previous.join();
+        }
+        let shared = self.shared.clone();
+        let stop = self.stop.clone();
+        *slot = std::thread::Builder::new()
+            .name("voip-group-video-expire".into())
+            .spawn(move || expire_loop(&shared, &stop))
+            .ok();
+    }
 }
 
 impl Drop for Maintenance {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.shared.expiry.notify_all();
         if let Some(thread) = self
             .thread
             .lock()
@@ -80,10 +104,59 @@ impl Drop for Maintenance {
     }
 }
 
+fn expire_loop(shared: &GroupShared, stop: &AtomicBool) {
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut state = shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.decoders.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut expired = Vec::new();
+        let mut next: Option<Instant> = None;
+        for (key, decoder) in &state.decoders {
+            let deadline = decoder.last_frame + shared.stale;
+            if deadline <= now {
+                expired.push(key.clone());
+            } else {
+                next = Some(next.map_or(deadline, |current| current.min(deadline)));
+            }
+        }
+        if !expired.is_empty() {
+            for key in expired {
+                if let Some(decoder) = state.decoders.remove(&key) {
+                    decoder.session.stop();
+                }
+            }
+            drop(state);
+            wake(shared);
+            continue;
+        }
+        let Some(deadline) = next else {
+            return;
+        };
+        let wait = deadline.saturating_duration_since(now);
+        let (guard, timeout) = shared
+            .expiry
+            .wait_timeout(state, wait)
+            .unwrap_or_else(|error| error.into_inner());
+        state = guard;
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let _ = timeout;
+    }
+}
+
 #[derive(Clone)]
 pub struct GroupPeerVideo {
     shared: Arc<GroupShared>,
-    _maintenance: Arc<Maintenance>,
+    maintenance: Arc<Maintenance>,
 }
 
 impl GroupPeerVideo {
@@ -99,36 +172,19 @@ impl GroupPeerVideo {
                 active_participants: None,
                 next_id: 1,
             }),
+            expiry: Condvar::new(),
             requester: Mutex::new(Arc::new(Mutex::new(None))),
             waker: Mutex::new(None),
             stale,
         });
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = {
-            let shared = shared.clone();
-            let stop = stop.clone();
-            std::thread::Builder::new()
-                .name("voip-group-video-expire".into())
-                .spawn(move || {
-                    while !stop.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_millis(50));
-                        if stop.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        let expired = expire_stale(&shared);
-                        if expired {
-                            wake(&shared);
-                        }
-                    }
-                })
-                .ok()
-        };
+        let maintenance = Arc::new(Maintenance {
+            shared: shared.clone(),
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: Mutex::new(None),
+        });
         Self {
             shared,
-            _maintenance: Arc::new(Maintenance {
-                stop,
-                thread: Mutex::new(thread),
-            }),
+            maintenance,
         }
     }
 
@@ -154,6 +210,7 @@ impl GroupPeerVideo {
         state.screen_sharer = None;
         state.active_participants = None;
         drop(state);
+        self.shared.expiry.notify_all();
         wake(&self.shared);
     }
 
@@ -169,6 +226,7 @@ impl GroupPeerVideo {
         state.screen_sharer = None;
         state.active_participants = None;
         drop(state);
+        self.shared.expiry.notify_all();
         wake(&self.shared);
     }
 
@@ -228,6 +286,7 @@ impl GroupPeerVideo {
             any
         };
         if changed {
+            self.shared.expiry.notify_all();
             request_keyframe(&self.shared);
             wake(&self.shared);
         }
@@ -257,6 +316,7 @@ impl GroupPeerVideo {
             any
         };
         if changed {
+            self.shared.expiry.notify_all();
             wake(&self.shared);
         }
     }
@@ -275,6 +335,7 @@ impl GroupPeerVideo {
             .as_ref()
             .map(|device| format!("{sender}#{device}"))
             .unwrap_or_else(|| sender.clone());
+        let mut inserted = false;
         let mut state = self
             .shared
             .state
@@ -353,6 +414,7 @@ impl GroupPeerVideo {
                     last_frame: Instant::now(),
                 },
             );
+            inserted = true;
             request_keyframe(&self.shared);
         }
         let Some(decoder) = state.decoders.get_mut(&key) else {
@@ -368,30 +430,13 @@ impl GroupPeerVideo {
             keyframe,
         );
         drop(state);
+        if inserted {
+            self.shared.expiry.notify_all();
+            self.maintenance.ensure_running();
+        }
         wake(&self.shared);
         true
     }
-}
-
-fn expire_stale(shared: &GroupShared) -> bool {
-    let mut state = shared
-        .state
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let now = Instant::now();
-    let remove: Vec<String> = state
-        .decoders
-        .iter()
-        .filter(|(_, decoder)| now.saturating_duration_since(decoder.last_frame) > shared.stale)
-        .map(|(key, _)| key.clone())
-        .collect();
-    let any = !remove.is_empty();
-    for key in remove {
-        if let Some(decoder) = state.decoders.remove(&key) {
-            decoder.session.stop();
-        }
-    }
-    any
 }
 
 fn wake(shared: &GroupShared) {

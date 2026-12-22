@@ -399,3 +399,37 @@ fn group_four_stream_decode_keeps_all_tiles_and_measures_cpu() {
         cpu_percent
     );
 }
+
+fn group_expire_thread_count() -> usize {
+    let Ok(entries) = std::fs::read_dir("/proc/self/task") else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            std::fs::read_to_string(entry.path().join("comm"))
+                .is_ok_and(|name| name.trim().starts_with("voip-group"))
+        })
+        .count()
+}
+
+#[test]
+fn group_expire_thread_exists_only_while_decoders_are_active() {
+    let _video_test_lock = video_test_lock();
+    let Some(stream) = synthetic_stream("blue", 320, 180, 3) else {
+        return;
+    };
+    let before = group_expire_thread_count();
+    let group = GroupPeerVideo::with_stale_for_test(Duration::from_millis(120));
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(group_expire_thread_count(), before);
+    let sender = sender_jid("100000000000015");
+    group.route(frame_for(&sender, &stream[0], true, 0));
+    assert!(wait_for(Duration::from_secs(1), || {
+        group_expire_thread_count() > before
+    }));
+    drop(group);
+    assert!(wait_for(Duration::from_secs(1), || {
+        group_expire_thread_count() == before
+    }));
+}

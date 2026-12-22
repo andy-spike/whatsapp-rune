@@ -1,3 +1,4 @@
+mod emoji;
 mod icons;
 mod inline;
 mod mentions;
@@ -5,6 +6,7 @@ mod phone;
 mod render;
 mod time;
 
+pub use emoji::is_big_emoji;
 pub use icons::{
     ARCHIVE_ICON, ATTACH_ICON, BACK_ICON, BELL_ICON, DOCUMENT_ICON, DOWNLOAD_ICON, EDIT_ICON,
     EMOJI_ICON, EXPAND_ICON, FORWARD_ICON, IMAGE_ICON, INFO_ICON, MUSIC_ICON, PAUSE_ICON,

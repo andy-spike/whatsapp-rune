@@ -1,4 +1,4 @@
-use rune::{El, icon, row, text};
+use rune::{Color, El, icon, oklch, row, text};
 use rune_kit::glyphs;
 
 use crate::bridge::UiCommand;
@@ -10,21 +10,36 @@ use crate::ui::typo;
 
 use super::{META, REPLY_ICON};
 
-pub(super) fn footer(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem) -> El {
-    let mut f = row().gap(3.0).center_y().h(15.0);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FooterTone {
+    Bubble,
+    OnMedia,
+    Floating,
+}
+
+pub(super) fn footer(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    msg: &MessageItem,
+    tone: FooterTone,
+) -> El {
+    let ink = match tone {
+        FooterTone::Bubble | FooterTone::Floating => t.bubble_meta,
+        FooterTone::OnMedia => Color::WHITE,
+    };
+    let mut f = row().gap(4.0).center_y().h(16.0);
     if msg.edited && !msg.deleted {
         f = f.child(
             text("edited")
                 .font(META.italic())
-                .color(t.bubble_meta)
-                .mr(2.0),
+                .color(ink),
         );
     }
     if msg.starred {
-        f = f.child(icon(&glyphs::STAR_FILLED, 11.0).color(t.bubble_meta));
+        f = f.child(icon(&glyphs::STAR_FILLED, 11.0).color(ink));
     }
     if msg.kept {
-        f = f.child(text("kept").font(META.italic()).color(t.bubble_meta));
+        f = f.child(text("kept").font(META.italic()).color(ink));
     }
     let count = s.comment_count(&msg.chat_id, &msg.id);
     let announcement = s.is_announcement_chat(&msg.chat_id);
@@ -44,7 +59,7 @@ pub(super) fn footer(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem) -> El
                 .gap(3.0)
                 .center_y()
                 .radius(7.5)
-                .fill(t.bubble_meta.alpha(0.12))
+                .fill(ink.alpha(0.12))
                 .hover(t.row_selected)
                 .press(t.tok.press)
                 .role("button")
@@ -62,25 +77,46 @@ pub(super) fn footer(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem) -> El
     f = f.child(
         text(format_time(msg.timestamp))
             .font(META)
-            .color(t.bubble_meta),
+            .color(ink),
     );
     if msg.outgoing && !msg.deleted && !matches!(msg.kind, MessageKind::Call { .. }) {
-        f = f.child(receipt(t, msg));
+        f = f.child(receipt(t, msg, tone, ink));
     }
-    f
+    match tone {
+        FooterTone::Bubble => f,
+        FooterTone::OnMedia => f
+            .h(20.0)
+            .px(7.0)
+            .radius(10.0)
+            .fill(Color::BLACK.alpha(0.55)),
+        FooterTone::Floating => f
+            .h(20.0)
+            .px(7.0)
+            .radius(10.0)
+            .fill(if msg.outgoing {
+                t.bubble_outgoing
+            } else {
+                t.bubble_incoming
+            }),
+    }
 }
 
-fn receipt(t: &WhatsAppTheme, msg: &MessageItem) -> El {
+fn receipt(t: &WhatsAppTheme, msg: &MessageItem, tone: FooterTone, ink: Color) -> El {
     match msg.receipt {
         ReceiptState::Pending => icon(&glyphs::CLOCK, 12.0)
-            .color(t.bubble_meta)
+            .color(ink)
             .key(format!("receipt/{}", msg.id))
             .label("Pending"),
-        ReceiptState::Sent => icon(&TICK_SINGLE, 16.0).color(t.bubble_meta).label("Sent"),
+        ReceiptState::Sent => icon(&TICK_SINGLE, 16.0).color(ink).label("Sent"),
         ReceiptState::Delivered => icon(&TICK_DOUBLE, 16.0)
-            .color(t.bubble_meta)
+            .color(ink)
             .label("Delivered"),
-        ReceiptState::Read => icon(&TICK_DOUBLE, 16.0).color(t.read_tick).label("Read"),
+        ReceiptState::Read => icon(&TICK_DOUBLE, 16.0)
+            .color(if tone == FooterTone::OnMedia {
+                oklch(0.80, 0.12, 232.0)
+            } else {
+                t.read_tick
+            }).label("Read"),
         ReceiptState::Failed => {
             let chat = msg.chat_id.clone();
             let message_id = msg.id.clone();
@@ -89,6 +125,7 @@ fn receipt(t: &WhatsAppTheme, msg: &MessageItem) -> El {
                 .gap(3.0)
                 .center_y()
                 .px(4.0)
+                .mr(-4.0)
                 .radius(4.0)
                 .hover(t.danger.alpha(0.12))
                 .role("button")

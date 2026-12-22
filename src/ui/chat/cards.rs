@@ -1,4 +1,4 @@
-use rune::{Cursor, El, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, SurfaceFit, Tx, col, el, icon, row, text};
 
 use crate::bridge::UiCommand;
 use crate::domain::{
@@ -14,6 +14,30 @@ use crate::ui::widgets::identity_color;
 
 use super::timeline::jump_to_message;
 use super::{META, SENDER};
+
+const CARD_RADIUS: f32 = 8.0;
+
+fn quote_color(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    chat_id: &ChatId,
+    quote: &QuotedMessage,
+) -> Color {
+    match s.message(chat_id, &quote.message_id) {
+        Some(original) if original.outgoing => t.accent_ink,
+        Some(original) => identity_color(t, original.sender_id.as_str()),
+        None if quote.sender_name == "You" => t.accent_ink,
+        None => s
+            .contacts
+            .items
+            .values()
+            .find(|contact| contact.display_name() == quote.sender_name)
+            .map_or_else(
+                || identity_color(t, &quote.sender_name),
+                |contact| identity_color(t, contact.id.as_str()),
+            ),
+    }
+}
 
 fn link_domain(url: &str) -> String {
     let without = url.split_once("://").map_or(url, |(_, rest)| rest);
@@ -32,7 +56,6 @@ pub(super) fn link_preview_card(
     msg: &MessageItem,
     preview: &LinkPreview,
     scale: f32,
-    width: f32,
 ) -> El {
     let target = preview
         .canonical_url
@@ -81,14 +104,13 @@ pub(super) fn link_preview_card(
     }
     let mut card = row()
         .key(format!("link-preview/{}", msg.id))
-        .w(width)
+        .w_full()
         .gap(10.0)
         .center_y()
         .px(10.0)
         .py(8.0)
-        .radius(8.0)
-        .fill(t.text.alpha(if t.dark { 0.06 } else { 0.04 }))
-        .border(1.0, t.bubble_border)
+        .radius(CARD_RADIUS)
+        .fill(t.text.alpha(0.06))
         .role("link")
         .label(format!("Open link {target}"))
         .focusable(true)
@@ -118,7 +140,7 @@ pub(super) fn quote_card(
     quote: &QuotedMessage,
     scale: f32,
 ) -> El {
-    let bar_color = identity_color(t, &quote.sender_name);
+    let bar_color = quote_color(s, t, chat_id, quote);
     let chat = chat_id.clone();
     let target = quote.message_id.clone();
     let thumbnail = quote
@@ -129,9 +151,10 @@ pub(super) fn quote_card(
         .filter(|image| image.size().is_some());
     let mut card = row()
         .key(format!("quote/{msg_id}"))
+        .w_full()
         .min_w(0.0)
-        .corners([6.0; 4])
-        .clip_rounded(6.0)
+        .corners([CARD_RADIUS; 4])
+        .clip_rounded(CARD_RADIUS)
         .fill(t.text.alpha(0.06))
         .hover(t.text.alpha(0.09))
         .press(t.text.alpha(0.12))
@@ -146,9 +169,9 @@ pub(super) fn quote_card(
             col()
                 .shrink()
                 .min_w(0.0)
-                .px(8.0)
-                .py(5.0)
-                .gap(1.0)
+                .px(9.0)
+                .py(6.0)
+                .gap(2.0)
                 .child(
                     text(phone_display(&quote.sender_name))
                         .font(SENDER)
@@ -182,7 +205,7 @@ pub(super) fn quote_card(
     card
 }
 
-pub(crate) fn call_card(msg: &MessageItem, t: &WhatsAppTheme, max_w: f32) -> El {
+pub(crate) fn call_card(msg: &MessageItem, t: &WhatsAppTheme, max_w: f32, footer: El) -> El {
     let MessageKind::Call {
         is_video,
         is_group,
@@ -264,9 +287,7 @@ pub(crate) fn call_card(msg: &MessageItem, t: &WhatsAppTheme, max_w: f32) -> El 
         .max_w(max_w.min(310.0))
         .gap(10.0)
         .center_y()
-        .px(4.0)
-        .py(3.0)
-        .radius(8.0)
+        .radius(CARD_RADIUS)
         .role("button")
         .label(format!("{title} — {subtitle}"))
         .focusable(true)
@@ -303,10 +324,20 @@ pub(crate) fn call_card(msg: &MessageItem, t: &WhatsAppTheme, max_w: f32) -> El 
                         .truncate(),
                 )
                 .child(
-                    text(subtitle)
-                        .font(typo::CAPTION)
-                        .color(t.text_secondary)
-                        .truncate(),
+                    row()
+                        .w_full()
+                        .gap(10.0)
+                        .items_end()
+                        .child(
+                            text(subtitle)
+                                .font(typo::CAPTION)
+                                .color(t.text_secondary)
+                                .truncate()
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0),
+                        )
+                        .child(footer),
                 ),
         )
 }

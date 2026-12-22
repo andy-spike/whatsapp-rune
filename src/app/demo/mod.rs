@@ -1,4 +1,5 @@
 mod app_lock;
+mod bubbles;
 mod builders;
 mod calls_favorites;
 mod channels_calls;
@@ -16,6 +17,7 @@ mod track_h;
 mod workspace;
 
 use app_lock::*;
+use bubbles::*;
 use builders::*;
 use calls_favorites::*;
 use channels_calls::*;
@@ -89,6 +91,10 @@ pub const SCENES: &[Scene] = &[
     ("quiz-voted-light", quiz_voted_light),
     ("pinned-messages-dark", pinned_messages_dark),
     ("pinned-messages-light", pinned_messages_light),
+    ("bubbles-group-dark", bubbles_group_dark),
+    ("bubbles-group-light", bubbles_group_light),
+    ("bubbles-direct-dark", bubbles_direct_dark),
+    ("bubbles-direct-light", bubbles_direct_light),
     ("unsupported-message-dark", unsupported_message_dark),
     ("unsupported-message-light", unsupported_message_light),
     ("privacy-exceptions", privacy_exceptions_dark),

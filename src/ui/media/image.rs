@@ -48,8 +48,7 @@ pub(super) fn view_once_card(msg: &MessageItem, t: &WhatsAppTheme, card_w: f32) 
         .center_y()
         .padding(9.0)
         .radius(FRAME_RADIUS)
-        .fill(t.text.alpha(if t.dark { 0.07 } else { 0.05 }))
-        .border(1.0, t.bubble_border)
+        .fill(t.text.alpha(0.06))
         .child(
             el().size(38.0, 38.0)
                 .radius(19.0)
@@ -319,8 +318,9 @@ pub(crate) fn album_tile(
     s: &AppUiState,
     t: &WhatsAppTheme,
     scale: f32,
-    size: f32,
+    (width, height): (f32, f32),
 ) -> El {
+    let size = width.max(height);
     if let MessageKind::Video {
         media,
         caption,
@@ -335,7 +335,7 @@ pub(crate) fn album_tile(
             .and_then(|p| load_image_scaled(s, p, size, scale));
         let mut tile = el()
             .key(format!("album-video/{}", msg.id))
-            .size(size, size)
+            .size(width, height)
             .radius(FRAME_RADIUS)
             .clip_rounded(FRAME_RADIUS)
             .center()
@@ -416,14 +416,14 @@ pub(crate) fn album_tile(
         return tile;
     }
     let MessageKind::Image { media, caption } = &msg.kind else {
-        return el().size(size, size);
+        return el().size(width, height);
     };
     let ready = ready_path(s, media).cloned();
     let source = ready.as_ref().or(media.thumbnail_path.as_ref());
     let image = source.and_then(|p| load_image_scaled(s, p, size, scale));
     let mut tile = el()
         .key(format!("album-photo/{}", msg.id))
-        .size(size, size)
+        .size(width, height)
         .radius(FRAME_RADIUS)
         .clip_rounded(FRAME_RADIUS)
         .center()
@@ -514,7 +514,7 @@ pub(super) fn image_frame(
     } else {
         SurfaceFit::Fit
     };
-    let size = fit_box(natural, (max_w, IMAGE_MAX.1), (140.0f32.min(max_w), 96.0));
+    let size = fit_box(natural, (max_w, IMAGE_MAX.1), (IMAGE_MIN.0.min(max_w), IMAGE_MIN.1));
     let mut tile = frame(t, format!("media/{}", msg.id), size);
     let overlay = status_overlay(s, msg, t, media, image.is_some(), false);
     match &image {

@@ -251,8 +251,25 @@ pub(crate) fn icon_disc(
 }
 
 pub(crate) fn formatted_body(t: &WhatsAppTheme, body: &str, mentions: &[MentionLabel]) -> El {
-    render_formatted_text(body, t.text, t.link, t.text.alpha(0.09), mentions, t.link)
-        .selection_color(t.selection)
+    formatted_body_trailing(t, body, mentions, None)
+}
+
+pub(crate) fn formatted_body_trailing(
+    t: &WhatsAppTheme,
+    body: &str,
+    mentions: &[MentionLabel],
+    trailing: Option<El>,
+) -> El {
+    render_formatted_text(
+        body,
+        t.text,
+        t.link,
+        t.text.alpha(0.09),
+        mentions,
+        t.link,
+        trailing,
+    )
+    .selection_color(t.selection)
 }
 
 pub(crate) fn mention_labels(s: &AppUiState, msg: &MessageItem) -> Vec<MentionLabel> {

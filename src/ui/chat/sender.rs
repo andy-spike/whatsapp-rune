@@ -76,7 +76,7 @@ pub(super) fn sender_header(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem
             text(name).key(key).font(SENDER).color(color).truncate()
         }
         SenderLabel::Unsaved { push_name, phone } => {
-            let mut header = row().key(key).w_full().gap(12.0).center_y().child(
+            let mut header = row().key(key).min_w(0.0).gap(8.0).center_y().child(
                 text(format!("~\u{a0}{push_name}"))
                     .font(SENDER)
                     .color(color)
@@ -85,9 +85,7 @@ pub(super) fn sender_header(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem
                     .min_w(0.0),
             );
             if let Some(phone) = phone {
-                header = header
-                    .child(rune::el().grow(1.0))
-                    .child(text(phone).font(META).color(t.text_secondary));
+                header = header.child(text(phone).font(META).color(t.bubble_meta));
             }
             header
         }

@@ -115,6 +115,7 @@ pub(super) fn audio_card(
     ptt: bool,
     waveform: &[u8],
     card_w: f32,
+    footer: El,
 ) -> El {
     let is_active = s.audio.is_playing_target(&msg.chat_id, &msg.id);
     let playing = is_active && !s.audio.is_paused();
@@ -128,7 +129,7 @@ pub(super) fn audio_card(
     } else {
         t.text_secondary.alpha(0.45)
     };
-    let bars = (((card_w - 104.0).max(40.0)) / 4.5).floor() as usize;
+    let bars = ((card_w - 54.0).max(54.0) / WAVE_PITCH).floor() as usize;
     let bars = bars.clamp(12, WAVE_BARS);
     let filled_bars = if is_active {
         ((s.audio.progress().clamp(0.0, 1.0)) * bars as f32).round() as usize
@@ -137,8 +138,9 @@ pub(super) fn audio_card(
     };
     let mut wave = row()
         .key(format!("audio-wave/{}", msg.id))
+        .w_full()
         .h(28.0)
-        .gap(2.0)
+        .justify_between()
         .center_y();
     for (i, amp) in waveform_heights(waveform, bars, msg.id.as_str())
         .into_iter()
@@ -198,7 +200,7 @@ pub(super) fn audio_card(
     };
     let meta = text(meta_label).font(META).color(t.bubble_meta);
 
-    let mut meta_row = row().gap(4.0).center_y();
+    let mut meta_row = row().w_full().gap(4.0).center_y();
     if ptt {
         meta_row = meta_row.child(icon(&glyphs::MIC, 12.0).color(t.accent));
     }
@@ -225,12 +227,13 @@ pub(super) fn audio_card(
         );
     }
 
+    let meta_row = meta_row.child(el().grow(1.0)).child(footer);
+
     row()
         .key(format!("audio/{}", msg.id))
         .w(card_w)
         .gap(10.0)
         .center_y()
-        .py(3.0)
         .child(button)
         .child(
             col()
@@ -482,7 +485,6 @@ pub(super) fn document_card(
             .padding(9.0)
             .radius(FRAME_RADIUS)
             .fill(fill)
-            .border(1.0, t.bubble_border)
             .child(main.w_full())
             .child(trailing);
     }
@@ -496,7 +498,6 @@ pub(super) fn document_card(
         .pr(12.0)
         .radius(FRAME_RADIUS)
         .fill(fill)
-        .border(1.0, t.bubble_border)
         .child(main)
         .child(trailing)
 }

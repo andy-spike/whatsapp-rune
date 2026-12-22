@@ -14,11 +14,13 @@ mod bubbles;
 mod bulk_actions;
 pub(crate) mod cards;
 mod footer;
+pub(crate) use footer::FooterTone;
 mod header;
 mod reactions;
 mod rows;
 mod search;
 mod sender;
+mod shell;
 mod timeline;
 
 pub use crate::ui::widgets::identity_color;
@@ -40,6 +42,7 @@ pub const CHAT_SEARCH_INPUT_KEY: &str = "chat/search-input";
 
 const BUBBLE_MAX_W: f32 = 560.0;
 const PANE_PX: f32 = 24.0;
+const HOVER_BAR_ROOM: f32 = 84.0;
 
 pub(crate) static REPLY_ICON: Icon = Icon {
     name: "wa-reply",
@@ -108,7 +111,7 @@ pub fn chat_pane_view(
     } else {
         0.0
     };
-    let bubble_max_w = (chat_w - pane_px * 2.0 - 96.0 - avatar_gutter).clamp(180.0, BUBBLE_MAX_W);
+    let bubble_max_w = (chat_w - pane_px * 2.0 - HOVER_BAR_ROOM - avatar_gutter).clamp(180.0, BUBBLE_MAX_W);
     let media_max_w = (bubble_max_w - 22.0).clamp(160.0, 340.0);
 
     let summary = s.active_chat_summary();

@@ -12,6 +12,7 @@ use rune_kit::{
 use crate::bridge::UiCommand;
 use crate::domain::{ChatId, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind};
 use crate::theme::WhatsAppTheme;
+use crate::ui::chat::FooterTone;
 use crate::ui::format::{
     DOCUMENT_ICON, DOWNLOAD_ICON, EXPAND_ICON, IMAGE_ICON, MESSAGE_TEXT, MentionLabel, PAUSE_ICON,
     PLAY_ICON, RETRY_ICON, SEND_ICON, SPEAKER_ICON, SPEAKER_MUTE_ICON, VIDEO_ICON, format_duration,
@@ -23,14 +24,19 @@ use crate::ui::state::{
 };
 use crate::ui::typo;
 use crate::ui::widgets::{
-    fnv1a, formatted_body, icon_disc, mention_labels, open_external, path_is_file_cached,
+    fnv1a, formatted_body_trailing, icon_disc, mention_labels, open_external, path_is_file_cached,
 };
 
 pub const IMAGE_MAX: (f32, f32) = (340.0, 320.0);
 pub const STICKER_MAX: f32 = 190.0;
 const CARD_W: f32 = 300.0;
-const WAVE_BARS: usize = 40;
-const FRAME_RADIUS: f32 = 8.0;
+pub(super) const IMAGE_MIN: (f32, f32) = (180.0, 96.0);
+pub(super) const VIDEO_MIN: (f32, f32) = (180.0, 110.0);
+const WAVE_BARS: usize = 54;
+const WAVE_PITCH: f32 = 4.5;
+const FRAME_RADIUS: f32 = 9.0;
+const CAPTION_INSET: f32 = 7.0;
+const MEDIA_FOOTER_INSET: f32 = 6.0;
 
 const META: TextStyle = typo::META;
 const PILL: TextStyle = typo::LABEL;
@@ -81,16 +87,13 @@ pub static TRASH_ICON: Icon = Icon {
     body: r#"<path d="M4.5 7h15M9.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2A1.5 1.5 0 0 1 14.5 5v2M6.5 7l.8 11.6A2 2 0 0 0 9.3 20.5h5.4a2 2 0 0 0 2-1.9L17.5 7M10.2 11v5.5M13.8 11v5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-pub fn rich_media_body(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme) -> El {
-    rich_media_body_scaled(msg, s, t, 2.0, IMAGE_MAX.0)
-}
-
-pub fn rich_media_body_scaled(
+pub(crate) fn rich_media_body_scaled(
     msg: &MessageItem,
     s: &AppUiState,
     t: &WhatsAppTheme,
     scale: f32,
     max_width: f32,
+    footer: impl Fn(FooterTone) -> El,
 ) -> El {
     let media_w = max_width.max(140.0);
     let img_max = IMAGE_MAX.0.min(media_w);
@@ -105,8 +108,11 @@ pub fn rich_media_body_scaled(
                 text(msg.preview())
                     .font(typo::BODY.italic())
                     .color(t.text_secondary)
-                    .wrap(),
-            );
+                    .wrap()
+                    .grow(1.0)
+                    .shrink(),
+            )
+            .child(footer(FooterTone::Bubble).ml(4.0));
     }
     if msg.view_once && !msg.deleted {
         let card = view_once_card(msg, t, card_w);
@@ -114,7 +120,7 @@ pub fn rich_media_body_scaled(
             MessageKind::Image { caption, .. } | MessageKind::Video { caption, .. } => caption,
             _ => &None,
         };
-        return with_caption(t, card, caption, &mention_labels(s, msg), card_w);
+        return with_caption(t, card, caption, &mention_labels(s, msg), card_w, 0.0, footer(FooterTone::Bubble));
     }
     match &msg.kind {
         MessageKind::Image { media, caption } => {
@@ -123,7 +129,7 @@ pub fn rich_media_body_scaled(
             } else {
                 image_frame(msg, s, t, media, caption, scale, img_max)
             };
-            with_caption(t, body, caption, &mention_labels(s, msg), img_max)
+            visual_body(s, t, msg, body, caption, img_max, footer)
         }
         MessageKind::Video {
             media,
@@ -144,14 +150,14 @@ pub fn rich_media_body_scaled(
             } else {
                 video_frame(msg, s, t, media, *duration_secs, scale, img_max)
             };
-            with_caption(t, body, caption, &mention_labels(s, msg), img_max)
+            visual_body(s, t, msg, body, caption, img_max, footer)
         }
         MessageKind::Audio {
             media,
             duration_secs,
             ptt,
             waveform,
-        } => audio_card(msg, s, t, media, *duration_secs, *ptt, waveform, card_w),
+        } => audio_card(msg, s, t, media, *duration_secs, *ptt, waveform, card_w, footer(FooterTone::Bubble)),
         MessageKind::Document {
             media,
             file_name,
@@ -162,32 +168,67 @@ pub fn rich_media_body_scaled(
             caption,
             &mention_labels(s, msg),
             card_w,
+            0.0,
+            footer(FooterTone::Bubble),
         ),
-        MessageKind::Sticker { media, sound } => sticker_frame(
-            msg,
-            s,
-            t,
-            media,
-            sound.is_some(),
-            scale,
-            STICKER_MAX.min(media_w),
-        ),
+        MessageKind::Sticker { media, sound } => col()
+            .gap(4.0)
+            .items_end()
+            .child(sticker_frame(
+                msg,
+                s,
+                t,
+                media,
+                sound.is_some(),
+                scale,
+                STICKER_MAX.min(media_w),
+            ))
+            .child(footer(FooterTone::Floating)),
         MessageKind::Text(body) | MessageKind::System(body) => {
-            formatted_body(t, body, &mention_labels(s, msg))
+            formatted_body_trailing(
+                t,
+                body,
+                &mention_labels(s, msg),
+                Some(footer(FooterTone::Bubble)),
+            )
         }
-        MessageKind::Poll { .. } => crate::ui::rich_cards::poll_card(msg, s, t, card_w),
-        MessageKind::Event { .. } => crate::ui::rich_cards::event_card(msg, s, t, card_w),
-        MessageKind::Location { .. } => crate::ui::rich_cards::location_card(msg, s, t, card_w),
-        MessageKind::ContactCard { .. } => crate::ui::rich_cards::contact_card(msg, s, t, card_w),
+        MessageKind::Poll { .. } => with_footer(
+            crate::ui::rich_cards::poll_card(msg, s, t, card_w),
+            footer(FooterTone::Bubble),
+        ),
+        MessageKind::Event { .. } => with_footer(
+            crate::ui::rich_cards::event_card(msg, s, t, card_w),
+            footer(FooterTone::Bubble),
+        ),
+        MessageKind::Location { .. } => with_footer(
+            crate::ui::rich_cards::location_card(msg, s, t, card_w),
+            footer(FooterTone::Bubble),
+        ),
+        MessageKind::ContactCard { .. } => with_footer(
+            crate::ui::rich_cards::contact_card(msg, s, t, card_w),
+            footer(FooterTone::Bubble),
+        ),
         MessageKind::GroupInvite { .. } => {
-            crate::ui::rich_cards::group_invite_card(msg, s, t, card_w)
+            with_footer(
+            crate::ui::rich_cards::group_invite_card(msg, s, t, card_w),
+            footer(FooterTone::Bubble),
+        )
         }
-        MessageKind::Call { .. } => crate::ui::chat::cards::call_card(msg, t, card_w),
+        MessageKind::Call { .. } => crate::ui::chat::cards::call_card(msg, t, card_w, footer(FooterTone::Bubble)),
         MessageKind::Interactive { .. } => {
-            crate::ui::rich_cards::interactive_card(msg, s, t, card_w)
+            with_footer(
+            crate::ui::rich_cards::interactive_card(msg, s, t, card_w),
+            footer(FooterTone::Bubble),
+        )
         }
-        MessageKind::Product(_) => crate::ui::rich_cards::product_card(msg, s, t, card_w),
-        MessageKind::Order(_) => crate::ui::rich_cards::order_card(msg, s, t, card_w),
+        MessageKind::Product(_) => with_footer(
+            crate::ui::rich_cards::product_card(msg, s, t, card_w),
+            footer(FooterTone::Bubble),
+        ),
+        MessageKind::Order(_) => with_footer(
+            crate::ui::rich_cards::order_card(msg, s, t, card_w),
+            footer(FooterTone::Bubble),
+        ),
         MessageKind::Unavailable => {
             let chat = msg.chat_id.clone();
             let message_id = msg.id.clone();
@@ -223,8 +264,67 @@ pub fn rich_media_body_scaled(
                             });
                         }),
                 )
+                .child(footer(FooterTone::Bubble).ml(4.0))
         }
     }
+}
+
+fn with_footer(body: El, footer: El) -> El {
+    col()
+        .min_w(0.0)
+        .gap(6.0)
+        .child(body)
+        .child(footer.self_end())
+}
+
+fn visual_body(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    msg: &MessageItem,
+    body: El,
+    caption: &Option<String>,
+    max_w: f32,
+    footer: impl Fn(FooterTone) -> El,
+) -> El {
+    let captioned = caption
+        .as_deref()
+        .is_some_and(|caption| !caption.trim().is_empty());
+    let playing = s
+        .media
+        .video_playback
+        .is_active_for(&msg.chat_id, &msg.id);
+    let note = matches!(msg.kind, MessageKind::Video { ptv: true, .. });
+    let max_w = msg
+        .kind
+        .media()
+        .and_then(|media| image::natural_size(media, None))
+        .map_or(max_w, |natural| {
+            let (natural, min) = if matches!(msg.kind, MessageKind::Video { .. }) {
+                let k = max_w / natural.0;
+                ((max_w, natural.1 * k), VIDEO_MIN)
+            } else {
+                (natural, IMAGE_MIN)
+            };
+            fit_box(Some(natural), (max_w, IMAGE_MAX.1), (min.0.min(max_w), min.1)).0
+        });
+    if captioned || playing || note {
+        let inset = if note { 0.0 } else { CAPTION_INSET };
+        return with_caption(
+            t,
+            body,
+            caption,
+            &mention_labels(s, msg),
+            max_w,
+            inset,
+            footer(FooterTone::Bubble),
+        );
+    }
+    el().child(body).child(footer(FooterTone::OnMedia).pin(
+        None,
+        None,
+        Some(MEDIA_FOOTER_INSET),
+        Some(MEDIA_FOOTER_INSET),
+    ))
 }
 
 fn with_caption(
@@ -233,12 +333,24 @@ fn with_caption(
     caption: &Option<String>,
     mentions: &[MentionLabel],
     max_w: f32,
+    inset: f32,
+    footer: El,
 ) -> El {
-    let mut c = col().gap(6.0).child(body);
-    if let Some(caption) = caption.as_deref().filter(|c| !c.trim().is_empty()) {
-        c = c.child(formatted_body(t, caption, mentions).max_w(max_w).px(2.0));
+    let c = col().gap(6.0).child(body);
+    match caption.as_deref().filter(|c| !c.trim().is_empty()) {
+        Some(caption) => c.child(
+            formatted_body_trailing(t, caption, mentions, Some(footer))
+                .max_w(max_w)
+                .px(inset)
+                .pb(if inset > 0.0 { 3.0 } else { 0.0 }),
+        ),
+        None => c.child(
+            footer
+                .self_end()
+                .mr(inset)
+                .mb(if inset > 0.0 { 3.0 } else { 0.0 }),
+        ),
     }
-    c
 }
 
 fn ready_path<'a>(s: &AppUiState, media: &'a MediaMeta) -> Option<&'a PathBuf> {

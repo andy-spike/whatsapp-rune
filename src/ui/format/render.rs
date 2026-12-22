@@ -114,16 +114,20 @@ fn render_block(
     code_bg: Color,
     mentions: &[MentionLabel],
     mention_color: Color,
+    trailing: Option<El>,
 ) -> El {
     match block {
-        FormattedBlock::Paragraph(spans) => render_inline_spans(
-            spans,
-            text_color,
-            link_color,
-            code_bg,
-            mentions,
-            mention_color,
-            false,
+        FormattedBlock::Paragraph(spans) => with_trailing(
+            render_inline_spans(
+                spans,
+                text_color,
+                link_color,
+                code_bg,
+                mentions,
+                mention_color,
+                false,
+            ),
+            trailing,
         ),
         FormattedBlock::Quote(spans) => row()
             .gap(8.0)
@@ -135,14 +139,17 @@ fn render_block(
                     .fill(link_color.alpha(0.75)),
             )
             .child(
-                render_inline_spans(
-                    spans,
-                    text_color.alpha(0.78),
-                    link_color,
-                    code_bg,
-                    mentions,
-                    mention_color,
-                    true,
+                with_trailing(
+                    render_inline_spans(
+                        spans,
+                        text_color.alpha(0.78),
+                        link_color,
+                        code_bg,
+                        mentions,
+                        mention_color,
+                        true,
+                    ),
+                    trailing,
                 )
                 .shrink()
                 .min_w(0.0),
@@ -152,14 +159,17 @@ fn render_block(
             .items_start()
             .child(text("•").font(MESSAGE_TEXT).color(link_color))
             .child(
-                render_inline_spans(
-                    spans,
-                    text_color,
-                    link_color,
-                    code_bg,
-                    mentions,
-                    mention_color,
-                    false,
+                with_trailing(
+                    render_inline_spans(
+                        spans,
+                        text_color,
+                        link_color,
+                        code_bg,
+                        mentions,
+                        mention_color,
+                        false,
+                    ),
+                    trailing,
                 )
                 .shrink()
                 .min_w(0.0),
@@ -173,14 +183,17 @@ fn render_block(
                     .color(text_color.alpha(0.7)),
             )
             .child(
-                render_inline_spans(
-                    spans,
-                    text_color,
-                    link_color,
-                    code_bg,
-                    mentions,
-                    mention_color,
-                    false,
+                with_trailing(
+                    render_inline_spans(
+                        spans,
+                        text_color,
+                        link_color,
+                        code_bg,
+                        mentions,
+                        mention_color,
+                        false,
+                    ),
+                    trailing,
                 )
                 .shrink()
                 .min_w(0.0),
@@ -207,6 +220,15 @@ fn render_plain_text(input: &str, text_color: Color) -> El {
         .selectable(true)
 }
 
+const TRAILING_GAP: f32 = 10.0;
+
+fn with_trailing(body: El, trailing: Option<El>) -> El {
+    match trailing {
+        Some(trailing) => body.w_full().trailing_on_last_line(TRAILING_GAP, trailing),
+        None => body,
+    }
+}
+
 pub fn render_formatted_text(
     input: &str,
     text_color: Color,
@@ -214,9 +236,10 @@ pub fn render_formatted_text(
     code_bg: Color,
     mentions: &[MentionLabel],
     mention_color: Color,
+    trailing: Option<El>,
 ) -> El {
     if mentions.is_empty() && is_plain_text(input) {
-        return render_plain_text(input, text_color);
+        return with_trailing(render_plain_text(input, text_color), trailing);
     }
     let labelled;
     let input = if mentions.is_empty() {
@@ -227,37 +250,37 @@ pub fn render_formatted_text(
     };
     let blocks = parse_whatsapp_blocks(input);
     if blocks.is_empty() {
-        return render_inline_spans(
-            Vec::new(),
-            text_color,
-            link_color,
-            code_bg,
-            mentions,
-            mention_color,
-            false,
+        return with_trailing(
+            render_inline_spans(
+                Vec::new(),
+                text_color,
+                link_color,
+                code_bg,
+                mentions,
+                mention_color,
+                false,
+            ),
+            trailing,
         );
     }
-    if blocks.len() == 1 {
-        let block = blocks.into_iter().next().expect("one block");
-        return render_block(
-            block,
-            text_color,
-            link_color,
-            code_bg,
-            mentions,
-            mention_color,
-        );
-    }
+    let last = blocks.len() - 1;
+    let mut trailing = trailing;
     let mut body = col().min_w(0.0).gap(3.0);
-    for block in blocks {
-        body = body.child(render_block(
+    for (index, block) in blocks.into_iter().enumerate() {
+        let trailing = if index == last { trailing.take() } else { None };
+        let rendered = render_block(
             block,
             text_color,
             link_color,
             code_bg,
             mentions,
             mention_color,
-        ));
+            trailing,
+        );
+        if last == 0 {
+            return rendered;
+        }
+        body = body.child(rendered);
     }
     body
 }

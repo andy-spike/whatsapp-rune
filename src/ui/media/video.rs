@@ -72,7 +72,7 @@ fn video_display_size(media: &MediaMeta, image: Option<&Image>, max_w: f32) -> (
             (w * k, h * k)
         }),
         (max_w, IMAGE_MAX.1),
-        (180.0f32.min(max_w), 110.0),
+        (VIDEO_MIN.0.min(max_w), VIDEO_MIN.1),
     )
 }
 

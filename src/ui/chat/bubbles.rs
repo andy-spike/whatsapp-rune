@@ -1,20 +1,29 @@
+use rune::tok::TextStyle;
 use rune::{Color, El, Icon, PointerPress, Tx, col, el, icon, row, text};
 use rune_kit::glyphs;
 
 use crate::domain::{ChatId, ContactInfo, MessageItem, MessageKind, QuotedMessage, UserId};
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::{EMOJI_ICON, MESSAGE_TEXT, format_date_divider, label_mentions};
+use crate::ui::format::{
+    EMOJI_ICON, MESSAGE_TEXT, format_date_divider, is_big_emoji, label_mentions,
+};
 use crate::ui::state::{
     AppUiState, ComposerEvent, ContextMenuState, ContextMenuTarget, message_selectable,
 };
-use crate::ui::widgets::{formatted_body, initials_of, mention_labels, photo_avatar};
+use crate::ui::widgets::{formatted_body_trailing, initials_of, mention_labels, photo_avatar};
 
 use super::cards::{link_preview_card, quote_card};
-use super::footer::footer;
+use super::footer::{FooterTone, footer};
 use super::reactions::reactions_row;
 use super::rows::RowContext;
 use super::sender::{sender_display_name, sender_header};
+use super::shell::{
+    BubbleBody, TEXT_INSET, TURN_GAP, bubble_shell, forwarded_label, row_gap, row_inset,
+};
 use super::{META, MORE_ICON, PILL, REPLY_ICON, message_key};
+
+const LINK_PREVIEW_W: f32 = 340.0;
+const BIG_EMOJI: TextStyle = TextStyle::new(34.0, 400.0).lh(42.0);
 
 pub fn formatted_preview(s: &AppUiState, msg: &MessageItem) -> String {
     label_mentions(&msg.preview(), &mention_labels(s, msg))
@@ -106,7 +115,8 @@ pub(super) fn date_divider(t: &WhatsAppTheme, ts: i64, now: i64) -> El {
         .key(format!("day/{ts}"))
         .w_full()
         .center()
-        .py(10.0)
+        .pt(18.0)
+        .pb(2.0)
         .child(
             el().px(12.0)
                 .py(5.0)
@@ -132,7 +142,7 @@ pub(super) fn message_row(
     let inner = if let MessageKind::System(body) = &msg.kind
         && !msg.deleted
     {
-        row().w_full().center().py(6.0).px(ctx.pane_px).child(
+        row().w_full().center().pt(TURN_GAP).px(ctx.pane_px).child(
             el().px(12.0)
                 .py(5.0)
                 .radius(8.0)
@@ -181,16 +191,11 @@ pub(super) fn message_row(
             }
         });
 
-        let row_pl = if ctx.is_group && !msg.outgoing {
-            (ctx.pane_px - 8.0).max(12.0)
-        } else {
-            ctx.pane_px
-        };
         let mut line = row()
             .w_full()
-            .pl(row_pl)
+            .pl(row_inset(ctx, msg.outgoing && !selecting))
             .pr(ctx.pane_px)
-            .pt(if continued { 2.0 } else { 8.0 })
+            .pt(row_gap(continued))
             .gap(6.0)
             .center_y()
             .hover_group();
@@ -234,7 +239,11 @@ pub(super) fn message_row(
                 .child(mark);
         }
         if msg.outgoing {
-            line = line.justify_end();
+            line = if selecting {
+                line.child(el().grow(1.0))
+            } else {
+                line.justify_end()
+            };
             if let Some(bar) = actions {
                 line = line.child(bar);
             }
@@ -344,19 +353,29 @@ fn hover_actions(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem) -> El {
         )
 }
 
-const TAIL_W: f32 = 8.0;
-
-static TAIL_IN: Icon = Icon {
-    name: "wa-tail-in",
-    view: 8.0,
-    body: r#"<path d="M0 0H8V8Z" fill="currentColor"/>"#,
-};
-
-static TAIL_OUT: Icon = Icon {
-    name: "wa-tail-out",
-    view: 8.0,
-    body: r#"<path d="M8 0H0V8Z" fill="currentColor"/>"#,
-};
+fn labels_row(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem) -> El {
+    let mut chips = row()
+        .key(format!("labels/{}", msg.id))
+        .gap(4.0)
+        .flex_wrap();
+    for label in s
+        .labels
+        .items
+        .iter()
+        .filter(|label| msg.label_ids.contains(&label.id))
+    {
+        let ink = crate::ui::labels::label_color(t, label.color);
+        chips = chips.child(
+            el().h(18.0)
+                .px(6.0)
+                .radius(9.0)
+                .center()
+                .fill(ink.alpha(if t.dark { 0.22 } else { 0.14 }))
+                .child(text(label.name.clone()).font(META).color(ink).truncate()),
+        );
+    }
+    chips
+}
 
 fn bubble(
     s: &AppUiState,
@@ -366,116 +385,26 @@ fn bubble(
     continued: bool,
 ) -> El {
     let t = ctx.theme;
-    let sticker = matches!(msg.kind, MessageKind::Sticker { .. }) && !msg.deleted;
-    let fill = if sticker {
-        t.chat_bg.alpha(0.0)
-    } else if msg.outgoing {
-        t.bubble_outgoing
-    } else {
-        t.bubble_incoming
-    };
-    let tailed = !continued && !sticker;
-    let corners = match (tailed, msg.outgoing) {
-        (true, true) => [9.0, 0.0, 9.0, 9.0],
-        (true, false) => [0.0, 9.0, 9.0, 9.0],
-        _ => [9.0; 4],
-    };
-    let chat_id = msg.chat_id.clone();
-    let message_id = msg.id.clone();
-    let mut b = col()
-        .key(format!("bubble/{}", msg.id))
-        .max_w(ctx.bubble_max_w)
-        .min_w(0.0)
-        .shrink()
-        .corners(corners)
-        .fill(fill)
-        .px(9.0)
-        .pt(6.0)
-        .pb(5.0)
-        .gap(3.0)
-        .on_secondary_press(move |s: &mut AppUiState, at: PointerPress, _tx| {
-            s.dialogs.context_menu.open(ContextMenuState {
-                target: ContextMenuTarget::Message {
-                    chat_id: chat_id.clone(),
-                    message_id: message_id.clone(),
-                },
-                at,
-            });
-        });
-    if !sticker {
-        b = b.shadow(
-            1.0,
-            1.5,
-            Color::BLACK.alpha(if t.dark { 0.25 } else { 0.10 }),
-        );
-    }
-    if tailed {
-        let (glyph, x) = if msg.outgoing {
-            (&TAIL_OUT, None)
-        } else {
-            (&TAIL_IN, Some(-TAIL_W))
-        };
-        let tail = icon(glyph, TAIL_W).color(fill).a11y_hidden();
-        b = b.child(match x {
-            Some(x) => tail.absolute(x, 0.0),
-            None => tail.pin(None, Some(0.0), Some(-TAIL_W), None),
-        });
-    }
-    if s.chat.highlight.is_highlighted(&msg.id) {
-        b = b.outline(2.0, 2.0, t.accent);
-    } else if s.chat.highlight.is_fading(&msg.id) {
-        b = b.outline(2.0, 2.0, t.accent.alpha(0.0));
-    }
+    let body = BubbleBody::of(msg);
+    let inset = body.header_inset();
+    let mut b = bubble_shell(s, msg, ctx, body, continued);
     if show_sender {
-        b = b.child(sender_header(s, t, msg));
+        b = b.child(
+            sender_header(s, t, msg)
+                .px(inset)
+                .pt(if inset > 0.0 { 3.0 } else { 0.0 }),
+        );
     }
     if msg.forwarded && !msg.deleted {
-        b = b.child(
-            row()
-                .key(format!("forwarded/{}", msg.id))
-                .gap(4.0)
-                .center_y()
-                .child(icon(&glyphs::ARROW_RIGHT, 11.0).color(t.text_secondary))
-                .child(
-                    text("Forwarded")
-                        .font(META.italic())
-                        .color(t.text_secondary),
-                ),
-        );
+        b = b.child(forwarded_label(t, msg).px(inset));
     }
     if let Some(quote) = msg.reply_to.as_ref().filter(|_| !msg.deleted) {
         b = b.child(quote_card(s, t, &msg.chat_id, &msg.id, quote, ctx.scale));
     }
     if !msg.deleted && !msg.label_ids.is_empty() {
-        let mut chips = row()
-            .key(format!("labels/{}", msg.id))
-            .gap(4.0)
-            .flex_wrap();
-        for label in s
-            .labels
-            .items
-            .iter()
-            .filter(|label| msg.label_ids.contains(&label.id))
-        {
-            let ink = crate::ui::labels::label_color(t, label.color);
-            chips = chips.child(
-                el().h(18.0)
-                    .px(6.0)
-                    .radius(9.0)
-                    .center()
-                    .fill(ink.alpha(if t.dark { 0.22 } else { 0.14 }))
-                    .child(
-                        text(label.name.clone())
-                            .font(META)
-                            .color(ink)
-                            .truncate(),
-                    ),
-            );
-        }
-        b = b.child(chips);
+        b = b.child(labels_row(s, t, msg).px(inset));
     }
 
-    let footer = footer(s, t, msg);
     if msg.deleted {
         let label = if msg.outgoing {
             "You deleted this message"
@@ -485,76 +414,46 @@ fn bubble(
         return b.child(
             row()
                 .key(format!("deleted/{}", msg.id))
-                .gap(10.0)
-                .items_end()
+                .gap(6.0)
+                .center_y()
+                .child(icon(&glyphs::CIRCLE_X, 14.0).color(t.bubble_meta))
                 .child(
-                    row()
-                        .gap(5.0)
-                        .center_y()
-                        .shrink()
-                        .child(icon(&glyphs::CIRCLE_X, 14.0).color(t.text_secondary))
-                        .child(
-                            text(label)
-                                .font(MESSAGE_TEXT.italic())
-                                .color(t.text_secondary),
-                        ),
-                )
-                .child(footer),
+                    text(label)
+                        .font(MESSAGE_TEXT.italic())
+                        .color(t.bubble_meta)
+                        .trailing_on_last_line(10.0, footer(s, t, msg, FooterTone::Bubble)),
+                ),
         );
     }
-    if msg.view_once {
-        return b
-            .child(crate::ui::media::rich_media_body_scaled(
-                msg,
-                s,
-                t,
-                ctx.scale,
-                ctx.media_max_w,
-            ))
-            .child(footer.self_end());
-    }
-    match &msg.kind {
-        MessageKind::Text(body)
-            if msg.link_preview.is_none() && body.chars().count() <= 40 && !body.contains('\n') =>
-        {
-            b.child(
-                row()
-                    .min_w(0.0)
-                    .gap(10.0)
-                    .items_end()
-                    .child(
-                        formatted_body(t, body, &mention_labels(s, msg))
-                            .shrink()
-                            .min_w(0.0),
-                    )
-                    .child(footer.mb(-1.0)),
-            )
+    if let (MessageKind::Text(body), false) = (&msg.kind, msg.view_once) {
+        let mentions = mention_labels(s, msg);
+        let footer = footer(s, t, msg, FooterTone::Bubble);
+        if let Some(preview) = msg.link_preview.as_ref() {
+            let width = (ctx.bubble_max_w - 2.0 * TEXT_INSET).clamp(180.0, LINK_PREVIEW_W);
+            return b.child(
+                col()
+                    .w(width)
+                    .gap(6.0)
+                    .child(link_preview_card(s, t, msg, preview, ctx.scale))
+                    .child(formatted_body_trailing(t, body, &mentions, Some(footer))),
+            );
         }
-        MessageKind::Text(body) => {
-            let mut content = col()
-                .min_w(0.0)
-                .gap(4.0)
-                .child(formatted_body(t, body, &mention_labels(s, msg)).min_w(0.0));
-            if let Some(preview) = msg.link_preview.as_ref() {
-                content = content.child(link_preview_card(
-                    s,
-                    t,
-                    msg,
-                    preview,
-                    ctx.scale,
-                    (ctx.bubble_max_w - 18.0).clamp(180.0, 320.0),
-                ));
-            }
-            b.child(content).child(footer.self_end())
+        if is_big_emoji(body) {
+            return b.child(
+                text(body.trim().to_owned())
+                    .font(BIG_EMOJI)
+                    .w_full()
+                    .trailing_on_last_line(10.0, footer),
+            );
         }
-        _ => b
-            .child(crate::ui::media::rich_media_body_scaled(
-                msg,
-                s,
-                t,
-                ctx.scale,
-                ctx.media_max_w,
-            ))
-            .child(footer.self_end()),
+        return b.child(formatted_body_trailing(t, body, &mentions, Some(footer)).min_w(0.0));
     }
+    b.child(crate::ui::media::rich_media_body_scaled(
+        msg,
+        s,
+        t,
+        ctx.scale,
+        ctx.media_max_w,
+        |tone| footer(s, t, msg, tone),
+    ))
 }

@@ -1,5 +1,5 @@
 use rune::tok::TextStyle;
-use rune::{Color, El, row, text};
+use rune::{El, row, text};
 
 use crate::domain::{MessageItem, UserId};
 use crate::theme::WhatsAppTheme;
@@ -34,8 +34,8 @@ pub(super) fn reactions_row(
     }
     let mut pills = row()
         .key(format!("reactions/{}", msg.id))
-        .gap(4.0)
-        .mt(-4.0)
+        .gap(3.0)
+        .mt(-9.0)
         .px(8.0)
         .flex_wrap()
         .max_w(bubble_max_w);
@@ -50,16 +50,12 @@ pub(super) fn reactions_row(
             .gap(4.0)
             .center_y()
             .radius(12.0)
-            .fill(t.header)
-            .border(
-                1.0,
-                if mine {
-                    t.accent.alpha(0.7)
-                } else {
-                    t.bubble_border
-                },
-            )
-            .shadow(1.0, 2.0, Color::BLACK.alpha(0.08))
+            .fill(if mine {
+                t.bubble_outgoing
+            } else {
+                t.bubble_incoming
+            })
+            .border(2.0, t.chat_bg)
             .hover(t.row_selected)
             .role("button")
             .focusable(true)

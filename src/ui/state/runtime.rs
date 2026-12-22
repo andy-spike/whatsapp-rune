@@ -127,6 +127,7 @@ pub struct RuntimeState {
     pub dispatched_commands: Vec<UiCommand>,
     pub location_lookup: Option<std::sync::mpsc::Receiver<Result<Coordinates, String>>>,
     pub waker: Option<Waker>,
+    pub spell_check_synced: Option<Option<String>>,
 }
 
 impl Default for RuntimeState {
@@ -139,11 +140,24 @@ impl Default for RuntimeState {
             dispatched_commands: Vec::new(),
             location_lookup: None,
             waker: None,
+            spell_check_synced: None,
         }
     }
 }
 
 impl AppUiState {
+    pub fn sync_spell_check_language(&mut self) {
+        let desired = self.settings.spell_check_language.clone();
+        if self.runtime.spell_check_synced.as_ref() == Some(&desired) {
+            return;
+        }
+        match &desired {
+            Some(tag) => rune::spell::set_languages(std::slice::from_ref(tag)),
+            None => rune::spell::set_languages(&[]),
+        }
+        self.runtime.spell_check_synced = Some(desired);
+    }
+
     pub fn window_step(&mut self, event: WindowEvent) -> bool {
         let effect = self.runtime.window.step(event);
         self.apply_effect(effect)

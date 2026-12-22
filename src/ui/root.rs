@@ -219,6 +219,12 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         .fill(t.chat_bg)
         .instant_changes()
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+        .on_spellcheck(
+            s.settings.spell_check_enabled,
+            |s: &mut AppUiState, on: bool, _tx: &mut Tx| {
+                settings::update_settings(s, |settings| settings.spell_check_enabled = on);
+            },
+        )
         .on_pointer_move(|s: &mut AppUiState, _press| s.app_lock_note_activity())
         .on_pressing_change(|s: &mut AppUiState, pressing, _tx| {
             if pressing {

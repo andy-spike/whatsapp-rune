@@ -198,6 +198,7 @@ pub(super) fn media_status_editor(
     dialog: &StatusPostDialogState,
     t: &WhatsAppTheme,
     k: &rune_kit::Kit,
+    spell_check: bool,
 ) -> El {
     let filename = dialog
         .media_path
@@ -251,6 +252,7 @@ pub(super) fn media_status_editor(
     let caption = TextInput::new(&dialog.caption_input)
         .placeholder("Add a caption")
         .label("Caption")
+        .spellcheck(spell_check)
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {
             s.status
@@ -606,7 +608,9 @@ pub fn post_status_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         ));
     let editor = match dialog.tab {
         StatusPostTab::Text => text_status_editor(dialog, t, k),
-        StatusPostTab::Media => media_status_editor(dialog, t, k),
+        StatusPostTab::Media => {
+            media_status_editor(dialog, t, k, s.settings.spell_check_enabled)
+        }
     };
     let content_ready = match dialog.tab {
         StatusPostTab::Text => !dialog.text_input.text.trim().is_empty(),

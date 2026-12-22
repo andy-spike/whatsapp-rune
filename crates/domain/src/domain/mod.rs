@@ -24,6 +24,7 @@ pub mod profile;
 pub mod scheduled;
 pub mod search;
 pub mod settings;
+pub mod spell_check;
 pub mod status;
 pub mod wake;
 
@@ -53,5 +54,6 @@ pub use profile::*;
 pub use scheduled::*;
 pub use search::*;
 pub use settings::*;
+pub use spell_check::*;
 pub use status::*;
 pub use wake::*;

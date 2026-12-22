@@ -48,6 +48,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
     let body = match s.settings_ui.settings_tab {
         SettingsTab::General => tab_body("settings-tab-general")
             .child(appearance(s, t))
+            .child(spell_check_section(s, t))
             .child(notifications(s, t))
             .child(desktop(s, t))
             .child(account(s, t)),
@@ -195,6 +196,7 @@ mod privacy;
 mod privacy_exceptions;
 mod quick_replies;
 mod shortcuts;
+mod spell_check;
 
 use app_lock::app_lock_section;
 use general::{account, appearance, desktop, notifications};
@@ -202,3 +204,4 @@ use media_storage::media;
 use privacy::privacy;
 use quick_replies::quick_replies;
 use shortcuts::shortcuts;
+use spell_check::spell_check_section;

@@ -223,6 +223,7 @@ fn composer_input(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .placeholder(placeholder)
         .plain()
         .auto_grow(1, 6)
+        .spellcheck(s.settings.spell_check_enabled)
         .on_edit(|s: &mut AppUiState| &mut s.composer.composer_draft)
         .on_change(|s: &mut AppUiState, _tx| {
             if !s.composer.pending_attachments.is_empty() {

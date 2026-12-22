@@ -18,6 +18,9 @@ pub(crate) mod test_support;
 mod app_lock_tests;
 
 #[cfg(test)]
+mod spell_check_tests;
+
+#[cfg(test)]
 mod tests_phone;
 
 use std::path::PathBuf;

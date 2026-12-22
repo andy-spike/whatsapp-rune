@@ -296,6 +296,10 @@ pub struct AppSettings {
     pub app_lock_failed_attempts: u32,
     #[serde(default)]
     pub app_lock_lockout_until: i64,
+    #[serde(default = "default_true")]
+    pub spell_check_enabled: bool,
+    #[serde(default)]
+    pub spell_check_language: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -329,6 +333,8 @@ impl Default for AppSettings {
             app_lock_timeout: AppLockTimeout::default(),
             app_lock_failed_attempts: 0,
             app_lock_lockout_until: 0,
+            spell_check_enabled: true,
+            spell_check_language: None,
         }
     }
 }

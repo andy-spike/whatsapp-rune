@@ -5,6 +5,7 @@ mod communities;
 mod interactive;
 mod interactive_states;
 mod scenes;
+mod spell_check;
 mod track_d;
 mod workspace;
 
@@ -15,6 +16,7 @@ use communities::*;
 use interactive::*;
 use interactive_states::*;
 use scenes::*;
+use spell_check::*;
 use track_d::*;
 
 use crate::domain::{
@@ -199,6 +201,10 @@ pub const SCENES: &[Scene] = &[
     ("settings-privacy-app-lock-light", settings_privacy_app_lock_light),
     ("app-lock-setup-dark", app_lock_setup_dark),
     ("app-lock-setup-light", app_lock_setup_light),
+    ("spell-check-settings-dark", spell_check_settings_dark),
+    ("spell-check-settings-light", spell_check_settings_light),
+    ("spell-check-composer-dark", spell_check_composer_dark),
+    ("spell-check-composer-light", spell_check_composer_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

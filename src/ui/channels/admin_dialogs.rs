@@ -557,6 +557,7 @@ pub(super) fn media_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
     let caption = TextInput::new(&dialog.caption)
         .placeholder("Add a caption (optional)")
         .label("Caption")
+        .spellcheck(s.settings.spell_check_enabled)
         .clear_button()
         .width(None)
         .on_edit_opt(|s: &mut AppUiState| {

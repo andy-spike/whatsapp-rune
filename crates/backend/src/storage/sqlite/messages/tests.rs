@@ -331,3 +331,38 @@ fn jump_to_date_finds_earliest_after_or_latest_before_and_skips_deleted() {
         None
     );
 }
+
+#[test]
+fn incoming_resends_never_move_timestamps_later_while_outgoing_confirms_and_history_repairs() {
+    let store = store();
+    let mut incoming = text("in", 100, "hello");
+    incoming.outgoing = false;
+    store.upsert_message(&incoming).unwrap();
+    let mut later = text("in", 200, "hello");
+    later.outgoing = false;
+    store.upsert_message(&later).unwrap();
+    assert_eq!(store.get_message(&c(), &m("in")).unwrap().unwrap().timestamp, 100);
+    let mut earlier = text("in", 50, "hello");
+    earlier.outgoing = false;
+    store.upsert_message(&earlier).unwrap();
+    assert_eq!(store.get_message(&c(), &m("in")).unwrap().unwrap().timestamp, 50);
+
+    let mut outgoing = text("out", 100, "mine");
+    outgoing.outgoing = true;
+    store.upsert_message(&outgoing).unwrap();
+    let mut confirmation = text("out", 180, "mine");
+    confirmation.outgoing = true;
+    store.upsert_message(&confirmation).unwrap();
+    assert_eq!(store.get_message(&c(), &m("out")).unwrap().unwrap().timestamp, 180);
+
+    let mut placeholder = text("ph", 120, "");
+    placeholder.outgoing = false;
+    placeholder.kind = MessageKind::Unavailable;
+    store.upsert_message(&placeholder).unwrap();
+    let mut resent = text("ph", 5000, "finally");
+    resent.outgoing = false;
+    store.upsert_message(&resent).unwrap();
+    let saved = store.get_message(&c(), &m("ph")).unwrap().unwrap();
+    assert_eq!(saved.timestamp, 120);
+    assert_eq!(saved.kind, MessageKind::Text("finally".into()));
+}

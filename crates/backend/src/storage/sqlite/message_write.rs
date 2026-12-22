@@ -74,7 +74,12 @@ const MERGE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender
          view_once_opened, kept, ephemeral_expiration, link_preview_json, ephemeral_start)
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
      ON CONFLICT (chat_id, id) DO UPDATE SET
-         timestamp = excluded.timestamp,
+         timestamp = CASE
+             WHEN messages.outgoing = 1 AND messages.kind_json != '\"Unavailable\"' THEN excluded.timestamp
+             WHEN messages.timestamp <= 0 THEN excluded.timestamp
+             WHEN excluded.timestamp <= 0 THEN messages.timestamp
+             WHEN excluded.timestamp < messages.timestamp THEN excluded.timestamp
+             ELSE messages.timestamp END,
          sender_id = excluded.sender_id,
          sender_name = excluded.sender_name,
          outgoing = excluded.outgoing,

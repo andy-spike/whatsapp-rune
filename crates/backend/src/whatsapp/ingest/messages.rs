@@ -192,10 +192,12 @@ pub fn ingest_new_message(
     let chat = core.resolve_merged(chat);
 
     let existing = core.checked(core.store.get_message(&chat, &id))?;
-    let replacing_placeholder = existing
+    let placeholder_ts = existing
         .as_ref()
-        .is_some_and(|m| m.kind == MessageKind::Unavailable);
-    if let Some(existing) = existing.filter(|_| !replacing_placeholder) {
+        .filter(|m| m.kind == MessageKind::Unavailable)
+        .map(|m| m.timestamp);
+    let replacing_placeholder = placeholder_ts.is_some();
+    if let Some(existing) = existing.as_ref().filter(|_| !replacing_placeholder) {
         if let (
             MessageKind::Location { live: true, .. },
             MessageKind::Location {
@@ -236,10 +238,13 @@ pub fn ingest_new_message(
             }
             return None;
         }
+        let correction_in_range = existing.timestamp <= 0
+            || (ts - existing.timestamp).abs() <= MAX_SERVER_TIMESTAMP_CORRECTION_SECS;
         if from_me
             && !recovered
             && ts > 0
             && existing.timestamp != ts
+            && correction_in_range
             && core.checked(core.store.set_message_timestamp(&chat, &id, ts)) == Some(true)
         {
             core.emit_message_and_preview(&chat, &id);
@@ -247,6 +252,7 @@ pub fn ingest_new_message(
         return None;
     }
 
+    let ts = placeholder_ts.map_or(ts, |old| placeholder_timestamp(old, ts));
     if from_me && ts > 0 {
         core.record_read_inclusive(&chat, ts);
         core.checked(core.store.mark_incoming_read_up_to(&chat, ts));
@@ -297,6 +303,9 @@ pub fn ingest_new_message(
                 }
             }
         })?;
+    if replacing_placeholder {
+        core.refresh_preview(&new.chat_id);
+    }
     if let Some(hash) = actions::media_file_sha256(&inbound.message) {
         let _ = core.checked(core.store.set_media_sha256(&chat, &new.id, hash));
     }

@@ -190,6 +190,7 @@ mod messages;
 mod mutations;
 mod polls;
 mod receipts;
+mod timestamps;
 
 pub use self::app_state::*;
 pub use self::call_events::*;
@@ -202,6 +203,7 @@ pub use self::messages::*;
 pub use self::mutations::*;
 pub use self::polls::*;
 pub use self::receipts::*;
+pub use self::timestamps::*;
 
 #[cfg(test)]
 mod tests;

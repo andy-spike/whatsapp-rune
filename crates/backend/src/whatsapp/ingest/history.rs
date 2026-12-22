@@ -78,6 +78,36 @@ pub fn history(core: &Core, data: &wa::HistorySync) -> Vec<(ChatId, usize)> {
     synced
 }
 
+pub fn history_existing_timestamp(existing: &MessageItem, entry_ts: i64) -> Option<i64> {
+    if entry_ts <= 0 || existing.timestamp == entry_ts {
+        return None;
+    }
+    match existing.kind {
+        MessageKind::Unavailable => {
+            let corrected = placeholder_timestamp(existing.timestamp, entry_ts);
+            (corrected != existing.timestamp).then_some(corrected)
+        }
+        _ if existing.outgoing || existing.timestamp <= 0 || entry_ts < existing.timestamp => {
+            Some(entry_ts)
+        }
+        _ => None,
+    }
+}
+
+pub fn history_effective_timestamp(existing: Option<&MessageItem>, entry_ts: i64) -> i64 {
+    let Some(existing) = existing else {
+        return entry_ts;
+    };
+    if entry_ts <= 0 {
+        return existing.timestamp;
+    }
+    match existing.kind {
+        MessageKind::Unavailable => placeholder_timestamp(existing.timestamp, entry_ts),
+        _ if existing.outgoing || existing.timestamp <= 0 => entry_ts,
+        _ => entry_ts.min(existing.timestamp),
+    }
+}
+
 pub fn history_receipt(status: Option<wa::web_message_info::Status>) -> ReceiptState {
     use wa::web_message_info::Status;
     match status {
@@ -354,8 +384,7 @@ pub fn prepare_history_entries(
                 let mut carried_receipt = None;
                 if let Some(existing) = existing_map.get(&id) {
                     if existing.kind != MessageKind::Unavailable && entry.reactions.is_empty() {
-                        let timestamp =
-                            (entry_ts > 0 && existing.timestamp != entry_ts).then_some(entry_ts);
+                        let timestamp = history_existing_timestamp(existing, entry_ts);
                         let mark_deleted = revoked && !existing.deleted;
                         let mark_starred = entry.starred == Some(true) && !existing.starred;
                         let receipt = if existing.outgoing {
@@ -386,13 +415,15 @@ pub fn prepare_history_entries(
                     from_me,
                     entry.push_name.as_deref().unwrap_or(""),
                 );
+                let effective_ts =
+                    history_effective_timestamp(existing_map.get(&id), entry_ts);
                 let mut new_item = item(
                     core,
                     chat,
                     id.clone(),
                     (&author.id, &name),
                     from_me,
-                    entry_ts,
+                    effective_ts,
                     kind,
                     message,
                 );
@@ -415,7 +446,7 @@ pub fn prepare_history_entries(
                         *longitude = lng;
                     }
                     *live_ended = true;
-                    *live_updated_at = Some(entry_ts);
+                    *live_updated_at = Some(effective_ts);
                 }
                 if new_item.ephemeral_expiration == 0 {
                     new_item.ephemeral_expiration = entry.ephemeral_duration.unwrap_or(0);
@@ -459,6 +490,8 @@ pub fn prepare_history_entries(
                     .message_timestamp
                     .and_then(normalize_secs)
                     .unwrap_or(0);
+                let effective_ts =
+                    history_effective_timestamp(existing_map.get(&id), entry_ts);
                 let name = sender_name(
                     core,
                     &author.id,
@@ -471,7 +504,7 @@ pub fn prepare_history_entries(
                     id.clone(),
                     (&author.id, &name),
                     from_me,
-                    entry_ts,
+                    effective_ts,
                     MessageKind::Text(body),
                     message,
                 );

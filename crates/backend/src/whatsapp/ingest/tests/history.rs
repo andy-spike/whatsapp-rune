@@ -97,7 +97,7 @@ fn history_conversation_batches_existing_updates_new_messages_and_wire_senders()
             sender_id: UserId::new(ANA),
             sender_name: "Ana".into(),
             outgoing: false,
-            timestamp: 150,
+            timestamp: 250,
             kind: MessageKind::Unavailable,
             reply_to: None,
             reactions: Vec::new(),
@@ -497,4 +497,40 @@ fn history_metadata_deduplicates_pushnames_and_keeps_last_non_empty() {
         rig.core.contact(ANA).and_then(|contact| contact.push_name),
         Some("Second".into())
     );
+}
+
+
+#[test]
+fn history_repairs_earlier_timestamp_of_existing_incoming_message() {
+    let rig = Rig::new();
+    let base = 1_700_000_000i64;
+    rig.receive_at(dm("WRONG"), base + 10_000, wa::Message::text("original"));
+    assert_eq!(rig.stored(ANA, "WRONG").unwrap().timestamp, base + 10_000);
+    let entry = |ts: u64| {
+        let mut key = wa::MessageKey::default();
+        key.id = Some("WRONG".into());
+        key.from_me = Some(false);
+        let mut info = wa::WebMessageInfo::default();
+        info.key = MessageField::some(key);
+        info.message = MessageField::some(wa::Message::text("original"));
+        info.message_timestamp = Some(ts);
+        let mut entry = wa::HistorySyncMsg::default();
+        entry.message = MessageField::some(info);
+        entry
+    };
+    let sync_at = |ts: u64| {
+        let mut conversation = wa::Conversation::default();
+        conversation.id = ANA.into();
+        conversation.messages = vec![entry(ts)];
+        let mut sync = wa::HistorySync::default();
+        sync.conversations = vec![conversation];
+        sync
+    };
+    ingest::history(&rig.core, &sync_at(base as u64));
+    assert_eq!(rig.stored(ANA, "WRONG").unwrap().timestamp, base);
+    assert_eq!(rig.chat(ANA).last_message_ts, base);
+    assert_eq!(rig.chat(ANA).last_message_preview, "original");
+
+    ingest::history(&rig.core, &sync_at((base + 5_000) as u64));
+    assert_eq!(rig.stored(ANA, "WRONG").unwrap().timestamp, base);
 }

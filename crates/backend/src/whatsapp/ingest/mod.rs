@@ -17,7 +17,8 @@ use whatsapp_rust::types::call::{
     CallAction, CallEndedElsewhere, ElsewhereOutcome, IncomingCall, MissedCall,
 };
 use whatsapp_rust::types::events::{
-    CallLogHistory, CallLogSync, Event, GroupUpdate, InboundMessage, Receipt, UndecryptableMessage,
+    CallLogHistory, CallLogSync, Event, GroupUpdate, InboundMessage, Receipt, UnavailableType,
+    UndecryptableMessage,
 };
 use whatsapp_rust::types::message::{EditAttribute, MessageInfo};
 use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus, ReceiptType};

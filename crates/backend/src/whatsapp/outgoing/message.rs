@@ -28,7 +28,7 @@ pub fn quoted_reply(
 ) -> Option<QuotedMessage> {
     let source_chat = reply_chat.unwrap_or(chat);
     let original = core.get_message(source_chat, reply_to?)?;
-    let preview = original.kind.preview();
+    let preview = original.preview();
     let thumbnail_path = original.kind.quote_thumbnail();
     Some(QuotedMessage {
         message_id: original.id,
@@ -91,7 +91,7 @@ pub fn reply_context(
     let original = core.get_message(source_chat, reply_to?)?;
     let quoted = match raw_message(core, source_chat, &original.id) {
         Some(raw) => *raw.prepare_for_quote(),
-        None => wa::Message::text(original.kind.preview()),
+        None => wa::Message::text(original.preview()),
     };
     let mut context = wa::ContextInfo::default();
     context.stanza_id = Some(original.id.0.clone());

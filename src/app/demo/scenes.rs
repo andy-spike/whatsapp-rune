@@ -394,6 +394,15 @@ fn unsupported_scene(s: &mut AppUiState, dark: bool) {
     };
     if let Some(messages) = s.chat.messages.get_mut(&team) {
         messages.retain(|existing| existing.id != message.id);
+        for (id, outgoing) in [("demo_view_once_in", false), ("demo_view_once_out", true)] {
+            messages.push(MessageItem {
+                id: MessageId::new(id),
+                kind: MessageKind::Unavailable,
+                view_once: true,
+                outgoing,
+                ..message.clone()
+            });
+        }
         messages.push(message);
     }
     s.chat.timeline = Default::default();

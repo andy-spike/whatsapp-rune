@@ -90,7 +90,7 @@ impl QuotedMessage {
         Self {
             message_id: msg.id.clone(),
             sender_name: sender_name.into(),
-            preview: msg.kind.preview(),
+            preview: msg.preview(),
             thumbnail_path: msg.kind.quote_thumbnail(),
             remote_jid: None,
         }

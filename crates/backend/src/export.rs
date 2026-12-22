@@ -265,7 +265,7 @@ fn omitted_body(message: &MessageItem) -> String {
         }
         MessageKind::Audio { .. } | MessageKind::Sticker { .. } => "<media omitted>".to_owned(),
         _ => {
-            let preview = message.kind.preview();
+            let preview = message.preview();
             let preview = preview.trim();
             if preview.is_empty() {
                 "<media omitted>".to_owned()

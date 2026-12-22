@@ -108,7 +108,7 @@ pub async fn retry_placeholder(
     let chat = core.resolve_merged(&chat);
     let Some(message) = core
         .get_message(&chat, &id)
-        .filter(|m| m.kind == MessageKind::Unavailable)
+        .filter(|m| m.kind == MessageKind::Unavailable && !m.view_once)
     else {
         return;
     };

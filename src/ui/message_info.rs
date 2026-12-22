@@ -159,7 +159,7 @@ fn preview_block(
             if message.deleted {
                 "This message was deleted".to_owned()
             } else {
-                message.kind.preview()
+                message.preview()
             }
         })
         .unwrap_or_else(|| "Message unavailable".to_owned());

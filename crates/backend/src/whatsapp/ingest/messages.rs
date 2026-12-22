@@ -452,7 +452,7 @@ pub fn undecryptable(core: &Core, event: &UndecryptableMessage) {
     let raw_ts = info.timestamp.as_secs();
     let ts = normalize_secs(raw_ts.max(0) as u64).unwrap_or(raw_ts);
     let name = sender_name(core, &author.id, author.from_me, info.push_name.as_str());
-    let placeholder = item(
+    let mut placeholder = item(
         core,
         &chat,
         id,
@@ -462,6 +462,7 @@ pub fn undecryptable(core: &Core, event: &UndecryptableMessage) {
         MessageKind::Unavailable,
         None,
     );
+    placeholder.view_once = event.unavailable_type == UnavailableType::ViewOnce;
     let from_me = author.from_me;
     if let Some((saved, _)) =
         core.insert_message_with_chat(placeholder, None, false, |summary, saved| {

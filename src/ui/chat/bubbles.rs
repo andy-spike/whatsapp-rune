@@ -17,7 +17,7 @@ use super::sender::{sender_display_name, sender_header};
 use super::{META, MORE_ICON, PILL, REPLY_ICON, message_key};
 
 pub fn formatted_preview(s: &AppUiState, msg: &MessageItem) -> String {
-    label_mentions(&msg.kind.preview(), &mention_labels(s, msg))
+    label_mentions(&msg.preview(), &mention_labels(s, msg))
 }
 
 pub(super) const GROUP_AVATAR_SIZE: f32 = 28.0;

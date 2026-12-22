@@ -236,7 +236,7 @@ pub(super) fn refresh_chat_previews(
                 chat.last_message_preview = if message.deleted {
                     "This message was deleted".to_owned()
                 } else {
-                    message.kind.preview()
+                    message.preview()
                 };
                 chat.last_mentions = if message.deleted {
                     Vec::new()

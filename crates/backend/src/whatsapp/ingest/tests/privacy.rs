@@ -2,6 +2,7 @@ use crate::bridge::BackendEvent;
 use crate::domain::*;
 use crate::whatsapp::core::now;
 use crate::whatsapp::ingest;
+use crate::whatsapp::jid;
 use crate::whatsapp::test_support::*;
 use whatsapp_rust::prelude::{MessageBuilderExt, wa};
 use whatsapp_rust::types::events::Event;
@@ -274,4 +275,52 @@ fn pairing_code_refresh_clears_the_stale_code_and_requests_a_new_one() {
         event,
         BackendEvent::Auth(AuthPrompt::PairingCode { code }) if code == "OLD1-CODE"
     )));
+}
+
+#[test]
+fn view_once_placeholder_points_to_the_phone_and_is_replaced_when_content_arrives() {
+    use whatsapp_rust::types::events::{DecryptFailMode, UnavailableType, UndecryptableMessage};
+
+    let rig = Rig::new();
+    let undecryptable = |id: &str, from_me: bool, kind: UnavailableType| {
+        Event::UndecryptableMessage(
+            UndecryptableMessage::builder()
+                .info(Arc::new(MessageInfo {
+                    source: MessageSource {
+                        chat: jid::parse(ANA).unwrap(),
+                        sender: jid::parse(ANA).unwrap(),
+                        is_from_me: from_me,
+                        ..MessageSource::default()
+                    },
+                    id: id.into(),
+                    push_name: "Ana".into(),
+                    ..MessageInfo::default()
+                }))
+                .is_unavailable(true)
+                .unavailable_type(kind)
+                .decrypt_fail_mode(DecryptFailMode::Show)
+                .build(),
+        )
+    };
+
+    ingest::handle(&rig.core, &undecryptable("w1", false, UnavailableType::Unknown));
+    let waiting = rig.stored(ANA, "w1").unwrap();
+    assert!(!waiting.is_view_once_placeholder());
+    assert_eq!(waiting.preview(), crate::domain::UNAVAILABLE_TEXT);
+
+    ingest::handle(&rig.core, &undecryptable("v2", true, UnavailableType::ViewOnce));
+    assert_eq!(
+        rig.stored(ANA, "v2").unwrap().preview(),
+        crate::domain::VIEW_ONCE_SENT_TEXT
+    );
+
+    ingest::handle(&rig.core, &undecryptable("v1", false, UnavailableType::ViewOnce));
+    let received = rig.stored(ANA, "v1").unwrap();
+    assert!(received.is_view_once_placeholder());
+    assert_eq!(received.preview(), crate::domain::VIEW_ONCE_RECEIVED_TEXT);
+
+    rig.receive(dm("v1"), wa::Message::text("arrived later"));
+    let replaced = rig.stored(ANA, "v1").unwrap();
+    assert_eq!(replaced.kind, MessageKind::Text("arrived later".into()));
+    assert!(!replaced.is_view_once_placeholder());
 }

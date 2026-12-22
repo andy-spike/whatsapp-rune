@@ -95,6 +95,19 @@ pub fn rich_media_body_scaled(
     let media_w = max_width.max(140.0);
     let img_max = IMAGE_MAX.0.min(media_w);
     let card_w = CARD_W.min(media_w);
+    if msg.is_view_once_placeholder() {
+        return row()
+            .key(format!("view-once-phone/{}", msg.id))
+            .gap(6.0)
+            .center_y()
+            .child(icon(&rune_kit::glyphs::EYE, 14.0).color(t.text_secondary))
+            .child(
+                text(msg.preview())
+                    .font(typo::BODY.italic())
+                    .color(t.text_secondary)
+                    .wrap(),
+            );
+    }
     if msg.view_once && !msg.deleted {
         let card = view_once_card(msg, t, card_w);
         let caption = match &msg.kind {

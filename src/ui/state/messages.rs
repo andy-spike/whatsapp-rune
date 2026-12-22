@@ -405,7 +405,7 @@ impl AppUiState {
                 } else {
                     msg.sender_name.trim().to_owned()
                 };
-                let preview = msg.kind.preview();
+                let preview = msg.preview();
                 let preview = preview.trim();
                 let mut announcement = format!("New message from {sender}");
                 if !preview.is_empty() {

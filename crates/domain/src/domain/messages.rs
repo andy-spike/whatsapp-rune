@@ -51,6 +51,18 @@ pub struct MessageItem {
 }
 
 impl MessageItem {
+    pub fn is_view_once_placeholder(&self) -> bool {
+        self.view_once && self.kind == MessageKind::Unavailable
+    }
+
+    pub fn preview(&self) -> String {
+        match (self.is_view_once_placeholder(), self.outgoing) {
+            (true, true) => VIEW_ONCE_SENT_TEXT.into(),
+            (true, false) => VIEW_ONCE_RECEIVED_TEXT.into(),
+            (false, _) => self.kind.preview(),
+        }
+    }
+
     pub fn cursor(&self) -> MessageCursor {
         MessageCursor {
             timestamp: self.timestamp,
@@ -196,6 +208,8 @@ pub struct CommentItem {
     pub text: String,
 }
 
+pub const VIEW_ONCE_RECEIVED_TEXT: &str = "View once message. Open it on your phone.";
+pub const VIEW_ONCE_SENT_TEXT: &str = "You sent a view once message";
 pub const UNAVAILABLE_TEXT: &str = "Waiting for this message. This may take a while.";
 
 impl MessageKind {

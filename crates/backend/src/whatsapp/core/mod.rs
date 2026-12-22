@@ -370,7 +370,7 @@ pub fn set_last(chat: &mut ChatSummary, message: &MessageItem) {
     chat.last_message_preview = if message.deleted {
         "This message was deleted".to_owned()
     } else {
-        message.kind.preview()
+        message.preview()
     };
     chat.last_mentions = if message.deleted {
         Vec::new()

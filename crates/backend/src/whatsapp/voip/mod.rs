@@ -15,8 +15,10 @@ use crate::domain::{
     parse_call_link_token,
 };
 use crate::media::{
-    VoipAudioIo, VoipAudioOpener, VoipVideoIo, VoipVideoOpener, unavailable_voip_video,
+    VoipAudioIo, VoipAudioOpener, VoipVideoError, VoipVideoIo, VoipVideoOpener,
+    unavailable_voip_video,
 };
+use whatsapp_rust::async_channel::{Receiver, Sender};
 
 mod helpers;
 mod pump;
@@ -42,15 +44,21 @@ pub(super) struct ActiveVideo {
     pub(super) io: Option<Arc<dyn VoipVideoIo>>,
     pub(super) lock: Arc<tokio::sync::Mutex<()>>,
     pub(super) prompt_seq: u64,
+    pub(super) failures: Sender<VoipVideoError>,
 }
 
 impl ActiveVideo {
-    pub(super) fn new(state: VideoState, io: Option<Box<dyn VoipVideoIo>>) -> Self {
+    pub(super) fn new(
+        state: VideoState,
+        io: Option<Box<dyn VoipVideoIo>>,
+        failures: Sender<VoipVideoError>,
+    ) -> Self {
         Self {
             state,
             io: io.map(Arc::from),
             lock: Arc::new(tokio::sync::Mutex::new(())),
             prompt_seq: 0,
+            failures,
         }
     }
 

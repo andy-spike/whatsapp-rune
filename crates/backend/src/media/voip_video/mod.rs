@@ -2,6 +2,7 @@ pub mod annexb;
 pub mod decoder;
 pub mod devices;
 pub mod encoder;
+pub mod flow;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -27,6 +28,12 @@ pub use devices::{
 pub use encoder::{
     ENCODE_FPS, ENCODE_HEIGHT, ENCODE_WIDTH, EncoderSession, EncoderSource, encoder_args,
 };
+pub use flow::{AuFlow, AuFlowAction, AuQueue, step_au_flow};
+
+pub(crate) struct DecodeInput {
+    pub data: Vec<u8>,
+    pub orientation: u8,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -42,19 +49,71 @@ impl VoipVideoError {
     }
 }
 
-pub(crate) struct ChildGuard {
+fn reap_child(mut child: Child) {
+    let _ = std::thread::Builder::new()
+        .name("voip-video-reap".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+}
+
+struct ChildInner {
     child: Mutex<Option<Child>>,
 }
 
+impl Drop for ChildInner {
+    fn drop(&mut self) {
+        let child = self
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            reap_child(child);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ChildGuard {
+    inner: Arc<ChildInner>,
+}
+
 impl ChildGuard {
-    pub(crate) fn new(child: Child) -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
-            child: Mutex::new(Some(child)),
+            inner: Arc::new(ChildInner {
+                child: Mutex::new(None),
+            }),
         }
     }
 
-    pub(crate) fn kill(&self) {
+    pub(crate) fn install(&self, child: Child) {
+        self.terminate();
+        *self
+            .inner
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(child);
+    }
+
+    pub(crate) fn terminate(&self) {
         let child = self
+            .inner
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            reap_child(child);
+        }
+    }
+
+    pub(crate) fn kill_blocking(&self) {
+        let child = self
+            .inner
             .child
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -66,7 +125,11 @@ impl ChildGuard {
     }
 
     pub(crate) fn try_exited(&self) -> bool {
-        let mut guard = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self
+            .inner
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let Some(child) = guard.as_mut() else {
             return true;
         };
@@ -85,12 +148,6 @@ impl ChildGuard {
                 true
             }
         }
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        self.kill();
     }
 }
 
@@ -244,6 +301,10 @@ impl VoipVideoSink {
     pub fn new(playout: Sender<VideoFrame>) -> Self {
         Self { playout }
     }
+
+    pub fn close(&self) {
+        self.playout.close();
+    }
 }
 
 impl VideoSink for VoipVideoSink {
@@ -252,9 +313,10 @@ impl VideoSink for VoipVideoSink {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct VoipVideoRequest {
     pub camera: Option<String>,
+    pub failures: Option<Sender<VoipVideoError>>,
 }
 
 pub trait VoipVideoIo: Send + Sync {
@@ -298,8 +360,24 @@ fn resolve_camera(camera: Option<String>) -> Result<String, VoipVideoError> {
 }
 
 struct LocalCapture {
-    _encoder: EncoderSession,
-    _preview: DecoderSession,
+    encoder: EncoderSession,
+    preview: DecoderSession,
+    _bridge: Option<JoinHandle<()>>,
+}
+
+fn spawn_au_bridge(queue: AuQueue<Vec<u8>>) -> (Receiver<Vec<u8>>, Option<JoinHandle<()>>) {
+    let (sender, receiver) = whatsapp_rust::async_channel::bounded::<Vec<u8>>(4);
+    let handle = std::thread::Builder::new()
+        .name("voip-video-au-out".into())
+        .spawn(move || {
+            while let Some(au) = queue.pop_blocking() {
+                if sender.send_blocking(au).is_err() {
+                    break;
+                }
+            }
+        })
+        .ok();
+    (receiver, handle)
 }
 
 pub struct FfmpegVideoIo {
@@ -307,6 +385,7 @@ pub struct FfmpegVideoIo {
     source: Mutex<VoipVideoSource>,
     peer_decoder: DecoderSession,
     sink: VoipVideoSink,
+    failures: Option<Sender<VoipVideoError>>,
     keyframe_requester: KeyframeRequesterSlot,
     stopped: AtomicBool,
     local_slot: LatestFrameSlot,
@@ -315,19 +394,21 @@ pub struct FfmpegVideoIo {
 
 impl FfmpegVideoIo {
     fn start_camera(&self, path: String) -> Result<(), VoipVideoError> {
-        let (outgoing_tx, outgoing_rx) = whatsapp_rust::async_channel::bounded::<Vec<u8>>(4);
-        let (preview_tx, preview_rx) = whatsapp_rust::async_channel::bounded::<Vec<u8>>(4);
         self.local_slot.clear();
+        let outbound = AuQueue::new(4, None);
+        let preview_feed = AuQueue::new(4, None);
+        let (outgoing_rx, bridge) = spawn_au_bridge(outbound.clone());
         let encoder = EncoderSession::spawn(
             EncoderSource::Camera(PathBuf::from(path)),
-            outgoing_tx,
-            preview_tx,
+            outbound,
+            preview_feed.clone(),
+            self.failures.clone(),
         )?;
         let preview = match DecoderSession::spawn_preview(
             PREVIEW_VIDEO_WIDTH,
             PREVIEW_VIDEO_HEIGHT,
             self.local_slot.clone(),
-            preview_rx,
+            preview_feed,
         ) {
             Ok(preview) => preview,
             Err(error) => {
@@ -339,8 +420,9 @@ impl FfmpegVideoIo {
         *self.source.lock().unwrap_or_else(PoisonError::into_inner) =
             VoipVideoSource::new(outgoing_rx);
         *self.local.lock().unwrap_or_else(PoisonError::into_inner) = Some(LocalCapture {
-            _encoder: encoder,
-            _preview: preview,
+            encoder,
+            preview,
+            _bridge: bridge,
         });
         Ok(())
     }
@@ -370,7 +452,10 @@ impl VoipVideoIo for FfmpegVideoIo {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        drop(capture);
+        if let Some(capture) = capture {
+            capture.encoder.stop();
+            capture.preview.stop();
+        }
         self.local_slot.clear();
         *self.source.lock().unwrap_or_else(PoisonError::into_inner) = VoipVideoSource::closed();
     }
@@ -380,6 +465,7 @@ impl VoipVideoIo for FfmpegVideoIo {
             return;
         }
         self.stop_camera();
+        self.sink.close();
         self.peer_decoder.stop();
         self.peer_slot.clear();
         self.keyframe_requester
@@ -453,6 +539,7 @@ impl VoipVideoOpener for FfmpegVoipVideo {
             source: Mutex::new(VoipVideoSource::closed()),
             peer_decoder,
             sink: VoipVideoSink::new(peer_sender),
+            failures: request.failures,
             keyframe_requester,
             stopped: AtomicBool::new(false),
             local_slot: self.local_slot.clone(),

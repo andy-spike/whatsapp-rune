@@ -24,6 +24,8 @@ pub(super) async fn start_outgoing_call_task(
         tracing::warn!(%error, "could not start call audio");
         "Couldn't start call audio. Check your microphone and speakers.".to_owned()
     })?;
+    let (video_failures, video_failures_rx) =
+        whatsapp_rust::async_channel::bounded::<VoipVideoError>(8);
     let mut video_io: Option<Box<dyn VoipVideoIo>> = None;
     let mut video_state = VideoState::Off;
     let mut is_video_call = false;
@@ -31,7 +33,7 @@ pub(super) async fn start_outgoing_call_task(
         if is_group {
             toast(core, "Group calls are voice-only for now", false);
         } else {
-            match open_call_video(core, &video) {
+            match open_call_video_async(core, &video, Some(video_failures.clone())).await {
                 Ok(io) => {
                     video_io = Some(io);
                     video_state = VideoState::On(PeerVideo::On);
@@ -114,6 +116,8 @@ pub(super) async fn start_outgoing_call_task(
                 bridge,
                 video_io,
                 video_state,
+                video_failures,
+                video_failures_rx,
                 started_at,
                 CallDirection::Outgoing,
             );
@@ -121,7 +125,7 @@ pub(super) async fn start_outgoing_call_task(
         }
         Err(error) => {
             if let Some(io) = video_io {
-                io.stop();
+                stop_io_async(Arc::from(io)).await;
             }
             bridge.stop();
             tracing::warn!(%error, "could not start call");
@@ -149,13 +153,15 @@ pub(super) async fn accept_call_task(
         tracing::warn!(%error, "could not start call audio");
         "Couldn't start call audio. Check your microphone and speakers.".to_owned()
     })?;
+    let (video_failures, video_failures_rx) =
+        whatsapp_rust::async_channel::bounded::<VoipVideoError>(8);
     let mut video_io: Option<Box<dyn VoipVideoIo>> = None;
     let mut video_state = VideoState::Off;
     if with_video && is_video {
         if is_group {
             toast(core, "Group calls are voice-only for now", false);
         } else {
-            match open_call_video(core, &video) {
+            match open_call_video_async(core, &video, Some(video_failures.clone())).await {
                 Ok(io) => {
                     video_io = Some(io);
                     video_state = VideoState::On(PeerVideo::On);
@@ -213,6 +219,8 @@ pub(super) async fn accept_call_task(
                 bridge,
                 video_io,
                 video_state,
+                video_failures,
+                video_failures_rx,
                 started_at,
                 CallDirection::Incoming,
             );
@@ -220,7 +228,7 @@ pub(super) async fn accept_call_task(
         }
         Err(error) => {
             if let Some(io) = video_io {
-                io.stop();
+                stop_io_async(Arc::from(io)).await;
             }
             bridge.stop();
             tracing::warn!(%error, "could not answer call");
@@ -245,10 +253,12 @@ pub(super) async fn join_call_link_task(
         tracing::warn!(%error, "could not start call audio");
         "Couldn't start call audio. Check your microphone and speakers.".to_owned()
     })?;
+    let (video_failures, video_failures_rx) =
+        whatsapp_rust::async_channel::bounded::<VoipVideoError>(8);
     let mut video_io: Option<Box<dyn VoipVideoIo>> = None;
     let mut video_state = VideoState::Off;
     if is_video {
-        match open_call_video(core, &video) {
+        match open_call_video_async(core, &video, Some(video_failures.clone())).await {
             Ok(io) => {
                 video_io = Some(io);
                 video_state = VideoState::On(PeerVideo::On);
@@ -302,6 +312,8 @@ pub(super) async fn join_call_link_task(
                 bridge,
                 video_io,
                 video_state,
+                video_failures,
+                video_failures_rx,
                 started_at,
                 CallDirection::Outgoing,
             );
@@ -309,7 +321,7 @@ pub(super) async fn join_call_link_task(
         }
         Err(error) => {
             if let Some(io) = video_io {
-                io.stop();
+                stop_io_async(Arc::from(io)).await;
             }
             bridge.stop();
             tracing::warn!(%error, "could not join call link");
@@ -328,6 +340,8 @@ pub(super) fn install_active(
     bridge: Box<dyn VoipAudioIo>,
     mut video_io: Option<Box<dyn VoipVideoIo>>,
     video_state: VideoState,
+    video_failures: Sender<VoipVideoError>,
+    video_failures_rx: Receiver<VoipVideoError>,
     started_at: i64,
     direction: CallDirection,
 ) {
@@ -358,7 +372,7 @@ pub(super) fn install_active(
             phase,
             handle,
             bridge,
-            video: ActiveVideo::new(video_state, video_io),
+            video: ActiveVideo::new(video_state, video_io, video_failures),
             pump: None,
             seq,
             started_at,
@@ -372,6 +386,7 @@ pub(super) fn install_active(
         seq,
         inner.clone(),
         core.clone(),
+        Some(video_failures_rx),
     ));
     let mut inner_guard = lock_voip(inner);
     match &mut inner_guard.slot {
@@ -433,7 +448,7 @@ pub(super) fn sync_call_phase(
     }
 }
 
-pub(super) fn apply_call_event(
+pub(super) async fn apply_call_event(
     core: &Arc<Core>,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
@@ -466,7 +481,7 @@ pub(super) fn apply_call_event(
             upgrade_token,
             ..
         } => {
-            handle_peer_video_state(core, inner, seq, state, upgrade_token);
+            handle_peer_video_state(core, inner, seq, state, upgrade_token).await;
         }
         CallEvent::VideoKeyframeNeeded => {}
         _ => {}

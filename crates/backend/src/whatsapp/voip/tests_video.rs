@@ -454,7 +454,7 @@ fn open_call_video_passes_camera_setting_and_reports_failure() {
     rig.core.set_settings(settings);
     let opener = Arc::new(FakeVideoOpener::working());
     let dynamic: Arc<dyn VoipVideoOpener> = opener.clone();
-    let io = open_call_video(&rig.core, &dynamic).expect("fake video io");
+    let io = open_call_video(&rig.core, &dynamic, None).expect("fake video io");
     assert_eq!(
         *opener.last_camera.lock().unwrap(),
         Some(Some("/dev/video9".to_owned()))
@@ -472,7 +472,7 @@ fn open_call_video_passes_camera_setting_and_reports_failure() {
 
     let failing = Arc::new(FakeVideoOpener::failing("No camera was found."));
     let dynamic: Arc<dyn VoipVideoOpener> = failing.clone();
-    let error = open_call_video(&rig.core, &dynamic)
+    let error = open_call_video(&rig.core, &dynamic, None)
         .err()
         .expect("missing camera");
     assert_eq!(error, "No camera was found.");
@@ -483,15 +483,17 @@ fn active_video_cleanup_stops_the_io() {
     let opener = Arc::new(FakeVideoOpener::working());
     let dynamic: Arc<dyn VoipVideoOpener> = opener.clone();
     let rig = Rig::new();
-    let io = open_call_video(&rig.core, &dynamic).expect("fake video io");
-    let active = ActiveVideo::new(VideoState::On(PeerVideo::On), Some(io));
+    let io = open_call_video(&rig.core, &dynamic, None).expect("fake video io");
+    let (failures, _failures_rx) = async_channel::bounded(1);
+    let active = ActiveVideo::new(VideoState::On(PeerVideo::On), Some(io), failures);
     active.stop();
     active.stop();
     assert_eq!(opener.stops.load(Ordering::Relaxed), 1);
     let opener = Arc::new(FakeVideoOpener::working());
     let dynamic: Arc<dyn VoipVideoOpener> = opener.clone();
-    let io = open_call_video(&rig.core, &dynamic).expect("fake video io");
-    let active = ActiveVideo::new(VideoState::On(PeerVideo::On), Some(io));
+    let io = open_call_video(&rig.core, &dynamic, None).expect("fake video io");
+    let (failures, _failures_rx) = async_channel::bounded(1);
+    let active = ActiveVideo::new(VideoState::On(PeerVideo::On), Some(io), failures);
     drop(active);
     assert_eq!(opener.stops.load(Ordering::Relaxed), 1);
 }
@@ -538,6 +540,7 @@ fn ffmpeg_opener_reports_missing_camera_without_touching_devices() {
     let error = opener
         .open(VoipVideoRequest {
             camera: Some("/dev/does-not-exist-rune".into()),
+            failures: None,
         })
         .err()
         .expect("missing camera");

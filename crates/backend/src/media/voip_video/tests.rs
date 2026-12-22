@@ -1,3 +1,4 @@
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -6,6 +7,7 @@ use whatsapp_rust::async_channel;
 use whatsapp_rust::voip::VideoFrame;
 
 use super::annexb::au_contains_aud;
+use super::encoder::encoder_args_with;
 use super::*;
 
 fn nal(code: &[u8], nal_type: u8, payload: &[u8]) -> Vec<u8> {
@@ -153,7 +155,25 @@ fn encoder_args_match_video_call_contract() {
         .iter()
         .find(|arg| arg.contains("scale=640:480"))
         .expect("scale filter");
+    assert!(filter.starts_with("fps=15,scale=640:480"));
     assert!(filter.contains("format=yuv420p"));
+}
+
+#[test]
+fn camera_fallback_args_drop_v4l2_format_constraints() {
+    let args = encoder_args_with(
+        &EncoderSource::Camera("/dev/video0".into()),
+        false,
+    );
+    assert!(!args.iter().any(|arg| arg == "-framerate"));
+    assert!(!args.iter().any(|arg| arg == "-video_size"));
+    assert!(args.windows(2).any(|pair| pair == ["-f", "v4l2"]));
+    assert!(args.windows(2).any(|pair| pair == ["-i", "/dev/video0"]));
+    let filter = args
+        .iter()
+        .find(|arg| arg.contains("scale=640:480"))
+        .expect("scale filter");
+    assert!(filter.starts_with("fps=15,scale=640:480"));
 }
 
 #[test]
@@ -174,11 +194,12 @@ fn decoder_args_match_video_call_contract() {
     assert!(has_pair("-pix_fmt", "rgba"));
     assert!(has_pair("-f", "rawvideo"));
     assert_eq!(args.last().map(String::as_str), Some("pipe:1"));
+    assert_eq!((PEER_VIDEO_WIDTH, PEER_VIDEO_HEIGHT), (960, 720));
     let filter = args
         .iter()
-        .find(|arg| arg.contains("scale=480:360"))
+        .find(|arg| arg.contains("scale=960:720"))
         .expect("scale filter");
-    assert!(filter.contains("pad=480:360"));
+    assert!(filter.contains("pad=960:720"));
 }
 
 #[test]
@@ -198,33 +219,110 @@ fn rgba_rotation_and_flip_handle_quarter_turns() {
     let (w, h, out) = rotate_rgba(&rgba, width, height, 3);
     assert_eq!((w, h), (1, 2));
     assert_eq!(out, vec![5, 6, 7, 8, 1, 2, 3, 4]);
-    assert_eq!(flip_rgba_horizontal(&rgba, width, height), vec![5, 6, 7, 8, 1, 2, 3, 4]);
+    assert_eq!(
+        flip_rgba_horizontal(&rgba, width, height),
+        vec![5, 6, 7, 8, 1, 2, 3, 4]
+    );
 }
 
 #[test]
-fn ffmpeg_has_libx264_for_round_trip() {
-    let Ok(output) = std::process::Command::new("ffmpeg")
+fn au_flow_waits_for_idr_after_overflow() {
+    assert_eq!(
+        step_au_flow(AuFlow::Flowing, false, false),
+        (AuFlow::Flowing, AuFlowAction::Accept)
+    );
+    assert_eq!(
+        step_au_flow(AuFlow::Flowing, true, true),
+        (AuFlow::Flowing, AuFlowAction::ClearAndAccept)
+    );
+    assert_eq!(
+        step_au_flow(AuFlow::Flowing, false, true),
+        (AuFlow::WaitingForIdr, AuFlowAction::ClearAndDrop)
+    );
+    assert_eq!(
+        step_au_flow(AuFlow::WaitingForIdr, false, false),
+        (AuFlow::WaitingForIdr, AuFlowAction::Drop)
+    );
+    assert_eq!(
+        step_au_flow(AuFlow::WaitingForIdr, false, true),
+        (AuFlow::WaitingForIdr, AuFlowAction::Drop)
+    );
+    assert_eq!(
+        step_au_flow(AuFlow::WaitingForIdr, true, false),
+        (AuFlow::Flowing, AuFlowAction::ClearAndAccept)
+    );
+    assert_eq!(
+        step_au_flow(AuFlow::WaitingForIdr, true, true),
+        (AuFlow::Flowing, AuFlowAction::ClearAndAccept)
+    );
+}
+
+#[test]
+fn au_queue_drops_until_idr_on_overflow_and_requests_keyframe() {
+    let keyframes = Arc::new(AtomicUsize::new(0));
+    let requested = keyframes.clone();
+    let queue = AuQueue::<u8>::new(
+        2,
+        Some(Arc::new(move || {
+            requested.fetch_add(1, Ordering::Relaxed);
+        })),
+    );
+    queue.push(1, true);
+    queue.push(2, false);
+    assert_eq!(queue.len(), 2);
+    queue.push(3, false);
+    assert_eq!(queue.len(), 0);
+    assert_eq!(keyframes.load(Ordering::Relaxed), 1);
+    queue.push(4, false);
+    assert_eq!(queue.len(), 0);
+    assert_eq!(keyframes.load(Ordering::Relaxed), 2);
+    queue.push(5, true);
+    assert_eq!(queue.len(), 1);
+    queue.push(6, false);
+    assert_eq!(queue.len(), 2);
+    queue.push(7, false);
+    assert_eq!(queue.len(), 0);
+    assert_eq!(keyframes.load(Ordering::Relaxed), 3);
+    queue.push(8, true);
+    queue.push(9, false);
+    queue.close();
+    assert_eq!(queue.pop_blocking(), Some(8));
+    assert_eq!(queue.pop_blocking(), Some(9));
+    assert_eq!(queue.pop_blocking(), None);
+}
+
+fn ffmpeg_has_encoder(name: &str) -> bool {
+    let Ok(output) = Command::new("ffmpeg")
         .args(["-hide_banner", "-encoders"])
         .output()
     else {
-        return;
+        return false;
     };
-    let text = String::from_utf8_lossy(&output.stdout);
-    if !text.contains("libx264") {
+    String::from_utf8_lossy(&output.stdout).contains(name)
+}
+
+#[test]
+fn ffmpeg_round_trip_with_lavfi_source() {
+    if !ffmpeg_has_encoder("libx264") {
         return;
     }
-    let (outgoing_tx, outgoing_rx) = async_channel::bounded::<Vec<u8>>(4);
-    let (preview_tx, preview_rx) = async_channel::bounded::<Vec<u8>>(4);
+    let outbound: AuQueue<Vec<u8>> = AuQueue::new(64, None);
+    let preview = AuQueue::new(8, None);
     let peer_slot = LatestFrameSlot::new();
     let requester: KeyframeRequesterSlot = Arc::new(std::sync::Mutex::new(None));
-    let (decoder, sink_tx) =
-        DecoderSession::spawn_peer(PEER_VIDEO_WIDTH, PEER_VIDEO_HEIGHT, peer_slot.clone(), requester)
-            .expect("decoder");
+    let (decoder, sink_tx) = DecoderSession::spawn_peer(
+        PEER_VIDEO_WIDTH,
+        PEER_VIDEO_HEIGHT,
+        peer_slot.clone(),
+        requester,
+    )
+    .expect("decoder");
+    let forward_queue = outbound.clone();
     let au_count = Arc::new(AtomicUsize::new(0));
     let forward_count = au_count.clone();
     let forward = std::thread::spawn(move || {
         let mut first_au: Option<Vec<u8>> = None;
-        while let Ok(au) = outgoing_rx.recv_blocking() {
+        while let Some(au) = forward_queue.pop_blocking() {
             if first_au.is_none() {
                 first_au = Some(au.clone());
             }
@@ -242,6 +340,7 @@ fn ffmpeg_has_libx264_for_round_trip() {
             if sink_tx.send_blocking(frame).is_err() {
                 break;
             }
+            std::thread::sleep(Duration::from_millis(10));
         }
         first_au
     });
@@ -250,11 +349,13 @@ fn ffmpeg_has_libx264_for_round_trip() {
             filter: "testsrc=size=640x480:rate=15".into(),
             frames: Some(16),
         },
-        outgoing_tx,
-        preview_tx,
+        outbound.clone(),
+        preview.clone(),
+        None,
     ) {
         Ok(encoder) => encoder,
         Err(_) => {
+            outbound.close();
             decoder.stop();
             let _ = forward.join();
             return;
@@ -272,13 +373,16 @@ fn ffmpeg_has_libx264_for_round_trip() {
     encoder.stop();
     let first_au = forward.join().ok().flatten();
     decoder.stop();
-    drop(preview_rx);
+    drop(preview);
     let first_au = first_au.expect("encoded access unit");
     assert!(au_has_idr(&first_au));
     assert!(!au_contains_aud(&first_au));
     assert!(au_count.load(Ordering::Relaxed) > 0);
     let frame = seen.expect("decoded frame");
-    assert_eq!((frame.width, frame.height), (PEER_VIDEO_WIDTH, PEER_VIDEO_HEIGHT));
+    assert_eq!(
+        (frame.width, frame.height),
+        (PEER_VIDEO_WIDTH, PEER_VIDEO_HEIGHT)
+    );
     assert_eq!(
         frame.rgba.len(),
         (PEER_VIDEO_WIDTH * PEER_VIDEO_HEIGHT * 4) as usize
@@ -287,11 +391,246 @@ fn ffmpeg_has_libx264_for_round_trip() {
 }
 
 #[test]
+fn encoder_outputs_fifteen_fps_from_thirty_fps_source() {
+    if !ffmpeg_has_encoder("libx264") {
+        return;
+    }
+    let outbound = AuQueue::new(64, None);
+    let preview = AuQueue::new(4, None);
+    let encoder = match EncoderSession::spawn(
+        EncoderSource::Lavfi {
+            filter: "testsrc=size=640x480:rate=30:duration=2".into(),
+            frames: None,
+        },
+        outbound.clone(),
+        preview.clone(),
+        None,
+    ) {
+        Ok(encoder) => encoder,
+        Err(_) => return,
+    };
+    let mut units = Vec::new();
+    while let Some(au) = outbound.pop_blocking() {
+        units.push(au);
+    }
+    encoder.stop();
+    assert!(
+        (28..=32).contains(&units.len()),
+        "expected about 30 AUs at 15 fps, got {}",
+        units.len()
+    );
+    assert!(au_has_idr(&units[0]));
+    assert!(!au_contains_aud(&units[0]));
+}
+
+#[test]
+fn encoder_reports_startup_failure_without_blocking() {
+    let failures = AuQueue::new(4, None);
+    let (notice_tx, notice_rx) =
+        async_channel::bounded::<VoipVideoError>(4);
+    let missing = EncoderSource::Camera("/dev/whatsapp-rune-no-such-camera".into());
+    let encoder = match EncoderSession::spawn(
+        missing,
+        failures.clone(),
+        AuQueue::new(4, None),
+        Some(notice_tx),
+    ) {
+        Ok(encoder) => encoder,
+        Err(_) => return,
+    };
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut failure = None;
+    while Instant::now() < deadline {
+        match notice_rx.try_recv() {
+            Ok(error) => {
+                failure = Some(error);
+                break;
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    encoder.stop();
+    let error = failure.expect("startup failure notice");
+    assert!(
+        error.message().contains("camera") || error.message().contains("capture"),
+        "unexpected failure message: {}",
+        error.message()
+    );
+}
+
+#[test]
+fn decoder_stop_kills_child_blocked_on_stdin_promptly() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let pid_file = std::env::temp_dir().join(format!(
+        "whatsapp-rune-decoder-stop-{}-{}.pid",
+        std::process::id(),
+        unique
+    ));
+    let pid_for_shell = pid_file.clone();
+    let factory: Arc<dyn Fn() -> Command + Send + Sync> = Arc::new(move || {
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(format!(
+                "echo $$ > {}; exec sleep 30",
+                pid_for_shell.display()
+            ));
+        command
+    });
+    let feed = AuQueue::new(4, None);
+    let slot = LatestFrameSlot::new();
+    let requester: KeyframeRequesterSlot = Arc::new(std::sync::Mutex::new(None));
+    let session = DecoderSession::spawn_with_command(
+        960,
+        720,
+        slot,
+        feed.clone(),
+        requester,
+        factory,
+    )
+    .expect("test decoder");
+    feed.push(
+        DecodeInput {
+            data: vec![0x42; 4 * 1024 * 1024],
+            orientation: 0,
+        },
+        true,
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !pid_file.is_file() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .ok()
+        .and_then(|raw| raw.trim().parse().ok())
+        .unwrap_or(0);
+    assert!(pid > 0, "test child did not start");
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    session.stop();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "decoder stop took {elapsed:?}"
+    );
+    let gone_deadline = Instant::now() + Duration::from_secs(2);
+    let mut alive = true;
+    while Instant::now() < gone_deadline {
+        if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            alive = false;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = std::fs::remove_file(&pid_file);
+    assert!(!alive, "decoder child {pid} survived stop");
+}
+
+#[test]
+fn peer_decoder_decodes_720p_to_960x720() {
+    if !ffmpeg_has_encoder("libx264") {
+        return;
+    }
+    let stream = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=1280x720:rate=20:duration=1",
+            "-frames:v",
+            "20",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-profile:v",
+            "baseline",
+            "-preset",
+            "ultrafast",
+            "-tune",
+            "zerolatency",
+            "-bf",
+            "0",
+            "-g",
+            "15",
+            "-pix_fmt",
+            "yuv420p",
+            "-x264-params",
+            "repeat-headers=1:aud=1:annexb=1:scenecut=0",
+            "-f",
+            "h264",
+            "pipe:1",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let Ok(output) = stream else {
+        return;
+    };
+    if !output.status.success() || output.stdout.is_empty() {
+        return;
+    }
+    let units = split_access_units(&output.stdout);
+    assert!(units.len() >= 15);
+    let slot = LatestFrameSlot::new();
+    let requester: KeyframeRequesterSlot = Arc::new(std::sync::Mutex::new(None));
+    let (decoder, sink_tx) = DecoderSession::spawn_peer(
+        PEER_VIDEO_WIDTH,
+        PEER_VIDEO_HEIGHT,
+        slot.clone(),
+        requester,
+    )
+    .expect("peer decoder");
+    let sender = std::thread::spawn(move || {
+        for (index, unit) in units.into_iter().enumerate() {
+            let frame = VideoFrame::builder()
+                .data(unit)
+                .keyframe(index == 0)
+                .orientation(0)
+                .maybe_sender(None)
+                .maybe_device(None)
+                .maybe_pid(None)
+                .timestamp((index as u32) * 4500)
+                .generation(1)
+                .build();
+            if sink_tx.send_blocking(frame).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut seen = None;
+    while Instant::now() < deadline {
+        if let Some(frame) = slot.latest() {
+            seen = Some(frame);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    decoder.stop();
+    let _ = sender.join();
+    let frame = seen.expect("720p decoded frame");
+    assert_eq!((frame.width, frame.height), (960, 720));
+}
+
+#[test]
 fn device_scan_sorts_numeric_nodes_and_keeps_probe_matches() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
     let dir = std::env::temp_dir().join(format!(
         "whatsapp-rune-cameras-{}-{}",
         std::process::id(),
-        Instant::now().elapsed().as_nanos()
+        unique
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -321,3 +660,4 @@ fn device_scan_sorts_numeric_nodes_and_keeps_probe_matches() {
     assert!(!camera_path_exists("/tmp/not-a-device"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+

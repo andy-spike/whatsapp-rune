@@ -3,20 +3,22 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
-use whatsapp_rust::async_channel::{Receiver, Sender, TryRecvError};
+use whatsapp_rust::async_channel::Sender;
 use whatsapp_rust::voip::VideoFrame;
 
-use super::annexb::{au_carries_parameter_or_idr, AUD_NAL};
-use super::{spawn_stderr_drain, ChildGuard, LatestFrameSlot, VoipVideoError};
+use super::annexb::{au_carries_parameter_or_idr, au_has_idr, AUD_NAL};
+use super::{AuQueue, ChildGuard, DecodeInput, LatestFrameSlot, VoipVideoError, spawn_stderr_drain};
 
-pub const PEER_VIDEO_WIDTH: u32 = 480;
-pub const PEER_VIDEO_HEIGHT: u32 = 360;
+pub const PEER_VIDEO_WIDTH: u32 = 960;
+pub const PEER_VIDEO_HEIGHT: u32 = 720;
 pub const PREVIEW_VIDEO_WIDTH: u32 = 256;
 pub const PREVIEW_VIDEO_HEIGHT: u32 = 192;
+const PEER_QUEUE_CAPACITY: usize = 6;
+const PEER_SINK_CAPACITY: usize = 8;
 
 pub type KeyframeRequesterSlot = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+pub(crate) type CommandFactory = Arc<dyn Fn() -> Command + Send + Sync>;
 
 pub fn decoder_args(width: u32, height: u32) -> Vec<String> {
     let filter = format!(
@@ -107,50 +109,6 @@ pub fn flip_rgba_horizontal(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     out
 }
 
-struct DecodeInput {
-    data: Vec<u8>,
-    orientation: u8,
-}
-
-enum DecoderFeed {
-    Peer(Receiver<VideoFrame>),
-    Preview(Receiver<Vec<u8>>),
-}
-
-impl DecoderFeed {
-    fn try_next(&self) -> Result<Option<DecodeInput>, ()> {
-        match self {
-            Self::Peer(receiver) => match receiver.try_recv() {
-                Ok(frame) => Ok(Some(DecodeInput {
-                    data: frame.data,
-                    orientation: frame.orientation,
-                })),
-                Err(TryRecvError::Empty) => Ok(None),
-                Err(TryRecvError::Closed) => Err(()),
-            },
-            Self::Preview(receiver) => match receiver.try_recv() {
-                Ok(data) => Ok(Some(DecodeInput { data, orientation: 0 })),
-                Err(TryRecvError::Empty) => Ok(None),
-                Err(TryRecvError::Closed) => Err(()),
-            },
-        }
-    }
-}
-
-struct StartedDecoder {
-    guard: ChildGuard,
-    stdin: Option<std::process::ChildStdin>,
-    reader: JoinHandle<()>,
-    stderr: JoinHandle<String>,
-}
-
-fn pause(stop: &AtomicBool, duration: Duration) {
-    let deadline = std::time::Instant::now() + duration;
-    while !stop.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(3));
-    }
-}
-
 fn request_keyframe(slot: &KeyframeRequesterSlot) {
     let requester = slot
         .lock()
@@ -161,12 +119,18 @@ fn request_keyframe(slot: &KeyframeRequesterSlot) {
     }
 }
 
-fn cleanup_decoder(started: &mut Option<StartedDecoder>) {
+struct StartedDecoder {
+    stdin: Option<std::process::ChildStdin>,
+    reader: JoinHandle<()>,
+    stderr: JoinHandle<String>,
+}
+
+fn cleanup_decoder(guard: &ChildGuard, started: &mut Option<StartedDecoder>) {
     let Some(mut decoder) = started.take() else {
         return;
     };
+    guard.terminate();
     decoder.stdin.take();
-    decoder.guard.kill();
     let _ = decoder.reader.join();
     let _ = decoder.stderr.join();
 }
@@ -181,7 +145,6 @@ fn spawn_reader(
     current_generation: Arc<AtomicU64>,
     orientation: Arc<AtomicU8>,
     generation: u64,
-    mirror: bool,
 ) -> std::io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name("voip-video-decode".into())
@@ -212,14 +175,11 @@ fn spawn_reader(
                 {
                     break;
                 }
-                let (out_width, out_height, rgba) = if mirror {
-                    (
-                        width,
-                        height,
-                        flip_rgba_horizontal(&buffer, width, height),
-                    )
+                let rotation = orientation.load(Ordering::Acquire) & 3;
+                let (out_width, out_height, rgba) = if rotation == 0 {
+                    let finished = std::mem::replace(&mut buffer, vec![0u8; frame_len]);
+                    (width, height, finished)
                 } else {
-                    let rotation = orientation.load(Ordering::Acquire) & 3;
                     rotate_rgba(&buffer, width, height, rotation)
                 };
                 if stop.load(Ordering::Acquire)
@@ -241,11 +201,11 @@ fn start_decoder(
     current_generation: &Arc<AtomicU64>,
     orientation: &Arc<AtomicU8>,
     generation: u64,
-    mirror: bool,
+    factory: &CommandFactory,
+    guard: &ChildGuard,
 ) -> std::io::Result<StartedDecoder> {
-    let mut command = Command::new("ffmpeg");
+    let mut command = factory();
     command
-        .args(decoder_args(width, height))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -258,6 +218,7 @@ fn start_decoder(
     };
     let stderr = child.stderr.take();
     let stderr_thread = spawn_stderr_drain(stderr)?;
+    guard.install(child);
     let reader = match spawn_reader(
         stdout,
         width,
@@ -267,22 +228,30 @@ fn start_decoder(
         current_generation.clone(),
         orientation.clone(),
         generation,
-        mirror,
     ) {
         Ok(reader) => reader,
         Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
+            guard.kill_blocking();
             let _ = stderr_thread.join();
             return Err(error);
         }
     };
     Ok(StartedDecoder {
-        guard: ChildGuard::new(child),
         stdin,
         reader,
         stderr: stderr_thread,
     })
+}
+
+fn write_input(stdin: &mut Option<std::process::ChildStdin>, input: &DecodeInput) -> bool {
+    match stdin.as_mut() {
+        Some(stdin) => stdin
+            .write_all(&input.data)
+            .and_then(|()| stdin.write_all(&AUD_NAL))
+            .and_then(|()| stdin.flush())
+            .is_ok(),
+        None => false,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -290,140 +259,205 @@ fn run_supervisor(
     width: u32,
     height: u32,
     slot: LatestFrameSlot,
-    feed: DecoderFeed,
-    mirror: bool,
+    feed: AuQueue<DecodeInput>,
     requester: KeyframeRequesterSlot,
     stop: Arc<AtomicBool>,
+    guard: ChildGuard,
+    factory: CommandFactory,
 ) {
     let current_generation = Arc::new(AtomicU64::new(0));
     let orientation = Arc::new(AtomicU8::new(0));
     let mut generation = 0u64;
     let mut started: Option<StartedDecoder> = None;
     let mut saw_sync = false;
-    while !stop.load(Ordering::Acquire) {
-        if started.is_none() {
-            generation = generation.wrapping_add(1).max(1);
-            current_generation.store(generation, Ordering::Release);
-            match start_decoder(
-                width,
-                height,
-                &slot,
-                &stop,
-                &current_generation,
-                &orientation,
-                generation,
-                mirror,
-            ) {
-                Ok(decoder) => {
-                    started = Some(decoder);
-                    saw_sync = false;
-                    request_keyframe(&requester);
-                }
-                Err(_) => {
-                    pause(&stop, Duration::from_millis(100));
-                    continue;
+    'outer: while !stop.load(Ordering::Acquire) {
+        let Some(input) = feed.pop_blocking() else {
+            break;
+        };
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        let mut attempts = 0;
+        loop {
+            if stop.load(Ordering::Acquire) {
+                break 'outer;
+            }
+            if started.is_none() {
+                generation = generation.wrapping_add(1).max(1);
+                current_generation.store(generation, Ordering::Release);
+                match start_decoder(
+                    width,
+                    height,
+                    &slot,
+                    &stop,
+                    &current_generation,
+                    &orientation,
+                    generation,
+                    &factory,
+                    &guard,
+                ) {
+                    Ok(decoder) => {
+                        started = Some(decoder);
+                        saw_sync = false;
+                        request_keyframe(&requester);
+                    }
+                    Err(_) => {
+                        request_keyframe(&requester);
+                        break;
+                    }
                 }
             }
-        }
-        if started
-            .as_ref()
-            .is_some_and(|decoder| decoder.guard.try_exited())
-        {
-            cleanup_decoder(&mut started);
-            pause(&stop, Duration::from_millis(50));
-            continue;
-        }
-        let input = match feed.try_next() {
-            Ok(Some(input)) => input,
-            Ok(None) => {
-                pause(&stop, Duration::from_millis(3));
+            if guard.try_exited() {
+                cleanup_decoder(&guard, &mut started);
+                request_keyframe(&requester);
                 continue;
             }
-            Err(()) => break,
-        };
-        if au_carries_parameter_or_idr(&input.data) {
-            saw_sync = true;
-        }
-        orientation.store(input.orientation & 3, Ordering::Release);
-        let written = match started.as_mut().and_then(|decoder| decoder.stdin.as_mut()) {
-            Some(stdin) => stdin
-                .write_all(&input.data)
-                .and_then(|()| stdin.write_all(&AUD_NAL))
-                .and_then(|()| stdin.flush())
-                .is_ok(),
-            None => false,
-        };
-        if !written {
-            cleanup_decoder(&mut started);
-            pause(&stop, Duration::from_millis(20));
-            continue;
-        }
-        if !saw_sync {
+            if au_carries_parameter_or_idr(&input.data) {
+                saw_sync = true;
+            }
+            orientation.store(input.orientation & 3, Ordering::Release);
+            let written = started
+                .as_mut()
+                .is_some_and(|decoder| write_input(&mut decoder.stdin, &input));
+            if written {
+                if !saw_sync {
+                    request_keyframe(&requester);
+                }
+                break;
+            }
+            cleanup_decoder(&guard, &mut started);
             request_keyframe(&requester);
+            attempts += 1;
+            if attempts >= 2 {
+                break;
+            }
         }
     }
-    cleanup_decoder(&mut started);
+    cleanup_decoder(&guard, &mut started);
+    feed.close();
 }
 
 pub struct DecoderSession {
     stop: Arc<AtomicBool>,
+    guard: ChildGuard,
+    feed: AuQueue<DecodeInput>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl DecoderSession {
-    pub fn spawn_peer(
+    pub(crate) fn spawn_peer(
         width: u32,
         height: u32,
         slot: LatestFrameSlot,
         requester: KeyframeRequesterSlot,
     ) -> Result<(Self, Sender<VideoFrame>), VoipVideoError> {
-        let (sender, receiver) = whatsapp_rust::async_channel::bounded::<VideoFrame>(8);
+        let requester_for_overflow = requester.clone();
+        let requester_for_queue = requester.clone();
+        let feed = AuQueue::new(
+            PEER_QUEUE_CAPACITY,
+            Some(Arc::new(move || {
+                request_keyframe(&requester_for_queue);
+            })),
+        );
+        let (sender, receiver) = whatsapp_rust::async_channel::bounded::<VideoFrame>(PEER_SINK_CAPACITY);
+        let bridge_feed = feed.clone();
+        let bridge_result = std::thread::Builder::new()
+            .name("voip-video-peer-in".into())
+            .spawn(move || {
+                while let Ok(frame) = receiver.recv_blocking() {
+                    let keyframe = au_has_idr(&frame.data);
+                    bridge_feed.push(
+                        DecodeInput {
+                            data: frame.data,
+                            orientation: frame.orientation,
+                        },
+                        keyframe,
+                    );
+                }
+                bridge_feed.close();
+            });
+        if bridge_result.is_err() {
+            return Err(VoipVideoError::new("Couldn't start video decoding."));
+        }
         let session = Self::spawn(
             width,
             height,
             slot,
-            DecoderFeed::Peer(receiver),
-            false,
-            requester,
+            feed,
+            requester_for_overflow,
         )?;
         Ok((session, sender))
     }
 
-    pub fn spawn_preview(
+    pub(crate) fn spawn_preview(
         width: u32,
         height: u32,
         slot: LatestFrameSlot,
-        receiver: Receiver<Vec<u8>>,
+        feed: AuQueue<DecodeInput>,
     ) -> Result<Self, VoipVideoError> {
         let requester: KeyframeRequesterSlot = Arc::new(Mutex::new(None));
-        Self::spawn(
-            width,
-            height,
-            slot,
-            DecoderFeed::Preview(receiver),
-            false,
-            requester,
-        )
+        Self::spawn(width, height, slot, feed, requester)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spawn_with_command(
+        width: u32,
+        height: u32,
+        slot: LatestFrameSlot,
+        feed: AuQueue<DecodeInput>,
+        requester: KeyframeRequesterSlot,
+        factory: CommandFactory,
+    ) -> Result<Self, VoipVideoError> {
+        Self::spawn_inner(width, height, slot, feed, requester, factory)
     }
 
     fn spawn(
         width: u32,
         height: u32,
         slot: LatestFrameSlot,
-        feed: DecoderFeed,
-        mirror: bool,
+        feed: AuQueue<DecodeInput>,
         requester: KeyframeRequesterSlot,
     ) -> Result<Self, VoipVideoError> {
+        let factory: CommandFactory = Arc::new(move || {
+            let mut command = Command::new("ffmpeg");
+            command.args(decoder_args(width, height));
+            command
+        });
+        Self::spawn_inner(width, height, slot, feed, requester, factory)
+    }
+
+    fn spawn_inner(
+        width: u32,
+        height: u32,
+        slot: LatestFrameSlot,
+        feed: AuQueue<DecodeInput>,
+        requester: KeyframeRequesterSlot,
+        factory: CommandFactory,
+    ) -> Result<Self, VoipVideoError> {
         let stop = Arc::new(AtomicBool::new(false));
+        let guard = ChildGuard::empty();
         let stop_thread = stop.clone();
+        let guard_thread = guard.clone();
+        let feed_thread = feed.clone();
         let thread = std::thread::Builder::new()
             .name("voip-video-decode-ctl".into())
             .spawn(move || {
-                run_supervisor(width, height, slot, feed, mirror, requester, stop_thread);
+                run_supervisor(
+                    width,
+                    height,
+                    slot,
+                    feed_thread,
+                    requester,
+                    stop_thread,
+                    guard_thread,
+                    factory,
+                );
             })
             .map_err(|_| VoipVideoError::new("Couldn't start video decoding."))?;
         Ok(Self {
             stop,
+            guard,
+            feed,
             thread: Mutex::new(Some(thread)),
         })
     }
@@ -432,14 +466,13 @@ impl DecoderSession {
         if self.stop.swap(true, Ordering::AcqRel) {
             return;
         }
-        if let Some(thread) = self
+        self.guard.terminate();
+        self.feed.close();
+        let _ = self
             .thread
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
-            let _ = thread.join();
-        }
+            .take();
     }
 }
 

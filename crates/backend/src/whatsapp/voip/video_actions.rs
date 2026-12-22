@@ -6,7 +6,8 @@ use whatsapp_rust::voip::{
 
 use super::video_state::{peer_state_event, step_video, VideoEffect, VideoEvent, VideoState};
 use super::*;
-use crate::media::voip_video::{VoipVideoIo, VoipVideoOpener, VoipVideoRequest};
+use crate::media::voip_video::{VoipVideoError, VoipVideoIo, VoipVideoOpener, VoipVideoRequest};
+use whatsapp_rust::async_channel::Sender;
 
 pub(super) fn attach_keyframe_requester(handle: &CallHandle, io: &dyn VoipVideoIo) {
     let handle = handle.clone();
@@ -18,14 +19,47 @@ pub(super) fn attach_keyframe_requester(handle: &CallHandle, io: &dyn VoipVideoI
 pub(super) fn open_call_video(
     core: &Core,
     opener: &Arc<dyn VoipVideoOpener>,
+    failures: Option<Sender<VoipVideoError>>,
 ) -> Result<Box<dyn VoipVideoIo>, String> {
     let request = VoipVideoRequest {
         camera: core.settings().video_camera,
+        failures,
     };
     opener.open(request).map_err(|error| {
         tracing::warn!(%error, "could not start call video");
         error.message().to_owned()
     })
+}
+
+pub(super) async fn open_call_video_async(
+    core: &Arc<Core>,
+    opener: &Arc<dyn VoipVideoOpener>,
+    failures: Option<Sender<VoipVideoError>>,
+) -> Result<Box<dyn VoipVideoIo>, String> {
+    let core = core.clone();
+    let opener = opener.clone();
+    tokio::task::spawn_blocking(move || open_call_video(&core, &opener, failures))
+        .await
+        .map_err(|_| "Couldn't start video capture.".to_owned())?
+}
+
+async fn restart_camera_async(
+    io: &Arc<dyn VoipVideoIo>,
+    camera: Option<String>,
+) -> Result<(), String> {
+    let io = io.clone();
+    tokio::task::spawn_blocking(move || io.restart_camera(camera))
+        .await
+        .map_err(|_| "Couldn't turn on video. Please try again.".to_owned())?
+        .map_err(|error| error.message().to_owned())
+}
+
+async fn stop_camera_async(io: Arc<dyn VoipVideoIo>) {
+    let _ = tokio::task::spawn_blocking(move || io.stop_camera()).await;
+}
+
+pub(super) async fn stop_io_async(io: Arc<dyn VoipVideoIo>) {
+    let _ = tokio::task::spawn_blocking(move || io.stop()).await;
 }
 
 pub(super) fn apply_video_event(
@@ -53,7 +87,7 @@ pub(super) fn apply_video_event(
     (publish.then(|| active.state.clone()), stop_camera)
 }
 
-fn update_video_event(
+async fn update_video_event(
     core: &Arc<Core>,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
@@ -70,7 +104,7 @@ fn update_video_event(
         apply_video_event(active, event)
     };
     if let Some(io) = io {
-        io.stop_camera();
+        stop_camera_async(io).await;
     }
     if let Some(state) = snapshot {
         core.emit(BackendEvent::ActiveCallUpdated(Some(state.clone())));
@@ -80,7 +114,7 @@ fn update_video_event(
     }
 }
 
-pub(super) fn handle_peer_video_state(
+pub(super) async fn handle_peer_video_state(
     core: &Arc<Core>,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
@@ -110,7 +144,7 @@ pub(super) fn handle_peer_video_state(
         (snapshot, io, notice)
     };
     if let Some(io) = io {
-        io.stop_camera();
+        stop_camera_async(io).await;
     }
     if let Some(state) = snapshot {
         core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
@@ -120,10 +154,50 @@ pub(super) fn handle_peer_video_state(
     }
 }
 
+pub(super) async fn handle_local_video_failure(
+    core: &Arc<Core>,
+    inner: &Arc<Mutex<VoipInner>>,
+    seq: u64,
+    handle: CallHandle,
+    message: String,
+) {
+    let Some(action_lock) = ({
+        let guard = lock_voip(inner);
+        match &guard.slot {
+            CallSlot::Active(active) if active.seq == seq => Some(active.video.lock.clone()),
+            _ => None,
+        }
+    }) else {
+        return;
+    };
+    let _action_guard = action_lock.lock().await;
+    let (snapshot, io) = {
+        let mut guard = lock_voip(inner);
+        let CallSlot::Active(active) = &mut guard.slot else {
+            return;
+        };
+        if active.seq != seq || !active.video.state.local_camera_on() {
+            return;
+        }
+        apply_video_event(active, VideoEvent::LocalFailed)
+    };
+    if let Some(io) = io {
+        stop_camera_async(io).await;
+    }
+    if let Some(state) = snapshot {
+        core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
+    }
+    toast(core, message, true);
+    if let Err(error) = handle.stop_video().await {
+        tracing::warn!(%error, "could not stop call video after camera failure");
+    }
+}
+
 fn camera_setting(core: &Core) -> Option<String> {
     core.settings().video_camera
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn accept_call_video_locked(
     core: &Arc<Core>,
     inner: &Arc<Mutex<VoipInner>>,
@@ -132,6 +206,7 @@ async fn accept_call_video_locked(
     handle: CallHandle,
     existing_io: Option<Arc<dyn VoipVideoIo>>,
     token: VideoUpgradeToken,
+    failures: Sender<VoipVideoError>,
 ) -> Result<(), String> {
     {
         let guard = lock_voip(inner);
@@ -143,37 +218,36 @@ async fn accept_call_video_locked(
         }
     }
     let (io, newly_opened) = match existing_io {
-        Some(io) => match io.restart_camera(camera_setting(core)) {
+        Some(io) => match restart_camera_async(&io, camera_setting(core)).await {
             Ok(()) => (io, false),
-            Err(error) => return Err(error.message().to_owned()),
+            Err(message) => return Err(message),
         },
         None => {
-            let boxed = open_call_video(core, opener)?;
+            let boxed = open_call_video_async(core, opener, Some(failures)).await?;
             (Arc::from(boxed), true)
         }
     };
     attach_keyframe_requester(&handle, io.as_ref());
     match handle.accept_video(token, io.source(), io.sink()).await {
         Ok(()) => {
-            let (snapshot, stop_io) = {
+            let applied = {
                 let mut guard = lock_voip(inner);
-                let CallSlot::Active(active) = &mut guard.slot else {
-                    drop(guard);
-                    io.stop();
-                    return Ok(());
-                };
-                if active.seq != seq {
-                    drop(guard);
-                    io.stop();
-                    return Ok(());
+                match &mut guard.slot {
+                    CallSlot::Active(active) if active.seq == seq => {
+                        if newly_opened || active.video.io.is_none() {
+                            active.video.io = Some(io.clone());
+                        }
+                        Some(apply_video_event(active, VideoEvent::LocalAcceptCompleted))
+                    }
+                    _ => None,
                 }
-                if newly_opened || active.video.io.is_none() {
-                    active.video.io = Some(io.clone());
-                }
-                apply_video_event(active, VideoEvent::LocalAcceptCompleted)
+            };
+            let Some((snapshot, stop_io)) = applied else {
+                stop_io_async(io).await;
+                return Ok(());
             };
             if let Some(stop_io) = stop_io {
-                stop_io.stop_camera();
+                stop_camera_async(stop_io).await;
             }
             if let Some(state) = snapshot {
                 core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
@@ -184,12 +258,12 @@ async fn accept_call_video_locked(
             tracing::warn!(%error, "could not accept video upgrade");
             let states = handle.video_states();
             let stale = states.is_none_or(|(_, peer)| !peer.is_upgrade_request());
+            if newly_opened {
+                stop_io_async(io).await;
+            } else {
+                stop_camera_async(io).await;
+            }
             if stale {
-                if newly_opened {
-                    io.stop();
-                } else {
-                    io.stop_camera();
-                }
                 let (snapshot, stop_io) = {
                     let mut guard = lock_voip(inner);
                     let CallSlot::Active(active) = &mut guard.slot else {
@@ -201,17 +275,12 @@ async fn accept_call_video_locked(
                     apply_video_event(active, VideoEvent::LocalAcceptExpired)
                 };
                 if let Some(stop_io) = stop_io {
-                    stop_io.stop_camera();
+                    stop_camera_async(stop_io).await;
                 }
                 if let Some(state) = snapshot {
                     core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
                 }
                 return Err("That video request is no longer available".to_owned());
-            }
-            if newly_opened {
-                io.stop();
-            } else {
-                io.stop_camera();
             }
             Err("Couldn't turn on video. Please try again.".to_owned())
         }
@@ -234,7 +303,7 @@ async fn start_call_video_task(
         (active.seq, active.video.lock.clone())
     };
     let _action_guard = action_lock.lock().await;
-    let (handle, existing_io, state) = {
+    let (handle, existing_io, state, failures) = {
         let guard = lock_voip(inner);
         let CallSlot::Active(active) = &guard.slot else {
             return Ok(());
@@ -246,26 +315,36 @@ async fn start_call_video_task(
             active.handle.clone(),
             active.video.io.clone(),
             active.video.state,
+            active.video.failures.clone(),
         )
     };
     if let Some(token) = state.peer_request_token() {
-        return accept_call_video_locked(core, inner, &opener, seq, handle, existing_io, token)
-            .await;
+        return accept_call_video_locked(
+            core,
+            inner,
+            &opener,
+            seq,
+            handle,
+            existing_io,
+            token,
+            failures,
+        )
+        .await;
     }
     if state.local_camera_on() {
         return Ok(());
     }
     let (io, newly_opened) = if let Some(io) = existing_io {
-        if let Err(error) = io.restart_camera(camera_setting(core)) {
-            update_video_event(core, inner, seq, VideoEvent::LocalFailed);
-            return Err(error.message().to_owned());
+        if let Err(message) = restart_camera_async(&io, camera_setting(core)).await {
+            update_video_event(core, inner, seq, VideoEvent::LocalFailed).await;
+            return Err(message);
         }
         (io, false)
     } else {
-        match open_call_video(core, &opener) {
+        match open_call_video_async(core, &opener, Some(failures)).await {
             Ok(boxed) => (Arc::from(boxed), true),
             Err(message) => {
-                update_video_event(core, inner, seq, VideoEvent::LocalFailed);
+                update_video_event(core, inner, seq, VideoEvent::LocalFailed).await;
                 return Err(message);
             }
         }
@@ -273,13 +352,13 @@ async fn start_call_video_task(
     attach_keyframe_requester(&handle, io.as_ref());
     let Some((self_state, peer_state)) = handle.video_states() else {
         if newly_opened {
-            io.stop();
+            stop_io_async(io).await;
         }
         return Ok(());
     };
     if peer_state.is_upgrade_request() {
         if newly_opened {
-            io.stop();
+            stop_io_async(io).await;
         }
         return Err("That video request is no longer available".to_owned());
     }
@@ -300,29 +379,26 @@ async fn start_call_video_task(
     };
     match result {
         Ok(event) => {
-            let (snapshot, stop_io) = {
+            let applied = {
                 let mut guard = lock_voip(inner);
-                let CallSlot::Active(active) = &mut guard.slot else {
-                    drop(guard);
-                    if newly_opened {
-                        io.stop();
+                match &mut guard.slot {
+                    CallSlot::Active(active) if active.seq == seq => {
+                        if active.video.io.is_none() || newly_opened {
+                            active.video.io = Some(io.clone());
+                        }
+                        Some(apply_video_event(active, event))
                     }
-                    return Ok(());
-                };
-                if active.seq != seq {
-                    drop(guard);
-                    if newly_opened {
-                        io.stop();
-                    }
-                    return Ok(());
+                    _ => None,
                 }
-                if active.video.io.is_none() || newly_opened {
-                    active.video.io = Some(io.clone());
+            };
+            let Some((snapshot, stop_io)) = applied else {
+                if newly_opened {
+                    stop_io_async(io).await;
                 }
-                apply_video_event(active, event)
+                return Ok(());
             };
             if let Some(stop_io) = stop_io {
-                stop_io.stop_camera();
+                stop_camera_async(stop_io).await;
             }
             if let Some(state) = snapshot {
                 core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
@@ -332,11 +408,11 @@ async fn start_call_video_task(
         Err(error) => {
             tracing::warn!(%error, "could not start call video");
             if newly_opened {
-                io.stop();
+                stop_io_async(io).await;
             } else {
-                io.stop_camera();
+                stop_camera_async(io).await;
             }
-            update_video_event(core, inner, seq, VideoEvent::LocalFailed);
+            update_video_event(core, inner, seq, VideoEvent::LocalFailed).await;
             Err("Couldn't turn on video. Please try again.".to_owned())
         }
     }
@@ -369,12 +445,12 @@ async fn stop_call_video_task(core: &Arc<Core>, inner: &Arc<Mutex<VoipInner>>) {
         }
     }
     if let Some(io) = io {
-        io.stop_camera();
+        stop_camera_async(io).await;
     }
     if let Err(error) = handle.stop_video().await {
         tracing::warn!(%error, "could not stop call video");
     }
-    update_video_event(core, inner, seq, VideoEvent::LocalStopped);
+    update_video_event(core, inner, seq, VideoEvent::LocalStopped).await;
 }
 
 impl VoipManager {
@@ -429,9 +505,30 @@ impl VoipManager {
                     }
                 }
             };
-            if let Err(message) =
-                accept_call_video_locked(&core, &inner, &opener, seq, handle, existing_io, token)
-                    .await
+            let failures = {
+                let guard = lock_voip(&inner);
+                match &guard.slot {
+                    CallSlot::Active(active) if active.seq == seq => {
+                        Some(active.video.failures.clone())
+                    }
+                    _ => None,
+                }
+            };
+            let Some(failures) = failures else {
+                toast(&core, "That video request is no longer available", true);
+                return;
+            };
+            if let Err(message) = accept_call_video_locked(
+                &core,
+                &inner,
+                &opener,
+                seq,
+                handle,
+                existing_io,
+                token,
+                failures,
+            )
+            .await
             {
                 toast(&core, message, true);
             }

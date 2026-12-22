@@ -102,11 +102,6 @@ impl AppUiState {
 
     pub fn set_chat_filter(&mut self, filter: ChatFilter) {
         if self.chat_list.filter == filter {
-            if let ChatFilter::Label(label_id) = &filter
-                && self.starred.label() != Some(label_id.as_str())
-            {
-                self.open_labeled_messages(label_id.clone());
-            }
             return;
         }
         if filter != ChatFilter::Locked {
@@ -117,9 +112,12 @@ impl AppUiState {
         self.chat_list.filter = filter.clone();
         match &filter {
             ChatFilter::Label(label_id) => {
-                self.open_labeled_messages(label_id.clone());
+                self.label_messages_step(LabelMessagesEvent::Select {
+                    label_id: label_id.clone(),
+                });
             }
             _ => {
+                self.label_messages_step(LabelMessagesEvent::Clear);
                 if self.starred.label().is_some() {
                     self.close_starred();
                 }

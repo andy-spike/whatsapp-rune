@@ -111,7 +111,8 @@ pub async fn album_with(
         return;
     }
     if staged.len() == 1 {
-        let item = staged.remove(0);
+        let mut item = staged.remove(0);
+        apply_reply_to_item(&core, &chat, &mut item, reply_to.as_ref(), reply_chat.as_ref());
         let uploader: &dyn MediaUploader = transport.as_ref();
         if let Some(delivery) = upload_with(&core, uploader, &item).await {
             deliver_transport(core.clone(), transport.clone(), delivery).await;
@@ -169,7 +170,13 @@ pub async fn album_with(
         return;
     }
     if successes.len() == 1 {
-        let (item, inner) = successes.remove(0);
+        let (mut item, mut inner) = successes.remove(0);
+        apply_reply_to_item(&core, &chat, &mut item, reply_to.as_ref(), reply_chat.as_ref());
+        if let Some(context) =
+            reply_context(&core, &chat, reply_to.as_ref(), reply_chat.as_ref())
+        {
+            set_single_context(&mut inner, context);
+        }
         let _ = core.checked(
             core.store
                 .set_raw_message(&chat, &item.id, &inner.encode_to_vec()),
@@ -234,6 +241,31 @@ pub async fn album_with(
             },
         )
         .await;
+    }
+}
+
+fn apply_reply_to_item(
+    core: &Core,
+    chat: &ChatId,
+    item: &mut MessageItem,
+    reply_to: Option<&MessageId>,
+    reply_chat: Option<&ChatId>,
+) {
+    let quote = quoted_reply(core, chat, reply_to, reply_chat);
+    if quote.is_none() {
+        return;
+    }
+    item.reply_to = quote;
+    let _ = core.checked(core.store.replace_message(item));
+}
+
+fn set_single_context(message: &mut wa::Message, context: wa::ContextInfo) {
+    if let Some(image) = message.image_message.as_option_mut() {
+        image.context_info = MessageField::some(context);
+    } else if let Some(video) = message.video_message.as_option_mut() {
+        video.context_info = MessageField::some(context);
+    } else if let Some(video) = message.ptv_message.as_option_mut() {
+        video.context_info = MessageField::some(context);
     }
 }
 

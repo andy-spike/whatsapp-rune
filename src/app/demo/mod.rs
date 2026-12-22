@@ -185,6 +185,8 @@ pub const SCENES: &[Scene] = &[
     ("schedule-dialog-light", schedule_dialog_light),
     ("labeled-messages", labeled_messages),
     ("labeled-messages-light", labeled_messages_light),
+    ("labeled-messages-list", labeled_messages_list),
+    ("labeled-messages-list-light", labeled_messages_list_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";
@@ -196,8 +198,8 @@ pub const COMMUNITY_EVENTS: &str = "120363200000000005@g.us";
 pub use channels_calls::incoming_call;
 pub use communities::comments;
 pub use scenes::{
-    labeled_messages, labeled_messages_light, location_dialog, location_dialog_light,
-    message_labels, message_labels_light, schedule_dialog, schedule_dialog_light, scheduled_list,
-    scheduled_list_light, syncing, syncing_dark,
+    labeled_messages, labeled_messages_light, labeled_messages_list, labeled_messages_list_light,
+    location_dialog, location_dialog_light, message_labels, message_labels_light, schedule_dialog,
+    schedule_dialog_light, scheduled_list, scheduled_list_light, syncing, syncing_dark,
 };
 pub use workspace::workspace;

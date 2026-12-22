@@ -399,6 +399,7 @@ impl AppUiState {
                     let removed = id.clone();
                     self.starred_step(StarredEvent::LabelDeleted { label_id: removed });
                     self.chat_list.filter = ChatFilter::All;
+                    self.label_messages_step(LabelMessagesEvent::Clear);
                     filter_reset = true;
                 }
                 changed || filter_reset

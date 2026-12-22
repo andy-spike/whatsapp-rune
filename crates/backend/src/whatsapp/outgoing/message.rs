@@ -20,6 +20,24 @@ pub fn record(core: &Core, item: &MessageItem, raw: Option<&wa::Message>) -> Opt
         })?;
     Some(saved.chat_id)
 }
+pub fn quoted_reply(
+    core: &Core,
+    chat: &ChatId,
+    reply_to: Option<&MessageId>,
+    reply_chat: Option<&ChatId>,
+) -> Option<QuotedMessage> {
+    let source_chat = reply_chat.unwrap_or(chat);
+    let original = core.get_message(source_chat, reply_to?)?;
+    let preview = original.kind.preview();
+    let thumbnail_path = original.kind.quote_thumbnail();
+    Some(QuotedMessage {
+        message_id: original.id,
+        sender_name: original.sender_name,
+        preview,
+        thumbnail_path,
+        remote_jid: (source_chat != chat).then(|| source_chat.clone()),
+    })
+}
 pub fn pending(
     core: &Core,
     chat: &ChatId,
@@ -27,19 +45,7 @@ pub fn pending(
     reply_to: Option<&MessageId>,
     reply_chat: Option<&ChatId>,
 ) -> MessageItem {
-    let reply_to = reply_to.and_then(|id| {
-        let source_chat = reply_chat.unwrap_or(chat);
-        let original = core.get_message(source_chat, id)?;
-        let preview = original.kind.preview();
-        let thumbnail_path = original.kind.quote_thumbnail();
-        Some(QuotedMessage {
-            message_id: original.id,
-            sender_name: original.sender_name,
-            preview,
-            thumbnail_path,
-            remote_jid: (source_chat != chat).then(|| source_chat.clone()),
-        })
-    });
+    let reply_to = quoted_reply(core, chat, reply_to, reply_chat);
     let resolved = core.resolve_merged(chat);
     MessageItem {
         id: new_message_id(),

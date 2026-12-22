@@ -277,3 +277,92 @@ impl AppUiState {
         self.starred_step(StarredEvent::Close);
     }
 }
+
+#[derive(Default)]
+pub enum LabelMessagesPhase {
+    #[default]
+    Idle,
+    Loading {
+        label_id: String,
+    },
+    Loaded {
+        label_id: String,
+        messages: Vec<MessageItem>,
+    },
+}
+
+pub enum LabelMessagesEvent {
+    Select { label_id: String },
+    Loaded {
+        label_id: String,
+        messages: Vec<MessageItem>,
+    },
+    Clear,
+}
+
+impl LabelMessagesPhase {
+    pub fn label(&self) -> Option<&str> {
+        match self {
+            Self::Loading { label_id } | Self::Loaded { label_id, .. } => Some(label_id.as_str()),
+            Self::Idle => None,
+        }
+    }
+
+    pub fn messages_for(&self, label_id: &str) -> &[MessageItem] {
+        match self {
+            Self::Loaded {
+                label_id: active,
+                messages,
+            } if active == label_id => messages,
+            _ => &[],
+        }
+    }
+
+    pub fn count_for(&self, label_id: &str) -> usize {
+        self.messages_for(label_id).len()
+    }
+
+    pub fn step(&mut self, event: LabelMessagesEvent) -> Effect {
+        match event {
+            LabelMessagesEvent::Select { label_id } => {
+                let changed = self.label() != Some(label_id.as_str());
+                *self = Self::Loading {
+                    label_id: label_id.clone(),
+                };
+                Effect::changed(changed).command(UiCommand::LoadLabeledMessages {
+                    label_id,
+                    limit: crate::ui::starred::STARRED_LIMIT,
+                })
+            }
+            LabelMessagesEvent::Loaded { label_id, messages } => {
+                if self.label() != Some(label_id.as_str()) {
+                    return Effect::none();
+                }
+                let changed = match self {
+                    Self::Loaded {
+                        messages: old, ..
+                    } => old != &messages,
+                    _ => true,
+                };
+                *self = Self::Loaded { label_id, messages };
+                Effect::changed(changed)
+            }
+            LabelMessagesEvent::Clear => {
+                let changed = !matches!(self, Self::Idle);
+                *self = Self::Idle;
+                Effect::changed(changed)
+            }
+        }
+    }
+}
+
+impl AppUiState {
+    pub fn label_messages_step(&mut self, event: LabelMessagesEvent) -> bool {
+        let effect = self.label_messages.step(event);
+        let changed = self.apply_effect(effect);
+        if changed {
+            self.bump_chats_version();
+        }
+        changed
+    }
+}

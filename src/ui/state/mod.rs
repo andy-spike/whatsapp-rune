@@ -162,7 +162,9 @@ pub use composer_actions::{
     LocationDialogState, LocationLookupPhase, PendingSchedule, ScheduleSendDialogState,
     ScheduledState,
 };
-pub use starred::{StarredEvent, StarredPhase, StarredState};
+pub use starred::{
+    LabelMessagesEvent, LabelMessagesPhase, StarredEvent, StarredPhase, StarredState,
+};
 pub use status::{
     StatusAudienceSyncState, StatusPostDialogState, StatusPostTab, StatusState, StatusViewerEvent,
     StatusViewerPlayback, StatusViewerState, StatusViewersDialogState, ViewerClock,
@@ -204,6 +206,7 @@ pub struct AppUiState {
     pub pending: PendingActionsState,
     pub dialogs: DialogsState,
     pub starred: StarredState,
+    pub label_messages: LabelMessagesPhase,
     pub media: MediaState,
     pub audio: AudioState,
     pub typing: TypingState,

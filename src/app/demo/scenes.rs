@@ -497,14 +497,9 @@ pub fn schedule_dialog_light(s: &mut AppUiState) {
     seed_schedule_dialog(s);
 }
 
-fn seed_labeled_messages(s: &mut AppUiState) {
+fn labeled_demo_messages(s: &AppUiState) -> Vec<MessageItem> {
     let chat = ChatId::new(TEAM);
-    s.chat_list.filter = ChatFilter::Label("launch".into());
-    s.starred.phase = StarredPhase::LoadedLabel {
-        label_id: "launch".into(),
-    };
-    s.starred.messages = s
-        .chat
+    s.chat
         .messages
         .get(&chat)
         .map(|messages| {
@@ -514,7 +509,29 @@ fn seed_labeled_messages(s: &mut AppUiState) {
                 .cloned()
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn seed_labeled_messages(s: &mut AppUiState) {
+    s.chat_list.filter = ChatFilter::Label("launch".into());
+    let messages = labeled_demo_messages(s);
+    s.label_messages = crate::ui::state::LabelMessagesPhase::Loaded {
+        label_id: "launch".into(),
+        messages,
+    };
+}
+
+fn seed_labeled_messages_list(s: &mut AppUiState) {
+    s.chat_list.filter = ChatFilter::Label("launch".into());
+    let messages = labeled_demo_messages(s);
+    s.label_messages = crate::ui::state::LabelMessagesPhase::Loaded {
+        label_id: "launch".into(),
+        messages: messages.clone(),
+    };
+    s.starred.phase = StarredPhase::LoadedLabel {
+        label_id: "launch".into(),
+    };
+    s.starred.messages = messages;
 }
 
 pub fn labeled_messages(s: &mut AppUiState) {
@@ -525,4 +542,14 @@ pub fn labeled_messages(s: &mut AppUiState) {
 pub fn labeled_messages_light(s: &mut AppUiState) {
     chat_light(s);
     seed_labeled_messages(s);
+}
+
+pub fn labeled_messages_list(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_labeled_messages_list(s);
+}
+
+pub fn labeled_messages_list_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_labeled_messages_list(s);
 }

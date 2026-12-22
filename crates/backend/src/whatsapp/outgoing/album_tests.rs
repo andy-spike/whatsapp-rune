@@ -508,3 +508,154 @@ fn outgoing_ptv_uses_ptv_message_field() {
     );
     assert!(matches!(normal, MessageKind::Video { ptv: false, .. }));
 }
+
+
+async fn run_album_with_reply(
+    env: &TestEnv,
+    items: Vec<crate::domain::AlbumItem>,
+    mock: &Arc<MockTransport>,
+    reply_to: Option<MessageId>,
+    reply_chat: Option<ChatId>,
+) {
+    let transport: Arc<dyn AlbumTransport> = mock.clone();
+    album_with(
+        env.core.clone(),
+        transport,
+        AlbumRequest {
+            chat: env.chat.clone(),
+            items,
+            reply_to,
+            reply_chat,
+        },
+    )
+    .await;
+}
+
+fn seed_original(env: &TestEnv, chat: &ChatId, id: &str, body: &str) {
+    let mut original = pending(
+        &env.core,
+        chat,
+        MessageKind::Text(body.into()),
+        None,
+        None,
+    );
+    original.id = MessageId::new(id);
+    original.timestamp = 100;
+    original.receipt = ReceiptState::Read;
+    env.store.upsert_message(&original).unwrap();
+}
+
+#[tokio::test]
+async fn single_staged_album_item_keeps_reply_context_in_wire_and_store() {
+    let env = env("single-staged-reply");
+    seed_original(&env, &env.chat, "ORIG", "original message");
+    let items = vec![
+        album_item(image(&env.dir, "ok.png", [200, 10, 10]), Some("only")),
+        album_item(env.dir.join("missing.png"), Some("missing")),
+    ];
+    let mock = Arc::new(MockTransport::new(
+        env.store.clone(),
+        env.chat.clone(),
+        &[],
+        false,
+        2,
+    ));
+    run_album_with_reply(
+        &env,
+        items,
+        &mock,
+        Some(MessageId::new("ORIG")),
+        None,
+    )
+    .await;
+    {
+        let state = mock.state();
+        assert_eq!(state.sends.len(), 1);
+        let (_, message) = &state.sends[0];
+        assert!(message.album_message.is_unset());
+        let image = message.image_message.as_option().unwrap();
+        let context = image.context_info.as_option().unwrap();
+        assert_eq!(context.stanza_id.as_deref(), Some("ORIG"));
+    }
+    let stored = find_by_caption(&env, "only");
+    let quote = stored.reply_to.as_ref().expect("stored reply");
+    assert_eq!(quote.message_id, MessageId::new("ORIG"));
+    assert_eq!(quote.preview, "original message");
+    let raw = env
+        .store
+        .get_raw_message(&env.chat, &stored.id)
+        .unwrap()
+        .unwrap();
+    let decoded = whatsapp_rust::waproto::codec::message_decode(&raw).unwrap();
+    let context = decoded
+        .image_message
+        .as_option()
+        .unwrap()
+        .context_info
+        .as_option()
+        .unwrap();
+    assert_eq!(context.stanza_id.as_deref(), Some("ORIG"));
+    let _ = std::fs::remove_dir_all(&env.dir);
+}
+
+#[tokio::test]
+async fn single_uploaded_album_item_keeps_cross_chat_reply_context_in_wire_and_store() {
+    let env = env("single-uploaded-reply");
+    let other = ChatId::new("15550002222@s.whatsapp.net");
+    seed_original(&env, &other, "ORIG", "other chat message");
+    let items = vec![
+        album_item(image(&env.dir, "ok.png", [20, 200, 10]), Some("ok")),
+        album_item(image(&env.dir, "fail.png", [10, 20, 200]), Some("fail")),
+    ];
+    let mock = Arc::new(MockTransport::new(
+        env.store.clone(),
+        env.chat.clone(),
+        &["fail"],
+        false,
+        2,
+    ));
+    run_album_with_reply(
+        &env,
+        items,
+        &mock,
+        Some(MessageId::new("ORIG")),
+        Some(other.clone()),
+    )
+    .await;
+    {
+        let state = mock.state();
+        assert_eq!(state.sends.len(), 1);
+        let (_, message) = &state.sends[0];
+        assert!(message.album_message.is_unset());
+        let image = message.image_message.as_option().unwrap();
+        let context = image.context_info.as_option().unwrap();
+        assert_eq!(context.stanza_id.as_deref(), Some("ORIG"));
+        assert_eq!(
+            context.remote_jid.as_deref(),
+            Some(other.as_str()),
+            "cross-chat reply keeps source chat"
+        );
+    }
+    let stored = find_by_caption(&env, "ok");
+    let quote = stored.reply_to.as_ref().expect("stored reply");
+    assert_eq!(quote.message_id, MessageId::new("ORIG"));
+    assert_eq!(quote.remote_jid.as_ref(), Some(&other));
+    let raw = env
+        .store
+        .get_raw_message(&env.chat, &stored.id)
+        .unwrap()
+        .unwrap();
+    let decoded = whatsapp_rust::waproto::codec::message_decode(&raw).unwrap();
+    let context = decoded
+        .image_message
+        .as_option()
+        .unwrap()
+        .context_info
+        .as_option()
+        .unwrap();
+    assert_eq!(context.stanza_id.as_deref(), Some("ORIG"));
+    assert_eq!(context.remote_jid.as_deref(), Some(other.as_str()));
+    let failed = find_by_caption(&env, "fail");
+    assert!(failed.reply_to.is_none());
+    let _ = std::fs::remove_dir_all(&env.dir);
+}

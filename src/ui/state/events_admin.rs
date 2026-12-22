@@ -135,10 +135,17 @@ pub fn handle_composer_event(state: &mut AppUiState, event: BackendEvent) -> Com
         BackendEvent::LabeledMessagesLoaded {
             label_id,
             messages,
-        } => state.starred_step(StarredEvent::LabeledLoaded {
-            label_id,
-            messages,
-        }),
+        } => {
+            let list_changed = state.label_messages_step(LabelMessagesEvent::Loaded {
+                label_id: label_id.clone(),
+                messages: messages.clone(),
+            });
+            let starred_changed = state.starred_step(StarredEvent::LabeledLoaded {
+                label_id,
+                messages,
+            });
+            list_changed || starred_changed
+        }
         BackendEvent::DraftsLoaded(entries) => state.apply_drafts_loaded(entries),
         BackendEvent::ScheduleSendResult { chat, outcome } => {
             state.apply_schedule_result(chat, outcome)

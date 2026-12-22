@@ -383,12 +383,15 @@ pub struct ScheduledState {
 
 impl AppUiState {
     pub fn apply_schedule_result(&mut self, chat: ChatId, outcome: ScheduledSendOutcome) -> bool {
-        let Some(pending) = self
+        if self
             .scheduled
             .pending
-            .take()
-            .filter(|pending| pending.chat == chat)
-        else {
+            .as_ref()
+            .is_none_or(|pending| pending.chat != chat)
+        {
+            return false;
+        }
+        let Some(pending) = self.scheduled.pending.take() else {
             return false;
         };
         if outcome == ScheduledSendOutcome::Failed {

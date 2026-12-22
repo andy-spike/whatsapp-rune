@@ -53,7 +53,18 @@ pub(super) fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
     let order = visible_chat_indices_rc(s);
     let archived = archived_entry(s, t);
     let locked = locked_entry(s, t);
-    if order.is_empty() && archived.is_none() && locked.is_none() {
+    let label_id = match &s.chat_list.filter {
+        ChatFilter::Label(id) => Some(id.clone()),
+        _ => None,
+    };
+    let labeled_count = label_id
+        .as_deref()
+        .map_or(0, |id| s.label_messages.count_for(id));
+    let labeled_row = label_id
+        .clone()
+        .filter(|_| labeled_count > 0)
+        .map(|id| labeled_messages_entry(t, &id, labeled_count));
+    if order.is_empty() && archived.is_none() && locked.is_none() && labeled_row.is_none() {
         if s.chat_list.chats.is_empty()
             && s.chat_list.filter == ChatFilter::All
             && matches!(
@@ -73,6 +84,8 @@ pub(super) fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
     if let ChatFilter::Label(id) = &s.chat_list.filter {
         id.hash(&mut hasher);
     }
+    labeled_count.hash(&mut hasher);
+    s.label_messages.label().hash(&mut hasher);
     labels_hash.hash(&mut hasher);
     let version = hasher.finish();
 
@@ -82,7 +95,7 @@ pub(super) fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
     let key_order = Rc::clone(&order);
     let now = now_ts();
 
-    col()
+    let mut scroll = col()
         .key("chat-scroll")
         .w_full()
         .grow(1.0)
@@ -90,7 +103,11 @@ pub(super) fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .children(locked)
-        .children(archived)
+        .children(archived);
+    if let Some(row) = labeled_row {
+        scroll = scroll.child(row);
+    }
+    scroll
         .child(
             col()
                 .key("chat-rows")
@@ -124,6 +141,55 @@ pub(super) fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
                 ),
         )
         .scroll_bar(&t.kit)
+}
+
+fn labeled_messages_entry(t: &WhatsAppTheme, label_id: &str, count: usize) -> El {
+    let label = if count == 1 {
+        "1 labeled message".to_owned()
+    } else {
+        format!("{count} labeled messages")
+    };
+    let id = label_id.to_owned();
+    el().key("labeled-messages-entry")
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .press_on_return()
+        .press_on_down()
+        .cursor(rune::Cursor::Pointer)
+        .w_full()
+        .h(56.0)
+        .px(10.0)
+        .center_y()
+        .child(
+            row()
+                .w_full()
+                .h(50.0)
+                .px(8.0)
+                .gap(12.0)
+                .center_y()
+                .radius(10.0)
+                .hover(t.tok.hover)
+                .press(t.tok.press)
+                .child(
+                    el().size(AVATAR, 26.0)
+                        .center()
+                        .child(icon(&LABELS, 22.0).color(t.accent)),
+                )
+                .child(
+                    text(label)
+                        .font(typo::ROW_TITLE)
+                        .color(t.text)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        )
+        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+            tx.instant();
+            s.open_labeled_messages(id.clone());
+        })
 }
 
 fn chat_row_version(

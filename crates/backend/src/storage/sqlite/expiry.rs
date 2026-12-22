@@ -140,6 +140,13 @@ pub(super) fn path_referenced(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE link_preview_json IS NOT NULL AND json_extract(link_preview_json, '$.thumbnail_path') = ?1)",
         ),
     };
+    let sql_status = "SELECT EXISTS(
+        SELECT 1 FROM status_items
+        WHERE json_extract(content_json, '$.Image.media.local_path') = ?1
+           OR json_extract(content_json, '$.Image.media.thumbnail_path') = ?1
+           OR json_extract(content_json, '$.Video.media.local_path') = ?1
+           OR json_extract(content_json, '$.Video.media.thumbnail_path') = ?1
+    )";
     match exclude {
         Some((chat, id)) => {
             let chat_id = chat.as_str();
@@ -148,14 +155,21 @@ pub(super) fn path_referenced(
             if check(sql_local, &local_params)? || check(sql_thumb, &local_params)? {
                 return Ok(true);
             }
-            check(sql_link, &local_params)
+            if check(sql_link, &local_params)? {
+                return Ok(true);
+            }
+            let path_params: [&dyn rusqlite::ToSql; 1] = [&text];
+            check(sql_status, &path_params)
         }
         None => {
             let link_params: [&dyn rusqlite::ToSql; 1] = [&text];
             if check(sql_local, &link_params)? || check(sql_thumb, &link_params)? {
                 return Ok(true);
             }
-            check(sql_link, &link_params)
+            if check(sql_link, &link_params)? {
+                return Ok(true);
+            }
+            check(sql_status, &link_params)
         }
     }
 }
@@ -531,6 +545,69 @@ mod tests {
                 &m("first"),
                 std::path::Path::new("/cache/media/link.jpg")
             )
+            .unwrap());
+    }
+
+    #[test]
+    fn media_reference_check_detects_status_item_local_and_thumbnail_paths() {
+        let store = store();
+        let status = |id: &str, content: StatusContent| StatusItem {
+            id: MessageId::new(id),
+            author: UserId::new("15550001111@s.whatsapp.net"),
+            author_name: "Ana".into(),
+            wire_author: None,
+            outgoing: true,
+            timestamp: 100,
+            content,
+            viewed: false,
+            raw_proto: None,
+            audience: None,
+        };
+        let image_path = std::path::Path::new("/cache/status/image.jpg");
+        let image_thumb = std::path::Path::new("/cache/status/image.thumb.jpg");
+        let video_path = std::path::Path::new("/cache/status/video.mp4");
+        let video_thumb = std::path::Path::new("/cache/status/video.thumb.jpg");
+        store
+            .upsert_status(
+                &status(
+                    "image",
+                    StatusContent::Image {
+                        media: MediaMeta {
+                            local_path: Some(image_path.to_path_buf()),
+                            thumbnail_path: Some(image_thumb.to_path_buf()),
+                            status: MediaStatus::Ready,
+                            ..MediaMeta::default()
+                        },
+                        caption: None,
+                    },
+                ),
+                None,
+            )
+            .unwrap();
+        store
+            .upsert_status(
+                &status(
+                    "video",
+                    StatusContent::Video {
+                        media: MediaMeta {
+                            local_path: Some(video_path.to_path_buf()),
+                            thumbnail_path: Some(video_thumb.to_path_buf()),
+                            status: MediaStatus::Ready,
+                            ..MediaMeta::default()
+                        },
+                        caption: None,
+                        duration_secs: None,
+                    },
+                ),
+                None,
+            )
+            .unwrap();
+        for path in [image_path, image_thumb, video_path, video_thumb] {
+            assert!(store.media_path_referenced_any(path).unwrap());
+            assert!(store.media_path_referenced(&c(), &m("other"), path).unwrap());
+        }
+        assert!(!store
+            .media_path_referenced_any(std::path::Path::new("/cache/status/none.jpg"))
             .unwrap());
     }
 }

@@ -514,3 +514,81 @@ fn clear_chat_media_marks_downloadable_and_permanent_deletion_and_keeps_outside(
     )));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn status_items_and_storage_keep_each_others_media_files() {
+    let (core, store, app, dir, media_dir) = rig("status-refs");
+    let own = "15559999999@s.whatsapp.net";
+    let timestamp = crate::whatsapp::core::now() - STATUS_TTL_SECS - 100;
+    let archived_status = |id: &str, path: &Path, thumb: Option<&Path>| StatusItem {
+        id: MessageId::new(id),
+        author: UserId::new(own),
+        author_name: "You".into(),
+        wire_author: None,
+        outgoing: true,
+        timestamp,
+        content: StatusContent::Image {
+            media: MediaMeta {
+                mime_type: "image/jpeg".into(),
+                local_path: Some(path.to_path_buf()),
+                thumbnail_path: thumb.map(Path::to_path_buf),
+                status: MediaStatus::Ready,
+                ..MediaMeta::default()
+            },
+            caption: None,
+        },
+        viewed: true,
+        raw_proto: None,
+        audience: None,
+    };
+    store.upsert_chat(&summary("c1", "Alpha", false)).unwrap();
+    store.upsert_chat(&summary("c2", "Beta", false)).unwrap();
+    let status_file = write_file(&media_dir, "status-shared.jpg", 80);
+    let status_thumb = write_file(&media_dir, "status-shared.thumb.jpg", 8);
+    let message_file = write_file(&media_dir, "message-shared.jpg", 70);
+    store
+        .upsert_messages(&[
+            media_item("c1", "m1", 10, &status_file, Some(&status_thumb), "status"),
+            media_item("c2", "m2", 20, &message_file, None, "message"),
+        ])
+        .unwrap();
+    store
+        .upsert_status(&archived_status("archived-status", &status_file, Some(&status_thumb)), None)
+        .unwrap();
+    store
+        .upsert_status(&archived_status("archived-message", &message_file, None), None)
+        .unwrap();
+
+    actions::clear_chat_media(&core, ChatId::new("c1"));
+    let events = drain(&app);
+    let (chat, deleted, freed, skipped) = deleted_event(&events);
+    assert_eq!(chat, Some(ChatId::new("c1")));
+    assert_eq!((deleted, freed, skipped), (0, 0, 0));
+    assert!(status_file.exists());
+    assert!(status_thumb.exists());
+    assert!(store.pending_file_deletes().unwrap().is_empty());
+    let cleared = store
+        .get_message(&ChatId::new("c1"), &MessageId::new("m1"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(cleared.kind.media().unwrap().local_path, None);
+    assert!(store.get_status(&MessageId::new("archived-status")).unwrap().is_some());
+
+    actions::clear_archived_statuses(&core);
+    let events = drain(&app);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Toast { message, .. } if message == "Archived statuses deleted"
+    )));
+    assert!(store.get_status(&MessageId::new("archived-message")).unwrap().is_none());
+    assert!(message_file.exists());
+    assert!(store.media_path_referenced_any(&message_file).unwrap());
+
+    actions::clear_chat_media(&core, ChatId::new("c2"));
+    let events = drain(&app);
+    let (chat, deleted, freed, skipped) = deleted_event(&events);
+    assert_eq!(chat, Some(ChatId::new("c2")));
+    assert_eq!((deleted, freed, skipped), (1, 70, 0));
+    assert!(!message_file.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -2,6 +2,7 @@ mod app_lock;
 mod audio;
 mod call;
 mod calls;
+mod calls_favorites;
 mod channels;
 mod chat_list;
 mod chat_view;
@@ -15,7 +16,6 @@ mod core;
 mod dialogs;
 mod drafts;
 mod events;
-mod events_admin;
 mod gallery;
 mod groups;
 mod helpers;
@@ -84,9 +84,10 @@ pub use audio::{
 pub use call::link_dialog::{CallLinkDialogPhase, CallLinkDialogState, CallLinkFlow, CallLinkPreviewView};
 pub use call::reactions::{CallReactionFloat, CallReactionPickerPhase};
 pub use calls::{
-    ActiveCallPhase, CallCamerasPhase, CallEvent, CallFavoritesDialogState, CallFilter,
-    CallSelection, CallVideoTile, CallViewMode, CallsState, IncomingCallPhase, MissedCallsBadge,
+    ActiveCallPhase, CallCamerasPhase, CallEvent, CallFilter, CallSelection, CallVideoTile,
+    CallViewMode, CallsState, IncomingCallPhase, MissedCallsBadge,
 };
+pub use calls_favorites::CallFavoritesDialogState;
 pub use channels::{
     ChannelAdminsDialogState, ChannelEditPostDialogState, ChannelEditorDialogState,
     ChannelEditorTarget, ChannelFeedPhase, ChannelFollowersDialogState, ChannelJoinDialogState,

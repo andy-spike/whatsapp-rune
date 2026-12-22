@@ -1,5 +1,6 @@
 use super::call::link_dialog::handles_link_dialog_event;
 use super::call::reactions::{CALL_REACTION_LIMIT, CALL_REACTION_SECS};
+use super::calls_favorites::CallFavoritesDialogState;
 use super::core::{INCOMING_CALL_TIMEOUT_SECS, INCOMING_CALL_WAKE_KEY};
 use super::*;
 
@@ -31,11 +32,6 @@ pub struct CallVideoTile {
     pub key: String,
     pub sender: String,
     pub image: Image,
-}
-
-#[derive(Default)]
-pub struct CallFavoritesDialogState {
-    pub query: TextEdit,
 }
 
 #[derive(Default)]
@@ -731,24 +727,6 @@ impl AppUiState {
             });
         }
         self.select_chat(chat_id);
-    }
-
-    pub fn open_call_favorites(&mut self) {
-        self.calls.favorites_dialog.open(CallFavoritesDialogState {
-            query: TextEdit::default(),
-        });
-        self.dispatch(UiCommand::LoadContacts);
-    }
-
-    pub fn close_call_favorites(&mut self) {
-        self.calls.favorites_dialog.close();
-    }
-
-    pub fn toggle_call_favorite(&mut self, user_id: &UserId) -> bool {
-        let added = self.settings.toggle_call_favorite(user_id.as_str());
-        let settings = self.settings.clone();
-        self.dispatch(UiCommand::UpdateSettings(settings));
-        added
     }
 
     pub fn request_clear_call_logs(&mut self) {

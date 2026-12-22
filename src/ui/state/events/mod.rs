@@ -1,5 +1,7 @@
 use super::*;
-use super::core::sanitize_ui_error;
+
+mod admin;
+mod calls;
 
 impl AppUiState {
     pub fn apply_event(&mut self, event: BackendEvent) -> bool {
@@ -8,17 +10,23 @@ impl AppUiState {
             Ok(event) => event,
             Err(changed) => return changed || pending_changed,
         };
-        let event = match events_admin::handle_admin_event(self, event) {
-            events_admin::AdminEventOutcome::Handled(changed) => {
+        let event = match admin::handle_admin_event(self, event) {
+            admin::AdminEventOutcome::Handled(changed) => {
                 return changed || pending_changed;
             }
-            events_admin::AdminEventOutcome::Unhandled(event) => event,
+            admin::AdminEventOutcome::Unhandled(event) => event,
         };
-        let event = match events_admin::handle_composer_event(self, event) {
-            events_admin::ComposerEventOutcome::Handled(changed) => {
+        let event = match admin::handle_composer_event(self, event) {
+            admin::ComposerEventOutcome::Handled(changed) => {
                 return changed || pending_changed;
             }
-            events_admin::ComposerEventOutcome::Unhandled(event) => event,
+            admin::ComposerEventOutcome::Unhandled(event) => event,
+        };
+        let event = match calls::handle_call_event(self, event) {
+            calls::CallEventOutcome::Handled(changed) => {
+                return changed || pending_changed;
+            }
+            calls::CallEventOutcome::Unhandled(event) => event,
         };
         let changed = match event {
             BackendEvent::ConnectionChanged(state) => {
@@ -745,61 +753,6 @@ impl AppUiState {
                     }
                 }
                 changed
-            }
-            BackendEvent::CallLogsLoaded(calls) => self.calls_step(CallEvent::RecordsLoaded {
-                calls,
-                in_calls_section: self.chat_list.nav_section == NavSection::Calls,
-            }),
-            BackendEvent::IncomingCallRinging(alert) => {
-                self.calls_step(CallEvent::IncomingRinging(alert))
-            }
-            BackendEvent::IncomingCallEnded { call_id, reason } => {
-                self.calls_step(CallEvent::IncomingEnded {
-                    call_id,
-                    reason,
-                    in_calls_section: self.chat_list.nav_section == NavSection::Calls,
-                })
-            }
-            BackendEvent::ActiveCallUpdated(call) => {
-                self.calls_step(CallEvent::ActiveUpdated(call))
-            }
-            BackendEvent::CallReaction {
-                call_id,
-                participant,
-                name,
-                emoji,
-            } => self.calls_step(CallEvent::Reaction {
-                call_id,
-                participant,
-                name,
-                emoji,
-            }),
-            BackendEvent::CallCamerasLoaded(cameras) => {
-                self.calls_step(CallEvent::CamerasLoaded(cameras))
-            }
-            BackendEvent::CallLinkCreated { url, is_video } => {
-                self.calls_step(CallEvent::CallLinkCreated { url, is_video })
-            }
-            BackendEvent::CallLinkPreviewFinished { preview } => {
-                self.calls_step(CallEvent::CallLinkPreviewFinished { preview })
-            }
-            BackendEvent::Notify(_) => false,
-            BackendEvent::Toast { message, is_error } => {
-                if message == "No messages on or after that date" {
-                    let _ = self.chat.pending_jump.step(PendingJumpEvent::ClearDateJump);
-                }
-                let message = if is_error {
-                    sanitize_ui_error(message)
-                } else {
-                    message
-                };
-                self.push_toast(message, is_error);
-                true
-            }
-            BackendEvent::Error { chat, message } => {
-                self.fail_unacknowledged_card_answers(chat.as_ref());
-                self.push_toast(sanitize_ui_error(message), true);
-                true
             }
             _ => false,
         };

@@ -14,11 +14,21 @@ pub enum CallPhaseUi {
     Ended,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallMuteState {
+    #[default]
+    Unknown,
+    Muted,
+    Unmuted,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveCallParticipant {
     pub user_id: UserId,
     pub name: String,
-    pub muted: bool,
+    pub muted: CallMuteState,
+    #[serde(default)]
+    pub hand_raised: bool,
     pub connected: bool,
 }
 
@@ -75,6 +85,8 @@ pub struct ActiveCallState {
     pub muted: bool,
     pub speaker_muted: bool,
     pub participants: Vec<ActiveCallParticipant>,
+    #[serde(default)]
+    pub hand_raised: bool,
     pub call_link_url: Option<String>,
     #[serde(default)]
     pub video: CallVideoState,

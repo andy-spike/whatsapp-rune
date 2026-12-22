@@ -698,6 +698,10 @@ pub enum UiCommand {
     HangUpCall,
     SetCallMuted(bool),
     SetCallSpeakerMuted(bool),
+    SetCallHandRaised(bool),
+    SendCallReaction {
+        emoji: String,
+    },
     CreateCallLink {
         is_video: bool,
     },

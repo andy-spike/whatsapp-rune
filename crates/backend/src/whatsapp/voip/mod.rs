@@ -11,8 +11,8 @@ use super::core::{Core, jid_of, now};
 use super::jid;
 use crate::bridge::BackendEvent;
 use crate::domain::{
-    ActiveCallParticipant, ActiveCallState, CallDirection, CallPhaseUi, ChatId, ChatKind, UserId,
-    parse_call_link_token,
+    ActiveCallParticipant, ActiveCallState, CallDirection, CallPhaseUi, ChatId,
+    ChatKind, UserId, parse_call_link_token,
 };
 use crate::media::{
     VoipAudioIo, VoipAudioOpener, VoipVideoError, VoipVideoIo, VoipVideoOpener,
@@ -20,6 +20,7 @@ use crate::media::{
 };
 use whatsapp_rust::async_channel::{Receiver, Sender};
 
+mod controls;
 mod helpers;
 mod pump;
 mod state;
@@ -27,6 +28,7 @@ mod tasks;
 mod video_actions;
 mod video_state;
 
+use self::controls::*;
 use self::helpers::*;
 use self::pump::*;
 use self::state::*;
@@ -36,6 +38,8 @@ use self::video_state::*;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_controls;
 #[cfg(test)]
 mod tests_video;
 
@@ -292,24 +296,98 @@ impl VoipManager {
     }
 
     pub fn set_call_muted(&self, core: &Arc<Core>, muted: bool) {
-        let updated = {
-            let mut inner = lock_voip(&self.inner);
-            let CallSlot::Active(active) = &mut inner.slot else {
+        let Some((seq, handle, lock)) = ({
+            let guard = lock_voip(&self.inner);
+            match &guard.slot {
+                CallSlot::Active(active) => {
+                    Some((active.seq, active.handle.clone(), active.video.lock.clone()))
+                }
+                _ => None,
+            }
+        }) else {
+            return;
+        };
+        let core = core.clone();
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let _action = lock.lock().await;
+            if handle.set_muted(muted).await.is_err() {
+                toast(&core, "Couldn't update the microphone", true);
                 return;
+            }
+            let state = {
+                let mut guard = lock_voip(&inner);
+                match &mut guard.slot {
+                    CallSlot::Active(active) if active.seq == seq => {
+                        let had_state = active.state.muted == muted;
+                        active.bridge.set_mic_muted(muted);
+                        active.state.muted = muted;
+                        let participant_changed = apply_local_mute(&core, &mut active.state, muted);
+                        if had_state && !participant_changed {
+                            None
+                        } else {
+                            Some(active.state.clone())
+                        }
+                    }
+                    _ => None,
+                }
             };
-            active.bridge.set_mic_muted(muted);
-            if active.state.muted == muted {
-                None
-            } else {
-                active.state.muted = muted;
-                Some((active.state.clone(), active.handle.clone()))
+            if let Some(state) = state {
+                core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
+            }
+        });
+    }
+
+    pub fn set_call_hand_raised(&self, core: &Arc<Core>, raised: bool) {
+        let Some((seq, handle, lock)) = ({
+            let guard = lock_voip(&self.inner);
+            match &guard.slot {
+                CallSlot::Active(active) if active.state.is_group => {
+                    Some((active.seq, active.handle.clone(), active.video.lock.clone()))
+                }
+                _ => None,
+            }
+        }) else {
+            return;
+        };
+        let core = core.clone();
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let _action = lock.lock().await;
+            if handle.set_hand_raised(raised).await.is_err() {
+                toast(
+                    &core,
+                    if raised {
+                        "Couldn't raise your hand"
+                    } else {
+                        "Couldn't lower your hand"
+                    },
+                    true,
+                );
+                return;
+            }
+            let state = update_active_state(&inner, seq, |state| {
+                apply_local_hand(&core, state, raised)
+            });
+            if let Some(state) = state {
+                core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
+            }
+        });
+    }
+
+    pub fn send_call_reaction(&self, core: &Arc<Core>, emoji: String) {
+        let handle = {
+            let guard = lock_voip(&self.inner);
+            match &guard.slot {
+                CallSlot::Active(active) if active.state.is_group => Some(active.handle.clone()),
+                _ => None,
             }
         };
-        if let Some((state, handle)) = updated {
-            core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
-            tokio::spawn(async move {
-                let _ = handle.set_muted(muted).await;
-            });
+        let Some(handle) = handle else {
+            return;
+        };
+        if handle.send_reaction(emoji).is_err() {
+            toast(core, "Couldn't send the reaction", true);
         }
     }
 

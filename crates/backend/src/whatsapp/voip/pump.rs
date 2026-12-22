@@ -51,7 +51,9 @@ pub(super) async fn run_call_pump(
                         ended = true;
                         break;
                     }
-                    Some(Ok(event)) => apply_call_event(&core, &inner, seq, event).await,
+                    Some(Ok(event)) => {
+                        apply_call_event(&core, &inner, seq, &handle, event).await
+                    }
                     Some(Err(())) => break,
                     None => {}
                 }

@@ -290,6 +290,12 @@ impl Worker {
             UiCommand::SetCallSpeakerMuted(muted) => {
                 self.voip.set_call_speaker_muted(&core, muted);
             }
+            UiCommand::SetCallHandRaised(raised) => {
+                self.voip.set_call_hand_raised(&core, raised);
+            }
+            UiCommand::SendCallReaction { emoji } => {
+                self.voip.send_call_reaction(&core, emoji);
+            }
             UiCommand::CreateCallLink { is_video } => {
                 self.voip.create_call_link(&core, client, is_video);
             }

@@ -1,8 +1,8 @@
-use rune::{Color, El, Icon, col, el, row, text};
+use rune::{Color, El, Icon, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, glyphs};
 
 use crate::bridge::UiCommand;
-use crate::domain::ActiveCallState;
+use crate::domain::{ActiveCallState, CallMuteState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::active_call::{
     active_call_participant_name, active_call_title, call_status_label, CALL_LINK_ICON,
@@ -24,6 +24,26 @@ static RESTORE_CALL_ICON: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+
+static PARTICIPANT_MUTED_ICON: Icon = Icon {
+    name: "wa-call-participant-muted",
+    view: 16.0,
+    body: r#"<path d="M5.5 2.8a1.6 1.6 0 0 1 3.2 0v3.4M5.5 5.2v1.3a2.9 2.9 0 0 0 4.6 2.4M3.2 3.2l9.6 9.6M3.8 7.6a4.6 4.6 0 0 0 1.6 3.5M8 12.1v1.8M5.8 13.9h4.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+};
+
+static RAISED_HAND_ICON: Icon = Icon {
+    name: "wa-call-raised-hand",
+    view: 16.0,
+    body: r#"<path d="M5.2 8.4V3.6a1 1 0 0 1 2 0v3.2V2.4a1 1 0 0 1 2 0v4.2V3.2a1 1 0 0 1 2 0v5.6l1.1-1.4a1 1 0 0 1 1.6 1.2l-1.8 4.1a3.4 3.4 0 0 1-3.1 2h-1.2a3.2 3.2 0 0 1-2.6-1.4L3 9.6a1 1 0 0 1 1.6-1.2l1.6 2.1" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+static REACT_CALL_ICON: Icon = Icon {
+    name: "wa-call-react",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="5.8" cy="6.4" r="0.8" fill="currentColor"/><circle cx="10.2" cy="6.4" r="0.8" fill="currentColor"/><path d="M5.3 9.4a3 3 0 0 0 5.4 0" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#,
+};
+
+const CALL_REACTION_EMOJI: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
 fn call_avatar(t: &WhatsAppTheme, title: &str, size: f32) -> El {
     el().size(size, size)
@@ -93,6 +113,100 @@ fn hangup_button(t: &WhatsAppTheme) -> El {
         .key("call-hangup")
 }
 
+fn reaction_strip(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
+    if s.calls.reactions.is_empty() {
+        return None;
+    }
+    let mut list = col().key("call-reactions").w_full().gap(4.0);
+    for reaction in &s.calls.reactions {
+        list = list.child(
+            row()
+                .key(format!("call-reaction-{}", reaction.id))
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .padding(6.0)
+                .radius(8.0)
+                .fill(t.text.alpha(if t.dark { 0.08 } else { 0.05 }))
+                .child(
+                    text(reaction.emoji.clone())
+                        .font(typo::ROW_TITLE)
+                        .color(t.text),
+                )
+                .child(
+                    text(reaction.name.clone())
+                        .font(typo::META)
+                        .color(t.text_secondary)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        );
+    }
+    Some(list)
+}
+
+fn reaction_picker(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState) -> Option<El> {
+    if !call.is_group || !s.calls.reaction_picker.is_open() {
+        return None;
+    }
+    let mut row = row()
+        .key("call-reaction-picker")
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .justify_center();
+    for emoji in CALL_REACTION_EMOJI {
+        let emoji_owned = emoji.to_owned();
+        row = row.child(
+            Button::new(emoji)
+                .variant(ButtonVariant::Ghost)
+                .on_press(move |s: &mut AppUiState| {
+                    s.send_call_reaction(emoji_owned.clone());
+                })
+                .build(&t.kit)
+                .key(format!("call-reaction-{emoji}")),
+        );
+    }
+    Some(row)
+}
+
+fn react_hand_buttons(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState) -> Vec<El> {
+    if !call.is_group {
+        return Vec::new();
+    }
+    let mut buttons = Vec::new();
+    let react = Button::new("React")
+        .variant(if s.calls.reaction_picker.is_open() {
+            ButtonVariant::Contrast
+        } else {
+            ButtonVariant::Ghost
+        })
+        .icon(&REACT_CALL_ICON)
+        .on_press(|s: &mut AppUiState| s.toggle_call_reaction_picker())
+        .build(&t.kit)
+        .key("call-react");
+    buttons.push(react);
+    let hand_label = if call.hand_raised {
+        "Lower hand"
+    } else {
+        "Raise hand"
+    };
+    let hand = Button::new(hand_label)
+        .variant(if call.hand_raised {
+            ButtonVariant::Contrast
+        } else {
+            ButtonVariant::Ghost
+        })
+        .icon(&RAISED_HAND_ICON)
+        .on_press(|s: &mut AppUiState| s.toggle_call_hand())
+        .build(&t.kit)
+        .key("call-hand-toggle");
+    buttons.push(hand);
+    buttons
+}
+
 fn controls_row(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState) -> El {
     let mut controls = row()
         .key("active-call-controls")
@@ -104,6 +218,9 @@ fn controls_row(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState) -> El
         .child(speaker_button(t, call));
     if let Some(camera) = active_call_video::camera_icon_button(s, t, call) {
         controls = controls.child(camera);
+    }
+    for button in react_hand_buttons(s, t, call) {
+        controls = controls.child(button);
     }
     controls.child(hangup_button(t))
 }
@@ -224,9 +341,7 @@ fn participants_list(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState) 
     }
     for participant in &call.participants {
         let name = active_call_participant_name(s, participant);
-        let note = if participant.muted {
-            "Muted"
-        } else if !participant.connected {
+        let note = if !participant.connected {
             "Connecting"
         } else {
             ""
@@ -252,6 +367,20 @@ fn participants_list(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState) 
                     .min_w(0.0)
                     .truncate(),
             );
+        if participant.muted == CallMuteState::Muted {
+            line = line.child(
+                icon(&PARTICIPANT_MUTED_ICON, 14.0)
+                    .color(t.text_secondary)
+                    .label("Muted"),
+            );
+        }
+        if participant.hand_raised {
+            line = line.child(
+                icon(&RAISED_HAND_ICON, 14.0)
+                    .color(t.accent)
+                    .label("Hand raised"),
+            );
+        }
         if !note.is_empty() {
             line = line.child(
                 text(note.to_owned())
@@ -321,10 +450,18 @@ fn compact_overlay(
         compact = compact.child(camera);
     }
     compact = compact.child(expand).child(hangup_button(t));
+    let mut card = col().w(if call_video { 400.0 } else { 360.0 }).gap(6.0);
+    if let Some(strip) = reaction_strip(s, t) {
+        card = card.child(strip);
+    }
+    if let Some(picker) = reaction_picker(s, t, call) {
+        card = card.child(picker);
+    }
+    card = card.child(compact);
     layer.push(
         el().key("active-call-overlay")
             .pin(None, None, Some(24.0), Some(24.0))
-            .child(compact),
+            .child(card),
     );
 }
 
@@ -359,6 +496,12 @@ fn expanded_overlay(
     }
     if let Some(prompt) = active_call_video::upgrade_prompt(s, t, call) {
         body = body.child(prompt);
+    }
+    if let Some(strip) = reaction_strip(s, t) {
+        body = body.child(strip);
+    }
+    if let Some(picker) = reaction_picker(s, t, call) {
+        body = body.child(picker);
     }
     body = body.child(controls_row(s, t, call));
     if call.is_group {
@@ -440,6 +583,12 @@ fn fullscreen_overlay(
     }
     if let Some(prompt) = active_call_video::upgrade_prompt(s, t, call) {
         body = body.child(prompt);
+    }
+    if let Some(strip) = reaction_strip(s, t) {
+        body = body.child(strip);
+    }
+    if let Some(picker) = reaction_picker(s, t, call) {
+        body = body.child(picker);
     }
     body = body.child(controls_row(s, t, call));
     layer.push(

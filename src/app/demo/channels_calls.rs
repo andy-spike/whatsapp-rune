@@ -1,9 +1,12 @@
 use super::*;
 
 use crate::domain::{
-    ActiveCallState, CallCamera, CallPeerVideo, CallPhaseUi, CallVideoState,
+    ActiveCallParticipant, ActiveCallState, CallCamera, CallMuteState, CallPeerVideo, CallPhaseUi,
+    CallVideoState,
 };
-use crate::ui::state::{ActiveCallPhase, CallCamerasPhase, CallViewMode, SettingsTab};
+use crate::ui::state::{
+    ActiveCallPhase, CallCamerasPhase, CallReactionPickerPhase, CallViewMode, SettingsTab,
+};
 
 pub fn channels(s: &mut AppUiState) {
     s.session_step(SessionEvent::ConnectionChanged(ConnectionState::Connected));
@@ -289,6 +292,7 @@ pub fn active_video_call(s: &mut AppUiState) {
         muted: false,
         speaker_muted: false,
         participants: Vec::new(),
+        hand_raised: false,
         call_link_url: None,
         video: CallVideoState::On(CallPeerVideo::On),
         video_prompt: 0,
@@ -350,6 +354,7 @@ pub fn active_call_upgrade(s: &mut AppUiState) {
         muted: false,
         speaker_muted: false,
         participants: Vec::new(),
+        hand_raised: false,
         call_link_url: None,
         video: CallVideoState::PeerRequesting,
         video_prompt: 1,
@@ -376,4 +381,94 @@ pub fn settings_media(s: &mut AppUiState) {
             name: "USB Webcam".into(),
         },
     ]);
+}
+
+fn active_group_call_scene(s: &mut AppUiState, dark: bool) {
+    if dark {
+        chat_dark(s);
+    } else {
+        chat_light(s);
+    }
+    s.settings.theme = if dark {
+        ThemePreference::Dark
+    } else {
+        ThemePreference::Light
+    };
+    s.session.own_user_id = Some(UserId::new(ME));
+    let now = now_ts();
+    let call = ActiveCallState {
+        call_id: "demo-group-controls".into(),
+        peer_chat: Some(ChatId::new(TEAM)),
+        title: "Design Team".into(),
+        is_group: true,
+        is_video: true,
+        phase: CallPhaseUi::Connected,
+        connected_at: Some(now - 310),
+        muted: false,
+        speaker_muted: false,
+        participants: vec![
+            ActiveCallParticipant {
+                user_id: UserId::new(ME),
+                name: "You".into(),
+                muted: CallMuteState::Unmuted,
+                hand_raised: false,
+                connected: true,
+            },
+            ActiveCallParticipant {
+                user_id: UserId::new(ADA),
+                name: "Ada Lovelace".into(),
+                muted: CallMuteState::Muted,
+                hand_raised: true,
+                connected: true,
+            },
+            ActiveCallParticipant {
+                user_id: UserId::new(BOB),
+                name: "Bob Martínez".into(),
+                muted: CallMuteState::Unmuted,
+                hand_raised: false,
+                connected: true,
+            },
+            ActiveCallParticipant {
+                user_id: UserId::new(MIA),
+                name: "Mia Chen".into(),
+                muted: CallMuteState::Unknown,
+                hand_raised: false,
+                connected: true,
+            },
+        ],
+        hand_raised: false,
+        call_link_url: None,
+        video: CallVideoState::On(CallPeerVideo::Off),
+        video_prompt: 0,
+    };
+    s.calls.active = ActiveCallPhase::Active {
+        call,
+        mode: CallViewMode::Expanded,
+        elapsed_secs: 310,
+    };
+    s.calls.reaction_picker = CallReactionPickerPhase::Open;
+    s.calls.reactions = vec![
+        crate::ui::state::CallReactionFloat {
+            id: 1,
+            participant: UserId::new(ADA),
+            name: "Ada Lovelace".into(),
+            emoji: "👍".into(),
+            created_at: None,
+        },
+        crate::ui::state::CallReactionFloat {
+            id: 2,
+            participant: UserId::new(BOB),
+            name: "Bob Martínez".into(),
+            emoji: "❤️".into(),
+            created_at: None,
+        },
+    ];
+}
+
+pub fn active_group_call_dark(s: &mut AppUiState) {
+    active_group_call_scene(s, true);
+}
+
+pub fn active_group_call_light(s: &mut AppUiState) {
+    active_group_call_scene(s, false);
 }

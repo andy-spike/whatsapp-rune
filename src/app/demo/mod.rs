@@ -174,6 +174,8 @@ pub const SCENES: &[Scene] = &[
     ("active-video-call-fullscreen", active_video_call_fullscreen),
     ("active-video-call-failed", active_video_call_failed),
     ("active-call-upgrade", active_call_upgrade),
+    ("active-group-call-dark", active_group_call_dark),
+    ("active-group-call-light", active_group_call_light),
     ("settings-media", settings_media),
     ("location-dialog", location_dialog),
     ("location-dialog-light", location_dialog_light),

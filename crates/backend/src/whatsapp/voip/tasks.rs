@@ -103,6 +103,7 @@ pub(super) async fn start_outgoing_call_task(
                 muted: false,
                 speaker_muted: false,
                 participants,
+                hand_raised: false,
                 call_link_url: None,
                 video: video_state.to_domain(),
                 video_prompt: 0,
@@ -206,6 +207,7 @@ pub(super) async fn accept_call_task(
                 muted: false,
                 speaker_muted: false,
                 participants,
+                hand_raised: false,
                 call_link_url: None,
                 video: video_state.to_domain(),
                 video_prompt: 0,
@@ -299,6 +301,7 @@ pub(super) async fn join_call_link_task(
                 muted: false,
                 speaker_muted: false,
                 participants,
+                hand_raised: false,
                 call_link_url: Some(link_url),
                 video: video_state.to_domain(),
                 video_prompt: 0,
@@ -452,6 +455,7 @@ pub(super) async fn apply_call_event(
     core: &Arc<Core>,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
+    handle: &CallHandle,
     event: CallEvent,
 ) {
     match event {
@@ -463,8 +467,15 @@ pub(super) async fn apply_call_event(
             }
         }
         CallEvent::GroupUpdated(update) => {
-            let participants = map_participants(core, &update);
+            let group = handle.group_state();
+            let mapped = map_participants(core, &update);
             let state = update_active_state(inner, seq, move |state| {
+                let participants = merge_participants(
+                    core,
+                    &state.participants,
+                    mapped,
+                    group.as_ref(),
+                );
                 if state.participants == participants {
                     false
                 } else {
@@ -483,7 +494,62 @@ pub(super) async fn apply_call_event(
         } => {
             handle_peer_video_state(core, inner, seq, state, upgrade_token).await;
         }
-        CallEvent::VideoKeyframeNeeded => {}
+        CallEvent::HandRaised { participant, raised } => {
+            let state = update_active_state(inner, seq, |state| {
+                apply_hand_raised(core, state, &participant, raised)
+            });
+            if let Some(state) = state {
+                core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
+            }
+        }
+        CallEvent::PeerMuteChanged { participant, muted } => {
+            let state = update_active_state(inner, seq, |state| {
+                apply_peer_mute(core, state, &participant, muted)
+            });
+            if let Some(state) = state {
+                core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
+            }
+        }
+        CallEvent::Reaction {
+            participant,
+            emoji,
+            removed,
+            ..
+        } => {
+            let notice = {
+                let guard = lock_voip(inner);
+                match &guard.slot {
+                    CallSlot::Active(active) if active.seq == seq => {
+                        Some(reaction_event(core, &active.state, &participant, emoji, removed))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(notice) = notice {
+                core.emit(notice);
+            }
+        }
+        CallEvent::RelayAllocated
+        | CallEvent::ForeignAudio(_)
+        | CallEvent::ForeignGroupAudio(_)
+        | CallEvent::AudioFormatMismatch { .. }
+        | CallEvent::RelayAllocateFailed(_)
+        | CallEvent::RelayAllocateTimedOut
+        | CallEvent::MediaSetupFailed(_)
+        | CallEvent::RelayReconnectTimedOut
+        | CallEvent::VideoKeyframeNeeded
+        | CallEvent::WaitingRoomUpdated(_)
+        | CallEvent::WaitingRoomHeartbeatFailed
+        | CallEvent::GroupControlRejected { .. }
+        | CallEvent::GroupRekeyFailed
+        | CallEvent::ScreenShareChanged { .. }
+        | CallEvent::RtcpReceived { .. }
+        | CallEvent::OutboundMediaDropped { .. }
+        | CallEvent::AudioSilent { .. }
+        | CallEvent::AudioCodecSwitched { .. }
+        | CallEvent::AudioCodecSourceIsFixed { .. }
+        | CallEvent::AudioReceptionStalled { .. }
+        | CallEvent::Closed(_) => {}
         _ => {}
     }
 }

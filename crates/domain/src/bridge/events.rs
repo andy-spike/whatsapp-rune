@@ -202,6 +202,12 @@ pub enum BackendEvent {
         reason: String,
     },
     ActiveCallUpdated(Option<ActiveCallState>),
+    CallReaction {
+        call_id: String,
+        participant: UserId,
+        name: String,
+        emoji: Option<String>,
+    },
     CallCamerasLoaded(Vec<CallCamera>),
     CallLinkCreated {
         url: String,

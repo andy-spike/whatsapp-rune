@@ -730,6 +730,17 @@ impl AppUiState {
             BackendEvent::ActiveCallUpdated(call) => {
                 self.calls_step(CallEvent::ActiveUpdated(call))
             }
+            BackendEvent::CallReaction {
+                call_id,
+                participant,
+                name,
+                emoji,
+            } => self.calls_step(CallEvent::Reaction {
+                call_id,
+                participant,
+                name,
+                emoji,
+            }),
             BackendEvent::CallCamerasLoaded(cameras) => {
                 self.calls_step(CallEvent::CamerasLoaded(cameras))
             }

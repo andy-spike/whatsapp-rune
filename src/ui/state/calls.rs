@@ -1,3 +1,4 @@
+use super::call::reactions::{CALL_REACTION_LIMIT, CALL_REACTION_SECS};
 use super::core::{INCOMING_CALL_TIMEOUT_SECS, INCOMING_CALL_WAKE_KEY};
 use super::*;
 
@@ -21,45 +22,6 @@ impl CallFilter {
             Self::All => true,
             Self::Missed => call.outcome == CallOutcome::Missed,
         }
-    }
-}
-
-#[derive(Default)]
-pub struct CallLinkDialogState {
-    pub input: TextEdit,
-    pub created_url: Option<String>,
-    pub created_is_video: bool,
-}
-
-#[allow(clippy::large_enum_variant)]
-#[derive(Default)]
-pub enum CallLinkDialogPhase {
-    #[default]
-    Closed,
-    Open(CallLinkDialogState),
-}
-
-impl CallLinkDialogPhase {
-    pub fn state(&self) -> Option<&CallLinkDialogState> {
-        match self {
-            Self::Closed => None,
-            Self::Open(dialog) => Some(dialog),
-        }
-    }
-
-    pub fn state_mut(&mut self) -> Option<&mut CallLinkDialogState> {
-        match self {
-            Self::Closed => None,
-            Self::Open(dialog) => Some(dialog),
-        }
-    }
-
-    pub fn input_mut(&mut self) -> Option<&mut TextEdit> {
-        self.state_mut().map(|dialog| &mut dialog.input)
-    }
-
-    pub fn is_open(&self) -> bool {
-        matches!(self, Self::Open(_))
     }
 }
 
@@ -237,6 +199,21 @@ pub enum CallEvent {
         url: String,
         is_video: bool,
     },
+    ToggleReactionPicker,
+    CloseReactionPicker,
+    SendReaction {
+        emoji: String,
+    },
+    ToggleHandRaised,
+    Reaction {
+        call_id: String,
+        participant: UserId,
+        name: String,
+        emoji: Option<String>,
+    },
+    ExpireReactions {
+        now: f64,
+    },
 }
 
 pub struct CallsState {
@@ -254,6 +231,9 @@ pub struct CallsState {
     pub video_remote: Option<Image>,
     pub video_local: Option<Image>,
     pub dismissed_video_prompt: u64,
+    pub reaction_picker: CallReactionPickerPhase,
+    pub reactions: Vec<CallReactionFloat>,
+    pub next_reaction_id: u64,
 }
 
 impl Default for CallsState {
@@ -273,6 +253,9 @@ impl Default for CallsState {
             video_remote: None,
             video_local: None,
             dismissed_video_prompt: 0,
+            reaction_picker: CallReactionPickerPhase::Closed,
+            reactions: Vec::new(),
+            next_reaction_id: 1,
         }
     }
 }
@@ -373,6 +356,8 @@ impl CallsState {
                             self.video_remote = None;
                             self.video_local = None;
                             self.dismissed_video_prompt = 0;
+                            self.reaction_picker = CallReactionPickerPhase::Closed;
+                            self.reactions.clear();
                         }
                         let (mut mode, mut elapsed_secs) = match &self.active {
                             ActiveCallPhase::Active {
@@ -406,6 +391,8 @@ impl CallsState {
                         self.video_remote = None;
                         self.video_local = None;
                         self.dismissed_video_prompt = 0;
+                        self.reaction_picker = CallReactionPickerPhase::Closed;
+                        self.reactions.clear();
                     }
                 }
                 Effect::changed(changed)
@@ -574,6 +561,92 @@ impl CallsState {
                     Effect::none()
                 }
             }
+            CallEvent::ToggleReactionPicker => {
+                let supported = self
+                    .active
+                    .call()
+                    .is_some_and(|call| call.is_group);
+                if !supported {
+                    return Effect::none();
+                }
+                let next = if self.reaction_picker.is_open() {
+                    CallReactionPickerPhase::Closed
+                } else {
+                    CallReactionPickerPhase::Open
+                };
+                let changed = self.reaction_picker != next;
+                self.reaction_picker = next;
+                Effect::changed(changed)
+            }
+            CallEvent::CloseReactionPicker => {
+                let changed = self.reaction_picker.is_open();
+                self.reaction_picker = CallReactionPickerPhase::Closed;
+                Effect::changed(changed)
+            }
+            CallEvent::SendReaction { emoji } => {
+                let supported = self
+                    .active
+                    .call()
+                    .is_some_and(|call| call.is_group);
+                if !supported {
+                    return Effect::none();
+                }
+                self.reaction_picker = CallReactionPickerPhase::Closed;
+                Effect::changed(true).command(UiCommand::SendCallReaction { emoji })
+            }
+            CallEvent::ToggleHandRaised => {
+                let Some(raised) = self.active.call().filter(|call| call.is_group).map(|call| !call.hand_raised)
+                else {
+                    return Effect::none();
+                };
+                Effect::changed(true).command(UiCommand::SetCallHandRaised(raised))
+            }
+            CallEvent::Reaction {
+                call_id,
+                participant,
+                name,
+                emoji,
+            } => {
+                if self.active.call().map(|call| call.call_id.as_str()) != Some(call_id.as_str()) {
+                    return Effect::none();
+                }
+                match emoji {
+                    Some(emoji) if !emoji.is_empty() => {
+                        self.next_reaction_id = self.next_reaction_id.wrapping_add(1).max(1);
+                        self.reactions.push(CallReactionFloat {
+                            id: self.next_reaction_id,
+                            participant,
+                            name,
+                            emoji,
+                            created_at: None,
+                        });
+                        if self.reactions.len() > CALL_REACTION_LIMIT {
+                            let extra = self.reactions.len() - CALL_REACTION_LIMIT;
+                            self.reactions.drain(..extra);
+                        }
+                        Effect::changed(true)
+                    }
+                    _ => {
+                        let before = self.reactions.len();
+                        self.reactions.retain(|entry| entry.participant != participant);
+                        Effect::changed(self.reactions.len() != before)
+                    }
+                }
+            }
+            CallEvent::ExpireReactions { now } => {
+                for reaction in &mut self.reactions {
+                    if reaction.created_at.is_none() {
+                        reaction.created_at = Some(now);
+                    }
+                }
+                let before = self.reactions.len();
+                self.reactions.retain(|reaction| {
+                    reaction
+                        .created_at
+                        .is_some_and(|at| now - at < CALL_REACTION_SECS)
+                });
+                Effect::changed(self.reactions.len() != before)
+            }
         }
     }
 }
@@ -650,20 +723,21 @@ impl AppUiState {
     }
 
     pub fn poll_active_call(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let changed = self.calls.poll_call_reactions(now, tx);
         let connected_at = self.calls.active.call().and_then(|call| call.connected_at);
         if let Some(connected_at) = connected_at {
             let elapsed = crate::ui::format::now_ts()
                 .saturating_sub(connected_at)
                 .max(0) as u64;
-            let changed = self.calls.active.elapsed_secs() != elapsed;
-            if changed {
+            let timer_changed = self.calls.active.elapsed_secs() != elapsed;
+            if timer_changed {
                 self.calls_step(CallEvent::ActiveTimer {
                     connected_at: Some(connected_at),
                     now: crate::ui::format::now_ts(),
                 });
             }
             tx.wake_at_key(CALL_TIMER_WAKE_KEY, now + 0.5);
-            changed
+            changed || timer_changed
         } else {
             let had_elapsed = self.calls.active.elapsed_secs() != 0;
             if had_elapsed {
@@ -673,7 +747,7 @@ impl AppUiState {
                 });
             }
             tx.cancel_wake(CALL_TIMER_WAKE_KEY);
-            had_elapsed
+            changed || had_elapsed
         }
     }
 

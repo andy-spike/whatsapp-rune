@@ -10,6 +10,7 @@ fn group_ticks_turn_blue_only_when_everyone_read() {
         is_admin: false,
         is_super_admin: false,
         wire: None,
+        label: None,
     };
     rig.store
         .upsert_group(&GroupInfo {
@@ -28,6 +29,13 @@ fn group_ticks_turn_blue_only_when_everyone_read() {
             is_community: false,
             is_announcement_group: false,
             linked_parent_id: None,
+            member_link_mode_all: false,
+            member_share_history_all: false,
+            allow_admin_reports: false,
+            limit_sharing: false,
+            has_group_history: false,
+            participant_label_enabled: false,
+            join_request_pending: false,
         })
         .unwrap();
     let ids = [MessageId::new("M1")];

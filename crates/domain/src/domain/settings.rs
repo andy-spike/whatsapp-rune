@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::ids::UserId;
 use super::messages::MessageKind;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +98,21 @@ impl PrivacySettingKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrivacyListLoadState {
+    #[default]
+    NotLoaded,
+    Loading,
+    Loaded,
+    Failed,
+}
+
+impl PrivacyListLoadState {
+    pub fn is_loaded(self) -> bool {
+        matches!(self, Self::Loaded)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivacySettings {
     #[serde(default)]
@@ -120,9 +137,69 @@ pub struct PrivacySettings {
     pub default_disappearing_secs: u32,
     #[serde(default)]
     pub loaded: bool,
+    #[serde(default)]
+    pub exceptions: HashMap<PrivacySettingKind, Vec<UserId>>,
+    #[serde(default)]
+    pub exception_hashes: HashMap<PrivacySettingKind, String>,
+    #[serde(default)]
+    pub exception_loads: HashMap<PrivacySettingKind, PrivacyListLoadState>,
 }
 
 impl PrivacySettings {
+    pub fn supports_exceptions(kind: PrivacySettingKind) -> bool {
+        matches!(
+            kind,
+            PrivacySettingKind::LastSeen
+                | PrivacySettingKind::ProfilePhoto
+                | PrivacySettingKind::About
+                | PrivacySettingKind::GroupAdd
+        )
+    }
+
+    pub fn exceptions(&self, kind: PrivacySettingKind) -> &[UserId] {
+        self.exceptions
+            .get(&kind)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn set_exceptions(&mut self, kind: PrivacySettingKind, users: Vec<UserId>) {
+        if users.is_empty() {
+            self.exceptions.remove(&kind);
+        } else {
+            self.exceptions.insert(kind, users);
+        }
+    }
+
+    pub fn exception_hash(&self, kind: PrivacySettingKind) -> Option<&str> {
+        self.exception_hashes.get(&kind).map(String::as_str)
+    }
+
+    pub fn set_exception_hash(&mut self, kind: PrivacySettingKind, hash: Option<String>) {
+        match hash.filter(|value| !value.is_empty()) {
+            Some(hash) => {
+                self.exception_hashes.insert(kind, hash);
+            }
+            None => {
+                self.exception_hashes.remove(&kind);
+            }
+        }
+    }
+
+    pub fn exception_load(&self, kind: PrivacySettingKind) -> PrivacyListLoadState {
+        self.exception_loads
+            .get(&kind)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn set_exception_load(&mut self, kind: PrivacySettingKind, state: PrivacyListLoadState) {
+        if state == PrivacyListLoadState::NotLoaded {
+            self.exception_loads.remove(&kind);
+        } else {
+            self.exception_loads.insert(kind, state);
+        }
+    }
     pub fn scope(&self, kind: PrivacySettingKind) -> Option<&PrivacyScope> {
         match kind {
             PrivacySettingKind::LastSeen => self.last_seen.as_ref(),

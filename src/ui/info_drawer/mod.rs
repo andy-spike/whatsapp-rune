@@ -90,6 +90,12 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
     if is_group {
         if let Some(group) = group {
             body = body.child(group_admin::edit_section(s, t, chat_id, group));
+            if let Some(reports) = group_admin::reports_section(s, t, chat_id, group) {
+                body = body.child(reports);
+            }
+            if let Some(label_section) = group_admin::member_label_section(s, t, chat_id, group) {
+                body = body.child(label_section);
+            }
             if let Some(settings) = group_admin::settings_section(s, t, chat_id, group) {
                 body = body.child(settings);
             }

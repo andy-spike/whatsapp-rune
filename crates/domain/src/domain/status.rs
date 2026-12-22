@@ -102,6 +102,59 @@ impl StatusContent {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusAudienceMode {
+    #[default]
+    Contacts,
+    ContactsExcept,
+    OnlyWith,
+}
+
+impl StatusAudienceMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Contacts => "My contacts",
+            Self::ContactsExcept => "My contacts except…",
+            Self::OnlyWith => "Only share with…",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusAudience {
+    #[serde(default)]
+    pub mode: StatusAudienceMode,
+    #[serde(default)]
+    pub users: Vec<UserId>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusAudienceChoice {
+    #[default]
+    PhoneSetting,
+    Custom(StatusAudience),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusAudienceSync {
+    #[default]
+    Unknown,
+    Known(StatusAudience),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusViewerEntry {
+    pub user_id: UserId,
+    pub name: String,
+    pub avatar_path: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub viewed_at: Option<i64>,
+    #[serde(default)]
+    pub reaction: Option<String>,
+    #[serde(default)]
+    pub reacted_at: Option<i64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatusItem {
     pub id: MessageId,
@@ -115,6 +168,8 @@ pub struct StatusItem {
     pub viewed: bool,
     #[serde(default, skip_serializing)]
     pub raw_proto: Option<Vec<u8>>,
+    #[serde(default)]
+    pub audience: Option<StatusAudience>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

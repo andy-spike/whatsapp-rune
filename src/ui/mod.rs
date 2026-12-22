@@ -5,6 +5,7 @@ pub mod chat;
 pub mod communities;
 pub mod composer;
 pub mod contacts;
+mod contacts_username;
 pub mod format;
 pub mod gallery;
 pub mod group_admin;

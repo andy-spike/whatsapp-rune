@@ -100,6 +100,7 @@ pub fn cached_subgroup_from_local(
         is_general,
         is_member: !core.lacks_chat(id),
         participant_count,
+        is_hidden: false,
     }
 }
 
@@ -228,6 +229,7 @@ pub fn wire_subgroup_to_domain(
         is_general: subgroup.is_general_chat,
         is_member: !core.lacks_chat(&id),
         participant_count: count.or(subgroup.participant_count),
+        is_hidden: subgroup.is_hidden_group,
     }
 }
 
@@ -331,6 +333,7 @@ pub async fn load_communities(core: Arc<Core>, client: Option<Arc<Client>>) {
                                     is_general: matches!(kind, SubgroupKind::General),
                                     is_member: true,
                                     participant_count: overview.participant_count,
+                                    is_hidden: false,
                                 })
                             }
                             _ => None,

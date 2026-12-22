@@ -163,9 +163,13 @@ pub fn status_viewer_overlay(
                 ),
         );
     let header = if group.is_own {
-        header.child(glass_button("status-delete", "Delete", |s| {
-            delete_current_status(s)
-        }))
+        header
+            .child(glass_button("status-viewers-open", "Viewers", |s| {
+                open_current_status_viewers(s)
+            }))
+            .child(glass_button("status-delete", "Delete", |s| {
+                delete_current_status(s)
+            }))
     } else {
         let label = if group.muted { "Unmute" } else { "Mute" };
         header.child(glass_button(

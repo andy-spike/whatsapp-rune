@@ -140,9 +140,63 @@ impl Worker {
                 self.tasks
                     .spawn(actions::fetch_group_invite_link(core, client, chat, reset));
             }
+            UiCommand::PreviewGroupInvite { code_or_url } => {
+                self.tasks
+                    .spawn(actions::preview_group_invite(core, client, code_or_url));
+            }
             UiCommand::JoinGroupByLink { code_or_url } => {
                 self.tasks
                     .spawn(actions::join_group_by_link(core, client, code_or_url));
+            }
+            UiCommand::CancelJoinRequest { chat } => {
+                self.tasks
+                    .spawn(actions::cancel_join_request(core, client, chat));
+            }
+            UiCommand::SetGroupMemberLabel { chat, label } => {
+                self.tasks
+                    .spawn(actions::set_group_member_label(core, client, chat, label));
+            }
+            UiCommand::SetGroupMemberLinkMode { chat, all_members } => {
+                self.tasks.spawn(actions::set_group_member_link_mode(
+                    core,
+                    client,
+                    chat,
+                    all_members,
+                ));
+            }
+            UiCommand::SetGroupMemberShareHistoryMode {
+                chat,
+                all_members,
+            } => {
+                self.tasks.spawn(actions::set_group_member_share_history_mode(
+                    core,
+                    client,
+                    chat,
+                    all_members,
+                ));
+            }
+            UiCommand::SetGroupLimitSharing { chat, enabled } => {
+                self.tasks
+                    .spawn(actions::set_group_limit_sharing(core, client, chat, enabled));
+            }
+            UiCommand::SetGroupAllowAdminReports { chat, allow } => {
+                self.tasks.spawn(actions::set_group_allow_admin_reports(
+                    core, client, chat, allow,
+                ));
+            }
+            UiCommand::AddGroupParticipantsWithHistory { chat, users } => {
+                self.tasks.spawn(actions::add_group_participants_with_history(
+                    core, client, chat, users,
+                ));
+            }
+            UiCommand::ReportMessageToAdmins { chat, message_id } => {
+                self.tasks.spawn(actions::report_message_to_admins(
+                    core, client, chat, message_id,
+                ));
+            }
+            UiCommand::FetchReportedMessages { chat } => {
+                self.tasks
+                    .spawn(actions::fetch_reported_messages(core, client, chat));
             }
             UiCommand::SetGroupSettings {
                 chat,
@@ -202,6 +256,7 @@ impl Worker {
                 community,
                 name,
                 participants,
+                hidden,
             } => {
                 self.tasks.spawn(actions::create_community_subgroup(
                     core,
@@ -209,14 +264,25 @@ impl Worker {
                     community,
                     name,
                     participants,
+                    hidden,
                 ));
             }
             UiCommand::LinkCommunitySubgroup {
                 community,
                 subgroup,
+                hidden,
             } => {
                 self.tasks.spawn(actions::link_community_subgroup(
-                    core, client, community, subgroup,
+                    core, client, community, subgroup, hidden,
+                ));
+            }
+            UiCommand::LoadCommunityMembers { community } => {
+                self.tasks
+                    .spawn(actions::load_community_members(core, client, community));
+            }
+            UiCommand::RemoveCommunityMember { community, user } => {
+                self.tasks.spawn(actions::remove_community_member(
+                    core, client, community, user,
                 ));
             }
             UiCommand::UnlinkCommunitySubgroup {

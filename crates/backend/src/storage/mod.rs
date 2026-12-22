@@ -11,7 +11,8 @@ use sha2::{Digest, Sha256};
 use crate::domain::{
     AppSettings, CallRecord, ChatFilter, ChatId, ChatLabel, ChatPin, ChatSummary, ChatNotify,
     ContactInfo, GroupInfo, MediaStatus, MessageCursor, MessageId, MessageItem,
-    MessageReceiptEntry, Reaction, ReceiptState, SearchHit, SearchMediaFilter, StatusItem, UserId,
+    MessageReceiptEntry, Reaction, ReceiptState, SearchHit, SearchMediaFilter, StatusItem,
+    StatusViewerEntry, UserId,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -415,6 +416,29 @@ pub trait ChatStore: Send + Sync {
     fn mark_status_viewed(&self, id: &MessageId) -> Result<bool> {
         let _ = id;
         Ok(false)
+    }
+    fn record_status_viewer(
+        &self,
+        status_id: &MessageId,
+        viewer: &UserId,
+        at: i64,
+    ) -> Result<bool> {
+        let _ = (status_id, viewer, at);
+        Ok(false)
+    }
+    fn set_status_reaction(
+        &self,
+        status_id: &MessageId,
+        viewer: &UserId,
+        emoji: &str,
+        at: i64,
+    ) -> Result<bool> {
+        let _ = (status_id, viewer, emoji, at);
+        Ok(false)
+    }
+    fn list_status_viewers(&self, status_id: &MessageId) -> Result<Vec<StatusViewerEntry>> {
+        let _ = status_id;
+        Ok(Vec::new())
     }
     fn set_status_muted(&self, user: &UserId, muted: bool) -> Result<()> {
         let _ = (user, muted);

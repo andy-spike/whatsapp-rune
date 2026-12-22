@@ -310,6 +310,13 @@ pub fn workspace(s: &mut AppUiState) {
             is_community: false,
             is_announcement_group: false,
             linked_parent_id: None,
+            member_link_mode_all: true,
+            member_share_history_all: false,
+            allow_admin_reports: true,
+            limit_sharing: false,
+            has_group_history: true,
+            participant_label_enabled: true,
+            join_request_pending: false,
         },
     );
     s.contacts.items.insert(
@@ -321,6 +328,7 @@ pub fn workspace(s: &mut AppUiState) {
             phone: Some("15551230001".into()),
             about: Some("Analytical engines & tea".into()),
             avatar_path: None,
+            username: Some("adalovelace".into()),
         },
     );
     s.contacts

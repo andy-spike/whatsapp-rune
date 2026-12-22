@@ -1,7 +1,44 @@
 use super::*;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChannelJoinPhase {
+    Input,
+    Preview { preview: ChannelInvitePreview },
+}
+
 pub struct ChannelJoinDialogState {
     pub input: TextEdit,
+    pub phase: ChannelJoinPhase,
+}
+
+pub struct ChannelFollowersDialogState {
+    pub channel: ChatId,
+    pub query: TextEdit,
+}
+
+pub struct ChannelAdminsDialogState {
+    pub channel: ChatId,
+    pub query: TextEdit,
+}
+
+pub struct ChannelTransferDialogState {
+    pub channel: ChatId,
+    pub user: UserId,
+    pub user_name: String,
+    pub expected_name: String,
+    pub confirmation: TextEdit,
+}
+
+pub struct ChannelEditPostDialogState {
+    pub channel: ChatId,
+    pub server_id: u64,
+    pub text: TextEdit,
+}
+
+pub struct ChannelMediaDialogState {
+    pub channel: ChatId,
+    pub path: Option<PathBuf>,
+    pub caption: TextEdit,
 }
 
 #[derive(Default)]
@@ -257,6 +294,16 @@ pub struct ChannelsState {
     pub confirm_leave_channel: DialogSlot<ChatId>,
     pub confirm_delete_channel: DialogSlot<ChatId>,
     pub channel_info_dialog: DialogSlot<ChatId>,
+    pub channel_followers_dialog: DialogSlot<ChannelFollowersDialogState>,
+    pub channel_admins_dialog: DialogSlot<ChannelAdminsDialogState>,
+    pub confirm_demote_admin: DialogSlot<(ChatId, UserId, String)>,
+    pub channel_transfer_dialog: DialogSlot<ChannelTransferDialogState>,
+    pub channel_edit_post_dialog: DialogSlot<ChannelEditPostDialogState>,
+    pub channel_media_dialog: DialogSlot<ChannelMediaDialogState>,
+    pub channel_followers: HashMap<ChatId, Vec<ChannelFollower>>,
+    pub channel_followers_load: HashMap<ChatId, LoadState>,
+    pub channel_admin_info: HashMap<ChatId, ChannelAdminInfo>,
+    pub channel_admin_info_load: HashMap<ChatId, LoadState>,
 }
 
 impl Default for ChannelsState {
@@ -274,6 +321,16 @@ impl Default for ChannelsState {
             confirm_leave_channel: DialogSlot::default(),
             confirm_delete_channel: DialogSlot::default(),
             channel_info_dialog: DialogSlot::default(),
+            channel_followers_dialog: DialogSlot::default(),
+            channel_admins_dialog: DialogSlot::default(),
+            confirm_demote_admin: DialogSlot::default(),
+            channel_transfer_dialog: DialogSlot::default(),
+            channel_edit_post_dialog: DialogSlot::default(),
+            channel_media_dialog: DialogSlot::default(),
+            channel_followers: HashMap::new(),
+            channel_followers_load: HashMap::new(),
+            channel_admin_info: HashMap::new(),
+            channel_admin_info_load: HashMap::new(),
         }
     }
 }

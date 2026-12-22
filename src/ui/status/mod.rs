@@ -15,9 +15,10 @@ use crate::domain::{
 };
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{IMAGE_ICON, PAUSE_ICON, PLAY_ICON, VIDEO_ICON, format_duration, now_ts};
+use crate::domain::{StatusAudience, StatusAudienceChoice, StatusAudienceMode};
 use crate::ui::state::{
-    AppUiState, DisclosureEvent, StatusPostDialogState, StatusPostTab, StatusViewerEvent,
-    StatusViewerPlayback, StatusViewerState,
+    AppUiState, DisclosureEvent, StatusAudienceSyncState, StatusPostDialogState, StatusPostTab,
+    StatusViewerEvent, StatusViewerPlayback, StatusViewerState,
 };
 use crate::ui::typo;
 use crate::ui::widgets::{initials_of, open_external, photo_avatar};
@@ -27,19 +28,21 @@ mod body;
 mod post_dialog;
 mod sidebar;
 mod viewer;
+mod viewers;
 
 use actions::*;
 use body::*;
 use viewer::*;
 
 pub use actions::{
-    close_post_status, close_viewer, open_own_status, open_post_status, open_status_viewer,
+    close_post_status, close_viewer, open_own_status, open_own_status_viewers, open_post_status, open_status_viewer,
     retry_status_media, submit_post_status, submit_status_reply, toggle_viewer_pause,
     viewer_key_nav, viewer_next, viewer_prev,
 };
 pub use post_dialog::post_status_dialog;
 pub use sidebar::status_sidebar_view;
 pub use viewer::{status_center_view, status_viewer_overlay};
+pub use viewers::status_viewers_overlay;
 
 static REFRESH_ICON: Icon = Icon {
     name: "wa-status-refresh",

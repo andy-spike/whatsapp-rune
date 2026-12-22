@@ -111,6 +111,7 @@ pub fn item(id: &str, author: &str, timestamp: i64, outgoing: bool, viewed: bool
         },
         viewed,
         raw_proto: None,
+        audience: None,
     }
 }
 
@@ -131,6 +132,7 @@ pub async fn load_statuses_groups_orders_prunes_and_resolves_contacts() {
             phone: Some("15550001111".into()),
             about: None,
             avatar_path: Some(avatar.clone()),
+        username: None,
         })
         .unwrap();
     store
@@ -141,6 +143,7 @@ pub async fn load_statuses_groups_orders_prunes_and_resolves_contacts() {
             phone: Some("15550002222".into()),
             about: None,
             avatar_path: None,
+        username: None,
         })
         .unwrap();
     let now = now();
@@ -250,6 +253,7 @@ pub async fn download_status_media_offline_marks_media_failed_and_emits_statuses
         },
         viewed: false,
         raw_proto: None,
+        audience: None,
     };
     store.upsert_status(&status, Some(&[1, 2, 3])).unwrap();
     app.drain_events(&mut Vec::new());
@@ -294,6 +298,7 @@ pub fn status_reply_quotes_status_in_a_direct_chat() {
         },
         viewed: false,
         raw_proto: None,
+        audience: None,
     };
     let delivery = crate::whatsapp::outgoing::status_reply(
         &core,

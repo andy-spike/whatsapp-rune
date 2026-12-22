@@ -3,7 +3,7 @@ use rune_kit::{Button, ButtonVariant, Dialog, SegmentedControl};
 
 use crate::bridge::UiCommand;
 use crate::domain::{
-    AppSettings, ConnectionState, PrivacyScope, PrivacySettingKind, ThemePreference, UserId,
+    AppSettings, ConnectionState, PrivacyScope, PrivacySettingKind, PrivacySettings, ThemePreference, UserId,
 };
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::phone_display;
@@ -77,6 +77,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .child(content)
         .on_close(close)
         .build(&t.kit, layer);
+    privacy_exceptions::privacy_exceptions_overlay(s, t, layer);
 }
 
 fn group_header(t: &WhatsAppTheme, title: &str, trailing: Option<El>) -> El {
@@ -187,6 +188,7 @@ fn note_badge(t: &WhatsAppTheme, message: &str) -> El {
 mod general;
 mod media_storage;
 mod privacy;
+mod privacy_exceptions;
 mod shortcuts;
 
 use general::{account, appearance, desktop, notifications};

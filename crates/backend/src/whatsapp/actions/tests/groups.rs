@@ -14,6 +14,7 @@ fn group_settings_and_participant_notifications_update_cached_metadata() {
         is_admin: true,
         is_super_admin: false,
         wire: Some(ANA.into()),
+        label: None,
     };
     let bob = GroupParticipant {
         id: UserId::new(BOB),
@@ -21,6 +22,7 @@ fn group_settings_and_participant_notifications_update_cached_metadata() {
         is_admin: false,
         is_super_admin: false,
         wire: None,
+        label: None,
     };
     rig.store.upsert_chat(&rig.core.blank_chat(&chat)).unwrap();
     rig.store
@@ -40,6 +42,13 @@ fn group_settings_and_participant_notifications_update_cached_metadata() {
             is_community: false,
             is_announcement_group: false,
             linked_parent_id: None,
+            member_link_mode_all: false,
+            member_share_history_all: false,
+            allow_admin_reports: false,
+            limit_sharing: false,
+            has_group_history: false,
+            participant_label_enabled: false,
+            join_request_pending: false,
         })
         .unwrap();
     let update = |action: GroupNotificationAction| {

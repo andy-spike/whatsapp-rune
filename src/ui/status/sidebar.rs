@@ -144,7 +144,15 @@ pub(super) fn own_status_row(
                 ),
         );
     if own.is_some() {
-        row_el.child(
+        row_el
+            .child(
+                Button::new("Viewers")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut AppUiState| open_own_status_viewers(s))
+                    .build(&t.kit)
+                    .key("status-own-viewers"),
+            )
+            .child(
             el().size(34.0, 34.0)
                 .radius(17.0)
                 .center()

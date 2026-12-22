@@ -498,3 +498,27 @@ pub(super) fn migrate_v28_to_v29_chat_extras_index(tx: &Transaction<'_>) -> Resu
     )?;
     Ok(())
 }
+
+pub(super) fn migrate_v29_to_v30_status_viewers(tx: &Transaction<'_>) -> Result<()> {
+    let has_audience = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('status_items') WHERE name = 'audience_json')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_audience {
+        tx.execute_batch("ALTER TABLE status_items ADD COLUMN audience_json TEXT;")?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS status_viewers (
+             status_id  TEXT NOT NULL,
+             viewer_id  TEXT NOT NULL,
+             viewed_at  INTEGER,
+             reaction   TEXT,
+             reacted_at INTEGER,
+             PRIMARY KEY (status_id, viewer_id)
+         );
+         CREATE INDEX IF NOT EXISTS status_viewers_by_status
+             ON status_viewers (status_id);",
+    )?;
+    Ok(())
+}

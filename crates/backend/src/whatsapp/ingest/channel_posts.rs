@@ -108,6 +108,7 @@ pub fn ingest_channel_post(core: &Core, inbound: &InboundMessage, live: bool) {
             reactions: Vec::new(),
             my_reaction: None,
             edited: false,
+            from_me: source.is_from_me,
         });
         cached.last().cloned().expect("pushed post")
     };

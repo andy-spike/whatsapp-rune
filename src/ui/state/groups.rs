@@ -7,14 +7,27 @@ pub struct CreateGroupDialogState {
     pub selected: HashSet<UserId>,
 }
 
+pub enum JoinGroupPhase {
+    Input,
+    Preview { preview: GroupInvitePreview },
+    Pending { chat: ChatId, name: String },
+}
+
 pub struct JoinGroupDialogState {
     pub input: TextEdit,
+    pub phase: JoinGroupPhase,
 }
 
 pub struct AddParticipantsDialogState {
     pub chat: ChatId,
     pub query: TextEdit,
     pub selected: HashSet<UserId>,
+    pub share_history: bool,
+}
+
+pub struct MemberLabelDialogState {
+    pub chat: ChatId,
+    pub input: TextEdit,
 }
 
 impl AppUiState {
@@ -60,6 +73,9 @@ pub struct GroupsState {
     pub group_invite_links: HashMap<ChatId, String>,
     pub group_join_requests: HashMap<ChatId, Vec<GroupJoinRequest>>,
     pub group_join_requests_loaded: HashSet<ChatId>,
+    pub reported_messages: HashMap<ChatId, Vec<ReportedGroupMessageEntry>>,
+    pub reported_messages_loaded: HashSet<ChatId>,
+    pub member_label_dialog: DialogSlot<MemberLabelDialogState>,
     pub group_subject_editing: EditPhase,
     pub group_subject_input: TextEdit,
     pub group_description_editing: EditPhase,
@@ -79,6 +95,9 @@ impl Default for GroupsState {
             group_invite_links: HashMap::new(),
             group_join_requests: HashMap::new(),
             group_join_requests_loaded: HashSet::new(),
+            reported_messages: HashMap::new(),
+            reported_messages_loaded: HashSet::new(),
+            member_label_dialog: DialogSlot::default(),
             group_subject_editing: EditPhase::Viewing,
             group_subject_input: TextEdit::default(),
             group_description_editing: EditPhase::Viewing,

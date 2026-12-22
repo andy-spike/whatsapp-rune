@@ -138,6 +138,7 @@ pub(super) fn status_item(
         content,
         viewed: false,
         raw_proto: None,
+        audience: None,
     }
 }
 

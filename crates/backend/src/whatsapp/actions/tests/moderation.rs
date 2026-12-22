@@ -254,6 +254,7 @@ pub fn gallery_and_common_group_actions_emit_loaded_events() {
             is_admin: false,
             is_super_admin: false,
             wire: None,
+            label: None,
         }],
         admins_only: false,
         ephemeral_expiration: 0,
@@ -264,6 +265,13 @@ pub fn gallery_and_common_group_actions_emit_loaded_events() {
         is_community: false,
         is_announcement_group: false,
         linked_parent_id: None,
+        member_link_mode_all: false,
+        member_share_history_all: false,
+        allow_admin_reports: false,
+        limit_sharing: false,
+        has_group_history: false,
+        participant_label_enabled: false,
+        join_request_pending: false,
     };
     store.upsert_group(&group).unwrap();
     load_common_groups(&core, user.clone());

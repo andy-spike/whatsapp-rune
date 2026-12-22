@@ -102,6 +102,7 @@ mod tests {
                 phone: phone.map(str::to_owned),
                 about: None,
                 avatar_path: None,
+            username: None,
             };
         let zoe = contact("zoe@s.whatsapp.net", Some("Zoe"), None, None);
         let ana = contact("ana@s.whatsapp.net", None, Some("Ana Push"), None);
@@ -138,6 +139,7 @@ mod tests {
             phone: None,
             about: None,
             avatar_path: None,
+        username: None,
         };
         store
             .upsert_contact(&contact("ana@s.whatsapp.net", Some("Old"), None))
@@ -177,6 +179,7 @@ mod tests {
             phone: Some("15551234567".into()),
             about: None,
             avatar_path: Some("/a.jpg".into()),
+        username: None,
         };
         let group = GroupInfo {
             id: ChatId::new("g"),
@@ -190,6 +193,7 @@ mod tests {
                 is_admin: true,
                 is_super_admin: false,
                 wire: None,
+                label: None,
             }],
             admins_only: true,
             ephemeral_expiration: 0,
@@ -200,6 +204,13 @@ mod tests {
             is_community: false,
             is_announcement_group: false,
             linked_parent_id: None,
+            member_link_mode_all: false,
+            member_share_history_all: false,
+            allow_admin_reports: false,
+            limit_sharing: false,
+            has_group_history: false,
+            participant_label_enabled: false,
+            join_request_pending: false,
         };
         store.upsert_contact(&contact).unwrap();
         store.upsert_group(&group).unwrap();
@@ -267,6 +278,7 @@ mod tests {
                     is_admin: false,
                     is_super_admin: false,
                     wire: None,
+                    label: None,
                 })
                 .collect(),
             admins_only: false,
@@ -278,6 +290,13 @@ mod tests {
             is_community: false,
             is_announcement_group: false,
             linked_parent_id: None,
+            member_link_mode_all: false,
+            member_share_history_all: false,
+            allow_admin_reports: false,
+            limit_sharing: false,
+            has_group_history: false,
+            participant_label_enabled: false,
+            join_request_pending: false,
         };
         store
             .upsert_group(&group("g1", "Zebra", &["u", "other"]))

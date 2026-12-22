@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::domain::{
     AppSettings, ChatFilter, ChatId, ChatNotify, EventRsvpStatus, GroupParticipantAction, Mention,
     MessageCursor, MessageId, OutgoingMediaKind, PresenceState, PrivacyScope, PrivacySettingKind,
-    SearchMediaFilter, UserId,
+    SearchMediaFilter, StatusAudienceChoice, UserId,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -86,6 +86,10 @@ pub enum UiCommand {
     RemoveContact {
         user: UserId,
     },
+    FindByUsername {
+        username: String,
+        key: Option<String>,
+    },
     LoadStarredMessages {
         chat: Option<ChatId>,
         limit: usize,
@@ -126,14 +130,20 @@ pub enum UiCommand {
         text: String,
         background_argb: u32,
         font: i32,
+        audience: StatusAudienceChoice,
     },
     PostMediaStatus {
         path: PathBuf,
         caption: Option<String>,
+        audience: StatusAudienceChoice,
     },
     DeleteOwnStatus {
         id: MessageId,
     },
+    LoadStatusViewers {
+        status_id: MessageId,
+    },
+    LoadStatusAudience,
 
     SendText {
         chat: ChatId,
@@ -353,8 +363,45 @@ pub enum UiCommand {
         chat: ChatId,
         reset: bool,
     },
+    PreviewGroupInvite {
+        code_or_url: String,
+    },
     JoinGroupByLink {
         code_or_url: String,
+    },
+    CancelJoinRequest {
+        chat: ChatId,
+    },
+    SetGroupMemberLabel {
+        chat: ChatId,
+        label: String,
+    },
+    SetGroupMemberLinkMode {
+        chat: ChatId,
+        all_members: bool,
+    },
+    SetGroupMemberShareHistoryMode {
+        chat: ChatId,
+        all_members: bool,
+    },
+    SetGroupLimitSharing {
+        chat: ChatId,
+        enabled: bool,
+    },
+    SetGroupAllowAdminReports {
+        chat: ChatId,
+        allow: bool,
+    },
+    AddGroupParticipantsWithHistory {
+        chat: ChatId,
+        users: Vec<UserId>,
+    },
+    ReportMessageToAdmins {
+        chat: ChatId,
+        message_id: MessageId,
+    },
+    FetchReportedMessages {
+        chat: ChatId,
     },
     SetGroupSettings {
         chat: ChatId,
@@ -387,10 +434,19 @@ pub enum UiCommand {
         community: ChatId,
         name: String,
         participants: Vec<UserId>,
+        hidden: bool,
     },
     LinkCommunitySubgroup {
         community: ChatId,
         subgroup: ChatId,
+        hidden: bool,
+    },
+    LoadCommunityMembers {
+        community: ChatId,
+    },
+    RemoveCommunityMember {
+        community: ChatId,
+        user: UserId,
     },
     UnlinkCommunitySubgroup {
         community: ChatId,
@@ -437,10 +493,18 @@ pub enum UiCommand {
         kind: PrivacySettingKind,
         scope: PrivacyScope,
     },
+    SetPrivacyExceptions {
+        kind: PrivacySettingKind,
+        users: Vec<UserId>,
+    },
+    LoadPrivacyExceptions {
+        kind: PrivacySettingKind,
+    },
     SetDefaultDisappearingTimer {
         secs: u32,
     },
     SetKeepChatsArchived(bool),
+    LoadAccountNotices,
 
     LoadChannels,
     LoadChannelPosts {
@@ -450,8 +514,43 @@ pub enum UiCommand {
     SubscribeChannelLive {
         channel: ChatId,
     },
+    PreviewChannelInvite {
+        invite: String,
+    },
     JoinChannelByInvite {
         invite: String,
+    },
+    SetChannelAvatar {
+        channel: ChatId,
+        path: Option<PathBuf>,
+    },
+    LoadChannelFollowers {
+        channel: ChatId,
+    },
+    LoadChannelAdminInfo {
+        channel: ChatId,
+    },
+    SetChannelFollowerMuted {
+        channel: ChatId,
+        muted: bool,
+    },
+    DemoteChannelAdmin {
+        channel: ChatId,
+        user: UserId,
+    },
+    TransferChannelOwnership {
+        channel: ChatId,
+        user: UserId,
+    },
+    EditChannelPost {
+        channel: ChatId,
+        server_id: u64,
+        text: String,
+    },
+    SendChannelMedia {
+        channel: ChatId,
+        path: PathBuf,
+        caption: Option<String>,
     },
     LeaveChannel {
         channel: ChatId,

@@ -128,6 +128,7 @@ pub async fn create_community_subgroup(
     community: ChatId,
     name: String,
     participants: Vec<UserId>,
+    hidden: bool,
 ) {
     let name = name.trim().to_owned();
     if name.is_empty() {
@@ -153,7 +154,13 @@ pub async fn create_community_subgroup(
             return;
         }
     };
-    let options = CreateSubgroupOptions::new(name, &participant_jids, parent_jid);
+    let visibility = if hidden {
+        SubgroupVisibility::Hidden
+    } else {
+        SubgroupVisibility::Visible
+    };
+    let options = CreateSubgroupOptions::new(name, &participant_jids, parent_jid)
+        .with_visibility(visibility);
     match client
         .community()
         .create_subgroup_with_options(options)
@@ -198,6 +205,7 @@ pub async fn link_community_subgroup(
     client: Option<Arc<Client>>,
     community: ChatId,
     subgroup: ChatId,
+    hidden: bool,
 ) {
     let Some(client) = client else {
         offline(&core, &community, "link the group");
@@ -219,9 +227,15 @@ pub async fn link_community_subgroup(
             return;
         }
     };
+    let visibility = if hidden {
+        SubgroupVisibility::Hidden
+    } else {
+        SubgroupVisibility::Visible
+    };
+    let links = [LinkSubgroupOptions::new(subgroup_jid.clone(), visibility)];
     match client
         .community()
-        .link_subgroups(parent_jid.clone(), std::slice::from_ref(&subgroup_jid))
+        .link_subgroups_with_options(parent_jid.clone(), &links)
         .await
     {
         Ok(result) => {

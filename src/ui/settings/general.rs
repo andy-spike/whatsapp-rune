@@ -292,11 +292,61 @@ pub(super) fn account(s: &AppUiState, t: &WhatsAppTheme) -> El {
     } else {
         logout_row(t)
     };
+    let mut rows = vec![status, second];
+    let notice_lines = s.account_notice_lines();
+    if s.notices.load.is_loading() && !s.notices.notices.loaded {
+        rows.push(
+            text("Checking WhatsApp account limits…")
+                .key("settings-notices-loading")
+                .font(NOTE)
+                .color(t.text_secondary),
+        );
+    } else if !notice_lines.is_empty() {
+        for (index, line) in notice_lines.into_iter().enumerate() {
+            rows.push(
+                text(line)
+                    .key(format!("settings-notice-{index}"))
+                    .font(BODY)
+                    .color(t.text)
+                    .wrap()
+                    .w_full(),
+            );
+        }
+    } else if s.notices.notices.loaded {
+        rows.push(
+            text("No limits on starting new chats right now")
+                .key("settings-notices-clear")
+                .font(NOTE)
+                .color(t.text_secondary),
+        );
+    }
+    let refresh = row()
+        .key("settings-notices-refresh-row")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            text("Account notices")
+                .font(NOTE)
+                .color(t.text_secondary)
+                .grow(1.0),
+        )
+        .child(
+            Button::new("Refresh")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut AppUiState| {
+                    s.notices.load = crate::ui::state::LoadState::Idle;
+                    s.request_account_notices();
+                })
+                .build(&t.kit)
+                .key("settings-notices-refresh"),
+        );
+    rows.push(refresh);
     group(
         t,
         "settings-account",
         "Account & session",
-        vec![status, second],
+        rows,
     )
 }
 

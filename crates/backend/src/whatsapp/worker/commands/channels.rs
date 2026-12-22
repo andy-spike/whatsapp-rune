@@ -77,6 +77,18 @@ impl Worker {
                 self.tasks
                     .spawn(actions::set_privacy_setting(core, client, kind, scope));
             }
+            UiCommand::SetPrivacyExceptions { kind, users } => {
+                self.tasks
+                    .spawn(actions::set_privacy_exceptions(core, client, kind, users));
+            }
+            UiCommand::LoadPrivacyExceptions { kind } => {
+                self.tasks
+                    .spawn(actions::load_privacy_exceptions(core, client, kind));
+            }
+            UiCommand::LoadAccountNotices => {
+                self.tasks
+                    .spawn(actions::load_account_notices(core, client));
+            }
             UiCommand::SetDefaultDisappearingTimer { secs } => {
                 self.tasks
                     .spawn(actions::set_default_disappearing_timer(core, client, secs));
@@ -106,9 +118,57 @@ impl Worker {
                 self.tasks
                     .spawn(actions::subscribe_channel_live(core, client, channel));
             }
+            UiCommand::PreviewChannelInvite { invite } => {
+                self.tasks
+                    .spawn(actions::preview_channel_invite(core, client, invite));
+            }
             UiCommand::JoinChannelByInvite { invite } => {
                 self.tasks
                     .spawn(actions::join_channel_by_invite(core, client, invite));
+            }
+            UiCommand::SetChannelAvatar { channel, path } => {
+                self.tasks
+                    .spawn(actions::set_channel_avatar(core, client, channel, path));
+            }
+            UiCommand::LoadChannelFollowers { channel } => {
+                self.tasks
+                    .spawn(actions::load_channel_followers(core, client, channel));
+            }
+            UiCommand::LoadChannelAdminInfo { channel } => {
+                self.tasks
+                    .spawn(actions::load_channel_admin_info(core, client, channel));
+            }
+            UiCommand::SetChannelFollowerMuted { channel, muted } => {
+                self.tasks.spawn(actions::set_channel_follower_muted(
+                    core, client, channel, muted,
+                ));
+            }
+            UiCommand::DemoteChannelAdmin { channel, user } => {
+                self.tasks
+                    .spawn(actions::demote_channel_admin(core, client, channel, user));
+            }
+            UiCommand::TransferChannelOwnership { channel, user } => {
+                self.tasks.spawn(actions::transfer_channel_ownership(
+                    core, client, channel, user,
+                ));
+            }
+            UiCommand::EditChannelPost {
+                channel,
+                server_id,
+                text,
+            } => {
+                self.tasks.spawn(actions::edit_channel_post(
+                    core, client, channel, server_id, text,
+                ));
+            }
+            UiCommand::SendChannelMedia {
+                channel,
+                path,
+                caption,
+            } => {
+                self.tasks.spawn(actions::send_channel_media(
+                    core, client, channel, path, caption,
+                ));
             }
             UiCommand::LeaveChannel { channel } => {
                 self.tasks

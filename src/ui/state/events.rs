@@ -47,7 +47,14 @@ fn sanitize_ui_error(message: String) -> String {
 
 impl AppUiState {
     pub fn apply_event(&mut self, event: BackendEvent) -> bool {
-        match event {
+        let pending_changed = self.resolve_pending_action(&event);
+        let event = match events_admin::handle_admin_event(self, event) {
+            events_admin::AdminEventOutcome::Handled(changed) => {
+                return changed || pending_changed;
+            }
+            events_admin::AdminEventOutcome::Unhandled(event) => event,
+        };
+        let changed = match event {
             BackendEvent::ConnectionChanged(state) => {
                 if matches!(state, ConnectionState::Connected) {
                     self.media.auto_retried_media.clear();
@@ -119,10 +126,14 @@ impl AppUiState {
                 self.groups.add_participants_dialog.close();
                 self.groups.participant_menu.close();
                 self.groups.confirm_leave_group.close();
+                self.groups.member_label_dialog.close();
                 self.communities.create_community_dialog.close();
                 self.communities.create_subgroup_dialog.close();
                 self.communities.link_subgroup_dialog.close();
                 self.communities.confirm_deactivate_community.close();
+                self.communities.members_dialog.close();
+                self.communities.confirm_remove_member.close();
+                self.channels.channel_join_dialog.close();
                 self.select_chat(chat_id);
                 true
             }
@@ -758,6 +769,8 @@ impl AppUiState {
                 self.push_toast(sanitize_ui_error(message), true);
                 true
             }
-        }
+            _ => false,
+        };
+        changed || pending_changed
     }
 }

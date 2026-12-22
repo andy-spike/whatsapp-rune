@@ -189,6 +189,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     communities::overlays(s, t, &mut layer);
     status::post_status_dialog(s, t, &mut layer);
     status::status_viewer_overlay(s, t, cx, &mut layer);
+    status::status_viewers_overlay(s, t, &mut layer);
     active_call::active_call_overlay(s, t, &mut layer);
     active_call::overlays(s, t, &mut layer);
     let mut toast_layer = Vec::new();
@@ -392,7 +393,11 @@ fn toggle_switcher(s: &mut AppUiState) {
 }
 
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
-    if s.status.status_viewer.is_some() {
+    if s.settings_ui.privacy_exceptions_dialog.is_some() {
+        s.close_privacy_exceptions();
+    } else if s.status.status_viewers_dialog.is_some() {
+        s.close_status_viewers();
+    } else if s.status.status_viewer.is_some() {
         status::close_viewer(s);
     } else if s.status.status_post_dialog.is_some() {
         status::close_post_status(s);

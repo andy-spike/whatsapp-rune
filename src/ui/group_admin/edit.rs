@@ -307,6 +307,10 @@ pub fn settings_section(
         group.locked.hash(&mut h);
         group.membership_approval.hash(&mut h);
         group.member_add_mode_all.hash(&mut h);
+        group.member_link_mode_all.hash(&mut h);
+        group.member_share_history_all.hash(&mut h);
+        group.allow_admin_reports.hash(&mut h);
+        group.limit_sharing.hash(&mut h);
         h.finish()
     };
     Some(rune::memo("group-settings", version, || {
@@ -402,6 +406,80 @@ fn settings_section_body(t: &WhatsAppTheme, chat: &ChatId, group: &GroupInfo) ->
                     approval: None,
                     member_add_all: Some(next),
                 });
+            }),
+        ))
+        .child(setting_row(
+            t,
+            "group-setting-link-mode",
+            "Let members share the invite link",
+            None,
+            Toggle::new(group.member_link_mode_all).on_toggle({
+                let chat = chat.clone();
+                let next = !group.member_link_mode_all;
+                move |s: &mut AppUiState| {
+                    update_cached_group(s, &chat, |group| {
+                        group.member_link_mode_all = next;
+                    });
+                    s.dispatch(UiCommand::SetGroupMemberLinkMode {
+                        chat: chat.clone(),
+                        all_members: next,
+                    });
+                }
+            }),
+        ))
+        .child(setting_row(
+            t,
+            "group-setting-share-history-mode",
+            "Let members share chat history",
+            Some("When they add new members"),
+            Toggle::new(group.member_share_history_all).on_toggle({
+                let chat = chat.clone();
+                let next = !group.member_share_history_all;
+                move |s: &mut AppUiState| {
+                    update_cached_group(s, &chat, |group| {
+                        group.member_share_history_all = next;
+                    });
+                    s.dispatch(UiCommand::SetGroupMemberShareHistoryMode {
+                        chat: chat.clone(),
+                        all_members: next,
+                    });
+                }
+            }),
+        ))
+        .child(setting_row(
+            t,
+            "group-setting-admin-reports",
+            "Let members report messages to admins",
+            None,
+            Toggle::new(group.allow_admin_reports).on_toggle({
+                let chat = chat.clone();
+                let next = !group.allow_admin_reports;
+                move |s: &mut AppUiState| {
+                    update_cached_group(s, &chat, |group| {
+                        group.allow_admin_reports = next;
+                    });
+                    s.dispatch(UiCommand::SetGroupAllowAdminReports {
+                        chat: chat.clone(),
+                        allow: next,
+                    });
+                }
+            }),
+        ))
+        .child(setting_row(
+            t,
+            "group-setting-limit-sharing",
+            "Advanced chat privacy",
+            Some("Limit sharing group info outside this chat"),
+            Toggle::new(group.limit_sharing).on_toggle({
+                let chat = chat.clone();
+                let next = !group.limit_sharing;
+                move |s: &mut AppUiState| {
+                    update_cached_group(s, &chat, |group| group.limit_sharing = next);
+                    s.dispatch(UiCommand::SetGroupLimitSharing {
+                        chat: chat.clone(),
+                        enabled: next,
+                    });
+                }
             }),
         ))
 }

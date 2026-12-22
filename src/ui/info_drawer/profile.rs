@@ -35,6 +35,7 @@ pub(super) fn profile(
             contact.name.hash(h);
             contact.push_name.hash(h);
             contact.phone.hash(h);
+            contact.username.hash(h);
             contact.avatar_path.hash(h);
         }
     });
@@ -134,6 +135,20 @@ pub(super) fn append_contact_meta(
                 .key("info-phone")
                 .font(BODY)
                 .color(t.text_secondary)
+                .selectable(true)
+                .selection_color(t.selection),
+        );
+    }
+    if let Some(username) = contact
+        .and_then(|c| c.username.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        card = card.child(
+            text(format!("@{}", username.trim_start_matches('@')))
+                .key("info-username")
+                .font(BODY)
+                .color(t.link)
                 .selectable(true)
                 .selection_color(t.selection),
         );

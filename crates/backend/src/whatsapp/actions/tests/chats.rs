@@ -314,6 +314,7 @@ fn load_message_info_resolves_group_participant_and_contact_names() {
                 is_admin: false,
                 is_super_admin: false,
                 wire: None,
+                label: None,
             }],
             admins_only: false,
             ephemeral_expiration: 0,
@@ -324,6 +325,13 @@ fn load_message_info_resolves_group_participant_and_contact_names() {
             is_community: false,
             is_announcement_group: false,
             linked_parent_id: None,
+            member_link_mode_all: false,
+            member_share_history_all: false,
+            allow_admin_reports: false,
+            limit_sharing: false,
+            has_group_history: false,
+            participant_label_enabled: false,
+            join_request_pending: false,
         })
         .unwrap();
     let grouped = outgoing::text(&rig.core, &group, "hi team".into(), None, Vec::new()).unwrap();

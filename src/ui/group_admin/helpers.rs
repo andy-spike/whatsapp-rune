@@ -120,6 +120,7 @@ pub fn apply_participant_action(
                         is_admin: false,
                         is_super_admin: false,
                         wire: None,
+                        label: None,
                     });
                 }
             }
@@ -178,4 +179,17 @@ pub(super) fn toggle_selection_for(s: &mut AppUiState, target: SelectionTarget, 
             }
         }
     }
+}
+
+
+pub fn own_member_label(s: &AppUiState, chat: &ChatId) -> Option<String> {
+    let own = s.session.own_user_id.as_ref()?;
+    s.groups
+        .group_info
+        .get(chat)?
+        .participants
+        .iter()
+        .find(|participant| &participant.id == own || is_own_participant(s, participant))
+        .and_then(|participant| participant.label.clone())
+        .filter(|label| !label.trim().is_empty())
 }

@@ -108,7 +108,8 @@ pub async fn load_privacy_settings(core: Arc<Core>, client: Option<Arc<Client>>)
     };
     match client.fetch_privacy_settings().await {
         Ok(response) => {
-            let mapped = map_privacy_settings(response, &base);
+            let mut mapped = map_privacy_settings(response, &base);
+            refresh_privacy_exceptions(&core, &client, &mut mapped).await;
             core.set_privacy_settings(mapped.clone());
             core.emit(BackendEvent::PrivacySettingsLoaded(mapped));
         }

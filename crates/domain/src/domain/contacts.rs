@@ -72,6 +72,19 @@ pub struct ContactInfo {
     pub phone: Option<String>,
     pub about: Option<String>,
     pub avatar_path: Option<PathBuf>,
+    #[serde(default)]
+    pub username: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsernameLookupOutcome {
+    Found {
+        user: UserId,
+        username: String,
+    },
+    KeyRequired,
+    NotFound,
+    Failed(String),
 }
 
 impl ContactInfo {

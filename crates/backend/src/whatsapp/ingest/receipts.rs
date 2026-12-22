@@ -133,6 +133,26 @@ pub fn rollback_action(core: &Core, action: PendingAction, code: &str) {
 
 pub fn receipt(core: &Core, update: &Receipt) -> Option<Signal> {
     let source = &update.source;
+    if source.chat.is_status_broadcast() {
+        if !source.is_from_me
+            && matches!(update.r#type, ReceiptType::Read | ReceiptType::Played)
+        {
+            if let Some(alt) = source.sender_alt.as_ref() {
+                core.learn(&source.sender, alt);
+            }
+            let viewer = UserId::new(core.canonical(&source.sender, source.sender_alt.as_ref()));
+            let at = update.timestamp.as_secs();
+            for id in &update.message_ids {
+                let status_id = MessageId::new(id.as_str());
+                if core.checked(core.store.record_status_viewer(&status_id, &viewer, at))
+                    == Some(true)
+                {
+                    super::actions::emit_status_viewers(core, &status_id);
+                }
+            }
+        }
+        return None;
+    }
     let alt = if source.is_from_me {
         source.recipient_alt.as_ref()
     } else {

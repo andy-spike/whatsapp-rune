@@ -2,12 +2,14 @@ mod builders;
 mod channels_calls;
 mod communities;
 mod scenes;
+mod track_d;
 mod workspace;
 
 use builders::*;
 use channels_calls::*;
 use communities::*;
 use scenes::*;
+use track_d::*;
 
 use crate::domain::{
     AuthPrompt, CallDirection, CallOutcome, CallRecord, ChannelPollOption, ChannelPost,
@@ -67,6 +69,50 @@ pub const SCENES: &[Scene] = &[
     ("pinned-messages-light", pinned_messages_light),
     ("unsupported-message-dark", unsupported_message_dark),
     ("unsupported-message-light", unsupported_message_light),
+    ("privacy-exceptions", privacy_exceptions_dark),
+    ("privacy-exceptions-light", privacy_exceptions_light),
+    ("group-join-preview", group_join_preview_dark),
+    ("group-join-preview-light", group_join_preview_light),
+    ("group-join-pending", group_join_pending_dark),
+    ("group-join-pending-light", group_join_pending_light),
+    ("group-add-history", group_add_history_dark),
+    ("group-add-history-light", group_add_history_light),
+    ("group-member-label", group_member_label_dark),
+    ("group-member-label-light", group_member_label_light),
+    ("group-settings-advanced", group_settings_advanced_dark),
+    ("group-settings-advanced-light", group_settings_advanced_light),
+    ("group-reported", group_reported_dark),
+    ("group-reported-light", group_reported_light),
+    ("community-members", community_members_dark),
+    ("community-members-light", community_members_light),
+    ("community-create-hidden", community_create_hidden_dark),
+    ("community-create-hidden-light", community_create_hidden_light),
+    ("channel-preview", channel_preview_dark),
+    ("channel-preview-light", channel_preview_light),
+    ("channel-followers", channel_followers_dark),
+    ("channel-followers-light", channel_followers_light),
+    ("channel-admins", channel_admins_dark),
+    ("channel-admins-light", channel_admins_light),
+    ("channel-transfer", channel_transfer_dark),
+    ("channel-transfer-light", channel_transfer_light),
+    ("channel-edit-post", channel_edit_post_dark),
+    ("channel-edit-post-light", channel_edit_post_light),
+    ("channel-media", channel_media_dark),
+    ("channel-media-light", channel_media_light),
+    ("status-audience", status_audience_dark),
+    ("status-audience-light", status_audience_light),
+    ("status-viewers", status_viewers_dark),
+    ("status-viewers-light", status_viewers_light),
+    ("account-notices", account_notices_dark),
+    ("account-notices-light", account_notices_light),
+    ("username-lookup", username_lookup_dark),
+    ("username-lookup-light", username_lookup_light),
+    ("linking-passkey", linking_passkey_dark),
+    ("linking-passkey-light", linking_passkey_light),
+    ("privacy-exceptions-failed", privacy_exceptions_failed_dark),
+    ("privacy-exceptions-failed-light", privacy_exceptions_failed_light),
+    ("status-audience-unknown", status_audience_unknown_dark),
+    ("status-audience-unknown-light", status_audience_unknown_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

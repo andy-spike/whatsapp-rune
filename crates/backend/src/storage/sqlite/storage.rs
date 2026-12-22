@@ -22,10 +22,7 @@ pub(super) fn media_references(
          FROM messages m
          WHERE m.deleted = 0 AND m.view_once = 0
            AND (m.media_local_path IS NOT NULL OR m.media_thumbnail_path IS NOT NULL)
-           AND {filter}
-           AND NOT EXISTS (
-               SELECT 1 FROM chats c WHERE c.id = m.chat_id AND c.is_locked = 1
-           )"
+           AND {filter}"
     );
     fn mapper(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaReference> {
         let local: Option<String> = row.get(2)?;
@@ -44,7 +41,13 @@ pub(super) fn media_references(
         let rows = stmt.query_map(params![chat.0], mapper)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     } else {
-        let sql = format!("{base} ORDER BY m.chat_id, m.timestamp, m.id");
+        let sql = format!(
+            "{base}
+             AND NOT EXISTS (
+                 SELECT 1 FROM chats c WHERE c.id = m.chat_id AND c.is_locked = 1
+             )
+             ORDER BY m.chat_id, m.timestamp, m.id"
+        );
         let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt.query_map([], mapper)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

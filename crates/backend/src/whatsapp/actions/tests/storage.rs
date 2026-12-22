@@ -232,6 +232,47 @@ fn storage_overview_hides_locked_expired_and_outside_files_and_marks_irreplaceab
 }
 
 #[test]
+fn locked_chat_is_hidden_globally_but_clear_chat_media_works_on_it() {
+    let (core, store, app, dir, media_dir) = rig("locked-clear");
+    let locked = ChatId::new("locked");
+    store.upsert_chat(&summary("locked", "Locked", true)).unwrap();
+    let file = write_file(&media_dir, "locked.jpg", 80);
+    store
+        .upsert_message(&media_item("locked", "locked", 10, &file, None, "locked"))
+        .unwrap();
+    store
+        .set_raw_message(&locked, &MessageId::new("locked"), b"raw")
+        .unwrap();
+
+    actions::load_storage_overview(&core);
+    let events = drain(&app);
+    let overview = overview(&events);
+    assert!(overview.chats.is_empty());
+    assert!(overview.large_files.is_empty());
+
+    actions::load_storage_chat(&core, locked.clone());
+    let events = drain(&app);
+    let files = chat_files(&events);
+    assert_eq!(files.chat_id, locked);
+    assert_eq!(files.files.len(), 1);
+    assert_eq!(files.files[0].file_name, "locked.jpg");
+
+    actions::clear_chat_media(&core, locked.clone());
+    let events = drain(&app);
+    let (chat, deleted, freed, skipped) = deleted_event(&events);
+    assert_eq!(chat, Some(locked.clone()));
+    assert_eq!((deleted, freed, skipped), (1, 80, 0));
+    assert!(!file.exists());
+    let message = store
+        .get_message(&locked, &MessageId::new("locked"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(message.kind.media().unwrap().status, MediaStatus::Deleted);
+    assert_eq!(message.kind.media().unwrap().local_path, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn delete_storage_media_respects_prefix_symlink_and_shared_files() {
     let (core, store, app, dir, media_dir) = rig("delete");
     store.upsert_chat(&summary("c1", "Alpha", false)).unwrap();

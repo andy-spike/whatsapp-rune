@@ -173,6 +173,26 @@ pub struct StatusItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArchivedStatus {
+    pub status: StatusItem,
+    pub viewers: Vec<StatusViewerEntry>,
+}
+
+impl ArchivedStatus {
+    pub fn likes(&self) -> usize {
+        self.viewers
+            .iter()
+            .filter(|viewer| {
+                viewer
+                    .reaction
+                    .as_deref()
+                    .is_some_and(|emoji| !emoji.trim().is_empty())
+            })
+            .count()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StatusAuthorGroup {
     pub author: UserId,
     pub author_name: String,

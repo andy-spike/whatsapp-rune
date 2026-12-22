@@ -10,7 +10,7 @@ use crate::domain::{
     CHANNEL_PAGE_SIZE, AccountNotices, CallOutcome, CallRecord, ChannelAdminInfo, ChannelFollower,
     ChannelInvitePreview, ChannelPollOption, ChannelPost, ChannelPostKind, ChannelReactionCount,
     ChannelRole, ChannelSummary, ChatFilter, ChatId, ChatKind, ChatLabel, ChatSummary, CommentItem,
-    CommunitySubgroup, CommunitySummary, ContactInfo, EventRsvp, EventRsvpStatus, GroupInfo,
+    CommunitySubgroup, CommunitySummary, ContactInfo, ArchivedStatus, EventRsvp, EventRsvpStatus, GroupInfo,
     GroupInvitePreview, GroupJoinRequest, GroupParticipant, GroupParticipantAction,
     MUTED_FOREVER, MediaMeta, Mention, MediaStatus, MessageId, MessageItem, MessageKind, OwnProfile,
     PollOption, PollVote, PresenceState, PrivacyListLoadState, PrivacyScope, PrivacySettingKind,

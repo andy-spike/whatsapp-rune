@@ -343,6 +343,9 @@ impl AppUiState {
                 self.composer.stickers = stickers;
                 changed
             }
+            BackendEvent::ArchivedStatusesLoaded(archived) => {
+                self.apply_archived_statuses(archived)
+            }
             BackendEvent::StatusesLoaded(groups) => {
                 let changed = self.status.statuses != groups;
                 self.status.statuses = groups;

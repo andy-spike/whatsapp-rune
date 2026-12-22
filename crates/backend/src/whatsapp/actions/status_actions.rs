@@ -556,17 +556,22 @@ pub async fn reply_to_status(
 
 pub async fn delete_own_status(core: Arc<Core>, client: Option<Arc<Client>>, id: MessageId) {
     let since = now().saturating_sub(STATUS_TTL_SECS);
-    let item = core
-        .checked(core.store.list_active_statuses(since))
-        .unwrap_or_default()
-        .into_iter()
-        .find(|item| item.id == id);
+    let item = core.checked(core.store.get_status(&id)).flatten();
     let Some(item) = item else {
         status_toast(&core, "This status is no longer available", true);
         return;
     };
     if !item.outgoing {
         status_toast(&core, "You can only delete your own status", true);
+        return;
+    }
+    if item.timestamp < since {
+        if core.checked(core.store.delete_status(&id)) == Some(true) {
+            load_statuses(&core);
+            status_toast(&core, "Status deleted", false);
+        } else {
+            status_toast(&core, "Couldn't delete status. Try again.", true);
+        }
         return;
     }
     let Some(client) = client else {

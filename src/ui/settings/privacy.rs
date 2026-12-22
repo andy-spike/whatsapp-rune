@@ -401,6 +401,23 @@ pub(super) fn privacy(s: &AppUiState, t: &WhatsAppTheme) -> El {
             ),
         ],
     ))
+    .child(group(
+        t,
+        "settings-privacy-status",
+        "Status",
+        vec![setting_row(
+            t,
+            "set-status-archive",
+            "Status archive",
+            Some("Keep your statuses after 24 hours with viewers and likes"),
+            Toggle::new(s.settings.status_archive_enabled).on_toggle(|s: &mut AppUiState| {
+                update_settings(s, |settings| {
+                    settings.status_archive_enabled = !settings.status_archive_enabled;
+                });
+                s.dispatch(UiCommand::LoadStatuses);
+            }),
+        )],
+    ))
     .child(blocked_contacts(s, t))
 }
 

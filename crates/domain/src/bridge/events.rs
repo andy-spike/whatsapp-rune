@@ -96,6 +96,7 @@ pub enum BackendEvent {
     },
     StickersLoaded(Vec<StickerEntry>),
     StatusesLoaded(Vec<StatusAuthorGroup>),
+    ArchivedStatusesLoaded(Vec<crate::domain::ArchivedStatus>),
     StatusViewersLoaded {
         status_id: MessageId,
         viewers: Vec<StatusViewerEntry>,

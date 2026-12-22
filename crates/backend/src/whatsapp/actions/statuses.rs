@@ -106,6 +106,40 @@ pub fn load_statuses(core: &Core) {
             .then_with(|| a.author.cmp(&b.author))
     });
     core.emit(BackendEvent::StatusesLoaded(grouped));
+    let archived = load_archived_statuses(core, since);
+    core.emit(BackendEvent::ArchivedStatusesLoaded(archived));
+}
+
+fn load_archived_statuses(core: &Core, since: i64) -> Vec<ArchivedStatus> {
+    if !core.settings().status_archive_enabled {
+        let _ = core.checked(core.store.delete_archived_own_statuses(since));
+        return Vec::new();
+    }
+    let items = core
+        .checked(core.store.list_archived_own_statuses(since))
+        .unwrap_or_default();
+    items
+        .into_iter()
+        .map(|status| {
+            let viewers = core
+                .checked(core.store.list_status_viewers(&status.id))
+                .unwrap_or_default();
+            let viewers = status_viewers::enrich_status_viewers(core, viewers);
+            ArchivedStatus { status, viewers }
+        })
+        .collect()
+}
+
+pub fn clear_archived_statuses(core: &Core) {
+    let since = now().saturating_sub(STATUS_TTL_SECS);
+    match core.checked(core.store.delete_archived_own_statuses(since)) {
+        Some(removed) if removed > 0 => {
+            load_statuses(core);
+            status_toast(core, "Archived statuses deleted", false);
+        }
+        Some(_) => status_toast(core, "No archived statuses", false),
+        None => status_toast(core, "Couldn't delete archived statuses. Try again.", true),
+    }
 }
 
 pub fn own_status_author(core: &Core) -> (String, String) {

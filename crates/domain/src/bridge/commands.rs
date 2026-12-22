@@ -145,6 +145,7 @@ pub enum UiCommand {
     DeleteOwnStatus {
         id: MessageId,
     },
+    ClearArchivedStatuses,
     LoadStatusViewers {
         status_id: MessageId,
     },

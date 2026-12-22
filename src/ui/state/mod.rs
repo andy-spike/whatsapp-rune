@@ -48,7 +48,7 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
-    AccountNotices, ActiveCallState, AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallCamera,
+    AccountNotices, ActiveCallState, AppSettings, ArchivedStatus, AuthPrompt, CHANNEL_PAGE_SIZE, CallCamera,
     CallOutcome, CallRecord, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview,
     ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId,
     ChatDraft, ChatLabel, ChatSummary, ChatTheme, CommentItem, CommunitySubgroup, CommunitySummary,

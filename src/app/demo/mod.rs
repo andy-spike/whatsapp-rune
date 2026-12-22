@@ -7,6 +7,7 @@ mod interactive_states;
 mod scenes;
 mod shortcuts;
 mod spell_check;
+mod status_archive;
 mod track_d;
 mod workspace;
 
@@ -19,6 +20,7 @@ use interactive_states::*;
 use scenes::*;
 use shortcuts::*;
 use spell_check::*;
+use status_archive::*;
 use track_d::*;
 
 use crate::domain::{
@@ -209,6 +211,12 @@ pub const SCENES: &[Scene] = &[
     ("spell-check-composer-light", spell_check_composer_light),
     ("shortcuts-settings-dark", shortcuts_settings_dark),
     ("shortcuts-settings-light", shortcuts_settings_light),
+    ("status-archive-dark", status_archive_dark),
+    ("status-archive-light", status_archive_light),
+    ("status-archive-detail-dark", status_archive_detail_dark),
+    ("status-archive-detail-light", status_archive_detail_light),
+    ("settings-privacy-status-dark", settings_privacy_status_dark),
+    ("settings-privacy-status-light", settings_privacy_status_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

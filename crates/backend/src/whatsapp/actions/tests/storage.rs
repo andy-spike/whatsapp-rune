@@ -232,6 +232,30 @@ fn storage_overview_hides_locked_expired_and_outside_files_and_marks_irreplaceab
 }
 
 #[test]
+fn should_auto_download_ignores_locally_deleted_media() {
+    let settings = AppSettings {
+        auto_download_images: true,
+        auto_download_photos: true,
+        auto_download_audio: true,
+        auto_download_videos: true,
+        auto_download_documents: true,
+        ..AppSettings::default()
+    };
+    let kind = |status: MediaStatus| MessageKind::Image {
+        media: MediaMeta {
+            mime_type: "image/jpeg".into(),
+            size_bytes: Some(10),
+            status,
+            ..MediaMeta::default()
+        },
+        caption: None,
+    };
+    assert!(settings.should_auto_download(&kind(MediaStatus::NotDownloaded)));
+    assert!(!settings.should_auto_download(&kind(MediaStatus::Deleted)));
+    assert!(!settings.should_auto_download(&kind(MediaStatus::DeletedPermanently)));
+}
+
+#[test]
 fn locked_chat_is_hidden_globally_but_clear_chat_media_works_on_it() {
     let (core, store, app, dir, media_dir) = rig("locked-clear");
     let locked = ChatId::new("locked");

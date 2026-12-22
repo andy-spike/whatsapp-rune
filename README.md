@@ -19,10 +19,19 @@ PulseAudio/PipeWire for voice notes.
 # Arch (pick the vulkan-* driver for your GPU)
 sudo pacman -S base-devel wayland libxkbcommon fontconfig vulkan-icd-loader vulkan-radeon alsa-lib libpulse
 # Fedora
-sudo dnf install gcc wayland-devel libxkbcommon fontconfig vulkan-loader mesa-vulkan-drivers alsa-lib pulseaudio-libs
+sudo dnf install gcc wayland-devel libxkbcommon-devel fontconfig vulkan-loader mesa-vulkan-drivers alsa-lib pulseaudio-libs
 # Debian / Ubuntu
 sudo apt install build-essential libwayland-client0 libxkbcommon0 libfontconfig1 libvulkan1 mesa-vulkan-drivers libasound2 libpulse0
 ```
+
+Optional desktop tools:
+
+- `ffmpeg` (with `libx264`) and `ffprobe` on `PATH`: video calls, sending screen shares, taking
+  photos, video playback/previews/posters, and GIF playback.
+- GStreamer (`gst-launch-1.0`, `gst-inspect-1.0`) with PipeWire support plus the XDG ScreenCast
+  portal: sending screen shares.
+- GeoClue2 over D-Bus: the "Use current location" button in the location dialog.
+- A Hunspell dictionary package (for example `hunspell-en-us`): spell check.
 
 The system tray needs a StatusNotifier host. Without one, closing the window quits.
 
@@ -39,12 +48,24 @@ Data lives in `~/.local/share/whatsapp-rune/` (messages and session keys) and
 `~/.cache/whatsapp-rune/` (media), honouring `XDG_DATA_HOME` and `XDG_CACHE_HOME`.
 The databases are not encrypted.
 
-### Desktop entry and icon
+### Features
 
-```sh
-cargo install --path .        # puts `whatsapp-rune` on PATH
-./assets/install-desktop.sh
-```
+- Chats and groups: direct and group chats, channels, communities, labels, stars,
+  archived/locked chats, disappearing messages, drafts, scheduled messages, quick replies,
+  polls, events with RSVP and extra guests, and interactive/business messages and orders.
+- Media: images, GIFs, video and audio playback, voice notes, stickers, albums, view-once,
+  documents, contact and location cards, a global media browser, storage management with
+  per-chat media clearing and deletion, chat export to a ZIP file, and photo capture from a
+  camera.
+- Calls: one-to-one and group voice/video calls, group grid, waiting room and admission,
+  call links with preview and join, mute/speaker controls, reactions, raised hands, call
+  history and favorite contacts. Sending a screen share is offered in group video calls and
+  video call links; remote screen shares can be viewed.
+- Status: text/photo/video statuses, viewers and reactions, audience controls, and an archive
+  of your own statuses with viewers, likes, and delete-one/delete-all actions.
+- Desktop: app lock with an Argon2id password, auto-lock, lockout and forgotten-password
+  logout wiping local data; notification privacy; tray and start-at-login (optionally hidden);
+  local Hunspell spell check; light/dark/system themes.
 
 ### Optional: `rune dev`
 
@@ -55,20 +76,19 @@ cargo install --git https://github.com/anomalyco/rune --rev 88755652cd7e495d87e7
 rune dev
 ```
 
+### Desktop entry and icon
+
+```sh
+cargo install --path .        # puts `whatsapp-rune` on PATH
+./assets/install-desktop.sh
+```
+
 ## Keyboard shortcuts
 
-| Keys | Action |
-|---|---|
-| `Ctrl+K` | Quick chat switcher (`↑`/`↓`, `Enter`) |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous chat (also `Ctrl+PgDn` / `Ctrl+PgUp`, `Alt+↓` / `Alt+↑`) |
-| `Ctrl+1` … `Ctrl+9` | Open the nth chat in the list |
-| `Ctrl+F` | Search in the open chat |
-| `Ctrl+,` | Settings |
-| `Ctrl+Shift+I` | Contact or group info |
-| `Enter` | Send message |
-| `Shift+Enter` | New line |
-| `↑` / `↓` in sidebar search | Move through results, `Enter` opens |
-| `Escape` | Close the topmost overlay, or cancel a reply or edit |
+Every shortcut is listed in **Settings → Shortcuts**; `src/ui/shortcuts.rs` is the only
+shortcut table. Defaults include `Ctrl+K` quick switcher, `Ctrl+Tab` / `Ctrl+Shift+Tab` next
+and previous chat, `Ctrl+F` search in chat, `Ctrl+,` settings, `Ctrl+Alt+L` lock, `Enter` send,
+`Shift+Enter` new line, and `Escape` close the topmost overlay.
 
 ## Test and preview
 
@@ -76,6 +96,7 @@ rune dev
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo run -- --snap preview.png --scene chat-dark
+scripts/a11y_check.sh      # checks every scene for unnamed/unfocusable actions
 ```
 
 `--snap` renders one scene with demo data to a PNG, without connecting.
@@ -83,25 +104,28 @@ List every scene with `cargo run -- --list-scenes`.
 
 ## Architecture
 
-| Module | Role |
-|---|---|
-| `domain` | Shared types: chats, messages, settings |
-| `bridge` | Channels: `UiCommand` to the worker, `BackendEvent` back |
-| `storage` | `ChatStore` trait and the SQLite/FTS5 implementation |
-| `whatsapp` | Worker thread (Tokio) that owns the protocol client |
-| `media` | Playback, voice recording, media cache, safe file opening |
-| `desktop` | XDG paths, tray, notifications, clipboard, dropped files |
-| `ui` | `AppUiState` and the Rune views |
-| `app` | Runtime wiring, lifecycle hooks, demo scenes |
-
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the crate map, folder map and state-machine rules.
 The UI thread never touches the network or database.
 
 ## Known limitations
 
-- Calls (one-to-one, group and call links) carry video and need `ffmpeg` with `libx264` on `PATH` and a V4L2 camera (`/dev/video*`).
-- Sending screen shares needs GStreamer (`gst-launch-1.0`, `gst-inspect-1.0`) with PipeWire support, `ffmpeg` with `libx264`, and the XDG ScreenCast desktop portal.
-- Video playback needs `ffmpeg` on `PATH`.
-- Business catalogs and collections are not shown: `whatsapp-rust` requires a visitor catalog token for other businesses that the client does not obtain (`BusinessError::CatalogVisitorTokenRequired`).
+- Sending a screen share is only offered in group video calls and video call links; one-to-one
+  calls and voice calls do not offer it. Receiving remote screen shares is supported.
+- Video calls, screen sharing and photo capture need `ffmpeg` on `PATH`; calls and screen
+  sharing also need `libx264`. Video playback, previews and posters need `ffmpeg` and
+  `ffprobe`; GIF playback needs `ffmpeg`. Video calls and photo capture need a V4L2 camera
+  (`/dev/video*`).
+- Sending screen shares needs GStreamer (`gst-launch-1.0`, `gst-inspect-1.0`) with PipeWire
+  support, `ffmpeg` with `libx264`, and the XDG ScreenCast desktop portal.
+- "Use current location" needs GeoClue2 over D-Bus. Sending live location is not supported:
+  the app sends static locations (typed coordinates, a map link, or the current position) and
+  displays incoming live-location updates and cancellations.
+- Spell check needs a Hunspell dictionary installed; without one the setting shows the missing
+  package to install.
+- Business catalogs and collections are not shown: `whatsapp-rust` requires a visitor catalog
+  token for other businesses that the client does not obtain
+  (`BusinessError::CatalogVisitorTokenRequired`).
+- Call transfer is not offered: `whatsapp-rust` 0.9 exposes no call-transfer API.
 
 ## Rune pin
 

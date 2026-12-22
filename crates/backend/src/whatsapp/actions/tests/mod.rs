@@ -8,6 +8,7 @@ mod favorites;
 mod features;
 mod group_admin;
 mod groups;
+mod interactive;
 mod moderation;
 mod privacy;
 mod status;

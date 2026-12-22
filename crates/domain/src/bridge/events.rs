@@ -1,10 +1,10 @@
 use crate::domain::{
-    ActiveCallState, AppSettings, AuthPrompt, CallRecord, ChannelPost, ChannelSummary, ChatFilter,
-    ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary,
-    ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaMeta,
-    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, OwnProfile,
-    PresenceState, PrivacySettings, ReceiptState, SearchHit, StatusAuthorGroup, StickerEntry,
-    UserId,
+    ActiveCallState, AppSettings, AuthPrompt, BusinessProfile, CallRecord, ChannelPost,
+    ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup,
+    CommunitySummary, ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert,
+    MediaMeta, MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload,
+    OrderDetails, OwnProfile, PresenceState, PrivacySettings, QuickReply, ReceiptState, SearchHit,
+    StatusAuthorGroup, StickerEntry, UserId,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +89,16 @@ pub enum BackendEvent {
     StickersLoaded(Vec<StickerEntry>),
     StatusesLoaded(Vec<StatusAuthorGroup>),
     LabelsLoaded(Vec<ChatLabel>),
+    QuickRepliesLoaded(Vec<QuickReply>),
+    BusinessProfileLoaded {
+        user: UserId,
+        profile: Option<BusinessProfile>,
+    },
+    OrderDetailsLoaded {
+        chat: ChatId,
+        message_id: MessageId,
+        result: Result<OrderDetails, String>,
+    },
     ContactsLoaded(Vec<ContactInfo>),
     PresenceChanged {
         chat: ChatId,

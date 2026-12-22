@@ -151,6 +151,10 @@ impl ChatStore for MemStore {
         }
         Ok(())
     }
+    fn list_quick_replies(&self) -> Result<Vec<QuickReply>> { self.quick_reply_list() }
+    fn upsert_quick_reply(&self, reply: &QuickReply) -> Result<()> { self.quick_reply_upsert(reply) }
+    fn delete_quick_reply(&self, id: &str) -> Result<()> { self.quick_reply_delete(id) }
+
     fn set_unread_count(&self, chat: &ChatId, count: u32) -> Result<bool> {
         self.chat(chat, |c| c.unread_count = count)
     }

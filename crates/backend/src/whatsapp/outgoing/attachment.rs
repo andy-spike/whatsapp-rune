@@ -447,7 +447,10 @@ pub fn media_message_fields(
         | MessageKind::GroupInvite { .. }
         | MessageKind::System(_)
         | MessageKind::Unavailable
-        | MessageKind::Call { .. } => return None,
+        | MessageKind::Call { .. }
+        | MessageKind::Interactive { .. }
+        | MessageKind::Product(_)
+        | MessageKind::Order(_) => return None,
     }
     Some(message)
 }

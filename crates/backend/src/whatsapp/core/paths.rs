@@ -114,17 +114,22 @@ impl Core {
     }
 
     pub fn save_thumbnail(&self, item: &mut MessageItem, bytes: &[u8]) {
+        if item.kind.media().is_none() && !matches!(item.kind, crate::domain::MessageKind::Order(_))
+        {
+            return;
+        }
         let path = self
             .media_path(&item.chat_id, &item.id, "jpg")
             .with_extension("thumb.jpg");
-        let Some(media) = item.kind.media_mut() else {
-            return;
-        };
         if std::fs::create_dir_all(&self.media_dir)
             .and_then(|()| std::fs::write(&path, bytes))
             .is_ok()
         {
-            media.thumbnail_path = Some(path);
+            if let Some(media) = item.kind.media_mut() {
+                media.thumbnail_path = Some(path);
+            } else if let crate::domain::MessageKind::Order(card) = &mut item.kind {
+                card.thumbnail_path = Some(path);
+            }
         }
     }
 

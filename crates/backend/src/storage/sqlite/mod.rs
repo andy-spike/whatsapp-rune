@@ -11,6 +11,7 @@ mod message_write;
 mod messages;
 mod migrations;
 mod mutations;
+mod quick_replies;
 mod receipts;
 mod schema;
 mod search;

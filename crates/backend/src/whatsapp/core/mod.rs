@@ -355,6 +355,7 @@ mod chats;
 mod linking;
 mod messages;
 mod paths;
+mod quick_replies;
 
 pub use self::linking::*;
 pub use self::paths::jid_of;

@@ -1,10 +1,12 @@
 use super::*;
 
+mod nested;
 mod recovery;
 mod state;
 pub use self::recovery::recover_media_once;
 use self::recovery::*;
 pub use self::state::*;
+use nested::*;
 
 pub fn media_file_sha256(raw: &wa::Message) -> Option<&[u8]> {
     downloadable(raw)
@@ -29,7 +31,7 @@ pub fn downloadable(message: &wa::Message) -> Option<&dyn Downloadable> {
     } else if let Some(m) = base.sticker_message.as_option() {
         Some(m)
     } else {
-        None
+        nested_downloadable(base)
     }
 }
 
@@ -241,6 +243,55 @@ pub fn patch_media_direct_path(message: &mut wa::Message, direct_path: &str) -> 
         sticker.file_enc_sha256 = None;
         return true;
     }
+    if let Some(product) = message.product_message.as_option_mut()
+        && let Some(image) = product
+            .product
+            .as_option_mut()
+            .and_then(|snapshot| snapshot.product_image.as_option_mut())
+    {
+        image.direct_path = Some(direct_path.to_owned());
+        image.url = None;
+        image.static_url = None;
+        image.file_enc_sha256 = None;
+        return true;
+    }
+    if let Some(buttons) = message.buttons_message.as_option_mut()
+        && let Some(header) = buttons.header.as_mut()
+    {
+        match header {
+            wa::message::buttons_message::Header::ImageMessage(image) => {
+                image.direct_path = Some(direct_path.to_owned());
+                image.url = None;
+                image.static_url = None;
+                image.file_enc_sha256 = None;
+                return true;
+            }
+            wa::message::buttons_message::Header::VideoMessage(video) => {
+                video.direct_path = Some(direct_path.to_owned());
+                video.url = None;
+                video.static_url = None;
+                video.file_enc_sha256 = None;
+                return true;
+            }
+            wa::message::buttons_message::Header::DocumentMessage(document) => {
+                document.direct_path = Some(direct_path.to_owned());
+                document.url = None;
+                document.file_enc_sha256 = None;
+                return true;
+            }
+            _ => {}
+        }
+    }
+    if let Some(interactive) = message.interactive_message.as_option_mut()
+        && patch_interactive_direct_path(interactive, direct_path)
+    {
+        return true;
+    }
+    if let Some(template) = message.template_message.as_option_mut()
+        && patch_template_direct_path(template, direct_path)
+    {
+        return true;
+    }
     false
 }
 
@@ -267,6 +318,44 @@ pub fn patch_media_key(message: &mut wa::Message, media_key: &[u8; 32]) -> bool 
     }
     if let Some(sticker) = message.sticker_message.as_option_mut() {
         sticker.media_key = Some(media_key.to_vec());
+        return true;
+    }
+    if let Some(product) = message.product_message.as_option_mut()
+        && let Some(image) = product
+            .product
+            .as_option_mut()
+            .and_then(|snapshot| snapshot.product_image.as_option_mut())
+    {
+        image.media_key = Some(media_key.to_vec());
+        return true;
+    }
+    if let Some(buttons) = message.buttons_message.as_option_mut()
+        && let Some(header) = buttons.header.as_mut()
+    {
+        match header {
+            wa::message::buttons_message::Header::ImageMessage(image) => {
+                image.media_key = Some(media_key.to_vec());
+                return true;
+            }
+            wa::message::buttons_message::Header::VideoMessage(video) => {
+                video.media_key = Some(media_key.to_vec());
+                return true;
+            }
+            wa::message::buttons_message::Header::DocumentMessage(document) => {
+                document.media_key = Some(media_key.to_vec());
+                return true;
+            }
+            _ => {}
+        }
+    }
+    if let Some(interactive) = message.interactive_message.as_option_mut()
+        && patch_interactive_media_key(interactive, media_key)
+    {
+        return true;
+    }
+    if let Some(template) = message.template_message.as_option_mut()
+        && patch_template_media_key(template, media_key)
+    {
         return true;
     }
     false

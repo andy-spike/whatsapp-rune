@@ -48,6 +48,7 @@ pub(super) enum MigrationStep {
     StartupPartialIndexes,
     ActiveTimestampIndex,
     BackfillCallMessages,
+    QuickReplies,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -73,6 +74,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::StartupPartialIndexes,
     MigrationStep::ActiveTimestampIndex,
     MigrationStep::BackfillCallMessages,
+    MigrationStep::QuickReplies,
 ];
 
 impl MigrationStep {
@@ -100,6 +102,7 @@ impl MigrationStep {
             Self::StartupPartialIndexes => 21,
             Self::ActiveTimestampIndex => 22,
             Self::BackfillCallMessages => 23,
+            Self::QuickReplies => 24,
         }
     }
 
@@ -129,6 +132,7 @@ impl MigrationStep {
             Self::StartupPartialIndexes => steps_late::migrate_v20_to_v21(tx),
             Self::ActiveTimestampIndex => steps_late::migrate_v21_to_v22(tx),
             Self::BackfillCallMessages => steps_late::migrate_v22_to_v23(tx),
+            Self::QuickReplies => steps_late::migrate_v23_to_v24_quick_replies(tx),
         }
     }
 }

@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use super::calls::{CallOutcome, format_call_duration};
 use super::contacts::SharedContact;
 use super::ids::{ChatId, MessageId, UserId};
+use super::interactive::{
+    InteractiveAction, InteractiveCard, InteractiveHeader, OrderCard, ProductCard,
+};
 use super::media::{MediaMeta, StickerSound};
 use super::message_parts::{
     EventRsvp, LinkPreview, Mention, PollOption, PollVote, QuotedMessage, Reaction, ReceiptState,
@@ -156,6 +159,12 @@ pub enum MessageKind {
         #[serde(default)]
         duration_secs: Option<u32>,
     },
+    Interactive {
+        #[serde(default)]
+        cards: Vec<InteractiveCard>,
+    },
+    Product(Box<ProductCard>),
+    Order(OrderCard),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +189,8 @@ impl MessageKind {
             | Self::Audio { media, .. }
             | Self::Document { media, .. }
             | Self::Sticker { media, .. } => Some(media),
+            Self::Interactive { cards } => cards.iter().find_map(|card| card.header.media()),
+            Self::Product(card) => card.media.as_ref(),
             Self::Text(_)
             | Self::Poll { .. }
             | Self::Event { .. }
@@ -188,7 +199,8 @@ impl MessageKind {
             | Self::GroupInvite { .. }
             | Self::System(_)
             | Self::Unavailable
-            | Self::Call { .. } => None,
+            | Self::Call { .. }
+            | Self::Order(_) => None,
         }
     }
 
@@ -199,6 +211,10 @@ impl MessageKind {
             | Self::Audio { media, .. }
             | Self::Document { media, .. }
             | Self::Sticker { media, .. } => Some(media),
+            Self::Interactive { cards } => {
+                cards.iter_mut().find_map(|card| card.header.media_mut())
+            }
+            Self::Product(card) => card.media.as_mut(),
             Self::Text(_)
             | Self::Poll { .. }
             | Self::Event { .. }
@@ -207,7 +223,8 @@ impl MessageKind {
             | Self::GroupInvite { .. }
             | Self::System(_)
             | Self::Unavailable
-            | Self::Call { .. } => None,
+            | Self::Call { .. }
+            | Self::Order(_) => None,
         }
     }
 
@@ -260,6 +277,20 @@ impl MessageKind {
                     .or_else(|| media.local_path.clone())
             }
             Self::Document { media, .. } => media.thumbnail_path.clone(),
+            Self::Interactive { .. } | Self::Product(_) => self.media().and_then(|media| {
+                media
+                    .thumbnail_path
+                    .clone()
+                    .or_else(|| media.local_path.clone())
+            }),
+            Self::Order(card) => card.thumbnail_path.clone(),
+            _ => None,
+        }
+    }
+
+    pub fn copy_text(&self) -> Option<String> {
+        match self {
+            Self::Interactive { .. } | Self::Product(_) | Self::Order(_) => self.searchable_text(),
             _ => None,
         }
     }
@@ -348,6 +379,113 @@ impl MessageKind {
                     .collect::<Vec<_>>();
                 (!parts.is_empty()).then(|| parts.join("\n"))
             }
+            Self::Interactive { cards } => {
+                let mut parts = Vec::new();
+                for card in cards {
+                    if let InteractiveHeader::Text(text) = &card.header
+                        && !text.trim().is_empty()
+                    {
+                        parts.push(text.clone());
+                    }
+                    for text in [card.body.as_ref(), card.footer.as_ref()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if !text.trim().is_empty() {
+                            parts.push(text.clone());
+                        }
+                    }
+                    for action in &card.actions {
+                        if !action.label().trim().is_empty() {
+                            parts.push(action.label().to_owned());
+                        }
+                        match action {
+                            InteractiveAction::OpenUrl { url, .. } => {
+                                if !url.trim().is_empty() {
+                                    parts.push(url.clone());
+                                }
+                            }
+                            InteractiveAction::CallPhone { phone, .. } => {
+                                if !phone.trim().is_empty() {
+                                    parts.push(phone.clone());
+                                }
+                            }
+                            InteractiveAction::CopyCode { code, .. } => {
+                                if !code.trim().is_empty() {
+                                    parts.push(code.clone());
+                                }
+                            }
+                            InteractiveAction::SelectFromList { sections, .. } => {
+                                for section in sections {
+                                    if let Some(title) = section
+                                        .title
+                                        .as_ref()
+                                        .filter(|title| !title.trim().is_empty())
+                                    {
+                                        parts.push(title.clone());
+                                    }
+                                    for row in &section.rows {
+                                        if !row.title.trim().is_empty() {
+                                            parts.push(row.title.clone());
+                                        }
+                                        if let Some(description) = row
+                                            .description
+                                            .as_ref()
+                                            .filter(|text| !text.trim().is_empty())
+                                        {
+                                            parts.push(description.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            InteractiveAction::QuickReply { .. }
+                            | InteractiveAction::Unsupported { .. } => {}
+                        }
+                    }
+                }
+                (!parts.is_empty()).then(|| parts.join("\n"))
+            }
+            Self::Product(card) => {
+                let mut parts = Vec::new();
+                for text in [
+                    card.title.as_ref(),
+                    card.description.as_ref(),
+                    card.body.as_ref(),
+                    card.footer.as_ref(),
+                    card.catalog_title.as_ref(),
+                    card.retailer_id.as_ref(),
+                    card.url.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if !text.trim().is_empty() {
+                        parts.push(text.clone());
+                    }
+                }
+                if let Some(price) = &card.price {
+                    parts.push(price.formatted());
+                }
+                if let Some(price) = &card.sale_price {
+                    parts.push(price.formatted());
+                }
+                (!parts.is_empty()).then(|| parts.join("\n"))
+            }
+            Self::Order(card) => {
+                let mut parts = Vec::new();
+                for text in [card.title.as_ref(), card.message.as_ref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if !text.trim().is_empty() {
+                        parts.push(text.clone());
+                    }
+                }
+                if let Some(total) = &card.total {
+                    parts.push(total.formatted());
+                }
+                (!parts.is_empty()).then(|| parts.join("\n"))
+            }
             Self::Audio { .. }
             | Self::Sticker { .. }
             | Self::System(_)
@@ -393,6 +531,45 @@ impl MessageKind {
                 format!("Group invite: {group_name}")
             }
             Self::GroupInvite { .. } => "Group invite".into(),
+            Self::Interactive { cards } => cards
+                .iter()
+                .find_map(|card| {
+                    [
+                        card.body.as_deref(),
+                        card.header.text(),
+                        card.footer.as_deref(),
+                        card.actions.first().map(InteractiveAction::label),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .map(str::trim)
+                    .find(|text| !text.is_empty())
+                })
+                .unwrap_or("Interactive message")
+                .to_owned(),
+            Self::Product(card) => card
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .unwrap_or("Product")
+                .to_owned(),
+            Self::Order(card) => {
+                let text = card
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .or_else(|| {
+                        card.message
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|text| !text.is_empty())
+                    })
+                    .map(str::to_owned)
+                    .or_else(|| card.total.as_ref().map(|price| price.formatted()));
+                text.unwrap_or_else(|| "Order".to_owned())
+            }
             Self::Unavailable => UNAVAILABLE_TEXT.into(),
             Self::Call {
                 is_video,

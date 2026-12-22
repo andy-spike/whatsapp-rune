@@ -25,6 +25,7 @@ mod attachment;
 mod contact;
 mod delivery;
 mod imaging;
+mod interactive;
 mod message;
 mod pipeline;
 mod preview;
@@ -36,6 +37,7 @@ pub use self::attachment::*;
 pub use self::contact::*;
 pub use self::delivery::*;
 pub use self::imaging::*;
+pub use self::interactive::*;
 pub use self::message::*;
 pub use self::pipeline::*;
 pub use self::preview::*;
@@ -45,3 +47,5 @@ pub use self::status::*;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_interactive;

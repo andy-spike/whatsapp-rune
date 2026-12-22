@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 23;
+pub(super) const SCHEMA_VERSION: u32 = 24;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -204,6 +204,14 @@ CREATE TABLE call_logs (
     participants_json TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX call_logs_started_at ON call_logs(started_at DESC);
+
+CREATE TABLE quick_replies (
+    id            TEXT PRIMARY KEY NOT NULL,
+    shortcut      TEXT NOT NULL,
+    message       TEXT NOT NULL,
+    keywords_json TEXT NOT NULL DEFAULT '[]',
+    count         INTEGER NOT NULL DEFAULT 0
+);
 ";
 
 pub(super) const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \

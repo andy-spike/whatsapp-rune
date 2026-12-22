@@ -399,3 +399,16 @@ pub(super) fn repair_stale_unread_after_outgoing(tx: &Transaction<'_>) -> Result
     )?;
     Ok(())
 }
+
+pub(super) fn migrate_v23_to_v24_quick_replies(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS quick_replies (
+             id            TEXT PRIMARY KEY NOT NULL,
+             shortcut      TEXT NOT NULL,
+             message       TEXT NOT NULL,
+             keywords_json TEXT NOT NULL DEFAULT '[]',
+             count         INTEGER NOT NULL DEFAULT 0
+         );",
+    )?;
+    Ok(())
+}

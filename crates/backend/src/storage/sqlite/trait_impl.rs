@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use crate::domain::{
     AppSettings, CallRecord, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, GroupInfo,
-    MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind, MessageReceiptEntry, Reaction,
-    ReceiptState, SearchHit, SearchMediaFilter, StatusItem, UserId,
+    MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind, MessageReceiptEntry,
+    QuickReply, Reaction, ReceiptState, SearchHit, SearchMediaFilter, StatusItem, UserId,
 };
 use crate::storage::{
     ChatStore, HistoryExistingUpdate, MediaShaSibling, PendingMutation, Result, StagedHistoryChunk,
@@ -92,6 +92,15 @@ impl ChatStore for SqliteChatStore {
         memberships: &[(ChatId, String)],
     ) -> Result<()> {
         super::labels::replace_labels_snapshot(self, labels, memberships)
+    }
+    fn list_quick_replies(&self) -> Result<Vec<QuickReply>> {
+        super::quick_replies::list_quick_replies(self)
+    }
+    fn upsert_quick_reply(&self, reply: &QuickReply) -> Result<()> {
+        super::quick_replies::upsert_quick_reply(self, reply)
+    }
+    fn delete_quick_reply(&self, id: &str) -> Result<()> {
+        super::quick_replies::delete_quick_reply(self, id)
     }
     fn set_unread_count(&self, chat: &ChatId, count: u32) -> Result<bool> {
         super::chats::set_unread_count(self, chat, count)

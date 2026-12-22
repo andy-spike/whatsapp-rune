@@ -187,6 +187,28 @@ pub enum UiCommand {
         message_id: MessageId,
         status: EventRsvpStatus,
     },
+    RespondInteractive {
+        chat: ChatId,
+        message_id: MessageId,
+        card_index: usize,
+        action_index: usize,
+        row_id: Option<String>,
+    },
+    FetchBusinessProfile {
+        user: UserId,
+    },
+    LoadOrderDetails {
+        chat: ChatId,
+        message_id: MessageId,
+    },
+    SaveQuickReply {
+        id: Option<String>,
+        shortcut: String,
+        message: String,
+    },
+    DeleteQuickReply {
+        id: String,
+    },
     SendContactCard {
         chat: ChatId,
         display_name: String,

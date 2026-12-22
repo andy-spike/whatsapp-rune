@@ -390,6 +390,7 @@ pub(super) fn install_active(
             started_at,
             direction,
             local_video: initial_local_video(camera_on),
+            screen_cancel: ScreenStartCancel::Idle,
         }));
     }
     core.emit(BackendEvent::ActiveCallUpdated(Some(state)));

@@ -105,6 +105,7 @@ pub(super) struct ActiveCall {
     pub(super) started_at: i64,
     pub(super) direction: CallDirection,
     pub(super) local_video: LocalVideoState,
+    pub(super) screen_cancel: ScreenStartCancel,
 }
 
 #[derive(Default)]

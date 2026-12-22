@@ -54,42 +54,91 @@ pub(crate) fn encoder_args_with(source: &EncoderSource, constrained_camera: bool
             }
         }
     }
-    args.extend(
-        [
-            "-an",
-            "-vf",
-            "fps=15,scale=640:480:force_original_aspect_ratio=decrease,pad=640:480:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
-            "-c:v",
-            "libx264",
-            "-profile:v",
-            "baseline",
-            "-level",
-            "3.1",
-            "-preset",
-            "ultrafast",
-            "-tune",
-            "zerolatency",
-            "-bf",
-            "0",
-            "-g",
-            "15",
-            "-pix_fmt",
-            "yuv420p",
-            "-b:v",
-            "800k",
-            "-maxrate",
-            "900k",
-            "-bufsize",
-            "1600k",
-            "-x264-params",
-            "repeat-headers=1:aud=1:annexb=1:scenecut=0",
-            "-f",
-            "h264",
-            "pipe:1",
-        ]
-        .map(String::from),
-    );
+    args.extend(x264_encode_args(
+        "fps=15,scale=640:480:force_original_aspect_ratio=decrease,pad=640:480:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+        800,
+        900,
+        1600,
+    ));
     args
+}
+
+fn x264_encode_args(
+    filter: &str,
+    bitrate_kbps: u32,
+    maxrate_kbps: u32,
+    bufsize_kbps: u32,
+) -> Vec<String> {
+    [
+        "-an",
+        "-vf",
+        filter,
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "baseline",
+        "-level",
+        "3.1",
+        "-preset",
+        "ultrafast",
+        "-tune",
+        "zerolatency",
+        "-bf",
+        "0",
+        "-g",
+        "15",
+        "-pix_fmt",
+        "yuv420p",
+        "-b:v",
+        &format!("{bitrate_kbps}k"),
+        "-maxrate",
+        &format!("{maxrate_kbps}k"),
+        "-bufsize",
+        &format!("{bufsize_kbps}k"),
+        "-x264-params",
+        "repeat-headers=1:aud=1:annexb=1:scenecut=0",
+        "-f",
+        "h264",
+        "pipe:1",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+pub fn screen_encoder_args() -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "-nostdin".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-s".into(),
+        "1280x720".into(),
+        "-r".into(),
+        "15".into(),
+        "-i".into(),
+        "pipe:0".into(),
+    ];
+    args.extend(x264_encode_args("format=yuv420p", 1200, 1350, 2400));
+    args
+}
+
+pub(crate) fn ffmpeg_has_libx264() -> bool {
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output();
+    output.is_ok_and(|output| {
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line.split_whitespace().any(|word| word == "libx264"))
+    })
 }
 
 fn startup_error(stderr: &str) -> VoipVideoError {

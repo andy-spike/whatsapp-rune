@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{CallLocalVideoRole, CallLocalVideoState};
+use crate::media::ScreenShareCancellation;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ScreenReturnRole {
@@ -72,6 +73,13 @@ pub(super) enum LocalVideoEffect {
     ReleaseScreen,
 }
 
+#[derive(Default)]
+pub(crate) enum ScreenStartCancel {
+    #[default]
+    Idle,
+    Active(Arc<ScreenShareCancellation>),
+}
+
 pub(super) fn step_local_video(
     state: LocalVideoState,
     event: LocalVideoEvent,
@@ -99,7 +107,8 @@ pub(super) fn step_local_video(
             effects.push(LocalVideoEffect::Publish);
             LocalVideoState::Screen { return_to }
         }
-        (LocalVideoState::StartingScreen { return_to }, LocalVideoEvent::ScreenStartFailed) => {
+        (LocalVideoState::StartingScreen { return_to }, LocalVideoEvent::ScreenStartFailed)
+        | (LocalVideoState::StartingScreen { return_to }, LocalVideoEvent::StopScreen) => {
             effects.extend([
                 LocalVideoEffect::Publish,
                 LocalVideoEffect::StopCapture,

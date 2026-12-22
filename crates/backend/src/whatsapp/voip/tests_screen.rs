@@ -121,7 +121,8 @@ fn local_video_domain_mapping_exposes_role_and_transitions() {
 #[test]
 fn unavailable_screen_provider_reports_friendly_error() {
     let provider = unavailable_screen_share();
-    let error = provider.acquire().err().expect("unavailable");
+    let cancel = crate::media::ScreenShareCancellation::new().expect("cancel token");
+    let error = provider.acquire(&cancel).err().expect("unavailable");
     assert_eq!(error, ScreenShareError::Unavailable);
     assert_eq!(
         error.message(),
@@ -270,4 +271,114 @@ fn old_active_call_json_defaults_screen_fields() {
     .expect("old call");
     assert_eq!(call.local_video_state, CallLocalVideoState::Off);
     assert!(call.remote_screen_share.is_none());
+}
+
+#[tokio::test]
+async fn stop_with_lock_held_kills_capture_before_acquiring_lock() {
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    let held = lock.clone().lock_owned().await;
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let io: Arc<dyn VoipVideoIo> = Arc::new(FakeScreenIo::new(stopped.clone()));
+    let cleanup = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (stream, _) = std::os::unix::net::UnixStream::pair().expect("pair");
+    let fd: std::os::fd::OwnedFd = stream.into();
+    let lease = crate::media::ScreenSourceLease::new(
+        crate::media::ScreenSource { fd, node_id: 3 },
+        {
+            let cleanup = cleanup.clone();
+            move || cleanup.store(true, std::sync::atomic::Ordering::SeqCst)
+        },
+    );
+    io.start_screen(lease).expect("start fake screen");
+    let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let task = {
+        let io = io.clone();
+        let lock = lock.clone();
+        let entered = entered.clone();
+        tokio::spawn(async move {
+            let _guard = super::screen_actions::stop_capture_then_lock(io, lock).await;
+            entered.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert!(
+        stopped.load(std::sync::atomic::Ordering::SeqCst),
+        "capture must stop before waiting for the lock"
+    );
+    assert!(cleanup.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(
+        !entered.load(std::sync::atomic::Ordering::SeqCst),
+        "task must still wait for the held lock"
+    );
+    drop(held);
+    tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        .await
+        .expect("task finishes")
+        .expect("task joins");
+    assert!(entered.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[test]
+fn stop_during_start_cancels_portal_and_returns_to_previous_state() {
+    let (next, effects) = step_local_video(LocalVideoState::Camera, LocalVideoEvent::StartScreen);
+    assert!(matches!(next, LocalVideoState::StartingScreen { .. }));
+    let cancel = Arc::new(crate::media::ScreenShareCancellation::new().expect("cancel token"));
+    let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let provider = {
+        let cleaned = cleaned.clone();
+        struct WaitingProvider {
+            cleaned: Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl crate::media::ScreenShareProvider for WaitingProvider {
+            fn acquire(
+                &self,
+                cancel: &crate::media::ScreenShareCancellation,
+            ) -> std::result::Result<crate::media::ScreenSourceLease, crate::media::ScreenShareError>
+            {
+                while !cancel.is_cancelled() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                self.cleaned
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                Err(crate::media::ScreenShareError::Cancelled)
+            }
+        }
+        Arc::new(WaitingProvider { cleaned })
+    };
+    let acquire = {
+        let provider = provider.clone();
+        let cancel = cancel.clone();
+        std::thread::spawn(move || provider.acquire(&cancel))
+    };
+    cancel.cancel();
+    let result = acquire.join().expect("acquire thread");
+    assert!(matches!(
+        result,
+        Err(crate::media::ScreenShareError::Cancelled)
+    ));
+    assert!(cleaned.load(std::sync::atomic::Ordering::SeqCst));
+    let (stopped, stop_effects) = step_local_video(next, LocalVideoEvent::StopScreen);
+    assert_eq!(stopped, LocalVideoState::Camera);
+    assert!(stop_effects.contains(&LocalVideoEffect::StopCapture));
+    assert!(stop_effects.contains(&LocalVideoEffect::ReleaseScreen));
+    assert_eq!(effects, vec![LocalVideoEffect::Publish, LocalVideoEffect::BeginScreenStart]);
+}
+
+#[test]
+fn late_start_screen_after_io_stop_errors_and_drops_lease() {
+    let io = crate::media::voip_video::tests_screen::test_ffmpeg_io();
+    io.stop();
+    let cleanup = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (stream, _) = std::os::unix::net::UnixStream::pair().expect("pair");
+    let fd: std::os::fd::OwnedFd = stream.into();
+    let lease = crate::media::ScreenSourceLease::new(
+        crate::media::ScreenSource { fd, node_id: 5 },
+        {
+            let cleanup = cleanup.clone();
+            move || cleanup.store(true, std::sync::atomic::Ordering::SeqCst)
+        },
+    );
+    let error = io.start_screen(lease).expect_err("stopped io refuses");
+    assert_eq!(error.message(), "Video calling is unavailable.");
+    assert!(cleanup.load(std::sync::atomic::Ordering::SeqCst));
 }

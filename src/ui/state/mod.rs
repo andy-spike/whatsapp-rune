@@ -1,5 +1,6 @@
 mod audio;
 mod calls;
+mod camera;
 mod channels;
 mod chat_list;
 mod chat_view;
@@ -75,6 +76,7 @@ pub use calls::{
     CallLinkDialogState, CallSelection, CallViewMode, CallsState, IncomingCallPhase,
     MissedCallsBadge,
 };
+pub use camera::{CameraDialogPhase, CameraEvent, CameraState};
 pub use channels::{
     ChannelAdminsDialogState, ChannelEditPostDialogState, ChannelEditorDialogState,
     ChannelEditorTarget, ChannelFeedPhase, ChannelFollowersDialogState, ChannelJoinDialogState,
@@ -192,6 +194,7 @@ pub struct AppUiState {
     pub quick_replies: QuickRepliesState,
     pub composer: ComposerState,
     pub calls: CallsState,
+    pub camera: CameraState,
     pub status: StatusState,
     pub channels: ChannelsState,
     pub communities: CommunitiesState,

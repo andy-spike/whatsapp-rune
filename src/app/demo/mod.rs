@@ -5,6 +5,7 @@ mod interactive;
 mod interactive_states;
 mod scenes;
 mod track_d;
+mod track_h;
 mod workspace;
 
 use builders::*;
@@ -14,6 +15,7 @@ use interactive::*;
 use interactive_states::*;
 use scenes::*;
 use track_d::*;
+use track_h::*;
 
 use crate::domain::{
     AuthPrompt, CallDirection, CallOutcome, CallRecord, ChannelPollOption, ChannelPost,
@@ -187,6 +189,13 @@ pub const SCENES: &[Scene] = &[
     ("labeled-messages-light", labeled_messages_light),
     ("labeled-messages-list", labeled_messages_list),
     ("labeled-messages-list-light", labeled_messages_list_light),
+    ("camera-preview", camera_preview),
+    ("camera-preview-light", camera_preview_light),
+    ("camera-captured", camera_captured),
+    ("camera-captured-light", camera_captured_light),
+    ("camera-failed", camera_failed),
+    ("camera-failed-light", camera_failed_light),
+    ("settings-media-light", settings_media_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

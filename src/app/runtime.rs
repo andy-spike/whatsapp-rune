@@ -14,6 +14,10 @@ pub struct DesktopRuntime {
     pub(super) preview_playing: bool,
     pub(super) audio_speed: f32,
     pub(super) recorder: VoiceRecorder,
+    pub(super) photo_camera: Option<crate::media::PhotoCamera>,
+    pub(super) camera_frame_seq: u64,
+    pub(super) media_cache_dir: PathBuf,
+    pub(super) wake: rune::Waker,
     pub(super) events: Vec<BackendEvent>,
     pub(super) video_display: Option<crate::media::CallVideoDisplay>,
     pub(super) tray_state: Option<(u32, bool, bool)>,
@@ -48,6 +52,7 @@ impl DesktopRuntime {
         changed |= self.sync_playback(s, tx);
         changed |= self.sync_video_audio(s, tx);
         changed |= self.sync_recording(s, tx);
+        changed |= self.sync_camera(s);
         self.sync_typing(s, tx);
 
         let active_chat = s.chat.active_chat.id_cloned();

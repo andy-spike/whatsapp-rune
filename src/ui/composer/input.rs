@@ -122,6 +122,15 @@ fn attach_menu(_s: &AppUiState, t: &WhatsAppTheme) -> El {
             &glyphs::FILE_TEXT,
             open_document_dialog,
         ))
+        .child(attach_menu_item(
+            t,
+            "composer/attach-camera",
+            "Camera",
+            &crate::ui::camera::CAMERA_ICON,
+            |s| {
+                s.open_camera_dialog();
+            },
+        ))
         .child(rune::rule(1.0, t.separator))
         .child(attach_menu_item(
             t,

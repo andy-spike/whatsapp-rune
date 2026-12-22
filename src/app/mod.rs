@@ -1,3 +1,4 @@
+mod camera;
 pub mod demo;
 mod dev_state;
 mod playback;
@@ -90,7 +91,11 @@ pub fn start(handle: AppHandle<AppUiState>) {
             preview_file: None,
             preview_playing: false,
             audio_speed: 1.0,
-            recorder: VoiceRecorder::new(media_cache_dir),
+            recorder: VoiceRecorder::new(media_cache_dir.clone()),
+            photo_camera: None,
+            camera_frame_seq: 0,
+            media_cache_dir,
+            wake: wake.clone(),
             events: Vec::new(),
             video_display,
             tray_state: None,
@@ -205,6 +210,7 @@ fn apply_view_requests(s: &mut AppUiState, tx: &mut Tx) {
             && s.status.status_post_dialog.is_none()
             && !s.calls.link_dialog.is_open()
             && !s.search.chat_search.is_open()
+            && !s.camera.is_open()
         {
             tx.focus(COMPOSER_INPUT_KEY, false);
         }
@@ -236,6 +242,7 @@ pub fn on_visibility(s: &mut AppUiState, visible: bool, tx: &mut Tx) {
     let _ = s.window_step(WindowEvent::Visibility(visible));
     if !visible {
         s.cancel_voice_recording(false);
+        s.close_camera_dialog();
     }
     tx.request_poll();
 }
@@ -253,6 +260,7 @@ pub fn on_close(s: &mut AppUiState, tx: &mut Tx) {
     if keep {
         let _ = s.window_step(WindowEvent::HideAndBlur);
         s.cancel_voice_recording(false);
+        s.close_camera_dialog();
         tx.request_poll();
     } else {
         shutdown(s);
@@ -276,6 +284,7 @@ fn shutdown(s: &mut AppUiState) {
             let _ = std::fs::remove_file(path);
         }
         rt.recorder.cancel();
+        rt.stop_photo_camera();
         rt.tray = None;
         first
     })

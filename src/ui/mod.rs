@@ -1,6 +1,7 @@
 pub mod active_call;
 mod active_call_video;
 mod active_call_view;
+pub mod camera;
 pub mod calls;
 pub mod channels;
 pub mod chat;

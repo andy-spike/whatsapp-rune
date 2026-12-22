@@ -109,6 +109,7 @@ impl AppUiState {
             || self.labels.message_labels_dialog.is_some()
             || self.labels.passcode_dialog.is_some()
             || self.settings_ui.is_open()
+            || self.camera.is_open()
             || self.settings_ui.privacy_exceptions_dialog.is_some()
             || self.profile.panel.is_open()
             || self.contacts.new_chat_phase.is_open()

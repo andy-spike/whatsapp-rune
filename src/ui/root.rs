@@ -9,9 +9,9 @@ use crate::ui::state::{
     AppUiState, CallEvent, CallViewMode, ComposerEvent, NavSection, SettingsEvent,
 };
 use crate::ui::{
-    active_call, calls, channels, chat, communities, composer, contacts, gallery, group_admin,
-    info_drawer, labels, linking, media, menus, profile, rich_cards, search, settings, sidebar,
-    starred, status, video_player,
+    active_call, camera, calls, channels, chat, communities, composer, contacts, gallery,
+    group_admin, info_drawer, labels, linking, media, menus, profile, rich_cards, search,
+    settings, sidebar, starred, status, video_player,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -172,6 +172,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     };
 
     settings::settings_overlay(s, t, &mut layer);
+    camera::camera_overlay(s, t, &mut layer);
     menus::overlays_view(s, t, cx, &mut layer);
     search::quick_switcher_overlay(s, t, &mut layer);
     contacts::new_chat_overlay(s, t, &mut layer);
@@ -431,6 +432,8 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         rich_cards::close_contact_dialog(s);
     } else if s.composer.create_location_dialog.is_some() {
         rich_cards::close_location_dialog(s);
+    } else if s.camera.is_open() {
+        camera::close_camera(s);
     } else if s.scheduled.schedule_dialog.is_some() {
         rich_cards::close_schedule_dialog(s);
     } else if s.scheduled.list_dialog.is_some() {

@@ -9,7 +9,7 @@ use crate::bridge::{OutgoingMediaKind, UiCommand};
 use crate::domain::StickerEntry;
 use crate::ui::chat::TIMELINE_KEY;
 use crate::ui::format::encode_mentions;
-use crate::ui::state::{AppUiState, ComposerEvent};
+use crate::ui::state::{AppUiState, ComposerEvent, PendingAttachment};
 
 use super::COMPOSER_INPUT_KEY;
 
@@ -54,57 +54,72 @@ pub fn submit_composer(s: &mut AppUiState) -> bool {
             .take_reply()
             .map_or((None, None), |q| (Some(q.message_id), q.remote_jid));
         s.prepare_for_send(&chat);
-        let album = attachments.len() >= 2
-            && attachments.iter().all(|attachment| {
-                !attachment.send_as_document
-                    && !attachment.view_once
-                    && !attachment.gif_playback
-                    && matches!(
-                        attachment.kind,
-                        OutgoingMediaKind::Image | OutgoingMediaKind::Video
-                    )
-            });
-        if album {
-            let items = attachments
-                .into_iter()
-                .map(|attachment| {
-                    let caption = attachment.caption.trim();
-                    crate::domain::AlbumItem {
-                        path: attachment.path,
-                        kind: attachment.kind,
-                        caption: (!caption.is_empty()).then(|| caption.to_owned()),
-                        hd: attachment.hd,
-                        gif_playback: attachment.gif_playback,
-                    }
+        let is_album_item = |attachment: &PendingAttachment| {
+            !attachment.send_as_document
+                && !attachment.view_once
+                && !attachment.gif_playback
+                && matches!(
+                    attachment.kind,
+                    OutgoingMediaKind::Image | OutgoingMediaKind::Video
+                )
+        };
+        let mut groups: Vec<Vec<PendingAttachment>> = Vec::new();
+        for attachment in attachments {
+            if is_album_item(&attachment)
+                && groups.last().is_some_and(|group| {
+                    group.iter().all(is_album_item)
                 })
-                .collect();
-            s.dispatch(UiCommand::SendAlbum {
-                chat,
-                items,
-                reply_to: reply_to.take(),
-                reply_chat: reply_chat.take(),
-            });
-        } else {
-            for attachment in attachments {
-                let kind = if attachment.send_as_document {
-                    OutgoingMediaKind::Document
-                } else {
-                    attachment.kind
-                };
-                let caption = attachment.caption.trim();
-                let caption = (!caption.is_empty()).then(|| caption.to_owned());
-                s.dispatch(UiCommand::SendMedia {
+            {
+                if let Some(group) = groups.last_mut() {
+                    group.push(attachment);
+                }
+            } else {
+                groups.push(vec![attachment]);
+            }
+        }
+        for group in groups {
+            if group.len() >= 2 && group.iter().all(is_album_item) {
+                let items = group
+                    .into_iter()
+                    .map(|attachment| {
+                        let caption = attachment.caption.trim();
+                        crate::domain::AlbumItem {
+                            path: attachment.path,
+                            kind: attachment.kind,
+                            caption: (!caption.is_empty()).then(|| caption.to_owned()),
+                            hd: attachment.hd,
+                            gif_playback: attachment.gif_playback,
+                        }
+                    })
+                    .collect();
+                s.dispatch(UiCommand::SendAlbum {
                     chat: chat.clone(),
-                    path: attachment.path,
-                    kind,
-                    caption,
+                    items,
                     reply_to: reply_to.take(),
                     reply_chat: reply_chat.take(),
-                    view_once: attachment.view_once,
-                    hd: attachment.hd,
-                    gif_playback: attachment.gif_playback,
-                    video_note: attachment.video_note,
                 });
+            } else {
+                for attachment in group {
+                    let kind = if attachment.send_as_document {
+                        OutgoingMediaKind::Document
+                    } else {
+                        attachment.kind
+                    };
+                    let caption = attachment.caption.trim();
+                    let caption = (!caption.is_empty()).then(|| caption.to_owned());
+                    s.dispatch(UiCommand::SendMedia {
+                        chat: chat.clone(),
+                        path: attachment.path,
+                        kind,
+                        caption,
+                        reply_to: reply_to.take(),
+                        reply_chat: reply_chat.take(),
+                        view_once: attachment.view_once,
+                        hd: attachment.hd,
+                        gif_playback: attachment.gif_playback,
+                        video_note: attachment.video_note,
+                    });
+                }
             }
         }
         false
@@ -243,27 +258,6 @@ pub(super) fn handle_composer_paste(
         return true;
     }
     false
-}
-
-pub(super) fn open_attach_dialog(s: &AppUiState, tx: &mut Tx) {
-    let Some(captured_chat) = s.chat.active_chat.id_cloned() else {
-        return;
-    };
-    let mut options = FileDialogOptions::new()
-        .filter("All files", &["*"])
-        .filter("Images", &["jpg", "jpeg", "png", "gif", "webp", "heic"])
-        .filter("Videos", &["mp4", "mov", "mkv", "webm"])
-        .filter("Audio", &["mp3", "ogg", "opus", "m4a", "wav"]);
-    options.title = "Attach a file".into();
-    tx.open_file(options, move |s: &mut AppUiState, result, _tx| {
-        if let Ok(Some(path)) = result {
-            if s.chat.active_chat.id() != Some(&captured_chat) {
-                s.push_toast("Attachment cancelled because you switched chats", false);
-                return;
-            }
-            stage_attachment(s, path, false);
-        }
-    });
 }
 
 pub(super) fn submit_and_focus(s: &mut AppUiState, tx: &mut Tx) {

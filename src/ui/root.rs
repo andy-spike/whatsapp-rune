@@ -9,9 +9,9 @@ use crate::ui::state::{
     AppUiState, CallEvent, CallViewMode, ComposerEvent, NavSection, SettingsEvent,
 };
 use crate::ui::{
-    active_call, calls, channels, chat, communities, composer, contacts, gallery, group_admin,
-    info_drawer, labels, linking, media, menus, profile, rich_cards, search, settings, sidebar,
-    starred, status, video_player,
+    active_call, camera, calls, channels, chat, communities, composer, contacts, export, gallery,
+    global_media, group_admin, info_drawer, labels, linking, media, media_actions, menus, profile,
+    rich_cards, search, settings, sidebar, starred, status, storage, video_player,
 };
 
 pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
@@ -172,7 +172,10 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     };
 
     settings::settings_overlay(s, t, &mut layer);
+    camera::camera_overlay(s, t, &mut layer);
+    export::export_overlay(s, t, &mut layer);
     menus::overlays_view(s, t, cx, &mut layer);
+    storage::storage_overlay(s, t, &mut layer);
     search::quick_switcher_overlay(s, t, &mut layer);
     contacts::new_chat_overlay(s, t, &mut layer);
     starred::starred_overlay(s, t, &mut layer);
@@ -279,6 +282,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
     let center_key = match s.chat_list.nav_section {
         NavSection::Calls => "calls-center",
         NavSection::Channels => "channel-center",
+        NavSection::Media => "media-center",
         _ => DROP_ZONE_KEY,
     };
     let center_content = match s.chat_list.nav_section {
@@ -286,6 +290,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
         NavSection::Status => status::status_center_view(s, t),
         NavSection::Channels => channels::channel_feed_view(s, t, cx),
         NavSection::Calls => calls::call_detail_view(s, t, cx),
+        NavSection::Media => global_media::global_media_view(s, t, cx),
         _ => chat::chat_pane_view(s, t, cx, layer),
     };
     let mut center = col()
@@ -310,6 +315,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
         NavSection::Status => status::status_sidebar_view(s, t, cx),
         NavSection::Channels => channels::channels_sidebar_view(s, t, cx),
         NavSection::Calls => calls::calls_sidebar_view(s, t, cx),
+        NavSection::Media => global_media::media_sidebar_view(s, t),
     };
     let mut shell = row()
         .key("shell")
@@ -431,6 +437,39 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         rich_cards::close_contact_dialog(s);
     } else if s.composer.create_location_dialog.is_some() {
         rich_cards::close_location_dialog(s);
+    } else if s.camera.is_open() {
+        camera::close_camera(s);
+    } else if s.export.is_open() {
+        s.cancel_export_dialog();
+    } else if s.storage.is_confirming() {
+        s.storage_cancel_confirm();
+    } else if s.storage.is_open() {
+        s.close_storage();
+    } else if s.media_view.confirm_delete.is_open()
+        || s.media
+            .gallery
+            .state()
+            .is_some_and(|gallery| gallery.confirm_delete.is_open())
+    {
+        if s.media_view.confirm_delete.is_open() {
+            s.media_view_step(crate::ui::state::GlobalMediaEvent::CancelDelete);
+        }
+        if s.media
+            .gallery
+            .state()
+            .is_some_and(|gallery| gallery.confirm_delete.is_open())
+        {
+            s.cancel_gallery_delete();
+        }
+    } else if !media_actions::selected_messages(s).is_empty() {
+        if s.media_view.is_open() && !s.media_view.selected.is_empty() {
+            s.media_view_step(crate::ui::state::GlobalMediaEvent::ClearSelection);
+        }
+        if s.media.gallery.is_open() {
+            s.clear_gallery_selection();
+        }
+    } else if s.chat_list.nav_section == NavSection::Media {
+        s.go_to_chats();
     } else if s.scheduled.schedule_dialog.is_some() {
         rich_cards::close_schedule_dialog(s);
     } else if s.scheduled.list_dialog.is_some() {

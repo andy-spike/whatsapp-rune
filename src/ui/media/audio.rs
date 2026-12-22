@@ -77,6 +77,25 @@ fn audio_play_button(
         )
         .fill(t.text.alpha(0.08))
         .on_press(download_and_play(msg)),
+        MediaStatus::Deleted => icon_disc(
+            key,
+            44.0,
+            "Download again",
+            &DOWNLOAD_ICON,
+            18.0,
+            ink,
+        )
+        .fill(fill)
+        .on_press(download_and_play(msg)),
+        MediaStatus::DeletedPermanently => icon_disc(
+            key,
+            44.0,
+            "Media deleted",
+            &glyphs::WARNING,
+            18.0,
+            t.text_secondary,
+        )
+        .fill(t.text.alpha(0.08)),
         _ if ptt => icon_disc(key, 44.0, "Play", &PLAY_ICON, 22.0, ink)
             .fill(fill)
             .on_press(download_and_play(msg)),
@@ -286,6 +305,10 @@ pub(super) fn document_card(
     let mut meta = Vec::new();
     if matches!(media.status, MediaStatus::Unavailable) {
         meta.push("Unavailable".to_owned());
+    } else if media.status == MediaStatus::Deleted {
+        meta.push("Download again".to_owned());
+    } else if media.status == MediaStatus::DeletedPermanently {
+        meta.push("Media deleted".to_owned());
     }
     if let Some(size) = media.size_bytes {
         meta.push(format_file_size(size));
@@ -384,6 +407,23 @@ pub(super) fn document_card(
             t.text_secondary,
         )
         .on_press(download(msg)),
+        MediaStatus::Deleted => action_btn(
+            format!("media-download/{}", msg.id),
+            "Download again",
+            &DOWNLOAD_ICON,
+            t.accent,
+        )
+        .on_press(download(msg)),
+        MediaStatus::DeletedPermanently => el()
+            .key(format!("media-deleted/{}", msg.id))
+            .h(28.0)
+            .px(8.0)
+            .center()
+            .child(
+                text("Media deleted")
+                    .font(PILL)
+                    .color(t.text_secondary),
+            ),
         _ => action_btn(
             format!("media-download/{}", msg.id),
             "Download",
@@ -458,6 +498,39 @@ fn end_recording(s: &mut AppUiState, action: VoiceRecordingAction) {
     s.audio_step(AudioEvent::RecordingEnd(action));
 }
 
+fn voice_view_once_toggle(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let on = s.audio.recording.view_once;
+    let ink = if on { t.on_accent } else { t.text_secondary };
+    el().key(VOICE_VIEW_ONCE_KEY)
+        .size(32.0, 32.0)
+        .radius(16.0)
+        .center()
+        .fill(if on {
+            t.accent
+        } else {
+            t.text.alpha(0.08)
+        })
+        .border(1.0, if on { t.accent } else { t.separator })
+        .role("checkbox")
+        .label("View once")
+        .help("View once")
+        .checked(on)
+        .focusable(true)
+        .press_on_return()
+        .press_on_down()
+        .cursor(Cursor::Pointer)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .on_press(|s: &mut AppUiState| {
+            s.audio_step(AudioEvent::RecordingToggleViewOnce);
+        })
+        .child(
+            text("1")
+                .font(typo::CAPTION_STRONG)
+                .color(if on { t.on_accent } else { ink }),
+        )
+}
+
 pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let paused = s.audio.recording.is_paused();
     let cancel = icon_disc(
@@ -476,6 +549,8 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     .key("voice-time")
     .font(TIMER)
     .color(t.text);
+
+    let view_once = voice_view_once_toggle(s, t);
 
     let send = icon_disc(
         VOICE_SEND_KEY,
@@ -548,6 +623,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .child(preview)
             .child(row().gap(8.0).center_y().child(timer))
             .child(progress)
+            .child(view_once)
             .child(resume)
             .child(send);
     } else {
@@ -598,6 +674,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         bar = bar
             .child(row().gap(8.0).center_y().child(dot).child(timer))
             .child(meter)
+            .child(view_once)
             .child(pause)
             .child(send);
     }

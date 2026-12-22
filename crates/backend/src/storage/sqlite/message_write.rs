@@ -47,10 +47,14 @@ pub(super) fn merge_with_existing(
     let mut status_json = media.status.as_ref().map(to_json).transpose()?;
     if let Some((old_receipt, old_path, old_status)) = stored {
         receipt = serde_json::from_str::<ReceiptState>(&old_receipt)?.advance(receipt);
+        let old_was_deleted = old_status
+            .as_deref()
+            .and_then(|status| serde_json::from_str::<MediaStatus>(status).ok())
+            .is_some_and(MediaStatus::is_deleted);
         if media.local_path.is_none()
-            && old_path.is_some()
             && media.status == Some(MediaStatus::NotDownloaded)
             && old_status.is_some()
+            && (old_path.is_some() || old_was_deleted)
         {
             status_json = old_status;
         }

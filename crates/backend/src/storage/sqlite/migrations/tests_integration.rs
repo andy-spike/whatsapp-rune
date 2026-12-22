@@ -20,6 +20,8 @@ fn downgrade_to_v23(store: &SqliteChatStore) {
         .conn()
         .execute_batch(
             "DROP INDEX chats_extras;
+             DROP INDEX messages_global_media_ts;
+             DROP INDEX messages_global_media_size;
              DROP INDEX messages_expiry_due;
              DROP INDEX messages_media_local_path;
              DROP INDEX messages_media_thumbnail_path;

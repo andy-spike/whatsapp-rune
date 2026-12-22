@@ -2,7 +2,8 @@ use crate::domain::{
     AccountNotices, ActiveCallState, AppSettings, AuthPrompt, BusinessProfile, CallCamera,
     CallRecord, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview, ChannelPost,
     ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary, ChatThemeEntry, CommentItem,
-    CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, DraftEntry, GroupInfo,
+    CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, DraftEntry, ExportOutcome,
+    GroupInfo,
     GroupInvitePreview, GroupJoinRequest, GroupParticipant, IncomingCallAlert, MediaMeta,
     MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, OrderDetails,
     OwnProfile, PresenceState, PrivacySettings, QuickReply, ReceiptState,
@@ -75,6 +76,32 @@ pub enum BackendEvent {
     ChatGalleryLoaded {
         chat: ChatId,
         messages: Vec<MessageItem>,
+    },
+    GlobalMediaLoaded {
+        filter: crate::domain::MediaViewFilter,
+        sort: crate::domain::MediaViewSort,
+        before: Option<crate::domain::MediaViewCursor>,
+        messages: Vec<MessageItem>,
+        has_more: bool,
+    },
+    ExportProgress {
+        export_id: u64,
+        chat: ChatId,
+        done: u64,
+        total: u64,
+    },
+    ExportFinished {
+        export_id: u64,
+        chat: ChatId,
+        outcome: ExportOutcome,
+    },
+    StorageOverviewLoaded(crate::domain::StorageOverview),
+    StorageChatFilesLoaded(crate::domain::StorageChatFiles),
+    StorageMediaDeleted {
+        chat: Option<ChatId>,
+        deleted: u32,
+        freed_bytes: u64,
+        skipped: u32,
     },
     CommonGroupsLoaded {
         user: UserId,

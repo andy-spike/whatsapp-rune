@@ -59,6 +59,22 @@ pub enum UiCommand {
         chat: ChatId,
         limit: usize,
     },
+    LoadGlobalMedia {
+        filter: crate::domain::MediaViewFilter,
+        sort: crate::domain::MediaViewSort,
+        before: Option<crate::domain::MediaViewCursor>,
+        limit: usize,
+    },
+    LoadStorageOverview,
+    LoadStorageChat {
+        chat: ChatId,
+    },
+    DeleteStorageMedia {
+        items: Vec<crate::domain::StorageMediaRef>,
+    },
+    ClearChatMedia {
+        chat: ChatId,
+    },
     LoadCommonGroups {
         user: UserId,
     },
@@ -195,6 +211,7 @@ pub enum UiCommand {
         waveform: Vec<u8>,
         reply_to: Option<MessageId>,
         reply_chat: Option<ChatId>,
+        view_once: bool,
     },
     CreatePoll {
         chat: ChatId,
@@ -381,6 +398,15 @@ pub enum UiCommand {
     ClearChat {
         chat: ChatId,
         delete_starred: bool,
+    },
+    ExportChat {
+        export_id: u64,
+        chat: ChatId,
+        include_media: bool,
+        path: PathBuf,
+    },
+    CancelExport {
+        export_id: u64,
     },
 
     SetTyping {

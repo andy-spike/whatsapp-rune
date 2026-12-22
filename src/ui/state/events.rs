@@ -4,6 +4,10 @@ use super::core::sanitize_ui_error;
 impl AppUiState {
     pub fn apply_event(&mut self, event: BackendEvent) -> bool {
         let pending_changed = self.resolve_pending_action(&event);
+        let event = match super::media_ops::route_media_event(self, event) {
+            Ok(event) => event,
+            Err(changed) => return changed || pending_changed,
+        };
         let event = match events_admin::handle_admin_event(self, event) {
             events_admin::AdminEventOutcome::Handled(changed) => {
                 return changed || pending_changed;
@@ -81,6 +85,9 @@ impl AppUiState {
             BackendEvent::ChatUpserted(chat) => self.on_chat_upserted(chat),
             BackendEvent::ChatRemoved(chat_id) => self.on_chat_removed(chat_id),
             BackendEvent::ChatStarted(chat_id) => {
+                if self.media_view.is_open() {
+                    self.close_global_media();
+                }
                 self.chat_list.nav_section = NavSection::Chats;
                 self.close_new_chat();
                 self.groups.create_group_dialog.close();
@@ -189,7 +196,11 @@ impl AppUiState {
                     message_id: message_id.clone(),
                 });
                 gallery_changed |= self.apply_effect(fx);
-                (visible && removed) || starred_changed || gallery_changed
+                let media_view_changed = self.media_view_step(GlobalMediaEvent::MessageRemoved {
+                    chat: chat.clone(),
+                    message_id: message_id.clone(),
+                });
+                (visible && removed) || starred_changed || gallery_changed || media_view_changed
             }
             BackendEvent::ReceiptChanged {
                 chat,
@@ -287,7 +298,14 @@ impl AppUiState {
                     media: media.clone(),
                 });
                 gallery_changed |= self.apply_effect(fx);
-                (updated && self.chat.active_chat.id() == Some(&chat)) || gallery_changed
+                let media_view_changed = self.media_view_step(GlobalMediaEvent::MediaUpdated {
+                    chat: chat.clone(),
+                    message_id: message_id.clone(),
+                    media,
+                });
+                (updated && self.chat.active_chat.id() == Some(&chat))
+                    || gallery_changed
+                    || media_view_changed
             }
             BackendEvent::SearchResults { request_id, hits } => {
                 self.on_search_results(request_id, hits)
@@ -306,6 +324,7 @@ impl AppUiState {
                 changed |= self.apply_effect(fx);
                 changed
             }
+
             BackendEvent::CommonGroupsLoaded { user, groups } => {
                 let changed = self.contacts.common_groups.get(&user) != Some(&groups);
                 self.contacts.common_groups.insert(user, groups);

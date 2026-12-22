@@ -143,6 +143,26 @@ fn wraps_view_once_media_and_sets_ephemeral_send_options() {
     assert!(plain.image_message.is_set());
     assert!(!plain.view_once_message_v2.is_set());
 
+    let mut audio = wa::message::AudioMessage::default();
+    audio.mimetype = Some("audio/ogg; codecs=opus".into());
+    audio.ptt = Some(true);
+    let mut voice = wa::Message::default();
+    voice.audio_message = MessageField::some(audio);
+    let wrapped_voice = wrap_view_once(voice, true);
+    let decoded_voice = wrapped_voice
+        .view_once_message_v2
+        .as_option()
+        .and_then(|wrapper| wrapper.message.as_option())
+        .unwrap();
+    assert_eq!(
+        decoded_voice
+            .audio_message
+            .as_option()
+            .and_then(|audio| audio.view_once),
+        Some(true)
+    );
+    assert!(decoded_voice.audio_message.as_option().unwrap().ptt.unwrap());
+
     let id = whatsapp_rust::MessageId::new("M1").unwrap();
     let options = send_options(id, 86_400);
     assert_eq!(options.ephemeral_expiration, Some(86_400));

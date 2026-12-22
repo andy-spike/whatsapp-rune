@@ -2,12 +2,20 @@
 
 pub mod core;
 mod error;
+pub mod photo_camera;
 pub mod voip_audio;
 pub mod voip_video;
 
 pub use error::{MediaError, Result};
 
 pub use crate::domain::{OutgoingMediaKind, infer_outgoing_kind};
+pub use photo_camera::{
+    PHOTO_FPS, PHOTO_HEIGHT, PHOTO_WIDTH, PhotoCamera, PhotoCameraError, PhotoSource,
+    photo_capture_args, photo_source_for_choice,
+};
+
+#[cfg(test)]
+mod photo_camera_tests;
 pub use core::cache::{
     open_externally, prune_cache, prune_cache_paths, save_temp_attachment, touch,
 };

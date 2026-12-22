@@ -68,6 +68,7 @@ pub const VOICE_SEND_KEY: &str = "voice-send";
 pub const VOICE_PAUSE_KEY: &str = "voice-pause";
 pub const VOICE_RESUME_KEY: &str = "voice-resume";
 pub const VOICE_PREVIEW_KEY: &str = "voice-preview";
+pub const VOICE_VIEW_ONCE_KEY: &str = "voice-view-once";
 
 pub static OPEN_EXTERNAL_ICON: Icon = Icon {
     name: "wa-open-external",

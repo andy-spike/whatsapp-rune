@@ -21,6 +21,7 @@ mod interactive;
 mod labels;
 mod machine;
 mod media;
+mod media_ops;
 mod messages;
 mod notices;
 mod pending_actions;
@@ -51,14 +52,16 @@ use crate::domain::{
     CallOutcome, CallRecord, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview,
     ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId,
     ChatDraft, ChatLabel, ChatSummary, ChatTheme, CommentItem, CommunitySubgroup, CommunitySummary,
-    ConnectionState, ContactInfo, Coordinates, DraftEntry, DraftMention, GroupInfo,
+    ConnectionState, ContactInfo, Coordinates, DraftEntry, DraftMention, ExportOutcome, GroupInfo,
     GroupInvitePreview, GroupJoinRequest, GroupParticipant, IncomingCallAlert, LocationParseError,
-    MediaMeta, MediaStatus, Mention, parse_location_input, MessageId, MessageItem, MessageKind,
+    MediaMeta, MediaStatus, MediaViewCursor, MediaViewFilter, MediaViewSort, Mention,
+    parse_location_input, MessageId, MessageItem, MessageKind,
     MessageReceiptEntry, OwnProfile, PresenceState, PrivacyScope, PrivacySettingKind,
     PrivacySettings, QuotedMessage, ReportedGroupMessageEntry, ScheduledMessageItem,
     ScheduledSendOutcome, SearchHit, SearchMediaFilter, StatusAudience, StatusAudienceChoice,
     StatusAudienceMode, StatusAudienceSync, StatusAuthorGroup, StatusContent, StatusItem,
-    StatusViewerEntry, StickerEntry, TextStatusDuration, UserId, UsernameLookupOutcome,
+    StatusViewerEntry, StickerEntry, StorageChatFiles, StorageFileEntry, StorageMediaRef,
+    StorageOverview, TextStatusDuration, UserId, UsernameLookupOutcome,
 };
 use crate::media::{
     DecodedAnimation, DecodedMedia, GIF_MAX_DIM, GIF_MAX_FRAMES, VIDEO_PREVIEW_FPS,
@@ -81,7 +84,7 @@ pub use channels::{
     ChannelJoinPhase, ChannelMediaDialogState, ChannelPollDialogState,
     ChannelTransferDialogState, ChannelsState,
 };
-pub use chat_list::{ChatListState, NavSection};
+pub use chat_list::ChatListState;
 pub use chat_view::{
     ActiveChat, ActiveChatEvent, AtBottomPhase, ChatState, FarFromBottomPhase, HighlightEvent,
     HighlightPhase, HighlightResult, HighlightWake, PendingJump, PendingJumpEvent, TimelineEvent,
@@ -156,7 +159,8 @@ pub use search::{
 pub use selection::{SelectionEvent, SelectionState, message_selectable};
 pub use session::{PairingPhase, SessionEvent, SessionState};
 pub use settings::{
-    DeleteStarredChoice, SettingsDrawerPhase, SettingsEvent, SettingsTab, SettingsUiState,
+    ClearChatMode, DeleteStarredChoice, SettingsDrawerPhase, SettingsEvent, SettingsTab,
+    SettingsUiState,
 };
 pub use composer_actions::{
     LocationDialogState, LocationLookupPhase, PendingSchedule, ScheduleSendDialogState,
@@ -168,6 +172,11 @@ pub use starred::{
 pub use status::{
     StatusAudienceSyncState, StatusPostDialogState, StatusPostTab, StatusState, StatusViewerEvent,
     StatusViewerPlayback, StatusViewerState, StatusViewersDialogState, ViewerClock,
+};
+pub use media_ops::{
+    CameraDialogPhase, CameraEvent, CameraState, ExportDialogPhase, ExportEvent, ExportState,
+    GLOBAL_MEDIA_PAGE_SIZE, GlobalMediaEvent, GlobalMediaPhase, GlobalMediaState, NavSection,
+    StorageConfirmPhase, StorageDialogPhase, StorageEvent, StorageState,
 };
 pub use toasts::{ToastEntry, ToastState};
 pub use typing::{TypingEvent, TypingPhase, TypingState, TypingStep};
@@ -192,6 +201,9 @@ pub struct AppUiState {
     pub quick_replies: QuickRepliesState,
     pub composer: ComposerState,
     pub calls: CallsState,
+    pub camera: CameraState,
+    pub export: ExportState,
+    pub storage: StorageState,
     pub status: StatusState,
     pub channels: ChannelsState,
     pub communities: CommunitiesState,
@@ -208,6 +220,7 @@ pub struct AppUiState {
     pub starred: StarredState,
     pub label_messages: LabelMessagesPhase,
     pub media: MediaState,
+    pub media_view: GlobalMediaState,
     pub audio: AudioState,
     pub typing: TypingState,
     pub toasts: ToastState,

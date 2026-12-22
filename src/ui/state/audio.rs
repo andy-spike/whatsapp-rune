@@ -159,6 +159,7 @@ pub struct RecordingState {
     pub preview_position_secs: f32,
     pub preview_progress: f32,
     pub action: VoiceRecordingAction,
+    pub view_once: bool,
 }
 
 impl Default for RecordingState {
@@ -171,6 +172,7 @@ impl Default for RecordingState {
             preview_position_secs: 0.0,
             preview_progress: 0.0,
             action: VoiceRecordingAction::None,
+            view_once: false,
         }
     }
 }
@@ -226,6 +228,7 @@ pub enum AudioEvent {
     ClearPendingPlayback,
     RecordingRequestStart,
     RecordingStartFailed,
+    RecordingToggleViewOnce,
     RecordingPauseRequest,
     RecordingResumeRequest,
     RecordingForcePaused(bool),
@@ -407,12 +410,21 @@ impl AudioState {
                 self.recording.preview_position_secs = 0.0;
                 self.recording.preview_progress = 0.0;
                 self.recording.action = VoiceRecordingAction::None;
+                self.recording.view_once = false;
                 Effect::changed(true)
             }
             AudioEvent::RecordingStartFailed => {
                 let changed = self.recording.phase.is_active();
                 self.recording.phase = RecordingPhase::Idle;
+                self.recording.view_once = false;
                 Effect::changed(changed)
+            }
+            AudioEvent::RecordingToggleViewOnce => {
+                if !self.recording.phase.is_active() {
+                    return Effect::none();
+                }
+                self.recording.view_once = !self.recording.view_once;
+                Effect::changed(true)
             }
             AudioEvent::RecordingPauseRequest => {
                 if self.recording.phase != RecordingPhase::Recording {
@@ -451,7 +463,9 @@ impl AudioState {
                     self.recording.phase = RecordingPhase::Recording;
                 }
                 let preview_changed = self.recording.reset_preview();
-                Effect::changed(phase_changed || preview_changed)
+                let view_once_changed = self.recording.view_once;
+                self.recording.view_once = false;
+                Effect::changed(phase_changed || preview_changed || view_once_changed)
             }
             AudioEvent::RecordingEnd(action) => {
                 self.recording.phase = RecordingPhase::Idle;
@@ -472,6 +486,7 @@ impl AudioState {
                 self.recording.preview = PreviewPhase::Stopped;
                 self.recording.preview_position_secs = 0.0;
                 self.recording.preview_progress = 0.0;
+                self.recording.view_once = false;
                 let mut effect = Effect::changed(true);
                 if notify {
                     effect.sides.push(SideEffect::Toast {

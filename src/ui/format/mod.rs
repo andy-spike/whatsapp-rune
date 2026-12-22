@@ -19,7 +19,11 @@ pub use mentions::{
 pub use phone::{format_jid_phone, phone_display};
 pub use render::render_formatted_text;
 pub use time::{
-    format_local_datetime_input, format_scheduled_time,
+    format_local_datetime_input, format_month, format_scheduled_time,
     format_chat_timestamp, format_date_divider, format_duration, format_file_size,
     format_last_seen, format_time, local_day_start, now_ts, parse_date_input, same_local_day,
 };
+
+pub fn pluralize(count: u64, singular: &str, plural: &str) -> String {
+    format!("{count} {}", if count == 1 { singular } else { plural })
+}

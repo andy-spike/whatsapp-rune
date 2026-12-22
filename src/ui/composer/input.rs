@@ -13,9 +13,10 @@ use crate::ui::typo;
 use crate::ui::widgets::icon_disc;
 
 use super::actions::{
-    cancel_banner, handle_composer_paste, note_draft_changed, open_attach_dialog,
-    open_video_note_dialog, submit_and_focus, wrap_composer_selection,
+    cancel_banner, handle_composer_paste, note_draft_changed, open_video_note_dialog,
+    submit_and_focus, wrap_composer_selection,
 };
+use super::files::{open_document_dialog, open_photo_video_dialog};
 use super::mentions::mention_key;
 use super::pickers::composer_picker;
 use super::quick_replies::quick_reply_key;
@@ -73,9 +74,14 @@ fn attach_menu_item(
         .child(text(label).font(typo::UI).color(t.text).grow(1.0))
 }
 
-fn attach_menu(_s: &AppUiState, t: &WhatsAppTheme) -> El {
-    let file_item = el()
-        .key("composer/attach-file")
+fn attach_dialog_item(
+    t: &WhatsAppTheme,
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static rune::Icon,
+    open: fn(&AppUiState, &mut Tx),
+) -> El {
+    el().key(key)
         .w_full()
         .h(34.0)
         .px(8.0)
@@ -83,23 +89,48 @@ fn attach_menu(_s: &AppUiState, t: &WhatsAppTheme) -> El {
         .center_y()
         .radius(6.0)
         .role("button")
-        .label("Attach file")
+        .label(label)
         .focusable(true)
         .press_on_return()
         .cursor(rune::Cursor::Pointer)
         .hover(t.tok.hover)
         .press(t.tok.press)
-        .on_press(|s: &mut AppUiState, tx: &mut Tx| {
+        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
             s.composer_step(ComposerEvent::CloseAttachMenu);
-            open_attach_dialog(s, tx);
+            open(s, tx);
         })
-        .child(icon(&glyphs::FILE, 16.0).color(t.text_secondary))
-        .child(text("Attach file").font(typo::UI).color(t.text).grow(1.0));
+        .child(icon(glyph, 16.0).color(t.text_secondary))
+        .child(text(label).font(typo::UI).color(t.text).grow(1.0))
+}
+
+fn attach_menu(_s: &AppUiState, t: &WhatsAppTheme) -> El {
     col()
         .key("composer/attach-menu-items")
         .w_full()
         .gap(2.0)
-        .child(file_item)
+        .child(attach_dialog_item(
+            t,
+            "composer/attach-photos-videos",
+            "Photos & videos",
+            &glyphs::FILE_IMAGE,
+            open_photo_video_dialog,
+        ))
+        .child(attach_dialog_item(
+            t,
+            "composer/attach-document",
+            "Document",
+            &glyphs::FILE_TEXT,
+            open_document_dialog,
+        ))
+        .child(attach_menu_item(
+            t,
+            "composer/attach-camera",
+            "Camera",
+            &crate::ui::camera::CAMERA_ICON,
+            |s| {
+                s.open_camera_dialog();
+            },
+        ))
         .child(rune::rule(1.0, t.separator))
         .child(attach_menu_item(
             t,

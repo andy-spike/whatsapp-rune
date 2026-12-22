@@ -208,6 +208,7 @@ impl DesktopRuntime {
 
     fn finish_recording(&mut self, s: &mut AppUiState) -> bool {
         self.clear_recording_preview(s);
+        let view_once = s.audio.recording.view_once;
         s.reset_recording_state();
         let action = s.audio.recording.take_action();
         let chat = self.recording_chat.take();
@@ -238,6 +239,7 @@ impl DesktopRuntime {
                             waveform: note.waveform,
                             reply_to,
                             reply_chat,
+                            view_once,
                         });
                     }
                     Err(crate::media::MediaError::TooShort) => {

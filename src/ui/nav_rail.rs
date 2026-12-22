@@ -47,6 +47,12 @@ static ARCHIVED_ICON: Icon = Icon {
     body: r#"<path d="M4 8h16v10.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5V8Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M3.5 4h17v4h-17z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9.5 12h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
 };
 
+static MEDIA_ICON: Icon = Icon {
+    name: "wa-nav-media",
+    view: 24.0,
+    body: r#"<rect x="3.5" y="5" width="17" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="8.5" cy="10" r="1.5" fill="currentColor"/><path d="M4 17l4.5-4.5 3.5 3.5 3-2.7L20 17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>"#,
+};
+
 fn section_key(section: NavSection) -> &'static str {
     match section {
         NavSection::Chats => "chats",
@@ -54,6 +60,7 @@ fn section_key(section: NavSection) -> &'static str {
         NavSection::Status => "status",
         NavSection::Channels => "channels",
         NavSection::Communities => "communities",
+        NavSection::Media => "media",
     }
 }
 
@@ -64,6 +71,7 @@ fn section_icon(section: NavSection) -> &'static Icon {
         NavSection::Status => &STATUS_ICON,
         NavSection::Channels => &CHANNELS_ICON,
         NavSection::Communities => &COMMUNITIES_ICON,
+        NavSection::Media => &MEDIA_ICON,
     }
 }
 
@@ -221,6 +229,16 @@ pub fn nav_rail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>)
                 Some(total_unread).filter(|count| *count > 0),
                 None,
                 |s| s.go_to_chats(),
+            ))
+            .child(rail_button(
+                t,
+                "nav-media",
+                &MEDIA_ICON,
+                "Media",
+                s.chat_list.nav_section == NavSection::Media,
+                None,
+                None,
+                |s| s.open_global_media(),
             ))
             .child(rail_button(
                 t,

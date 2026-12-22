@@ -6,7 +6,9 @@ pub use whatsapp_rune_backend::media::core;
 pub use whatsapp_rune_backend::media::{
     DecodedAnimation, DecodedFrame, DecodedMedia, DecodedVideo, FfmpegVoipVideo, GIF_DEFAULT_DELAY_MS,
     GIF_MAX_DELAY_MS, GIF_MAX_DIM, GIF_MAX_FRAMES, GIF_MIN_DELAY_MS, LatestFrameSlot, MediaError,
-    OutgoingMediaKind, Result, StickerCatalog, VIDEO_POSTER_DIR, VIDEO_PREVIEW_FPS,
+    OutgoingMediaKind, PHOTO_FPS, PHOTO_HEIGHT, PHOTO_WIDTH, PhotoCamera, PhotoCameraError,
+    PhotoSource, Result, StickerCatalog, VIDEO_POSTER_DIR, VIDEO_PREVIEW_FPS,
+    photo_capture_args, photo_source_for_choice,
     VIDEO_PREVIEW_MAX_DIM, VIDEO_PREVIEW_MAX_FPS, VIDEO_PREVIEW_MAX_FRAMES, VIDEO_PREVIEW_MAX_SECS,
     VOIP_FRAME_MILLIS, VOIP_FRAME_SAMPLES, VOIP_SAMPLE_RATE, VideoDecodeJob, VideoDecodeOutcome,
     VideoProbeInfo, VoipAudioError, VoipAudioIo, VoipAudioOpener, VoipAudioSink, VoipAudioSource,

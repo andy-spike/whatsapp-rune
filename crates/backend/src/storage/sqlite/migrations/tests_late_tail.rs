@@ -516,3 +516,51 @@ fn migrate_v30_to_v31_creates_quick_replies_table_with_roundtrip() {
     drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn migrate_v36_to_v37_adds_global_media_indexes_and_queries_work() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-b-v37-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        store
+            .conn()
+            .execute_batch(
+                "DROP INDEX messages_global_media_ts;
+                 DROP INDEX messages_global_media_size;
+                 PRAGMA user_version = 36;",
+            )
+            .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    {
+        let conn = reopened.conn();
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        for name in ["messages_global_media_ts", "messages_global_media_size"] {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+                    [name],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(exists, "missing index {name}");
+        }
+    }
+    let mut item = image("img", "cat");
+    item.timestamp = 42;
+    item.chat_id = c();
+    reopened.upsert_chat(&chat("c", 42)).unwrap();
+    reopened.upsert_message(&item).unwrap();
+    let page = reopened
+        .list_global_media(MediaViewFilter::All, MediaViewSort::Newest, None, 10)
+        .unwrap();
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(page.messages[0].id, m("img"));
+    drop(reopened);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

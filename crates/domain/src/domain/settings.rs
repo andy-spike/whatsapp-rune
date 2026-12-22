@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::ids::UserId;
+use super::media::MediaStatus;
 use super::messages::MessageKind;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +341,14 @@ impl AppSettings {
 
     pub fn should_auto_download(&self, kind: &MessageKind) -> bool {
         if !self.auto_download_images {
+            return false;
+        }
+        if kind.media().is_some_and(|media| {
+            matches!(
+                media.status,
+                MediaStatus::Deleted | MediaStatus::DeletedPermanently
+            )
+        }) {
             return false;
         }
         match kind {

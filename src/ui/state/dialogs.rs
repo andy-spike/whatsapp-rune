@@ -16,10 +16,19 @@ pub struct ContextMenuState {
 }
 
 pub struct ForwardDialogState {
-    pub from_chat: ChatId,
-    pub message_ids: Vec<MessageId>,
+    pub sources: Vec<(ChatId, Vec<MessageId>)>,
     pub query: TextEdit,
     pub selected: HashSet<ChatId>,
+}
+
+impl ForwardDialogState {
+    pub fn rebind_chat(&mut self, from: &ChatId, into: &ChatId) {
+        for (chat, _) in &mut self.sources {
+            if chat == from {
+                *chat = into.clone();
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -109,11 +118,21 @@ impl AppUiState {
             || self.labels.message_labels_dialog.is_some()
             || self.labels.passcode_dialog.is_some()
             || self.settings_ui.is_open()
+            || self.camera.is_open()
+            || self.export.is_open()
+            || self.storage.is_open()
+            || self.storage.is_confirming()
             || self.settings_ui.privacy_exceptions_dialog.is_some()
             || self.profile.panel.is_open()
             || self.contacts.new_chat_phase.is_open()
             || self.starred.is_open()
             || self.media.gallery.is_open()
+            || self.media_view.confirm_delete.is_open()
+            || self
+                .media
+                .gallery
+                .state()
+                .is_some_and(|gallery| gallery.confirm_delete.is_open())
             || self.contacts.security_code.is_some()
             || self.contacts.confirm_block_user.is_some()
             || self.dialogs.report_dialog.is_some()

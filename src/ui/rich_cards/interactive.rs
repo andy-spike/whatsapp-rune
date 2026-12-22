@@ -55,12 +55,23 @@ pub(super) fn media_download_button(msg: &MessageItem, t: &WhatsAppTheme, media:
                     .color(t.text_secondary),
             );
     }
+    if media.status == MediaStatus::DeletedPermanently {
+        return row()
+            .gap(6.0)
+            .center_y()
+            .child(
+                text("Media deleted")
+                    .font(typo::CAPTION)
+                    .color(t.text_secondary),
+            );
+    }
     let (label, glyph) = match media.status {
         MediaStatus::Failed(_) => ("Tap to retry", &crate::ui::format::RETRY_ICON),
         MediaStatus::Unavailable => (
             "Unavailable · View on phone",
             &crate::ui::format::RETRY_ICON,
         ),
+        MediaStatus::Deleted => ("Download again", &crate::ui::format::DOWNLOAD_ICON),
         _ => ("Download", &crate::ui::format::DOWNLOAD_ICON),
     };
     let chat = msg.chat_id.clone();
@@ -236,6 +247,8 @@ fn document_header(
                         MediaStatus::Downloading(_) => "Downloading…".to_owned(),
                         MediaStatus::Failed(_) => "Tap to retry".to_owned(),
                         MediaStatus::Unavailable => "Unavailable".to_owned(),
+                        MediaStatus::Deleted => "Download again".to_owned(),
+                        MediaStatus::DeletedPermanently => "Media deleted".to_owned(),
                         MediaStatus::NotDownloaded => "Document".to_owned(),
                     })
                     .font(typo::META)
@@ -255,13 +268,19 @@ fn document_header(
         } else {
             let chat = msg.chat_id.clone();
             let message_id = msg.id.clone();
-            chip = chip
-                .role("button")
-                .label(format!("Download {file_name}"))
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut AppUiState| {
-                    s.request_media_download(chat.clone(), message_id.clone());
-                });
+            if media.status != MediaStatus::DeletedPermanently {
+                chip = chip
+                    .role("button")
+                    .label(if media.status == MediaStatus::Deleted {
+                        format!("Download again {file_name}")
+                    } else {
+                        format!("Download {file_name}")
+                    })
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut AppUiState| {
+                        s.request_media_download(chat.clone(), message_id.clone());
+                    });
+            }
         }
     }
     Some(chip)

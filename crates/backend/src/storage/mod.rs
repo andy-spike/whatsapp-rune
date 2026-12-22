@@ -11,9 +11,9 @@ use sha2::{Digest, Sha256};
 use crate::domain::{
     AppSettings, CallRecord, ChatDraft, ChatFilter, ChatId, ChatLabel, ChatPin, ChatSummary,
     ChatNotify, ChatTheme, ChatThemeEntry, ContactInfo, DraftEntry, GroupInfo, MediaStatus,
-    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, QuickReply, Reaction,
-    ReceiptState, ScheduledMessageItem, ScheduledState, SearchHit, SearchMediaFilter,
-    StatusItem, StatusViewerEntry, UserId,
+    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, MediaViewCursor, MediaViewFilter,
+    MediaViewPage, MediaViewSort, QuickReply, Reaction, ReceiptState, ScheduledMessageItem,
+    ScheduledState, SearchHit, SearchMediaFilter, StatusItem, StatusViewerEntry, UserId,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -468,6 +468,50 @@ pub trait ChatStore: Send + Sync {
         Ok(Vec::new())
     }
     fn list_chat_gallery(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>>;
+    fn list_global_media(
+        &self,
+        filter: MediaViewFilter,
+        sort: MediaViewSort,
+        before: Option<&MediaViewCursor>,
+        limit: usize,
+    ) -> Result<MediaViewPage> {
+        let _ = (filter, sort, before, limit);
+        Ok(MediaViewPage::default())
+    }
+    fn stream_export_messages(
+        &self,
+        chat: &ChatId,
+        now: i64,
+        visitor: &mut dyn FnMut(MessageItem) -> Result<bool>,
+    ) -> Result<()> {
+        let _ = (chat, now, visitor);
+        Ok(())
+    }
+    fn count_export_messages(&self, chat: &ChatId, now: i64) -> Result<u64> {
+        let _ = (chat, now);
+        Ok(0)
+    }
+    fn count_export_excluded(&self, chat: &ChatId) -> Result<u64> {
+        let _ = chat;
+        Ok(0)
+    }
+    fn media_references(
+        &self,
+        chat: Option<&ChatId>,
+        now: i64,
+    ) -> Result<Vec<crate::domain::MediaReference>> {
+        let _ = (chat, now);
+        Ok(Vec::new())
+    }
+    fn clear_media_for_paths(
+        &self,
+        chat: &ChatId,
+        paths: &[PathBuf],
+        now: i64,
+    ) -> Result<crate::domain::ClearedMedia> {
+        let _ = (chat, paths, now);
+        Ok(crate::domain::ClearedMedia::default())
+    }
     fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>>;
 
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()>;

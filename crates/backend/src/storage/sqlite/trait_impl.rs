@@ -402,6 +402,44 @@ impl ChatStore for SqliteChatStore {
     fn list_chat_gallery(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>> {
         super::message_state::list_chat_gallery(self, chat, limit)
     }
+    fn list_global_media(
+        &self,
+        filter: crate::domain::MediaViewFilter,
+        sort: crate::domain::MediaViewSort,
+        before: Option<&crate::domain::MediaViewCursor>,
+        limit: usize,
+    ) -> Result<crate::domain::MediaViewPage> {
+        super::media_view::list_global_media(self, filter, sort, before, limit)
+    }
+    fn stream_export_messages(
+        &self,
+        chat: &ChatId,
+        now: i64,
+        visitor: &mut dyn FnMut(MessageItem) -> Result<bool>,
+    ) -> Result<()> {
+        super::export::stream_export_messages(self, chat, now, visitor)
+    }
+    fn count_export_messages(&self, chat: &ChatId, now: i64) -> Result<u64> {
+        super::export::count_export_messages(self, chat, now)
+    }
+    fn count_export_excluded(&self, chat: &ChatId) -> Result<u64> {
+        super::export::count_export_excluded(self, chat)
+    }
+    fn media_references(
+        &self,
+        chat: Option<&ChatId>,
+        now: i64,
+    ) -> Result<Vec<crate::domain::MediaReference>> {
+        super::storage::media_references(self, chat, now)
+    }
+    fn clear_media_for_paths(
+        &self,
+        chat: &ChatId,
+        paths: &[PathBuf],
+        now: i64,
+    ) -> Result<crate::domain::ClearedMedia> {
+        super::storage::clear_media_for_paths(self, chat, paths, now)
+    }
     fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>> {
         super::message_state::find_message_on_or_after(self, chat, timestamp)
     }

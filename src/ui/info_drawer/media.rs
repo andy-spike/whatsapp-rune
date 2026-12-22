@@ -330,15 +330,39 @@ pub(super) fn media_tile(s: &AppUiState, t: &WhatsAppTheme, msg: &MessageItem, s
                     s.open_lightbox(state);
                 }
             });
+    } else if msg
+        .kind
+        .media()
+        .is_some_and(|media| media.status == MediaStatus::DeletedPermanently)
+    {
+        tile = tile.child(
+            el().absolute((size - 76.0) / 2.0, (size - 18.0) / 2.0)
+                .h(18.0)
+                .px(6.0)
+                .center()
+                .radius(9.0)
+                .fill(t.tok.card)
+                .child(
+                    text("Media deleted")
+                        .font(typo::META)
+                        .color(t.text_secondary),
+                ),
+        );
     } else {
         let chat = msg.chat_id.clone();
         let message_id = msg.id.clone();
+        let deleted = msg
+            .kind
+            .media()
+            .is_some_and(|media| media.status == MediaStatus::Deleted);
         tile = tile
             .role("button")
-            .label(if video {
-                "Download video"
+            .label(if deleted {
+                "Download again".to_owned()
+            } else if video {
+                "Download video".to_owned()
             } else {
-                "Download photo"
+                "Download photo".to_owned()
             })
             .focusable(true)
             .press_on_return()
@@ -394,12 +418,30 @@ pub(super) fn doc_row(t: &WhatsAppTheme, msg: &MessageItem) -> El {
             .cursor(Cursor::Pointer)
             .hover(t.tok.hover)
             .on_press(move |s: &mut AppUiState| open_external(s, &path));
+    } else if msg
+        .kind
+        .media()
+        .is_some_and(|media| media.status == MediaStatus::DeletedPermanently)
+    {
+        line = line.child(
+            text("Media deleted")
+                .font(typo::META)
+                .color(t.text_secondary),
+        );
     } else {
         let chat = msg.chat_id.clone();
         let message_id = msg.id.clone();
+        let deleted = msg
+            .kind
+            .media()
+            .is_some_and(|media| media.status == MediaStatus::Deleted);
         line = line
             .role("button")
-            .label(format!("Download {file_name}"))
+            .label(if deleted {
+                format!("Download again {file_name}")
+            } else {
+                format!("Download {file_name}")
+            })
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)

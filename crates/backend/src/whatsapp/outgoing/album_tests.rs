@@ -460,6 +460,56 @@ async fn album_restart_mid_upload_keeps_rows_and_retry_sends_normal() {
     let _ = std::fs::remove_dir_all(&env.dir);
 }
 
+#[tokio::test]
+async fn view_once_voice_notes_are_staged_and_plain_audio_is_not() {
+    let env = env("view-once-voice");
+    let path = env.dir.join("voice.ogg");
+    std::fs::write(&path, b"OggS-invented-voice-note").unwrap();
+    let voice = stage_attachment(
+        &env.core,
+        Attachment {
+            chat: env.chat.clone(),
+            path: path.clone(),
+            kind: OutgoingMediaKind::Audio,
+            caption: None,
+            reply_to: None,
+            reply_chat: None,
+            voice: Some((4, vec![10, 20, 30])),
+            view_once: true,
+            hd: false,
+            gif_playback: false,
+            video_note: false,
+        },
+    )
+    .await
+    .expect("voice note staged");
+    assert!(voice.view_once);
+    assert!(matches!(
+        voice.kind,
+        MessageKind::Audio { ptt: true, .. }
+    ));
+    let audio = stage_attachment(
+        &env.core,
+        Attachment {
+            chat: env.chat.clone(),
+            path,
+            kind: OutgoingMediaKind::Audio,
+            caption: None,
+            reply_to: None,
+            reply_chat: None,
+            voice: None,
+            view_once: true,
+            hd: false,
+            gif_playback: false,
+            video_note: false,
+        },
+    )
+    .await
+    .expect("audio staged");
+    assert!(!audio.view_once);
+    let _ = std::fs::remove_dir_all(&env.dir);
+}
+
 #[test]
 fn outgoing_ptv_uses_ptv_message_field() {
     let kind = build_attachment_kind(

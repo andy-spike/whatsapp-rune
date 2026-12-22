@@ -95,6 +95,14 @@ pub enum MediaStatus {
     Ready,
     Failed(String),
     Unavailable,
+    Deleted,
+    DeletedPermanently,
+}
+
+impl MediaStatus {
+    pub fn is_deleted(self) -> bool {
+        matches!(self, Self::Deleted | Self::DeletedPermanently)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,7 +128,10 @@ pub fn transition_media_download(
 ) -> (MediaStatus, Vec<MediaDownloadEffect>) {
     match (status, event) {
         (
-            MediaStatus::NotDownloaded | MediaStatus::Failed(_) | MediaStatus::Unavailable,
+            MediaStatus::NotDownloaded
+            | MediaStatus::Failed(_)
+            | MediaStatus::Unavailable
+            | MediaStatus::Deleted,
             MediaDownloadEvent::Begin,
         ) => (
             MediaStatus::Downloading(0.0),

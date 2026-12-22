@@ -608,3 +608,21 @@ pub(super) fn migrate_v35_to_v36_scheduled_state(tx: &Transaction<'_>) -> Result
     }
     Ok(())
 }
+
+pub(super) fn migrate_v36_to_v37_global_media_indexes(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_global_media_ts
+             ON messages (timestamp DESC, id DESC, chat_id DESC)
+             WHERE deleted = 0 AND view_once = 0
+               AND (kind_json LIKE '{\"Image\"%' OR kind_json LIKE '{\"Video\"%'
+                    OR kind_json LIKE '{\"Document\"%' OR link_preview_json IS NOT NULL
+                    OR kind_json LIKE '%http%');
+         CREATE INDEX IF NOT EXISTS messages_global_media_size
+             ON messages ((COALESCE(CAST(json_extract(kind_json, '$.Image.media.size_bytes') AS INTEGER), CAST(json_extract(kind_json, '$.Video.media.size_bytes') AS INTEGER), CAST(json_extract(kind_json, '$.Document.media.size_bytes') AS INTEGER), 0)) DESC, timestamp DESC, id DESC, chat_id DESC)
+             WHERE deleted = 0 AND view_once = 0
+               AND (kind_json LIKE '{\"Image\"%' OR kind_json LIKE '{\"Video\"%'
+                    OR kind_json LIKE '{\"Document\"%' OR link_preview_json IS NOT NULL
+                    OR kind_json LIKE '%http%');",
+    )?;
+    Ok(())
+}

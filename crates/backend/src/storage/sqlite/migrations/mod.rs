@@ -65,6 +65,7 @@ pub(super) enum MigrationStep {
     ChatThemes,
     ScheduledMessages,
     ScheduledStateColumn,
+    GlobalMediaIndexes,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -103,6 +104,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::ChatThemes,
     MigrationStep::ScheduledMessages,
     MigrationStep::ScheduledStateColumn,
+    MigrationStep::GlobalMediaIndexes,
 ];
 
 impl MigrationStep {
@@ -143,6 +145,7 @@ impl MigrationStep {
             Self::ChatThemes => 34,
             Self::ScheduledMessages => 35,
             Self::ScheduledStateColumn => 36,
+            Self::GlobalMediaIndexes => 37,
         }
     }
 
@@ -185,6 +188,7 @@ impl MigrationStep {
             Self::ChatThemes => steps_late::migrate_v33_to_v34_chat_themes(tx),
             Self::ScheduledMessages => steps_late::migrate_v34_to_v35_scheduled_messages(tx),
             Self::ScheduledStateColumn => steps_late::migrate_v35_to_v36_scheduled_state(tx),
+            Self::GlobalMediaIndexes => steps_late::migrate_v36_to_v37_global_media_indexes(tx),
         }
     }
 }

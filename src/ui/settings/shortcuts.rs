@@ -1,20 +1,13 @@
 use super::*;
 
-const SHORTCUTS: [(&str, &str); 7] = [
-    ("Ctrl+K", "Quick Switcher"),
-    ("Ctrl+N", "New chat"),
-    ("Ctrl+F", "Search in chat"),
-    ("Ctrl+B / I / Shift+X / E", "Format text"),
-    ("Esc", "Close overlay or exit multi-select"),
-    ("← / →", "Browse the Lightbox gallery"),
-    ("Enter / Shift+Enter", "Send message or insert a new line"),
-];
+use crate::ui::shortcuts::SHORTCUTS;
 
 pub(super) fn shortcuts(t: &WhatsAppTheme) -> El {
     let rows = SHORTCUTS
         .iter()
         .enumerate()
-        .map(|(index, (keys, label))| {
+        .map(|(index, entry)| {
+            let (keys, label) = (entry.keys, entry.label);
             row()
                 .key(format!("shortcut-{index}"))
                 .w_full()

@@ -5,6 +5,7 @@ mod communities;
 mod interactive;
 mod interactive_states;
 mod scenes;
+mod shortcuts;
 mod spell_check;
 mod track_d;
 mod workspace;
@@ -16,6 +17,7 @@ use communities::*;
 use interactive::*;
 use interactive_states::*;
 use scenes::*;
+use shortcuts::*;
 use spell_check::*;
 use track_d::*;
 
@@ -205,6 +207,8 @@ pub const SCENES: &[Scene] = &[
     ("spell-check-settings-light", spell_check_settings_light),
     ("spell-check-composer-dark", spell_check_composer_dark),
     ("spell-check-composer-light", spell_check_composer_light),
+    ("shortcuts-settings-dark", shortcuts_settings_dark),
+    ("shortcuts-settings-light", shortcuts_settings_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

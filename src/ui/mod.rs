@@ -23,6 +23,7 @@ pub mod profile;
 pub mod rich_cards;
 pub mod root;
 pub mod search;
+pub mod shortcuts;
 pub mod settings;
 pub mod sidebar;
 pub mod starred;

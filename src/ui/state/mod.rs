@@ -106,8 +106,9 @@ pub use groups::{
     AddParticipantsDialogState, CreateGroupDialogState, GroupsState, JoinGroupDialogState,
 };
 pub use interactive::{
-    InteractiveEvent, InteractiveModal, InteractiveUiState, ListPickerState, OrderDialogPhase,
-    OrderDialogState, ProductDialogState,
+    CardAnswerEvent, CardAnswerOutcome, CardAnswerPhase, CardKey, InteractiveEvent,
+    InteractiveModal, InteractiveUiState, ListPickerState, OrderDialogPhase, OrderDialogState,
+    ProductDialogState,
 };
 pub use labels::{
     ChatLabelsDialogState, LabelEditorTarget, LabelsState, LockAccessEvent, LockAccessPhase,

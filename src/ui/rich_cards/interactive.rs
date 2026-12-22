@@ -3,6 +3,7 @@ use crate::domain::{
     InteractiveAction, InteractiveCard, InteractiveHeader, MediaMeta, MediaStatus, MessageKind,
     safe_http_url, url_host,
 };
+use crate::ui::state::{CardAnswerPhase, InteractiveEvent};
 use rune::SurfaceFit;
 use rune_kit::Spinner;
 
@@ -270,7 +271,7 @@ fn action_icon(action: &InteractiveAction) -> Option<&'static Icon> {
     match action {
         InteractiveAction::OpenUrl { .. } => Some(&crate::ui::media::OPEN_EXTERNAL_ICON),
         InteractiveAction::CopyCode { .. } => Some(&glyphs::COPY),
-        InteractiveAction::CallPhone { .. } => Some(&glyphs::INFO),
+        InteractiveAction::CallPhone { .. } => Some(&crate::ui::active_call::VOICE_CALL_ICON),
         InteractiveAction::SelectFromList { .. } => Some(&glyphs::CHEVRON_RIGHT),
         InteractiveAction::QuickReply { .. } => Some(&glyphs::ARROW_RIGHT),
         InteractiveAction::Unsupported { .. } => None,
@@ -294,27 +295,56 @@ fn action_detail(action: &InteractiveAction) -> Option<String> {
     }
 }
 
+fn action_label(action: &InteractiveAction) -> String {
+    match action {
+        InteractiveAction::CallPhone { .. } => "Copy number".to_owned(),
+        _ => action.label().to_owned(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn action_row(
     msg: &MessageItem,
     card_index: usize,
     action_index: usize,
     action: &InteractiveAction,
+    answer: &CardAnswerPhase,
     t: &WhatsAppTheme,
 ) -> El {
     let key = format!("iaction/{}/{}/{}", msg.id, card_index, action_index);
-    let clickable = action.is_clickable();
+    let is_reply = matches!(
+        action,
+        InteractiveAction::QuickReply { .. } | InteractiveAction::SelectFromList { .. }
+    );
+    let locked = is_reply && answer.is_locked();
+    let chosen = is_reply && answer.action_index() == Some(action_index);
+    let sending = chosen && answer.is_sending();
+    let callable = match action {
+        InteractiveAction::CallPhone { phone, .. } => !phone.trim().is_empty(),
+        _ => true,
+    };
+    let clickable = action.is_clickable() && !locked && callable;
+    let accent = clickable || chosen;
+    let label = action_label(action);
     let mut detail = action_detail(action);
     if matches!(action, InteractiveAction::OpenUrl { .. }) && detail.as_deref() == Some("") {
         detail = None;
     }
+    if chosen && sending {
+        detail = Some(match detail.filter(|text| !text.trim().is_empty()) {
+            Some(detail) => format!("{detail} · Sending…"),
+            None => "Sending…".to_owned(),
+        });
+    } else if chosen && matches!(answer, CardAnswerPhase::Answered { .. }) {
+        detail = Some(match detail.filter(|text| !text.trim().is_empty()) {
+            Some(detail) => format!("{detail} · Answered"),
+            None => "Answered".to_owned(),
+        });
+    }
     let mut body = col().grow(1.0).shrink().min_w(0.0).gap(1.0).child(
-        text(action.label().to_owned())
+        text(label.clone())
             .font(typo::UI_STRONG)
-            .color(if clickable {
-                t.accent_ink
-            } else {
-                t.text_secondary
-            })
+            .color(if accent { t.accent_ink } else { t.text_secondary })
             .wrap(),
     );
     if let Some(detail) = detail.filter(|detail| !detail.trim().is_empty()) {
@@ -333,45 +363,55 @@ fn action_row(
         .px(10.0)
         .py(8.0)
         .radius(8.0)
-        .fill(if clickable {
+        .fill(if accent {
             t.accent.alpha(if t.dark { 0.10 } else { 0.06 })
         } else {
             t.text.alpha(if t.dark { 0.05 } else { 0.035 })
         })
         .border(
             1.0,
-            if clickable {
+            if accent {
                 t.accent.alpha(0.55)
             } else {
                 t.separator
             },
         )
         .child(body);
-    if let Some(glyph) = action_icon(action).filter(|_| clickable) {
+    if sending {
+        row_el = row_el.child(
+            Spinner::new()
+                .size(14.0)
+                .color(t.text_secondary)
+                .build(&t.kit),
+        );
+    } else if chosen && matches!(answer, CardAnswerPhase::Answered { .. }) {
+        row_el = row_el.child(icon(&glyphs::CHECK_SMALL, 15.0).color(t.accent));
+    } else if let Some(glyph) = action_icon(action).filter(|_| clickable) {
         row_el = row_el.child(icon(glyph, 15.0).color(t.accent));
     }
     if !clickable {
-        return row_el.role("text").label(action.label().to_owned());
+        return row_el.role("text").label(label);
     }
     row_el = row_el
         .role("button")
-        .label(action.label().to_owned())
+        .label(label)
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
         .hover(t.tok.hover)
         .press(t.tok.press);
     match action {
-        InteractiveAction::QuickReply { .. } => {
+        InteractiveAction::QuickReply { label, .. } => {
             let chat = msg.chat_id.clone();
             let message_id = msg.id.clone();
+            let label = label.clone();
             row_el = row_el.on_press(move |s: &mut AppUiState| {
-                s.dispatch(UiCommand::RespondInteractive {
+                s.interactive_step(InteractiveEvent::ClickQuickReply {
                     chat: chat.clone(),
                     message_id: message_id.clone(),
                     card_index,
                     action_index,
-                    row_id: None,
+                    label: label.clone(),
                 });
             })
         }
@@ -384,21 +424,11 @@ fn action_row(
             })
         }
         InteractiveAction::CallPhone { phone, .. } => {
-            let dialable: String = phone
-                .chars()
-                .filter(|ch| ch.is_ascii_digit() || *ch == '+')
-                .collect();
-            let digits = dialable.chars().filter(char::is_ascii_digit).count();
-            if (7..=15).contains(&digits) {
-                row_el = row_el.on_press(move |_s: &mut AppUiState| {
-                    let target = format!("tel:{dialable}");
-                    let _ = std::thread::Builder::new()
-                        .name("open-dialer".into())
-                        .spawn(move || {
-                            let _ = open::that_detached(target);
-                        });
-                })
-            }
+            let phone = phone.trim().to_owned();
+            row_el = row_el.on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+                tx.copy(phone.clone());
+                s.push_toast("Number copied", false);
+            })
         }
         InteractiveAction::CopyCode { code, .. } => {
             let code = code.clone();
@@ -439,6 +469,9 @@ fn card_tile(
     scale: f32,
     width: f32,
 ) -> El {
+    let answer = s
+        .interactive
+        .card_answer(&msg.chat_id, &msg.id, card_index);
     let mut tile = col()
         .key(format!("icard/{}/{}", msg.id, card_index))
         .w_full()
@@ -483,10 +516,35 @@ fn card_tile(
                 .w_full(),
         );
     }
+    if answer.is_failed() {
+        tile = tile.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(icon(&glyphs::WARNING, 13.0).color(t.danger))
+                .child(
+                    text("Couldn't send. Tap an option to try again.")
+                        .font(typo::CAPTION)
+                        .color(t.text_secondary)
+                        .wrap()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                ),
+        );
+    }
     if !card.actions.is_empty() {
         let mut actions = col().w_full().gap(6.0).pt(2.0);
         for (action_index, action) in card.actions.iter().enumerate() {
-            actions = actions.child(action_row(msg, card_index, action_index, action, t));
+            actions = actions.child(action_row(
+                msg,
+                card_index,
+                action_index,
+                action,
+                &answer,
+                t,
+            ));
         }
         tile = tile.child(actions);
     }

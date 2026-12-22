@@ -223,6 +223,7 @@ impl AppUiState {
                 message_ids,
                 receipt,
             } => {
+                let card_changed = self.card_receipt_changed(&chat, &message_ids, receipt);
                 let mut any_changed = false;
                 if let Some(list) = self.chat.messages.get_mut(&chat) {
                     for msg in list.iter_mut() {
@@ -235,7 +236,7 @@ impl AppUiState {
                         }
                     }
                 }
-                any_changed && self.chat.active_chat.id() == Some(&chat)
+                card_changed || (any_changed && self.chat.active_chat.id() == Some(&chat))
             }
             BackendEvent::MediaUpdated {
                 chat,
@@ -769,7 +770,8 @@ impl AppUiState {
                 self.push_toast(message, is_error);
                 true
             }
-            BackendEvent::Error { chat: _, message } => {
+            BackendEvent::Error { chat, message } => {
+                self.fail_unacknowledged_card_answers(chat.as_ref());
                 self.push_toast(sanitize_ui_error(message), true);
                 true
             }

@@ -1,5 +1,5 @@
 use crate::storage::{ChatStore, SqliteChatStore};
-use crate::whatsapp::core::{Core, new_message_id};
+use crate::whatsapp::core::Core;
 use crate::whatsapp::jid;
 
 use super::*;
@@ -288,34 +288,33 @@ fn template_response_without_carousel_leaves_card_index_unset() {
 }
 
 #[test]
-fn native_flow_response_sets_body_native_name_params_and_version() {
-    let fx = fixture(vec![quick_action(
-        crate::domain::InteractiveSource::NativeFlow { version: 3 },
-        "usual-1",
-        "Reorder usual",
-        Some("{\"id\":\"usual-1\"}"),
-    )]);
+fn native_flow_quick_reply_sends_template_button_reply() {
+    let fx = fixture(vec![crate::domain::InteractiveCard {
+        header: crate::domain::InteractiveHeader::Text("Choose".into()),
+        body: Some("Pick one".into()),
+        footer: None,
+        actions: vec![crate::domain::InteractiveAction::QuickReply {
+            id: "usual-1".into(),
+            label: "Reorder usual".into(),
+            params_json: Some("{\"id\":\"usual-1\"}".into()),
+            index: None,
+        }],
+        source: crate::domain::InteractiveSource::NativeFlow { version: 3 },
+    }]);
     let delivery = respond(&fx.core, &fx.chat, &fx.original, 0, 0, None).unwrap();
+    assert!(!delivery.message.interactive_response_message.is_set());
     let response = delivery
         .message
-        .interactive_response_message
+        .template_button_reply_message
         .as_option()
         .unwrap();
-    let body = response.body.as_option().unwrap();
-    assert_eq!(body.text.as_deref(), Some("Reorder usual"));
+    assert_eq!(response.selected_id.as_deref(), Some("usual-1"));
     assert_eq!(
-        body.format,
-        Some(wa::message::interactive_response_message::body::Format::DEFAULT)
+        response.selected_display_text.as_deref(),
+        Some("Reorder usual")
     );
-    let native = match response.interactive_response_message.as_ref().unwrap() {
-        wa::message::interactive_response_message::InteractiveResponseMessage::NativeFlowResponseMessage(
-            native,
-        ) => native,
-        other => panic!("unexpected native flow response {other:?}"),
-    };
-    assert_eq!(native.name.as_deref(), Some("usual-1"));
-    assert_eq!(native.params_json.as_deref(), Some("{\"id\":\"usual-1\"}"));
-    assert_eq!(native.version, Some(3));
+    assert_eq!(response.selected_index, Some(0));
+    assert_eq!(response.selected_carousel_card_index, None);
     assert_eq!(
         response
             .context_info
@@ -323,6 +322,161 @@ fn native_flow_response_sets_body_native_name_params_and_version() {
             .and_then(|c| c.stanza_id.as_deref()),
         Some(fx.original.as_str())
     );
+    let stored = fx
+        .store
+        .get_message(&fx.chat, &delivery.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.kind, MessageKind::Text("Reorder usual".into()));
+    assert!(stored.reply_to.is_some());
+}
+
+#[test]
+fn native_flow_carousel_quick_reply_sets_card_and_button_index() {
+    let card = |label: &str| crate::domain::InteractiveCard {
+        header: crate::domain::InteractiveHeader::Text("Card".into()),
+        body: Some("Body".into()),
+        footer: None,
+        actions: vec![
+            crate::domain::InteractiveAction::QuickReply {
+                id: "first".into(),
+                label: "First".into(),
+                params_json: None,
+                index: None,
+            },
+            crate::domain::InteractiveAction::QuickReply {
+                id: label.into(),
+                label: "Second".into(),
+                params_json: None,
+                index: None,
+            },
+        ],
+        source: crate::domain::InteractiveSource::NativeFlow { version: 1 },
+    };
+    let fx = fixture(vec![card("a"), card("b")]);
+    let delivery = respond(&fx.core, &fx.chat, &fx.original, 1, 1, None).unwrap();
+    let response = delivery
+        .message
+        .template_button_reply_message
+        .as_option()
+        .unwrap();
+    assert_eq!(response.selected_id.as_deref(), Some("b"));
+    assert_eq!(response.selected_index, Some(1));
+    assert_eq!(response.selected_carousel_card_index, Some(1));
+}
+
+#[test]
+fn native_flow_single_select_sends_menu_options_response() {
+    let fx = fixture(vec![crate::domain::InteractiveCard {
+        header: crate::domain::InteractiveHeader::Text("Menu".into()),
+        body: Some("Pick".into()),
+        footer: None,
+        actions: vec![crate::domain::InteractiveAction::SelectFromList {
+            label: "View menu".into(),
+            sections: vec![crate::domain::InteractiveListSection {
+                title: Some("Drinks".into()),
+                rows: vec![
+                    crate::domain::InteractiveListRow {
+                        id: "oat-latte".into(),
+                        title: "Oat latte".into(),
+                        description: Some("Oat milk".into()),
+                    },
+                    crate::domain::InteractiveListRow {
+                        id: "water".into(),
+                        title: "Water".into(),
+                        description: None,
+                    },
+                ],
+            }],
+        }],
+        source: crate::domain::InteractiveSource::NativeFlow { version: 2 },
+    }]);
+    let delivery = respond(&fx.core, &fx.chat, &fx.original, 0, 0, Some("oat-latte")).unwrap();
+    assert!(!delivery.message.list_response_message.is_set());
+    let response = delivery
+        .message
+        .interactive_response_message
+        .as_option()
+        .unwrap();
+    let body = response.body.as_option().unwrap();
+    assert_eq!(body.text.as_deref(), Some("Oat latte"));
+    assert_eq!(body.format, None);
+    let native = match response.interactive_response_message.as_ref().unwrap() {
+        wa::message::interactive_response_message::InteractiveResponseMessage::NativeFlowResponseMessage(
+            native,
+        ) => native,
+        other => panic!("unexpected native flow response {other:?}"),
+    };
+    assert_eq!(native.name.as_deref(), Some("menu_options"));
+    assert_eq!(native.version, None);
+    let params: serde_json::Value =
+        serde_json::from_str(native.params_json.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        params,
+        serde_json::json!({"id": "oat-latte", "description": "Oat milk"})
+    );
+    assert_eq!(
+        response
+            .context_info
+            .as_option()
+            .and_then(|c| c.stanza_id.as_deref()),
+        Some(fx.original.as_str())
+    );
+    let stored = fx
+        .store
+        .get_message(&fx.chat, &delivery.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.kind, MessageKind::Text("Oat latte".into()));
+
+    let second = respond(&fx.core, &fx.chat, &fx.original, 0, 0, Some("water"));
+    assert!(second.is_none());
+    fx.core.finish_interactive_response(&delivery.id, true);
+    let delivery = respond(&fx.core, &fx.chat, &fx.original, 0, 0, Some("water")).unwrap();
+    let native = delivery
+        .message
+        .interactive_response_message
+        .as_option()
+        .and_then(|response| response.interactive_response_message.as_ref())
+        .and_then(|inner| match inner {
+            wa::message::interactive_response_message::InteractiveResponseMessage::NativeFlowResponseMessage(
+                native,
+            ) => Some(native.as_ref()),
+            _ => None,
+        })
+        .unwrap();
+    let params: serde_json::Value =
+        serde_json::from_str(native.params_json.as_deref().unwrap()).unwrap();
+    assert_eq!(params, serde_json::json!({"id": "water", "description": ""}));
+}
+
+#[test]
+fn native_flow_single_select_rejects_params_over_abprop_limit() {
+    let fx = fixture(vec![crate::domain::InteractiveCard {
+        header: crate::domain::InteractiveHeader::Text("Menu".into()),
+        body: None,
+        footer: None,
+        actions: vec![crate::domain::InteractiveAction::SelectFromList {
+            label: "View menu".into(),
+            sections: vec![crate::domain::InteractiveListSection {
+                title: None,
+                rows: vec![crate::domain::InteractiveListRow {
+                    id: "huge".into(),
+                    title: "Huge".into(),
+                    description: Some("x".repeat(262_144)),
+                }],
+            }],
+        }],
+        source: crate::domain::InteractiveSource::NativeFlow { version: 1 },
+    }]);
+    let _ = fx.events();
+    assert!(respond(&fx.core, &fx.chat, &fx.original, 0, 0, Some("huge")).is_none());
+    let events = fx.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("too large")
+    )));
+    assert_eq!(fx.store.list_messages(&fx.chat, None, 50).unwrap().len(), 1);
 }
 
 #[test]
@@ -378,10 +532,41 @@ async fn offline_delivery_marks_interactive_response_failed_with_friendly_error(
         BackendEvent::Error { message, .. } if message.contains("offline")
     )));
     assert!(fx.core.get_message(&fx.chat, &sent_id).is_some());
+    let retry = respond(&fx.core, &fx.chat, &fx.original, 0, 0, None).unwrap();
+    assert_ne!(retry.id, sent_id);
 }
 
 #[test]
 fn response_row_ids_are_unique_and_do_not_overwrite_original() {
+    let fx = fixture(vec![crate::domain::InteractiveCard {
+        header: crate::domain::InteractiveHeader::Text("Menu".into()),
+        body: None,
+        footer: None,
+        actions: vec![crate::domain::InteractiveAction::SelectFromList {
+            label: "View menu".into(),
+            sections: vec![crate::domain::InteractiveListSection {
+                title: None,
+                rows: vec![crate::domain::InteractiveListRow {
+                    id: "row-1".into(),
+                    title: "Row one".into(),
+                    description: None,
+                }],
+            }],
+        }],
+        source: crate::domain::InteractiveSource::List,
+    }]);
+    let first = respond(&fx.core, &fx.chat, &fx.original, 0, 0, Some("row-1")).unwrap();
+    fx.core.finish_interactive_response(&first.id, true);
+    let second = respond(&fx.core, &fx.chat, &fx.original, 0, 0, Some("row-1")).unwrap();
+    assert_ne!(first.id, second.id);
+    assert!(first.id.as_str().starts_with("3EB0"));
+    let original = fx.store.get_message(&fx.chat, &fx.original).unwrap().unwrap();
+    assert!(matches!(original.kind, MessageKind::Interactive { .. }));
+    assert_eq!(fx.store.list_messages(&fx.chat, None, 50).unwrap().len(), 3);
+}
+
+#[test]
+fn quick_reply_duplicate_is_blocked_then_retry_after_failure_and_answered_after_success() {
     let fx = fixture(vec![quick_action(
         crate::domain::InteractiveSource::Buttons,
         "yes-id",
@@ -389,25 +574,50 @@ fn response_row_ids_are_unique_and_do_not_overwrite_original() {
         None,
     )]);
     let first = respond(&fx.core, &fx.chat, &fx.original, 0, 0, None).unwrap();
-    let second = respond(&fx.core, &fx.chat, &fx.original, 0, 0, None).unwrap();
-    assert_ne!(first.id, second.id);
-    assert!(first.id.as_str().starts_with("3EB0"));
-    assert_ne!(first.id, new_message_id());
-    let original = fx
-        .store
-        .get_message(&fx.chat, &fx.original)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        original.kind,
-        MessageKind::Interactive {
-            cards: vec![quick_action(
-                crate::domain::InteractiveSource::Buttons,
-                "yes-id",
-                "Yes please",
-                None,
-            )]
-        }
-    );
+    assert!(respond(&fx.core, &fx.chat, &fx.original, 0, 0, None).is_none());
+    let events = fx.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("finish sending")
+    )));
+    fx.core.finish_interactive_response(&first.id, false);
+    let retry = respond(&fx.core, &fx.chat, &fx.original, 0, 0, None).unwrap();
+    assert_ne!(retry.id, first.id);
+    fx.core.finish_interactive_response(&retry.id, true);
+    assert!(respond(&fx.core, &fx.chat, &fx.original, 0, 0, None).is_none());
+    let events = fx.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("already answered")
+    )));
     assert_eq!(fx.store.list_messages(&fx.chat, None, 50).unwrap().len(), 3);
+}
+
+#[test]
+fn legacy_list_selection_is_blocked_while_sending_and_allowed_again_after_success() {
+    let fx = fixture(vec![crate::domain::InteractiveCard {
+        header: crate::domain::InteractiveHeader::Text("Menu".into()),
+        body: None,
+        footer: None,
+        actions: vec![crate::domain::InteractiveAction::SelectFromList {
+            label: "View menu".into(),
+            sections: vec![crate::domain::InteractiveListSection {
+                title: None,
+                rows: vec![crate::domain::InteractiveListRow {
+                    id: "row-1".into(),
+                    title: "Row one".into(),
+                    description: None,
+                }],
+            }],
+        }],
+        source: crate::domain::InteractiveSource::List,
+    }]);
+    let first = respond(&fx.core, &fx.chat, &fx.original, 0, 0, Some("row-1")).unwrap();
+    assert!(respond(&fx.core, &fx.chat, &fx.original, 0, 0, Some("row-1")).is_none());
+    fx.core.finish_interactive_response(&first.id, false);
+    let second = respond(&fx.core, &fx.chat, &fx.original, 0, 0, Some("row-1")).unwrap();
+    fx.core.finish_interactive_response(&second.id, true);
+    let third = respond(&fx.core, &fx.chat, &fx.original, 0, 0, Some("row-1")).unwrap();
+    assert_ne!(second.id, third.id);
+    assert_eq!(fx.store.list_messages(&fx.chat, None, 50).unwrap().len(), 4);
 }

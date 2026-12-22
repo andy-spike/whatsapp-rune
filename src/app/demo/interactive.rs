@@ -10,7 +10,7 @@ use crate::ui::state::{
 };
 
 const ACME: &str = "15550001234@s.whatsapp.net";
-const ACME_PHOTO: &str = "15550001234@s.whatsapp.net";
+pub(super) const ACME_PHOTO: &str = "15550001234@s.whatsapp.net";
 
 fn media_ready() -> MediaMeta {
     MediaMeta {
@@ -39,11 +39,11 @@ fn media_pending() -> MediaMeta {
     }
 }
 
-fn acme_chat() -> ChatId {
+pub(super) fn acme_chat() -> ChatId {
     ChatId::new(ACME)
 }
 
-fn set_chat(mut item: MessageItem) -> MessageItem {
+pub(super) fn set_chat(mut item: MessageItem) -> MessageItem {
     item.chat_id = acme_chat();
     item
 }
@@ -78,7 +78,7 @@ fn sections() -> Vec<InteractiveListSection> {
     ]
 }
 
-fn quick_reply(id: &str, label: &str) -> InteractiveAction {
+pub(super) fn quick_reply(id: &str, label: &str) -> InteractiveAction {
     InteractiveAction::QuickReply {
         id: id.into(),
         label: label.into(),
@@ -436,7 +436,7 @@ fn sort_contacts_demo(contacts: &mut [ContactInfo]) {
     });
 }
 
-fn show_messages(s: &mut AppUiState, messages: Vec<MessageItem>) {
+pub(super) fn show_messages(s: &mut AppUiState, messages: Vec<MessageItem>) {
     workspace(s);
     s.settings.theme = ThemePreference::Dark;
     setup_acme(s);

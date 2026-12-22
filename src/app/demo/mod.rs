@@ -2,6 +2,7 @@ mod builders;
 mod channels_calls;
 mod communities;
 mod interactive;
+mod interactive_states;
 mod scenes;
 mod workspace;
 
@@ -9,6 +10,7 @@ use builders::*;
 use channels_calls::*;
 use communities::*;
 use interactive::*;
+use interactive_states::*;
 use scenes::*;
 
 use crate::domain::{
@@ -107,6 +109,8 @@ pub const SCENES: &[Scene] = &[
         "interactive-settings-quick-replies-edit-light",
         interactive_settings_quick_replies_edit_light,
     ),
+    ("interactive-states", interactive_states),
+    ("interactive-states-light", interactive_states_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

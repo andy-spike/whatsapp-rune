@@ -643,25 +643,60 @@ fn safe_http_url_and_host_cover_safe_and_unsafe_shapes() {
         Some("https://menu.acme-coffee.example/autumn?utm_source=whatsapp".into())
     );
     assert_eq!(
-        safe_http_url(" http://example.com "),
-        Some("http://example.com".into())
-    );
-    assert_eq!(
         url_host("https://menu.acme-coffee.example/autumn"),
         "menu.acme-coffee.example"
     );
+    assert_eq!(safe_http_url(" http://example.com "), Some("http://example.com/".into()));
+    assert_eq!(url_host("http://example.com"), "example.com");
+    assert_eq!(
+        safe_http_url("https://example.com:8443/path?x=1#frag"),
+        Some("https://example.com:8443/path?x=1#frag".into())
+    );
+    assert_eq!(url_host("https://example.com:8443/path?x=1#frag"), "example.com:8443");
+    assert_eq!(url_host("https://example.com:443/path"), "example.com");
+    assert_eq!(
+        safe_http_url("https://[2001:db8::1]:8443/path"),
+        Some("https://[2001:db8::1]:8443/path".into())
+    );
+    assert_eq!(url_host("https://[2001:db8::1]:8443/path"), "[2001:db8::1]:8443");
+    assert_eq!(url_host("https://[2001:db8::1]/"), "[2001:db8::1]");
+    assert_eq!(
+        safe_http_url("https://münchen.example/path"),
+        Some("https://xn--mnchen-3ya.example/path".into())
+    );
+    assert_eq!(url_host("https://münchen.example/path"), "xn--mnchen-3ya.example");
+    for (raw, expected) in [
+        ("http://example.com/ok", Some("http://example.com/ok")),
+        (
+            "https://shop.acme-coffee.example/yirgacheffe",
+            Some("https://shop.acme-coffee.example/yirgacheffe"),
+        ),
+    ] {
+        assert_eq!(safe_http_url(raw).as_deref(), expected, "{raw:?}");
+    }
     for bad in [
         "",
         "javascript:alert(1)",
         "ftp://example.com/file",
         "data:text/html,hi",
         "https://",
+        "https:///path",
         "https://user@example.com/x",
+        "https://user:pass@example.com/x",
+        "https://evil.example\\.bank.example/x",
+        "https://example.com\\@evil.example/x",
+        "https://%65xample.com/x",
+        "https://example%2ecom/x",
+        "https://ex%61mple.com/x",
         "https://example.com/has space",
-        "https://.example.com",
         "https://example.com/a\nb",
+        "https://.example.com",
+        "https://example..com",
+        "https://example.com.",
+        "https://example.com:99999/",
     ] {
         assert_eq!(safe_http_url(bad), None, "{bad:?} should be rejected");
+        assert_eq!(url_host(bad), "", "{bad:?} should have no host");
     }
 }
 

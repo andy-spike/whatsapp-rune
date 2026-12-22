@@ -309,6 +309,7 @@ pub enum BusinessHoursKind {
 pub fn safe_http_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
+        || trimmed.contains('\\')
         || trimmed
             .chars()
             .any(|ch| ch.is_control() || ch.is_whitespace())
@@ -326,35 +327,47 @@ pub fn safe_http_url(raw: &str) -> Option<String> {
     let rest = &trimmed[scheme_len..];
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
-    if authority.is_empty() || authority.contains('@') {
+    if authority.is_empty() || authority.contains('@') || authority.contains('%') {
         return None;
     }
-    let host = if authority.starts_with('[') {
-        authority
-            .find(']')
-            .map(|end| &authority[..=end])
-            .filter(|host| host.len() > 2)?
-    } else {
-        authority.split(':').next().unwrap_or("")
-    };
-    if host.is_empty() || host.starts_with('.') || host.ends_with('.') {
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return None;
     }
-    Some(trimmed.to_owned())
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if host.is_empty()
+        || !host.is_ascii()
+        || host.contains('%')
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+    {
+        return None;
+    }
+    Some(parsed.to_string())
 }
 
 pub fn url_host(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    let host = if authority.starts_with('[') {
-        authority
-            .find(']')
-            .map(|end| authority[..=end].to_owned())
-            .unwrap_or_default()
-    } else {
-        authority.split(':').next().unwrap_or("").to_owned()
+    let Some(safe) = safe_http_url(url) else {
+        return String::new();
     };
-    host.trim_end_matches('.').to_owned()
+    let Ok(parsed) = url::Url::parse(&safe) else {
+        return String::new();
+    };
+    let Some(host) = parsed.host_str() else {
+        return String::new();
+    };
+    let host = host.trim_end_matches('.').to_owned();
+    if host.is_empty() {
+        return String::new();
+    }
+    match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

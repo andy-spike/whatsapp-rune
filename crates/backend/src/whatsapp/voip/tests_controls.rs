@@ -45,6 +45,7 @@ fn demo_state(participants: Vec<ActiveCallParticipant>) -> ActiveCallState {
         speaker_muted: false,
         participants,
         hand_raised: false,
+        waiting_room: None,
         call_link_url: None,
         video: CallVideoState::Off,
         video_prompt: 0,

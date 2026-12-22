@@ -2,13 +2,14 @@ use rune::{Color, El, Icon, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, glyphs};
 
 use crate::bridge::UiCommand;
-use crate::domain::{ActiveCallState, CallMuteState};
+use crate::domain::{ActiveCallState, CallMuteState, CallPhaseUi};
 use crate::theme::WhatsAppTheme;
 use crate::ui::active_call::{
     active_call_participant_name, active_call_title, call_status_label, CALL_LINK_ICON,
     HANGUP_ICON, SPEAKER_ICON, open_call_link_dialog,
 };
 use crate::ui::active_call_video;
+use crate::ui::active_call_waiting::{waiting_overlay, waiting_room_section};
 use crate::ui::state::{AppUiState, CallEvent, CallViewMode};
 use crate::ui::typo;
 use crate::ui::widgets::initials_of;
@@ -45,7 +46,7 @@ static REACT_CALL_ICON: Icon = Icon {
 
 const CALL_REACTION_EMOJI: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
-fn call_avatar(t: &WhatsAppTheme, title: &str, size: f32) -> El {
+pub(super) fn call_avatar(t: &WhatsAppTheme, title: &str, size: f32) -> El {
     el().size(size, size)
         .radius(size / 2.0)
         .center()
@@ -225,7 +226,7 @@ fn controls_row(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState) -> El
     controls.child(hangup_button(t))
 }
 
-fn expanded_header(
+pub(super) fn expanded_header(
     t: &WhatsAppTheme,
     title: &str,
     status: &str,
@@ -279,7 +280,7 @@ fn expanded_header(
         .child(minimize)
 }
 
-fn fullscreen_header(
+pub(super) fn fullscreen_header(
     t: &WhatsAppTheme,
     title: &str,
     status: &str,
@@ -485,6 +486,9 @@ fn expanded_overlay(
     if call.is_group {
         body = body.child(participants_list(s, t, call));
     }
+    if let Some(section) = waiting_room_section(s, t, call) {
+        body = body.child(section);
+    }
     if let Some(url) = &call.call_link_url {
         body = body.child(
             text(url.clone())
@@ -611,6 +615,10 @@ pub fn active_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El
     } else {
         t.text_secondary
     };
+    if call.phase == CallPhaseUi::WaitingRoom {
+        waiting_overlay(s, t, call, &title, &status, status_color, layer);
+        return;
+    }
     match s.calls.active.view_mode() {
         CallViewMode::Compact => {
             compact_overlay(s, t, call, &title, &status, status_color, layer);

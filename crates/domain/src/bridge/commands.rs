@@ -705,7 +705,18 @@ pub enum UiCommand {
     CreateCallLink {
         is_video: bool,
     },
+    PreviewCallLink {
+        url_or_token: String,
+    },
     JoinCallLink {
         url_or_token: String,
+        waiting_room: bool,
+    },
+    SetCallApprovalRequired(bool),
+    AdmitWaitingUser {
+        user: UserId,
+    },
+    DenyWaitingUser {
+        user: UserId,
     },
 }

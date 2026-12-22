@@ -1,6 +1,7 @@
 use crate::domain::{
     AccountNotices, ActiveCallState, AppSettings, AuthPrompt, BusinessProfile, CallCamera,
-    CallRecord, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview, ChannelPost,
+    CallLinkPreviewInfo, CallRecord, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview,
+    ChannelPost,
     ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary, ChatThemeEntry, CommentItem,
     CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, DraftEntry, GroupInfo,
     GroupInvitePreview, GroupJoinRequest, GroupParticipant, IncomingCallAlert, MediaMeta,
@@ -212,6 +213,9 @@ pub enum BackendEvent {
     CallLinkCreated {
         url: String,
         is_video: bool,
+    },
+    CallLinkPreviewFinished {
+        preview: Option<CallLinkPreviewInfo>,
     },
     Notify(NotificationPayload),
     Toast {

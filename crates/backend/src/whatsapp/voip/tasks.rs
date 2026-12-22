@@ -104,6 +104,7 @@ pub(super) async fn start_outgoing_call_task(
                 speaker_muted: false,
                 participants,
                 hand_raised: false,
+                waiting_room: waiting_room_from_handle(core, &handle),
                 call_link_url: None,
                 video: video_state.to_domain(),
                 video_prompt: 0,
@@ -208,6 +209,7 @@ pub(super) async fn accept_call_task(
                 speaker_muted: false,
                 participants,
                 hand_raised: false,
+                waiting_room: waiting_room_from_handle(core, &handle),
                 call_link_url: None,
                 video: video_state.to_domain(),
                 video_prompt: 0,
@@ -250,6 +252,7 @@ pub(super) async fn join_call_link_task(
     audio: Arc<dyn VoipAudioOpener>,
     video: Arc<dyn VoipVideoOpener>,
     is_video: bool,
+    waiting_room: bool,
 ) -> Result<(), String> {
     let bridge = audio.open().map_err(|error| {
         tracing::warn!(%error, "could not start call audio");
@@ -302,6 +305,7 @@ pub(super) async fn join_call_link_task(
                 speaker_muted: false,
                 participants,
                 hand_raised: false,
+                waiting_room: waiting_room_from_handle(core, &handle),
                 call_link_url: Some(link_url),
                 video: video_state.to_domain(),
                 video_prompt: 0,
@@ -328,7 +332,9 @@ pub(super) async fn join_call_link_task(
             }
             bridge.stop();
             tracing::warn!(%error, "could not join call link");
-            Err("Couldn't join the call. Check your connection and try again.".to_owned())
+            let ended_during_setup =
+                matches!(error, whatsapp_rust::client::CallError::CallEndedDuringSetup);
+            Err(join_link_failure_message(waiting_room, ended_during_setup).to_owned())
         }
     }
 }
@@ -369,6 +375,7 @@ pub(super) fn install_active(
             bridge.stop();
             return;
         }
+        inner_guard.disarm_cancel(seq);
         let phase = CallPhaseMachine::from_state(&state);
         inner_guard.slot = CallSlot::Active(Box::new(ActiveCall {
             state: state.clone(),
@@ -510,6 +517,20 @@ pub(super) async fn apply_call_event(
                 core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
             }
         }
+        CallEvent::WaitingRoomUpdated(room) => {
+            let mapped = map_waiting_room(core, &room);
+            let state = update_active_state(inner, seq, move |state| {
+                if state.waiting_room.as_ref() == Some(&mapped) {
+                    false
+                } else {
+                    state.waiting_room = Some(mapped);
+                    true
+                }
+            });
+            if let Some(state) = state {
+                core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
+            }
+        }
         CallEvent::Reaction {
             participant,
             emoji,
@@ -538,7 +559,6 @@ pub(super) async fn apply_call_event(
         | CallEvent::MediaSetupFailed(_)
         | CallEvent::RelayReconnectTimedOut
         | CallEvent::VideoKeyframeNeeded
-        | CallEvent::WaitingRoomUpdated(_)
         | CallEvent::WaitingRoomHeartbeatFailed
         | CallEvent::GroupControlRejected { .. }
         | CallEvent::GroupRekeyFailed

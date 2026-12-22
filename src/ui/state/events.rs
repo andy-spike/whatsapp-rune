@@ -747,6 +747,9 @@ impl AppUiState {
             BackendEvent::CallLinkCreated { url, is_video } => {
                 self.calls_step(CallEvent::CallLinkCreated { url, is_video })
             }
+            BackendEvent::CallLinkPreviewFinished { preview } => {
+                self.calls_step(CallEvent::CallLinkPreviewFinished { preview })
+            }
             BackendEvent::Notify(_) => false,
             BackendEvent::Toast { message, is_error } => {
                 if message == "No messages on or after that date" {

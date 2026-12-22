@@ -102,6 +102,7 @@ pub(super) fn toast(core: &Core, message: impl Into<String>, is_error: bool) {
 
 pub(super) fn release_starting(inner: &Arc<Mutex<VoipInner>>, seq: u64) {
     let mut inner = lock_voip(inner);
+    inner.disarm_cancel(seq);
     let (next, effects) = step_call_slot(inner.slot.phase(), CallSlotEvent::Release { seq });
     if effects
         .iter()

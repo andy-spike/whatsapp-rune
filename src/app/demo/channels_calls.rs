@@ -1,11 +1,12 @@
 use super::*;
 
 use crate::domain::{
-    ActiveCallParticipant, ActiveCallState, CallCamera, CallMuteState, CallPeerVideo, CallPhaseUi,
-    CallVideoState,
+    ActiveCallParticipant, ActiveCallState, CallCamera, CallLinkPreviewInfo, CallMuteState,
+    CallPeerVideo, CallPhaseUi, CallVideoState, CallWaitingRoom, CallWaitingUser,
 };
 use crate::ui::state::{
-    ActiveCallPhase, CallCamerasPhase, CallReactionPickerPhase, CallViewMode, SettingsTab,
+    ActiveCallPhase, CallCamerasPhase, CallLinkDialogState, CallLinkFlow, CallLinkPreviewView,
+    CallReactionPickerPhase, CallViewMode, SettingsTab,
 };
 
 pub fn channels(s: &mut AppUiState) {
@@ -293,6 +294,7 @@ pub fn active_video_call(s: &mut AppUiState) {
         speaker_muted: false,
         participants: Vec::new(),
         hand_raised: false,
+        waiting_room: None,
         call_link_url: None,
         video: CallVideoState::On(CallPeerVideo::On),
         video_prompt: 0,
@@ -355,6 +357,7 @@ pub fn active_call_upgrade(s: &mut AppUiState) {
         speaker_muted: false,
         participants: Vec::new(),
         hand_raised: false,
+        waiting_room: None,
         call_link_url: None,
         video: CallVideoState::PeerRequesting,
         video_prompt: 1,
@@ -437,6 +440,7 @@ fn active_group_call_scene(s: &mut AppUiState, dark: bool) {
             },
         ],
         hand_raised: false,
+        waiting_room: None,
         call_link_url: None,
         video: CallVideoState::On(CallPeerVideo::Off),
         video_prompt: 0,
@@ -471,4 +475,113 @@ pub fn active_group_call_dark(s: &mut AppUiState) {
 
 pub fn active_group_call_light(s: &mut AppUiState) {
     active_group_call_scene(s, false);
+}
+
+fn call_link_preview_scene(s: &mut AppUiState, dark: bool) {
+    if dark {
+        chat_dark(s);
+    } else {
+        chat_light(s);
+    }
+    s.settings.theme = if dark {
+        ThemePreference::Dark
+    } else {
+        ThemePreference::Light
+    };
+    let mut dialog = CallLinkDialogState::default();
+    dialog.input = rune::TextEdit::new("https://call.whatsapp.com/video/demo-link-token");
+    dialog.flow = CallLinkFlow::Previewed(CallLinkPreviewView {
+        request: "https://call.whatsapp.com/video/demo-link-token".into(),
+        info: CallLinkPreviewInfo {
+            is_video: true,
+            creator: UserId::new(ADA),
+            creator_name: "Ada Lovelace".into(),
+            approval_required: true,
+            is_admin: false,
+        },
+    });
+    s.calls.link_dialog = crate::ui::state::CallLinkDialogPhase::Open(dialog);
+}
+
+pub fn call_link_preview_dark(s: &mut AppUiState) {
+    call_link_preview_scene(s, true);
+}
+
+pub fn call_link_preview_light(s: &mut AppUiState) {
+    call_link_preview_scene(s, false);
+}
+
+fn call_waiting_room_scene(s: &mut AppUiState, dark: bool) {
+    if dark {
+        chat_dark(s);
+    } else {
+        chat_light(s);
+    }
+    s.settings.theme = if dark {
+        ThemePreference::Dark
+    } else {
+        ThemePreference::Light
+    };
+    let call = ActiveCallState {
+        call_id: "pending-call-link".into(),
+        peer_chat: None,
+        title: "Call link".into(),
+        is_group: true,
+        is_video: true,
+        phase: CallPhaseUi::WaitingRoom,
+        connected_at: None,
+        muted: false,
+        speaker_muted: false,
+        participants: Vec::new(),
+        hand_raised: false,
+        waiting_room: None,
+        call_link_url: None,
+        video: CallVideoState::Off,
+        video_prompt: 0,
+    };
+    s.calls.active = ActiveCallPhase::Active {
+        call,
+        mode: CallViewMode::Expanded,
+        elapsed_secs: 0,
+    };
+}
+
+pub fn call_waiting_dark(s: &mut AppUiState) {
+    call_waiting_room_scene(s, true);
+}
+
+pub fn call_waiting_light(s: &mut AppUiState) {
+    call_waiting_room_scene(s, false);
+}
+
+fn call_admit_list_scene(s: &mut AppUiState, dark: bool) {
+    active_group_call_scene(s, dark);
+    s.calls.reaction_picker = CallReactionPickerPhase::Closed;
+    s.calls.reactions.clear();
+    if let ActiveCallPhase::Active { call, .. } = &mut s.calls.active {
+        call.is_video = false;
+        call.video = CallVideoState::Off;
+        call.waiting_room = Some(CallWaitingRoom {
+            approval_required: true,
+            is_admin: true,
+            users: vec![
+                CallWaitingUser {
+                    user_id: UserId::new(BOB),
+                    name: "Bob Martínez".into(),
+                },
+                CallWaitingUser {
+                    user_id: UserId::new(MIA),
+                    name: "Mia Chen".into(),
+                },
+            ],
+        });
+    }
+}
+
+pub fn call_admit_list_dark(s: &mut AppUiState) {
+    call_admit_list_scene(s, true);
+}
+
+pub fn call_admit_list_light(s: &mut AppUiState) {
+    call_admit_list_scene(s, false);
 }

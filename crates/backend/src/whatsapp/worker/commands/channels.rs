@@ -299,8 +299,24 @@ impl Worker {
             UiCommand::CreateCallLink { is_video } => {
                 self.voip.create_call_link(&core, client, is_video);
             }
-            UiCommand::JoinCallLink { url_or_token } => {
-                self.voip.join_call_link(&core, client, url_or_token);
+            UiCommand::PreviewCallLink { url_or_token } => {
+                self.voip.preview_call_link(&core, client, url_or_token);
+            }
+            UiCommand::JoinCallLink {
+                url_or_token,
+                waiting_room,
+            } => {
+                self.voip
+                    .join_call_link(&core, client, url_or_token, waiting_room);
+            }
+            UiCommand::SetCallApprovalRequired(enabled) => {
+                self.voip.set_call_approval_required(&core, enabled);
+            }
+            UiCommand::AdmitWaitingUser { user } => {
+                self.voip.admit_waiting_user(&core, user);
+            }
+            UiCommand::DenyWaitingUser { user } => {
+                self.voip.deny_waiting_user(&core, user);
             }
             _ => {}
         }

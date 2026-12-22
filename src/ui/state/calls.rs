@@ -1,3 +1,4 @@
+use super::call::link_dialog::handles_link_dialog_event;
 use super::call::reactions::{CALL_REACTION_LIMIT, CALL_REACTION_SECS};
 use super::core::{INCOMING_CALL_TIMEOUT_SECS, INCOMING_CALL_WAKE_KEY};
 use super::*;
@@ -199,6 +200,14 @@ pub enum CallEvent {
         url: String,
         is_video: bool,
     },
+    PreviewCallLink {
+        request: String,
+    },
+    CallLinkPreviewFinished {
+        preview: Option<CallLinkPreviewInfo>,
+    },
+    JoinPreviewedCallLink,
+    CallLinkBack,
     ToggleReactionPicker,
     CloseReactionPicker,
     SendReaction {
@@ -262,6 +271,9 @@ impl Default for CallsState {
 
 impl CallsState {
     pub fn step(&mut self, event: CallEvent) -> Effect {
+        if handles_link_dialog_event(&event) {
+            return self.step_link_dialog(event);
+        }
         match event {
             CallEvent::RecordsLoaded {
                 calls,
@@ -535,32 +547,6 @@ impl CallsState {
                 self.missed = MissedCallsBadge::Clear;
                 Effect::changed(changed)
             }
-            CallEvent::OpenLinkDialog => {
-                self.link_dialog = CallLinkDialogPhase::Open(CallLinkDialogState::default());
-                Effect::changed(true)
-            }
-            CallEvent::CloseLinkDialog => {
-                let changed = self.link_dialog.is_open();
-                self.link_dialog = CallLinkDialogPhase::Closed;
-                Effect::changed(changed)
-            }
-            CallEvent::CreateCallLink { is_video } => {
-                if let Some(dialog) = self.link_dialog.state_mut() {
-                    dialog.created_url = None;
-                }
-                Effect::changed(true).command(UiCommand::CreateCallLink { is_video })
-            }
-            CallEvent::CallLinkCreated { url, is_video } => {
-                if let Some(dialog) = self.link_dialog.state_mut() {
-                    let changed = dialog.created_url.as_deref() != Some(url.as_str())
-                        || dialog.created_is_video != is_video;
-                    dialog.created_url = Some(url);
-                    dialog.created_is_video = is_video;
-                    Effect::changed(changed)
-                } else {
-                    Effect::none()
-                }
-            }
             CallEvent::ToggleReactionPicker => {
                 let supported = self
                     .active
@@ -647,6 +633,7 @@ impl CallsState {
                 });
                 Effect::changed(self.reactions.len() != before)
             }
+                    _ => Effect::none(),
         }
     }
 }

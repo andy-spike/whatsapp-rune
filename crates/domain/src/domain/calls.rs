@@ -9,9 +9,32 @@ pub enum CallPhaseUi {
     Dialing,
     Ringing,
     Connecting,
+    WaitingRoom,
     Connected,
     Reconnecting,
     Ended,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallWaitingUser {
+    pub user_id: UserId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallWaitingRoom {
+    pub approval_required: bool,
+    pub is_admin: bool,
+    pub users: Vec<CallWaitingUser>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallLinkPreviewInfo {
+    pub is_video: bool,
+    pub creator: UserId,
+    pub creator_name: String,
+    pub approval_required: bool,
+    pub is_admin: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +110,8 @@ pub struct ActiveCallState {
     pub participants: Vec<ActiveCallParticipant>,
     #[serde(default)]
     pub hand_raised: bool,
+    #[serde(default)]
+    pub waiting_room: Option<CallWaitingRoom>,
     pub call_link_url: Option<String>,
     #[serde(default)]
     pub video: CallVideoState,

@@ -1,7 +1,6 @@
 use rune::{El, Icon, Key, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, TextInput, glyphs};
 
-use crate::bridge::UiCommand;
 use crate::domain::{
     ActiveCallParticipant, ActiveCallState, CallPhaseUi, ChatId, ContactInfo, UserId,
     parse_call_link_token,
@@ -71,10 +70,15 @@ pub fn submit_join_call_link(s: &mut AppUiState) {
         s.push_toast("Enter a valid WhatsApp call link", true);
         return;
     }
-    s.dispatch(UiCommand::JoinCallLink {
-        url_or_token: value,
-    });
-    close_call_link_dialog(s);
+    s.calls_step(CallEvent::PreviewCallLink { request: value });
+}
+
+pub fn join_previewed_call_link(s: &mut AppUiState) {
+    s.calls_step(CallEvent::JoinPreviewedCallLink);
+}
+
+pub fn back_call_link_preview(s: &mut AppUiState) {
+    s.calls_step(CallEvent::CallLinkBack);
 }
 
 pub fn format_call_elapsed(secs: u64) -> String {
@@ -86,6 +90,7 @@ pub fn call_status_label(call: &ActiveCallState, elapsed_secs: u64) -> String {
         CallPhaseUi::Dialing => "Calling…".to_owned(),
         CallPhaseUi::Ringing => "Ringing…".to_owned(),
         CallPhaseUi::Connecting => "Connecting…".to_owned(),
+        CallPhaseUi::WaitingRoom => "Waiting for someone to let you in".to_owned(),
         CallPhaseUi::Connected => format_call_elapsed(elapsed_secs),
         CallPhaseUi::Reconnecting => "Reconnecting…".to_owned(),
         CallPhaseUi::Ended => "Call ended".to_owned(),
@@ -315,142 +320,226 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         return;
     };
     let k = &t.kit;
-    let input = TextInput::new(&dialog.input)
-        .placeholder("https://call.whatsapp.com/voice/...")
-        .label("Call link or token")
-        .clear_button()
-        .width(None)
-        .on_edit_opt(|s: &mut AppUiState| s.calls.link_dialog.input_mut())
-        .on_submit(|s: &mut AppUiState, _tx| submit_join_call_link(s))
-        .on_action(|s: &mut AppUiState, _tx| {
-            if let Some(input) = s.calls.link_dialog.input_mut() {
-                *input = TextEdit::default();
-            }
-        })
-        .on_key(|s: &mut AppUiState, key, _tx| match key.key {
-            Key::Escape => {
-                close_call_link_dialog(s);
-                true
-            }
-            _ => false,
-        })
-        .build(k)
-        .key("call-link-input");
-    let create_row = row()
-        .w_full()
-        .gap(8.0)
-        .child(
-            Button::new("Voice call link")
-                .variant(ButtonVariant::Outline)
-                .icon(&VOICE_CALL_ICON)
-                .on_press(|s: &mut AppUiState| create_call_link(s, false))
+    let mut body = col().w_full().gap(12.0);
+    let mut footer = row().w_full().justify_end().gap(8.0);
+    match &dialog.flow {
+        crate::ui::state::CallLinkFlow::Idle => {
+            let input = TextInput::new(&dialog.input)
+                .placeholder("https://call.whatsapp.com/voice/...")
+                .label("Call link or token")
+                .clear_button()
+                .width(None)
+                .on_edit_opt(|s: &mut AppUiState| s.calls.link_dialog.input_mut())
+                .on_submit(|s: &mut AppUiState, _tx| submit_join_call_link(s))
+                .on_action(|s: &mut AppUiState, _tx| {
+                    if let Some(input) = s.calls.link_dialog.input_mut() {
+                        *input = TextEdit::default();
+                    }
+                })
+                .on_key(|s: &mut AppUiState, key, _tx| match key.key {
+                    Key::Escape => {
+                        close_call_link_dialog(s);
+                        true
+                    }
+                    _ => false,
+                })
                 .build(k)
-                .key("call-link-create-voice"),
-        )
-        .child(
-            Button::new("Video call link")
-                .variant(ButtonVariant::Outline)
-                .icon(&VIDEO_CALL_ICON)
-                .on_press(|s: &mut AppUiState| create_call_link(s, true))
-                .build(k)
-                .key("call-link-create-video"),
-        );
-    let mut body = col()
-        .w_full()
-        .gap(12.0)
-        .child(
-            text("Start a call link")
-                .font(typo::SECTION)
-                .color(t.text_secondary),
-        )
-        .child(
-            text("Create a reusable link anyone on WhatsApp can use to join.")
-                .font(typo::CAPTION)
-                .color(t.text_secondary)
-                .wrap()
-                .w_full(),
-        )
-        .child(create_row);
-    if let Some(url) = &dialog.created_url {
-        let copy_url = url.clone();
-        let ready = if dialog.created_is_video {
-            "Video call link ready"
-        } else {
-            "Voice call link ready"
-        };
-        body = body.child(
-            col()
-                .key("call-link-created")
+                .key("call-link-input");
+            let create_row = row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    Button::new("Voice call link")
+                        .variant(ButtonVariant::Outline)
+                        .icon(&VOICE_CALL_ICON)
+                        .on_press(|s: &mut AppUiState| create_call_link(s, false))
+                        .build(k)
+                        .key("call-link-create-voice"),
+                )
+                .child(
+                    Button::new("Video call link")
+                        .variant(ButtonVariant::Outline)
+                        .icon(&VIDEO_CALL_ICON)
+                        .on_press(|s: &mut AppUiState| create_call_link(s, true))
+                        .build(k)
+                        .key("call-link-create-video"),
+                );
+            body = body
+                .child(
+                    text("Start a call link")
+                        .font(typo::SECTION)
+                        .color(t.text_secondary),
+                )
+                .child(
+                    text("Create a reusable link anyone on WhatsApp can use to join.")
+                        .font(typo::CAPTION)
+                        .color(t.text_secondary)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(create_row);
+            if let Some(url) = &dialog.created_url {
+                let copy_url = url.clone();
+                let ready = if dialog.created_is_video {
+                    "Video call link ready"
+                } else {
+                    "Voice call link ready"
+                };
+                body = body.child(
+                    col()
+                        .key("call-link-created")
+                        .w_full()
+                        .gap(6.0)
+                        .padding(10.0)
+                        .radius(10.0)
+                        .fill(t.accent.alpha(0.10))
+                        .child(text(ready).font(typo::CAPTION_STRONG).color(t.accent_ink))
+                        .child(
+                            row()
+                                .w_full()
+                                .gap(8.0)
+                                .center_y()
+                                .child(
+                                    text(url.clone())
+                                        .key("call-link-created-url")
+                                        .font(typo::UI)
+                                        .color(t.text)
+                                        .grow(1.0)
+                                        .shrink()
+                                        .min_w(0.0)
+                                        .truncate(),
+                                )
+                                .child(
+                                    Button::new("Copy")
+                                        .variant(ButtonVariant::Outline)
+                                        .icon(&glyphs::COPY)
+                                        .on_press(move |_s: &mut AppUiState, tx: &mut Tx| {
+                                            tx.copy(copy_url.clone());
+                                        })
+                                        .build(k)
+                                        .key("call-link-copy"),
+                                ),
+                        ),
+                );
+            }
+            body = body
+                .child(rune::rule(1.0, t.separator))
+                .child(
+                    text("Join a call")
+                        .font(typo::SECTION)
+                        .color(t.text_secondary),
+                )
+                .child(field(t, "Call link or token", input).key("call-link-input-field"))
+                .child(
+                    text("Paste a WhatsApp voice or video call link, or its token")
+                        .key("call-link-hint")
+                        .font(typo::CAPTION)
+                        .color(t.text_secondary)
+                        .wrap()
+                        .w_full(),
+                );
+            let can_join = !dialog.input.text.trim().is_empty();
+            footer = footer
+                .child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(close_call_link_dialog)
+                        .build(k)
+                        .key("call-link-cancel"),
+                )
+                .child(
+                    Button::new("Join call")
+                        .variant(ButtonVariant::Submit)
+                        .disabled(!can_join)
+                        .on_press(submit_join_call_link)
+                        .build(k)
+                        .key("call-link-join"),
+                );
+        }
+        crate::ui::state::CallLinkFlow::Previewing { .. } => {
+            body = body.child(
+                col()
+                    .key("call-link-previewing")
+                    .w_full()
+                    .gap(8.0)
+                    .padding(12.0)
+                    .radius(10.0)
+                    .fill(t.text.alpha(if t.dark { 0.06 } else { 0.04 }))
+                    .child(
+                        text("Checking link…")
+                            .font(typo::ROW_TITLE)
+                            .color(t.text),
+                    )
+                    .child(
+                        text("Looking up this call without joining it.")
+                            .font(typo::CAPTION)
+                            .color(t.text_secondary)
+                            .wrap()
+                            .w_full(),
+                    ),
+            );
+            footer = footer.child(
+                Button::new("Cancel")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(close_call_link_dialog)
+                    .build(k)
+                    .key("call-link-cancel"),
+            );
+        }
+        crate::ui::state::CallLinkFlow::Previewed(view) => {
+            let kind = if view.info.is_video {
+                "Video call"
+            } else {
+                "Voice call"
+            };
+            let mut card = col()
+                .key("call-link-preview")
                 .w_full()
                 .gap(6.0)
-                .padding(10.0)
+                .padding(12.0)
                 .radius(10.0)
                 .fill(t.accent.alpha(0.10))
-                .child(text(ready).font(typo::CAPTION_STRONG).color(t.accent_ink))
                 .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(
-                            text(url.clone())
-                                .key("call-link-created-url")
-                                .font(typo::UI)
-                                .color(t.text)
-                                .grow(1.0)
-                                .shrink()
-                                .min_w(0.0)
-                                .truncate(),
-                        )
-                        .child(
-                            Button::new("Copy")
-                                .variant(ButtonVariant::Outline)
-                                .icon(&glyphs::COPY)
-                                .on_press(move |_s: &mut AppUiState, tx: &mut Tx| {
-                                    tx.copy(copy_url.clone());
-                                })
-                                .build(k)
-                                .key("call-link-copy"),
-                        ),
-                ),
-        );
+                    text(kind.to_owned())
+                        .font(typo::ROW_TITLE)
+                        .color(t.accent_ink),
+                )
+                .child(
+                    text(format!("Created by {}", view.info.creator_name))
+                        .key("call-link-preview-creator")
+                        .font(typo::UI)
+                        .color(t.text)
+                        .wrap()
+                        .w_full(),
+                );
+            if view.info.approval_required {
+                card = card.child(
+                    text("Approval required · you'll wait for the host to let you in")
+                        .key("call-link-preview-approval")
+                        .font(typo::CAPTION)
+                        .color(t.text_secondary)
+                        .wrap()
+                        .w_full(),
+                );
+            }
+            body = body.child(card);
+            footer = footer
+                .child(
+                    Button::new("Back")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(back_call_link_preview)
+                        .build(k)
+                        .key("call-link-back"),
+                )
+                .child(
+                    Button::new("Join")
+                        .variant(ButtonVariant::Submit)
+                        .on_press(join_previewed_call_link)
+                        .build(k)
+                        .key("call-link-preview-join"),
+                );
+        }
     }
-    body = body
-        .child(rune::rule(1.0, t.separator))
-        .child(
-            text("Join a call")
-                .font(typo::SECTION)
-                .color(t.text_secondary),
-        )
-        .child(field(t, "Call link or token", input).key("call-link-input-field"))
-        .child(
-            text("Paste a WhatsApp voice or video call link, or its token")
-                .key("call-link-hint")
-                .font(typo::CAPTION)
-                .color(t.text_secondary)
-                .wrap()
-                .w_full(),
-        );
-    let can_join = !dialog.input.text.trim().is_empty();
-    let footer = row()
-        .w_full()
-        .justify_end()
-        .gap(8.0)
-        .child(
-            Button::new("Cancel")
-                .variant(ButtonVariant::Ghost)
-                .on_press(close_call_link_dialog)
-                .build(k)
-                .key("call-link-cancel"),
-        )
-        .child(
-            Button::new("Join call")
-                .variant(ButtonVariant::Submit)
-                .disabled(!can_join)
-                .on_press(submit_join_call_link)
-                .build(k)
-                .key("call-link-join"),
-        );
     Dialog::new("call-link", "Call link")
         .open(true)
         .width(460.0)

@@ -720,14 +720,31 @@ pub enum UiCommand {
     AcceptCallVideo,
     StartCallVideo,
     StopCallVideo,
+    StartCallScreenShare,
+    StopCallScreenShare,
     LoadCallCameras,
     HangUpCall,
     SetCallMuted(bool),
     SetCallSpeakerMuted(bool),
+    SetCallHandRaised(bool),
+    SendCallReaction {
+        emoji: String,
+    },
     CreateCallLink {
         is_video: bool,
     },
+    PreviewCallLink {
+        url_or_token: String,
+    },
     JoinCallLink {
         url_or_token: String,
+        waiting_room: bool,
+    },
+    SetCallApprovalRequired(bool),
+    AdmitWaitingUser {
+        user: UserId,
+    },
+    DenyWaitingUser {
+        user: UserId,
     },
 }

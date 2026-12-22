@@ -11,33 +11,52 @@ use super::core::{Core, jid_of, now};
 use super::jid;
 use crate::bridge::BackendEvent;
 use crate::domain::{
-    ActiveCallParticipant, ActiveCallState, CallDirection, CallPhaseUi, ChatId, ChatKind, UserId,
+    ActiveCallParticipant, ActiveCallState, CallDirection, CallLinkPreviewInfo,
+    CallLocalVideoState, CallPhaseUi, CallVideoState, ChatId, ChatKind, UserId,
     parse_call_link_token,
 };
 use crate::media::{
-    VoipAudioIo, VoipAudioOpener, VoipVideoError, VoipVideoIo, VoipVideoOpener,
-    unavailable_voip_video,
+    ScreenShareProvider, VoipAudioIo, VoipAudioOpener, VoipVideoError,
+    VoipVideoIo, VoipVideoOpener, unavailable_screen_share, unavailable_voip_video,
 };
 use whatsapp_rust::async_channel::{Receiver, Sender};
 
+mod controls;
 mod helpers;
+mod mute;
 mod pump;
+mod screen_actions;
+mod screen_share;
 mod state;
 mod tasks;
 mod video_actions;
 mod video_state;
+mod waitroom;
 
+use self::controls::*;
 use self::helpers::*;
+use self::mute::*;
 use self::pump::*;
+use self::screen_actions::*;
+use self::screen_share::*;
 use self::state::*;
 use self::tasks::*;
 use self::video_actions::*;
 use self::video_state::*;
+use self::waitroom::*;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_controls;
+#[cfg(test)]
+mod tests_mute;
+#[cfg(test)]
+mod tests_screen;
+#[cfg(test)]
 mod tests_video;
+#[cfg(test)]
+mod tests_waitroom;
 
 pub(super) struct ActiveVideo {
     pub(super) state: VideoState,
@@ -85,6 +104,8 @@ pub(super) struct ActiveCall {
     pub(super) seq: u64,
     pub(super) started_at: i64,
     pub(super) direction: CallDirection,
+    pub(super) local_video: LocalVideoState,
+    pub(super) screen_cancel: ScreenStartCancel,
 }
 
 #[derive(Default)]
@@ -108,8 +129,39 @@ impl CallSlot {
 }
 
 #[derive(Default)]
+pub(super) enum PendingStartCancel {
+    #[default]
+    None,
+    Armed {
+        seq: u64,
+        cancel: tokio::sync::oneshot::Sender<()>,
+    },
+}
+
+#[derive(Default)]
 pub(super) struct VoipInner {
     pub(super) slot: CallSlot,
+    pub(super) pending_cancel: PendingStartCancel,
+    pub(super) mute: MuteController,
+}
+
+impl VoipInner {
+    pub(super) fn arm_cancel(&mut self, seq: u64, cancel: tokio::sync::oneshot::Sender<()>) {
+        self.pending_cancel = PendingStartCancel::Armed { seq, cancel };
+    }
+
+    pub(super) fn disarm_cancel(&mut self, seq: u64) {
+        if matches!(
+            &self.pending_cancel,
+            PendingStartCancel::Armed { seq: armed, .. } if *armed == seq
+        ) {
+            self.pending_cancel = PendingStartCancel::None;
+        }
+    }
+
+    pub(super) fn take_cancel(&mut self) -> PendingStartCancel {
+        std::mem::take(&mut self.pending_cancel)
+    }
 }
 
 pub(super) fn take_active(slot: &mut CallSlot) -> Option<ActiveCall> {
@@ -145,6 +197,9 @@ pub struct VoipManager {
     next_seq: Arc<AtomicU64>,
     audio: Arc<dyn VoipAudioOpener>,
     video: Arc<dyn VoipVideoOpener>,
+    screen: Arc<dyn ScreenShareProvider>,
+    mute_lock: Arc<tokio::sync::Mutex<()>>,
+    control_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for VoipManager {
@@ -166,11 +221,22 @@ impl VoipManager {
         audio: Arc<dyn VoipAudioOpener>,
         video: Arc<dyn VoipVideoOpener>,
     ) -> Self {
+        Self::with_media_and_screen(audio, video, unavailable_screen_share())
+    }
+
+    pub fn with_media_and_screen(
+        audio: Arc<dyn VoipAudioOpener>,
+        video: Arc<dyn VoipVideoOpener>,
+        screen: Arc<dyn ScreenShareProvider>,
+    ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(VoipInner::default())),
             next_seq: Arc::new(AtomicU64::new(1)),
             audio,
             video,
+            screen,
+            mute_lock: Arc::new(tokio::sync::Mutex::new(())),
+            control_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -238,11 +304,22 @@ impl VoipManager {
     }
 
     pub fn hang_up(&self, core: &Arc<Core>) {
-        let active = {
+        let (active, cancel_start) = {
             let mut inner = lock_voip(&self.inner);
             let (next, effects) = step_call_slot(inner.slot.phase(), CallSlotEvent::HangUp);
-            apply_call_slot_transition(&mut inner.slot, next, &effects)
+            let active = apply_call_slot_transition(&mut inner.slot, next, &effects);
+            let cancel_start = matches!(inner.slot.phase(), CallSlotState::Starting { .. })
+                || matches!(next, CallSlotState::Idle) && active.is_none();
+            let pending = if cancel_start {
+                inner.take_cancel()
+            } else {
+                PendingStartCancel::None
+            };
+            (active, pending)
         };
+        if let PendingStartCancel::Armed { cancel, .. } = cancel_start {
+            let _ = cancel.send(());
+        }
         let Some(active) = active else {
             return;
         };
@@ -291,25 +368,56 @@ impl VoipManager {
         let _ = handle.terminate().await;
     }
 
-    pub fn set_call_muted(&self, core: &Arc<Core>, muted: bool) {
-        let updated = {
-            let mut inner = lock_voip(&self.inner);
-            let CallSlot::Active(active) = &mut inner.slot else {
+    pub fn set_call_hand_raised(&self, core: &Arc<Core>, raised: bool) {
+        let Some((seq, handle, lock)) = ({
+            let guard = lock_voip(&self.inner);
+            match &guard.slot {
+                CallSlot::Active(active) if active.state.is_group => {
+                    Some((active.seq, active.handle.clone(), self.control_lock.clone()))
+                }
+                _ => None,
+            }
+        }) else {
+            return;
+        };
+        let core = core.clone();
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let _action = lock.lock().await;
+            if handle.set_hand_raised(raised).await.is_err() {
+                toast(
+                    &core,
+                    if raised {
+                        "Couldn't raise your hand"
+                    } else {
+                        "Couldn't lower your hand"
+                    },
+                    true,
+                );
                 return;
-            };
-            active.bridge.set_mic_muted(muted);
-            if active.state.muted == muted {
-                None
-            } else {
-                active.state.muted = muted;
-                Some((active.state.clone(), active.handle.clone()))
+            }
+            let state = update_active_state(&inner, seq, |state| {
+                apply_local_hand(&core, state, raised)
+            });
+            if let Some(state) = state {
+                core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
+            }
+        });
+    }
+
+    pub fn send_call_reaction(&self, core: &Arc<Core>, emoji: String) {
+        let handle = {
+            let guard = lock_voip(&self.inner);
+            match &guard.slot {
+                CallSlot::Active(active) if active.state.is_group => Some(active.handle.clone()),
+                _ => None,
             }
         };
-        if let Some((state, handle)) = updated {
-            core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
-            tokio::spawn(async move {
-                let _ = handle.set_muted(muted).await;
-            });
+        let Some(handle) = handle else {
+            return;
+        };
+        if handle.send_reaction(emoji).is_err() {
+            toast(core, "Couldn't send the reaction", true);
         }
     }
 
@@ -360,11 +468,62 @@ impl VoipManager {
         });
     }
 
+    pub fn preview_call_link(
+        &self,
+        core: &Arc<Core>,
+        client: Option<Arc<Client>>,
+        url_or_token: String,
+    ) {
+        let Some(token) = parse_call_link_token(&url_or_token) else {
+            toast(core, "Enter a valid WhatsApp call link", true);
+            return;
+        };
+        let is_video = is_video_call_link(&url_or_token);
+        let Some(client) = online_client(core, &client) else {
+            return;
+        };
+        let media = if is_video {
+            CallLinkMedia::Video
+        } else {
+            CallLinkMedia::Audio
+        };
+        let core = core.clone();
+        tokio::spawn(async move {
+            match client.voip().preview_call_link(&token, media).await {
+                Ok(preview) => {
+                    let creator = UserId::new(
+                        core.canonical(&preview.creator, preview.creator_pn.as_ref()),
+                    );
+                    let creator_name = participant_name(&core, &creator);
+                    core.emit(BackendEvent::CallLinkPreviewFinished {
+                        preview: Some(CallLinkPreviewInfo {
+                            is_video: preview.media == CallLinkMedia::Video,
+                            creator,
+                            creator_name,
+                            approval_required: preview.waiting_room_enabled,
+                            is_admin: preview.is_admin,
+                        }),
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "could not preview call link");
+                    core.emit(BackendEvent::CallLinkPreviewFinished { preview: None });
+                    toast(
+                        &core,
+                        "Couldn't load this call link. Check the link and try again.",
+                        true,
+                    );
+                }
+            }
+        });
+    }
+
     pub fn join_call_link(
         &self,
         core: &Arc<Core>,
         client: Option<Arc<Client>>,
         url_or_token: String,
+        waiting_room: bool,
     ) {
         let Some(token) = parse_call_link_token(&url_or_token) else {
             toast(core, "Enter a valid WhatsApp call link", true);
@@ -380,14 +539,165 @@ impl VoipManager {
         let video = self.video.clone();
         let media_path = if is_video { "video" } else { "voice" };
         let link_url = format!("https://call.whatsapp.com/{media_path}/{token}");
+        if waiting_room {
+            core.emit(BackendEvent::ActiveCallUpdated(Some(ActiveCallState {
+                call_id: "pending-call-link".into(),
+                peer_chat: None,
+                title: "Call link".into(),
+                is_group: true,
+                is_video,
+                phase: CallPhaseUi::WaitingRoom,
+                connected_at: None,
+                muted: false,
+                speaker_muted: false,
+                participants: Vec::new(),
+                hand_raised: false,
+                waiting_room: None,
+                call_link_url: Some(link_url.clone()),
+                video: CallVideoState::Off,
+                video_prompt: 0,
+                local_video_state: CallLocalVideoState::Off,
+                remote_screen_share: None,
+            })));
+        }
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        {
+            let mut inner_guard = lock_voip(&self.inner);
+            inner_guard.arm_cancel(seq, cancel_tx);
+        }
         tokio::spawn(async move {
-            if let Err(message) = join_call_link_task(
-                &core, &client, token, link_url, &inner, seq, audio, video, is_video,
-            )
-            .await
+            let outcome = tokio::select! {
+                _ = cancel_rx => None,
+                result = join_call_link_task(
+                    &core,
+                    &client,
+                    token,
+                    link_url,
+                    &inner,
+                    seq,
+                    audio,
+                    video,
+                    is_video,
+                    waiting_room,
+                ) => Some(result),
+            };
             {
-                release_starting(&inner, seq);
-                toast(&core, message, true);
+                let mut guard = lock_voip(&inner);
+                guard.disarm_cancel(seq);
+            }
+            match outcome {
+                Some(Ok(())) => {}
+                Some(Err(message)) => {
+                    release_starting(&inner, seq);
+                    if waiting_room {
+                        core.emit(BackendEvent::ActiveCallUpdated(None));
+                    }
+                    toast(&core, message, true);
+                }
+                None => {
+                    release_starting(&inner, seq);
+                    core.emit(BackendEvent::ActiveCallUpdated(None));
+                    toast(&core, "Left the waiting room", false);
+                }
+            }
+        });
+    }
+
+    pub fn set_call_approval_required(&self, core: &Arc<Core>, enabled: bool) {
+        let Some((seq, handle, lock)) = ({
+            let guard = lock_voip(&self.inner);
+            match &guard.slot {
+                CallSlot::Active(active)
+                    if active
+                        .state
+                        .waiting_room
+                        .as_ref()
+                        .is_some_and(|room| room.is_admin) =>
+                {
+                    Some((active.seq, active.handle.clone(), self.control_lock.clone()))
+                }
+                _ => None,
+            }
+        }) else {
+            return;
+        };
+        let core = core.clone();
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let _action = lock.lock().await;
+            if handle.set_approval_required(enabled).await.is_err() {
+                toast(&core, "Couldn't update approval for this call", true);
+                return;
+            }
+            let state = update_active_state(&inner, seq, |state| {
+                set_approval_required_state(state, enabled)
+            });
+            if let Some(state) = state {
+                core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
+            }
+        });
+    }
+
+    pub fn admit_waiting_user(&self, core: &Arc<Core>, user: UserId) {
+        self.waiting_user_action(core, user, true);
+    }
+
+    pub fn deny_waiting_user(&self, core: &Arc<Core>, user: UserId) {
+        self.waiting_user_action(core, user, false);
+    }
+
+    fn waiting_user_action(&self, core: &Arc<Core>, user: UserId, admit: bool) {
+        let Some((seq, handle, lock, target)) = ({
+            let guard = lock_voip(&self.inner);
+            match &guard.slot {
+                CallSlot::Active(active)
+                    if active
+                        .state
+                        .waiting_room
+                        .as_ref()
+                        .is_some_and(|room| room.is_admin) =>
+                {
+                    waiting_room_jid(core, &active.handle, &user).map(|jid| {
+                        (
+                            active.seq,
+                            active.handle.clone(),
+                            self.control_lock.clone(),
+                            jid,
+                        )
+                    })
+                }
+                _ => None,
+            }
+        }) else {
+            toast(core, "That person is no longer waiting", true);
+            return;
+        };
+        let core = core.clone();
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let _action = lock.lock().await;
+            let result = if admit {
+                handle.admit_waiting_user(&target).await
+            } else {
+                handle.deny_waiting_user(&target).await
+            };
+            if result.is_err() {
+                toast(
+                    &core,
+                    if admit {
+                        "Couldn't admit that person"
+                    } else {
+                        "Couldn't deny that person"
+                    },
+                    true,
+                );
+                return;
+            }
+            let state = update_active_state(&inner, seq, |state| {
+                remove_waiting_user(&core, state, &user)
+            });
+            if let Some(state) = state {
+                core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
             }
         });
     }

@@ -164,7 +164,11 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         pairing_phone: None,
         startup_housekeeping: None,
         startup_reads: None,
-        voip: VoipManager::with_media(config.voip_audio, config.voip_video),
+        voip: VoipManager::with_media_and_screen(
+            config.voip_audio,
+            config.voip_video,
+            config.screen_share,
+        ),
         draft_writes: DraftWrites::default(),
     };
     let (housekeeping_done, housekeeping_rx) = oneshot::channel();

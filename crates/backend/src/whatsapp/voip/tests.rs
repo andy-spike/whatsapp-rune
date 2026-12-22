@@ -30,7 +30,7 @@ fn call_link_and_phase_helpers_map_expected_values() {
     assert_eq!(map_call_phase(CallPhase::Ringing), CallPhaseUi::Ringing);
     assert_eq!(
         map_call_phase(CallPhase::WaitingRoom),
-        CallPhaseUi::Connecting
+        CallPhaseUi::WaitingRoom
     );
     assert_eq!(map_call_phase(CallPhase::Active), CallPhaseUi::Connected);
     assert_eq!(map_call_phase(CallPhase::Ended), CallPhaseUi::Ended);
@@ -166,6 +166,7 @@ fn voip_manager_emits_offline_toasts_and_ignores_controls_without_active_call() 
         &rig.core,
         None,
         "https://call.whatsapp.com/voice/Token123".into(),
+        false,
     );
     let events = rig.events();
     assert!(events.iter().any(|event| matches!(
@@ -174,7 +175,7 @@ fn voip_manager_emits_offline_toasts_and_ignores_controls_without_active_call() 
             if message == "Connect to WhatsApp before starting a call"
     )));
 
-    manager.join_call_link(&rig.core, None, "not a valid link".into());
+    manager.join_call_link(&rig.core, None, "not a valid link".into(), false);
     let events = rig.events();
     assert!(events.iter().any(|event| matches!(
         event,

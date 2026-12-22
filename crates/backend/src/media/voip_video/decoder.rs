@@ -10,7 +10,7 @@ use whatsapp_rust::voip::VideoFrame;
 use super::annexb::{au_carries_parameter_or_idr, au_has_idr, AUD_NAL};
 use super::{AuQueue, ChildGuard, DecodeInput, LatestFrameSlot, VoipVideoError, spawn_stderr_drain};
 
-pub const PEER_VIDEO_WIDTH: u32 = 960;
+pub const PEER_VIDEO_WIDTH: u32 = 1280;
 pub const PEER_VIDEO_HEIGHT: u32 = 720;
 pub const PREVIEW_VIDEO_WIDTH: u32 = 256;
 pub const PREVIEW_VIDEO_HEIGHT: u32 = 192;
@@ -387,6 +387,23 @@ impl DecoderSession {
             requester_for_overflow,
         )?;
         Ok((session, sender))
+    }
+
+    pub(crate) fn spawn_participant(
+        width: u32,
+        height: u32,
+        slot: LatestFrameSlot,
+        requester: KeyframeRequesterSlot,
+    ) -> Result<(Self, AuQueue<DecodeInput>), VoipVideoError> {
+        let requester_for_overflow = requester.clone();
+        let feed = AuQueue::new(
+            PEER_QUEUE_CAPACITY,
+            Some(Arc::new(move || {
+                request_keyframe(&requester_for_overflow);
+            })),
+        );
+        let session = Self::spawn(width, height, slot, feed.clone(), requester)?;
+        Ok((session, feed))
     }
 
     pub(crate) fn spawn_preview(

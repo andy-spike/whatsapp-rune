@@ -30,23 +30,19 @@ pub(super) async fn start_outgoing_call_task(
     let mut video_state = VideoState::Off;
     let mut is_video_call = false;
     if matches!(kind, OutgoingCallKind::Video) {
-        if is_group {
-            toast(core, "Group calls are voice-only for now", false);
-        } else {
-            match open_call_video_async(core, &video, Some(video_failures.clone())).await {
-                Ok(io) => {
-                    video_io = Some(io);
-                    video_state = VideoState::On(PeerVideo::On);
-                    is_video_call = true;
-                }
-                Err(message) => {
-                    video_state = VideoState::Failed(PeerVideo::Off);
-                    toast(
-                        core,
-                        format!("{message} Calling with voice instead."),
-                        true,
-                    );
-                }
+        match open_call_video_async(core, &video, Some(video_failures.clone())).await {
+            Ok(io) => {
+                video_io = Some(io);
+                video_state = VideoState::On(PeerVideo::On);
+                is_video_call = true;
+            }
+            Err(message) => {
+                video_state = VideoState::Failed(PeerVideo::Off);
+                toast(
+                    core,
+                    format!("{message} Calling with voice instead."),
+                    true,
+                );
             }
         }
     }
@@ -92,6 +88,7 @@ pub(super) async fn start_outgoing_call_task(
     match started {
         Ok(handle) => {
             let (_, snapshot_title, participants) = snapshot_meta(core, &handle);
+            let camera_on = video_io.is_some() && matches!(video_state, VideoState::On(_));
             let state = ActiveCallState {
                 call_id: handle.call_id().to_owned(),
                 peer_chat: Some(chat.clone()),
@@ -103,9 +100,13 @@ pub(super) async fn start_outgoing_call_task(
                 muted: false,
                 speaker_muted: false,
                 participants,
+                hand_raised: false,
+                waiting_room: waiting_room_from_handle(core, &handle),
                 call_link_url: None,
                 video: video_state.to_domain(),
                 video_prompt: 0,
+                local_video_state: initial_local_video(camera_on).to_domain(),
+                remote_screen_share: None,
             };
             install_active(
                 core,
@@ -158,22 +159,18 @@ pub(super) async fn accept_call_task(
     let mut video_io: Option<Box<dyn VoipVideoIo>> = None;
     let mut video_state = VideoState::Off;
     if with_video && is_video {
-        if is_group {
-            toast(core, "Group calls are voice-only for now", false);
-        } else {
-            match open_call_video_async(core, &video, Some(video_failures.clone())).await {
-                Ok(io) => {
-                    video_io = Some(io);
-                    video_state = VideoState::On(PeerVideo::On);
-                }
-                Err(message) => {
-                    video_state = VideoState::Failed(PeerVideo::Off);
-                    toast(
-                        core,
-                        format!("{message} Answering with voice instead."),
-                        true,
-                    );
-                }
+        match open_call_video_async(core, &video, Some(video_failures.clone())).await {
+            Ok(io) => {
+                video_io = Some(io);
+                video_state = VideoState::On(PeerVideo::On);
+            }
+            Err(message) => {
+                video_state = VideoState::Failed(PeerVideo::Off);
+                toast(
+                    core,
+                    format!("{message} Answering with voice instead."),
+                    true,
+                );
             }
         }
     }
@@ -191,6 +188,7 @@ pub(super) async fn accept_call_task(
     match started {
         Ok(handle) => {
             let (_, snapshot_title, participants) = snapshot_meta(core, &handle);
+            let camera_on = video_io.is_some() && matches!(video_state, VideoState::On(_));
             let state = ActiveCallState {
                 call_id: if handle.call_id().is_empty() {
                     call_id
@@ -206,9 +204,13 @@ pub(super) async fn accept_call_task(
                 muted: false,
                 speaker_muted: false,
                 participants,
+                hand_raised: false,
+                waiting_room: waiting_room_from_handle(core, &handle),
                 call_link_url: None,
                 video: video_state.to_domain(),
                 video_prompt: 0,
+                local_video_state: initial_local_video(camera_on).to_domain(),
+                remote_screen_share: None,
             };
             install_active(
                 core,
@@ -248,6 +250,7 @@ pub(super) async fn join_call_link_task(
     audio: Arc<dyn VoipAudioOpener>,
     video: Arc<dyn VoipVideoOpener>,
     is_video: bool,
+    waiting_room: bool,
 ) -> Result<(), String> {
     let bridge = audio.open().map_err(|error| {
         tracing::warn!(%error, "could not start call audio");
@@ -257,11 +260,19 @@ pub(super) async fn join_call_link_task(
         whatsapp_rust::async_channel::bounded::<VoipVideoError>(8);
     let mut video_io: Option<Box<dyn VoipVideoIo>> = None;
     let mut video_state = VideoState::Off;
+    let deferred_camera = waiting_room && is_video;
     if is_video {
-        match open_call_video_async(core, &video, Some(video_failures.clone())).await {
+        let opened = if deferred_camera {
+            open_call_video_deferred_async(core, &video, Some(video_failures.clone())).await
+        } else {
+            open_call_video_async(core, &video, Some(video_failures.clone())).await
+        };
+        match opened {
             Ok(io) => {
                 video_io = Some(io);
-                video_state = VideoState::On(PeerVideo::On);
+                if !deferred_camera {
+                    video_state = VideoState::On(PeerVideo::On);
+                }
             }
             Err(message) => {
                 bridge.stop();
@@ -287,7 +298,23 @@ pub(super) async fn join_call_link_task(
     };
     match started {
         Ok(handle) => {
+            if deferred_camera
+                && let Some(io) = video_io.as_ref()
+            {
+                match io.restart_camera(core.settings().video_camera) {
+                    Ok(()) => video_state = VideoState::On(PeerVideo::On),
+                    Err(error) => {
+                        video_state = VideoState::Failed(PeerVideo::Off);
+                        toast(
+                            core,
+                            format!("{} Joined with voice instead.", error.message()),
+                            true,
+                        );
+                    }
+                }
+            }
             let (snapshot_chat, snapshot_title, participants) = snapshot_meta(core, &handle);
+            let camera_on = video_io.is_some() && matches!(video_state, VideoState::On(_));
             let state = ActiveCallState {
                 call_id: handle.call_id().to_owned(),
                 peer_chat: snapshot_chat,
@@ -299,9 +326,13 @@ pub(super) async fn join_call_link_task(
                 muted: false,
                 speaker_muted: false,
                 participants,
+                hand_raised: false,
+                waiting_room: waiting_room_from_handle(core, &handle),
                 call_link_url: Some(link_url),
                 video: video_state.to_domain(),
                 video_prompt: 0,
+                local_video_state: initial_local_video(camera_on).to_domain(),
+                remote_screen_share: None,
             };
             install_active(
                 core,
@@ -325,7 +356,9 @@ pub(super) async fn join_call_link_task(
             }
             bridge.stop();
             tracing::warn!(%error, "could not join call link");
-            Err("Couldn't join the call. Check your connection and try again.".to_owned())
+            let ended_during_setup =
+                matches!(error, whatsapp_rust::client::CallError::CallEndedDuringSetup);
+            Err(join_link_failure_message(waiting_room, ended_during_setup).to_owned())
         }
     }
 }
@@ -348,6 +381,19 @@ pub(super) fn install_active(
     state.video = video_state.to_domain();
     if let Some(io) = video_io.as_deref() {
         attach_keyframe_requester(&handle, io);
+        io.update_peer_participants(
+            state
+                .participants
+                .iter()
+                .filter_map(|participant| participant.call_jid.clone())
+                .collect(),
+        );
+        io.set_screen_sharer(
+            state
+                .remote_screen_share
+                .as_ref()
+                .and_then(|sharer| sharer.call_jid.clone()),
+        );
     }
     let events = handle.take_events();
     let pump_handle = handle.clone();
@@ -366,6 +412,8 @@ pub(super) fn install_active(
             bridge.stop();
             return;
         }
+        inner_guard.disarm_cancel(seq);
+        let camera_on = video_io.is_some() && matches!(video_state, VideoState::On(_));
         let phase = CallPhaseMachine::from_state(&state);
         inner_guard.slot = CallSlot::Active(Box::new(ActiveCall {
             state: state.clone(),
@@ -377,6 +425,8 @@ pub(super) fn install_active(
             seq,
             started_at,
             direction,
+            local_video: initial_local_video(camera_on),
+            screen_cancel: ScreenStartCancel::Idle,
         }));
     }
     core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
@@ -452,6 +502,7 @@ pub(super) async fn apply_call_event(
     core: &Arc<Core>,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
+    handle: &CallHandle,
     event: CallEvent,
 ) {
     match event {
@@ -463,8 +514,19 @@ pub(super) async fn apply_call_event(
             }
         }
         CallEvent::GroupUpdated(update) => {
-            let participants = map_participants(core, &update);
+            let group = handle.group_state();
+            let mapped = map_participants(core, &update);
+            let participant_jids: Vec<String> = mapped
+                .iter()
+                .filter_map(|participant| participant.call_jid.clone())
+                .collect();
             let state = update_active_state(inner, seq, move |state| {
+                let participants = merge_participants(
+                    core,
+                    &state.participants,
+                    mapped,
+                    group.as_ref(),
+                );
                 if state.participants == participants {
                     false
                 } else {
@@ -472,6 +534,59 @@ pub(super) async fn apply_call_event(
                     true
                 }
             });
+            if let Some(io) = active_video_io(inner, seq) {
+                io.update_peer_participants(participant_jids);
+            }
+            if let Some(state) = state {
+                core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
+            }
+        }
+        CallEvent::ScreenShareChanged {
+            participant,
+            screen_share,
+        } => {
+            let started = screen_share.state == whatsapp_rust::voip::ScreenShareState::Started;
+            let state = update_active_state(inner, seq, |state| {
+                if started {
+                    let user_id = canonical_user(core, &participant);
+                    let name = participant_name(core, &user_id);
+                    let sharer = crate::domain::CallScreenSharer {
+                        user_id,
+                        name,
+                        call_jid: Some(participant.to_string()),
+                    };
+                    if state.remote_screen_share.as_ref() == Some(&sharer) {
+                        false
+                    } else {
+                        state.remote_screen_share = Some(sharer);
+                        true
+                    }
+                } else {
+                    let matches = state.remote_screen_share.as_ref().is_some_and(|sharer| {
+                        matches_jid(core, &sharer.user_id, &participant)
+                    });
+                    if matches {
+                        state.remote_screen_share = None;
+                        true
+                    } else {
+                        false
+                    }
+                }
+            });
+            let current_sharer = {
+                let guard = lock_voip(inner);
+                match &guard.slot {
+                    CallSlot::Active(active) if active.seq == seq => active
+                        .state
+                        .remote_screen_share
+                        .as_ref()
+                        .and_then(|sharer| sharer.call_jid.clone()),
+                    _ => None,
+                }
+            };
+            if let Some(io) = active_video_io(inner, seq) {
+                io.set_screen_sharer(current_sharer);
+            }
             if let Some(state) = state {
                 core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
             }
@@ -483,8 +598,83 @@ pub(super) async fn apply_call_event(
         } => {
             handle_peer_video_state(core, inner, seq, state, upgrade_token).await;
         }
-        CallEvent::VideoKeyframeNeeded => {}
+        CallEvent::HandRaised { participant, raised } => {
+            let state = update_active_state(inner, seq, |state| {
+                apply_hand_raised(core, state, &participant, raised)
+            });
+            if let Some(state) = state {
+                core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
+            }
+        }
+        CallEvent::PeerMuteChanged { participant, muted } => {
+            let state = update_active_state(inner, seq, |state| {
+                apply_peer_mute(core, state, &participant, muted)
+            });
+            if let Some(state) = state {
+                core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
+            }
+        }
+        CallEvent::WaitingRoomUpdated(room) => {
+            let mapped = map_waiting_room(core, &room);
+            let state = update_active_state(inner, seq, move |state| {
+                if state.waiting_room.as_ref() == Some(&mapped) {
+                    false
+                } else {
+                    state.waiting_room = Some(mapped);
+                    true
+                }
+            });
+            if let Some(state) = state {
+                core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
+            }
+        }
+        CallEvent::Reaction {
+            participant,
+            emoji,
+            removed,
+            ..
+        } => {
+            let notice = {
+                let guard = lock_voip(inner);
+                match &guard.slot {
+                    CallSlot::Active(active) if active.seq == seq => {
+                        Some(reaction_event(core, &active.state, &participant, emoji, removed))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(notice) = notice {
+                core.emit(notice);
+            }
+        }
+        CallEvent::RelayAllocated
+        | CallEvent::ForeignAudio(_)
+        | CallEvent::ForeignGroupAudio(_)
+        | CallEvent::AudioFormatMismatch { .. }
+        | CallEvent::RelayAllocateFailed(_)
+        | CallEvent::RelayAllocateTimedOut
+        | CallEvent::MediaSetupFailed(_)
+        | CallEvent::RelayReconnectTimedOut
+        | CallEvent::VideoKeyframeNeeded
+        | CallEvent::WaitingRoomHeartbeatFailed
+        | CallEvent::GroupControlRejected { .. }
+        | CallEvent::GroupRekeyFailed
+        | CallEvent::RtcpReceived { .. }
+        | CallEvent::OutboundMediaDropped { .. }
+        | CallEvent::AudioSilent { .. }
+        | CallEvent::AudioCodecSwitched { .. }
+        | CallEvent::AudioCodecSourceIsFixed { .. }
+        | CallEvent::AudioReceptionStalled { .. }
+        | CallEvent::Closed(_) => {}
         _ => {}
+    }
+}
+
+fn active_video_io(inner: &Arc<Mutex<VoipInner>>, seq: u64) -> Option<Arc<dyn VoipVideoIo>> {
+    let guard = lock_voip(inner);
+    match &guard.slot {
+        CallSlot::Active(active) if active.seq == seq => active.video.io.clone(),
+        _ => None,
     }
 }
 

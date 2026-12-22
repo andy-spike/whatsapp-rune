@@ -1,6 +1,7 @@
 mod builders;
 mod channels_calls;
 mod communities;
+mod group_calls;
 mod interactive;
 mod interactive_states;
 mod scenes;
@@ -11,6 +12,7 @@ mod workspace;
 use builders::*;
 use channels_calls::*;
 use communities::*;
+use group_calls::*;
 use interactive::*;
 use interactive_states::*;
 use scenes::*;
@@ -176,6 +178,26 @@ pub const SCENES: &[Scene] = &[
     ("active-video-call-fullscreen", active_video_call_fullscreen),
     ("active-video-call-failed", active_video_call_failed),
     ("active-call-upgrade", active_call_upgrade),
+    ("active-group-call-dark", active_group_call_dark),
+    ("active-group-call-light", active_group_call_light),
+    ("call-link-preview-dark", call_link_preview_dark),
+    ("call-link-preview-light", call_link_preview_light),
+    ("call-waiting-dark", call_waiting_dark),
+    ("call-waiting-light", call_waiting_light),
+    ("call-admit-list-dark", call_admit_list_dark),
+    ("call-admit-list-light", call_admit_list_light),
+    ("call-sharing-screen-dark", call_sharing_screen_dark),
+    ("call-sharing-screen-light", call_sharing_screen_light),
+    ("call-sharing-screen-compact-dark", call_sharing_screen_compact_dark),
+    ("call-sharing-screen-compact-light", call_sharing_screen_compact_light),
+    ("call-receiving-screen-dark", call_receiving_screen_dark),
+    ("call-receiving-screen-light", call_receiving_screen_light),
+    ("group-grid-2-dark", group_grid_2_dark),
+    ("group-grid-2-light", group_grid_2_light),
+    ("group-grid-4-dark", group_grid_4_dark),
+    ("group-grid-4-light", group_grid_4_light),
+    ("group-screen-share-dark", group_screen_share_dark),
+    ("group-screen-share-light", group_screen_share_light),
     ("settings-media", settings_media),
     ("location-dialog", location_dialog),
     ("location-dialog-light", location_dialog_light),

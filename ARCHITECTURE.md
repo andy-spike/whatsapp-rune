@@ -18,7 +18,7 @@ The UI thread never touches SQLite or the network. It dispatches `UiCommand` thr
 - `app/` — `runtime.rs` (director loop: polls backend bridge, notifier, tray, playback/recording sync), `worker.rs` (open store, spawn worker, own bridge), `playback.rs`, `recording.rs`, `dev_state.rs` (hot-restart state preservation), `demo/` (demo data builders and scenes).
 - `ui/` — Rune views. Top-level files: `root.rs` (shell layout and overlay composition), `widgets.rs`, `typo.rs`, `nav_rail.rs`, and standalone overlays such as `contacts.rs`, `profile.rs`, `starred.rs`, `linking.rs`, `search.rs`, `media/`, `calls/`, `chat/`, `composer/`, `settings/`, `sidebar/`, `info_drawer/`, `menus/`, `format/`, `rich_cards/`, `status/`, `channels/`, `communities/`, `gallery/`, `group_admin/`.
 - `ui/state/` — UI state machines and event handlers. `mod.rs` defines `AppUiState`; `events.rs` maps incoming `BackendEvent`s to state transitions; per-feature files (`chat_view.rs`, `composer.rs`, `chat_list.rs`, `search.rs`, `calls.rs`, `audio.rs`, `media.rs`, `settings.rs`, ...) hold their state/event/step logic; `machine.rs` has `Effect`/`SideEffect` and shared machines.
-- `desktop/` — XDG paths, tray, notifications, clipboard, dropped files.
+- `desktop/` — XDG paths, tray, notifications, clipboard, dropped files, ScreenCast portal.
 - `media/` — Rune-backed adapters (`rune_backed/` audio, video, recorder, voip) plus shared media exports.
 - `theme.rs` — colors, metrics, Rune-kit theme tokens.
 
@@ -26,7 +26,7 @@ The UI thread never touches SQLite or the network. It dispatches `UiCommand` thr
 
 - `storage/` — `mod.rs` defines the `ChatStore` trait and storage errors; `sqlite/` implements it split by table/concern (chats, messages, search, receipts, status, settings, ...); `sqlite/schema.rs` holds the baseline schema and `SCHEMA_VERSION`; `sqlite/migrations/` holds ordered migration steps and their tests; `comments.rs` caches comment payloads.
 - `whatsapp/` — the protocol worker. `worker/` owns the Tokio task lifecycle, `commands/` routes `UiCommand`, `events.rs` pumps `whatsapp-rust` events, plus sync/durability/session; `ingest/` converts inbound wire events into store writes and side effects; `actions/` implements command handlers against `whatsapp-rust`; `outgoing/` handles sends, uploads, retries, previews; `convert/` maps wire messages to domain types; `notification_policy.rs` is the pure notification-routing table and `notifications.rs` formats payloads; `expiry.rs` holds disappearing-message expiry rules; `core/` holds shared worker state and linking; `jid.rs` normalizes JIDs; `voip/` handles calls; `test_support/` provides test rigs.
-- `media/` — Rune-free media core: `core/` has cache, audio/video/recorder state machines and decoding, stickers, waveforms; `voip_audio.rs` defines audio I/O traits; `voip_video/` handles call video capture, Annex-B H.264 encode/decode and camera discovery; `error.rs`.
+- `media/` — Rune-free media core: `core/` has cache, audio/video/recorder state machines and decoding, stickers, waveforms; `voip_audio.rs` defines audio I/O traits; `voip_video/` handles call video capture, screen-share capture, Annex-B H.264 encode/decode and camera discovery; `error.rs`.
 
 ## Which file do I touch?
 

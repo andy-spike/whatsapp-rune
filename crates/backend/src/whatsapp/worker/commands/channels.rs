@@ -284,17 +284,41 @@ impl Worker {
             UiCommand::AcceptCallVideo => self.voip.accept_call_video(&core),
             UiCommand::StartCallVideo => self.voip.start_call_video(&core),
             UiCommand::StopCallVideo => self.voip.stop_call_video(&core),
+            UiCommand::StartCallScreenShare => self.voip.start_call_screen_share(&core),
+            UiCommand::StopCallScreenShare => self.voip.stop_call_screen_share(&core),
             UiCommand::LoadCallCameras => self.voip.load_call_cameras(&core),
             UiCommand::HangUpCall => self.voip.hang_up(&core),
             UiCommand::SetCallMuted(muted) => self.voip.set_call_muted(&core, muted),
             UiCommand::SetCallSpeakerMuted(muted) => {
                 self.voip.set_call_speaker_muted(&core, muted);
             }
+            UiCommand::SetCallHandRaised(raised) => {
+                self.voip.set_call_hand_raised(&core, raised);
+            }
+            UiCommand::SendCallReaction { emoji } => {
+                self.voip.send_call_reaction(&core, emoji);
+            }
             UiCommand::CreateCallLink { is_video } => {
                 self.voip.create_call_link(&core, client, is_video);
             }
-            UiCommand::JoinCallLink { url_or_token } => {
-                self.voip.join_call_link(&core, client, url_or_token);
+            UiCommand::PreviewCallLink { url_or_token } => {
+                self.voip.preview_call_link(&core, client, url_or_token);
+            }
+            UiCommand::JoinCallLink {
+                url_or_token,
+                waiting_room,
+            } => {
+                self.voip
+                    .join_call_link(&core, client, url_or_token, waiting_room);
+            }
+            UiCommand::SetCallApprovalRequired(enabled) => {
+                self.voip.set_call_approval_required(&core, enabled);
+            }
+            UiCommand::AdmitWaitingUser { user } => {
+                self.voip.admit_waiting_user(&core, user);
+            }
+            UiCommand::DenyWaitingUser { user } => {
+                self.voip.deny_waiting_user(&core, user);
             }
             _ => {}
         }

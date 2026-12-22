@@ -9,17 +9,52 @@ pub enum CallPhaseUi {
     Dialing,
     Ringing,
     Connecting,
+    WaitingRoom,
     Connected,
     Reconnecting,
     Ended,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallWaitingUser {
+    pub user_id: UserId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallWaitingRoom {
+    pub approval_required: bool,
+    pub is_admin: bool,
+    pub users: Vec<CallWaitingUser>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallLinkPreviewInfo {
+    pub is_video: bool,
+    pub creator: UserId,
+    pub creator_name: String,
+    pub approval_required: bool,
+    pub is_admin: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallMuteState {
+    #[default]
+    Unknown,
+    Muted,
+    Unmuted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveCallParticipant {
     pub user_id: UserId,
     pub name: String,
-    pub muted: bool,
+    pub muted: CallMuteState,
+    #[serde(default)]
+    pub hand_raised: bool,
     pub connected: bool,
+    #[serde(default)]
+    pub call_jid: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +98,55 @@ pub struct CallCamera {
     pub name: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallLocalVideoRole {
+    #[default]
+    Off,
+    Camera,
+    Screen,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallLocalVideoState {
+    #[default]
+    Off,
+    Camera,
+    Screen,
+    StartingScreen {
+        previous: CallLocalVideoRole,
+    },
+    StoppingScreen {
+        returning: CallLocalVideoRole,
+    },
+}
+
+impl CallLocalVideoState {
+    pub fn role(self) -> CallLocalVideoRole {
+        match self {
+            Self::Off => CallLocalVideoRole::Off,
+            Self::Camera => CallLocalVideoRole::Camera,
+            Self::Screen | Self::StoppingScreen { .. } => CallLocalVideoRole::Screen,
+            Self::StartingScreen { previous } => previous,
+        }
+    }
+
+    pub fn is_sharing_screen(self) -> bool {
+        matches!(self, Self::Screen)
+    }
+
+    pub fn is_transitioning(self) -> bool {
+        matches!(self, Self::StartingScreen { .. } | Self::StoppingScreen { .. })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallScreenSharer {
+    pub user_id: UserId,
+    pub name: String,
+    #[serde(default)]
+    pub call_jid: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveCallState {
     pub call_id: String,
@@ -75,11 +159,19 @@ pub struct ActiveCallState {
     pub muted: bool,
     pub speaker_muted: bool,
     pub participants: Vec<ActiveCallParticipant>,
+    #[serde(default)]
+    pub hand_raised: bool,
+    #[serde(default)]
+    pub waiting_room: Option<CallWaitingRoom>,
     pub call_link_url: Option<String>,
     #[serde(default)]
     pub video: CallVideoState,
     #[serde(default)]
     pub video_prompt: u64,
+    #[serde(default)]
+    pub local_video_state: CallLocalVideoState,
+    #[serde(default)]
+    pub remote_screen_share: Option<CallScreenSharer>,
 }
 
 pub fn parse_call_link_token(input: &str) -> Option<String> {

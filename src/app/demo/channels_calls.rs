@@ -3,7 +3,9 @@ use super::*;
 use crate::domain::{
     ActiveCallState, CallCamera, CallPeerVideo, CallPhaseUi, CallVideoState,
 };
-use crate::ui::state::{ActiveCallPhase, CallCamerasPhase, CallViewMode, SettingsTab};
+use crate::ui::state::{
+    ActiveCallPhase, CallCamerasPhase, CallViewMode, SettingsTab,
+};
 
 pub fn channels(s: &mut AppUiState) {
     s.session_step(SessionEvent::ConnectionChanged(ConnectionState::Connected));
@@ -228,7 +230,7 @@ pub fn incoming_video_call(s: &mut AppUiState) {
     s.settings.theme = ThemePreference::System;
 }
 
-fn synthetic_video_frame(width: u32, height: u32, remote: bool) -> rune::Image {
+pub(super) fn synthetic_video_frame(width: u32, height: u32, remote: bool) -> rune::Image {
     let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
     for y in 0..height {
         for x in 0..width {
@@ -289,9 +291,13 @@ pub fn active_video_call(s: &mut AppUiState) {
         muted: false,
         speaker_muted: false,
         participants: Vec::new(),
+        hand_raised: false,
+        waiting_room: None,
         call_link_url: None,
         video: CallVideoState::On(CallPeerVideo::On),
         video_prompt: 0,
+        local_video_state: crate::domain::CallLocalVideoState::Camera,
+        remote_screen_share: None,
     };
     s.calls.active = ActiveCallPhase::Active {
         call,
@@ -350,9 +356,13 @@ pub fn active_call_upgrade(s: &mut AppUiState) {
         muted: false,
         speaker_muted: false,
         participants: Vec::new(),
+        hand_raised: false,
+        waiting_room: None,
         call_link_url: None,
         video: CallVideoState::PeerRequesting,
         video_prompt: 1,
+        local_video_state: crate::domain::CallLocalVideoState::Off,
+        remote_screen_share: None,
     };
     s.calls.active = ActiveCallPhase::Active {
         call,

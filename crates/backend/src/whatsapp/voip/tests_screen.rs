@@ -1,0 +1,387 @@
+use super::*;
+use crate::domain::CallLocalVideoState;
+use crate::media::{ScreenShareError, unavailable_screen_share};
+use crate::whatsapp::test_support::*;
+
+#[test]
+fn local_video_state_machine_covers_off_camera_screen_and_failures() {
+    let (next, effects) = step_local_video(LocalVideoState::Off, LocalVideoEvent::StartScreen);
+    assert_eq!(
+        next,
+        LocalVideoState::StartingScreen {
+            return_to: ScreenReturnRole::Off
+        }
+    );
+    assert_eq!(
+        effects,
+        vec![
+            LocalVideoEffect::Publish,
+            LocalVideoEffect::BeginScreenStart
+        ]
+    );
+    let (next, effects) = step_local_video(next, LocalVideoEvent::ScreenStarted);
+    assert_eq!(
+        next,
+        LocalVideoState::Screen {
+            return_to: ScreenReturnRole::Off
+        }
+    );
+    assert_eq!(effects, vec![LocalVideoEffect::Publish]);
+    let (next, effects) = step_local_video(next, LocalVideoEvent::StopScreen);
+    assert_eq!(
+        next,
+        LocalVideoState::StoppingScreen {
+            return_to: ScreenReturnRole::Off
+        }
+    );
+    assert!(effects.contains(&LocalVideoEffect::StopCapture));
+    let (next, effects) = step_local_video(next, LocalVideoEvent::ScreenStopped);
+    assert_eq!(next, LocalVideoState::Off);
+    assert!(effects.contains(&LocalVideoEffect::StopLocalVideoPlane));
+
+    let (next, _) = step_local_video(LocalVideoState::Camera, LocalVideoEvent::StartScreen);
+    assert_eq!(
+        next,
+        LocalVideoState::StartingScreen {
+            return_to: ScreenReturnRole::Camera
+        }
+    );
+    let (next, _) = step_local_video(next, LocalVideoEvent::ScreenStarted);
+    assert_eq!(
+        next,
+        LocalVideoState::Screen {
+            return_to: ScreenReturnRole::Camera
+        }
+    );
+    let (next, _) = step_local_video(next, LocalVideoEvent::CaptureFailed);
+    assert_eq!(
+        next,
+        LocalVideoState::StoppingScreen {
+            return_to: ScreenReturnRole::Camera
+        }
+    );
+    let (next, effects) = step_local_video(next, LocalVideoEvent::ScreenStopped);
+    assert_eq!(next, LocalVideoState::Camera);
+    assert!(effects.contains(&LocalVideoEffect::RestoreCamera));
+
+    let (failed, effects) = step_local_video(
+        LocalVideoState::StartingScreen {
+            return_to: ScreenReturnRole::Camera,
+        },
+        LocalVideoEvent::ScreenStartFailed,
+    );
+    assert_eq!(failed, LocalVideoState::Camera);
+    assert!(effects.contains(&LocalVideoEffect::StopCapture));
+    assert!(effects.contains(&LocalVideoEffect::ReleaseScreen));
+
+    let (camera, _) = step_local_video(LocalVideoState::Off, LocalVideoEvent::CameraStarted);
+    assert_eq!(camera, LocalVideoState::Camera);
+    let (off, _) = step_local_video(camera, LocalVideoEvent::CameraStopped);
+    assert_eq!(off, LocalVideoState::Off);
+}
+
+#[test]
+fn local_video_domain_mapping_exposes_role_and_transitions() {
+    assert_eq!(
+        LocalVideoState::StartingScreen {
+            return_to: ScreenReturnRole::Camera
+        }
+        .to_domain(),
+        CallLocalVideoState::StartingScreen {
+            previous: crate::domain::CallLocalVideoRole::Camera
+        }
+    );
+    assert_eq!(
+        LocalVideoState::StoppingScreen {
+            return_to: ScreenReturnRole::Off
+        }
+        .to_domain(),
+        CallLocalVideoState::StoppingScreen {
+            returning: crate::domain::CallLocalVideoRole::Off
+        }
+    );
+    let screen = CallLocalVideoState::Screen;
+    assert!(screen.is_sharing_screen());
+    assert!(!screen.is_transitioning());
+    assert_eq!(
+        CallLocalVideoState::StartingScreen {
+            previous: crate::domain::CallLocalVideoRole::Camera
+        }
+        .role(),
+        crate::domain::CallLocalVideoRole::Camera
+    );
+    assert!(CallLocalVideoState::StoppingScreen {
+        returning: crate::domain::CallLocalVideoRole::Camera
+    }
+    .is_transitioning());
+    assert_eq!(initial_local_video(true), LocalVideoState::Camera);
+    assert_eq!(initial_local_video(false), LocalVideoState::Off);
+}
+
+#[test]
+fn unavailable_screen_provider_reports_friendly_error() {
+    let provider = unavailable_screen_share();
+    let cancel = crate::media::ScreenShareCancellation::new().expect("cancel token");
+    let error = provider.acquire(&cancel).err().expect("unavailable");
+    assert_eq!(error, ScreenShareError::Unavailable);
+    assert_eq!(
+        error.message(),
+        "Screen sharing isn't available on this computer."
+    );
+}
+
+#[test]
+fn screen_share_controls_without_active_call_are_noops() {
+    let rig = Rig::new();
+    rig.events();
+    let manager = VoipManager::new();
+    manager.start_call_screen_share(&rig.core);
+    manager.stop_call_screen_share(&rig.core);
+    assert!(rig.events().is_empty());
+}
+
+struct FakeScreenIo {
+    capture: std::sync::Mutex<Option<crate::media::voip_video::screen::ScreenCapture>>,
+    stopped: Arc<std::sync::atomic::AtomicBool>,
+    _out_tx: whatsapp_rust::async_channel::Sender<Vec<u8>>,
+    source: crate::media::VoipVideoSource,
+    sink: crate::media::VoipVideoSink,
+    _sink_rx: whatsapp_rust::async_channel::Receiver<whatsapp_rust::voip::VideoFrame>,
+    requester: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl FakeScreenIo {
+    fn new(stopped: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        let (out_tx, out_rx) = whatsapp_rust::async_channel::bounded(1);
+        let (sink_tx, sink_rx) = whatsapp_rust::async_channel::bounded(1);
+        Self {
+            capture: std::sync::Mutex::new(None),
+            stopped,
+            _out_tx: out_tx,
+            source: crate::media::VoipVideoSource::new(out_rx),
+            sink: crate::media::VoipVideoSink::new(sink_tx),
+            _sink_rx: sink_rx,
+            requester: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl VoipVideoIo for FakeScreenIo {
+    fn source(&self) -> crate::media::VoipVideoSource {
+        self.source.clone()
+    }
+
+    fn sink(&self) -> crate::media::VoipVideoSink {
+        self.sink.clone()
+    }
+
+    fn restart_camera(
+        &self,
+        _camera: Option<String>,
+    ) -> std::result::Result<(), crate::media::VoipVideoError> {
+        Ok(())
+    }
+
+    fn stop_camera(&self) {}
+
+    fn start_screen(
+        &self,
+        lease: crate::media::ScreenSourceLease,
+    ) -> std::result::Result<(), crate::media::VoipVideoError> {
+        let (outbound, preview) =
+            (crate::media::AuQueue::new(4, None), crate::media::AuQueue::new(4, None));
+        let args = vec![
+            "-q".to_string(),
+            "fakesrc".to_string(),
+            "is-live=true".to_string(),
+            "!".to_string(),
+            "fakesink".to_string(),
+        ];
+        let capture = crate::media::voip_video::screen::ScreenCapture::spawn_test(
+            &args,
+            std::process::Stdio::null(),
+            None,
+            outbound,
+            preview,
+            Some(lease),
+        )?;
+        *self.capture.lock().unwrap() = Some(capture);
+        Ok(())
+    }
+
+    fn stop_screen(&self) {
+        if let Some(capture) = self.capture.lock().unwrap().take() {
+            capture.stop();
+        }
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn stop(&self) {
+        self.stop_screen();
+    }
+
+    fn set_keyframe_requester(&self, requester: Arc<dyn Fn() + Send + Sync>) {
+        *self.requester.lock().unwrap() = Some(requester);
+    }
+}
+
+#[test]
+fn active_video_hangup_stops_screen_capture_and_releases_portal() {
+    let _video_test_lock = crate::media::voip_video::VIDEO_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let cleanup = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (stream, _) = std::os::unix::net::UnixStream::pair().expect("pair");
+    let fd: std::os::fd::OwnedFd = stream.into();
+    let lease = crate::media::ScreenSourceLease::new(
+        crate::media::ScreenSource { fd, node_id: 9 },
+        {
+            let cleanup = cleanup.clone();
+            move || cleanup.store(true, std::sync::atomic::Ordering::SeqCst)
+        },
+    );
+    let io = FakeScreenIo::new(stopped.clone());
+    io.start_screen(lease).expect("fake screen capture");
+    let (failures, _failures_rx) = whatsapp_rust::async_channel::bounded(1);
+    let active = ActiveVideo::new(
+        VideoState::On(PeerVideo::On),
+        Some(Box::new(io)),
+        failures,
+    );
+    assert!(!cleanup.load(std::sync::atomic::Ordering::SeqCst));
+    active.stop();
+    assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(cleanup.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[test]
+fn old_active_call_json_defaults_screen_fields() {
+    let call: ActiveCallState = serde_json::from_value(serde_json::json!({
+        "call_id": "old",
+        "peer_chat": null,
+        "title": "Ada",
+        "is_group": false,
+        "is_video": false,
+        "phase": "Connected",
+        "connected_at": 100,
+        "muted": false,
+        "speaker_muted": false,
+        "participants": [],
+        "call_link_url": null
+    }))
+    .expect("old call");
+    assert_eq!(call.local_video_state, CallLocalVideoState::Off);
+    assert!(call.remote_screen_share.is_none());
+}
+
+#[tokio::test]
+async fn stop_with_lock_held_kills_capture_before_acquiring_lock() {
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    let held = lock.clone().lock_owned().await;
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let io: Arc<dyn VoipVideoIo> = Arc::new(FakeScreenIo::new(stopped.clone()));
+    let cleanup = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (stream, _) = std::os::unix::net::UnixStream::pair().expect("pair");
+    let fd: std::os::fd::OwnedFd = stream.into();
+    let lease = crate::media::ScreenSourceLease::new(
+        crate::media::ScreenSource { fd, node_id: 3 },
+        {
+            let cleanup = cleanup.clone();
+            move || cleanup.store(true, std::sync::atomic::Ordering::SeqCst)
+        },
+    );
+    io.start_screen(lease).expect("start fake screen");
+    let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let task = {
+        let io = io.clone();
+        let lock = lock.clone();
+        let entered = entered.clone();
+        tokio::spawn(async move {
+            let _guard = super::screen_actions::stop_capture_then_lock(io, lock).await;
+            entered.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert!(
+        stopped.load(std::sync::atomic::Ordering::SeqCst),
+        "capture must stop before waiting for the lock"
+    );
+    assert!(cleanup.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(
+        !entered.load(std::sync::atomic::Ordering::SeqCst),
+        "task must still wait for the held lock"
+    );
+    drop(held);
+    tokio::time::timeout(std::time::Duration::from_secs(2), task)
+        .await
+        .expect("task finishes")
+        .expect("task joins");
+    assert!(entered.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[test]
+fn stop_during_start_cancels_portal_and_returns_to_previous_state() {
+    let (next, effects) = step_local_video(LocalVideoState::Camera, LocalVideoEvent::StartScreen);
+    assert!(matches!(next, LocalVideoState::StartingScreen { .. }));
+    let cancel = Arc::new(crate::media::ScreenShareCancellation::new().expect("cancel token"));
+    let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let provider = {
+        let cleaned = cleaned.clone();
+        struct WaitingProvider {
+            cleaned: Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl crate::media::ScreenShareProvider for WaitingProvider {
+            fn acquire(
+                &self,
+                cancel: &crate::media::ScreenShareCancellation,
+            ) -> std::result::Result<crate::media::ScreenSourceLease, crate::media::ScreenShareError>
+            {
+                while !cancel.is_cancelled() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                self.cleaned
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                Err(crate::media::ScreenShareError::Cancelled)
+            }
+        }
+        Arc::new(WaitingProvider { cleaned })
+    };
+    let acquire = {
+        let provider = provider.clone();
+        let cancel = cancel.clone();
+        std::thread::spawn(move || provider.acquire(&cancel))
+    };
+    cancel.cancel();
+    let result = acquire.join().expect("acquire thread");
+    assert!(matches!(
+        result,
+        Err(crate::media::ScreenShareError::Cancelled)
+    ));
+    assert!(cleaned.load(std::sync::atomic::Ordering::SeqCst));
+    let (stopped, stop_effects) = step_local_video(next, LocalVideoEvent::StopScreen);
+    assert_eq!(stopped, LocalVideoState::Camera);
+    assert!(stop_effects.contains(&LocalVideoEffect::StopCapture));
+    assert!(stop_effects.contains(&LocalVideoEffect::ReleaseScreen));
+    assert_eq!(effects, vec![LocalVideoEffect::Publish, LocalVideoEffect::BeginScreenStart]);
+}
+
+#[test]
+fn late_start_screen_after_io_stop_errors_and_drops_lease() {
+    let io = crate::media::voip_video::local::FfmpegVideoIo::test_io();
+    io.stop();
+    let cleanup = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (stream, _) = std::os::unix::net::UnixStream::pair().expect("pair");
+    let fd: std::os::fd::OwnedFd = stream.into();
+    let lease = crate::media::ScreenSourceLease::new(
+        crate::media::ScreenSource { fd, node_id: 5 },
+        {
+            let cleanup = cleanup.clone();
+            move || cleanup.store(true, std::sync::atomic::Ordering::SeqCst)
+        },
+    );
+    let error = io.start_screen(lease).expect_err("stopped io refuses");
+    assert_eq!(error.message(), "Video calling is unavailable.");
+    assert!(cleanup.load(std::sync::atomic::Ordering::SeqCst));
+}

@@ -21,9 +21,19 @@ pub(super) fn open_call_video(
     opener: &Arc<dyn VoipVideoOpener>,
     failures: Option<Sender<VoipVideoError>>,
 ) -> Result<Box<dyn VoipVideoIo>, String> {
+    open_call_video_with(core, opener, failures, false)
+}
+
+fn open_call_video_with(
+    core: &Core,
+    opener: &Arc<dyn VoipVideoOpener>,
+    failures: Option<Sender<VoipVideoError>>,
+    defer_camera: bool,
+) -> Result<Box<dyn VoipVideoIo>, String> {
     let request = VoipVideoRequest {
         camera: core.settings().video_camera,
         failures,
+        defer_camera,
     };
     opener.open(request).map_err(|error| {
         tracing::warn!(%error, "could not start call video");
@@ -39,6 +49,18 @@ pub(super) async fn open_call_video_async(
     let core = core.clone();
     let opener = opener.clone();
     tokio::task::spawn_blocking(move || open_call_video(&core, &opener, failures))
+        .await
+        .map_err(|_| "Couldn't start video capture.".to_owned())?
+}
+
+pub(super) async fn open_call_video_deferred_async(
+    core: &Arc<Core>,
+    opener: &Arc<dyn VoipVideoOpener>,
+    failures: Option<Sender<VoipVideoError>>,
+) -> Result<Box<dyn VoipVideoIo>, String> {
+    let core = core.clone();
+    let opener = opener.clone();
+    tokio::task::spawn_blocking(move || open_call_video_with(&core, &opener, failures, true))
         .await
         .map_err(|_| "Couldn't start video capture.".to_owned())?
 }
@@ -77,6 +99,19 @@ pub(super) fn apply_video_event(
     active.state.video = next.to_domain();
     if matches!(next, VideoState::On(_) | VideoState::PeerOnly) {
         active.state.is_video = true;
+    }
+    if matches!(
+        active.local_video,
+        super::screen_share::LocalVideoState::Off | super::screen_share::LocalVideoState::Camera
+    ) {
+        let event = if next.local_camera_on() {
+            super::screen_share::LocalVideoEvent::CameraStarted
+        } else {
+            super::screen_share::LocalVideoEvent::CameraStopped
+        };
+        let (next_local, _) = super::screen_share::step_local_video(active.local_video, event);
+        active.local_video = next_local;
+        active.state.local_video_state = next_local.to_domain();
     }
     let publish = effects.contains(&VideoEffect::Publish);
     let stop_camera = if effects.contains(&VideoEffect::StopLocalCamera) {
@@ -170,7 +205,38 @@ pub(super) async fn handle_local_video_failure(
     }) else {
         return;
     };
-    let _action_guard = action_lock.lock().await;
+    let action_guard = action_lock.lock_owned().await;
+    let screen_io = {
+        let guard = lock_voip(inner);
+        match &guard.slot {
+            CallSlot::Active(active)
+                if active.seq == seq
+                    && matches!(
+                        active.local_video,
+                        super::screen_share::LocalVideoState::Screen { .. }
+                    ) =>
+            {
+                Some(active.video.io.clone())
+            }
+            _ => None,
+        }
+    };
+    if let Some(io) = screen_io {
+        if let Some(io) = io {
+            stop_screen_after_capture_failure(
+                core,
+                inner,
+                seq,
+                &handle,
+                &io,
+                action_guard,
+                message,
+            )
+            .await;
+        }
+        return;
+    }
+    let _action_guard = action_guard;
     let (snapshot, io) = {
         let mut guard = lock_voip(inner);
         let CallSlot::Active(active) = &mut guard.slot else {

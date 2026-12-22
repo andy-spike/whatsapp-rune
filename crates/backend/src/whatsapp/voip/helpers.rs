@@ -102,6 +102,7 @@ pub(super) fn toast(core: &Core, message: impl Into<String>, is_error: bool) {
 
 pub(super) fn release_starting(inner: &Arc<Mutex<VoipInner>>, seq: u64) {
     let mut inner = lock_voip(inner);
+    inner.disarm_cancel(seq);
     let (next, effects) = step_call_slot(inner.slot.phase(), CallSlotEvent::Release { seq });
     if effects
         .iter()
@@ -149,26 +150,6 @@ pub(super) fn participant_name(core: &Core, user_id: &UserId) -> String {
     crate::whatsapp::ingest::incoming_caller_name(core, user_id, None)
 }
 
-pub(super) fn map_participants(
-    core: &Core,
-    update: &GroupCallUpdate,
-) -> Vec<ActiveCallParticipant> {
-    update
-        .participants
-        .iter()
-        .map(|participant| {
-            let user_id = UserId::new(core.canonical(&participant.jid, participant.pn.as_ref()));
-            let name = participant_name(core, &user_id);
-            ActiveCallParticipant {
-                user_id,
-                name,
-                muted: false,
-                connected: participant.is_connected(),
-            }
-        })
-        .collect()
-}
-
 pub(super) fn snapshot_meta(
     core: &Core,
     handle: &CallHandle,
@@ -184,7 +165,8 @@ pub(super) fn snapshot_meta(
         .as_ref()
         .map(|jid| ChatId::new(core.canonical(jid, None)));
     let title = chat.as_ref().and_then(|chat| chat_title_opt(core, chat));
-    let participants = map_participants(core, &snapshot);
+    let group = handle.group_state();
+    let participants = map_snapshot_participants(core, &snapshot, group.as_ref());
     (chat, title, participants)
 }
 

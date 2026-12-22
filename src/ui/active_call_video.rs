@@ -384,7 +384,16 @@ fn group_grid(
                 ));
             }
             if chunk.len() == 1 {
-                line = line.child(el().grow(1.0).shrink().min_w(0.0).h_full().min_h(0.0));
+                line = line.child(
+                    el()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .h_full()
+                        .min_h(0.0)
+                        .radius(10.0)
+                        .fill(Color::BLACK.alpha(0.12)),
+                );
             }
             layout = layout.child(line);
         }

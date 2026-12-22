@@ -22,6 +22,7 @@ fn active_group_call_scene(s: &mut AppUiState, dark: bool) {
         ThemePreference::Light
     };
     s.session.own_user_id = Some(UserId::new(ME));
+    s.calls.video_local = Some(synthetic_video_frame(80, 60, false));
     let now = now_ts();
     let call = ActiveCallState {
         call_id: "demo-group-controls".into(),

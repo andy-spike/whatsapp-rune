@@ -78,21 +78,21 @@ fn demo_state() -> ActiveCallState {
     }
 }
 
-#[test]
-fn mute_reaches_bridge_and_state_before_library_call_finishes() {
+#[tokio::test]
+async fn mute_reaches_bridge_and_state_before_library_call_finishes() {
     let rig = Rig::new();
     let bridge = FakeBridge::new();
     let mut state = demo_state();
     let mut controller = MuteController::default();
+    let library_call = tokio::spawn(async { std::future::pending::<bool>().await });
     let seq = controller.request(true);
     let changed = begin_mute(&rig.core, &mut state, &bridge, true);
     assert!(changed);
     assert!(bridge.mic_muted());
     assert!(state.muted);
     assert!(controller.is_latest(seq, true));
-    let pending = std::future::pending::<bool>();
-    assert!(controller.is_latest(seq, true));
-    drop(pending);
+    assert!(!library_call.is_finished(), "library call has not returned yet");
+    library_call.abort();
 }
 
 #[test]

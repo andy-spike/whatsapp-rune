@@ -167,6 +167,8 @@ pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
              DELETE FROM status_items;
              DELETE FROM status_mutes;
              DELETE FROM status_viewers;
+             DELETE FROM pending_file_deletes;
+             DELETE FROM quick_replies;
              DELETE FROM call_logs;",
         )?;
         Ok(())
@@ -235,6 +237,188 @@ mod tests {
         );
         drop(reopened);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn clear_account_data_empties_all_account_tables_except_settings() {
+        use crate::storage::{
+            PendingMutation, PendingMutationKind, StagedHistoryKey, StagedHistoryMeta,
+        };
+        let db = SqliteChatStore::open_in_memory().unwrap();
+        let chat_id = ChatId::new("c");
+        let message_id = MessageId::new("m1");
+        let mut summary = chat("c", 10);
+        summary.label_ids = vec!["l1".into()];
+        db.upsert_chat(&summary).unwrap();
+        db.upsert_label(&ChatLabel {
+            id: "l1".into(),
+            name: "Work".into(),
+            color: 1,
+            order_index: 0,
+        })
+        .unwrap();
+        db.set_chat_label(&chat_id, "l1", true).unwrap();
+        let mut item = text("m1", 10, "hello wipe");
+        item.chat_id = chat_id.clone();
+        db.upsert_message(&item).unwrap();
+        db.set_reaction(&chat_id, &message_id, &reaction("u", "ok"))
+            .unwrap();
+        db.set_message_secret(&chat_id, &message_id, &[1u8; 32])
+            .unwrap();
+        db.record_message_receipt(
+            &chat_id,
+            &message_id,
+            &UserId::new("u"),
+            ReceiptState::Read,
+            false,
+            11,
+        )
+        .unwrap();
+        db.upsert_contact(&ContactInfo {
+            id: UserId::new("u"),
+            name: Some("Ana".into()),
+            push_name: None,
+            phone: Some("15550001111".into()),
+            about: None,
+            avatar_path: None,
+            username: None,
+        })
+        .unwrap();
+        db.upsert_group(&GroupInfo {
+            id: ChatId::new("g"),
+            subject: "Team".into(),
+            description: None,
+            owner: None,
+            created_at: None,
+            participants: Vec::new(),
+            admins_only: false,
+            ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
+            member_link_mode_all: false,
+            member_share_history_all: false,
+            allow_admin_reports: false,
+            limit_sharing: false,
+            has_group_history: false,
+            participant_label_enabled: false,
+            join_request_pending: false,
+        })
+        .unwrap();
+        db.save_settings(&AppSettings::default()).unwrap();
+        db.upsert_lid_pn("100000000000001@lid", "15550001111@s.whatsapp.net")
+            .unwrap();
+        db.save_pending_mutation(&PendingMutation {
+            chat_id: chat_id.clone(),
+            target_id: message_id.clone(),
+            author_id: UserId::new("u"),
+            from_me: false,
+            timestamp: 11,
+            kind: PendingMutationKind::ReadSelf,
+        })
+        .unwrap();
+        db.stage_history_chunk(
+            &StagedHistoryKey {
+                chat: "c".into(),
+                sender: "u".into(),
+                id: "chunk".into(),
+            },
+            &StagedHistoryMeta::default(),
+            b"data",
+            12,
+        )
+        .unwrap();
+        db.upsert_status(
+            &status_item(
+                "s1",
+                "15550001111@s.whatsapp.net",
+                100,
+                StatusContent::Text {
+                    text: "status".into(),
+                    background_argb: 0xFF1E6E4F,
+                    font: 0,
+                },
+            ),
+            None,
+        )
+        .unwrap();
+        db.set_status_muted(&UserId::new("u"), true).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO status_viewers (status_id, viewer_id, viewed_at)
+                 VALUES ('s1', 'u', 1)",
+                [],
+            )
+            .unwrap();
+        db.upsert_call_log(&call_record("call1", "15550001111@s.whatsapp.net", 100))
+            .unwrap();
+        db.test_add_pending_delete(Path::new("/tmp/pending-file"), 13);
+        db.upsert_quick_reply(&QuickReply {
+            id: "q1".into(),
+            shortcut: "hi".into(),
+            message: "Hello".into(),
+            keywords: Vec::new(),
+            count: 0,
+        })
+        .unwrap();
+        for table in [
+            "chats",
+            "labels",
+            "chat_labels",
+            "messages",
+            "message_secrets",
+            "message_reactions",
+            "message_receipts",
+            "contacts",
+            "groups",
+            "lid_pn_map",
+            "pending_mutations",
+            "history_sync_staging",
+            "status_items",
+            "status_mutes",
+            "status_viewers",
+            "call_logs",
+            "pending_file_deletes",
+            "quick_replies",
+        ] {
+            assert!(db.test_count(table) > 0, "table {table} was not seeded");
+        }
+        db.clear_account_data().unwrap();
+        let conn = db.conn();
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let surviving = [
+            "settings",
+            "sqlite_sequence",
+            "messages_fts_config",
+            "messages_fts_data",
+            "messages_fts_content",
+            "messages_fts_docsize",
+            "messages_fts_idx",
+        ];
+        for table in tables {
+            let count: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            if surviving.contains(&table.as_str()) {
+                continue;
+            }
+            assert_eq!(count, 0, "table {table} still has {count} rows after wipe");
+        }
+        let settings: i64 = conn
+            .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(settings, 1);
     }
     #[test]
     fn read_connection_reads_while_write_transaction_is_open() {

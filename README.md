@@ -98,8 +98,8 @@ The UI thread never touches the network or database.
 
 ## Known limitations
 
-- Calls support one-to-one video; group calls are voice-only and screen sharing is not available yet.
-- Video calls need `ffmpeg` with `libx264` on `PATH` and a V4L2 camera (`/dev/video*`).
+- One-to-one calls carry video and need `ffmpeg` with `libx264` on `PATH` and a V4L2 camera (`/dev/video*`).
+- Group video and screen sharing are not available.
 - Video playback needs `ffmpeg` on `PATH`.
 - Business catalogs and collections are not shown: `whatsapp-rust` requires a visitor catalog token for other businesses that the client does not obtain (`BusinessError::CatalogVisitorTokenRequired`).
 

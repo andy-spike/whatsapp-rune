@@ -689,53 +689,25 @@ impl ChatStore for MemStore {
         Ok(rows)
     }
     fn upsert_status(&self, item: &StatusItem, raw_proto: Option<&[u8]>) -> Result<()> {
-        let mut data = self.data();
-        let mut stored = item.clone();
-        if let Some(raw) = raw_proto.or(item.raw_proto.as_deref()) {
-            data.status_raw.insert(item.id.clone(), raw.to_vec());
-        }
-        stored.raw_proto = None;
-        if let Some(existing) = data.status_items.get(&item.id) {
-            stored.viewed |= existing.viewed;
-        }
-        data.status_items.insert(item.id.clone(), stored);
-        Ok(())
+        self.upsert_status_impl(item, raw_proto)
     }
     fn delete_status(&self, id: &MessageId) -> Result<bool> {
-        let mut data = self.data();
-        data.status_raw.remove(id);
-        Ok(data.status_items.remove(id).is_some())
+        self.delete_status_impl(id)
     }
     fn list_active_statuses(&self, since_ts: i64) -> Result<Vec<StatusItem>> {
         self.list_active_statuses_impl(since_ts)
     }
     fn mark_status_viewed(&self, id: &MessageId) -> Result<bool> {
-        let mut data = self.data();
-        let Some(item) = data.status_items.get_mut(id) else {
-            return Ok(false);
-        };
-        if item.viewed {
-            return Ok(false);
-        }
-        item.viewed = true;
-        Ok(true)
+        self.mark_status_viewed_impl(id)
     }
     fn set_status_muted(&self, user: &UserId, muted: bool) -> Result<()> {
-        let mut data = self.data();
-        if muted {
-            data.status_mutes.insert(user.clone());
-        } else {
-            data.status_mutes.remove(user);
-        }
-        Ok(())
+        self.set_status_muted_impl(user, muted)
     }
     fn list_muted_status_users(&self) -> Result<Vec<UserId>> {
-        let mut users: Vec<UserId> = self.data().status_mutes.iter().cloned().collect();
-        users.sort();
-        Ok(users)
+        self.list_muted_status_users_impl()
     }
     fn get_status_raw_proto(&self, id: &MessageId) -> Result<Option<Vec<u8>>> {
-        Ok(self.data().status_raw.get(id).cloned())
+        self.get_status_raw_proto_impl(id)
     }
     fn update_status_media(
         &self,
@@ -743,7 +715,7 @@ impl ChatStore for MemStore {
         status: MediaStatus,
         local_path: Option<&Path>,
     ) -> Result<bool> {
-        self.update_status_media_impl(id, status, local_path)
+        self.update_status_media_trait_impl(id, status, local_path)
     }
     fn clear_media_path(&self, path: &Path) -> Result<usize> {
         self.clear_media_path_impl(path)

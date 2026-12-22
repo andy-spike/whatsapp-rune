@@ -7,6 +7,8 @@ mod tests_early;
 mod tests_late;
 #[cfg(test)]
 mod tests_late_tail;
+#[cfg(test)]
+mod tests_integration;
 
 use rusqlite::{Connection, Transaction};
 

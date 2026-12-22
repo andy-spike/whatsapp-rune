@@ -24,6 +24,7 @@ mod rig;
 mod store;
 mod store_data;
 mod store_ops;
+mod store_status;
 
 pub(crate) use calls::*;
 pub(crate) use rig::*;

@@ -35,6 +35,7 @@ pub fn route_media_event(
         } => state.export_step(ExportEvent::Finished {
             export_id,
             outcome,
+            locked: state.is_app_lock_locked(),
         }),
         BackendEvent::StorageOverviewLoaded(overview) => {
             state.storage_step(StorageEvent::OverviewLoaded(overview))

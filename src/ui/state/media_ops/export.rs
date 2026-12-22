@@ -63,6 +63,7 @@ pub enum ExportEvent {
     Finished {
         export_id: u64,
         outcome: ExportOutcome,
+        locked: bool,
     },
 }
 
@@ -143,7 +144,11 @@ impl ExportState {
                 }
                 Effect::none()
             }
-            ExportEvent::Finished { export_id, outcome } => {
+            ExportEvent::Finished {
+                export_id,
+                outcome,
+                locked,
+            } => {
                 let matches = match &self.phase {
                     ExportDialogPhase::Exporting {
                         export_id: active, ..
@@ -168,7 +173,13 @@ impl ExportState {
                             .file_name()
                             .and_then(|name| name.to_str())
                             .unwrap_or("chat export");
-                        let message = if excluded > 0 {
+                        let message = if locked {
+                            if excluded > 0 {
+                                format!("Chat exported ({excluded} messages left out)")
+                            } else {
+                                "Chat exported".to_owned()
+                            }
+                        } else if excluded > 0 {
                             format!(
                                 "Chat exported to {name} ({excluded} messages left out)"
                             )

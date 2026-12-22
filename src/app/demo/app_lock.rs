@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::domain::{ActiveCallState, CallPhaseUi};
+use crate::domain::{ActiveCallState, CallLocalVideoState, CallPhaseUi};
 use crate::ui::state::{
     AppLockSetupAction, AppLockState, CallViewMode, SettingsTab,
 };
@@ -79,6 +79,21 @@ pub fn app_lock_call_dark(s: &mut AppUiState) {
 
 pub fn app_lock_call_light(s: &mut AppUiState) {
     call_scene(s, false);
+}
+
+fn screen_share_scene(s: &mut AppUiState, dark: bool) {
+    call_scene(s, dark);
+    if let crate::ui::state::ActiveCallPhase::Active { call, .. } = &mut s.calls.active {
+        call.local_video_state = CallLocalVideoState::Screen;
+    }
+}
+
+pub fn app_lock_screen_share_dark(s: &mut AppUiState) {
+    screen_share_scene(s, true);
+}
+
+pub fn app_lock_screen_share_light(s: &mut AppUiState) {
+    screen_share_scene(s, false);
 }
 
 fn privacy_scene(s: &mut AppUiState, dark: bool, configured: bool) {

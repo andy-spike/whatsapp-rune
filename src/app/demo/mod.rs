@@ -262,6 +262,8 @@ pub const SCENES: &[Scene] = &[
     ("app-lock-forgot-light", app_lock_forgot_light),
     ("app-lock-call-dark", app_lock_call_dark),
     ("app-lock-call-light", app_lock_call_light),
+    ("app-lock-screen-share-dark", app_lock_screen_share_dark),
+    ("app-lock-screen-share-light", app_lock_screen_share_light),
     ("settings-privacy-app-lock-dark", settings_privacy_app_lock_dark),
     ("settings-privacy-app-lock-light", settings_privacy_app_lock_light),
     ("app-lock-setup-dark", app_lock_setup_dark),

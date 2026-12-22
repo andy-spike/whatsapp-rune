@@ -366,7 +366,17 @@ impl AppUiState {
 
     pub fn app_lock_step(&mut self, event: AppLockEvent) -> bool {
         let effect = self.app_lock.step(event);
-        self.apply_effect(effect)
+        let changed = self.apply_effect(effect);
+        changed || self.close_camera_if_locked()
+    }
+
+    pub fn close_camera_if_locked(&mut self) -> bool {
+        if self.is_app_lock_locked() && self.camera.is_open() {
+            self.close_camera_dialog();
+            true
+        } else {
+            false
+        }
     }
 
     pub fn app_lock_submit(&mut self) {
@@ -451,6 +461,7 @@ impl AppUiState {
         self.app_lock.error = None;
         self.app_lock.forgot_confirm = ConfirmPhase::Closed;
         self.app_lock.state = AppLockState::LoggingOut;
+        self.close_camera_if_locked();
         self.dispatch(UiCommand::Logout);
     }
 

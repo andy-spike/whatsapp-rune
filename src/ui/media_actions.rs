@@ -18,14 +18,13 @@ enum SelectionContext {
 }
 
 fn selection_context(s: &AppUiState) -> SelectionContext {
-    if s.media.gallery.is_open() {
-        if s.media
+    if s.media.gallery.is_open()
+        && s.media
             .gallery
             .state()
             .is_some_and(|gallery| !gallery.selected.is_empty())
-        {
-            return SelectionContext::Gallery;
-        }
+    {
+        return SelectionContext::Gallery;
     }
     if s.chat_list.nav_section == NavSection::Media && s.media_view.is_open() {
         return SelectionContext::Global;
@@ -159,7 +158,7 @@ fn copy_files_to_folder(dir: PathBuf, files: Vec<(PathBuf, String)>) {
     }
 }
 
-fn save_selected_dialog(s: &AppUiState, tx: &mut Tx) {
+fn save_selected_dialog(s: &mut AppUiState, tx: &mut Tx) {
     let messages = selected_messages(s);
     let mut files: Vec<(PathBuf, String)> = Vec::new();
     for message in messages {
@@ -175,6 +174,7 @@ fn save_selected_dialog(s: &AppUiState, tx: &mut Tx) {
         files.push((path.clone(), suggested_file_name(&message, path)));
     }
     if files.is_empty() {
+        s.push_toast("No downloaded media to save", true);
         return;
     }
     let options = FileDialogOptions {

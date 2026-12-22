@@ -174,7 +174,9 @@ impl SettingsUiState {
         match event {
             SettingsEvent::Open => {
                 self.drawer = SettingsDrawerPhase::Open { synced: false };
-                Effect::changed(true).command(UiCommand::LoadCallCameras)
+                Effect::changed(true)
+                    .command(UiCommand::LoadCallCameras)
+                    .command(UiCommand::LoadStorageOverview)
             }
             SettingsEvent::Close => {
                 let changed = self.drawer.is_open()

@@ -211,6 +211,7 @@ pub const SCENES: &[Scene] = &[
     ("export-progress", export_progress_dark),
     ("export-progress-light", export_progress_light),
     ("export-cancelling", export_cancelling_dark),
+    ("export-cancelling-light", export_cancelling_light),
     ("storage", storage_manager_dark),
     ("storage-light", storage_manager_light),
     ("storage-chat", storage_chat_dark),

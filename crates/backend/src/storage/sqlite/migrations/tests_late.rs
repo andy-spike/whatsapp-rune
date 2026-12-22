@@ -126,6 +126,8 @@ fn migrate_v12_to_v13_adds_chat_and_message_meta() {
             .execute_batch(
                 "DROP INDEX messages_expiry_due;
                  DROP INDEX messages_link_preview_thumbnail;
+                 DROP INDEX messages_global_media_ts;
+                 DROP INDEX messages_global_media_size;
                  ALTER TABLE chats DROP COLUMN ephemeral_expiration;
                  ALTER TABLE chats DROP COLUMN pinned_message_id;
                  ALTER TABLE chats DROP COLUMN pinned_until;

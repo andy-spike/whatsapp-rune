@@ -151,7 +151,7 @@ pub(super) fn list_global_media(
         return Ok(MediaViewPage::default());
     }
     let now = store.query_now();
-    let batch = (limit + 8).max(64).min(500);
+    let batch = (limit + 8).clamp(64, 500);
     let mut cursor = before.cloned();
     let mut collected: Vec<MessageItem> = Vec::new();
     loop {

@@ -4,6 +4,10 @@ use super::core::sanitize_ui_error;
 impl AppUiState {
     pub fn apply_event(&mut self, event: BackendEvent) -> bool {
         let pending_changed = self.resolve_pending_action(&event);
+        let event = match super::media_ops::route_media_event(self, event) {
+            Ok(event) => event,
+            Err(changed) => return changed || pending_changed,
+        };
         let event = match events_admin::handle_admin_event(self, event) {
             events_admin::AdminEventOutcome::Handled(changed) => {
                 return changed || pending_changed;
@@ -320,54 +324,7 @@ impl AppUiState {
                 changed |= self.apply_effect(fx);
                 changed
             }
-            BackendEvent::GlobalMediaLoaded {
-                filter,
-                sort,
-                before,
-                messages,
-                has_more,
-            } => self.media_view_step(GlobalMediaEvent::Loaded {
-                filter,
-                sort,
-                before,
-                messages,
-                has_more,
-            }),
-            BackendEvent::ExportProgress {
-                export_id,
-                chat: _,
-                done,
-                total,
-            } => self.export_step(ExportEvent::Progress {
-                export_id,
-                done,
-                total,
-            }),
-            BackendEvent::ExportFinished {
-                export_id,
-                chat: _,
-                outcome,
-            } => self.export_step(ExportEvent::Finished {
-                export_id,
-                outcome,
-            }),
-            BackendEvent::StorageOverviewLoaded(overview) => {
-                self.storage_step(StorageEvent::OverviewLoaded(overview))
-            }
-            BackendEvent::StorageChatFilesLoaded(files) => {
-                self.storage_step(StorageEvent::ChatLoaded(files))
-            }
-            BackendEvent::StorageMediaDeleted {
-                chat,
-                deleted,
-                freed_bytes,
-                skipped,
-            } => self.storage_step(StorageEvent::Deleted {
-                chat,
-                deleted,
-                freed_bytes,
-                skipped,
-            }),
+
             BackendEvent::CommonGroupsLoaded { user, groups } => {
                 let changed = self.contacts.common_groups.get(&user) != Some(&groups);
                 self.contacts.common_groups.insert(user, groups);

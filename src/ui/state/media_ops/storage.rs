@@ -1,4 +1,4 @@
-use super::*;
+use super::super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StorageDialogPhase {
@@ -378,20 +378,15 @@ impl StorageState {
                 effect = effect.toast(message, false);
                 if self.phase.is_open() {
                     effect = effect.command(UiCommand::LoadStorageOverview);
-                    match &self.phase {
-                        StorageDialogPhase::Chat { chat: open } => {
-                            if chat.as_ref() == Some(open) || chat.is_none() {
-                                effect =
-                                    effect.command(UiCommand::LoadStorageChat { chat: open.clone() });
-                            }
-                        }
-                        _ => {}
+                    if let StorageDialogPhase::Chat { chat: open } = &self.phase {
+                        effect = effect
+                            .command(UiCommand::LoadStorageChat { chat: open.clone() });
                     }
                 }
-                if let Some(chat) = chat {
-                    if !matches!(&self.phase, StorageDialogPhase::Chat { chat: open } if open == &chat) {
-                        effect = effect.command(UiCommand::LoadStorageChat { chat });
-                    }
+                if let Some(chat) = chat
+                    && !matches!(&self.phase, StorageDialogPhase::Chat { chat: open } if open == &chat)
+                {
+                    effect = effect.command(UiCommand::LoadStorageChat { chat });
                 }
                 effect
             }

@@ -1,6 +1,5 @@
 mod audio;
 mod calls;
-mod camera;
 mod channels;
 mod chat_list;
 mod chat_view;
@@ -15,7 +14,6 @@ mod dialogs;
 mod drafts;
 mod events;
 mod events_admin;
-mod export;
 mod gallery;
 mod groups;
 mod helpers;
@@ -23,7 +21,7 @@ mod interactive;
 mod labels;
 mod machine;
 mod media;
-mod media_view;
+mod media_ops;
 mod messages;
 mod notices;
 mod pending_actions;
@@ -37,7 +35,6 @@ mod session;
 mod settings;
 mod starred;
 mod status;
-mod storage;
 mod toasts;
 mod typing;
 mod video;
@@ -81,14 +78,13 @@ pub use calls::{
     CallLinkDialogState, CallSelection, CallViewMode, CallsState, IncomingCallPhase,
     MissedCallsBadge,
 };
-pub use camera::{CameraDialogPhase, CameraEvent, CameraState};
 pub use channels::{
     ChannelAdminsDialogState, ChannelEditPostDialogState, ChannelEditorDialogState,
     ChannelEditorTarget, ChannelFeedPhase, ChannelFollowersDialogState, ChannelJoinDialogState,
     ChannelJoinPhase, ChannelMediaDialogState, ChannelPollDialogState,
     ChannelTransferDialogState, ChannelsState,
 };
-pub use chat_list::{ChatListState, NavSection};
+pub use chat_list::ChatListState;
 pub use chat_view::{
     ActiveChat, ActiveChatEvent, AtBottomPhase, ChatState, FarFromBottomPhase, HighlightEvent,
     HighlightPhase, HighlightResult, HighlightWake, PendingJump, PendingJumpEvent, TimelineEvent,
@@ -122,11 +118,7 @@ pub use dialogs::{
     BlockAfterChoice, ContextMenuState, ContextMenuTarget, DialogsState, ForwardDialogState,
     MessageInfoPhase, MessageInfoState, ReportSpamState,
 };
-pub use export::{ExportDialogPhase, ExportEvent, ExportState};
 pub use gallery::{ChatGalleryState, GalleryEvent, GalleryPhase, GallerySlot, GalleryTab};
-pub use media_view::{
-    GLOBAL_MEDIA_PAGE_SIZE, GlobalMediaEvent, GlobalMediaPhase, GlobalMediaState,
-};
 pub use groups::{
     AddParticipantsDialogState, CreateGroupDialogState, GroupsState, JoinGroupDialogState,
     JoinGroupPhase, MemberLabelDialogState,
@@ -181,7 +173,9 @@ pub use status::{
     StatusAudienceSyncState, StatusPostDialogState, StatusPostTab, StatusState, StatusViewerEvent,
     StatusViewerPlayback, StatusViewerState, StatusViewersDialogState, ViewerClock,
 };
-pub use storage::{
+pub use media_ops::{
+    CameraDialogPhase, CameraEvent, CameraState, ExportDialogPhase, ExportEvent, ExportState,
+    GLOBAL_MEDIA_PAGE_SIZE, GlobalMediaEvent, GlobalMediaPhase, GlobalMediaState, NavSection,
     StorageConfirmPhase, StorageDialogPhase, StorageEvent, StorageState,
 };
 pub use toasts::{ToastEntry, ToastState};

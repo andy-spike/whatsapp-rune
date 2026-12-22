@@ -119,9 +119,11 @@ fn build_entries(core: &Core, refs: Vec<crate::domain::MediaReference>, root: &P
 
 pub fn load_storage_overview(core: &Core) {
     let root = cache_root(core);
-    let total_cache_bytes = root
-        .as_ref()
-        .map(|root| scan_cache_bytes(root))
+    let total_cache_bytes = fs::canonicalize(&core.cache_dir)
+        .ok()
+        .filter(|dir| dir.is_dir())
+        .map(|dir| scan_cache_bytes(&dir))
+        .or_else(|| root.as_ref().map(|root| scan_cache_bytes(root)))
         .unwrap_or(0);
     let refs = core
         .checked(core.store.media_references(None, now()))

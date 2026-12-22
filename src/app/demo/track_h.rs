@@ -349,6 +349,14 @@ pub fn export_cancelling_dark(s: &mut AppUiState) {
     };
 }
 
+pub fn export_cancelling_light(s: &mut AppUiState) {
+    chat_light(s);
+    s.export.phase = ExportDialogPhase::Cancelling {
+        export_id: 1,
+        chat: ChatId::new(TEAM),
+    };
+}
+
 fn team_storage_files() -> crate::domain::StorageChatFiles {
     let chat_id = ChatId::new(TEAM);
     crate::domain::StorageChatFiles {

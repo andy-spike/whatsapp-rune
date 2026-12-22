@@ -101,7 +101,7 @@ pub(super) fn chat_list(s: &AppUiState, t: &WhatsAppTheme, scale: f32) -> El {
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .scroll(ScrollSpec::default())
+        .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
         .children(locked)
         .children(archived);
     if let Some(row) = labeled_row {

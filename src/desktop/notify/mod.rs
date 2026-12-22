@@ -261,6 +261,26 @@ impl DesktopNotifier {
         }
     }
 
+    pub fn clear_all(&self) {
+        let mut ids = Vec::new();
+        {
+            let mut posted = lock(&self.posted);
+            for (_, state) in posted.drain() {
+                if let NotificationState::Posted { ids: mut list } = state {
+                    ids.append(&mut list);
+                }
+            }
+        }
+        ids.extend(
+            lock(&self.call_notifications)
+                .drain()
+                .map(|(_, id)| id),
+        );
+        if !ids.is_empty() {
+            remove_notifications(&ids);
+        }
+    }
+
     pub fn set_badge(&self, total_unread: u32) -> bool {
         rune_notify::set_badge(total_unread)
     }

@@ -7,6 +7,7 @@ pub enum SideEffect {
     AppLockCrypto(AppLockCryptoRequest),
     AppLockPasswordSet { hash: String },
     AppLockPasswordCleared,
+    ClearNotifications,
 }
 
 pub struct Effect {

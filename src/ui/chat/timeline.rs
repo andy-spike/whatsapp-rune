@@ -69,7 +69,7 @@ pub(super) fn timeline(
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .scroll(ScrollSpec::stick_bottom())
+        .scroll(ScrollSpec::stick_bottom()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
         .on_at_bottom(move |s: &mut AppUiState, at: bool| {
             let _ = s.chat.timeline.step(TimelineEvent::AtBottom(at));
             if at

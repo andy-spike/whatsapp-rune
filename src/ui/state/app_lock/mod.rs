@@ -50,202 +50,10 @@ impl AppLockState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AppLockSetupAction {
-    #[default]
-    Set,
-    Change,
-    Disable,
-}
-
-impl AppLockSetupAction {
-    pub fn is_disable(self) -> bool {
-        matches!(self, Self::Disable)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AppLockSetupPhase {
-    #[default]
-    Idle,
-    EnterCurrent {
-        action: AppLockSetupAction,
-    },
-    VerifyingCurrent {
-        action: AppLockSetupAction,
-    },
-    EnterNew {
-        action: AppLockSetupAction,
-    },
-    Hashing {
-        action: AppLockSetupAction,
-    },
-}
-
-impl AppLockSetupPhase {
-    pub fn is_open(self) -> bool {
-        !matches!(self, Self::Idle)
-    }
-
-    pub fn action(self) -> Option<AppLockSetupAction> {
-        match self {
-            Self::Idle => None,
-            Self::EnterCurrent { action }
-            | Self::VerifyingCurrent { action }
-            | Self::EnterNew { action }
-            | Self::Hashing { action } => Some(action),
-        }
-    }
-
-    pub fn is_busy(self) -> bool {
-        matches!(self, Self::VerifyingCurrent { .. } | Self::Hashing { .. })
-    }
-}
-
-pub enum AppLockSetupEvent {
-    Open(AppLockSetupAction),
-    Close,
-    Submit { current_hash: Option<String> },
-    CurrentVerified { ok: bool },
-    HashFinished(Result<String, AppLockPasswordError>),
-}
-
-pub struct AppLockSetupState {
-    pub phase: AppLockSetupPhase,
-    pub current: TextEdit,
-    pub next: TextEdit,
-    pub confirm: TextEdit,
-    pub error: Option<String>,
-}
-
-impl Default for AppLockSetupState {
-    fn default() -> Self {
-        Self {
-            phase: AppLockSetupPhase::default(),
-            current: secret_text_edit(),
-            next: secret_text_edit(),
-            confirm: secret_text_edit(),
-            error: None,
-        }
-    }
-}
-
-impl AppLockSetupState {
-    fn clear_buffers(&mut self) {
-        clear_secret_text(&mut self.current);
-        clear_secret_text(&mut self.next);
-        clear_secret_text(&mut self.confirm);
-    }
-
-    pub fn step(&mut self, event: AppLockSetupEvent) -> Effect {
-        match event {
-            AppLockSetupEvent::Open(action) => {
-                self.clear_buffers();
-                self.error = None;
-                self.phase = match action {
-                    AppLockSetupAction::Set => AppLockSetupPhase::EnterNew { action },
-                    AppLockSetupAction::Change | AppLockSetupAction::Disable => {
-                        AppLockSetupPhase::EnterCurrent { action }
-                    }
-                };
-                Effect::changed(true)
-            }
-            AppLockSetupEvent::Close => {
-                let changed = self.phase.is_open() || self.error.is_some();
-                self.clear_buffers();
-                self.error = None;
-                self.phase = AppLockSetupPhase::Idle;
-                Effect::changed(changed)
-            }
-            AppLockSetupEvent::Submit { current_hash } => match self.phase {
-                AppLockSetupPhase::EnterCurrent { action } => {
-                    if self.current.text.is_empty() {
-                        self.error = Some("Enter your current password".to_owned());
-                        return Effect::changed(true);
-                    }
-                    let Some(hash) = current_hash.filter(|hash| !hash.is_empty()) else {
-                        self.error = Some("App lock isn't set up".to_owned());
-                        return Effect::changed(true);
-                    };
-                    let password = std::mem::take(&mut self.current.text);
-                    clear_secret_text(&mut self.current);
-                    self.error = None;
-                    self.phase = AppLockSetupPhase::VerifyingCurrent { action };
-                    Effect::changed(true).with_side(SideEffect::AppLockCrypto(
-                        AppLockCryptoRequest::VerifyCurrent {
-                            password,
-                            hash,
-                            action,
-                        },
-                    ))
-                }
-                AppLockSetupPhase::EnterNew { action } => {
-                    if let Err(error) =
-                        validate_new_app_lock_password(&self.next.text, &self.confirm.text)
-                    {
-                        self.error = Some(error.message().to_owned());
-                        return Effect::changed(true);
-                    }
-                    let password = std::mem::take(&mut self.next.text);
-                    clear_secret_text(&mut self.next);
-                    clear_secret_text(&mut self.confirm);
-                    self.error = None;
-                    self.phase = AppLockSetupPhase::Hashing { action };
-                    Effect::changed(true).with_side(SideEffect::AppLockCrypto(
-                        AppLockCryptoRequest::HashNew { password, action },
-                    ))
-                }
-                AppLockSetupPhase::Idle
-                | AppLockSetupPhase::VerifyingCurrent { .. }
-                | AppLockSetupPhase::Hashing { .. } => Effect::none(),
-            },
-            AppLockSetupEvent::CurrentVerified { ok } => match self.phase {
-                AppLockSetupPhase::VerifyingCurrent { action } => {
-                    self.clear_buffers();
-                    if ok {
-                        match action {
-                            AppLockSetupAction::Disable => {
-                                self.error = None;
-                                self.phase = AppLockSetupPhase::Idle;
-                                Effect::changed(true)
-                                    .with_side(SideEffect::AppLockPasswordCleared)
-                            }
-                            AppLockSetupAction::Change | AppLockSetupAction::Set => {
-                                self.error = None;
-                                self.phase = AppLockSetupPhase::EnterNew { action };
-                                Effect::changed(true)
-                            }
-                        }
-                    } else {
-                        self.error = Some("Incorrect password".to_owned());
-                        self.phase = AppLockSetupPhase::EnterCurrent { action };
-                        Effect::changed(true)
-                    }
-                }
-                _ => Effect::none(),
-            },
-            AppLockSetupEvent::HashFinished(result) => match self.phase {
-                AppLockSetupPhase::Hashing { action } => {
-                    self.clear_buffers();
-                    match result {
-                        Ok(hash) => {
-                            self.error = None;
-                            self.phase = AppLockSetupPhase::Idle;
-                            Effect::changed(true)
-                                .with_side(SideEffect::AppLockPasswordSet { hash })
-                        }
-                        Err(error) => {
-                            self.error = Some(error.message().to_owned());
-                            self.phase = AppLockSetupPhase::EnterNew { action };
-                            Effect::changed(true)
-                        }
-                    }
-                }
-                _ => Effect::none(),
-            },
-        }
-    }
-}
+mod setup;
+pub use setup::{
+    AppLockSetupAction, AppLockSetupEvent, AppLockSetupPhase, AppLockSetupState,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppLockCryptoPurpose {
@@ -395,7 +203,7 @@ impl AppLockUi {
         self.forgot_confirm = ConfirmPhase::Closed;
         self.setup.step(AppLockSetupEvent::Close);
         self.state = AppLockState::Locked;
-        Effect::changed(true)
+        Effect::changed(true).with_side(SideEffect::ClearNotifications)
     }
 
     fn disable(&mut self) -> bool {
@@ -578,6 +386,9 @@ impl AppUiState {
 
     pub fn app_lock_lock_now(&mut self) -> bool {
         let has_password = self.app_lock_configured();
+        if has_password && self.app_lock.state.is_unlocked() {
+            self.save_draft_before_lock();
+        }
         self.app_lock_step(AppLockEvent::LockNow { has_password })
     }
 
@@ -595,8 +406,40 @@ impl AppUiState {
     }
 
     pub fn app_lock_setup_submit(&mut self) {
+        let now = crate::ui::format::now_ts();
+        let remaining = app_lock_lockout_remaining(self.settings.app_lock_lockout_until, now);
+        if remaining > 0
+            && matches!(
+                self.app_lock.setup.phase,
+                AppLockSetupPhase::EnterCurrent { .. }
+            )
+        {
+            self.app_lock.setup.error = Some("Too many attempts".to_owned());
+            return;
+        }
         let current_hash = self.settings.app_lock_hash.clone();
         self.app_lock_setup_step(AppLockSetupEvent::Submit { current_hash });
+    }
+
+    fn reset_app_lock_failures(&mut self) {
+        if self.settings.app_lock_failed_attempts != 0
+            || self.settings.app_lock_lockout_until != 0
+        {
+            self.settings.app_lock_failed_attempts = 0;
+            self.settings.app_lock_lockout_until = 0;
+            let settings = self.settings.clone();
+            self.dispatch(UiCommand::UpdateSettings(settings));
+        }
+    }
+
+    fn record_app_lock_failure(&mut self, now: i64) -> i64 {
+        let (attempts, until) =
+            app_lock_record_failure(self.settings.app_lock_failed_attempts, now);
+        self.settings.app_lock_failed_attempts = attempts;
+        self.settings.app_lock_lockout_until = until;
+        let settings = self.settings.clone();
+        self.dispatch(UiCommand::UpdateSettings(settings));
+        app_lock_lockout_remaining(until, now)
     }
 
     pub fn app_lock_forgot_logout(&mut self) {
@@ -655,23 +498,9 @@ impl AppUiState {
         match (result.purpose, result.outcome) {
             (AppLockCryptoPurpose::Unlock, AppLockCryptoOutcome::Verified { ok }) => {
                 if ok {
-                    let changed = self.settings.app_lock_failed_attempts != 0
-                        || self.settings.app_lock_lockout_until != 0;
-                    if changed {
-                        self.settings.app_lock_failed_attempts = 0;
-                        self.settings.app_lock_lockout_until = 0;
-                        let settings = self.settings.clone();
-                        self.dispatch(UiCommand::UpdateSettings(settings));
-                    }
+                    self.reset_app_lock_failures();
                 } else {
-                    let (attempts, until) = app_lock_record_failure(
-                        self.settings.app_lock_failed_attempts,
-                        now,
-                    );
-                    self.settings.app_lock_failed_attempts = attempts;
-                    self.settings.app_lock_lockout_until = until;
-                    let settings = self.settings.clone();
-                    self.dispatch(UiCommand::UpdateSettings(settings));
+                    self.record_app_lock_failure(now);
                 }
                 self.app_lock_step(AppLockEvent::UnlockFinished { ok, now })
             }
@@ -680,7 +509,13 @@ impl AppUiState {
                 AppLockCryptoOutcome::Verified { ok },
             ) => {
                 let _ = action;
-                self.app_lock_setup_step(AppLockSetupEvent::CurrentVerified { ok })
+                if ok {
+                    self.reset_app_lock_failures();
+                    self.app_lock_setup_step(AppLockSetupEvent::CurrentVerified { ok: true })
+                } else {
+                    self.record_app_lock_failure(now);
+                    self.app_lock_setup_step(AppLockSetupEvent::CurrentVerified { ok: false })
+                }
             }
             (
                 AppLockCryptoPurpose::HashNew(action),
@@ -726,11 +561,23 @@ impl AppUiState {
         let mut changed = self.app_lock_drain_crypto();
         let now = crate::ui::format::now_ts();
         if self.app_lock.state.is_unlocked() && self.app_lock_configured() {
+            let scroll_ts = crate::ui::widgets::scroll_activity_ts();
+            if scroll_ts > self.app_lock.last_activity {
+                self.app_lock.last_activity = scroll_ts;
+            }
+            let media_playing = self.runtime.window.is_focused()
+                && self.runtime.window.is_visible()
+                && ((self.audio.playing_target().is_some() && !self.audio.is_paused())
+                    || self.media.video_playback.is_playing());
+            if media_playing {
+                self.app_lock.last_activity = now;
+            }
             let timeout_secs = self.settings.app_lock_timeout.secs();
             if timeout_secs > 0 {
                 let elapsed = now.saturating_sub(self.app_lock.last_activity).max(0);
                 let remaining = (timeout_secs as i64 - elapsed).max(0);
                 if remaining == 0 {
+                    self.save_draft_before_lock();
                     changed |= self.app_lock_step(AppLockEvent::AutoLock {
                         now,
                         timeout_secs,

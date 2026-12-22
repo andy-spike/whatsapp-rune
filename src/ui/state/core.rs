@@ -70,6 +70,9 @@ impl AppUiState {
                     self.dispatch(UiCommand::UpdateSettings(settings));
                     self.push_toast("App lock off", false);
                 }
+                SideEffect::ClearNotifications => {
+                    self.runtime.clear_notifications = true;
+                }
             }
         }
         changed

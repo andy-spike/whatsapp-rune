@@ -34,6 +34,7 @@ fn main() {
         .keep_running()
         .dev_state(app::save_dev_state, app::restore_dev_state)
         .on_key_capture(handle_global_key)
+        .on_ime(app::on_ime_activity)
         .on_focus(app::on_focus)
         .on_visibility(app::on_visibility)
         .on_close(app::on_close)

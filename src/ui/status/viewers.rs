@@ -107,7 +107,7 @@ pub fn status_viewers_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
             col()
                 .w_full()
                 .max_h(320.0)
-                .scroll(rune::ScrollSpec::default())
+                .scroll(rune::ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                 .child(list)
                 .scroll_bar(k),
         );

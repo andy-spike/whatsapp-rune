@@ -226,6 +226,7 @@ fn composer_input(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .spellcheck(s.settings.spell_check_enabled)
         .on_edit(|s: &mut AppUiState| &mut s.composer.composer_draft)
         .on_change(|s: &mut AppUiState, _tx| {
+            s.app_lock_note_activity();
             if !s.composer.pending_attachments.is_empty() {
                 s.sync_selected_attachment_caption();
             }

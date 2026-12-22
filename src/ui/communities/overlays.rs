@@ -219,7 +219,7 @@ pub(super) fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
         .w_full()
         .max_h(190.0)
         .gap(2.0)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity());
     if contacts.is_empty() {
         list = list.child(
             text("No contacts available")
@@ -361,7 +361,7 @@ pub(super) fn link_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
         .w_full()
         .max_h(260.0)
         .gap(2.0)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity());
     if candidates.is_empty() {
         list = list.child(
             text("No groups available to link")

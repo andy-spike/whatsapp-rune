@@ -129,6 +129,7 @@ pub struct RuntimeState {
     pub waker: Option<Waker>,
     pub spell_check_synced: Option<Option<String>>,
     pub polite_announcements: Vec<String>,
+    pub clear_notifications: bool,
 }
 
 impl Default for RuntimeState {
@@ -143,6 +144,7 @@ impl Default for RuntimeState {
             waker: None,
             spell_check_synced: None,
             polite_announcements: Vec::new(),
+            clear_notifications: false,
         }
     }
 }

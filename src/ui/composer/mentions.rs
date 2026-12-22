@@ -240,7 +240,7 @@ pub(super) fn mention_picker(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
             .radius(10.0)
             .fill(t.tok.card)
             .border(1.0, t.separator)
-            .scroll(rune::ScrollSpec::default())
+            .scroll(rune::ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
             .child(list),
     )
 }

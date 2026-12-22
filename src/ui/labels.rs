@@ -658,7 +658,6 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         let input = TextInput::new(&dialog.current)
             .placeholder("Current passcode")
             .label("Current passcode")
-            .plain()
             .text_style(typo::UI)
             .width(None)
             .on_edit(
@@ -674,7 +673,6 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         let new_input = TextInput::new(&dialog.next)
             .placeholder("New passcode")
             .label("New passcode")
-            .plain()
             .text_style(typo::UI)
             .width(None)
             .on_edit(
@@ -687,7 +685,6 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         let confirm_input = TextInput::new(&dialog.confirm)
             .placeholder("Confirm passcode")
             .label("Confirm passcode")
-            .plain()
             .text_style(typo::UI)
             .width(None)
             .on_edit(

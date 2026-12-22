@@ -54,7 +54,6 @@ pub(super) fn locked_gate(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let input = TextInput::new(&s.labels.lock_gate_input)
         .placeholder("Passcode")
         .label("Locked chats passcode")
-        .plain()
         .text_style(typo::UI)
         .width(None)
         .on_edit(|s: &mut AppUiState| &mut s.labels.lock_gate_input)

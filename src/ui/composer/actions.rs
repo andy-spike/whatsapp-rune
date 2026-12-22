@@ -220,6 +220,7 @@ pub(super) fn handle_composer_paste(
     content: &ClipboardContent,
     tx: &mut Tx,
 ) -> bool {
+    s.app_lock_note_activity();
     let files = content.files();
     if !files.is_empty() {
         let mut staged = false;

@@ -361,7 +361,7 @@ pub(super) fn reaction_details_overlay(s: &AppUiState, t: &WhatsAppTheme, layer:
                 .w_full()
                 .max_h(260.0)
                 .min_h(0.0)
-                .scroll(rune::ScrollSpec::default())
+                .scroll(rune::ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                 .scroll_bar(&t.kit)
                 .child(list),
         );

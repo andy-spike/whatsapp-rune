@@ -230,6 +230,11 @@ fn apply_view_requests(s: &mut AppUiState, tx: &mut Tx) {
     }
 }
 
+pub fn on_ime_activity(s: &mut AppUiState, _ime: &rune::Ime, _tx: &mut Tx) -> bool {
+    s.app_lock_note_activity();
+    false
+}
+
 pub fn on_focus(s: &mut AppUiState, focused: bool, _tx: &mut Tx) {
     if s.runtime.window.is_focused() == focused {
         return;

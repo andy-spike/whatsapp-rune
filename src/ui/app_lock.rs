@@ -139,7 +139,6 @@ pub fn lock_screen_view(s: &AppUiState, t: &WhatsAppTheme) -> El {
         let input = TextInput::new(&s.app_lock.input)
             .placeholder("Password")
             .label("Password")
-            .plain()
             .text_style(typo::BODY)
             .width(None)
             .on_edit(|s: &mut AppUiState| &mut s.app_lock.input)
@@ -425,7 +424,6 @@ pub fn password_setup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
             let input = TextInput::new(&s.app_lock.setup.current)
                 .placeholder("Current password")
                 .label("Current password")
-                .plain()
                 .text_style(typo::UI)
                 .width(None)
                 .on_edit(|s: &mut AppUiState| &mut s.app_lock.setup.current)
@@ -464,7 +462,6 @@ pub fn password_setup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
             let next_input = TextInput::new(&s.app_lock.setup.next)
                 .placeholder("New password")
                 .label("New password")
-                .plain()
                 .text_style(typo::UI)
                 .width(None)
                 .on_edit(|s: &mut AppUiState| &mut s.app_lock.setup.next)
@@ -472,7 +469,6 @@ pub fn password_setup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
             let confirm_input = TextInput::new(&s.app_lock.setup.confirm)
                 .placeholder("Confirm new password")
                 .label("Confirm new password")
-                .plain()
                 .text_style(typo::UI)
                 .width(None)
                 .on_edit(|s: &mut AppUiState| &mut s.app_lock.setup.confirm)
@@ -513,6 +509,23 @@ pub fn password_setup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
                 .color(t.danger),
         );
     }
+    let lockout = s.app_lock_lockout_remaining();
+    if lockout > 0
+        && matches!(phase, AppLockSetupPhase::EnterCurrent { .. })
+    {
+        body = body.child(
+            text(format!(
+                "Too many attempts. Try again in {lockout} seconds."
+            ))
+            .key("app-lock-setup-lockout")
+            .role("status")
+            .label(format!(
+                "Too many attempts. Try again in {lockout} seconds."
+            ))
+            .font(typo::CAPTION)
+            .color(t.danger),
+        );
+    }
     let submit_label = match action {
         AppLockSetupAction::Disable => "Turn off app lock",
         AppLockSetupAction::Set | AppLockSetupAction::Change => "Save password",
@@ -536,7 +549,11 @@ pub fn password_setup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
         .child(
             Button::new(submit_label)
                 .variant(submit_variant)
-                .disabled(busy)
+                .disabled(
+                    busy
+                        || (lockout > 0
+                            && matches!(phase, AppLockSetupPhase::EnterCurrent { .. })),
+                )
                 .on_press(|s: &mut AppUiState| s.app_lock_setup_submit())
                 .build(k)
                 .key("app-lock-setup-save"),

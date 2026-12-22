@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -26,6 +26,15 @@ const FILE_EXISTS_CACHE_MAX: usize = 512;
 thread_local! {
     static FILE_EXISTS_CACHE: RefCell<HashMap<PathBuf, (bool, Instant)>> =
         RefCell::new(HashMap::new());
+    static SCROLL_ACTIVITY_TS: Cell<i64> = const { Cell::new(0) };
+}
+
+pub(crate) fn note_scroll_activity() {
+    SCROLL_ACTIVITY_TS.with(|cell| cell.set(crate::ui::format::now_ts()));
+}
+
+pub(crate) fn scroll_activity_ts() -> i64 {
+    SCROLL_ACTIVITY_TS.with(Cell::get)
 }
 
 pub(crate) fn path_is_file_cached(path: &Path) -> bool {

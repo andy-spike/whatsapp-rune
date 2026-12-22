@@ -189,7 +189,7 @@ pub(super) fn emoji_picker_content(
                 .shrink()
                 .min_h(0.0)
                 .pb(8.0)
-                .scroll(rune::ScrollSpec::default())
+                .scroll(rune::ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                 .child(rune::memo(
                     grid_content_key,
                     (

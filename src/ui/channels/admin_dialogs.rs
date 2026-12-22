@@ -156,7 +156,7 @@ fn followers_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             col()
                 .w_full()
                 .max_h(320.0)
-                .scroll(ScrollSpec::default())
+                .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
                 .child(list)
                 .scroll_bar(k),
         );
@@ -321,7 +321,7 @@ fn admins_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         col()
             .w_full()
             .max_h(300.0)
-            .scroll(ScrollSpec::default())
+            .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
             .child(list)
             .scroll_bar(k),
     );

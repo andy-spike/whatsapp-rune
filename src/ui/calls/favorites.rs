@@ -183,7 +183,7 @@ pub fn favorites_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>)
         .w_full()
         .gap(2.0)
         .max_h(320.0)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity());
     if contacts.is_empty() {
         list = list.child(
             text("No contacts found")

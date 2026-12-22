@@ -180,12 +180,14 @@ fn logout_wipe_removes_the_app_lock_hash_with_the_data_wipe() {
     use crate::storage::ChatStore;
     use crate::whatsapp::test_support::Rig;
     let rig = Rig::new();
-    let mut settings = rig.core.settings();
-    settings.app_lock_hash = Some("$argon2id$fixture".to_owned());
-    settings.app_lock_failed_attempts = 3;
-    settings.app_lock_lockout_until = 123;
-    settings.app_lock_timeout = AppLockTimeout::OneHour;
-    rig.core.set_settings(settings.clone());
+    let settings = AppSettings {
+        app_lock_hash: Some("$argon2id$fixture".to_owned()),
+        app_lock_failed_attempts: 3,
+        app_lock_lockout_until: 123,
+        app_lock_timeout: AppLockTimeout::OneHour,
+        ..AppSettings::default()
+    };
+    rig.core.set_settings(settings);
     rig.events();
     let stored = rig.store.load_settings().unwrap();
     assert_eq!(stored.app_lock_hash.as_deref(), Some("$argon2id$fixture"));
@@ -228,8 +230,10 @@ fn unreadable_settings_are_an_error_not_disabled_lock_and_reload_recovers() {
     assert!(core.settings_load_error().is_some());
     assert_eq!(core.settings().app_lock_hash, None);
     assert!(core.reload_settings().is_err());
-    let mut settings = AppSettings::default();
-    settings.app_lock_hash = Some("$argon2id$fixture".to_owned());
+    let settings = AppSettings {
+        app_lock_hash: Some("$argon2id$fixture".to_owned()),
+        ..AppSettings::default()
+    };
     external
         .execute(
             "INSERT OR REPLACE INTO settings (id, json) VALUES (1, ?1)",
@@ -250,4 +254,52 @@ fn unreadable_settings_are_an_error_not_disabled_lock_and_reload_recovers() {
             if settings.app_lock_hash.as_deref() == Some("$argon2id$fixture")
     )));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn worker_logout_removes_app_lock_hash_with_the_data_wipe() {
+    use crate::bridge;
+    use crate::storage::ChatStore;
+    use crate::whatsapp::test_support::MemStore;
+    use crate::whatsapp::{WorkerConfig, run_worker};
+    let store = std::sync::Arc::new(MemStore::default());
+    let settings = AppSettings {
+        app_lock_hash: Some("$argon2id$fixture".to_owned()),
+        ..AppSettings::default()
+    };
+    store.save_settings(&settings).unwrap();
+    let (app, worker) = bridge::channel(None);
+    assert!(app.send(crate::bridge::UiCommand::Logout));
+    assert!(app.send(crate::bridge::UiCommand::Shutdown));
+    let config = WorkerConfig {
+        session_db_path: std::path::PathBuf::from("/nonexistent/never-opened.db"),
+        media_cache_dir: std::env::temp_dir().join("whatsapp-rune-track-i-logout"),
+        voip_audio: crate::media::unavailable_voip_audio(),
+        voip_video: crate::media::unavailable_voip_video(),
+    };
+    futures_lite_block_on(run_worker(config, store.clone(), worker));
+    let stored = store.load_settings().unwrap();
+    assert_eq!(stored.app_lock_hash, None);
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        crate::bridge::BackendEvent::SettingsLoaded(settings) if settings.app_lock_hash.is_some()
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        crate::bridge::BackendEvent::LoggedOut
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        crate::bridge::BackendEvent::SettingsLoaded(settings) if settings.app_lock_hash.is_none()
+    )));
+}
+
+fn futures_lite_block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
 }

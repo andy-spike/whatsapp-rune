@@ -30,6 +30,12 @@ pub struct DesktopRuntime {
 
 impl DesktopRuntime {
     pub(super) fn poll(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
+        if s.runtime.clear_notifications {
+            s.runtime.clear_notifications = false;
+            if let Some(n) = &self.notifier {
+                n.clear_all();
+            }
+        }
         let mut changed = self.drain_backend(s);
         let ringing_call = s.calls.incoming.alert().map(|alert| alert.call_id.clone());
         if self.last_ringing_call != ringing_call {
@@ -152,6 +158,7 @@ impl DesktopRuntime {
                     )
                     | BackendEvent::LoggedOut => {
                         n.clear_all_calls();
+                        n.clear_all();
                     }
                     _ => {}
                 }

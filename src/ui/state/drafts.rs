@@ -95,6 +95,15 @@ impl AppUiState {
         self.dispatch(UiCommand::SaveDraft { chat, draft });
     }
 
+    pub fn save_draft_before_lock(&mut self) {
+        let Some(chat) = self.chat.active_chat.id_cloned() else {
+            return;
+        };
+        let draft = self.current_draft(&chat);
+        self.store_local_draft(&chat, draft.clone());
+        self.dispatch(UiCommand::SaveDraft { chat, draft });
+    }
+
     pub fn sync_draft_for(&mut self, chat: &ChatId) {
         let draft = self.current_draft(chat);
         self.store_local_draft(chat, draft.clone());

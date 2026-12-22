@@ -339,7 +339,7 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .scroll(rune::ScrollSpec::default())
+        .scroll(rune::ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity())
         .child(list)
         .scroll_bar(&t.kit)
 }

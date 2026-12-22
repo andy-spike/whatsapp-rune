@@ -1,10 +1,10 @@
 use crate::domain::{
-    ActiveCallState, AppSettings, AuthPrompt, CallRecord, ChannelPost, ChannelSummary, ChatFilter,
-    ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary,
-    ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaMeta,
-    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, OwnProfile,
-    PresenceState, PrivacySettings, ReceiptState, SearchHit, StatusAuthorGroup, StickerEntry,
-    UserId,
+    ActiveCallState, AppSettings, AuthPrompt, CallCamera, CallRecord, ChannelPost,
+    ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup,
+    CommunitySummary, ConnectionState, ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert,
+    MediaMeta, MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload,
+    OwnProfile, PresenceState, PrivacySettings, ReceiptState, SearchHit, StatusAuthorGroup,
+    StickerEntry, UserId,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -139,6 +139,7 @@ pub enum BackendEvent {
         reason: String,
     },
     ActiveCallUpdated(Option<ActiveCallState>),
+    CallCamerasLoaded(Vec<CallCamera>),
     CallLinkCreated {
         url: String,
         is_video: bool,

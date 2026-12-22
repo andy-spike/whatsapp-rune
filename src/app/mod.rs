@@ -57,7 +57,8 @@ pub fn start(handle: AppHandle<AppUiState>) {
     let wake_handle = handle.clone();
     let wake: rune::Waker = Arc::new(move || wake_handle.wake());
 
-    let (app_bridge, media_cache_dir, startup_error) = worker::init_worker_and_cache(&wake);
+    let (app_bridge, media_cache_dir, startup_error, video_display) =
+        worker::init_worker_and_cache(&wake);
     let (notifier, notify_rx) = DesktopNotifier::register(Some(wake.clone()));
     let (tray, tray_rx) = match desktop::spawn_tray(0, false, Some(wake.clone())) {
         Some((tray, rx)) => (Some(tray), Some(rx)),
@@ -91,6 +92,7 @@ pub fn start(handle: AppHandle<AppUiState>) {
             audio_speed: 1.0,
             recorder: VoiceRecorder::new(media_cache_dir),
             events: Vec::new(),
+            video_display,
             tray_state: None,
             last_active_chat: None,
             last_ringing_call: None,

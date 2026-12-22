@@ -137,7 +137,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         open_chat: None,
         startup_housekeeping: None,
         startup_reads: None,
-        voip: VoipManager::with_audio(config.voip_audio),
+        voip: VoipManager::with_media(config.voip_audio, config.voip_video),
     };
     let (housekeeping_done, housekeeping_rx) = oneshot::channel();
     let (reads_done, reads_rx) = oneshot::channel();

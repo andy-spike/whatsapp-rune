@@ -22,6 +22,47 @@ pub struct ActiveCallParticipant {
     pub connected: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallPeerVideo {
+    #[default]
+    Off,
+    On,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CallVideoState {
+    #[default]
+    Off,
+    Requesting,
+    PeerRequesting,
+    On(CallPeerVideo),
+    PeerOnly,
+    Failed(CallPeerVideo),
+}
+
+impl CallVideoState {
+    pub fn local_camera_on(self) -> bool {
+        matches!(self, Self::On(_) | Self::Requesting)
+    }
+
+    pub fn peer_camera_on(self) -> bool {
+        matches!(
+            self,
+            Self::On(CallPeerVideo::On) | Self::PeerOnly | Self::Failed(CallPeerVideo::On)
+        )
+    }
+
+    pub fn shows_video(self) -> bool {
+        self.local_camera_on() || self.peer_camera_on()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallCamera {
+    pub path: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveCallState {
     pub call_id: String,
@@ -35,6 +76,10 @@ pub struct ActiveCallState {
     pub speaker_muted: bool,
     pub participants: Vec<ActiveCallParticipant>,
     pub call_link_url: Option<String>,
+    #[serde(default)]
+    pub video: CallVideoState,
+    #[serde(default)]
+    pub video_prompt: u64,
 }
 
 pub fn parse_call_link_token(input: &str) -> Option<String> {

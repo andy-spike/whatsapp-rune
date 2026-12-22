@@ -21,7 +21,7 @@ pub use actions::parse_channel_invite_code;
 pub use worker::run_worker;
 
 use crate::bridge::{BackendEvent, WorkerBridge};
-use crate::media::VoipAudioOpener;
+use crate::media::{VoipAudioOpener, VoipVideoOpener};
 use crate::storage::ChatStore;
 
 #[derive(Clone)]
@@ -29,6 +29,7 @@ pub struct WorkerConfig {
     pub session_db_path: PathBuf,
     pub media_cache_dir: PathBuf,
     pub voip_audio: Arc<dyn VoipAudioOpener>,
+    pub voip_video: Arc<dyn VoipVideoOpener>,
 }
 
 pub fn spawn_worker(

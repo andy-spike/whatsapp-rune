@@ -1,12 +1,21 @@
 use super::*;
 
-pub(super) async fn start_voice_call_task(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OutgoingCallKind {
+    Voice,
+    Video,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn start_outgoing_call_task(
     core: &Arc<Core>,
     client: &Arc<Client>,
     chat: &ChatId,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
     audio: Arc<dyn VoipAudioOpener>,
+    video: Arc<dyn VoipVideoOpener>,
+    kind: OutgoingCallKind,
 ) -> Result<(), String> {
     let jid = jid_of(chat.as_str())?;
     let is_group = jid::kind_of(chat.as_str()) == ChatKind::Group;
@@ -15,23 +24,68 @@ pub(super) async fn start_voice_call_task(
         tracing::warn!(%error, "could not start call audio");
         "Couldn't start call audio. Check your microphone and speakers.".to_owned()
     })?;
+    let mut video_io: Option<Box<dyn VoipVideoIo>> = None;
+    let mut video_state = VideoState::Off;
+    let mut is_video_call = false;
+    if matches!(kind, OutgoingCallKind::Video) {
+        if is_group {
+            toast(core, "Group calls are voice-only for now", false);
+        } else {
+            match open_call_video(core, &video) {
+                Ok(io) => {
+                    video_io = Some(io);
+                    video_state = VideoState::On(PeerVideo::On);
+                    is_video_call = true;
+                }
+                Err(message) => {
+                    video_state = VideoState::Failed(PeerVideo::Off);
+                    toast(
+                        core,
+                        format!("{message} Calling with voice instead."),
+                        true,
+                    );
+                }
+            }
+        }
+    }
     let source = bridge.source();
     let sink = bridge.sink();
     let started_at = now();
-    let started = if is_group {
-        client
-            .voip()
-            .group_call_by_id(&jid)
-            .audio_opus(source, sink)
-            .start()
-            .await
-    } else {
-        client
-            .voip()
-            .call(&jid)
-            .audio_opus(source, sink)
-            .start()
-            .await
+    let started = match (is_group, video_io.as_ref()) {
+        (true, Some(io)) => {
+            client
+                .voip()
+                .group_call_by_id(&jid)
+                .audio_opus(source.clone(), sink.clone())
+                .video(io.source(), io.sink())
+                .start()
+                .await
+        }
+        (true, None) => {
+            client
+                .voip()
+                .group_call_by_id(&jid)
+                .audio_opus(source.clone(), sink.clone())
+                .start()
+                .await
+        }
+        (false, Some(io)) => {
+            client
+                .voip()
+                .call(&jid)
+                .audio_opus(source.clone(), sink.clone())
+                .video(io.source(), io.sink())
+                .start()
+                .await
+        }
+        (false, None) => {
+            client
+                .voip()
+                .call(&jid)
+                .audio_opus(source.clone(), sink.clone())
+                .start()
+                .await
+        }
     };
     match started {
         Ok(handle) => {
@@ -41,13 +95,15 @@ pub(super) async fn start_voice_call_task(
                 peer_chat: Some(chat.clone()),
                 title: snapshot_title.unwrap_or(title),
                 is_group,
-                is_video: false,
+                is_video: is_video_call,
                 phase: CallPhaseUi::Dialing,
                 connected_at: None,
                 muted: false,
                 speaker_muted: false,
                 participants,
                 call_link_url: None,
+                video: video_state.to_domain(),
+                video_prompt: 0,
             };
             install_active(
                 core,
@@ -56,12 +112,17 @@ pub(super) async fn start_voice_call_task(
                 state,
                 handle,
                 bridge,
+                video_io,
+                video_state,
                 started_at,
                 CallDirection::Outgoing,
             );
             Ok(())
         }
         Err(error) => {
+            if let Some(io) = video_io {
+                io.stop();
+            }
             bridge.stop();
             tracing::warn!(%error, "could not start call");
             Err("Couldn't start the call. Check your connection and try again.".to_owned())
@@ -69,6 +130,7 @@ pub(super) async fn start_voice_call_task(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn accept_call_task(
     core: &Arc<Core>,
     client: &Arc<Client>,
@@ -76,6 +138,8 @@ pub(super) async fn accept_call_task(
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
     audio: Arc<dyn VoipAudioOpener>,
+    video: Arc<dyn VoipVideoOpener>,
+    with_video: bool,
 ) -> Result<(), String> {
     let (call_id, is_video, is_group, peer_chat, title) = incoming_metadata(core, &incoming);
     if call_id.is_empty() {
@@ -85,15 +149,38 @@ pub(super) async fn accept_call_task(
         tracing::warn!(%error, "could not start call audio");
         "Couldn't start call audio. Check your microphone and speakers.".to_owned()
     })?;
+    let mut video_io: Option<Box<dyn VoipVideoIo>> = None;
+    let mut video_state = VideoState::Off;
+    if with_video && is_video {
+        if is_group {
+            toast(core, "Group calls are voice-only for now", false);
+        } else {
+            match open_call_video(core, &video) {
+                Ok(io) => {
+                    video_io = Some(io);
+                    video_state = VideoState::On(PeerVideo::On);
+                }
+                Err(message) => {
+                    video_state = VideoState::Failed(PeerVideo::Off);
+                    toast(
+                        core,
+                        format!("{message} Answering with voice instead."),
+                        true,
+                    );
+                }
+            }
+        }
+    }
     let source = bridge.source();
     let sink = bridge.sink();
     let started_at = now();
     let started = {
         let voip = client.voip();
-        voip.accept(&incoming)
-            .audio_opus(source, sink)
-            .start()
-            .await
+        let builder = voip.accept(&incoming).audio_opus(source, sink);
+        match video_io.as_ref() {
+            Some(io) => builder.video(io.source(), io.sink()).start().await,
+            None => builder.start().await,
+        }
     };
     match started {
         Ok(handle) => {
@@ -114,6 +201,8 @@ pub(super) async fn accept_call_task(
                 speaker_muted: false,
                 participants,
                 call_link_url: None,
+                video: video_state.to_domain(),
+                video_prompt: 0,
             };
             install_active(
                 core,
@@ -122,12 +211,17 @@ pub(super) async fn accept_call_task(
                 state,
                 handle,
                 bridge,
+                video_io,
+                video_state,
                 started_at,
                 CallDirection::Incoming,
             );
             Ok(())
         }
         Err(error) => {
+            if let Some(io) = video_io {
+                io.stop();
+            }
             bridge.stop();
             tracing::warn!(%error, "could not answer call");
             Err("Couldn't answer the call.".to_owned())
@@ -135,6 +229,7 @@ pub(super) async fn accept_call_task(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn join_call_link_task(
     core: &Arc<Core>,
     client: &Arc<Client>,
@@ -143,20 +238,43 @@ pub(super) async fn join_call_link_task(
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
     audio: Arc<dyn VoipAudioOpener>,
+    video: Arc<dyn VoipVideoOpener>,
+    is_video: bool,
 ) -> Result<(), String> {
     let bridge = audio.open().map_err(|error| {
         tracing::warn!(%error, "could not start call audio");
         "Couldn't start call audio. Check your microphone and speakers.".to_owned()
     })?;
+    let mut video_io: Option<Box<dyn VoipVideoIo>> = None;
+    let mut video_state = VideoState::Off;
+    if is_video {
+        match open_call_video(core, &video) {
+            Ok(io) => {
+                video_io = Some(io);
+                video_state = VideoState::On(PeerVideo::On);
+            }
+            Err(message) => {
+                bridge.stop();
+                return Err(format!("{message} Couldn't join this video call."));
+            }
+        }
+    }
     let source = bridge.source();
     let sink = bridge.sink();
     let started_at = now();
-    let started = client
-        .voip()
-        .call_link(&token, CallLinkMedia::Audio)
-        .audio_opus(source, sink)
-        .start()
-        .await;
+    let media = if is_video {
+        CallLinkMedia::Video
+    } else {
+        CallLinkMedia::Audio
+    };
+    let started = {
+        let voip = client.voip();
+        let builder = voip.call_link(&token, media).audio_opus(source, sink);
+        match video_io.as_ref() {
+            Some(io) => builder.video(io.source(), io.sink()).start().await,
+            None => builder.start().await,
+        }
+    };
     match started {
         Ok(handle) => {
             let (snapshot_chat, snapshot_title, participants) = snapshot_meta(core, &handle);
@@ -165,13 +283,15 @@ pub(super) async fn join_call_link_task(
                 peer_chat: snapshot_chat,
                 title: snapshot_title.unwrap_or_else(|| "Call link".to_owned()),
                 is_group: true,
-                is_video: false,
+                is_video,
                 phase: CallPhaseUi::Connecting,
                 connected_at: None,
                 muted: false,
                 speaker_muted: false,
                 participants,
                 call_link_url: Some(link_url),
+                video: video_state.to_domain(),
+                video_prompt: 0,
             };
             install_active(
                 core,
@@ -180,12 +300,17 @@ pub(super) async fn join_call_link_task(
                 state,
                 handle,
                 bridge,
+                video_io,
+                video_state,
                 started_at,
                 CallDirection::Outgoing,
             );
             Ok(())
         }
         Err(error) => {
+            if let Some(io) = video_io {
+                io.stop();
+            }
             bridge.stop();
             tracing::warn!(%error, "could not join call link");
             Err("Couldn't join the call. Check your connection and try again.".to_owned())
@@ -198,12 +323,18 @@ pub(super) fn install_active(
     core: &Arc<Core>,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
-    state: ActiveCallState,
+    mut state: ActiveCallState,
     handle: CallHandle,
     bridge: Box<dyn VoipAudioIo>,
+    mut video_io: Option<Box<dyn VoipVideoIo>>,
+    video_state: VideoState,
     started_at: i64,
     direction: CallDirection,
 ) {
+    state.video = video_state.to_domain();
+    if let Some(io) = video_io.as_deref() {
+        attach_keyframe_requester(&handle, io);
+    }
     let events = handle.take_events();
     let pump_handle = handle.clone();
     {
@@ -215,6 +346,10 @@ pub(super) fn install_active(
                 .iter()
                 .any(|effect| matches!(effect, CallSlotEffect::Installed))
         {
+            if let Some(io) = video_io.take() {
+                io.stop();
+            }
+            bridge.stop();
             return;
         }
         let phase = CallPhaseMachine::from_state(&state);
@@ -223,6 +358,7 @@ pub(super) fn install_active(
             phase,
             handle,
             bridge,
+            video: ActiveVideo::new(video_state, video_io),
             pump: None,
             seq,
             started_at,
@@ -325,6 +461,14 @@ pub(super) fn apply_call_event(
                 core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
             }
         }
+        CallEvent::PeerVideoStateChanged {
+            state,
+            upgrade_token,
+            ..
+        } => {
+            handle_peer_video_state(core, inner, seq, state, upgrade_token);
+        }
+        CallEvent::VideoKeyframeNeeded => {}
         _ => {}
     }
 }
@@ -345,7 +489,8 @@ pub(super) fn finish_call(
         return;
     };
     record_finished_call(core, &active, local_hangup);
-    let ActiveCall { bridge, .. } = active;
+    let ActiveCall { bridge, video, .. } = active;
+    video.stop();
     bridge.stop();
     core.emit(BackendEvent::ActiveCallUpdated(None));
     if let Some(message) = toast_message {

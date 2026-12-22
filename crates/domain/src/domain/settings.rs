@@ -194,6 +194,8 @@ pub struct AppSettings {
     pub chat_lock_passcode_hash: Option<String>,
     #[serde(default)]
     pub chat_lock_passcode_salt: Option<String>,
+    #[serde(default)]
+    pub video_camera: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -215,6 +217,7 @@ impl Default for AppSettings {
             keep_chats_archived: true,
             chat_lock_passcode_hash: None,
             chat_lock_passcode_salt: None,
+            video_camera: None,
         }
     }
 }

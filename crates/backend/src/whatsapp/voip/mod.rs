@@ -14,26 +14,65 @@ use crate::domain::{
     ActiveCallParticipant, ActiveCallState, CallDirection, CallPhaseUi, ChatId, ChatKind, UserId,
     parse_call_link_token,
 };
-use crate::media::{VoipAudioIo, VoipAudioOpener};
+use crate::media::{
+    VoipAudioIo, VoipAudioOpener, VoipVideoIo, VoipVideoOpener, unavailable_voip_video,
+};
 
 mod helpers;
 mod pump;
 mod state;
 mod tasks;
+mod video_actions;
+mod video_state;
 
 use self::helpers::*;
 use self::pump::*;
 use self::state::*;
 use self::tasks::*;
+use self::video_actions::*;
+use self::video_state::*;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_video;
+
+pub(super) struct ActiveVideo {
+    pub(super) state: VideoState,
+    pub(super) io: Option<Arc<dyn VoipVideoIo>>,
+    pub(super) lock: Arc<tokio::sync::Mutex<()>>,
+    pub(super) prompt_seq: u64,
+}
+
+impl ActiveVideo {
+    pub(super) fn new(state: VideoState, io: Option<Box<dyn VoipVideoIo>>) -> Self {
+        Self {
+            state,
+            io: io.map(Arc::from),
+            lock: Arc::new(tokio::sync::Mutex::new(())),
+            prompt_seq: 0,
+        }
+    }
+
+    pub(super) fn stop(&self) {
+        if let Some(io) = &self.io {
+            io.stop();
+        }
+    }
+}
+
+impl Drop for ActiveVideo {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
 
 pub(super) struct ActiveCall {
     pub(super) state: ActiveCallState,
     pub(super) phase: CallPhaseMachine,
     pub(super) handle: CallHandle,
     pub(super) bridge: Box<dyn VoipAudioIo>,
+    pub(super) video: ActiveVideo,
     pub(super) pump: Option<tokio::task::JoinHandle<()>>,
     pub(super) seq: u64,
     pub(super) started_at: i64,
@@ -97,6 +136,7 @@ pub struct VoipManager {
     inner: Arc<Mutex<VoipInner>>,
     next_seq: Arc<AtomicU64>,
     audio: Arc<dyn VoipAudioOpener>,
+    video: Arc<dyn VoipVideoOpener>,
 }
 
 impl Default for VoipManager {
@@ -111,23 +151,47 @@ impl VoipManager {
     }
 
     pub fn with_audio(audio: Arc<dyn VoipAudioOpener>) -> Self {
+        Self::with_media(audio, unavailable_voip_video())
+    }
+
+    pub fn with_media(
+        audio: Arc<dyn VoipAudioOpener>,
+        video: Arc<dyn VoipVideoOpener>,
+    ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(VoipInner::default())),
             next_seq: Arc::new(AtomicU64::new(1)),
             audio,
+            video,
         }
     }
 
     pub fn start_voice_call(&self, core: &Arc<Core>, client: Option<Arc<Client>>, chat: ChatId) {
+        self.start_outgoing_call(core, client, chat, OutgoingCallKind::Voice);
+    }
+
+    pub fn start_video_call(&self, core: &Arc<Core>, client: Option<Arc<Client>>, chat: ChatId) {
+        self.start_outgoing_call(core, client, chat, OutgoingCallKind::Video);
+    }
+
+    fn start_outgoing_call(
+        &self,
+        core: &Arc<Core>,
+        client: Option<Arc<Client>>,
+        chat: ChatId,
+        kind: OutgoingCallKind,
+    ) {
         let Some((client, seq)) = self.reserve_start(core, &client) else {
             return;
         };
         let core = core.clone();
         let inner = self.inner.clone();
         let audio = self.audio.clone();
+        let video = self.video.clone();
         tokio::spawn(async move {
             if let Err(message) =
-                start_voice_call_task(&core, &client, &chat, &inner, seq, audio).await
+                start_outgoing_call_task(&core, &client, &chat, &inner, seq, audio, video, kind)
+                    .await
             {
                 release_starting(&inner, seq);
                 toast(&core, message, true);
@@ -135,7 +199,13 @@ impl VoipManager {
         });
     }
 
-    pub fn accept_call(&self, core: &Arc<Core>, client: Option<Arc<Client>>, call_id: String) {
+    pub fn accept_call(
+        &self,
+        core: &Arc<Core>,
+        client: Option<Arc<Client>>,
+        call_id: String,
+        with_video: bool,
+    ) {
         let Some((client, seq)) = self.reserve_start(core, &client) else {
             return;
         };
@@ -147,9 +217,11 @@ impl VoipManager {
         let core = core.clone();
         let inner = self.inner.clone();
         let audio = self.audio.clone();
+        let video = self.video.clone();
         tokio::spawn(async move {
             if let Err(message) =
-                accept_call_task(&core, &client, incoming, &inner, seq, audio).await
+                accept_call_task(&core, &client, incoming, &inner, seq, audio, video, with_video)
+                    .await
             {
                 release_starting(&inner, seq);
                 toast(&core, message, true);
@@ -170,9 +242,11 @@ impl VoipManager {
         let ActiveCall {
             handle,
             bridge,
+            video,
             pump,
             ..
         } = active;
+        video.stop();
         if let Some(pump) = pump {
             pump.abort();
         }
@@ -196,9 +270,11 @@ impl VoipManager {
         let ActiveCall {
             handle,
             bridge,
+            video,
             pump,
             ..
         } = active;
+        video.stop();
         if let Some(pump) = pump {
             pump.abort();
         }
@@ -286,20 +362,21 @@ impl VoipManager {
             toast(core, "Enter a valid WhatsApp call link", true);
             return;
         };
-        if is_video_call_link(&url_or_token) {
-            toast(core, "Video call links aren't supported yet", true);
-            return;
-        }
+        let is_video = is_video_call_link(&url_or_token);
         let Some((client, seq)) = self.reserve_start(core, &client) else {
             return;
         };
         let core = core.clone();
         let inner = self.inner.clone();
         let audio = self.audio.clone();
-        let link_url = format!("https://call.whatsapp.com/voice/{token}");
+        let video = self.video.clone();
+        let media_path = if is_video { "video" } else { "voice" };
+        let link_url = format!("https://call.whatsapp.com/{media_path}/{token}");
         tokio::spawn(async move {
-            if let Err(message) =
-                join_call_link_task(&core, &client, token, link_url, &inner, seq, audio).await
+            if let Err(message) = join_call_link_task(
+                &core, &client, token, link_url, &inner, seq, audio, video, is_video,
+            )
+            .await
             {
                 release_starting(&inner, seq);
                 toast(&core, message, true);

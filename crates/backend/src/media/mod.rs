@@ -3,6 +3,7 @@
 pub mod core;
 mod error;
 pub mod voip_audio;
+pub mod voip_video;
 
 pub use error::{MediaError, Result};
 
@@ -26,6 +27,13 @@ pub use core::waveform::{WAVEFORM_BINS, compute_waveform};
 pub use voip_audio::{
     VOIP_FRAME_MILLIS, VOIP_FRAME_SAMPLES, VOIP_SAMPLE_RATE, VoipAudioError, VoipAudioIo,
     VoipAudioOpener, VoipAudioSink, VoipAudioSource, unavailable_voip_audio,
+};
+pub use voip_video::{
+    AuSplitter, DecoderSession, ENCODE_FPS, ENCODE_HEIGHT, ENCODE_WIDTH, EncoderSession,
+    EncoderSource, FfmpegVoipVideo, KeyframeRequesterSlot, LatestFrameSlot, PEER_VIDEO_HEIGHT,
+    PEER_VIDEO_WIDTH, PREVIEW_VIDEO_HEIGHT, PREVIEW_VIDEO_WIDTH, VideoRgbaFrame, VoipVideoError,
+    VoipVideoIo, VoipVideoOpener, VoipVideoRequest, VoipVideoSink, VoipVideoSource,
+    flip_rgba_horizontal, unavailable_voip_video,
 };
 
 pub use core::cache;

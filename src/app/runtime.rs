@@ -15,6 +15,7 @@ pub struct DesktopRuntime {
     pub(super) audio_speed: f32,
     pub(super) recorder: VoiceRecorder,
     pub(super) events: Vec<BackendEvent>,
+    pub(super) video_display: Option<crate::media::CallVideoDisplay>,
     pub(super) tray_state: Option<(u32, bool, bool)>,
     pub(super) last_active_chat: Option<ChatId>,
     pub(super) last_ringing_call: Option<String>,
@@ -41,6 +42,9 @@ impl DesktopRuntime {
         }
         changed |= self.drain_notifications(s);
         changed |= self.drain_tray(s, tx);
+        if let Some(display) = &mut self.video_display {
+            changed |= display.poll(s);
+        }
         changed |= self.sync_playback(s, tx);
         changed |= self.sync_video_audio(s, tx);
         changed |= self.sync_recording(s, tx);

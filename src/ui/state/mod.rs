@@ -40,8 +40,9 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
-    ActiveCallState, AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallOutcome, CallRecord,
-    ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId,
+    ActiveCallState, AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallCamera, CallOutcome,
+    CallRecord, ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter,
+    ChatId,
     ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState,
     ContactInfo, GroupInfo, GroupJoinRequest, IncomingCallAlert, MediaMeta, MediaStatus, Mention,
     MessageId, MessageItem, MessageKind, MessageReceiptEntry, OwnProfile, PresenceState,
@@ -59,8 +60,8 @@ pub use audio::{
     RecordingPhase, RecordingState, SeekState, VoiceRecordingAction, next_audio_speed,
 };
 pub use calls::{
-    ActiveCallPhase, CallEvent, CallFilter, CallLinkDialogPhase, CallLinkDialogState,
-    CallSelection, CallsState, IncomingCallPhase, MissedCallsBadge,
+    ActiveCallPhase, CallCamerasPhase, CallEvent, CallFilter, CallLinkDialogPhase,
+    CallLinkDialogState, CallSelection, CallsState, IncomingCallPhase, MissedCallsBadge,
 };
 pub use channels::{
     ChannelEditorDialogState, ChannelEditorTarget, ChannelFeedPhase, ChannelJoinDialogState,

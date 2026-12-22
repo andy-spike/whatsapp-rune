@@ -46,7 +46,7 @@ impl AppUiState {
                 self.media.auto_retried_media.clear();
                 let changed = self.session_step(SessionEvent::LoggedOut);
                 let cleared_incoming = self.calls_step(CallEvent::ClearIncoming);
-                let locked = self.app_lock_step(AppLockEvent::SettingsLoaded {
+                let locked = self.app_lock_step(AppLockEvent::LoggedOut {
                     has_password: self.settings.app_lock_hash.is_some(),
                 });
                 changed || cleared_incoming || locked

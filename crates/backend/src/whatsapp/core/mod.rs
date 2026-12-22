@@ -21,9 +21,9 @@ use super::jid::{self, LidMap};
 use crate::bridge::{BackendEvent, EventSink};
 
 use crate::domain::{
-    AppSettings, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary,
-    CommentItem, ContactInfo, Mention, MessageId, MessageItem, PresenceState, PrivacySettings,
-    ReceiptState, StickerEntry, UserId,
+    AppLockTimeout, AppSettings, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel,
+    ChatSummary, CommentItem, ContactInfo, Mention, MessageId, MessageItem, PresenceState,
+    PrivacySettings, ReceiptState, StickerEntry, UserId,
 };
 
 use crate::media::StickerCatalog;
@@ -335,6 +335,18 @@ impl Core {
         lock(&self.incoming_calls).clear();
         lock(&self.interactive_guard).clear();
         self.reset_linking();
+        let mut settings = self.settings();
+        if settings.app_lock_hash.is_some()
+            || settings.app_lock_failed_attempts != 0
+            || settings.app_lock_lockout_until != 0
+            || settings.app_lock_timeout != AppLockTimeout::default()
+        {
+            settings.app_lock_hash = None;
+            settings.app_lock_timeout = AppLockTimeout::default();
+            settings.app_lock_failed_attempts = 0;
+            settings.app_lock_lockout_until = 0;
+            self.set_settings(settings);
+        }
     }
 }
 

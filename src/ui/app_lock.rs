@@ -14,6 +14,42 @@ const PASSWORD_KEY: &str = "app-lock-password";
 
 pub fn lock_screen_view(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let k = &t.kit;
+    if matches!(s.app_lock.state, AppLockState::LoggingOut) {
+        return col()
+            .key("app-lock-root")
+            .w_full()
+            .h_full()
+            .fill(t.chat_bg)
+            .padding(24.0)
+            .center()
+            .child(
+                col()
+                    .key("app-lock-card")
+                    .w(380.0)
+                    .gap(14.0)
+                    .padding(28.0)
+                    .radius(16.0)
+                    .fill(t.sidebar)
+                    .border(1.0, t.separator)
+                    .shadow(12.0, 40.0, t.tok.shadow_soft)
+                    .items_center()
+                    .child(icon(&glyphs::LOCK, 30.0).color(t.accent))
+                    .child(
+                        text("App locked")
+                            .key("app-lock-title")
+                            .font(typo::TITLE)
+                            .color(t.text),
+                    )
+                    .child(
+                        text("Logging out…")
+                            .key("app-lock-logging-out")
+                            .role("status")
+                            .label("Logging out")
+                            .font(typo::UI)
+                            .color(t.text_secondary),
+                    ),
+            );
+    }
     let unlocking = matches!(s.app_lock.state, AppLockState::Unlocking);
     let lockout = s.app_lock_lockout_remaining();
     let mut card = col()
@@ -125,7 +161,9 @@ pub fn lock_screen_view(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .gap(16.0)
         .center()
         .on_mount(|s: &mut AppUiState, tx: &mut rune::Tx| {
-            if !s.app_lock.forgot_confirm.is_open() {
+            if matches!(s.app_lock.state, AppLockState::Locked | AppLockState::Unlocking)
+                && !s.app_lock.forgot_confirm.is_open()
+            {
                 tx.focus(PASSWORD_KEY, true);
             }
         })

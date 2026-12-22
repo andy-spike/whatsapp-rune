@@ -287,8 +287,9 @@ impl Worker {
     }
 
     pub(super) async fn logout(&mut self) {
+        const LOGOUT_SERVER_TIMEOUT: Duration = Duration::from_secs(5);
         let removed = match &self.session {
-            Some(session) => tokio::time::timeout(Duration::from_secs(20), session.client.logout())
+            Some(session) => tokio::time::timeout(LOGOUT_SERVER_TIMEOUT, session.client.logout())
                 .await
                 .is_ok_and(|report| {
                     matches!(

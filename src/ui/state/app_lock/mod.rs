@@ -5,7 +5,7 @@ use zeroize::Zeroize;
 
 use super::*;
 use crate::domain::{
-    AppLockPasswordError, AppLockTimeout, app_lock_lockout_remaining, app_lock_record_failure,
+    AppLockPasswordError, app_lock_lockout_remaining, app_lock_record_failure,
     hash_app_lock_password, validate_new_app_lock_password, verify_app_lock_password,
 };
 
@@ -24,16 +24,21 @@ pub fn clear_secret_text(text: &mut TextEdit) {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AppLockState {
+    Unknown,
     #[default]
     Disabled,
     Locked,
     Unlocking,
+    LoggingOut,
     Unlocked,
 }
 
 impl AppLockState {
     pub fn is_locked(self) -> bool {
-        matches!(self, Self::Locked | Self::Unlocking)
+        matches!(
+            self,
+            Self::Unknown | Self::Locked | Self::Unlocking | Self::LoggingOut
+        )
     }
 
     pub fn is_unlocked(self) -> bool {
@@ -41,7 +46,7 @@ impl AppLockState {
     }
 
     pub fn has_password(self) -> bool {
-        !matches!(self, Self::Disabled)
+        !matches!(self, Self::Disabled | Self::Unknown)
     }
 }
 
@@ -343,6 +348,9 @@ pub enum AppLockEvent {
     },
     RequestForgot,
     CancelForgot,
+    LoggedOut {
+        has_password: bool,
+    },
 }
 
 pub struct AppLockUi {
@@ -376,38 +384,46 @@ impl AppLockUi {
         self.state.is_locked()
     }
 
-    fn lock(&mut self) {
+    fn lock(&mut self) -> Effect {
         clear_secret_text(&mut self.input);
         self.error = None;
         self.forgot_confirm = ConfirmPhase::Closed;
         self.setup.step(AppLockSetupEvent::Close);
         self.state = AppLockState::Locked;
+        Effect::changed(true)
+    }
+
+    fn disable(&mut self) -> bool {
+        let changed = self.state != AppLockState::Disabled
+            || self.error.is_some()
+            || self.forgot_confirm.is_open()
+            || self.setup.phase.is_open();
+        clear_secret_text(&mut self.input);
+        self.error = None;
+        self.forgot_confirm = ConfirmPhase::Closed;
+        self.setup.step(AppLockSetupEvent::Close);
+        self.state = AppLockState::Disabled;
+        changed
     }
 
     pub fn step(&mut self, event: AppLockEvent) -> Effect {
         match event {
             AppLockEvent::SettingsLoaded { has_password } => {
-                let next = if !has_password {
-                    AppLockState::Disabled
-                } else if matches!(self.state, AppLockState::Disabled) {
-                    AppLockState::Locked
-                } else {
-                    self.state
-                };
-                let changed = next != self.state || self.error.is_some();
-                if next == AppLockState::Disabled {
-                    clear_secret_text(&mut self.input);
-                    self.error = None;
-                    self.forgot_confirm = ConfirmPhase::Closed;
-                    self.setup.step(AppLockSetupEvent::Close);
+                if !has_password {
+                    if matches!(self.state, AppLockState::Unknown | AppLockState::Disabled) {
+                        return Effect::changed(self.disable());
+                    }
+                    return Effect::none();
                 }
-                self.state = next;
-                Effect::changed(changed)
+                if matches!(self.state, AppLockState::Unknown | AppLockState::Disabled) {
+                    self.state = AppLockState::Locked;
+                    return Effect::changed(true);
+                }
+                Effect::none()
             }
             AppLockEvent::LockNow { has_password } => {
                 if has_password && matches!(self.state, AppLockState::Unlocked) {
-                    self.lock();
-                    Effect::changed(true)
+                    self.lock()
                 } else {
                     Effect::none()
                 }
@@ -428,8 +444,7 @@ impl AppLockUi {
                     && timeout_secs > 0
                     && now.saturating_sub(self.last_activity) >= timeout_secs as i64
                 {
-                    self.lock();
-                    Effect::changed(true)
+                    self.lock()
                 } else {
                     Effect::none()
                 }
@@ -489,11 +504,20 @@ impl AppLockUi {
                 }
             }
             AppLockEvent::CancelForgot => {
-                if self.forgot_confirm.is_open() {
+                if self.forgot_confirm.is_open() && matches!(self.state, AppLockState::Locked) {
                     self.forgot_confirm = ConfirmPhase::Closed;
                     Effect::changed(true)
                 } else {
                     Effect::none()
+                }
+            }
+            AppLockEvent::LoggedOut { has_password } => {
+                if has_password {
+                    let changed = self.state != AppLockState::Locked;
+                    self.lock();
+                    Effect::changed(changed)
+                } else {
+                    Effect::changed(self.disable())
                 }
             }
         }
@@ -557,17 +581,14 @@ impl AppUiState {
     }
 
     pub fn app_lock_forgot_logout(&mut self) {
+        if !matches!(self.app_lock.state, AppLockState::Locked) {
+            return;
+        }
         self.app_lock_setup_close();
         clear_secret_text(&mut self.app_lock.input);
         self.app_lock.error = None;
         self.app_lock.forgot_confirm = ConfirmPhase::Closed;
-        self.app_lock.state = AppLockState::Disabled;
-        self.settings.app_lock_hash = None;
-        self.settings.app_lock_timeout = AppLockTimeout::default();
-        self.settings.app_lock_failed_attempts = 0;
-        self.settings.app_lock_lockout_until = 0;
-        let settings = self.settings.clone();
-        self.dispatch(UiCommand::UpdateSettings(settings));
+        self.app_lock.state = AppLockState::LoggingOut;
         self.dispatch(UiCommand::Logout);
     }
 

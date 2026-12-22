@@ -173,3 +173,32 @@ async fn delete_for_everyone_window_accepts_past_48h_and_rejects_past_60h() {
         crate::bridge::BackendEvent::Error { message, .. } if message.contains("2 days and 12 hours")
     )));
 }
+
+#[test]
+fn logout_wipe_removes_the_app_lock_hash_with_the_data_wipe() {
+    use crate::domain::AppLockTimeout;
+    use crate::storage::ChatStore;
+    use crate::whatsapp::test_support::Rig;
+    let rig = Rig::new();
+    let mut settings = rig.core.settings();
+    settings.app_lock_hash = Some("$argon2id$fixture".to_owned());
+    settings.app_lock_failed_attempts = 3;
+    settings.app_lock_lockout_until = 123;
+    settings.app_lock_timeout = AppLockTimeout::OneHour;
+    rig.core.set_settings(settings.clone());
+    rig.events();
+    let stored = rig.store.load_settings().unwrap();
+    assert_eq!(stored.app_lock_hash.as_deref(), Some("$argon2id$fixture"));
+    rig.core.wipe();
+    let stored = rig.store.load_settings().unwrap();
+    assert_eq!(stored.app_lock_hash, None);
+    assert_eq!(stored.app_lock_failed_attempts, 0);
+    assert_eq!(stored.app_lock_lockout_until, 0);
+    assert_eq!(stored.app_lock_timeout, AppLockTimeout::default());
+    assert_eq!(rig.core.settings().app_lock_hash, None);
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        crate::bridge::BackendEvent::SettingsLoaded(settings) if settings.app_lock_hash.is_none()
+    )));
+}

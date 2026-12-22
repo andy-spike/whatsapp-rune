@@ -5,7 +5,7 @@ use rune_kit::{
 
 use crate::domain::{ChatId, StorageFileEntry};
 use crate::theme::WhatsAppTheme;
-use crate::ui::format::format_file_size;
+use crate::ui::format::{format_file_size, pluralize};
 use crate::ui::media_actions::selection_checkbox;
 use crate::ui::state::{
     AppUiState, StorageConfirmPhase, StorageDialogPhase,
@@ -65,6 +65,7 @@ fn selection_bar(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
 
 fn irreplaceable_tag(t: &WhatsAppTheme) -> El {
     row()
+        .self_start()
         .h(20.0)
         .px(6.0)
         .gap(4.0)
@@ -207,9 +208,13 @@ fn overview_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 )
                 .child(
                     text(format!(
-                        "{} chats · {} files",
-                        overview.chats.len(),
-                        overview.chats.iter().map(|c| c.file_count).sum::<u32>()
+                        "{} · {}",
+                        pluralize(overview.chats.len() as u64, "chat", "chats"),
+                        pluralize(
+                            overview.chats.iter().map(|c| c.file_count).sum::<u32>() as u64,
+                            "file",
+                            "files"
+                        )
                     ))
                     .font(typo::META)
                     .color(t.text_secondary),
@@ -239,8 +244,8 @@ fn overview_body(s: &AppUiState, t: &WhatsAppTheme) -> El {
         for chat in &overview.chats {
             let chat_id = chat.chat_id.clone();
             let mut details = format!(
-                "{} files · {}",
-                chat.file_count,
+                "{} · {}",
+                pluralize(u64::from(chat.file_count), "file", "files"),
                 format_file_size(chat.size_bytes)
             );
             if chat.irreplaceable_count > 0 {
@@ -492,8 +497,8 @@ fn confirmation_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             StorageConfirmPhase::DeleteSingle { count, size } => (
                 "Delete media?",
                 format!(
-                    "Delete {count} {} ({}) from this device? Messages stay in the chat.",
-                    if *count == 1 { "file" } else { "files" },
+                    "Delete {} ({}) from this device? Messages stay in the chat.",
+                    pluralize(u64::from(*count), "file", "files"),
                     format_file_size(*size)
                 ),
                 "Delete",
@@ -506,9 +511,10 @@ fn confirmation_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             } => (
                 "Some media can't be downloaded again",
                 format!(
-                    "Delete {count} {} ({})? {irreplaceable} of them can't be downloaded again from WhatsApp.",
-                    if *count == 1 { "file" } else { "files" },
-                    format_file_size(*size)
+                    "Delete {} ({})? {} of them can't be downloaded again from WhatsApp.",
+                    pluralize(u64::from(*count), "file", "files"),
+                    format_file_size(*size),
+                    irreplaceable
                 ),
                 "Continue",
                 true,
@@ -520,9 +526,9 @@ fn confirmation_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             } => (
                 "Delete permanently?",
                 format!(
-                    "{irreplaceable} {} can't be downloaded again. This will permanently delete {count} {} ({}) from this device.",
-                    if *irreplaceable == 1 { "file" } else { "files" },
-                    if *count == 1 { "file" } else { "files" },
+                    "{} can't be downloaded again. This will permanently delete {} ({}) from this device.",
+                    pluralize(u64::from(*irreplaceable), "file", "files"),
+                    pluralize(u64::from(*count), "file", "files"),
                     format_file_size(*size)
                 ),
                 "Delete permanently",
@@ -531,8 +537,8 @@ fn confirmation_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             StorageConfirmPhase::ClearSingle { count, size, .. } => (
                 "Delete media in this chat?",
                 format!(
-                    "Delete {count} downloaded {} ({})? Messages stay in the chat; media that can still be fetched will show \"Download again\".",
-                    if *count == 1 { "file" } else { "files" },
+                    "Delete {} ({})? Messages stay in the chat; media that can still be fetched will show \"Download again\".",
+                    pluralize(u64::from(*count), "downloaded file", "downloaded files"),
                     format_file_size(*size)
                 ),
                 "Delete media",
@@ -546,9 +552,10 @@ fn confirmation_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             } => (
                 "Some media can't be downloaded again",
                 format!(
-                    "Delete {count} downloaded {} ({})? {irreplaceable} of them can't be downloaded again from WhatsApp.",
-                    if *count == 1 { "file" } else { "files" },
-                    format_file_size(*size)
+                    "Delete {} ({})? {} of them can't be downloaded again from WhatsApp.",
+                    pluralize(u64::from(*count), "downloaded file", "downloaded files"),
+                    format_file_size(*size),
+                    irreplaceable
                 ),
                 "Continue",
                 true,
@@ -561,9 +568,9 @@ fn confirmation_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             } => (
                 "Delete media permanently?",
                 format!(
-                    "{irreplaceable} {} can't be downloaded again. This will permanently delete {count} {} ({}) from this device.",
-                    if *irreplaceable == 1 { "file" } else { "files" },
-                    if *count == 1 { "file" } else { "files" },
+                    "{} can't be downloaded again. This will permanently delete {} ({}) from this device.",
+                    pluralize(u64::from(*irreplaceable), "file", "files"),
+                    pluralize(u64::from(*count), "downloaded file", "downloaded files"),
                     format_file_size(*size)
                 ),
                 "Delete permanently",

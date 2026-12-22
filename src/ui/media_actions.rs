@@ -186,11 +186,10 @@ fn save_selected_dialog(s: &mut AppUiState, tx: &mut Tx) {
             let count = files.len();
             copy_files_to_folder(dir, files);
             s.push_toast(
-                if count == 1 {
-                    "Saving file…".to_owned()
-                } else {
-                    format!("Saving {count} files…")
-                },
+                format!(
+                    "Saving {}…",
+                    crate::ui::format::pluralize(count as u64, "file", "files")
+                ),
                 false,
             );
         }
@@ -261,11 +260,10 @@ fn confirm_delete_selected(s: &mut AppUiState) {
     cancel_delete_selected(s);
     clear_selection(s);
     s.push_toast(
-        if count == 1 {
-            "Deleted 1 item for you".to_owned()
-        } else {
-            format!("Deleted {count} items for you")
-        },
+        format!(
+            "Deleted {} for you",
+            crate::ui::format::pluralize(count as u64, "item", "items")
+        ),
         false,
     );
 }

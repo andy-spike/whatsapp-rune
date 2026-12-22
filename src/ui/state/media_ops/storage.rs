@@ -361,11 +361,14 @@ impl StorageState {
                 skipped,
             } => {
                 let mut effect = Effect::changed(true);
-                let mut message = if deleted == 1 {
-                    "Deleted 1 media file".to_owned()
-                } else {
-                    format!("Deleted {deleted} media files")
-                };
+                let mut message = format!(
+                    "Deleted {}",
+                    crate::ui::format::pluralize(
+                        u64::from(deleted),
+                        "media file",
+                        "media files"
+                    )
+                );
                 if freed_bytes > 0 {
                     message.push_str(&format!(
                         " · {} freed",

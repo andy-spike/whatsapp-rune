@@ -234,11 +234,17 @@ pub(super) fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: 
             match &cached {
                 None => Some((
                     "Checking downloaded media…".to_owned(),
-                    "0 files · 0 B".to_owned(),
+                    format!(
+                        "{} · 0 B",
+                        crate::ui::format::pluralize(0, "file", "files")
+                    ),
                 )),
                 Some(files) if files.files.is_empty() => Some((
                     "No downloaded media in this chat.".to_owned(),
-                    "0 files · 0 B".to_owned(),
+                    format!(
+                        "{} · 0 B",
+                        crate::ui::format::pluralize(0, "file", "files")
+                    ),
                 )),
                 Some(files) => {
                     let count = files.files.len();
@@ -246,8 +252,8 @@ pub(super) fn delete_confirm_overlays(s: &AppUiState, t: &WhatsAppTheme, layer: 
                     let irreplaceable =
                         files.files.iter().filter(|file| file.irreplaceable).count();
                     let mut detail = format!(
-                        "{count} {} · {}",
-                        if count == 1 { "file" } else { "files" },
+                        "{} · {}",
+                        crate::ui::format::pluralize(count as u64, "file", "files"),
                         crate::ui::format::format_file_size(size)
                     );
                     if irreplaceable > 0 {

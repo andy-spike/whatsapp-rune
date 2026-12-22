@@ -458,6 +458,39 @@ fn end_recording(s: &mut AppUiState, action: VoiceRecordingAction) {
     s.audio_step(AudioEvent::RecordingEnd(action));
 }
 
+fn voice_view_once_toggle(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let on = s.audio.recording.view_once;
+    let ink = if on { t.on_accent } else { t.text_secondary };
+    el().key(VOICE_VIEW_ONCE_KEY)
+        .size(32.0, 32.0)
+        .radius(16.0)
+        .center()
+        .fill(if on {
+            t.accent
+        } else {
+            t.text.alpha(0.08)
+        })
+        .border(1.0, if on { t.accent } else { t.separator })
+        .role("checkbox")
+        .label("View once")
+        .help("View once")
+        .checked(on)
+        .focusable(true)
+        .press_on_return()
+        .press_on_down()
+        .cursor(Cursor::Pointer)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .on_press(|s: &mut AppUiState| {
+            s.audio_step(AudioEvent::RecordingToggleViewOnce);
+        })
+        .child(
+            text("1")
+                .font(typo::CAPTION_STRONG)
+                .color(if on { t.on_accent } else { ink }),
+        )
+}
+
 pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let paused = s.audio.recording.is_paused();
     let cancel = icon_disc(
@@ -476,6 +509,8 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
     .key("voice-time")
     .font(TIMER)
     .color(t.text);
+
+    let view_once = voice_view_once_toggle(s, t);
 
     let send = icon_disc(
         VOICE_SEND_KEY,
@@ -548,6 +583,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .child(preview)
             .child(row().gap(8.0).center_y().child(timer))
             .child(progress)
+            .child(view_once)
             .child(resume)
             .child(send);
     } else {
@@ -598,6 +634,7 @@ pub fn voice_recording_bar(s: &AppUiState, t: &WhatsAppTheme) -> El {
         bar = bar
             .child(row().gap(8.0).center_y().child(dot).child(timer))
             .child(meter)
+            .child(view_once)
             .child(pause)
             .child(send);
     }

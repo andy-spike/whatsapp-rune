@@ -212,9 +212,11 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
         status: MediaStatus::Ready,
         ..MediaMeta::default()
     };
+    let view_once_voice = kind == OutgoingMediaKind::Audio && voice.is_some();
     item.kind = build_attachment_kind(kind, media, file_name, caption, voice, gif_playback, video_note);
-    item.view_once =
-        view_once && matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video);
+    item.view_once = view_once
+        && (matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video)
+            || view_once_voice);
     let saved_chat = record(core, &item, None)?;
     item.chat_id = saved_chat;
     Some(item)

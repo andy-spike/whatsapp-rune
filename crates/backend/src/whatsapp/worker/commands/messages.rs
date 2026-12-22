@@ -100,6 +100,7 @@ impl Worker {
                 waveform,
                 reply_to,
                 reply_chat,
+                view_once,
             } => self.prepare_then_send(outgoing::attachment(
                 core,
                 client,
@@ -111,7 +112,7 @@ impl Worker {
                     reply_to,
                     reply_chat,
                     voice: Some((duration_secs, waveform)),
-                    view_once: false,
+                    view_once,
                     hd: false,
                     gif_playback: false,
                     video_note: false,

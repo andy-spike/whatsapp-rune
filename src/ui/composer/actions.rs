@@ -245,27 +245,6 @@ pub(super) fn handle_composer_paste(
     false
 }
 
-pub(super) fn open_attach_dialog(s: &AppUiState, tx: &mut Tx) {
-    let Some(captured_chat) = s.chat.active_chat.id_cloned() else {
-        return;
-    };
-    let mut options = FileDialogOptions::new()
-        .filter("All files", &["*"])
-        .filter("Images", &["jpg", "jpeg", "png", "gif", "webp", "heic"])
-        .filter("Videos", &["mp4", "mov", "mkv", "webm"])
-        .filter("Audio", &["mp3", "ogg", "opus", "m4a", "wav"]);
-    options.title = "Attach a file".into();
-    tx.open_file(options, move |s: &mut AppUiState, result, _tx| {
-        if let Ok(Some(path)) = result {
-            if s.chat.active_chat.id() != Some(&captured_chat) {
-                s.push_toast("Attachment cancelled because you switched chats", false);
-                return;
-            }
-            stage_attachment(s, path, false);
-        }
-    });
-}
-
 pub(super) fn submit_and_focus(s: &mut AppUiState, tx: &mut Tx) {
     if submit_composer(s) {
         s.composer.last_send_cooldown.mark(tx.clock());

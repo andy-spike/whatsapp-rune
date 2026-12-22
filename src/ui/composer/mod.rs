@@ -8,6 +8,7 @@ use crate::ui::typo;
 mod actions;
 mod attachments;
 mod emoji;
+mod files;
 mod input;
 mod mentions;
 mod pickers;

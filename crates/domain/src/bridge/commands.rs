@@ -195,6 +195,7 @@ pub enum UiCommand {
         waveform: Vec<u8>,
         reply_to: Option<MessageId>,
         reply_chat: Option<ChatId>,
+        view_once: bool,
     },
     CreatePoll {
         chat: ChatId,

@@ -14,6 +14,8 @@ fn export_filter_sql(now: i64) -> String {
     format!("view_once = 0 AND ephemeral_expiration = 0 AND {filter}")
 }
 
+const EXPORT_PAGE_SIZE: i64 = 200;
+
 pub(super) fn stream_export_messages(
     store: &SqliteChatStore,
     chat: &ChatId,
@@ -21,17 +23,57 @@ pub(super) fn stream_export_messages(
     visitor: &mut dyn FnMut(MessageItem) -> Result<bool>,
 ) -> Result<()> {
     let filter = export_filter_sql(now);
-    let sql = format!(
-        "SELECT {MESSAGE_COLUMNS} FROM messages
-         WHERE chat_id = ?1 AND {filter}
-         ORDER BY timestamp ASC, row_id ASC"
-    );
-    let conn = store.read_conn();
-    let mut stmt = conn.prepare_cached(&sql)?;
-    let mut rows = stmt.query(params![chat.0])?;
-    while let Some(row) = rows.next()? {
-        let message = message_from_row(row)?;
-        if !visitor(message)? {
+    let mut after: Option<(i64, i64)> = None;
+    loop {
+        let page: Vec<(MessageItem, i64)> = {
+            let conn = store.read_conn();
+            let mut page = Vec::new();
+            match after {
+                Some((timestamp, row_id)) => {
+                    let sql = format!(
+                        "SELECT {MESSAGE_COLUMNS}, row_id FROM messages
+                         WHERE chat_id = ?1 AND {filter}
+                           AND (timestamp, row_id) > (?2, ?3)
+                         ORDER BY timestamp ASC, row_id ASC LIMIT ?4"
+                    );
+                    let mut stmt = conn.prepare_cached(&sql)?;
+                    let mut rows = stmt.query(params![
+                        chat.0,
+                        timestamp,
+                        row_id,
+                        EXPORT_PAGE_SIZE
+                    ])?;
+                    while let Some(row) = rows.next()? {
+                        page.push((message_from_row(row)?, row.get::<_, i64>(22)?));
+                    }
+                }
+                None => {
+                    let sql = format!(
+                        "SELECT {MESSAGE_COLUMNS}, row_id FROM messages
+                         WHERE chat_id = ?1 AND {filter}
+                         ORDER BY timestamp ASC, row_id ASC LIMIT ?2"
+                    );
+                    let mut stmt = conn.prepare_cached(&sql)?;
+                    let mut rows = stmt.query(params![chat.0, EXPORT_PAGE_SIZE])?;
+                    while let Some(row) = rows.next()? {
+                        page.push((message_from_row(row)?, row.get::<_, i64>(22)?));
+                    }
+                }
+            }
+            page
+        };
+        if page.is_empty() {
+            break;
+        }
+        let fetched = page.len();
+        let next_after = page.last().map(|(message, row_id)| (message.timestamp, *row_id));
+        for (message, _) in page {
+            if !visitor(message)? {
+                return Ok(());
+            }
+        }
+        after = next_after;
+        if fetched < EXPORT_PAGE_SIZE as usize {
             break;
         }
     }

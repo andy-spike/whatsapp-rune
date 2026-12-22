@@ -213,7 +213,7 @@ fn export_streams_chat_txt_and_media_with_private_zip_and_exclusions() {
     assert_eq!(summary.messages, 6);
     assert_eq!(summary.excluded, 2);
     assert_eq!(summary.media_files, 2);
-    assert!(progress.last().is_some_and(|(done, total)| done == total && *total == 12));
+    assert!(progress.last().is_some_and(|(done, total)| done == total && *total == 8));
     assert!(target.is_file());
     #[cfg(unix)]
     {
@@ -258,7 +258,8 @@ fn export_streams_chat_txt_and_media_with_private_zip_and_exclusions() {
     .unwrap();
     assert!(chat_txt.contains("] Ana: Hello there"));
     assert!(chat_txt.contains("] Ana: Fixed typo (edited)"));
-    assert!(chat_txt.contains("] You: This message was deleted (deleted)"));
+    assert!(chat_txt.contains("] You: This message was deleted"));
+    assert!(!chat_txt.contains("(deleted)"));
     assert!(chat_txt.contains(&format!("] Ana: {}: Sunset", image_entry.0)));
     assert!(chat_txt.contains(&format!("] Ana: {}: Plans", doc_entry.0)));
     assert!(chat_txt.contains("Ana joined using an invite link"));
@@ -301,8 +302,247 @@ fn export_without_media_only_writes_chat_txt() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].0, "chat.txt");
     let chat_txt = String::from_utf8(entries[0].1.clone()).unwrap();
-    assert!(chat_txt.contains("photo-"));
+    assert!(chat_txt.contains("<media omitted>"));
+    assert!(!chat_txt.contains("photo-"));
     assert!(chat_txt.contains("0 view-once or disappearing messages were left out."));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_omits_missing_media_with_caption_and_document_name() {
+    let dir = temp_dir("omitted");
+    let target = dir.join("chat.zip");
+    let (store, chat) = store_with_chat();
+    let missing = dir.join("does-not-exist.jpg");
+    let image = message(
+        &chat,
+        "image",
+        1_700_000_000,
+        MessageKind::Image {
+            media: media("image/jpeg", 5, &missing),
+            caption: Some("Sunset".into()),
+        },
+    );
+    let doc = message(
+        &chat,
+        "doc",
+        1_700_000_010,
+        MessageKind::Document {
+            media: media("application/pdf", 5, &missing),
+            file_name: "notes.pdf".into(),
+            caption: Some("Draft".into()),
+        },
+    );
+    store.upsert_messages(&[image, doc]).unwrap();
+    let summary = export_chat_to_zip(
+        &store,
+        &chat,
+        true,
+        &target,
+        &|| false,
+        &mut |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(summary.media_files, 0);
+    let entries = zip_entries(&target);
+    assert_eq!(entries.len(), 1);
+    let chat_txt = String::from_utf8(entries[0].1.clone()).unwrap();
+    assert!(chat_txt.contains("] Ana: <media omitted>: Sunset"));
+    assert!(chat_txt.contains("] Ana: <media omitted>: notes.pdf — Draft"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_releases_store_read_lock_while_writing() {
+    let dir = temp_dir("lock");
+    let db_path = dir.join("app.db");
+    let store = std::sync::Arc::new(SqliteChatStore::open(&db_path).unwrap());
+    let chat = ChatId::new("15550001111@s.whatsapp.net");
+    store
+        .upsert_messages(&[
+            message(&chat, "a", 1_700_000_000, MessageKind::Text("one".into())),
+            message(&chat, "b", 1_700_000_010, MessageKind::Text("two".into())),
+        ])
+        .unwrap();
+    let target = dir.join("chat.zip");
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let export_store = store.clone();
+    let export_chat = chat.clone();
+    let export_target = target.clone();
+    let export_handle = std::thread::spawn(move || {
+        export_chat_to_zip(
+            export_store.as_ref(),
+            &export_chat,
+            false,
+            &export_target,
+            &|| false,
+            &mut |done, total| {
+                if done == 1 && total >= 1 {
+                    let _ = started_tx.send(());
+                    let _ = release_rx.recv();
+                }
+            },
+        )
+    });
+    started_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("export reached the writer");
+    let list_store = store.clone();
+    let (list_tx, list_rx) = std::sync::mpsc::channel();
+    let list_handle = std::thread::spawn(move || {
+        let ok = list_store.list_chats(ChatFilter::All).is_ok();
+        let _ = list_tx.send(ok);
+    });
+    let list_result = list_rx.recv_timeout(std::time::Duration::from_secs(2));
+    if list_result.is_err() {
+        let _ = release_tx.send(());
+        let _ = export_handle.join();
+        let _ = list_handle.join();
+        panic!("list_chats blocked while the export was writing");
+    }
+    assert_eq!(list_result, Ok(true));
+    release_tx.send(()).unwrap();
+    assert!(export_handle.join().unwrap().is_ok());
+    let _ = list_handle.join();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_uses_frozen_attachment_plan_when_message_removed_between_passes() {
+    let dir = temp_dir("removed-between");
+    let target = dir.join("chat.zip");
+    let (store, chat) = store_with_chat();
+    let path_a = dir.join("a.jpg");
+    let path_b = dir.join("b.jpg");
+    std::fs::write(&path_a, b"bytes-a").unwrap();
+    std::fs::write(&path_b, b"bytes-b").unwrap();
+    store
+        .upsert_messages(&[
+            message(
+                &chat,
+                "a",
+                1_700_000_000,
+                MessageKind::Image {
+                    media: media("image/jpeg", 7, &path_a),
+                    caption: Some("A".into()),
+                },
+            ),
+            message(
+                &chat,
+                "b",
+                1_700_000_010,
+                MessageKind::Image {
+                    media: media("image/jpeg", 7, &path_b),
+                    caption: Some("B".into()),
+                },
+            ),
+        ])
+        .unwrap();
+    let removed = std::cell::Cell::new(false);
+    let summary = export_chat_to_zip(
+        &store,
+        &chat,
+        true,
+        &target,
+        &|| false,
+        &mut |done, total| {
+            if !removed.get() && total == 2 && done == total {
+                store.delete_message(&chat, &MessageId::new("a")).unwrap();
+                removed.set(true);
+            }
+        },
+    )
+    .unwrap();
+    assert!(removed.get());
+    assert_eq!(summary.messages, 2);
+    assert_eq!(summary.media_files, 2);
+    let entries = zip_entries(&target);
+    assert_eq!(entries.len(), 3);
+    let entry_a = entries
+        .iter()
+        .find(|(_, bytes)| bytes == b"bytes-a")
+        .expect("frozen attachment a remains in the zip");
+    let entry_b = entries
+        .iter()
+        .find(|(_, bytes)| bytes == b"bytes-b")
+        .expect("attachment b remains in the zip");
+    let chat_txt = String::from_utf8(
+        entries
+            .iter()
+            .find(|(name, _)| name == "chat.txt")
+            .unwrap()
+            .1
+            .clone(),
+    )
+    .unwrap();
+    assert!(chat_txt.contains(&format!("] Ana: {}: A", entry_a.0)));
+    assert!(chat_txt.contains(&format!("] Ana: {}: B", entry_b.0)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_skips_file_vanished_between_passes_and_notes_it() {
+    let dir = temp_dir("vanished-between");
+    let target = dir.join("chat.zip");
+    let (store, chat) = store_with_chat();
+    let path_a = dir.join("a.jpg");
+    let path_b = dir.join("b.jpg");
+    std::fs::write(&path_a, b"bytes-a").unwrap();
+    std::fs::write(&path_b, b"bytes-b").unwrap();
+    store
+        .upsert_messages(&[
+            message(
+                &chat,
+                "a",
+                1_700_000_000,
+                MessageKind::Image {
+                    media: media("image/jpeg", 7, &path_a),
+                    caption: Some("A".into()),
+                },
+            ),
+            message(
+                &chat,
+                "b",
+                1_700_000_010,
+                MessageKind::Image {
+                    media: media("image/jpeg", 7, &path_b),
+                    caption: Some("B".into()),
+                },
+            ),
+        ])
+        .unwrap();
+    let vanished = std::cell::Cell::new(false);
+    let summary = export_chat_to_zip(
+        &store,
+        &chat,
+        true,
+        &target,
+        &|| false,
+        &mut |done, total| {
+            if !vanished.get() && total == 2 && done == total {
+                std::fs::remove_file(&path_b).unwrap();
+                vanished.set(true);
+            }
+        },
+    )
+    .unwrap();
+    assert!(vanished.get());
+    assert_eq!(summary.media_files, 1);
+    let entries = zip_entries(&target);
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().any(|(_, bytes)| bytes == b"bytes-a"));
+    assert!(!entries.iter().any(|(_, bytes)| bytes == b"bytes-b"));
+    let chat_txt = String::from_utf8(
+        entries
+            .iter()
+            .find(|(name, _)| name == "chat.txt")
+            .unwrap()
+            .1
+            .clone(),
+    )
+    .unwrap();
+    assert!(chat_txt.contains("1 media file was missing and not included."));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

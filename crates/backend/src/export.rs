@@ -36,6 +36,12 @@ impl ExportError {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PlannedAttachment {
+    zip_name: String,
+    source: PathBuf,
+}
+
 struct TempGuard {
     path: PathBuf,
     armed: bool,
@@ -75,6 +81,18 @@ fn create_private_file(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path)
+}
+
+fn create_error(error: io::Error) -> ExportError {
+    ExportError::Failed(match error.kind() {
+        io::ErrorKind::PermissionDenied => {
+            "Couldn't create the export file. Choose another folder.".to_owned()
+        }
+        io::ErrorKind::NotFound => {
+            "The folder for the export doesn't exist. Choose another folder.".to_owned()
+        }
+        _ => "Couldn't create the export file.".to_owned(),
+    })
 }
 
 fn timestamp_label(ts: i64, tz: &TimeZone) -> String {
@@ -206,37 +224,87 @@ fn attachment_name(message: &MessageItem, sequence: u64) -> Option<String> {
     }
 }
 
-fn message_body(message: &MessageItem, attachment: Option<&str>) -> String {
+fn is_media_message(message: &MessageItem) -> bool {
     if message.deleted {
-        return "This message was deleted (deleted)".to_owned();
+        return false;
     }
-    let mut body = match &message.kind {
-        MessageKind::Text(body) => body.clone(),
-        MessageKind::System(body) => body.clone(),
-        MessageKind::Image { caption, .. } | MessageKind::Video { caption, .. } => {
-            let name = attachment.unwrap_or("media");
-            match caption.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
-                Some(caption) => format!("{name}: {caption}"),
-                None => name.to_owned(),
-            }
-        }
+    matches!(
+        message.kind,
+        MessageKind::Image { .. }
+            | MessageKind::Video { .. }
+            | MessageKind::Audio { .. }
+            | MessageKind::Document { .. }
+            | MessageKind::Sticker { .. }
+    ) || (matches!(
+        message.kind,
+        MessageKind::Interactive { .. } | MessageKind::Product(_)
+    ) && message.kind.media().is_some())
+}
+
+fn caption_text(caption: &Option<String>) -> Option<&str> {
+    caption
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+fn omitted_body(message: &MessageItem) -> String {
+    match &message.kind {
         MessageKind::Document {
-            caption, file_name, ..
-        } => {
-            let name = attachment.unwrap_or(file_name.as_str());
-            match caption.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+            file_name, caption, ..
+        } => match caption_text(caption) {
+            Some(caption) => format!("<media omitted>: {file_name} — {caption}"),
+            None => format!("<media omitted>: {file_name}"),
+        },
+        MessageKind::Image { caption, .. } | MessageKind::Video { caption, .. } => {
+            match caption_text(caption) {
+                Some(caption) => format!("<media omitted>: {caption}"),
+                None => "<media omitted>".to_owned(),
+            }
+        }
+        MessageKind::Audio { .. } | MessageKind::Sticker { .. } => "<media omitted>".to_owned(),
+        _ => {
+            let preview = message.kind.preview();
+            let preview = preview.trim();
+            if preview.is_empty() {
+                "<media omitted>".to_owned()
+            } else {
+                format!("<media omitted>: {preview}")
+            }
+        }
+    }
+}
+
+fn included_body(message: &MessageItem, name: &str) -> String {
+    match &message.kind {
+        MessageKind::Image { caption, .. } | MessageKind::Video { caption, .. } => {
+            match caption_text(caption) {
                 Some(caption) => format!("{name}: {caption}"),
                 None => name.to_owned(),
             }
         }
-        MessageKind::Audio { ptt, .. } => {
-            let name = attachment.unwrap_or(if *ptt { "Voice message" } else { "Audio" });
-            name.to_owned()
+        MessageKind::Document { caption, .. } => match caption_text(caption) {
+            Some(caption) => format!("{name}: {caption}"),
+            None => name.to_owned(),
+        },
+        _ => name.to_owned(),
+    }
+}
+
+fn message_body(message: &MessageItem, included_attachment: Option<&str>) -> String {
+    if message.deleted {
+        return "This message was deleted".to_owned();
+    }
+    let mut body = if is_media_message(message) {
+        match included_attachment {
+            Some(name) => included_body(message, name),
+            None => omitted_body(message),
         }
-        MessageKind::Sticker { .. } => {
-            attachment.unwrap_or("Sticker").to_owned()
+    } else {
+        match &message.kind {
+            MessageKind::Text(body) | MessageKind::System(body) => body.clone(),
+            other => other.preview(),
         }
-        other => other.preview(),
     };
     if message.edited && !body.is_empty() {
         body.push_str(" (edited)");
@@ -287,6 +355,18 @@ fn media_options() -> SimpleFileOptions {
         .unix_permissions(0o600)
 }
 
+fn write_failed() -> ExportError {
+    ExportError::Failed("Couldn't write the export file.".to_owned())
+}
+
+fn missing_media_line(missing: u64) -> String {
+    if missing == 1 {
+        "1 media file was missing and not included.".to_owned()
+    } else {
+        format!("{missing} media files were missing and not included.")
+    }
+}
+
 pub fn export_chat_to_zip(
     store: &dyn ChatStore,
     chat: &ChatId,
@@ -298,7 +378,7 @@ pub fn export_chat_to_zip(
     if cancel() {
         return Err(ExportError::Cancelled);
     }
-    let now = std::time::SystemTime::now()
+    let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs() as i64);
     let total_messages = store
@@ -307,50 +387,55 @@ pub fn export_chat_to_zip(
     let excluded = store
         .count_export_excluded(chat)
         .map_err(|_| ExportError::Failed("Couldn't read this chat.".to_owned()))?;
-    let total_work = total_messages * if include_media { 2 } else { 1 };
-
     let temp = temp_path_beside(target);
-    let mut guard = TempGuard {
+    let mut zip_guard = TempGuard {
         path: temp.clone(),
         armed: true,
     };
-    let file = create_private_file(&temp).map_err(|error| {
-        ExportError::Failed(match error.kind() {
-            io::ErrorKind::PermissionDenied => {
-                "Couldn't create the export file. Choose another folder.".to_owned()
-            }
-            io::ErrorKind::NotFound => {
-                "The folder for the export doesn't exist. Choose another folder.".to_owned()
-            }
-            _ => "Couldn't create the export file.".to_owned(),
-        })
-    })?;
+    let chat_temp = temp_path_beside(target);
+    let _chat_guard = TempGuard {
+        path: chat_temp.clone(),
+        armed: true,
+    };
+    let mut chat_file = create_private_file(&chat_temp).map_err(create_error)?;
     let tz = TimeZone::system();
-    let mut zip = ZipWriter::new(file);
     let mut messages_written = 0u64;
+    let mut planned: Vec<PlannedAttachment> = Vec::new();
     let mut progress_done = 0u64;
     {
-        zip.start_file("chat.txt", chat_options())
-            .map_err(|_| ExportError::Failed("Couldn't write the export file.".to_owned()))?;
         let mut stream_error: Option<ExportError> = None;
-        let mut sequence = 0u64;
         let result = store.stream_export_messages(chat, now, &mut |message| {
             if cancel() {
                 stream_error = Some(ExportError::Cancelled);
                 return Ok(false);
             }
-            sequence += 1;
-            let attachment = attachment_name(&message, sequence);
-            let line = message_line(&message, attachment.as_deref(), &tz);
-            if writeln!(zip, "{line}").is_err() {
-                stream_error = Some(ExportError::Failed(
-                    "Couldn't write the export file.".to_owned(),
-                ));
+            let sequence = messages_written + 1;
+            let included = if include_media && !message.deleted {
+                attachment_name(&message, sequence).and_then(|zip_name| {
+                    let media = message.kind.media()?;
+                    let source = media.local_path.as_ref()?;
+                    source
+                        .is_file()
+                        .then(|| PlannedAttachment {
+                            zip_name,
+                            source: source.clone(),
+                        })
+                })
+            } else {
+                None
+            };
+            let included_name = included.as_ref().map(|item| item.zip_name.clone());
+            if let Some(item) = included {
+                planned.push(item);
+            }
+            let line = message_line(&message, included_name.as_deref(), &tz);
+            if writeln!(chat_file, "{line}").is_err() {
+                stream_error = Some(write_failed());
                 return Ok(false);
             }
             messages_written += 1;
             progress_done += 1;
-            on_progress(progress_done, total_work);
+            on_progress(progress_done, total_messages);
             Ok(true)
         });
         if let Some(error) = stream_error {
@@ -359,92 +444,84 @@ pub fn export_chat_to_zip(
         if result.is_err() {
             return Err(ExportError::Failed("Couldn't read this chat.".to_owned()));
         }
-        writeln!(zip)
-            .and_then(|()| {
-                writeln!(
-                    zip,
-                    "{excluded} view-once or disappearing messages were left out."
-                )
-            })
-            .map_err(|_| ExportError::Failed("Couldn't write the export file.".to_owned()))?;
     }
-
+    if chat_file.flush().is_err() {
+        return Err(write_failed());
+    }
+    drop(chat_file);
+    let total_work = total_messages + planned.len() as u64;
+    if !planned.is_empty() {
+        on_progress(progress_done, total_work);
+    }
+    let zip_file = create_private_file(&temp).map_err(create_error)?;
+    let mut zip = ZipWriter::new(zip_file);
     let mut media_files = 0u64;
-    if include_media {
-        let mut sequence = 0u64;
-        let mut stream_error: Option<ExportError> = None;
-        let result = store.stream_export_messages(chat, now, &mut |message| {
-            if cancel() {
-                stream_error = Some(ExportError::Cancelled);
-                return Ok(false);
-            }
-            sequence += 1;
-            if message.deleted {
-                progress_done += 1;
-                on_progress(progress_done, total_work);
-                return Ok(true);
-            }
-            let Some(name) = attachment_name(&message, sequence) else {
-                progress_done += 1;
-                on_progress(progress_done, total_work);
-                return Ok(true);
-            };
-            let Some(source_path) = message
-                .kind
-                .media()
-                .and_then(|media| media.local_path.as_ref())
-            else {
-                progress_done += 1;
-                on_progress(progress_done, total_work);
-                return Ok(true);
-            };
-            let Ok(mut source) = File::open(source_path) else {
-                progress_done += 1;
-                on_progress(progress_done, total_work);
-                return Ok(true);
-            };
-            if zip.start_file(name, media_options()).is_err() {
-                stream_error = Some(ExportError::Failed(
-                    "Couldn't write the export file.".to_owned(),
-                ));
-                return Ok(false);
-            }
-            match copy_with_cancel(&mut source, &mut zip, cancel) {
-                Ok(true) => {
-                    media_files += 1;
-                }
-                Ok(false) => {
-                    stream_error = Some(ExportError::Cancelled);
-                    return Ok(false);
-                }
-                Err(error) => {
-                    stream_error = Some(error);
-                    return Ok(false);
-                }
-            }
-            progress_done += 1;
-            on_progress(progress_done, total_work);
-            Ok(true)
-        });
-        if let Some(error) = stream_error {
-            return Err(error);
+    let mut missing_media = 0u64;
+    for attachment in &planned {
+        if cancel() {
+            return Err(ExportError::Cancelled);
         }
-        if result.is_err() {
-            return Err(ExportError::Failed("Couldn't read this chat.".to_owned()));
+        let mut source = match File::open(&attachment.source) {
+            Ok(file) if file.metadata().is_ok_and(|meta| meta.is_file()) => file,
+            _ => {
+                missing_media += 1;
+                progress_done += 1;
+                on_progress(progress_done, total_work);
+                continue;
+            }
+        };
+        if zip
+            .start_file(&attachment.zip_name, media_options())
+            .is_err()
+        {
+            return Err(write_failed());
         }
+        match copy_with_cancel(&mut source, &mut zip, cancel) {
+            Ok(true) => {
+                media_files += 1;
+            }
+            Ok(false) => return Err(ExportError::Cancelled),
+            Err(error) => return Err(error),
+        }
+        progress_done += 1;
+        on_progress(progress_done, total_work);
+    }
+    {
+        let mut footer = OpenOptions::new()
+            .append(true)
+            .open(&chat_temp)
+            .map_err(|_| write_failed())?;
+        writeln!(footer).map_err(|_| write_failed())?;
+        writeln!(
+            footer,
+            "{excluded} view-once or disappearing messages were left out."
+        )
+        .map_err(|_| write_failed())?;
+        if missing_media > 0 {
+            writeln!(footer, "{}", missing_media_line(missing_media)).map_err(|_| write_failed())?;
+        }
+        footer.flush().map_err(|_| write_failed())?;
+    }
+    if zip.start_file("chat.txt", chat_options()).is_err() {
+        return Err(write_failed());
+    }
+    let mut chat_reader = File::open(&chat_temp).map_err(|_| write_failed())?;
+    match copy_with_cancel(&mut chat_reader, &mut zip, cancel) {
+        Ok(true) => {}
+        Ok(false) => return Err(ExportError::Cancelled),
+        Err(error) => return Err(error),
     }
     if cancel() {
         return Err(ExportError::Cancelled);
     }
-    let mut file = zip
-        .finish()
-        .map_err(|_| ExportError::Failed("Couldn't finish the export file.".to_owned()))?;
-    file.flush()
-        .map_err(|_| ExportError::Failed("Couldn't finish the export file.".to_owned()))?;
+    let mut file = zip.finish().map_err(|_| write_failed())?;
+    if file.flush().is_err() || file.sync_all().is_err() {
+        return Err(write_failed());
+    }
     drop(file);
     fs::rename(&temp, target)
         .map_err(|_| ExportError::Failed("Couldn't save the export file.".to_owned()))?;
-    guard.armed = false;
+    zip_guard.armed = false;
     on_progress(total_work, total_work);
     Ok(ExportSummary {
         messages: messages_written,
@@ -452,6 +529,7 @@ pub fn export_chat_to_zip(
         media_files,
     })
 }
+
 
 #[cfg(test)]
 mod tests;

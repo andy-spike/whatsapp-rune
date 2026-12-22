@@ -35,7 +35,7 @@ Native and lightweight: Rust, no Electron, no web view. Fast startup, low memory
 - Light and dark themes exist (`chat-light`, `chat-dark` scenes).
 - Headless verification: `--snap`, `--tree`, `--script`, `--scene` render demo scenes without connecting.
 - Uses the unofficial `whatsapp-rust` protocol; not affiliated with WhatsApp or Meta.
-- Voice notes record as WAV until an Opus encoder is added.
+- Voice notes record as OGG/Opus.
 
 ## Brand Commitments
 

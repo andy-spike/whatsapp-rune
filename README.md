@@ -51,7 +51,7 @@ cargo install --path .        # puts `whatsapp-rune` on PATH
 Install the CLI at the same Rune revision as the app:
 
 ```sh
-cargo install --git https://github.com/anomalyco/rune --rev 4c118ea1a8c826f4e08534c7c63dcc09cac70781 rune-cli
+cargo install --git https://github.com/anomalyco/rune --rev 88755652cd7e495d87e7ba2af0199b80e148bd85 rune-cli
 rune dev
 ```
 
@@ -79,7 +79,7 @@ cargo run -- --snap preview.png --scene chat-dark
 ```
 
 `--snap` renders one scene with demo data to a PNG, without connecting.
-Scenes: `chat-dark`, `chat-light`, `chat-info`, `linking-qr`, `linking-phone`, `settings`.
+List every scene with `cargo run -- --list-scenes`.
 
 ## Architecture
 
@@ -98,11 +98,11 @@ The UI thread never touches the network or database.
 
 ## Known limitations
 
-- Voice notes are recorded as **WAV** on Linux until an Opus encoder is added. WhatsApp's own
-  voice notes are OGG/Opus, so some recipients may be unable to play them.
+- Calls carry audio only: no video or screen sharing yet.
+- Video playback needs `ffmpeg` on `PATH`.
 
 ## Rune pin
 
-Pinned to revision `4c118ea1a8c826f4e08534c7c63dcc09cac70781`. When bumping it, update `rune`,
+Pinned to revision `88755652cd7e495d87e7ba2af0199b80e148bd85`. When bumping it, update `rune`,
 `rune-kit`, `rune-notify` and every `[patch.crates-io]` entry in `Cargo.toml` together, then
 check that `cargo check` reports no unused patches.

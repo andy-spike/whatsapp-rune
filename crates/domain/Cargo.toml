@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+argon2 = "0.6"
+zeroize = "1"
 linkify = { workspace = true }
 phonenumber = { workspace = true }
 serde = { workspace = true }

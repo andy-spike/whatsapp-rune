@@ -605,11 +605,14 @@ impl AppUiState {
                 result,
             }),
             BackendEvent::SettingsLoaded(settings) => {
-                if self.settings == settings {
-                    return false;
+                let has_password = settings.app_lock_hash.is_some();
+                let mut changed = false;
+                if self.settings != settings {
+                    self.settings = settings;
+                    changed = true;
                 }
-                self.settings = settings;
-                true
+                changed |= self.app_lock_step(AppLockEvent::SettingsLoaded { has_password });
+                changed
             }
             BackendEvent::PrivacySettingsLoaded(settings) => {
                 self.settings_step(SettingsEvent::PrivacyLoaded(settings))

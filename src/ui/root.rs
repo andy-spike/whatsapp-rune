@@ -9,7 +9,7 @@ use crate::ui::state::{
     AppUiState, CallEvent, CallViewMode, ComposerEvent, NavSection, SettingsEvent,
 };
 use crate::ui::{
-    active_call, calls, channels, chat, communities, composer, contacts, gallery, group_admin,
+    active_call, app_lock, calls, channels, chat, communities, composer, contacts, gallery, group_admin,
     info_drawer, labels, linking, media, menus, profile, rich_cards, search, settings, sidebar,
     starred, status, video_player,
 };
@@ -163,6 +163,9 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         cx.system_dark(),
         cx.system_increased_contrast(),
     );
+    if s.is_app_lock_locked() {
+        return app_lock::lock_screen_view(s, t);
+    }
     let mut layer = Vec::new();
 
     let body = if shows_linking(s) {
@@ -172,6 +175,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
     };
 
     settings::settings_overlay(s, t, &mut layer);
+    app_lock::password_setup_overlay(s, t, &mut layer);
     menus::overlays_view(s, t, cx, &mut layer);
     search::quick_switcher_overlay(s, t, &mut layer);
     contacts::new_chat_overlay(s, t, &mut layer);
@@ -215,6 +219,12 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         .fill(t.chat_bg)
         .instant_changes()
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+        .on_pointer_move(|s: &mut AppUiState, _press| s.app_lock_note_activity())
+        .on_pressing_change(|s: &mut AppUiState, pressing, _tx| {
+            if pressing {
+                s.app_lock_note_activity();
+            }
+        })
         .child(host)
         .children(toast_layer)
 }
@@ -543,6 +553,18 @@ fn step_active_chat(s: &mut AppUiState, delta: isize) {
     s.select_chat(target);
 }
 
+fn plain_char(ev: &KeyEvent) -> Option<char> {
+    match &ev.key {
+        Key::Command(c) => Some(c.to_ascii_lowercase()),
+        Key::Text(s) => {
+            let mut chars = s.chars();
+            let first = chars.next()?;
+            chars.next().is_none().then(|| first.to_ascii_lowercase())
+        }
+        _ => None,
+    }
+}
+
 fn command_char(ev: &KeyEvent) -> Option<char> {
     match &ev.key {
         Key::Command(c) => Some(c.to_ascii_lowercase()),
@@ -556,6 +578,13 @@ fn command_char(ev: &KeyEvent) -> Option<char> {
 }
 
 pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.is_app_lock_locked() {
+        if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt {
+            return s.app_lock_step(crate::ui::state::AppLockEvent::CancelForgot);
+        }
+        return false;
+    }
+    s.app_lock_note_activity();
     let handled = route_global_key(s, ev, tx);
     if handled {
         tx.instant();
@@ -566,6 +595,14 @@ pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool
 fn route_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let m = ev.mods;
     let primary = m.cmd || m.ctrl;
+
+    if primary && m.alt && !m.shift && plain_char(ev) == Some('l') {
+        if s.app_lock_configured() {
+            s.app_lock_lock_now();
+            return true;
+        }
+        return false;
+    }
 
     if ev.key == Key::Escape && !primary {
         if close_topmost_overlay(s) {

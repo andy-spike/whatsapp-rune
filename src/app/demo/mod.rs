@@ -1,3 +1,4 @@
+mod app_lock;
 mod builders;
 mod channels_calls;
 mod communities;
@@ -7,6 +8,7 @@ mod scenes;
 mod track_d;
 mod workspace;
 
+use app_lock::*;
 use builders::*;
 use channels_calls::*;
 use communities::*;
@@ -187,6 +189,16 @@ pub const SCENES: &[Scene] = &[
     ("labeled-messages-light", labeled_messages_light),
     ("labeled-messages-list", labeled_messages_list),
     ("labeled-messages-list-light", labeled_messages_list_light),
+    ("app-lock-dark", app_lock_dark),
+    ("app-lock-light", app_lock_light),
+    ("app-lock-forgot-dark", app_lock_forgot_dark),
+    ("app-lock-forgot-light", app_lock_forgot_light),
+    ("app-lock-call-dark", app_lock_call_dark),
+    ("app-lock-call-light", app_lock_call_light),
+    ("settings-privacy-app-lock-dark", settings_privacy_app_lock_dark),
+    ("settings-privacy-app-lock-light", settings_privacy_app_lock_light),
+    ("app-lock-setup-dark", app_lock_setup_dark),
+    ("app-lock-setup-light", app_lock_setup_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

@@ -4,6 +4,9 @@ pub enum SideEffect {
     Command(UiCommand),
     Toast { message: String, is_error: bool },
     ResetAccount,
+    AppLockCrypto(AppLockCryptoRequest),
+    AppLockPasswordSet { hash: String },
+    AppLockPasswordCleared,
 }
 
 pub struct Effect {

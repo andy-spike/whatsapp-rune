@@ -1,3 +1,4 @@
+mod app_lock;
 mod audio;
 mod calls;
 mod channels;
@@ -66,6 +67,11 @@ use crate::media::{
     VideoPlayback,
 };
 
+pub use app_lock::{
+    AppLockCryptoOutcome, AppLockCryptoPurpose, AppLockCryptoRequest, AppLockEvent, AppLockSetupAction,
+    AppLockSetupEvent, AppLockSetupPhase, AppLockSetupState, AppLockState, AppLockUi,
+    clear_secret_text,
+};
 pub use audio::{
     AudioEvent, AudioState, PendingPlayback, PlaybackState, PlaybackStatus, PreviewPhase,
     RecordingPhase, RecordingState, SeekState, VoiceRecordingAction, next_audio_speed,
@@ -184,6 +190,7 @@ pub(crate) use media::is_gif_file;
 #[derive(Default)]
 pub struct AppUiState {
     pub session: SessionState,
+    pub app_lock: AppLockUi,
     pub chat_list: ChatListState,
     pub profile: ProfileState,
     pub chat: ChatState,

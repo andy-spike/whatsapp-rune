@@ -60,7 +60,7 @@ pub fn start(handle: AppHandle<AppUiState>) {
     let (app_bridge, media_cache_dir, startup_error, video_display) =
         worker::init_worker_and_cache(&wake);
     let (notifier, notify_rx) = DesktopNotifier::register(Some(wake.clone()));
-    let (tray, tray_rx) = match desktop::spawn_tray(0, false, Some(wake.clone())) {
+    let (tray, tray_rx) = match desktop::spawn_tray(0, false, false, Some(wake.clone())) {
         Some((tray, rx)) => (Some(tray), Some(rx)),
         None => (None, None),
     };
@@ -162,6 +162,7 @@ pub fn poll(s: &mut AppUiState, t: f64, tx: &mut Tx) -> bool {
     changed |= s.poll_video_playback(t, tx);
     changed |= s.media.lightbox.waiting();
     changed |= s.poll_location_lookup();
+    changed |= s.app_lock_poll(t, tx);
     if s.composer
         .create_location_dialog
         .as_ref()

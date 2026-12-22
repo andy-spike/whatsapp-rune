@@ -188,6 +188,7 @@ fn note_badge(t: &WhatsAppTheme, message: &str) -> El {
         )
 }
 
+mod app_lock;
 mod general;
 mod media_storage;
 mod privacy;
@@ -195,6 +196,7 @@ mod privacy_exceptions;
 mod quick_replies;
 mod shortcuts;
 
+use app_lock::app_lock_section;
 use general::{account, appearance, desktop, notifications};
 use media_storage::media;
 use privacy::privacy;

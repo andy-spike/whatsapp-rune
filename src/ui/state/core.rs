@@ -47,6 +47,29 @@ impl AppUiState {
                 SideEffect::Command(command) => self.dispatch(command),
                 SideEffect::Toast { message, is_error } => self.push_toast(message, is_error),
                 SideEffect::ResetAccount => self.reset_account(),
+                SideEffect::AppLockCrypto(request) => self.start_app_lock_crypto(request),
+                SideEffect::AppLockPasswordSet { hash } => {
+                    self.settings.app_lock_hash = Some(hash);
+                    self.settings.app_lock_failed_attempts = 0;
+                    self.settings.app_lock_lockout_until = 0;
+                    self.app_lock.state = AppLockState::Unlocked;
+                    self.app_lock.error = None;
+                    self.app_lock.last_activity = crate::ui::format::now_ts();
+                    let settings = self.settings.clone();
+                    self.dispatch(UiCommand::UpdateSettings(settings));
+                    self.push_toast("App lock on", false);
+                }
+                SideEffect::AppLockPasswordCleared => {
+                    self.settings.app_lock_hash = None;
+                    self.settings.app_lock_failed_attempts = 0;
+                    self.settings.app_lock_lockout_until = 0;
+                    self.app_lock.state = AppLockState::Disabled;
+                    self.app_lock.error = None;
+                    self.app_lock.forgot_confirm = ConfirmPhase::Closed;
+                    let settings = self.settings.clone();
+                    self.dispatch(UiCommand::UpdateSettings(settings));
+                    self.push_toast("App lock off", false);
+                }
             }
         }
         changed

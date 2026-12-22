@@ -16,7 +16,7 @@ pub struct DesktopRuntime {
     pub(super) recorder: VoiceRecorder,
     pub(super) events: Vec<BackendEvent>,
     pub(super) video_display: Option<crate::media::CallVideoDisplay>,
-    pub(super) tray_state: Option<(u32, bool, bool)>,
+    pub(super) tray_state: Option<(u32, bool, bool, bool)>,
     pub(super) last_active_chat: Option<ChatId>,
     pub(super) last_ringing_call: Option<String>,
     pub(super) playing: Option<(ChatId, MessageId)>,
@@ -111,7 +111,9 @@ impl DesktopRuntime {
                             && s.runtime.window.is_visible()
                             && s.chat.timeline.is_at_bottom()
                             && !s.chat.viewing_around.contains(&payload.chat_id);
-                        let formatted = if payload.message_id.as_str().starts_with("call-ringing-")
+                        let formatted = if s.is_app_lock_locked() {
+                            None
+                        } else if payload.message_id.as_str().starts_with("call-ringing-")
                             || payload.message_id.as_str().starts_with("call-missed-")
                         {
                             Some(crate::ui::calls::format_call_notification(s, payload))
@@ -128,6 +130,7 @@ impl DesktopRuntime {
                             s.chat.active_chat.id(),
                             actively_viewing,
                             &s.settings,
+                            s.is_app_lock_locked(),
                         );
                     }
                     BackendEvent::ChatUpserted(chat)
@@ -170,6 +173,43 @@ impl DesktopRuntime {
         while let Ok(action) = rx.try_recv() {
             changed = true;
             match action {
+                NotificationAction::OpenLocked => {
+                    self.handle.open();
+                    self.handle.focus();
+                    let _ = s.window_step(WindowEvent::Show);
+                }
+                NotificationAction::AnswerCall(call_id) => {
+                    if let Some(n) = &self.notifier {
+                        n.clear_call(&call_id);
+                    }
+                    if s.calls
+                        .incoming
+                        .alert()
+                        .is_some_and(|alert| alert.call_id == call_id)
+                    {
+                        s.calls_step(crate::ui::state::CallEvent::AcceptIncoming);
+                    }
+                }
+                NotificationAction::DeclineCall(call_id) => {
+                    if let Some(n) = &self.notifier {
+                        n.clear_call(&call_id);
+                    }
+                    if s.calls
+                        .incoming
+                        .alert()
+                        .is_some_and(|alert| alert.call_id == call_id)
+                    {
+                        s.calls_step(crate::ui::state::CallEvent::DeclineIncoming);
+                    }
+                }
+                NotificationAction::FocusChat(chat) if s.is_app_lock_locked() => {
+                    if let Some(n) = &self.notifier {
+                        n.clear_chat(&chat);
+                    }
+                    self.handle.open();
+                    self.handle.focus();
+                    let _ = s.window_step(WindowEvent::Show);
+                }
                 NotificationAction::FocusChat(chat) => {
                     let reveal = s.chat_by_id(&chat).is_none_or(|summary| {
                         !summary.locked || s.locked_chats_accessible()
@@ -190,6 +230,9 @@ impl DesktopRuntime {
                 NotificationAction::QuickReply { chat, text } => {
                     if let Some(n) = &self.notifier {
                         n.clear_chat(&chat);
+                    }
+                    if s.is_app_lock_locked() {
+                        continue;
                     }
                     let locked = s.chat_by_id(&chat).is_some_and(|summary| {
                         summary.locked && !s.locked_chats_accessible()
@@ -226,6 +269,10 @@ impl DesktopRuntime {
                 TrayAction::ToggleWindow => {
                     !(s.runtime.window.is_visible() && s.runtime.window.is_focused())
                 }
+                TrayAction::LockNow => {
+                    changed |= s.app_lock_lock_now();
+                    continue;
+                }
                 TrayAction::Quit => {
                     tx.quit();
                     continue;
@@ -248,14 +295,22 @@ impl DesktopRuntime {
             s.session.connection,
             ConnectionState::Connected | ConnectionState::Syncing { .. }
         );
-        let next = (s.total_unread(), connected, s.runtime.window.is_visible());
+        let locked = s.is_app_lock_locked();
+        let unread = if locked { 0 } else { s.total_unread() };
+        let lock_enabled = s.app_lock_configured();
+        let next = (
+            unread,
+            connected,
+            s.runtime.window.is_visible(),
+            lock_enabled,
+        );
         if self.tray_state == Some(next) {
             return;
         }
         let unread_changed = self.tray_state.is_none_or(|(u, ..)| u != next.0);
         self.tray_state = Some(next);
         if let Some(tray) = &self.tray {
-            desktop::update_tray(tray, next.0, next.1, next.2);
+            desktop::update_tray(tray, next.0, next.1, next.2, next.3);
         }
         if unread_changed && let Some(n) = &self.notifier {
             n.set_badge(next.0);

@@ -371,6 +371,7 @@ pub(super) fn privacy(s: &AppUiState, t: &WhatsAppTheme) -> El {
             ),
         ],
     ))
+    .child(app_lock_section(s, t))
     .child(group(
         t,
         "settings-privacy-chats",

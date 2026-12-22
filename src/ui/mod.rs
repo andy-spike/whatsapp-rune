@@ -1,4 +1,5 @@
 pub mod active_call;
+pub mod app_lock;
 mod active_call_video;
 mod active_call_view;
 pub mod calls;

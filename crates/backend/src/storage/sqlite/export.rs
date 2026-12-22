@@ -1,0 +1,60 @@
+use rusqlite::params;
+
+use super::SqliteChatStore;
+use super::expiry::not_expired_sql;
+use super::message_query::message_from_row;
+use super::schema::MESSAGE_COLUMNS;
+use crate::domain::{ChatId, MessageItem};
+use crate::storage::Result;
+
+const EXPORT_EXCLUDED_SQL: &str = "(view_once = 1 OR (ephemeral_expiration > 0 AND kind_json NOT LIKE '{\"System\"%' AND kind_json NOT LIKE '{\"Call\"%'))";
+
+fn export_filter_sql(now: i64) -> String {
+    let filter = not_expired_sql("", now);
+    format!("view_once = 0 AND ephemeral_expiration = 0 AND {filter}")
+}
+
+pub(super) fn stream_export_messages(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    now: i64,
+    visitor: &mut dyn FnMut(MessageItem) -> Result<bool>,
+) -> Result<()> {
+    let filter = export_filter_sql(now);
+    let sql = format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages
+         WHERE chat_id = ?1 AND {filter}
+         ORDER BY timestamp ASC, row_id ASC"
+    );
+    let conn = store.read_conn();
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query(params![chat.0])?;
+    while let Some(row) = rows.next()? {
+        let message = message_from_row(row)?;
+        if !visitor(message)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn count_export_messages(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    now: i64,
+) -> Result<u64> {
+    let filter = export_filter_sql(now);
+    let sql = format!("SELECT COUNT(*) FROM messages WHERE chat_id = ?1 AND {filter}");
+    let count: i64 = store
+        .read_conn()
+        .query_row(&sql, params![chat.0], |row| row.get(0))?;
+    Ok(count.max(0) as u64)
+}
+
+pub(super) fn count_export_excluded(store: &SqliteChatStore, chat: &ChatId) -> Result<u64> {
+    let sql = format!("SELECT COUNT(*) FROM messages WHERE chat_id = ?1 AND {EXPORT_EXCLUDED_SQL}");
+    let count: i64 = store
+        .read_conn()
+        .query_row(&sql, params![chat.0], |row| row.get(0))?;
+    Ok(count.max(0) as u64)
+}

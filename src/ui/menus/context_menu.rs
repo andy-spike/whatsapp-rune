@@ -201,6 +201,13 @@ fn chat_items(s: &AppUiState, chat: &ChatId) -> Vec<Option<MenuItem>> {
         }
         let id = chat.clone();
         items.push(Some(
+            menu_action("Export chat", "ctx-export-chat", move |s| {
+                crate::ui::export::request_export_chat(s, id.clone());
+            })
+            .icon(&glyphs::FILE),
+        ));
+        let id = chat.clone();
+        items.push(Some(
             menu_action("Clear chat", "ctx-clear-chat", move |s| {
                 s.request_clear_chat(id.clone());
             })

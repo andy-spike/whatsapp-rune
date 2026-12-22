@@ -333,6 +333,24 @@ impl AppUiState {
                 messages,
                 has_more,
             }),
+            BackendEvent::ExportProgress {
+                export_id,
+                chat: _,
+                done,
+                total,
+            } => self.export_step(ExportEvent::Progress {
+                export_id,
+                done,
+                total,
+            }),
+            BackendEvent::ExportFinished {
+                export_id,
+                chat: _,
+                outcome,
+            } => self.export_step(ExportEvent::Finished {
+                export_id,
+                outcome,
+            }),
             BackendEvent::CommonGroupsLoaded { user, groups } => {
                 let changed = self.contacts.common_groups.get(&user) != Some(&groups);
                 self.contacts.common_groups.insert(user, groups);

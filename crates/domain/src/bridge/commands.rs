@@ -389,6 +389,15 @@ pub enum UiCommand {
         chat: ChatId,
         delete_starred: bool,
     },
+    ExportChat {
+        export_id: u64,
+        chat: ChatId,
+        include_media: bool,
+        path: PathBuf,
+    },
+    CancelExport {
+        export_id: u64,
+    },
 
     SetTyping {
         chat: ChatId,

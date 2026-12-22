@@ -70,6 +70,25 @@ impl Worker {
             } => {
                 self.enqueue(actions::clear_chat(core, client, chat, delete_starred));
             }
+            UiCommand::ExportChat {
+                export_id,
+                chat,
+                include_media,
+                path,
+            } => {
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                lock(&self.export_cancels).insert(export_id, cancel.clone());
+                let cancels = self.export_cancels.clone();
+                self.tasks.spawn(async move {
+                    actions::export_chat(core, export_id, chat, include_media, path, cancel).await;
+                    lock(&cancels).remove(&export_id);
+                });
+            }
+            UiCommand::CancelExport { export_id } => {
+                if let Some(cancel) = lock(&self.export_cancels).get(&export_id) {
+                    cancel.store(true, Ordering::Release);
+                }
+            }
 
             UiCommand::SetTyping { chat, state } => {
                 if let Some(client) = client {

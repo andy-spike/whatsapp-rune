@@ -29,6 +29,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 phonenumber = "0.3"
 audiopus = "0.3.0-rc.0"
 ogg = "0.9"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 whatsapp-rune-domain = { path = "crates/domain" }
 whatsapp-rune-backend = { path = "crates/backend" }
 

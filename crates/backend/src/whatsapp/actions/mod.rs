@@ -10,7 +10,8 @@ use crate::domain::{
     CHANNEL_PAGE_SIZE, AccountNotices, CallOutcome, CallRecord, ChannelAdminInfo, ChannelFollower,
     ChannelInvitePreview, ChannelPollOption, ChannelPost, ChannelPostKind, ChannelReactionCount,
     ChannelRole, ChannelSummary, ChatFilter, ChatId, ChatKind, ChatLabel, ChatSummary, CommentItem,
-    CommunitySubgroup, CommunitySummary, ContactInfo, EventRsvp, EventRsvpStatus, GroupInfo,
+    CommunitySubgroup, CommunitySummary, ContactInfo, EventRsvp, EventRsvpStatus, ExportOutcome,
+    GroupInfo,
     GroupInvitePreview, GroupJoinRequest, GroupParticipant, GroupParticipantAction,
     MUTED_FOREVER, MediaMeta, MediaViewCursor, MediaViewFilter, MediaViewSort, Mention, MediaStatus,
     MessageId, MessageItem, MessageKind, OwnProfile,
@@ -65,6 +66,7 @@ mod community_features;
 mod community_manage;
 mod contacts;
 mod expiry;
+mod export;
 mod group_admin;
 mod group_features;
 mod group_history;
@@ -103,6 +105,7 @@ pub use self::community_features::*;
 pub use self::community_manage::*;
 pub use self::contacts::*;
 pub use self::expiry::*;
+pub use self::export::*;
 pub use self::group_admin::*;
 pub use self::group_features::*;
 pub use self::group_history::*;

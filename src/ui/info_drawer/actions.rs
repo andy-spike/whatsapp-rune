@@ -203,6 +203,7 @@ pub(super) fn chat_actions(t: &WhatsAppTheme, chat_id: &ChatId) -> El {
 fn chat_actions_body(t: &WhatsAppTheme, chat_id: &ChatId) -> El {
     let starred_chat = chat_id.clone();
     let labels_chat = chat_id.clone();
+    let export_chat = chat_id.clone();
     let clear_chat = chat_id.clone();
     section(t, "info-chat-actions")
         .gap(2.0)
@@ -224,6 +225,16 @@ fn chat_actions_body(t: &WhatsAppTheme, chat_id: &ChatId) -> El {
             false,
             move |s| {
                 open_chat_labels(s, labels_chat.clone());
+            },
+        ))
+        .child(action_row(
+            t,
+            "info-export-chat",
+            &glyphs::FILE,
+            "Export chat",
+            false,
+            move |s| {
+                crate::ui::export::request_export_chat(s, export_chat.clone());
             },
         ))
         .child(action_row(

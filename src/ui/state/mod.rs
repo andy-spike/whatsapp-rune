@@ -15,6 +15,7 @@ mod dialogs;
 mod drafts;
 mod events;
 mod events_admin;
+mod export;
 mod gallery;
 mod groups;
 mod helpers;
@@ -53,7 +54,7 @@ use crate::domain::{
     CallOutcome, CallRecord, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview,
     ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId,
     ChatDraft, ChatLabel, ChatSummary, ChatTheme, CommentItem, CommunitySubgroup, CommunitySummary,
-    ConnectionState, ContactInfo, Coordinates, DraftEntry, DraftMention, GroupInfo,
+    ConnectionState, ContactInfo, Coordinates, DraftEntry, DraftMention, ExportOutcome, GroupInfo,
     GroupInvitePreview, GroupJoinRequest, GroupParticipant, IncomingCallAlert, LocationParseError,
     MediaMeta, MediaStatus, MediaViewCursor, MediaViewFilter, MediaViewSort, Mention,
     parse_location_input, MessageId, MessageItem, MessageKind,
@@ -119,6 +120,7 @@ pub use dialogs::{
     BlockAfterChoice, ContextMenuState, ContextMenuTarget, DialogsState, ForwardDialogState,
     MessageInfoPhase, MessageInfoState, ReportSpamState,
 };
+pub use export::{ExportDialogPhase, ExportEvent, ExportState};
 pub use gallery::{ChatGalleryState, GalleryEvent, GalleryPhase, GallerySlot, GalleryTab};
 pub use media_view::{
     GLOBAL_MEDIA_PAGE_SIZE, GlobalMediaEvent, GlobalMediaPhase, GlobalMediaState,
@@ -200,6 +202,7 @@ pub struct AppUiState {
     pub composer: ComposerState,
     pub calls: CallsState,
     pub camera: CameraState,
+    pub export: ExportState,
     pub status: StatusState,
     pub channels: ChannelsState,
     pub communities: CommunitiesState,

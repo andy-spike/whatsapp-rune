@@ -211,6 +211,7 @@ fn apply_view_requests(s: &mut AppUiState, tx: &mut Tx) {
             && !s.calls.link_dialog.is_open()
             && !s.search.chat_search.is_open()
             && !s.camera.is_open()
+            && !s.export.is_open()
             && !s.media_view.is_open()
         {
             tx.focus(COMPOSER_INPUT_KEY, false);

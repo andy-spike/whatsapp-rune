@@ -3,6 +3,7 @@
 pub use whatsapp_rune_domain::bridge;
 pub use whatsapp_rune_domain::domain;
 
+pub mod export;
 pub mod media;
 pub mod storage;
 pub mod whatsapp;

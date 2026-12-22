@@ -204,6 +204,13 @@ pub const SCENES: &[Scene] = &[
     ("media-delete-confirm-light", media_delete_confirm_light),
     ("gallery-selection", gallery_selection_dark),
     ("gallery-selection-light", gallery_selection_light),
+    ("export-scope", export_scope_dark),
+    ("export-scope-light", export_scope_light),
+    ("export-locked", export_locked_dark),
+    ("export-locked-light", export_locked_light),
+    ("export-progress", export_progress_dark),
+    ("export-progress-light", export_progress_light),
+    ("export-cancelling", export_cancelling_dark),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

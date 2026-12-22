@@ -5,6 +5,7 @@ mod channel;
 mod chats;
 mod contacts;
 mod expiry;
+mod export;
 mod favorites;
 mod features;
 mod group_admin;

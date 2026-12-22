@@ -411,6 +411,20 @@ impl ChatStore for SqliteChatStore {
     ) -> Result<crate::domain::MediaViewPage> {
         super::media_view::list_global_media(self, filter, sort, before, limit)
     }
+    fn stream_export_messages(
+        &self,
+        chat: &ChatId,
+        now: i64,
+        visitor: &mut dyn FnMut(MessageItem) -> Result<bool>,
+    ) -> Result<()> {
+        super::export::stream_export_messages(self, chat, now, visitor)
+    }
+    fn count_export_messages(&self, chat: &ChatId, now: i64) -> Result<u64> {
+        super::export::count_export_messages(self, chat, now)
+    }
+    fn count_export_excluded(&self, chat: &ChatId) -> Result<u64> {
+        super::export::count_export_excluded(self, chat)
+    }
     fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>> {
         super::message_state::find_message_on_or_after(self, chat, timestamp)
     }

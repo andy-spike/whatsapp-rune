@@ -9,6 +9,7 @@ pub mod communities;
 pub mod composer;
 pub mod contacts;
 mod contacts_username;
+pub mod export;
 pub mod format;
 pub mod gallery;
 pub mod global_media;

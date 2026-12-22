@@ -5,6 +5,7 @@ mod chats;
 mod contacts;
 mod drafts;
 mod expiry;
+mod export;
 mod history_staging;
 mod labels;
 mod media;

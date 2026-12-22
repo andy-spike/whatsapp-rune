@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::{ChatId, MediaViewFilter, MediaViewSort, ThemePreference};
 use crate::ui::state::{
-    CameraEvent, GlobalMediaEvent, GlobalMediaPhase, NavSection, SettingsTab,
+    CameraEvent, ExportDialogPhase, GlobalMediaEvent, GlobalMediaPhase, NavSection, SettingsTab,
 };
 
 pub fn camera_preview(s: &mut AppUiState) {
@@ -285,4 +285,63 @@ pub fn gallery_selection_light(s: &mut AppUiState) {
     {
         s.toggle_gallery_selection(&team, &id);
     }
+}
+
+fn seed_export_scope(s: &mut AppUiState) {
+    s.request_export_chat(ChatId::new(TEAM));
+}
+
+pub fn export_scope_dark(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_export_scope(s);
+}
+
+pub fn export_scope_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_export_scope(s);
+}
+
+fn seed_export_locked(s: &mut AppUiState) {
+    let team = ChatId::new(TEAM);
+    if let Some(summary) = s.chat_mut(&team) {
+        summary.locked = true;
+    }
+    s.request_export_chat(team);
+}
+
+pub fn export_locked_dark(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_export_locked(s);
+}
+
+pub fn export_locked_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_export_locked(s);
+}
+
+fn seed_export_progress(s: &mut AppUiState, done: u64, total: u64) {
+    s.export.phase = ExportDialogPhase::Exporting {
+        export_id: 1,
+        chat: ChatId::new(TEAM),
+        done,
+        total,
+    };
+}
+
+pub fn export_progress_dark(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_export_progress(s, 14, 40);
+}
+
+pub fn export_progress_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_export_progress(s, 14, 40);
+}
+
+pub fn export_cancelling_dark(s: &mut AppUiState) {
+    chat_dark(s);
+    s.export.phase = ExportDialogPhase::Cancelling {
+        export_id: 1,
+        chat: ChatId::new(TEAM),
+    };
 }

@@ -478,6 +478,23 @@ pub trait ChatStore: Send + Sync {
         let _ = (filter, sort, before, limit);
         Ok(MediaViewPage::default())
     }
+    fn stream_export_messages(
+        &self,
+        chat: &ChatId,
+        now: i64,
+        visitor: &mut dyn FnMut(MessageItem) -> Result<bool>,
+    ) -> Result<()> {
+        let _ = (chat, now, visitor);
+        Ok(())
+    }
+    fn count_export_messages(&self, chat: &ChatId, now: i64) -> Result<u64> {
+        let _ = (chat, now);
+        Ok(0)
+    }
+    fn count_export_excluded(&self, chat: &ChatId) -> Result<u64> {
+        let _ = chat;
+        Ok(0)
+    }
     fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>>;
 
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()>;

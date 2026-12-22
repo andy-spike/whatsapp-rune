@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 23;
+pub(super) const SCHEMA_VERSION: u32 = 26;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -22,7 +22,9 @@ CREATE TABLE chats (
     pinned_until          INTEGER,
     is_favorite           INTEGER NOT NULL DEFAULT 0,
     is_locked             INTEGER NOT NULL DEFAULT 0,
-    last_mentions_json    TEXT
+    last_mentions_json    TEXT,
+    notify_for_json       TEXT NOT NULL DEFAULT '\"All\"',
+    pinned_messages_json  TEXT
 );
 CREATE INDEX chats_order ON chats (archived, pinned DESC, last_message_ts DESC, id);
 
@@ -67,6 +69,7 @@ CREATE TABLE messages (
     kept                 INTEGER NOT NULL DEFAULT 0,
     ephemeral_expiration INTEGER NOT NULL DEFAULT 0,
     link_preview_json    TEXT,
+    ephemeral_start      INTEGER NOT NULL DEFAULT 0,
     UNIQUE (chat_id, id)
 );
 CREATE INDEX messages_page ON messages (chat_id, timestamp, id);
@@ -209,12 +212,12 @@ CREATE INDEX call_logs_started_at ON call_logs(started_at DESC);
 pub(super) const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \
      last_message_ts, last_message_outgoing, last_receipt, unread_count, pinned, muted_until, \
      archived, last_sender, last_media, ephemeral_expiration, pinned_message_id, pinned_until, \
-     is_favorite, is_locked, last_mentions_json";
+     is_favorite, is_locked, last_mentions_json, notify_for_json, pinned_messages_json";
 
 pub(super) const MESSAGE_COLUMNS: &str = "chat_id, id, timestamp, sender_id, sender_name, outgoing, \
      kind_json, reply_json, receipt, edited, deleted, starred, media_local_path, \
      media_thumbnail_path, media_status_json, forwarded, mentions_json, view_once, \
-     view_once_opened, kept, ephemeral_expiration, link_preview_json";
+     view_once_opened, kept, ephemeral_expiration, link_preview_json, ephemeral_start";
 
 pub(super) const MARK_START: char = '\u{1}';
 pub(super) const MARK_END: char = '\u{2}';

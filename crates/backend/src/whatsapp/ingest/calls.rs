@@ -498,6 +498,7 @@ pub fn sync_call_to_chat_message(core: &Core, record: &CallRecord, allow_create_
         view_once_opened: false,
         kept: false,
         ephemeral_expiration: 0,
+        ephemeral_start: 0,
         link_preview: None,
     };
     let _ = core.insert_message_with_chat(item, None, false, |summary, saved| {

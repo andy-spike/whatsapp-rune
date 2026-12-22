@@ -170,7 +170,7 @@ pub fn history_conversation(
                 revoke(core, &chat, &MessageId::new(target), &author, admin, ts);
             }
             Content::Reaction { target, emoji } => {
-                react(core, &chat, &MessageId::new(target), &author, emoji, ts);
+                react(core, &chat, &MessageId::new(target), &author, emoji, ts, false);
             }
             Content::PollVote {
                 target,
@@ -383,6 +383,12 @@ pub fn prepare_history_entries(
                 if new_item.ephemeral_expiration == 0 {
                     new_item.ephemeral_expiration = entry.ephemeral_duration.unwrap_or(0);
                 }
+                if new_item.ephemeral_expiration > 0 {
+                    new_item.ephemeral_start = entry
+                        .ephemeral_start_timestamp
+                        .and_then(normalize_secs)
+                        .unwrap_or(0);
+                }
                 new_item.receipt = match carried_receipt {
                     Some(receipt) if from_me => receipt.advance(history_receipt(entry.status)),
                     Some(receipt) => receipt,
@@ -436,6 +442,12 @@ pub fn prepare_history_entries(
                 new_item.view_once = message.is_some_and(|m| m.is_view_once());
                 if new_item.ephemeral_expiration == 0 {
                     new_item.ephemeral_expiration = entry.ephemeral_duration.unwrap_or(0);
+                }
+                if new_item.ephemeral_expiration > 0 {
+                    new_item.ephemeral_start = entry
+                        .ephemeral_start_timestamp
+                        .and_then(normalize_secs)
+                        .unwrap_or(0);
                 }
                 new_item.receipt = if from_me {
                     history_receipt(entry.status)

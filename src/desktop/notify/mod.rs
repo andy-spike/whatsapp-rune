@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
 
-use rune_notify::{Click, Identity, Notification};
+use rune_notify::{Click, Identity, Notification, NotificationImage};
 
 pub mod state;
 
@@ -117,14 +117,27 @@ impl DesktopNotifier {
             return false;
         }
         let id = format!("{}/{}", payload.chat_id, payload.message_id);
+        let sound = settings.notification_sound;
+        let avatar = if payload.private {
+            None
+        } else {
+            payload
+                .avatar_path
+                .as_deref()
+                .filter(|path| path.is_file())
+                .map(NotificationImage::path)
+        };
         if let Some(call_id) = message_id.strip_prefix("call-ringing-") {
             if let Some(previous) = lock(&self.call_notifications).remove(call_id) {
                 remove_notifications(&[previous]);
             }
-            let notification = Notification::new(id.clone(), payload.title.clone())
+            let mut notification = Notification::new(id.clone(), payload.title.clone())
                 .body(payload.body.clone())
                 .info(CHAT_KEY, payload.chat_id.as_str())
-                .sound(true);
+                .sound(sound);
+            if let Some(avatar) = avatar {
+                notification = notification.avatar(avatar);
+            }
             if !rune_notify::post(&notification) {
                 return false;
             }
@@ -132,11 +145,18 @@ impl DesktopNotifier {
             return true;
         }
         let is_call = message_id.starts_with("call-missed-");
+        let no_reply = is_call
+            || payload.private
+            || message_id.starts_with("channel-")
+            || message_id.starts_with("reaction-");
         let mut notification = Notification::new(id.clone(), payload.title.clone())
             .body(payload.body.clone())
             .info(CHAT_KEY, payload.chat_id.as_str())
-            .sound(true);
-        if !is_call {
+            .sound(sound);
+        if let Some(avatar) = avatar {
+            notification = notification.avatar(avatar);
+        }
+        if !no_reply {
             notification = notification.reply(REPLY_ID, "Message", "Send");
         }
         if !rune_notify::post(&notification) {

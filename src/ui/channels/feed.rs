@@ -108,11 +108,42 @@ pub(super) fn channel_header(
         );
     let muted = channel.muted;
     let mute_channel = channel.id.clone();
+    let notify_on = s
+        .settings
+        .channel_notifications_enabled(channel.id.as_str());
+    let notify_channel = channel.id.clone();
     let mut actions = row()
         .key("channel-header-actions")
         .gap(6.0)
         .center_y()
         .flex_wrap()
+        .child(
+            Button::new(if notify_on { "Notifications on" } else { "Notify me" })
+                .variant(if notify_on {
+                    ButtonVariant::Outline
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_press(move |s: &mut AppUiState| {
+                    let next = !notify_on;
+                    if next {
+                        s.settings.notification_channels = true;
+                        if !s.settings.channel_notifications.iter().any(|id| id == notify_channel.as_str()) {
+                            s.settings.channel_notifications.push(notify_channel.as_str().to_owned());
+                        }
+                    } else {
+                        s.settings
+                            .channel_notifications
+                            .retain(|id| id != notify_channel.as_str());
+                    }
+                    s.dispatch(UiCommand::SetChannelNotify {
+                        channel: notify_channel.clone(),
+                        notify: next,
+                    });
+                })
+                .build(k)
+                .key("channel-notify"),
+        )
         .child(
             Button::new(if muted { "Unmute" } else { "Mute" })
                 .variant(ButtonVariant::Outline)

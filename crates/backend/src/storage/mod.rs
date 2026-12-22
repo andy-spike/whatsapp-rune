@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::domain::{
-    AppSettings, CallRecord, ChatFilter, ChatId, ChatLabel, ChatSummary, ContactInfo, GroupInfo,
-    MediaStatus, MessageCursor, MessageId, MessageItem, MessageReceiptEntry, Reaction,
-    ReceiptState, SearchHit, SearchMediaFilter, StatusItem, UserId,
+    AppSettings, CallRecord, ChatFilter, ChatId, ChatLabel, ChatPin, ChatSummary, ChatNotify,
+    ContactInfo, GroupInfo, MediaStatus, MessageCursor, MessageId, MessageItem,
+    MessageReceiptEntry, Reaction, ReceiptState, SearchHit, SearchMediaFilter, StatusItem, UserId,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -58,7 +58,13 @@ pub enum PendingMutationKind {
     ReadSelf,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExpiredMessage {
+    pub row_id: i64,
+    pub message: MessageItem,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PendingMutation {
     pub chat_id: ChatId,
     pub target_id: MessageId,
@@ -174,6 +180,8 @@ pub trait ChatStore: Send + Sync {
         id: Option<&MessageId>,
         until: Option<i64>,
     ) -> Result<bool>;
+    fn set_chat_pinned_messages(&self, chat: &ChatId, pins: &[ChatPin]) -> Result<bool>;
+    fn set_chat_notify_for(&self, chat: &ChatId, notify_for: ChatNotify) -> Result<bool>;
 
     fn upsert_message(&self, message: &MessageItem) -> Result<()>;
     fn upsert_messages(&self, messages: &[MessageItem]) -> Result<()>;
@@ -443,6 +451,30 @@ pub trait ChatStore: Send + Sync {
     fn clear_media_path(&self, path: &Path) -> Result<usize>;
     fn irreplaceable_media_paths(&self) -> Result<Vec<PathBuf>> {
         Ok(Vec::new())
+    }
+    fn expired_messages(&self, now: i64, limit: usize) -> Result<Vec<ExpiredMessage>> {
+        let _ = (now, limit);
+        Ok(Vec::new())
+    }
+    fn next_expiration(&self, now: i64) -> Result<Option<i64>> {
+        let _ = now;
+        Ok(None)
+    }
+    fn media_path_referenced(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        path: &Path,
+    ) -> Result<bool> {
+        let _ = (chat, id, path);
+        Ok(false)
+    }
+    fn max_message_timestamp(&self) -> Result<i64> {
+        Ok(0)
+    }
+    fn is_message_expired(&self, chat: &ChatId, id: &MessageId, now: i64) -> Result<bool> {
+        let _ = (chat, id, now);
+        Ok(false)
     }
 
     fn load_settings(&self) -> Result<AppSettings>;

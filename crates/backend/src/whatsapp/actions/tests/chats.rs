@@ -108,6 +108,7 @@ async fn clear_chat_keeps_row_and_respects_starred_policy() {
         view_once_opened: false,
         kept: false,
         ephemeral_expiration: 0,
+        ephemeral_start: 0,
         link_preview: None,
     };
     rig.store

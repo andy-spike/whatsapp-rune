@@ -1,5 +1,5 @@
 use crate::domain::{
-    AppSettings, CallOutcome, ChatSummary, EventRsvp, LinkPreview, MUTED_FOREVER, MediaMeta,
+    CallOutcome, EventRsvp, LinkPreview, MUTED_FOREVER, MediaMeta,
     MessageKind, PollOption, PollVote, SharedContact, StatusContent, StickerSound,
     extract_vcard_phones,
 };
@@ -47,6 +47,8 @@ pub enum Content {
     Ignore,
 }
 pub const DEFAULT_PIN_DURATION_SECS: u32 = 7 * 86_400;
+pub const UNSUPPORTED_MESSAGE_TEXT: &str =
+    "This message isn't supported here. Open it on your phone.";
 pub const DEFAULT_STATUS_BACKGROUND: u32 = 0xFF1E6E4F;
 pub fn status_content(message: &wa::Message) -> Option<StatusContent> {
     let base = message.get_base_message();
@@ -179,7 +181,6 @@ pub fn classify(message: &wa::Message) -> Content {
                 .as_option()
                 .or_else(|| base.message_context_info.as_option())
                 .and_then(|info| info.message_add_on_duration_in_secs)
-                .filter(|secs| *secs > 0)
                 .unwrap_or(DEFAULT_PIN_DURATION_SECS);
             return Content::Pin {
                 target,
@@ -234,7 +235,11 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
     if let Some(text) = base.text_content() {
         return Some(MessageKind::Text(text.to_owned()));
     }
-    if let Some(m) = base.image_message.as_option() {
+    if let Some(m) = base
+        .image_message
+        .as_option()
+        .or_else(|| base.instant_image_message.as_option())
+    {
         return Some(MessageKind::Image {
             media: media(
                 &m.mimetype,
@@ -250,6 +255,7 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
         .video_message
         .as_option()
         .or_else(|| base.ptv_message.as_option())
+        .or_else(|| base.instant_video_message.as_option())
     {
         return Some(MessageKind::Video {
             media: media(
@@ -518,9 +524,50 @@ fn placeholder(base: &wa::Message) -> Option<String> {
         Some("Order".to_owned())
     } else if base.request_phone_number_message.is_set() {
         Some("Asked for your phone number".to_owned())
+    } else if base.request_payment_message.is_set()
+        || base.payment_invite_message.is_set()
+        || base.payment_reminder_message.is_set()
+    {
+        Some("Payment request".to_owned())
+    } else if base.send_payment_message.is_set()
+        || base.decline_payment_request_message.is_set()
+        || base.cancel_payment_request_message.is_set()
+        || base.split_payment_message.is_set()
+        || base.split_payment_update_message.is_set()
+        || base.payment_details_message.is_set()
+        || base.invoice_message.is_set()
+    {
+        Some("Payment".to_owned())
+    } else if unsupported_visible(base) {
+        Some(UNSUPPORTED_MESSAGE_TEXT.to_owned())
     } else {
         None
     }
+}
+
+fn unsupported_visible(base: &wa::Message) -> bool {
+    base.highly_structured_message.is_set()
+        || base.enc_reaction_message.is_set()
+        || base.enc_comment_message.is_set()
+        || base.secret_encrypted_message.is_set()
+        || base.comment_message.is_set()
+        || base.bcall_message.is_set()
+        || base.newsletter_admin_invite_message.is_set()
+        || base.newsletter_follower_invite_message_v2.is_set()
+        || base.newsletter_admin_profile_status_message.is_set()
+        || base.question_response_message.is_set()
+        || base.music_message.is_set()
+        || base.sticker_pack_message.is_set()
+        || base.poll_result_snapshot_message.is_set()
+        || base.poll_result_snapshot_message_v3.is_set()
+        || base.poll_add_option_message.is_set()
+        || base.rich_response_message.is_set()
+        || base.status_notification_message.is_set()
+        || base.status_question_answer_message.is_set()
+        || base.status_quoted_message.is_set()
+        || base.status_sticker_interaction_message.is_set()
+        || base.request_location_message.is_set()
+        || base.request_location_update_message.is_set()
 }
 pub fn thumbnail(message: &wa::Message) -> Option<&[u8]> {
     let base = message.get_base_message();
@@ -647,22 +694,5 @@ pub fn history_muted_until(end: Option<u64>) -> Option<i64> {
         end => Some(end as i64),
     }
 }
-pub fn notification_body(
-    settings: &AppSettings,
-    chat: &ChatSummary,
-    sender: Option<&str>,
-    kind: &MessageKind,
-    now: i64,
-) -> Option<String> {
-    if !settings.notifications_enabled || chat.is_muted(now) {
-        return None;
-    }
-    Some(match (settings.notification_preview, sender) {
-        (false, _) => "New message".to_owned(),
-        (true, Some(sender)) => format!("{sender}: {}", kind.preview()),
-        (true, None) => kind.preview(),
-    })
-}
-
 #[cfg(test)]
 mod tests;

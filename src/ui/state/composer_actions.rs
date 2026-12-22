@@ -108,6 +108,8 @@ impl AppUiState {
                 favorite: false,
                 locked: false,
                 label_ids: Vec::new(),
+                notify_for: Default::default(),
+                pinned_messages: Vec::new(),
             });
             self.sort_chats();
         }

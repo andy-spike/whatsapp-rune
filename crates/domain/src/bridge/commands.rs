@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::domain::{
-    AppSettings, ChatFilter, ChatId, EventRsvpStatus, GroupParticipantAction, Mention,
+    AppSettings, ChatFilter, ChatId, ChatNotify, EventRsvpStatus, GroupParticipantAction, Mention,
     MessageCursor, MessageId, OutgoingMediaKind, PresenceState, PrivacyScope, PrivacySettingKind,
     SearchMediaFilter, UserId,
 };
@@ -265,6 +265,10 @@ pub enum UiCommand {
         chat: ChatId,
         until: Option<i64>,
     },
+    SetChatNotify {
+        chat: ChatId,
+        notify_for: ChatNotify,
+    },
     SetArchived {
         chat: ChatId,
         archived: bool,
@@ -455,6 +459,10 @@ pub enum UiCommand {
     SetChannelMuted {
         channel: ChatId,
         muted: bool,
+    },
+    SetChannelNotify {
+        channel: ChatId,
+        notify: bool,
     },
     ReactToChannelPost {
         channel: ChatId,

@@ -63,6 +63,7 @@ pub fn pending(
         ephemeral_expiration: core
             .get_chat(&resolved)
             .map_or(0, |summary| summary.ephemeral_expiration),
+        ephemeral_start: 0,
         link_preview: None,
     }
 }

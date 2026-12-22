@@ -3,9 +3,9 @@ use super::core::{ChatFlags, Core, LinkingEvent, PendingAction, now, set_last};
 use super::jid;
 use crate::bridge::BackendEvent;
 use crate::domain::{
-    AuthPrompt, CallDirection, CallOutcome, CallRecord, ChatId, ChatKind, ChatLabel, ChatSummary,
+    AuthPrompt, CallDirection, CallOutcome, CallRecord, ChatId, ChatLabel, ChatSummary,
     CommentItem, ConnectionState, EventRsvp, EventRsvpStatus, GroupParticipant, IncomingCallAlert,
-    Mention, MessageId, MessageItem, MessageKind, NotificationPayload, PollOption, PollVote,
+    Mention, MessageId, MessageItem, MessageKind, PollOption, PollVote,
     PresenceState, QuotedMessage, Reaction, ReceiptState, StatusItem, UserId,
 };
 use crate::storage::{HistoryExistingUpdate, PendingMutation, PendingMutationKind};
@@ -61,6 +61,9 @@ pub enum Signal {
     JoinedGroup {
         chat: ChatId,
         at: i64,
+    },
+    PairingCodeRefresh {
+        force_manual: bool,
     },
 }
 
@@ -164,7 +167,7 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
         Event::IncomingCall(incoming) => return incoming_call_event(core, incoming),
         Event::MissedCall(missed) => return missed_call_event(core, missed),
         Event::CallEndedElsewhere(ended) => return call_ended_elsewhere_event(core, ended),
-        _ => handle_app_state_event(core, event),
+        _ => return handle_app_state_event(core, event),
     }
     Vec::new()
 }
@@ -172,6 +175,7 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
 mod app_state;
 mod call_events;
 mod calls;
+mod channel_posts;
 mod chats;
 mod connection;
 mod history;
@@ -183,6 +187,7 @@ mod receipts;
 pub use self::app_state::*;
 pub use self::call_events::*;
 pub use self::calls::*;
+pub use self::channel_posts::*;
 pub use self::chats::*;
 pub use self::connection::*;
 pub use self::history::*;

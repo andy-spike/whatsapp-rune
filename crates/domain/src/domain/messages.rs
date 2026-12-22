@@ -38,6 +38,8 @@ pub struct MessageItem {
     #[serde(default)]
     pub ephemeral_expiration: u32,
     #[serde(default)]
+    pub ephemeral_start: i64,
+    #[serde(default)]
     pub link_preview: Option<LinkPreview>,
 }
 

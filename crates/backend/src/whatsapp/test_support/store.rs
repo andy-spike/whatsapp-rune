@@ -168,6 +168,12 @@ impl ChatStore for MemStore {
             c.pinned_until = until;
         })
     }
+    fn set_chat_pinned_messages(&self, chat: &ChatId, pins: &[ChatPin]) -> Result<bool> {
+        self.chat(chat, |c| { c.pinned_messages = pins.to_vec(); c.sync_legacy_pin() })
+    }
+    fn set_chat_notify_for(&self, chat: &ChatId, notify_for: ChatNotify) -> Result<bool> {
+        self.chat(chat, |c| c.notify_for = notify_for)
+    }
     fn upsert_message(&self, message: &MessageItem) -> Result<()> {
         let key = (message.chat_id.clone(), message.id.clone());
         let mut data = self.data();

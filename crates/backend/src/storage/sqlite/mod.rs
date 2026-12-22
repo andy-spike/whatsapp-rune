@@ -2,6 +2,7 @@ mod calls;
 mod chat_merge;
 mod chats;
 mod contacts;
+mod expiry;
 mod history_staging;
 mod labels;
 mod media;

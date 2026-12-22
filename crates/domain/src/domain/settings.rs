@@ -194,6 +194,20 @@ pub struct AppSettings {
     pub chat_lock_passcode_hash: Option<String>,
     #[serde(default)]
     pub chat_lock_passcode_salt: Option<String>,
+    #[serde(default = "default_true")]
+    pub notification_messages: bool,
+    #[serde(default = "default_true")]
+    pub notification_reactions: bool,
+    #[serde(default = "default_true")]
+    pub notification_calls: bool,
+    #[serde(default = "default_false")]
+    pub notification_channels: bool,
+    #[serde(default = "default_true")]
+    pub notification_sound: bool,
+    #[serde(default)]
+    pub notifications_paused_until: Option<i64>,
+    #[serde(default)]
+    pub channel_notifications: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -215,11 +229,35 @@ impl Default for AppSettings {
             keep_chats_archived: true,
             chat_lock_passcode_hash: None,
             chat_lock_passcode_salt: None,
+            notification_messages: true,
+            notification_reactions: true,
+            notification_calls: true,
+            notification_channels: false,
+            notification_sound: true,
+            notifications_paused_until: None,
+            channel_notifications: Vec::new(),
         }
     }
 }
 
 impl AppSettings {
+    pub fn notifications_paused(&self, now: i64) -> bool {
+        self.notifications_paused_until
+            .is_some_and(|until| until > now)
+    }
+
+    pub fn channel_notifications_enabled(&self, channel: &str) -> bool {
+        self.notification_channels
+            && self.channel_notifications.iter().any(|id| id == channel)
+    }
+
+    pub fn set_channel_notification(&mut self, channel: &str, enabled: bool) {
+        self.channel_notifications.retain(|id| id != channel);
+        if enabled {
+            self.channel_notifications.push(channel.to_owned());
+        }
+    }
+
     pub fn should_auto_download(&self, kind: &MessageKind) -> bool {
         if !self.auto_download_images {
             return false;

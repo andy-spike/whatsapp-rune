@@ -1,6 +1,7 @@
 use super::SqliteChatStore;
 use rusqlite::{Row, params};
 
+use super::expiry::not_expired_sql;
 use super::message_query::query_messages;
 use super::schema::{MARK_END, MARK_START, MESSAGE_COLUMNS};
 use super::sql::{from_json_opt, query_rows, sql_limit};
@@ -18,16 +19,20 @@ pub(super) fn search_messages(
     let Some(expression) = fts5_query(&query.replace('\0', " ")) else {
         return Ok(Vec::new());
     };
-    query_rows(
-        &store.read_conn(),
+    let filter = not_expired_sql("m.", store.query_now());
+    let sql = format!(
         "SELECT m.chat_id, COALESCE(c.title, m.chat_id), m.id, m.sender_name, m.timestamp,
                 snippet(messages_fts, 2, char(1), char(2), '…', 12)
          FROM messages_fts
          JOIN messages m ON m.row_id = messages_fts.rowid
          LEFT JOIN chats c ON c.id = m.chat_id
-         WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2)
+         WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2) AND {filter}
          ORDER BY m.timestamp DESC, m.id DESC
-         LIMIT ?3",
+         LIMIT ?3"
+    );
+    query_rows(
+        &store.read_conn(),
+        &sql,
         params![expression, chat.map(ChatId::as_str), sql_limit(limit)],
         search_hit_from_row,
     )
@@ -49,6 +54,7 @@ pub(super) fn search_messages_filtered(
     let conn = store.read_conn();
     let trimmed = query.trim();
     let predicate = media_filter_sql(filter);
+    let expiry = not_expired_sql("m.", store.query_now());
     if trimmed.is_empty() {
         let mut hits = Vec::new();
         let sql = if chat.is_some() {
@@ -57,7 +63,7 @@ pub(super) fn search_messages_filtered(
                         m.kind_json, m.link_preview_json
                  FROM messages m
                  LEFT JOIN chats c ON c.id = m.chat_id
-                 WHERE m.chat_id = ?1 AND m.deleted = 0 AND {predicate}
+                 WHERE m.chat_id = ?1 AND m.deleted = 0 AND {predicate} AND {expiry}
                  ORDER BY m.timestamp DESC, m.id DESC"
             )
         } else {
@@ -66,7 +72,7 @@ pub(super) fn search_messages_filtered(
                         m.kind_json, m.link_preview_json
                  FROM messages m
                  LEFT JOIN chats c ON c.id = m.chat_id
-                 WHERE m.deleted = 0 AND {predicate}
+                 WHERE m.deleted = 0 AND {predicate} AND {expiry}
                  ORDER BY m.timestamp DESC, m.id DESC"
             )
         };
@@ -109,7 +115,7 @@ pub(super) fn search_messages_filtered(
          JOIN messages m ON m.row_id = messages_fts.rowid
          LEFT JOIN chats c ON c.id = m.chat_id
          WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2) AND m.deleted = 0
-           AND {predicate}
+           AND {predicate} AND {expiry}
          ORDER BY m.timestamp DESC, m.id DESC"
     );
     let mut stmt = conn.prepare_cached(&sql)?;
@@ -161,11 +167,12 @@ pub(super) fn list_starred_messages(
     if limit == 0 {
         return Ok(Vec::new());
     }
+    let filter = not_expired_sql("", store.query_now());
     query_messages(
         &store.read_conn(),
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE starred = 1 AND deleted = 0 AND (?1 IS NULL OR chat_id = ?1)
+             WHERE starred = 1 AND deleted = 0 AND (?1 IS NULL OR chat_id = ?1) AND {filter}
              ORDER BY timestamp DESC, id DESC LIMIT ?2"
         ),
         params![chat.map(ChatId::as_str), sql_limit(limit)],

@@ -48,6 +48,9 @@ pub(super) enum MigrationStep {
     StartupPartialIndexes,
     ActiveTimestampIndex,
     BackfillCallMessages,
+    AddChatNotify,
+    AddPinnedMessages,
+    AddEphemeralStart,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -73,6 +76,9 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::StartupPartialIndexes,
     MigrationStep::ActiveTimestampIndex,
     MigrationStep::BackfillCallMessages,
+    MigrationStep::AddChatNotify,
+    MigrationStep::AddPinnedMessages,
+    MigrationStep::AddEphemeralStart,
 ];
 
 impl MigrationStep {
@@ -100,6 +106,9 @@ impl MigrationStep {
             Self::StartupPartialIndexes => 21,
             Self::ActiveTimestampIndex => 22,
             Self::BackfillCallMessages => 23,
+            Self::AddChatNotify => 24,
+            Self::AddPinnedMessages => 25,
+            Self::AddEphemeralStart => 26,
         }
     }
 
@@ -129,6 +138,9 @@ impl MigrationStep {
             Self::StartupPartialIndexes => steps_late::migrate_v20_to_v21(tx),
             Self::ActiveTimestampIndex => steps_late::migrate_v21_to_v22(tx),
             Self::BackfillCallMessages => steps_late::migrate_v22_to_v23(tx),
+            Self::AddChatNotify => steps_late::migrate_v23_to_v24_chat_notify(tx),
+            Self::AddPinnedMessages => steps_late::migrate_v24_to_v25_pinned_messages(tx),
+            Self::AddEphemeralStart => steps_late::migrate_v25_to_v26_ephemeral_start(tx),
         }
     }
 }

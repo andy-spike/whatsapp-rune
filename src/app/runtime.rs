@@ -126,7 +126,9 @@ impl DesktopRuntime {
                             &s.settings,
                         );
                     }
-                    BackendEvent::ChatUpserted(chat) if chat.unread_count == 0 => {
+                    BackendEvent::ChatUpserted(chat)
+                        if chat.unread_count == 0 || chat.locked =>
+                    {
                         n.clear_chat(&chat.id);
                     }
                     BackendEvent::ChatRemoved(chat) => {
@@ -165,7 +167,12 @@ impl DesktopRuntime {
             changed = true;
             match action {
                 NotificationAction::FocusChat(chat) => {
-                    s.select_chat(chat.clone());
+                    let reveal = s.chat_by_id(&chat).is_none_or(|summary| {
+                        !summary.locked || s.locked_chats_accessible()
+                    });
+                    if reveal {
+                        s.select_chat(chat.clone());
+                    }
                     if let Some(n) = &self.notifier {
                         n.clear_chat(&chat);
                         if let Some(token) = n.take_activation_token() {
@@ -179,6 +186,12 @@ impl DesktopRuntime {
                 NotificationAction::QuickReply { chat, text } => {
                     if let Some(n) = &self.notifier {
                         n.clear_chat(&chat);
+                    }
+                    let locked = s.chat_by_id(&chat).is_some_and(|summary| {
+                        summary.locked && !s.locked_chats_accessible()
+                    });
+                    if locked {
+                        continue;
                     }
                     s.prepare_for_send(&chat);
                     s.bump_chats_version();

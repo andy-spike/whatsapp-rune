@@ -279,12 +279,13 @@ impl Target {
 
 pub const EDIT_WINDOW_SECS: i64 = 15 * 60;
 
-pub const REVOKE_WINDOW_SECS: i64 = 48 * 60 * 60;
+pub const REVOKE_WINDOW_SECS: i64 = 2 * 86_400 + 12 * 3_600;
 
 pub const SETTING_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn pin_duration(secs: u32) -> Option<PinDuration> {
     match secs {
+        0 => Some(PinDuration::Always),
         86_400 => Some(PinDuration::Hours24),
         604_800 => Some(PinDuration::Days7),
         2_592_000 => Some(PinDuration::Days30),
@@ -324,9 +325,16 @@ pub async fn pin_message(
         Ok(target) => target,
         Err(error) => return core.error(Some(chat), errors::sanitize_user_error(&error)),
     };
-    let until = now().saturating_add(i64::from(duration_secs));
-    core.set_chat_pinned_message(&chat, Some(&id), Some(until));
+    let previous = core.get_chat(&chat);
+    core.pin_chat_message(&chat, &id, duration_secs, now());
     let Some(client) = client else {
+        if let (Some(previous), Some(mut current)) = (previous, core.get_chat(&chat)) {
+            current.pinned_messages = previous.pinned_messages;
+            current.pinned_message_id = previous.pinned_message_id;
+            current.pinned_until = previous.pinned_until;
+            let _ = core.checked(core.store.upsert_chat(&current));
+            core.emit_chat(current);
+        }
         return offline(&core, &chat, "pin the message");
     };
     let sent = async {
@@ -339,6 +347,13 @@ pub async fn pin_message(
     }
     .await;
     if let Err(error) = sent {
+        if let (Some(previous), Some(mut current)) = (previous, core.get_chat(&chat)) {
+            current.pinned_messages = previous.pinned_messages;
+            current.pinned_message_id = previous.pinned_message_id;
+            current.pinned_until = previous.pinned_until;
+            let _ = core.checked(core.store.upsert_chat(&current));
+            core.emit_chat(current);
+        }
         tracing::warn!(error = %error, "could not pin the message");
         core.error(
             Some(chat),
@@ -355,12 +370,20 @@ pub async fn unpin_message(
 ) {
     let chat = core.resolve_merged(&chat);
     let target = target_for_id(&core, &chat, &id);
-    core.set_chat_pinned_message(&chat, None, None);
+    let previous = core.get_chat(&chat);
+    core.unpin_chat_message(&chat, &id);
     let target = match target {
         Ok(target) => target,
         Err(error) => return core.error(Some(chat), errors::sanitize_user_error(&error)),
     };
     let Some(client) = client else {
+        if let (Some(previous), Some(mut current)) = (previous, core.get_chat(&chat)) {
+            current.pinned_messages = previous.pinned_messages;
+            current.pinned_message_id = previous.pinned_message_id;
+            current.pinned_until = previous.pinned_until;
+            let _ = core.checked(core.store.upsert_chat(&current));
+            core.emit_chat(current);
+        }
         return offline(&core, &chat, "unpin the message");
     };
     let sent = async {
@@ -373,6 +396,13 @@ pub async fn unpin_message(
     }
     .await;
     if let Err(error) = sent {
+        if let (Some(previous), Some(mut current)) = (previous, core.get_chat(&chat)) {
+            current.pinned_messages = previous.pinned_messages;
+            current.pinned_message_id = previous.pinned_message_id;
+            current.pinned_until = previous.pinned_until;
+            let _ = core.checked(core.store.upsert_chat(&current));
+            core.emit_chat(current);
+        }
         tracing::warn!(error = %error, "could not unpin the message");
         core.error(
             Some(chat),
@@ -392,6 +422,8 @@ pub async fn set_disappearing_timer(
         || core
             .get_chat(&chat)
             .is_some_and(|summary| summary.kind == ChatKind::Group);
+    let previous_timer = core.get_chat(&chat).map_or(0, |summary| summary.ephemeral_expiration);
+    let previous_group = is_group.then(|| core.get_group(&chat)).flatten();
     core.set_chat_ephemeral(&chat, duration_secs);
     if is_group && let Some(mut group) = core.get_group(&chat) {
         group.ephemeral_expiration = duration_secs;
@@ -399,7 +431,19 @@ pub async fn set_disappearing_timer(
             core.emit(BackendEvent::GroupInfoLoaded(group));
         }
     }
+    let rollback = |core: &Core| {
+        core.set_chat_ephemeral(&chat, previous_timer);
+        if is_group
+            && let Some(mut previous) = previous_group.clone()
+        {
+            previous.ephemeral_expiration = previous_timer;
+            if core.checked(core.store.upsert_group(&previous)).is_some() {
+                core.emit(BackendEvent::GroupInfoLoaded(previous));
+            }
+        }
+    };
     let Some(client) = client else {
+        rollback(&core);
         return offline(&core, &chat, "change disappearing messages");
     };
     let result = async {
@@ -425,6 +469,7 @@ pub async fn set_disappearing_timer(
     }
     .await;
     if let Err(error) = result {
+        rollback(&core);
         tracing::warn!(error = %error, "could not change disappearing messages");
         core.error(
             Some(chat),
@@ -449,6 +494,7 @@ pub async fn keep_message(
     };
     if core.checked(core.store.set_message_kept(&chat, &id, keep)) == Some(true) {
         core.emit_message(&chat, &id);
+        core.wake_expiry();
     }
     let Some(client) = client else {
         return offline(

@@ -159,10 +159,29 @@ impl AppUiState {
     }
 
     pub fn pin_message(&mut self, chat: &ChatId, id: &MessageId, duration_secs: u32) {
+        let now = crate::ui::format::now_ts();
         if let Some(summary) = self.chat_mut(chat) {
-            summary.pinned_message_id = Some(id.clone());
-            summary.pinned_until =
-                Some(crate::ui::format::now_ts().saturating_add(i64::from(duration_secs)));
+            summary.pinned_messages.retain(|pin| pin.active(now));
+            summary
+                .pinned_messages
+                .retain(|pin| &pin.message_id != id);
+            summary.pinned_messages.push(crate::domain::ChatPin {
+                message_id: id.clone(),
+                pinned_at: now,
+                pinned_until: (duration_secs > 0)
+                    .then(|| now.saturating_add(i64::from(duration_secs))),
+            });
+            while summary.pinned_messages.len() > 4 {
+                let oldest = summary
+                    .pinned_messages
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, pin)| (pin.pinned_at, pin.message_id.as_str()))
+                    .map(|(index, _)| index)
+                    .unwrap_or(0);
+                summary.pinned_messages.remove(oldest);
+            }
+            summary.sync_legacy_pin();
         }
         self.dispatch(UiCommand::PinMessage {
             chat: chat.clone(),
@@ -173,8 +192,7 @@ impl AppUiState {
 
     pub fn unpin_message(&mut self, chat: &ChatId, id: &MessageId) {
         if let Some(summary) = self.chat_mut(chat) {
-            summary.pinned_message_id = None;
-            summary.pinned_until = None;
+            summary.remove_pin(id);
         }
         self.dispatch(UiCommand::UnpinMessage {
             chat: chat.clone(),

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
+use super::expiry::not_expired_sql;
 use super::schema::MESSAGE_COLUMNS;
 use super::sql::{from_json_opt, query_rows, sql_limit};
 use crate::domain::{ChatId, MessageCursor, MessageId, MessageItem, MessageKind, Reaction, UserId};
@@ -35,6 +36,7 @@ pub(super) fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
         kept: row.get(19)?,
         ephemeral_expiration: row.get(20)?,
         link_preview: from_json_opt(row.get(21)?)?,
+        ephemeral_start: row.get(22)?,
     })
 }
 
@@ -175,18 +177,34 @@ pub(super) fn read_message(
     Ok(query_messages(conn, &sql, [&chat.0, &id.0])?.pop())
 }
 
+pub(super) fn read_message_at(
+    conn: &Connection,
+    now: i64,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<Option<MessageItem>> {
+    let filter = not_expired_sql("", now);
+    let sql = format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages
+         WHERE chat_id = ?1 AND id = ?2 AND {filter}"
+    );
+    Ok(query_messages(conn, &sql, [&chat.0, &id.0])?.pop())
+}
+
 pub(super) fn older_than(
     conn: &Connection,
+    now: i64,
     chat: &ChatId,
     before: Option<&MessageCursor>,
     limit: usize,
 ) -> Result<Vec<MessageItem>> {
+    let filter = not_expired_sql("", now);
     let mut page = match before {
         Some(cursor) => query_messages(
             conn,
             &format!(
                 "SELECT {MESSAGE_COLUMNS} FROM messages
-                 WHERE chat_id = ?1 AND (timestamp, id) < (?2, ?3)
+                 WHERE chat_id = ?1 AND (timestamp, id) < (?2, ?3) AND {filter}
                  ORDER BY timestamp DESC, id DESC LIMIT ?4"
             ),
             params![chat.0, cursor.timestamp, cursor.id.0, sql_limit(limit)],
@@ -194,7 +212,7 @@ pub(super) fn older_than(
         None => query_messages(
             conn,
             &format!(
-                "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1
+                "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 AND {filter}
                  ORDER BY timestamp DESC, id DESC LIMIT ?2"
             ),
             params![chat.0, sql_limit(limit)],

@@ -1,6 +1,7 @@
 use super::SqliteChatStore;
 use rusqlite::{OptionalExtension, Transaction, params};
 
+use super::expiry::not_expired_sql;
 use super::sql::{query_rows, to_json};
 use crate::domain::{ChatId, MessageId, MessageReceiptEntry, ReceiptState, UserId};
 use crate::storage::Result;
@@ -141,13 +142,14 @@ pub(super) fn count_unread_incoming_after(
     after_ts: i64,
 ) -> Result<u32> {
     let read_json = to_json(&ReceiptState::Read)?;
+    let filter = not_expired_sql("", store.query_now());
     let count: i64 = store
         .read_conn()
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT COUNT(*) FROM messages
              WHERE chat_id = ?1 AND outgoing = 0 AND deleted = 0
-               AND receipt != ?3 AND timestamp > ?2",
-        )?
+               AND receipt != ?3 AND timestamp > ?2 AND {filter}"
+        ))?
         .query_row(params![&chat.0, after_ts, &read_json], |row| row.get(0))?;
     Ok(count.max(0) as u32)
 }

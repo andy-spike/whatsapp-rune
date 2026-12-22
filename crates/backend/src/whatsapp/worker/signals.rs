@@ -188,7 +188,13 @@ impl Worker {
                     }
                 }
             }
-            Signal::Paired | Signal::OfflineSyncCompleted | Signal::Syncing { .. } => {}
+            Signal::PairingCodeRefresh { .. } => {
+                if let Some(phone) = self.pairing_phone.clone() {
+                    self.request_pairing_code(phone).await;
+                }
+            }
+            Signal::Paired => self.pairing_phone = None,
+            Signal::OfflineSyncCompleted | Signal::Syncing { .. } => {}
         }
     }
 
@@ -200,6 +206,7 @@ impl Worker {
             )));
             return;
         }
+        self.pairing_phone = Some(phone.clone());
         let effects = self.core.linking_event(LinkingEvent::RequestCode);
         if !effects
             .iter()

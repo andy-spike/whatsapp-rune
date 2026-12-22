@@ -11,6 +11,7 @@ use crate::storage::Result;
 pub struct SqliteChatStore {
     conn: Mutex<Connection>,
     read_conn: Option<Mutex<Connection>>,
+    pub(super) test_now: std::sync::atomic::AtomicI64,
 }
 
 impl SqliteChatStore {
@@ -65,6 +66,7 @@ impl SqliteChatStore {
         Ok(Self {
             conn: Mutex::new(conn),
             read_conn: None,
+            test_now: std::sync::atomic::AtomicI64::new(0),
         })
     }
 
@@ -78,6 +80,24 @@ impl SqliteChatStore {
             .unwrap_or(&self.conn)
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_count(&self, table: &str) -> i64 {
+        self.conn()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+            .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_message_rows(&self, chat: &ChatId, id: &MessageId) -> i64 {
+        self.conn()
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE chat_id = ?1 AND id = ?2",
+                [&chat.0, &id.0],
+                |row| row.get(0),
+            )
+            .unwrap_or(0)
     }
 
     pub(super) fn with_tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {

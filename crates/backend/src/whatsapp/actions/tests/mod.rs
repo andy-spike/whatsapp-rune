@@ -4,6 +4,7 @@ mod calls;
 mod channel;
 mod chats;
 mod contacts;
+mod expiry;
 mod favorites;
 mod features;
 mod group_admin;

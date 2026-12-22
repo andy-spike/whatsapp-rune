@@ -40,6 +40,8 @@ pub fn summary(id: &str, kind: ChatKind, title: &str) -> ChatSummary {
         favorite: false,
         locked: false,
         label_ids: Vec::new(),
+        notify_for: Default::default(),
+        pinned_messages: Vec::new(),
     }
 }
 
@@ -64,6 +66,7 @@ pub fn item(chat: &str, id: &str, kind: MessageKind) -> MessageItem {
         view_once_opened: false,
         kept: false,
         ephemeral_expiration: 0,
+        ephemeral_start: 0,
         link_preview: None,
     }
 }

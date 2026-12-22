@@ -135,11 +135,15 @@ pub(super) fn message_row(
                 .fill(t.header)
                 .max_w(ctx.bubble_max_w)
                 .min_w(0.0)
+                .shrink()
                 .child(
                     text(body.clone())
                         .font(PILL)
                         .color(t.text_secondary)
-                        .wrap_anywhere(),
+                        .wrap()
+                        .w_full()
+                        .min_w(0.0)
+                        .align(rune::Align::Center),
                 ),
         )
     } else {

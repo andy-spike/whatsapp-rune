@@ -118,6 +118,14 @@ impl Worker {
                 self.tasks
                     .spawn(actions::set_channel_muted(core, client, channel, muted));
             }
+            UiCommand::SetChannelNotify { channel, notify } => {
+                let mut settings = core.settings();
+                settings.set_channel_notification(channel.as_str(), notify);
+                if notify {
+                    settings.notification_channels = true;
+                }
+                core.set_settings(settings);
+            }
             UiCommand::ReactToChannelPost {
                 channel,
                 server_id,

@@ -76,6 +76,7 @@ pub(super) fn pin_picker_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut 
         ("24 hours", "pin-duration-24h", PIN_24_HOURS),
         ("7 days", "pin-duration-7d", PIN_7_DAYS),
         ("30 days", "pin-duration-30d", PIN_30_DAYS),
+        ("Always", "pin-duration-always", 0),
     ] {
         let (chat, message_id) = (chat.clone(), message_id.clone());
         options = options.child(

@@ -67,8 +67,8 @@ pub(super) enum WriteMode {
 const MERGE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name,
          outgoing, kind_json, reply_json, receipt, edited, deleted, starred, media_local_path,
          media_thumbnail_path, media_status_json, forwarded, mentions_json, view_once,
-         view_once_opened, kept, ephemeral_expiration, link_preview_json)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+         view_once_opened, kept, ephemeral_expiration, link_preview_json, ephemeral_start)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
      ON CONFLICT (chat_id, id) DO UPDATE SET
          timestamp = excluded.timestamp,
          sender_id = excluded.sender_id,
@@ -93,14 +93,17 @@ const MERGE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender
          view_once_opened = MAX(messages.view_once_opened, excluded.view_once_opened),
          kept = MAX(messages.kept, excluded.kept),
          ephemeral_expiration = MAX(messages.ephemeral_expiration, excluded.ephemeral_expiration),
-         link_preview_json = COALESCE(excluded.link_preview_json, messages.link_preview_json)
+         link_preview_json = COALESCE(excluded.link_preview_json, messages.link_preview_json),
+         ephemeral_start = CASE
+             WHEN excluded.ephemeral_start > 0 THEN excluded.ephemeral_start
+             ELSE messages.ephemeral_start END
      RETURNING row_id, kind_json, deleted";
 
 const REPLACE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name,
          outgoing, kind_json, reply_json, receipt, edited, deleted, starred, media_local_path,
          media_thumbnail_path, media_status_json, forwarded, mentions_json, view_once,
-         view_once_opened, kept, ephemeral_expiration, link_preview_json)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+         view_once_opened, kept, ephemeral_expiration, link_preview_json, ephemeral_start)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
      ON CONFLICT (chat_id, id) DO UPDATE SET
          timestamp = excluded.timestamp,
          sender_id = excluded.sender_id,
@@ -121,7 +124,8 @@ const REPLACE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, send
          view_once_opened = excluded.view_once_opened,
          kept = excluded.kept,
          ephemeral_expiration = excluded.ephemeral_expiration,
-         link_preview_json = excluded.link_preview_json
+         link_preview_json = excluded.link_preview_json,
+         ephemeral_start = excluded.ephemeral_start
      RETURNING row_id, kind_json, deleted";
 
 pub(super) fn write_message(conn: &Connection, message: &MessageItem) -> Result<()> {
@@ -169,6 +173,7 @@ pub(super) fn write_message_as(
                 message.kept,
                 message.ephemeral_expiration,
                 message.link_preview.as_ref().map(to_json).transpose()?,
+                message.ephemeral_start,
             ],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;

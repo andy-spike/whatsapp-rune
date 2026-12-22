@@ -1,4 +1,5 @@
-use crate::domain::{ChatId, MessageId, MessageItem, MessageKind};
+use crate::bridge::UiCommand;
+use crate::domain::{ChatId, ChatNotify, MessageId, MessageItem, MessageKind};
 use crate::ui::state::AppUiState;
 
 pub(super) fn pin_message(s: &mut AppUiState, chat: &ChatId, id: &MessageId, duration_secs: u32) {
@@ -41,4 +42,14 @@ pub fn message_text(msg: &MessageItem) -> Option<String> {
         _ => None,
     }
     .filter(|t| !t.is_empty())
+}
+
+pub fn set_chat_notify_for(s: &mut AppUiState, chat: &ChatId, notify_for: ChatNotify) {
+    if let Some(summary) = s.chat_mut(chat) {
+        summary.notify_for = notify_for;
+    }
+    s.dispatch(UiCommand::SetChatNotify {
+        chat: chat.clone(),
+        notify_for,
+    });
 }

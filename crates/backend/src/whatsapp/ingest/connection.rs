@@ -33,6 +33,13 @@ pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>
                 )),
             );
         }
+        Event::PairingCodeRefresh(refresh) => {
+            core.linking_event(LinkingEvent::CancelCode);
+            state(core, ConnectionState::Linking);
+            return Some(vec![Signal::PairingCodeRefresh {
+                force_manual: refresh.force_manual,
+            }]);
+        }
         Event::PairingQrCodesExhausted(_) => {
             auth(
                 core,

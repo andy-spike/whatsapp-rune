@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use rusqlite::{OptionalExtension, params};
 
 use super::chats::write_chat;
+use super::expiry::not_expired_sql;
 use super::message_query::{
     attach_reactions, mark_deleted_in_tx, message_from_row, older_than, query_messages,
-    read_message, update_message_timestamp_in_tx,
+    read_message_at, update_message_timestamp_in_tx,
 };
 use super::message_write::{
     WriteMode, apply_body_edit, reindex, take_media_columns, write_message, write_message_as,
@@ -77,7 +78,8 @@ pub(super) fn list_messages(
     before: Option<&MessageCursor>,
     limit: usize,
 ) -> Result<Vec<MessageItem>> {
-    older_than(&store.read_conn(), chat, before, limit)
+    let now = store.query_now();
+    older_than(&store.read_conn(), now, chat, before, limit)
 }
 
 pub(super) fn list_messages_around(
@@ -87,19 +89,21 @@ pub(super) fn list_messages_around(
     limit: usize,
 ) -> Result<Vec<MessageItem>> {
     let conn = store.read_conn();
-    let Some(target) = read_message(&conn, chat, id)? else {
+    let now = store.query_now();
+    let Some(target) = read_message_at(&conn, now, chat, id)? else {
         return Ok(Vec::new());
     };
     if limit == 0 {
         return Ok(Vec::new());
     }
     let cursor = target.cursor();
-    let mut older = older_than(&conn, chat, Some(&cursor), limit - 1)?;
+    let mut older = older_than(&conn, now, chat, Some(&cursor), limit - 1)?;
+    let filter = not_expired_sql("", now);
     let mut newer = query_messages(
         &conn,
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE chat_id = ?1 AND (timestamp, id) > (?2, ?3)
+             WHERE chat_id = ?1 AND (timestamp, id) > (?2, ?3) AND {filter}
              ORDER BY timestamp, id LIMIT ?4"
         ),
         params![chat.0, cursor.timestamp, cursor.id.0, sql_limit(limit - 1)],
@@ -118,7 +122,8 @@ pub(super) fn get_message(
     chat: &ChatId,
     id: &MessageId,
 ) -> Result<Option<MessageItem>> {
-    read_message(&store.read_conn(), chat, id)
+    let now = store.query_now();
+    read_message_at(&store.read_conn(), now, chat, id)
 }
 
 pub(super) fn get_messages_by_ids(
@@ -130,12 +135,14 @@ pub(super) fn get_messages_by_ids(
         return Ok(HashMap::new());
     }
     let conn = store.read_conn();
+    let now = store.query_now();
+    let filter = not_expired_sql("", now);
     let mut out = HashMap::new();
     for chunk in ids.chunks(400) {
         let placeholders = vec!["?"; chunk.len()].join(", ");
         let sql = format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE chat_id = ? AND id IN ({placeholders})"
+             WHERE chat_id = ? AND id IN ({placeholders}) AND {filter}"
         );
         let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
         params_vec.push(&chat.0);

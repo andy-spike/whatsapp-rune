@@ -6,8 +6,8 @@ pub fn poll_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f3
         options,
         selectable_count,
         is_quiz,
+        correct_option,
         votes,
-        ..
     } = &msg.kind
     else {
         return el();
@@ -62,6 +62,35 @@ pub fn poll_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f3
                         ),
                 ),
         );
+    if *is_quiz && !mine.is_empty() {
+        let (feedback, color) = match correct_option.as_deref() {
+            Some(answer) if mine.iter().any(|choice| choice == answer) => {
+                (format!("Correct! The answer is {answer}."), t.accent_ink)
+            }
+            Some(answer) => (
+                format!("Not quite. The correct answer is {answer}."),
+                t.danger,
+            ),
+            None => ("Voted".to_owned(), t.text_secondary),
+        };
+        card = card.child(
+            row()
+                .key(format!("poll-quiz-result/{}", msg.id))
+                .role("status")
+                .w_full()
+                .px(10.0)
+                .py(7.0)
+                .radius(8.0)
+                .fill(color.alpha(0.10))
+                .border(1.0, color.alpha(0.30))
+                .child(
+                    text(feedback)
+                        .font(typo::META_STRONG)
+                        .color(color)
+                        .wrap(),
+                ),
+        );
+    }
     for (index, option) in options.iter().enumerate() {
         let count = votes
             .iter()

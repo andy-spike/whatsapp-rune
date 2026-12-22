@@ -667,4 +667,5 @@ pub struct ChatState {
     pub timeline_rows_cache: TimelineRowsCache,
     pub selection: SelectionState,
     pub info_drawer: InfoDrawerPhase,
+    pub pin_banner_index: usize,
 }

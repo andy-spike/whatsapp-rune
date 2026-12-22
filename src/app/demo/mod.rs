@@ -15,7 +15,7 @@ use crate::domain::{
     ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo,
     GroupInfo, GroupParticipant, IncomingCallAlert, LinkPreview, MediaMeta, MediaPreview,
     MediaStatus, Mention, MessageId, MessageItem, MessageKind, OwnProfile, PresenceState,
-    QuotedMessage, Reaction, ReceiptState, StickerSound, TextStatusDuration, ThemePreference,
+    PollOption, PollVote, QuotedMessage, Reaction, ReceiptState, StickerSound, TextStatusDuration, ThemePreference,
     UserId,
 };
 use crate::ui::AppUiState;
@@ -59,6 +59,14 @@ pub const SCENES: &[Scene] = &[
     ("channels", channels),
     ("calls", calls),
     ("incoming-call", incoming_call),
+    ("settings-notifications-dark", settings_notifications_dark),
+    ("settings-notifications-light", settings_notifications_light),
+    ("quiz-voted-dark", quiz_voted_dark),
+    ("quiz-voted-light", quiz_voted_light),
+    ("pinned-messages-dark", pinned_messages_dark),
+    ("pinned-messages-light", pinned_messages_light),
+    ("unsupported-message-dark", unsupported_message_dark),
+    ("unsupported-message-light", unsupported_message_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

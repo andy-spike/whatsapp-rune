@@ -25,6 +25,8 @@ pub(super) fn chat(id: &str, kind: ChatKind, title: &str, preview: &str, ago: i6
         favorite: false,
         locked: false,
         label_ids: Vec::new(),
+        notify_for: Default::default(),
+        pinned_messages: Vec::new(),
     }
 }
 
@@ -57,6 +59,7 @@ pub(super) fn msg(m: Msg) -> MessageItem {
         view_once_opened: false,
         kept: false,
         ephemeral_expiration: 0,
+        ephemeral_start: 0,
         link_preview: None,
     }
 }

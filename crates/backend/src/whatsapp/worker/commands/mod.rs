@@ -13,6 +13,7 @@ impl Worker {
             UiCommand::Connect => self.connect().await,
             UiCommand::RequestPairingCode { phone } => self.request_pairing_code(phone).await,
             UiCommand::CancelPairingCode => {
+                self.pairing_phone = None;
                 if let Some(client) = client {
                     client.cancel_pair_code().await;
                 }

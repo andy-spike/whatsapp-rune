@@ -91,6 +91,8 @@ fn worker_serves_message_loads_and_search_asynchronously() {
             favorite: false,
             locked: false,
             label_ids: Vec::new(),
+            notify_for: Default::default(),
+            pinned_messages: Vec::new(),
         })
         .unwrap();
     store
@@ -114,6 +116,7 @@ fn worker_serves_message_loads_and_search_asynchronously() {
             view_once_opened: false,
             kept: false,
             ephemeral_expiration: 0,
+            ephemeral_start: 0,
             link_preview: None,
         })
         .unwrap();

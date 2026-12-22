@@ -114,6 +114,7 @@ pub fn starred(s: &mut AppUiState) {
         view_once_opened: false,
         kept: false,
         ephemeral_expiration: 0,
+        ephemeral_start: 0,
         link_preview: None,
     };
     s.chat.messages.insert(ChatId::new(ADA), vec![direct]);
@@ -201,4 +202,194 @@ pub fn message_info(s: &mut AppUiState) {
             },
         ];
     }
+}
+
+fn notification_settings_scene(s: &mut AppUiState, dark: bool) {
+    chat_dark(s);
+    s.settings.theme = if dark {
+        ThemePreference::Dark
+    } else {
+        ThemePreference::Light
+    };
+    s.settings.notifications_enabled = true;
+    s.settings.notification_messages = true;
+    s.settings.notification_preview = true;
+    s.settings.notification_reactions = true;
+    s.settings.notification_calls = true;
+    s.settings.notification_channels = true;
+    s.settings.notification_sound = true;
+    s.settings.notifications_paused_until = None;
+    let _ = s.settings_step(SettingsEvent::Open);
+    let _ = s.settings_step(SettingsEvent::SelectTab(crate::ui::state::SettingsTab::General));
+}
+
+pub fn settings_notifications_dark(s: &mut AppUiState) {
+    notification_settings_scene(s, true);
+}
+
+pub fn settings_notifications_light(s: &mut AppUiState) {
+    notification_settings_scene(s, false);
+}
+
+fn poll_message(chat: &ChatId, id: &str, ts: i64) -> MessageItem {
+    MessageItem {
+        id: MessageId::new(id),
+        chat_id: chat.clone(),
+        sender_id: UserId::new(BOB),
+        sender_name: "Bob".into(),
+        outgoing: false,
+        timestamp: ts,
+        kind: MessageKind::Poll {
+            question: "Which release day works best?".into(),
+            options: vec![
+                PollOption {
+                    name: "Tuesday".into(),
+                },
+                PollOption {
+                    name: "Thursday".into(),
+                },
+            ],
+            selectable_count: 1,
+            is_quiz: true,
+            correct_option: Some("Thursday".into()),
+            votes: vec![PollVote {
+                voter_id: UserId::new(BOB),
+                voter_name: Some("Bob".into()),
+                selected: vec!["Thursday".into()],
+                timestamp: ts + 10,
+            }],
+        },
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Read,
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
+        link_preview: None,
+    }
+}
+
+fn quiz_voted_scene(s: &mut AppUiState, dark: bool) {
+    if dark {
+        chat_dark(s);
+    } else {
+        chat_light(s);
+    }
+    s.session.own_user_id = Some(UserId::new(ME));
+    let team = ChatId::new(TEAM);
+    let mut poll = poll_message(&team, "demo_quiz", now_ts() - 5);
+    if let MessageKind::Poll { votes, .. } = &mut poll.kind {
+        votes.push(PollVote {
+            voter_id: UserId::new(ME),
+            voter_name: Some("You".into()),
+            selected: vec!["Thursday".into()],
+            timestamp: now_ts() - 2,
+        });
+    }
+    if let Some(messages) = s.chat.messages.get_mut(&team) {
+        messages.retain(|message| message.id != poll.id);
+        messages.push(poll);
+    }
+    s.chat.timeline = Default::default();
+}
+
+pub fn quiz_voted_dark(s: &mut AppUiState) {
+    quiz_voted_scene(s, true);
+}
+
+pub fn quiz_voted_light(s: &mut AppUiState) {
+    quiz_voted_scene(s, false);
+}
+
+fn pinned_messages_scene(s: &mut AppUiState, dark: bool) {
+    if dark {
+        chat_dark(s);
+    } else {
+        chat_light(s);
+    }
+    let team = ChatId::new(TEAM);
+    let now = now_ts();
+    if let Some(summary) = s.chat_mut(&team) {
+        summary.pinned_messages = vec![
+            crate::domain::ChatPin {
+                message_id: MessageId::new("m1"),
+                pinned_at: now - 120,
+                pinned_until: Some(now + 86_400),
+            },
+            crate::domain::ChatPin {
+                message_id: MessageId::new("m2"),
+                pinned_at: now - 60,
+                pinned_until: Some(now + 604_800),
+            },
+            crate::domain::ChatPin {
+                message_id: MessageId::new("m3"),
+                pinned_at: now - 30,
+                pinned_until: None,
+            },
+        ];
+        summary.sync_legacy_pin();
+    }
+    s.chat.pin_banner_index = 1;
+}
+
+pub fn pinned_messages_dark(s: &mut AppUiState) {
+    pinned_messages_scene(s, true);
+}
+
+pub fn pinned_messages_light(s: &mut AppUiState) {
+    pinned_messages_scene(s, false);
+}
+
+fn unsupported_scene(s: &mut AppUiState, dark: bool) {
+    if dark {
+        chat_dark(s);
+    } else {
+        chat_light(s);
+    }
+    let team = ChatId::new(TEAM);
+    let message = MessageItem {
+        id: MessageId::new("demo_unsupported"),
+        chat_id: team.clone(),
+        sender_id: UserId::new(ADA),
+        sender_name: "Ada".into(),
+        outgoing: false,
+        timestamp: now_ts() - 1,
+        kind: MessageKind::System(
+            "This message isn't supported here. Open it on your phone.".into(),
+        ),
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Read,
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
+        link_preview: None,
+    };
+    if let Some(messages) = s.chat.messages.get_mut(&team) {
+        messages.retain(|existing| existing.id != message.id);
+        messages.push(message);
+    }
+    s.chat.timeline = Default::default();
+}
+
+pub fn unsupported_message_dark(s: &mut AppUiState) {
+    unsupported_scene(s, true);
+}
+
+pub fn unsupported_message_light(s: &mut AppUiState) {
+    unsupported_scene(s, false);
 }

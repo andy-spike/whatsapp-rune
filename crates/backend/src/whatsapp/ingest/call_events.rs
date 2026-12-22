@@ -1,4 +1,5 @@
 use super::*;
+use crate::whatsapp::{notification_policy, notifications};
 
 pub fn incoming_call_event(core: &Core, incoming: &IncomingCall) -> Vec<Signal> {
     let call_id = incoming.action.call_id().trim().to_owned();
@@ -74,18 +75,22 @@ fn ring_incoming_call(core: &Core, incoming: &IncomingCall, call_id: &str) -> Ve
         is_group: meta.is_group,
         received_at: meta.received_at,
     }));
-    if core.settings().notifications_enabled {
-        core.emit(BackendEvent::Notify(NotificationPayload {
-            chat_id: record.chat_target(),
-            message_id: MessageId::new(format!("call-ringing-{call_id}")),
-            title: if meta.is_group {
-                record.peer_name.clone()
-            } else {
-                meta.caller_name.clone()
-            },
-            body: call_notification_body(meta.is_group, meta.is_video, false),
-            avatar_path: meta.caller_avatar.clone(),
-        }));
+    let title = if meta.is_group {
+        record.peer_name.clone()
+    } else {
+        meta.caller_name.clone()
+    };
+    if let Some(payload) = notifications::call_payload(
+        core,
+        &record.chat_target(),
+        title,
+        call_notification_body(meta.is_group, meta.is_video, false),
+        meta.caller_avatar.clone(),
+        notification_policy::NotificationEvent::CallRinging,
+        format!("call-ringing-{call_id}"),
+        now(),
+    ) {
+        core.emit(BackendEvent::Notify(payload));
     }
     super::actions::load_call_logs(core);
     Vec::new()
@@ -228,14 +233,17 @@ pub fn missed_call_event(core: &Core, missed: &MissedCall) -> Vec<Signal> {
         call_id: missed.call_id.clone(),
         reason: "missed".to_owned(),
     });
-    if core.settings().notifications_enabled {
-        core.emit(BackendEvent::Notify(NotificationPayload {
-            chat_id: record.chat_target(),
-            message_id: MessageId::new(format!("call-missed-{}", missed.call_id)),
-            title: record.peer_name.clone(),
-            body: call_notification_body(record.is_group, record.is_video, true),
-            avatar_path: record_avatar_path(core, &record),
-        }));
+    if let Some(payload) = notifications::call_payload(
+        core,
+        &record.chat_target(),
+        record.peer_name.clone(),
+        call_notification_body(record.is_group, record.is_video, true),
+        record_avatar_path(core, &record),
+        notification_policy::NotificationEvent::MissedCall,
+        format!("call-missed-{}", missed.call_id),
+        now(),
+    ) {
+        core.emit(BackendEvent::Notify(payload));
     }
     super::actions::load_call_logs(core);
     Vec::new()

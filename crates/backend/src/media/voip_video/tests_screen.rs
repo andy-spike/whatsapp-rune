@@ -56,6 +56,12 @@ fn child_cpu_ticks(pid: u32) -> Option<u64> {
     Some(utime + stime)
 }
 
+fn video_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    super::VIDEO_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
 #[test]
 fn portal_request_path_sanitizes_sender_and_rejects_bad_tokens() {
     assert_eq!(
@@ -203,6 +209,7 @@ fn screen_pipeline_args_use_raw_i420_to_ffmpeg_without_x264enc() {
 
 #[test]
 fn screen_capture_stop_kills_both_children_closes_fd_and_releases_portal() {
+    let _video_test_lock = video_test_lock();
     let (stream, _) = UnixStream::pair().expect("pair");
     let raw_fd = stream.as_raw_fd();
     let original_link = std::fs::read_link(format!("/proc/self/fd/{raw_fd}")).ok();
@@ -237,6 +244,7 @@ fn screen_capture_stop_kills_both_children_closes_fd_and_releases_portal() {
 
 #[test]
 fn screen_capture_drop_kills_children_and_releases_portal() {
+    let _video_test_lock = video_test_lock();
     let (outbound, preview) = queue_pair();
     let cleanup = Arc::new(AtomicBool::new(false));
     let capture = ScreenCapture::spawn_test(
@@ -254,6 +262,7 @@ fn screen_capture_drop_kills_children_and_releases_portal() {
 
 #[test]
 fn screen_capture_failure_sends_notice_and_releases_on_drop() {
+    let _video_test_lock = video_test_lock();
     let (outbound, preview) = queue_pair();
     let (notice_tx, notice_rx) = async_channel::bounded::<VoipVideoError>(4);
     let cleanup = Arc::new(AtomicBool::new(false));
@@ -274,6 +283,7 @@ fn screen_capture_failure_sends_notice_and_releases_on_drop() {
 
 #[test]
 fn portal_session_closed_stops_capture_and_sends_notice() {
+    let _video_test_lock = video_test_lock();
     let (outbound, preview) = queue_pair();
     let outbound_done = outbound.clone();
     let (notice_tx, notice_rx) = async_channel::bounded::<VoipVideoError>(4);
@@ -311,6 +321,10 @@ fn portal_session_closed_stops_capture_and_sends_notice() {
     portal_closed.store(true, Ordering::SeqCst);
     let error = notice_rx.recv_blocking().expect("closed notice");
     assert_eq!(error.message(), "Screen sharing ended.");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !capture.child_exited() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert!(capture.child_exited());
     drop(capture);
     assert!(cleanup.load(Ordering::SeqCst));
@@ -318,6 +332,7 @@ fn portal_session_closed_stops_capture_and_sends_notice() {
 
 #[test]
 fn screen_pipeline_videotestsrc_runs_end_to_end_and_measures_cpu() {
+    let _video_test_lock = video_test_lock();
     let (outbound, preview) = queue_pair();
     let collected: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
     let collected_thread = collected.clone();
@@ -387,33 +402,6 @@ fn screen_pipeline_videotestsrc_runs_end_to_end_and_measures_cpu() {
         cpu_secs,
         cpu_percent
     );
-}
-
-pub(crate) fn test_ffmpeg_io() -> FfmpegVideoIo {
-    let local_slot = LatestFrameSlot::new();
-    let peer_slot = LatestFrameSlot::new();
-    let keyframe_requester: KeyframeRequesterSlot = Arc::new(Mutex::new(None));
-    let (peer_decoder, peer_sender) = DecoderSession::spawn_peer(
-        PEER_VIDEO_WIDTH,
-        PEER_VIDEO_HEIGHT,
-        peer_slot.clone(),
-        keyframe_requester.clone(),
-    )
-    .expect("test peer decoder");
-    let (out_tx, out_rx) = whatsapp_rust::async_channel::bounded::<Vec<u8>>(4);
-    FfmpegVideoIo {
-        capture_gate: Mutex::new(()),
-        local: Mutex::new(None),
-        source: Mutex::new(VoipVideoSource::new(out_rx)),
-        out_tx: Mutex::new(Some(out_tx)),
-        peer_decoder,
-        sink: VoipVideoSink::new(peer_sender),
-        failures: None,
-        keyframe_requester,
-        stopped: std::sync::atomic::AtomicBool::new(false),
-        local_slot,
-        peer_slot,
-    }
 }
 
 fn decode_one_frame(au: &[u8]) -> usize {

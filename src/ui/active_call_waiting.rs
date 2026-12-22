@@ -6,7 +6,7 @@ use crate::domain::{ActiveCallParticipant, ActiveCallState, CallLocalVideoState,
 use crate::theme::WhatsAppTheme;
 use crate::ui::active_call::active_call_participant_name;
 use crate::ui::active_call_view::{call_avatar, expanded_header, fullscreen_header};
-use crate::ui::state::{AppUiState, CallViewMode};
+use crate::ui::state::{AppUiState, CallEvent, CallViewMode};
 use crate::ui::typo;
 use crate::ui::widgets::{Toggle, setting_row};
 
@@ -86,6 +86,7 @@ pub(super) fn waiting_room_section(s: &AppUiState, t: &WhatsAppTheme, call: &Act
             muted: CallMuteState::Unknown,
             hand_raised: false,
             connected: true,
+            call_jid: Some(user.user_id.as_str().to_owned()),
         });
         section = section.child(
             row()
@@ -236,9 +237,11 @@ pub(super) fn waiting_overlay(
 
 
 pub(super) fn sharing_banner(t: &WhatsAppTheme, call: &ActiveCallState) -> Option<El> {
-    if !matches!(call.local_video_state, CallLocalVideoState::Screen) {
-        return None;
-    }
+    let (message, action) = match call.local_video_state {
+        CallLocalVideoState::Screen => ("You're sharing your screen", "Stop sharing"),
+        CallLocalVideoState::StartingScreen { .. } => ("Starting screen share…", "Cancel"),
+        _ => return None,
+    };
     Some(
         row()
             .key("call-sharing-banner")
@@ -250,7 +253,7 @@ pub(super) fn sharing_banner(t: &WhatsAppTheme, call: &ActiveCallState) -> Optio
             .fill(t.accent.alpha(0.18))
             .border(1.0, t.accent.alpha(0.35))
             .child(
-                text("You're sharing your screen")
+                text(message)
                     .key("call-sharing-banner-text")
                     .font(typo::CAPTION_STRONG)
                     .color(t.text)
@@ -260,9 +263,11 @@ pub(super) fn sharing_banner(t: &WhatsAppTheme, call: &ActiveCallState) -> Optio
                     .truncate(),
             )
             .child(
-                Button::new("Stop sharing")
+                Button::new(action)
                     .variant(ButtonVariant::Outline)
-                    .on_press(|s: &mut AppUiState| s.dispatch(UiCommand::StopCallScreenShare))
+                    .on_press(|s: &mut AppUiState| {
+                        s.calls_step(CallEvent::StopScreenShare);
+                    })
                     .build(&t.kit)
                     .key("call-sharing-stop"),
             ),

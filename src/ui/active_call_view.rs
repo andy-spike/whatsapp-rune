@@ -26,13 +26,13 @@ static RESTORE_CALL_ICON: Icon = Icon {
     body: r#"<path d="M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-static PARTICIPANT_MUTED_ICON: Icon = Icon {
+pub(super) static PARTICIPANT_MUTED_ICON: Icon = Icon {
     name: "wa-call-participant-muted",
     view: 16.0,
     body: r#"<path d="M5.5 2.8a1.6 1.6 0 0 1 3.2 0v3.4M5.5 5.2v1.3a2.9 2.9 0 0 0 4.6 2.4M3.2 3.2l9.6 9.6M3.8 7.6a4.6 4.6 0 0 0 1.6 3.5M8 12.1v1.8M5.8 13.9h4.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
 };
 
-static RAISED_HAND_ICON: Icon = Icon {
+pub(super) static RAISED_HAND_ICON: Icon = Icon {
     name: "wa-call-raised-hand",
     view: 16.0,
     body: r#"<path d="M5.2 8.4V3.6a1 1 0 0 1 2 0v3.2V2.4a1 1 0 0 1 2 0v4.2V3.2a1 1 0 0 1 2 0v5.6l1.1-1.4a1 1 0 0 1 1.6 1.2l-1.8 4.1a3.4 3.4 0 0 1-3.1 2h-1.2a3.2 3.2 0 0 1-2.6-1.4L3 9.6a1 1 0 0 1 1.6-1.2l1.6 2.1" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
@@ -178,13 +178,16 @@ fn react_hand_buttons(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState)
         return Vec::new();
     }
     let mut buttons = Vec::new();
-    let react = Button::new("React")
-        .variant(if s.calls.reaction_picker.is_open() {
-            ButtonVariant::Contrast
+    let picker_open = s.calls.reaction_picker.is_open();
+    let react = IconButton::new(&REACT_CALL_ICON)
+        .variant(if picker_open {
+            IconButtonVariant::Submit
         } else {
-            ButtonVariant::Ghost
+            IconButtonVariant::GhostMuted
         })
-        .icon(&REACT_CALL_ICON)
+        .pressed(picker_open)
+        .label("React")
+        .help("React")
         .on_press(|s: &mut AppUiState| s.toggle_call_reaction_picker())
         .build(&t.kit)
         .key("call-react");
@@ -194,13 +197,15 @@ fn react_hand_buttons(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState)
     } else {
         "Raise hand"
     };
-    let hand = Button::new(hand_label)
+    let hand = IconButton::new(&RAISED_HAND_ICON)
         .variant(if call.hand_raised {
-            ButtonVariant::Contrast
+            IconButtonVariant::Submit
         } else {
-            ButtonVariant::Ghost
+            IconButtonVariant::GhostMuted
         })
-        .icon(&RAISED_HAND_ICON)
+        .pressed(call.hand_raised)
+        .label(hand_label)
+        .help(hand_label)
         .on_press(|s: &mut AppUiState| s.toggle_call_hand())
         .build(&t.kit)
         .key("call-hand-toggle");
@@ -215,7 +220,7 @@ fn screen_share_button(t: &WhatsAppTheme, call: &ActiveCallState) -> Option<El> 
     let (label, active, disabled, press) = match call.local_video_state {
         CallLocalVideoState::Screen => ("Stop sharing", true, false, Some(false)),
         CallLocalVideoState::StartingScreen { .. } => {
-            ("Starting screen share", true, true, None)
+            ("Cancel screen sharing", true, false, Some(false))
         }
         CallLocalVideoState::StoppingScreen { .. } => {
             ("Stopping screen share", false, true, None)

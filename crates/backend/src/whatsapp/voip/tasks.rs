@@ -358,6 +358,19 @@ pub(super) fn install_active(
     state.video = video_state.to_domain();
     if let Some(io) = video_io.as_deref() {
         attach_keyframe_requester(&handle, io);
+        io.update_peer_participants(
+            state
+                .participants
+                .iter()
+                .filter_map(|participant| participant.call_jid.clone())
+                .collect(),
+        );
+        io.set_screen_sharer(
+            state
+                .remote_screen_share
+                .as_ref()
+                .and_then(|sharer| sharer.call_jid.clone()),
+        );
     }
     let events = handle.take_events();
     let pump_handle = handle.clone();
@@ -480,6 +493,10 @@ pub(super) async fn apply_call_event(
         CallEvent::GroupUpdated(update) => {
             let group = handle.group_state();
             let mapped = map_participants(core, &update);
+            let participant_jids: Vec<String> = mapped
+                .iter()
+                .filter_map(|participant| participant.call_jid.clone())
+                .collect();
             let state = update_active_state(inner, seq, move |state| {
                 let participants = merge_participants(
                     core,
@@ -494,6 +511,9 @@ pub(super) async fn apply_call_event(
                     true
                 }
             });
+            if let Some(io) = active_video_io(inner, seq) {
+                io.update_peer_participants(participant_jids);
+            }
             if let Some(state) = state {
                 core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
             }
@@ -507,7 +527,11 @@ pub(super) async fn apply_call_event(
                 if started {
                     let user_id = canonical_user(core, &participant);
                     let name = participant_name(core, &user_id);
-                    let sharer = crate::domain::CallScreenSharer { user_id, name };
+                    let sharer = crate::domain::CallScreenSharer {
+                        user_id,
+                        name,
+                        call_jid: Some(participant.to_string()),
+                    };
                     if state.remote_screen_share.as_ref() == Some(&sharer) {
                         false
                     } else {
@@ -526,6 +550,20 @@ pub(super) async fn apply_call_event(
                     }
                 }
             });
+            let current_sharer = {
+                let guard = lock_voip(inner);
+                match &guard.slot {
+                    CallSlot::Active(active) if active.seq == seq => active
+                        .state
+                        .remote_screen_share
+                        .as_ref()
+                        .and_then(|sharer| sharer.call_jid.clone()),
+                    _ => None,
+                }
+            };
+            if let Some(io) = active_video_io(inner, seq) {
+                io.set_screen_sharer(current_sharer);
+            }
             if let Some(state) = state {
                 core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
             }
@@ -606,6 +644,14 @@ pub(super) async fn apply_call_event(
         | CallEvent::AudioReceptionStalled { .. }
         | CallEvent::Closed(_) => {}
         _ => {}
+    }
+}
+
+fn active_video_io(inner: &Arc<Mutex<VoipInner>>, seq: u64) -> Option<Arc<dyn VoipVideoIo>> {
+    let guard = lock_voip(inner);
+    match &guard.slot {
+        CallSlot::Active(active) if active.seq == seq => active.video.io.clone(),
+        _ => None,
     }
 }
 

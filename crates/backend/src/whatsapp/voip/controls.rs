@@ -46,6 +46,7 @@ pub(super) fn map_participants(
                 muted: CallMuteState::Unknown,
                 hand_raised: false,
                 connected: participant.is_connected(),
+                call_jid: Some(participant.jid.to_non_ad_string()),
             }
         })
         .collect()

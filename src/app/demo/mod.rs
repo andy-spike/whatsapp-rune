@@ -1,6 +1,7 @@
 mod builders;
 mod channels_calls;
 mod communities;
+mod group_calls;
 mod interactive;
 mod interactive_states;
 mod scenes;
@@ -10,6 +11,7 @@ mod workspace;
 use builders::*;
 use channels_calls::*;
 use communities::*;
+use group_calls::*;
 use interactive::*;
 use interactive_states::*;
 use scenes::*;
@@ -188,6 +190,12 @@ pub const SCENES: &[Scene] = &[
     ("call-sharing-screen-compact-light", call_sharing_screen_compact_light),
     ("call-receiving-screen-dark", call_receiving_screen_dark),
     ("call-receiving-screen-light", call_receiving_screen_light),
+    ("group-grid-2-dark", group_grid_2_dark),
+    ("group-grid-2-light", group_grid_2_light),
+    ("group-grid-4-dark", group_grid_4_dark),
+    ("group-grid-4-light", group_grid_4_light),
+    ("group-screen-share-dark", group_screen_share_dark),
+    ("group-screen-share-light", group_screen_share_light),
     ("settings-media", settings_media),
     ("location-dialog", location_dialog),
     ("location-dialog-light", location_dialog_light),

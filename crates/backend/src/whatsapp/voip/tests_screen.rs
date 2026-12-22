@@ -228,6 +228,9 @@ impl VoipVideoIo for FakeScreenIo {
 
 #[test]
 fn active_video_hangup_stops_screen_capture_and_releases_portal() {
+    let _video_test_lock = crate::media::voip_video::VIDEO_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let cleanup = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (stream, _) = std::os::unix::net::UnixStream::pair().expect("pair");
@@ -366,7 +369,7 @@ fn stop_during_start_cancels_portal_and_returns_to_previous_state() {
 
 #[test]
 fn late_start_screen_after_io_stop_errors_and_drops_lease() {
-    let io = crate::media::voip_video::tests_screen::test_ffmpeg_io();
+    let io = crate::media::voip_video::local::FfmpegVideoIo::test_io();
     io.stop();
     let cleanup = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (stream, _) = std::os::unix::net::UnixStream::pair().expect("pair");

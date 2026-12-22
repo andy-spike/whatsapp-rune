@@ -53,6 +53,8 @@ pub struct ActiveCallParticipant {
     #[serde(default)]
     pub hand_raised: bool,
     pub connected: bool,
+    #[serde(default)]
+    pub call_jid: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +143,8 @@ impl CallLocalVideoState {
 pub struct CallScreenSharer {
     pub user_id: UserId,
     pub name: String,
+    #[serde(default)]
+    pub call_jid: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

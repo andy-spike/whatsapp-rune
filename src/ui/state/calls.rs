@@ -26,6 +26,13 @@ impl CallFilter {
     }
 }
 
+#[derive(Clone)]
+pub struct CallVideoTile {
+    pub key: String,
+    pub sender: String,
+    pub image: Image,
+}
+
 #[derive(Default)]
 pub enum CallSelection {
     #[default]
@@ -242,6 +249,7 @@ pub struct CallsState {
     pub cameras: CallCamerasPhase,
     pub video_remote: Option<Image>,
     pub video_local: Option<Image>,
+    pub video_tiles: HashMap<String, CallVideoTile>,
     pub dismissed_video_prompt: u64,
     pub reaction_picker: CallReactionPickerPhase,
     pub reactions: Vec<CallReactionFloat>,
@@ -264,6 +272,7 @@ impl Default for CallsState {
             cameras: CallCamerasPhase::default(),
             video_remote: None,
             video_local: None,
+            video_tiles: HashMap::new(),
             dismissed_video_prompt: 0,
             reaction_picker: CallReactionPickerPhase::Closed,
             reactions: Vec::new(),
@@ -370,6 +379,7 @@ impl CallsState {
                         if !same_call {
                             self.video_remote = None;
                             self.video_local = None;
+                            self.video_tiles.clear();
                             self.dismissed_video_prompt = 0;
                             self.reaction_picker = CallReactionPickerPhase::Closed;
                             self.reactions.clear();
@@ -405,6 +415,7 @@ impl CallsState {
                         self.active = ActiveCallPhase::Idle;
                         self.video_remote = None;
                         self.video_local = None;
+                        self.video_tiles.clear();
                         self.dismissed_video_prompt = 0;
                         self.reaction_picker = CallReactionPickerPhase::Closed;
                         self.reactions.clear();

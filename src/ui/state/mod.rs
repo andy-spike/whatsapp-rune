@@ -75,8 +75,8 @@ pub use audio::{
 pub use call::link_dialog::{CallLinkDialogPhase, CallLinkDialogState, CallLinkFlow, CallLinkPreviewView};
 pub use call::reactions::{CallReactionFloat, CallReactionPickerPhase};
 pub use calls::{
-    ActiveCallPhase, CallCamerasPhase, CallEvent, CallFilter, CallSelection, CallViewMode,
-    CallsState, IncomingCallPhase, MissedCallsBadge,
+    ActiveCallPhase, CallCamerasPhase, CallEvent, CallFilter, CallSelection, CallVideoTile,
+    CallViewMode, CallsState, IncomingCallPhase, MissedCallsBadge,
 };
 pub use channels::{
     ChannelAdminsDialogState, ChannelEditPostDialogState, ChannelEditorDialogState,

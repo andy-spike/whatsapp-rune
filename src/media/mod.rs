@@ -5,6 +5,8 @@ pub mod rune_backed;
 pub use whatsapp_rune_backend::media::core;
 pub use whatsapp_rune_backend::media::{
     DecodedAnimation, DecodedFrame, DecodedMedia, DecodedVideo, FfmpegVoipVideo, GIF_DEFAULT_DELAY_MS,
+    GROUP_MAX_DECODERS, GROUP_PEER_HEIGHT, GROUP_PEER_WIDTH, GROUP_PEER_STALE, GroupPeerVideo,
+    PeerVideoSlotSnapshot,
     GIF_MAX_DELAY_MS, GIF_MAX_DIM, GIF_MAX_FRAMES, GIF_MIN_DELAY_MS, LatestFrameSlot, MediaError,
     OutgoingMediaKind, Result, StickerCatalog, VIDEO_POSTER_DIR, VIDEO_PREVIEW_FPS,
     VIDEO_PREVIEW_MAX_DIM, VIDEO_PREVIEW_MAX_FPS, VIDEO_PREVIEW_MAX_FRAMES, VIDEO_PREVIEW_MAX_SECS,

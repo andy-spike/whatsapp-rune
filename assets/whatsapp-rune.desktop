@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Version=1.5
-Name=WhatsApp
+Name=WhatsApp Rune
 GenericName=Instant Messenger
 Comment=Native desktop WhatsApp client built with Rune
 Exec=whatsapp-rune

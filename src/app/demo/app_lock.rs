@@ -73,6 +73,30 @@ fn call_scene(s: &mut AppUiState, dark: bool) {
     };
 }
 
+fn incoming_scene(s: &mut AppUiState, dark: bool) {
+    call_scene(s, dark);
+    s.calls.active = crate::ui::state::ActiveCallPhase::default();
+    s.calls.incoming =
+        crate::ui::state::IncomingCallPhase::Ringing(crate::domain::IncomingCallAlert {
+            call_id: "fixture-ringing".into(),
+            caller: UserId::new(super::ADA),
+            caller_name: "Ada Lovelace".into(),
+            caller_avatar: None,
+            group_jid: None,
+            is_video: true,
+            is_group: false,
+            received_at: crate::ui::format::now_ts(),
+        });
+}
+
+pub fn app_lock_incoming_dark(s: &mut AppUiState) {
+    incoming_scene(s, true);
+}
+
+pub fn app_lock_incoming_light(s: &mut AppUiState) {
+    incoming_scene(s, false);
+}
+
 pub fn app_lock_call_dark(s: &mut AppUiState) {
     call_scene(s, true);
 }

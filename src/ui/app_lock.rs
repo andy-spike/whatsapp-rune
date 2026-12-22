@@ -3,7 +3,8 @@ use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Tex
 
 use crate::bridge::UiCommand;
 use crate::theme::WhatsAppTheme;
-use crate::ui::active_call::HANGUP_ICON;
+use crate::ui::active_call::{HANGUP_ICON, VOICE_CALL_ICON};
+use crate::ui::format::format_duration;
 use crate::ui::state::{
     AppLockSetupAction, AppLockSetupPhase, AppLockState, AppUiState, CallEvent,
 };
@@ -282,6 +283,49 @@ fn forgot_confirm_panel(t: &WhatsAppTheme) -> El {
 
 fn lock_call_card(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let k = &t.kit;
+    if s.calls.incoming.alert().is_some() {
+        return col()
+            .key("app-lock-incoming-call")
+            .w(380.0)
+            .gap(12.0)
+            .padding(16.0)
+            .radius(14.0)
+            .fill(t.sidebar)
+            .border(1.0, t.separator)
+            .child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(icon(&VOICE_CALL_ICON, 18.0).color(t.accent))
+                    .child(
+                        text("Incoming call")
+                            .font(typo::BODY_STRONG)
+                            .color(t.text),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .justify_center()
+                    .child(
+                        Button::new("Decline")
+                            .variant(ButtonVariant::Danger)
+                            .on_press(|s: &mut AppUiState| s.decline_incoming_call())
+                            .build(k)
+                            .key("app-lock-decline-call"),
+                    )
+                    .child(
+                        Button::new("Answer")
+                            .variant(ButtonVariant::Submit)
+                            .on_press(|s: &mut AppUiState| {
+                                s.calls_step(CallEvent::AcceptIncoming);
+                            })
+                            .build(k)
+                            .key("app-lock-answer-call"),
+                    ),
+            );
+    }
     let Some(call) = s.calls.active.call() else {
         return el();
     };
@@ -322,7 +366,27 @@ fn lock_call_card(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .padding(16.0)
         .radius(14.0)
         .fill(t.sidebar)
-        .border(1.0, t.separator);
+        .border(1.0, t.separator)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(icon(&VOICE_CALL_ICON, 18.0).color(t.accent))
+                .child(
+                    text("Call in progress")
+                        .font(typo::BODY_STRONG)
+                        .color(t.text)
+                        .grow(1.0),
+                )
+                .child(
+                    text(format_duration(
+                        s.calls.active.elapsed_secs().min(u32::MAX as u64) as u32,
+                    ))
+                    .font(typo::CAPTION)
+                    .color(t.text_secondary),
+                ),
+        );
     if call.local_video_state.is_sharing_screen() {
         card = card.child(
             row()

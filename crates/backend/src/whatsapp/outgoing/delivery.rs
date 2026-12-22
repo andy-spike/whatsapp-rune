@@ -5,6 +5,7 @@ pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Del
     let chat = core.resolve_merged(&chat);
     let phase = DeliveryPhase::Queued;
     if core.checked(core.store.get_message(&chat, &id)) == Some(None) {
+        core.finish_interactive_response(&id, false);
         let (_, effects) = step_delivery(phase, DeliveryEvent::MessageMissing);
         apply_delivery_effects(&core, &chat, &id, effects);
         return;
@@ -15,6 +16,7 @@ pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Del
         .map_or(0, |summary| summary.ephemeral_expiration);
     let result = send(client.as_deref(), &chat, &id, message, ephemeral_expiration).await;
     let chat = core.resolve_merged(&chat);
+    core.finish_interactive_response(&id, result.is_ok());
     let event = match result {
         Ok(()) => DeliveryEvent::SendSucceeded,
         Err(error) => DeliveryEvent::SendFailed { error },

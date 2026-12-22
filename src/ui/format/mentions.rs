@@ -78,6 +78,15 @@ pub fn label_mentions(input: &str, mentions: &[MentionLabel]) -> String {
     )
 }
 
+pub fn command_query(text: &str, caret: usize) -> Option<(usize, &str)> {
+    let before = text.get(..caret)?;
+    let rest = before.strip_prefix('/')?;
+    if rest.chars().any(char::is_whitespace) || rest.chars().count() > 32 {
+        return None;
+    }
+    Some((0, rest))
+}
+
 pub fn mention_query(text: &str, caret: usize) -> Option<(usize, &str)> {
     let before = text.get(..caret)?;
     let at = before.rfind('@')?;

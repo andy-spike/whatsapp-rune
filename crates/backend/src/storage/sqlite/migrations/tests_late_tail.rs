@@ -458,3 +458,61 @@ fn migrate_v28_to_v29_adds_chat_extras_partial_index() {
     drop(reopened);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn migrate_v30_to_v31_creates_quick_replies_table_with_roundtrip() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-b-v31-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        store
+            .conn()
+            .execute_batch(
+                "DROP TABLE quick_replies;
+                 PRAGMA user_version = 23;",
+            )
+            .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    let version: u32 = reopened
+        .conn()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let table: bool = reopened
+        .conn()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master
+             WHERE type = 'table' AND name = 'quick_replies')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(table);
+    let reply = QuickReply {
+        id: "1700000000".into(),
+        shortcut: "greet".into(),
+        message: "Hi there! How can we help?".into(),
+        keywords: vec!["hello".into(), "hi".into()],
+        count: 4,
+    };
+    reopened.upsert_quick_reply(&reply).unwrap();
+    assert_eq!(reopened.list_quick_replies().unwrap(), vec![reply.clone()]);
+    let second = QuickReply {
+        id: "1700000001".into(),
+        shortcut: "hours".into(),
+        message: "We're open 9 to 5".into(),
+        keywords: Vec::new(),
+        count: 0,
+    };
+    reopened.upsert_quick_reply(&second).unwrap();
+    let listed = reopened.list_quick_replies().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].shortcut, "greet");
+    assert_eq!(listed[1].id, "1700000001");
+    reopened.delete_quick_reply("1700000000").unwrap();
+    assert_eq!(reopened.list_quick_replies().unwrap(), vec![second]);
+    drop(reopened);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

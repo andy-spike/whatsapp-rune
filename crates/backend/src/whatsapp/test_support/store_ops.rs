@@ -432,3 +432,19 @@ impl MemStore {
         Ok(count)
     }
 }
+
+impl MemStore {
+    pub(crate) fn quick_reply_list(&self) -> Result<Vec<QuickReply>> {
+        Ok(self.data().quick_replies.values().cloned().collect())
+    }
+    pub(crate) fn quick_reply_upsert(&self, reply: &QuickReply) -> Result<()> {
+        self.data()
+            .quick_replies
+            .insert(reply.id.clone(), reply.clone());
+        Ok(())
+    }
+    pub(crate) fn quick_reply_delete(&self, id: &str) -> Result<()> {
+        self.data().quick_replies.remove(id);
+        Ok(())
+    }
+}

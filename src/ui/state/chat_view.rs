@@ -440,6 +440,11 @@ impl AppUiState {
         self.composer.create_poll_dialog.close();
         self.composer.create_event_dialog.close();
         self.composer.create_contact_dialog.close();
+        self.interactive_step(InteractiveEvent::Close);
+        self.quick_replies_step(QuickReplyEvent::SyncPicker {
+            query: None,
+            count: 0,
+        });
         self.composer.composer_picker_tab = ComposerPickerTab::Emoji;
         self.composer.composer_mentions.clear();
         self.composer.mention_index = 0;
@@ -619,9 +624,9 @@ impl AppUiState {
                     chat: chat_id.clone(),
                 });
             } else {
-                self.dispatch(UiCommand::FetchContactInfo {
-                    user: UserId::new(chat_id.as_str()),
-                });
+                let user = UserId::new(chat_id.as_str());
+                self.dispatch(UiCommand::FetchContactInfo { user: user.clone() });
+                self.dispatch(UiCommand::FetchBusinessProfile { user });
             }
             self.request_gallery_preview(&chat_id);
         }

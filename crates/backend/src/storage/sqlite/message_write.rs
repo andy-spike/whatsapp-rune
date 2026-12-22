@@ -285,6 +285,9 @@ pub(super) fn apply_body_edit(kind: &mut MessageKind, body: &str) -> bool {
         | MessageKind::GroupInvite { .. }
         | MessageKind::System(_)
         | MessageKind::Unavailable
-        | MessageKind::Call { .. } => false,
+        | MessageKind::Call { .. }
+        | MessageKind::Interactive { .. }
+        | MessageKind::Product(_)
+        | MessageKind::Order(_) => false,
     }
 }

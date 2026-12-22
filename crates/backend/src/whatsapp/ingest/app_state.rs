@@ -95,6 +95,48 @@ pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
                 core.refresh_all_chats();
             }
         }
+        Event::QuickReplyUpdate(update) => {
+            let action = &update.action;
+            if action.deleted.unwrap_or(false) {
+                if core
+                    .checked(core.store.delete_quick_reply(&update.id))
+                    .is_some()
+                {
+                    core.emit_quick_replies();
+                }
+            } else {
+                let shortcut = action
+                    .shortcut
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|shortcut| !shortcut.is_empty());
+                let message = action
+                    .message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|message| !message.is_empty());
+                if let (Some(shortcut), Some(message)) = (shortcut, message) {
+                    let replies = core.quick_replies();
+                    let previous = replies.iter().find(|reply| reply.id == update.id);
+                    let reply = crate::domain::QuickReply {
+                        id: update.id.clone(),
+                        shortcut: shortcut.to_owned(),
+                        message: message.to_owned(),
+                        keywords: action.keywords.clone(),
+                        count: action
+                            .count
+                            .or_else(|| previous.map(|reply| reply.count))
+                            .unwrap_or(0),
+                    };
+                    if core
+                        .checked(core.store.upsert_quick_reply(&reply))
+                        .is_some()
+                    {
+                        core.emit_quick_replies();
+                    }
+                }
+            }
+        }
         Event::LabelEditUpdate(update) => {
             let action = &update.action;
             let deleted = action.deleted.unwrap_or(false);

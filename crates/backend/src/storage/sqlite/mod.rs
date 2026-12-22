@@ -13,6 +13,7 @@ mod messages;
 mod migrations;
 mod mutations;
 mod pending_files;
+mod quick_replies;
 mod receipts;
 mod schema;
 mod search;

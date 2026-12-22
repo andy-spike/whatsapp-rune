@@ -237,6 +237,14 @@ CREATE TABLE pending_file_deletes (
     path      TEXT PRIMARY KEY NOT NULL,
     queued_at INTEGER NOT NULL
 );
+
+CREATE TABLE quick_replies (
+    id            TEXT PRIMARY KEY NOT NULL,
+    shortcut      TEXT NOT NULL,
+    message       TEXT NOT NULL,
+    keywords_json TEXT NOT NULL DEFAULT '[]',
+    count         INTEGER NOT NULL DEFAULT 0
+);
 ";
 
 pub(super) const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \

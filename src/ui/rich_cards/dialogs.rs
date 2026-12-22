@@ -229,4 +229,5 @@ pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     poll_dialog_overlay(s, t, layer);
     event_dialog_overlay(s, t, layer);
     contact_dialog_overlay(s, t, layer);
+    super::interactive_dialogs::interactive_overlays(s, t, layer);
 }

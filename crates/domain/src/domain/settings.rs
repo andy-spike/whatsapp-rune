@@ -345,6 +345,18 @@ impl AppSettings {
             MessageKind::Video { .. } => self.auto_download_videos,
             MessageKind::Document { .. } => self.auto_download_documents,
             MessageKind::Sticker { .. } => true,
+            MessageKind::Interactive { .. } | MessageKind::Product(_) => {
+                kind.media().is_some_and(|media| {
+                    let mime = media.mime_type.as_str();
+                    if mime.starts_with("image/") {
+                        self.auto_download_photos
+                    } else if mime.starts_with("video/") {
+                        self.auto_download_videos
+                    } else {
+                        self.auto_download_documents
+                    }
+                })
+            }
             _ => false,
         }
     }

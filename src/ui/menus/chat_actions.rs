@@ -39,6 +39,9 @@ pub fn message_text(msg: &MessageItem) -> Option<String> {
         MessageKind::Image { caption, .. }
         | MessageKind::Video { caption, .. }
         | MessageKind::Document { caption, .. } => caption.clone(),
+        MessageKind::Interactive { .. } | MessageKind::Product(_) | MessageKind::Order(_) => {
+            msg.kind.copy_text()
+        }
         _ => None,
     }
     .filter(|t| !t.is_empty())

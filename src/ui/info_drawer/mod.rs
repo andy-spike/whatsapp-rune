@@ -28,6 +28,7 @@ use crate::ui::widgets::{
 };
 
 mod actions;
+mod business;
 mod media;
 mod overlays;
 mod participants;
@@ -173,6 +174,10 @@ pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option
                 )
         });
         body = body.child(about_el);
+    }
+
+    if !is_group && let Some(business) = business::business_profile(s, t, chat_id) {
+        body = body.child(business);
     }
 
     if let Some(media) = shared_media(s, t, chat_id, width) {

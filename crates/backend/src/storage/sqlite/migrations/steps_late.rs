@@ -522,3 +522,16 @@ pub(super) fn migrate_v29_to_v30_status_viewers(tx: &Transaction<'_>) -> Result<
     )?;
     Ok(())
 }
+
+pub(super) fn migrate_v30_to_v31_quick_replies(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS quick_replies (
+             id            TEXT PRIMARY KEY NOT NULL,
+             shortcut      TEXT NOT NULL,
+             message       TEXT NOT NULL,
+             keywords_json TEXT NOT NULL DEFAULT '[]',
+             count         INTEGER NOT NULL DEFAULT 0
+         );",
+    )?;
+    Ok(())
+}

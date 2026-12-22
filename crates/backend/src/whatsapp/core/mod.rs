@@ -226,6 +226,7 @@ pub struct Core {
     channel_posts: Mutex<HashMap<ChatId, Vec<ChannelPost>>>,
     incoming_calls: Mutex<HashMap<String, IncomingCall>>,
     expiry_wake: tokio::sync::Notify,
+    interactive_guard: Mutex<InteractiveGuard>,
 }
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -280,6 +281,7 @@ impl Core {
             channel_posts: Mutex::default(),
             incoming_calls: Mutex::default(),
             expiry_wake: tokio::sync::Notify::new(),
+            interactive_guard: Mutex::default(),
         }
     }
 
@@ -331,6 +333,7 @@ impl Core {
         lock(&self.channels).clear();
         lock(&self.channel_posts).clear();
         lock(&self.incoming_calls).clear();
+        lock(&self.interactive_guard).clear();
         self.reset_linking();
     }
 }
@@ -354,10 +357,13 @@ pub fn set_last(chat: &mut ChatSummary, message: &MessageItem) {
 }
 mod assets;
 mod chats;
+mod interactive_guard;
 mod linking;
 mod messages;
 mod paths;
+mod quick_replies;
 
+pub use self::interactive_guard::*;
 pub use self::linking::*;
 pub use self::paths::jid_of;
 

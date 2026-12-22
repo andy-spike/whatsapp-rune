@@ -1,12 +1,13 @@
 use crate::domain::{
-    AccountNotices, ActiveCallState, AppSettings, AuthPrompt, CallRecord, ChannelAdminInfo,
-    ChannelFollower, ChannelInvitePreview, ChannelPost, ChannelSummary, ChatFilter, ChatId,
-    ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState,
-    ContactInfo, GroupInfo, GroupInvitePreview, GroupJoinRequest, GroupParticipant,
-    IncomingCallAlert, MediaMeta, MessageCursor, MessageId, MessageItem, MessageReceiptEntry,
-    NotificationPayload, OwnProfile, PresenceState, PrivacySettings, ReceiptState,
-    ReportedGroupMessageEntry, SearchHit, StatusAudienceSync, StatusAuthorGroup, StatusViewerEntry, StickerEntry,
-    UserId, UsernameLookupOutcome,
+    AccountNotices, ActiveCallState, AppSettings, AuthPrompt, BusinessProfile, CallRecord,
+    ChannelAdminInfo, ChannelFollower, ChannelInvitePreview, ChannelPost, ChannelSummary,
+    ChatFilter, ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary,
+    ConnectionState, ContactInfo, GroupInfo, GroupInvitePreview, GroupJoinRequest,
+    GroupParticipant, IncomingCallAlert, MediaMeta, MessageCursor, MessageId, MessageItem,
+    MessageReceiptEntry, NotificationPayload, OrderDetails, OwnProfile, PresenceState,
+    PrivacySettings, QuickReply, ReceiptState, ReportedGroupMessageEntry, SearchHit,
+    StatusAudienceSync, StatusAuthorGroup, StatusViewerEntry, StickerEntry, UserId,
+    UsernameLookupOutcome,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,6 +97,16 @@ pub enum BackendEvent {
     },
     StatusAudienceLoaded(StatusAudienceSync),
     LabelsLoaded(Vec<ChatLabel>),
+    QuickRepliesLoaded(Vec<QuickReply>),
+    BusinessProfileLoaded {
+        user: UserId,
+        profile: Option<BusinessProfile>,
+    },
+    OrderDetailsLoaded {
+        chat: ChatId,
+        message_id: MessageId,
+        result: Result<OrderDetails, String>,
+    },
     ContactsLoaded(Vec<ContactInfo>),
     UsernameLookupFinished {
         username: String,

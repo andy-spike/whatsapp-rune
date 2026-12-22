@@ -5,6 +5,8 @@ use crate::domain::{
 };
 use whatsapp_rust::prelude::{MessageExt, wa};
 
+mod interactive;
+
 #[derive(Debug, PartialEq)]
 pub enum Content {
     Message {
@@ -357,6 +359,9 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
     if let Some(m) = base.call_log_messsage.as_option() {
         return Some(call_log_kind(m));
     }
+    if let Some(kind) = interactive::kind_of(base) {
+        return Some(kind);
+    }
     placeholder(base).map(MessageKind::System)
 }
 fn call_log_kind(m: &wa::message::CallLogMessage) -> MessageKind {
@@ -506,22 +511,6 @@ fn sticker_sound(sticker: &wa::message::StickerMessage) -> Option<StickerSound> 
 fn placeholder(base: &wa::Message) -> Option<String> {
     if base.scheduled_call_creation_message.is_set() {
         Some("Scheduled call".to_owned())
-    } else if base.buttons_message.is_set()
-        || base.interactive_message.is_set()
-        || base.list_message.is_set()
-        || base.template_message.is_set()
-    {
-        Some("Interactive message (open on your phone)".to_owned())
-    } else if base.buttons_response_message.is_set()
-        || base.interactive_response_message.is_set()
-        || base.list_response_message.is_set()
-        || base.template_button_reply_message.is_set()
-    {
-        Some("Selected an option".to_owned())
-    } else if base.product_message.is_set() {
-        Some("Product".to_owned())
-    } else if base.order_message.is_set() {
-        Some("Order".to_owned())
     } else if base.request_phone_number_message.is_set() {
         Some("Asked for your phone number".to_owned())
     } else if base.request_payment_message.is_set()
@@ -578,7 +567,7 @@ pub fn thumbnail(message: &wa::Message) -> Option<&[u8]> {
     } else if let Some(m) = base.document_message.as_option() {
         m.jpeg_thumbnail.as_deref()
     } else {
-        None
+        interactive::thumbnail(base)
     };
     bytes.filter(|b| !b.is_empty())
 }
@@ -696,3 +685,5 @@ pub fn history_muted_until(end: Option<u64>) -> Option<i64> {
 }
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_interactive;

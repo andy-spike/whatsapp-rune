@@ -215,6 +215,9 @@ pub fn spam_local_type(kind: &MessageKind) -> &'static str {
         MessageKind::System(_) => "system",
         MessageKind::Unavailable => "unavailable",
         MessageKind::Call { .. } => "call",
+        MessageKind::Interactive { .. } => "interactive",
+        MessageKind::Product(_) => "product",
+        MessageKind::Order(_) => "order",
     }
 }
 

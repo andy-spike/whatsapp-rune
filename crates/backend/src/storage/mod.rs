@@ -11,8 +11,8 @@ use sha2::{Digest, Sha256};
 use crate::domain::{
     AppSettings, CallRecord, ChatFilter, ChatId, ChatLabel, ChatPin, ChatSummary, ChatNotify,
     ContactInfo, GroupInfo, MediaStatus, MessageCursor, MessageId, MessageItem,
-    MessageReceiptEntry, Reaction, ReceiptState, SearchHit, SearchMediaFilter, StatusItem,
-    StatusViewerEntry, UserId,
+    MessageReceiptEntry, QuickReply, Reaction, ReceiptState, SearchHit, SearchMediaFilter,
+    StatusItem, StatusViewerEntry, UserId,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -185,6 +185,9 @@ pub trait ChatStore: Send + Sync {
         labels: &[ChatLabel],
         memberships: &[(ChatId, String)],
     ) -> Result<()>;
+    fn list_quick_replies(&self) -> Result<Vec<QuickReply>>;
+    fn upsert_quick_reply(&self, reply: &QuickReply) -> Result<()>;
+    fn delete_quick_reply(&self, id: &str) -> Result<()>;
     fn set_unread_count(&self, chat: &ChatId, count: u32) -> Result<bool>;
     fn set_chat_ephemeral(&self, chat: &ChatId, secs: u32) -> Result<bool>;
     fn set_chat_pinned_message(

@@ -114,6 +114,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     core.load_chats(ChatFilter::All);
     actions::load_contacts(&core);
     core.emit_labels();
+    core.emit_quick_replies();
 
     let (signals, mut signal_rx) = mpsc::unbounded_channel();
     let mut worker = Worker {

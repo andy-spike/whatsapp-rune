@@ -39,7 +39,10 @@ impl MediaPreview {
             | MessageKind::ContactCard { .. }
             | MessageKind::GroupInvite { .. }
             | MessageKind::System(_)
-            | MessageKind::Unavailable => None,
+            | MessageKind::Unavailable
+            | MessageKind::Interactive { .. }
+            | MessageKind::Product(_)
+            | MessageKind::Order(_) => None,
         }
     }
 

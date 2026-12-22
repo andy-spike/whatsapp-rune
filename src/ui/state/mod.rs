@@ -16,6 +16,7 @@ mod events_admin;
 mod gallery;
 mod groups;
 mod helpers;
+mod interactive;
 mod labels;
 mod machine;
 mod media;
@@ -24,6 +25,7 @@ mod notices;
 mod pending_actions;
 mod privacy_exceptions;
 mod profile;
+mod quick_replies;
 mod runtime;
 mod search;
 mod selection;
@@ -115,6 +117,11 @@ pub use groups::{
     AddParticipantsDialogState, CreateGroupDialogState, GroupsState, JoinGroupDialogState,
     JoinGroupPhase, MemberLabelDialogState,
 };
+pub use interactive::{
+    CardAnswerEvent, CardAnswerOutcome, CardAnswerPhase, CardKey, InteractiveEvent,
+    InteractiveModal, InteractiveUiState, ListPickerState, OrderDialogPhase, OrderDialogState,
+    ProductDialogState,
+};
 pub use labels::{
     ChatLabelsDialogState, LabelEditorTarget, LabelsState, LockAccessEvent, LockAccessPhase,
     ManageLabelsEvent, ManageLabelsPhase, PasscodeDialogMode, PasscodeDialogState,
@@ -132,6 +139,9 @@ pub use notices::NoticesState;
 pub use pending_actions::{DestructiveAction, PendingActionsState};
 pub use privacy_exceptions::PrivacyExceptionsDialogState;
 pub use profile::{ProfileEvent, ProfilePanelPhase, ProfileState};
+pub use quick_replies::{
+    QuickRepliesState, QuickReplyEditorPhase, QuickReplyEvent, QuickReplyPickerPhase,
+};
 pub use runtime::{
     ImagePinCache, RuntimeState, WindowEvent, WindowFocus, WindowState, WindowVisibility,
 };
@@ -167,7 +177,9 @@ pub struct AppUiState {
     pub chat_list: ChatListState,
     pub profile: ProfileState,
     pub chat: ChatState,
+    pub interactive: InteractiveUiState,
     pub search: SearchState,
+    pub quick_replies: QuickRepliesState,
     pub composer: ComposerState,
     pub calls: CallsState,
     pub status: StatusState,

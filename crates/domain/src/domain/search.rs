@@ -87,8 +87,20 @@ impl SearchMediaFilter {
             return false;
         }
         match self {
-            Self::Photos => matches!(kind, MessageKind::Image { .. }) && !kind.is_gif(),
-            Self::Videos => matches!(kind, MessageKind::Video { .. }) && !kind.is_gif(),
+            Self::Photos => {
+                (matches!(kind, MessageKind::Image { .. })
+                    || kind
+                        .media()
+                        .is_some_and(|media| media.mime_type.starts_with("image/")))
+                    && !kind.is_gif()
+            }
+            Self::Videos => {
+                (matches!(kind, MessageKind::Video { .. })
+                    || kind
+                        .media()
+                        .is_some_and(|media| media.mime_type.starts_with("video/")))
+                    && !kind.is_gif()
+            }
             Self::Links => {
                 link_preview.is_some_and(|preview| !preview.url.trim().is_empty())
                     || kind
@@ -97,7 +109,13 @@ impl SearchMediaFilter {
             }
             Self::Gifs => kind.is_gif(),
             Self::Audio => matches!(kind, MessageKind::Audio { .. }),
-            Self::Documents => matches!(kind, MessageKind::Document { .. }),
+            Self::Documents => {
+                matches!(kind, MessageKind::Document { .. })
+                    || kind.media().is_some_and(|media| {
+                        !media.mime_type.starts_with("image/")
+                            && !media.mime_type.starts_with("video/")
+                    })
+            }
             Self::Polls => matches!(kind, MessageKind::Poll { .. }),
         }
     }

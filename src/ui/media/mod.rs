@@ -161,6 +161,11 @@ pub fn rich_media_body_scaled(
             crate::ui::rich_cards::group_invite_card(msg, s, t, card_w)
         }
         MessageKind::Call { .. } => crate::ui::chat::cards::call_card(msg, t, card_w),
+        MessageKind::Interactive { .. } => {
+            crate::ui::rich_cards::interactive_card(msg, s, t, card_w)
+        }
+        MessageKind::Product(_) => crate::ui::rich_cards::product_card(msg, s, t, card_w),
+        MessageKind::Order(_) => crate::ui::rich_cards::order_card(msg, s, t, card_w),
         MessageKind::Unavailable => {
             let chat = msg.chat_id.clone();
             let message_id = msg.id.clone();

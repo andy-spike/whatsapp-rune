@@ -55,6 +55,7 @@ pub(super) enum MigrationStep {
     AddPendingFileDeletes,
     AddChatExtrasIndex,
     StatusViewers,
+    QuickReplies,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -87,6 +88,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::AddPendingFileDeletes,
     MigrationStep::AddChatExtrasIndex,
     MigrationStep::StatusViewers,
+    MigrationStep::QuickReplies,
 ];
 
 impl MigrationStep {
@@ -121,6 +123,7 @@ impl MigrationStep {
             Self::AddPendingFileDeletes => 28,
             Self::AddChatExtrasIndex => 29,
             Self::StatusViewers => 30,
+            Self::QuickReplies => 31,
         }
     }
 
@@ -157,6 +160,7 @@ impl MigrationStep {
             Self::AddPendingFileDeletes => steps_late::migrate_v27_to_v28_pending_file_deletes(tx),
             Self::AddChatExtrasIndex => steps_late::migrate_v28_to_v29_chat_extras_index(tx),
             Self::StatusViewers => steps_late::migrate_v29_to_v30_status_viewers(tx),
+            Self::QuickReplies => steps_late::migrate_v30_to_v31_quick_replies(tx),
         }
     }
 }

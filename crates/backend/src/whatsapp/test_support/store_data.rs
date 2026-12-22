@@ -28,6 +28,7 @@ pub(crate) struct Data {
     pub(crate) status_raw: HashMap<MessageId, Vec<u8>>,
     pub(crate) status_mutes: std::collections::HashSet<UserId>,
     pub(crate) call_logs: BTreeMap<String, CallRecord>,
+    pub(crate) quick_replies: BTreeMap<String, QuickReply>,
 }
 
 #[derive(Default)]

@@ -48,6 +48,7 @@ use whatsapp_rust::{
     StatusPrivacySetting, StatusSendOptions, SubgroupKind, SubgroupVisibility, TextStatusExpiry,
 };
 
+mod business;
 mod calls;
 mod channel_admin;
 mod channel_ops;
@@ -73,6 +74,7 @@ mod polls;
 mod privacy;
 mod privacy_exceptions;
 mod profile;
+mod quick_replies;
 mod safety;
 mod status_actions;
 mod status_audience;
@@ -81,6 +83,7 @@ mod statuses;
 mod stickers;
 mod usernames;
 
+pub use self::business::*;
 pub use self::calls::*;
 pub use self::channel_admin::*;
 pub use self::channel_ops::*;
@@ -106,6 +109,7 @@ pub use self::polls::*;
 pub use self::privacy::*;
 pub use self::privacy_exceptions::*;
 pub use self::profile::*;
+pub use self::quick_replies::*;
 pub use self::safety::*;
 pub use self::status_actions::*;
 pub use self::status_audience::*;

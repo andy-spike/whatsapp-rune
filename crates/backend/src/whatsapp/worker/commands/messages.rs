@@ -132,6 +132,43 @@ impl Worker {
                     core, client, chat, message_id, status,
                 ));
             }
+            UiCommand::RespondInteractive {
+                chat,
+                message_id,
+                card_index,
+                action_index,
+                row_id,
+            } => {
+                self.send(outgoing::respond(
+                    &core,
+                    &chat,
+                    &message_id,
+                    card_index,
+                    action_index,
+                    row_id.as_deref(),
+                ));
+            }
+            UiCommand::FetchBusinessProfile { user } => {
+                self.tasks
+                    .spawn(actions::fetch_business_profile(core, client, user));
+            }
+            UiCommand::LoadOrderDetails { chat, message_id } => {
+                self.tasks
+                    .spawn(actions::load_order_details(core, client, chat, message_id));
+            }
+            UiCommand::SaveQuickReply {
+                id,
+                shortcut,
+                message,
+            } => {
+                self.tasks.spawn(actions::save_quick_reply(
+                    core, client, id, shortcut, message,
+                ));
+            }
+            UiCommand::DeleteQuickReply { id } => {
+                self.tasks
+                    .spawn(actions::delete_quick_reply(core, client, id));
+            }
             UiCommand::SendContactCard {
                 chat,
                 display_name,

@@ -245,6 +245,15 @@ impl AppUiState {
         }
         entry.sort_by_key(MessageItem::cursor);
         self.bump_messages_version(&chat);
+        let restore_events: Vec<InteractiveEvent> = self
+            .chat
+            .messages
+            .get(&chat)
+            .map(|list| super::interactive::card_restore_events(&chat, list))
+            .unwrap_or_default();
+        for event in restore_events {
+            self.interactive_step(event);
+        }
         if visible {
             let _ = self.schedule_gif_prefetch();
         }
@@ -321,6 +330,15 @@ impl AppUiState {
         }
         self.chat.messages.insert(chat.clone(), merged);
         self.bump_messages_version(&chat);
+        let restore_events: Vec<InteractiveEvent> = self
+            .chat
+            .messages
+            .get(&chat)
+            .map(|list| super::interactive::card_restore_events(&chat, list))
+            .unwrap_or_default();
+        for event in restore_events {
+            self.interactive_step(event);
+        }
         self.set_highlighted_message(Some(anchor.clone()));
         self.clear_scroll_bottom();
         self.request_reveal(chat, anchor);
@@ -356,6 +374,9 @@ impl AppUiState {
             });
             self.invalidate_message_targets(&chat_id, Some(&msg.id));
         }
+        self.note_response_message(&msg);
+        let restore_needed = msg.reply_to.is_some()
+            || matches!(msg.kind, MessageKind::Interactive { .. });
         let starred_changed = self.starred_step(StarredEvent::MessageUpserted(msg.clone()));
         let in_around = self.chat.viewing_around.contains(&chat_id);
         let history_loaded = self.chat.history_loaded.contains(&chat_id);
@@ -379,6 +400,17 @@ impl AppUiState {
         upsert_message_vec(entry, msg);
         entry.sort_by_key(MessageItem::cursor);
         self.bump_messages_version(&chat_id);
+        if restore_needed {
+            let restore_events: Vec<InteractiveEvent> = self
+                .chat
+                .messages
+                .get(&chat_id)
+                .map(|list| super::interactive::card_restore_events(&chat_id, list))
+                .unwrap_or_default();
+            for event in restore_events {
+                self.interactive_step(event);
+            }
+        }
         if visible {
             let _ = self.schedule_gif_prefetch();
         }

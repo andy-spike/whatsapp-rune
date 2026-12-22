@@ -15,6 +15,7 @@ use super::actions::{
 };
 use super::mentions::mention_key;
 use super::pickers::composer_picker;
+use super::quick_replies::quick_reply_key;
 use super::{
     ATTACH_BUTTON_KEY, COMPOSER_INPUT_KEY, EMOJI_BUTTON_KEY, MIC_BUTTON_KEY, SEND_BUTTON_KEY,
 };
@@ -196,8 +197,11 @@ fn composer_input(s: &AppUiState, t: &WhatsAppTheme) -> El {
             }
             s.composer_step(ComposerEvent::DraftEdited);
             note_draft_changed(s);
+            s.sync_quick_reply_picker();
         })
-        .on_key_preview(|s: &mut AppUiState, key, tx| mention_key(s, key, tx))
+        .on_key_preview(|s: &mut AppUiState, key, tx| {
+            mention_key(s, key, tx) || quick_reply_key(s, key, tx)
+        })
         .on_input_paste(handle_composer_paste)
         .on_submit(submit_and_focus)
         .on_key(|s: &mut AppUiState, key, tx| {

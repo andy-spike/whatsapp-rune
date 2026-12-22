@@ -116,6 +116,16 @@ pub(super) fn message_row_version(
         r.sender_id.hash(&mut h);
     }
     hash_message_kind(&msg.kind, &mut h);
+    if let MessageKind::Interactive { cards } = &msg.kind {
+        for card_index in 0..cards.len() {
+            format!(
+                "{:?}",
+                s.interactive
+                    .card_answer(&msg.chat_id, &msg.id, card_index)
+            )
+            .hash(&mut h);
+        }
+    }
     if !msg.mentions.is_empty() {
         for m in mention_labels(s, msg) {
             m.label.hash(&mut h);
@@ -373,6 +383,10 @@ fn hash_message_kind(kind: &MessageKind, h: &mut impl Hasher) {
             is_group.hash(h);
             outcome.hash(h);
             duration_secs.hash(h);
+        }
+        MessageKind::Interactive { .. } | MessageKind::Product(_) | MessageKind::Order(_) => {
+            14u8.hash(h);
+            format!("{kind:?}").hash(h);
         }
     }
 }

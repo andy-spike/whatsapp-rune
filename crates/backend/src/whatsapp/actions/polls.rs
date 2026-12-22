@@ -233,6 +233,7 @@ pub async fn create_event(
     end_time: Option<i64>,
     location_name: Option<String>,
     join_link: Option<String>,
+    extra_guests_allowed: bool,
 ) {
     let chat = core.resolve_merged(&chat);
     let Some(client) = client else {
@@ -263,6 +264,7 @@ pub async fn create_event(
         .maybe_end_time(end_time)
         .maybe_join_link(join_link.clone())
         .maybe_location(location)
+        .extra_guests_allowed(extra_guests_allowed)
         .build();
     let created = match client.events().create(&chat_jid, params).await {
         Ok(created) => created,
@@ -275,18 +277,15 @@ pub async fn create_event(
             return;
         }
     };
-    let kind = MessageKind::Event {
+    let kind = event_kind(
         name,
         description,
         start_time,
         end_time,
         location_name,
-        location_address: None,
         join_link,
-        canceled: false,
-        extra_guests_allowed: false,
-        responses: Vec::new(),
-    };
+        extra_guests_allowed,
+    );
     let send_result = created.send_result();
     let id = MessageId::new(send_result.message_id.as_str());
     let chat = core.resolve_merged(&chat);
@@ -299,6 +298,49 @@ pub async fn create_event(
         created.secret().as_bytes(),
         created.creator(),
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn event_kind(
+    name: String,
+    description: Option<String>,
+    start_time: i64,
+    end_time: Option<i64>,
+    location_name: Option<String>,
+    join_link: Option<String>,
+    extra_guests_allowed: bool,
+) -> MessageKind {
+    MessageKind::Event {
+        name,
+        description,
+        start_time,
+        end_time,
+        location_name,
+        location_address: None,
+        join_link,
+        canceled: false,
+        extra_guests_allowed,
+        responses: Vec::new(),
+    }
+}
+
+pub fn normalized_event_extra_guests(
+    kind: &MessageKind,
+    status: EventRsvpStatus,
+    requested: u32,
+) -> u32 {
+    let MessageKind::Event {
+        extra_guests_allowed,
+        ..
+    } = kind
+    else {
+        return 0;
+    };
+    if !*extra_guests_allowed || status == EventRsvpStatus::NotGoing {
+        0
+    } else {
+        requested.min(1)
+    }
 }
 
 pub fn event_response_type(status: EventRsvpStatus) -> EventResponseType {
@@ -315,6 +357,7 @@ pub async fn respond_event(
     chat: ChatId,
     message_id: MessageId,
     status: EventRsvpStatus,
+    extra_guests: u32,
 ) {
     let chat = core.resolve_merged(&chat);
     let Some(message) = core.get_message(&chat, &message_id) else {
@@ -362,7 +405,7 @@ pub async fn respond_event(
             &creator,
             &secret,
             event_response_type(status),
-            None,
+            (extra_guests > 0).then_some(extra_guests as i32),
         )
         .await
     {
@@ -377,12 +420,13 @@ pub async fn respond_event(
         return;
     }
     let chat = core.resolve_merged(&chat);
+    let extra_guests = normalized_event_extra_guests(&message.kind, status, extra_guests);
     let mut kind = message.kind.clone();
     if kind.apply_event_rsvp(EventRsvp {
         user_id: UserId::new(core.own().id()),
         user_name: Some("You".to_owned()),
         status,
-        extra_guests: 0,
+        extra_guests,
         timestamp: now(),
     }) && core.checked(core.store.update_message_kind(&chat, &message_id, &kind)) == Some(true)
     {

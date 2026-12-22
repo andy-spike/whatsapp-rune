@@ -217,11 +217,13 @@ pub enum UiCommand {
         end_time: Option<i64>,
         location_name: Option<String>,
         join_link: Option<String>,
+        extra_guests_allowed: bool,
     },
     RespondEvent {
         chat: ChatId,
         message_id: MessageId,
         status: EventRsvpStatus,
+        extra_guests: u32,
     },
     RespondInteractive {
         chat: ChatId,

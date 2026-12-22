@@ -654,4 +654,5 @@ pub struct ChatState {
     pub selection: SelectionState,
     pub info_drawer: InfoDrawerPhase,
     pub pin_banner_index: usize,
+    pub event_plus_ones: HashMap<(ChatId, MessageId), bool>,
 }

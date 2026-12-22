@@ -10,6 +10,7 @@ pub fn event_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f
         location_address,
         join_link,
         canceled,
+        extra_guests_allowed,
         responses,
         ..
     } = &msg.kind
@@ -118,12 +119,103 @@ pub fn event_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f
     if *canceled {
         return card;
     }
-    let own_status = s.session.own_user_id.as_ref().and_then(|own| {
+    let own_response = s.session.own_user_id.as_ref().and_then(|own| {
         responses
             .iter()
             .find(|response| &response.user_id == own)
-            .map(|response| response.status)
     });
+    let own_status = own_response.map(|response| response.status);
+    let own_extra = own_response.is_some_and(|response| response.extra_guests > 0);
+    let plus_key = (msg.chat_id.clone(), msg.id.clone());
+    let plus_one = s
+        .chat
+        .event_plus_ones
+        .get(&plus_key)
+        .copied()
+        .unwrap_or(own_extra);
+    let going_guests: u32 = responses
+        .iter()
+        .filter(|response| response.status == EventRsvpStatus::Going)
+        .map(|response| response.extra_guests)
+        .sum();
+    if *extra_guests_allowed {
+        let note = if going_guests > 0 {
+            format!(
+                "Guests can bring a plus one · {going_guests} {} coming",
+                if going_guests == 1 { "guest" } else { "guests" }
+            )
+        } else {
+            "Guests can bring a plus one".to_owned()
+        };
+        card = card.child(
+            row()
+                .key(format!("event-plus-one-note/{}", msg.id))
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(icon(&crate::ui::format::PERSON_ICON, 15.0).color(t.accent))
+                .child(
+                    text(note)
+                        .font(typo::CAPTION)
+                        .color(t.text_secondary),
+                ),
+        );
+        let plus_chat = msg.chat_id.clone();
+        let plus_msg = msg.id.clone();
+        let toggle = row()
+            .key(format!("event-plus-one/{}", msg.id))
+            .role("checkbox")
+            .label("Bring a plus one")
+            .checked(plus_one)
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .py(4.0)
+            .hover(t.tok.hover)
+            .press(t.tok.press)
+            .on_press(move |s: &mut AppUiState| {
+                let next = !plus_one;
+                s.chat
+                    .event_plus_ones
+                    .insert((plus_chat.clone(), plus_msg.clone()), next);
+                if let Some(status) = own_status {
+                    let extra_guests = if next && status != EventRsvpStatus::NotGoing {
+                        1
+                    } else {
+                        0
+                    };
+                    s.dispatch(UiCommand::RespondEvent {
+                        chat: plus_chat.clone(),
+                        message_id: plus_msg.clone(),
+                        status,
+                        extra_guests,
+                    });
+                }
+                s.bump_messages_version(&plus_chat);
+            });
+        let check = if plus_one {
+            el().size(18.0, 18.0)
+                .radius(9.0)
+                .center()
+                .a11y_hidden()
+                .fill(t.accent)
+                .child(icon(&glyphs::CHECK_SMALL, 12.0).color(t.on_accent))
+        } else {
+            el().size(18.0, 18.0)
+                .radius(9.0)
+                .center()
+                .a11y_hidden()
+                .border(1.5, t.text_secondary.alpha(0.7))
+        };
+        card = card.child(toggle.child(check).child(
+            text("Bring a plus one")
+                .font(typo::CAPTION_STRONG)
+                .color(t.text),
+        ));
+    }
     let mut buttons = row().w_full().gap(6.0).flex_wrap();
     for status in [
         EventRsvpStatus::Going,
@@ -135,9 +227,22 @@ pub fn event_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f
             .filter(|response| response.status == status)
             .count();
         let label = if count > 0 {
-            format!("{} · {count}", status.label())
+            let guests = if status == EventRsvpStatus::Going && going_guests > 0 {
+                format!(" (+{going_guests})")
+            } else {
+                String::new()
+            };
+            format!("{} · {count}{guests}", status.label())
         } else {
             status.label().to_owned()
+        };
+        let extra_guests = if *extra_guests_allowed
+            && plus_one
+            && status != EventRsvpStatus::NotGoing
+        {
+            1
+        } else {
+            0
         };
         let active = own_status == Some(status);
         let chat = msg.chat_id.clone();
@@ -153,6 +258,7 @@ pub fn event_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f
                     chat: chat.clone(),
                     message_id: message_id.clone(),
                     status,
+                    extra_guests,
                 });
             })
             .build(&t.kit)

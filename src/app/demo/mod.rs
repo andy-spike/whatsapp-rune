@@ -2,6 +2,7 @@ mod app_lock;
 mod builders;
 mod channels_calls;
 mod communities;
+mod events;
 mod interactive;
 mod interactive_states;
 mod scenes;
@@ -15,6 +16,7 @@ use app_lock::*;
 use builders::*;
 use channels_calls::*;
 use communities::*;
+use events::*;
 use interactive::*;
 use interactive_states::*;
 use scenes::*;
@@ -217,6 +219,10 @@ pub const SCENES: &[Scene] = &[
     ("status-archive-detail-light", status_archive_detail_light),
     ("settings-privacy-status-dark", settings_privacy_status_dark),
     ("settings-privacy-status-light", settings_privacy_status_light),
+    ("event-plus-one-dark", event_plus_one_dark),
+    ("event-plus-one-light", event_plus_one_light),
+    ("event-dialog-dark", event_dialog_dark),
+    ("event-dialog-light", event_dialog_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

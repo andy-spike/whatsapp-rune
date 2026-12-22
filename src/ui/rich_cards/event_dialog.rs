@@ -78,6 +78,49 @@ pub(super) fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         })
         .build(k)
         .key("event-dialog-link");
+    let plus_one = dialog.extra_guests_allowed;
+    let mark = if plus_one {
+        el().size(20.0, 20.0)
+            .radius(10.0)
+            .center()
+            .a11y_hidden()
+            .fill(t.accent)
+            .child(icon(&glyphs::CHECK_SMALL, 14.0).color(t.on_accent))
+    } else {
+        el().size(20.0, 20.0)
+            .radius(10.0)
+            .center()
+            .a11y_hidden()
+            .border(1.5, t.text_secondary.alpha(0.7))
+    };
+    let plus_one_row = row()
+        .key("event-dialog-plus-one")
+        .role("checkbox")
+        .label("Allow guests to bring a plus one")
+        .checked(plus_one)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .radius(8.0)
+        .px(4.0)
+        .py(6.0)
+        .hover(t.tok.hover)
+        .press(t.tok.press)
+        .on_press(|s: &mut AppUiState| {
+            if let Some(dialog) = s.composer.create_event_dialog.as_mut() {
+                dialog.extra_guests_allowed = !dialog.extra_guests_allowed;
+            }
+        })
+        .child(mark)
+        .child(
+            text("Allow guests to bring a plus one")
+                .font(typo::BODY)
+                .color(t.text)
+                .grow(1.0),
+        );
     let body = col()
         .w_full()
         .gap(12.0)
@@ -86,7 +129,8 @@ pub(super) fn event_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mu
         .child(field(t, "Start (YYYY-MM-DD HH:MM)", start))
         .child(field(t, "End (optional)", end))
         .child(field(t, "Location (optional)", location))
-        .child(field(t, "Join link (optional)", join_link));
+        .child(field(t, "Join link (optional)", join_link))
+        .child(plus_one_row);
     let footer = row()
         .w_full()
         .justify_end()

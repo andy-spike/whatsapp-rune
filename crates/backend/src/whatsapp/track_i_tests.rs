@@ -1,6 +1,9 @@
 use whatsapp_rune_domain::domain::{
-    AppSettings, autostart_desktop_entry, autostart_desktop_path, quote_desktop_exec_arg,
+    AppSettings, EventRsvpStatus, MessageKind, autostart_desktop_entry, autostart_desktop_path,
+    quote_desktop_exec_arg,
 };
+
+use crate::whatsapp::actions::{event_kind, normalized_event_extra_guests};
 
 #[test]
 fn autostart_desktop_path_and_entry_start_hidden_only_when_tray_is_on() {
@@ -34,4 +37,53 @@ fn old_settings_json_keeps_new_small_feature_defaults() {
     assert!(!old.start_at_login);
     assert!(old.status_archive_enabled);
     assert!(old.call_favorite_contacts.is_empty());
+}
+
+#[test]
+fn event_creation_and_rsvp_carry_the_plus_one_flag_and_count() {
+    let kind = event_kind(
+        "Launch".into(),
+        None,
+        1_700_000_000,
+        None,
+        None,
+        None,
+        true,
+    );
+    assert!(matches!(
+        kind,
+        MessageKind::Event {
+            extra_guests_allowed: true,
+            ..
+        }
+    ));
+    let no_guests = event_kind(
+        "Launch".into(),
+        None,
+        1_700_000_000,
+        None,
+        None,
+        None,
+        false,
+    );
+    assert_eq!(
+        normalized_event_extra_guests(&kind, EventRsvpStatus::Going, 5),
+        1
+    );
+    assert_eq!(
+        normalized_event_extra_guests(&kind, EventRsvpStatus::Maybe, 1),
+        1
+    );
+    assert_eq!(
+        normalized_event_extra_guests(&kind, EventRsvpStatus::NotGoing, 1),
+        0
+    );
+    assert_eq!(
+        normalized_event_extra_guests(&no_guests, EventRsvpStatus::Going, 1),
+        0
+    );
+    assert_eq!(
+        normalized_event_extra_guests(&MessageKind::Text("hi".into()), EventRsvpStatus::Going, 1),
+        0
+    );
 }

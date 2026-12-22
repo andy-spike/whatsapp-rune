@@ -262,8 +262,16 @@ pub(super) fn chat_from_row(row: &Row<'_>) -> Result<ChatSummary> {
         locked: row.get(19)?,
         last_mentions: from_json_opt(row.get(20)?)?.unwrap_or_default(),
         label_ids: Vec::new(),
-        notify_for: from_json_opt(row.get(21)?)?.unwrap_or_default(),
-        pinned_messages: from_json_opt(row.get(22)?)?.unwrap_or_default(),
+        notify_for: match row.get_ref(21)? {
+            rusqlite::types::ValueRef::Text(bytes) if bytes.contains(&b'H') => {
+                ChatNotify::Highlights
+            }
+            _ => ChatNotify::All,
+        },
+        pinned_messages: match row.get_ref(22)? {
+            rusqlite::types::ValueRef::Text(bytes) => serde_json::from_slice(bytes)?,
+            _ => Vec::new(),
+        },
     })
 }
 

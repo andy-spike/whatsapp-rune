@@ -15,6 +15,12 @@ pub(super) fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
         media.thumbnail_path = row.get::<_, Option<String>>(13)?.map(Into::into);
         media.status = from_json_opt(row.get(14)?)?.unwrap_or_default();
     }
+    let ephemeral_expiration: u32 = row.get(20)?;
+    let ephemeral_start = if ephemeral_expiration > 0 {
+        row.get(22)?
+    } else {
+        0
+    };
     Ok(MessageItem {
         chat_id: ChatId(row.get(0)?),
         id: MessageId(row.get(1)?),
@@ -34,9 +40,9 @@ pub(super) fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
         view_once: row.get(17)?,
         view_once_opened: row.get(18)?,
         kept: row.get(19)?,
-        ephemeral_expiration: row.get(20)?,
+        ephemeral_expiration,
         link_preview: from_json_opt(row.get(21)?)?,
-        ephemeral_start: row.get(22)?,
+        ephemeral_start,
     })
 }
 

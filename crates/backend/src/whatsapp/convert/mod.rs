@@ -46,6 +46,14 @@ pub enum Content {
     EphemeralSetting {
         duration_secs: u32,
     },
+    LiveLocationUpdate {
+        target: String,
+        latitude: f64,
+        longitude: f64,
+    },
+    LiveLocationEnded {
+        target: String,
+    },
     Ignore,
 }
 pub const DEFAULT_PIN_DURATION_SECS: u32 = 7 * 86_400;
@@ -110,16 +118,38 @@ pub fn classify(message: &wa::Message) -> Content {
         let target = protocol.key.as_option().and_then(|key| key.id.clone());
         return match (protocol.r#type, target) {
             (Some(Type::REVOKE), Some(target)) => Content::Revoke { target },
-            (Some(Type::MESSAGE_EDIT), Some(target)) => protocol
-                .edited_message
-                .as_option()
-                .and_then(edited_body)
-                .map_or(Content::Ignore, |body| Content::Edit { target, body }),
+            (Some(Type::MESSAGE_EDIT), Some(target)) => {
+                if let Some(location) = protocol
+                    .edited_message
+                    .as_option()
+                    .and_then(|edited| edited.get_base_message().live_location_message.as_option())
+                {
+                    return Content::LiveLocationUpdate {
+                        target,
+                        latitude: location.degrees_latitude.unwrap_or(0.0),
+                        longitude: location.degrees_longitude.unwrap_or(0.0),
+                    };
+                }
+                protocol
+                    .edited_message
+                    .as_option()
+                    .and_then(edited_body)
+                    .map_or(Content::Ignore, |body| Content::Edit { target, body })
+            }
             (Some(Type::EPHEMERAL_SETTING), _) => Content::EphemeralSetting {
                 duration_secs: protocol.ephemeral_expiration.unwrap_or(0),
             },
             _ => Content::Ignore,
         };
+    }
+    if let Some(update) = base.request_location_update_message.as_option() {
+        let target = update.key.as_option().and_then(|key| key.id.clone());
+        if let (Some(target), Some(wa::message::request_location_update_message::UpdateType::Cancel)) =
+            (target, update.update_type)
+        {
+            return Content::LiveLocationEnded { target };
+        }
+        return Content::Ignore;
     }
     if let Some(reaction) = base.reaction_message.as_option() {
         return match reaction.key.as_option().and_then(|key| key.id.clone()) {
@@ -256,7 +286,6 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
     if let Some(m) = base
         .video_message
         .as_option()
-        .or_else(|| base.ptv_message.as_option())
         .or_else(|| base.instant_video_message.as_option())
     {
         return Some(MessageKind::Video {
@@ -270,6 +299,22 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
             caption: non_empty(&m.caption),
             duration_secs: m.seconds,
             gif_playback: m.gif_playback.unwrap_or(false),
+            ptv: false,
+        });
+    }
+    if let Some(m) = base.ptv_message.as_option() {
+        return Some(MessageKind::Video {
+            media: media(
+                &m.mimetype,
+                m.file_length,
+                m.width,
+                m.height,
+                &m.direct_path,
+            ),
+            caption: non_empty(&m.caption),
+            duration_secs: m.seconds,
+            gif_playback: false,
+            ptv: true,
         });
     }
     if let Some(m) = base.audio_message.as_option() {
@@ -320,7 +365,10 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
             longitude: m.degrees_longitude.unwrap_or(0.0),
             name: non_empty(&m.name),
             address: non_empty(&m.address),
-            live: false,
+            live: m.is_live.unwrap_or(false),
+            live_ended: false,
+            live_updated_at: None,
+            live_expires_at: None,
         });
     }
     if let Some(m) = base.live_location_message.as_option() {
@@ -330,6 +378,9 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
             name: None,
             address: None,
             live: true,
+            live_ended: false,
+            live_updated_at: None,
+            live_expires_at: None,
         });
     }
     if let Some(m) = base.contact_message.as_option() {
@@ -683,6 +734,8 @@ pub fn history_muted_until(end: Option<u64>) -> Option<i64> {
         end => Some(end as i64),
     }
 }
+#[cfg(test)]
+mod location_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

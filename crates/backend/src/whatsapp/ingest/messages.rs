@@ -120,7 +120,17 @@ pub fn item(
             .unwrap_or(0),
         ephemeral_start: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     };
+    if let MessageKind::Location {
+        live: true,
+        live_updated_at,
+        ..
+    } = &mut item.kind
+        && live_updated_at.is_none()
+    {
+        *live_updated_at = Some(timestamp);
+    }
     if let Some(bytes) = message.and_then(convert::thumbnail) {
         core.save_thumbnail(&mut item, bytes);
     }
@@ -186,6 +196,46 @@ pub fn ingest_new_message(
         .as_ref()
         .is_some_and(|m| m.kind == MessageKind::Unavailable);
     if let Some(existing) = existing.filter(|_| !replacing_placeholder) {
+        if let (
+            MessageKind::Location { live: true, .. },
+            MessageKind::Location {
+                latitude,
+                longitude,
+                name,
+                address,
+                live: true,
+                ..
+            },
+        ) = (&existing.kind, &kind)
+        {
+            let mut updated = existing.kind.clone();
+            if let MessageKind::Location {
+                latitude: lat,
+                longitude: lng,
+                name: existing_name,
+                address: existing_address,
+                live_ended,
+                live_updated_at,
+                ..
+            } = &mut updated
+            {
+                *lat = *latitude;
+                *lng = *longitude;
+                if name.is_some() {
+                    *existing_name = name.clone();
+                }
+                if address.is_some() {
+                    *existing_address = address.clone();
+                }
+                *live_ended = false;
+                *live_updated_at = Some(ts);
+                if core.checked(core.store.update_message_kind(&chat, &id, &updated)) == Some(true)
+                {
+                    core.emit_message(&chat, &id);
+                }
+            }
+            return None;
+        }
         if from_me
             && !recovered
             && ts > 0
@@ -606,6 +656,25 @@ pub fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Sign
             core.set_chat_ephemeral(&chat, duration_secs);
             None
         }
+        Content::LiveLocationUpdate {
+            target,
+            latitude,
+            longitude,
+        } => {
+            live_location_update(
+                core,
+                &chat,
+                &MessageId::new(target),
+                latitude,
+                longitude,
+                ts,
+            );
+            None
+        }
+        Content::LiveLocationEnded { target } => {
+            live_location_ended(core, &chat, &MessageId::new(target));
+            None
+        }
         Content::Ignore => None,
     }
 }
@@ -655,5 +724,60 @@ pub fn ingest_comment(
             chat: chat.clone(),
             counts: core.comment_counts(chat),
         });
+    }
+}
+
+pub fn live_location_update(
+    core: &Core,
+    chat: &ChatId,
+    id: &MessageId,
+    latitude: f64,
+    longitude: f64,
+    ts: i64,
+) {
+    let Some(existing) = core.get_message(chat, id) else {
+        return;
+    };
+    let mut updated = existing.kind.clone();
+    let MessageKind::Location {
+        live: true,
+        latitude: lat,
+        longitude: lng,
+        live_ended,
+        live_updated_at,
+        ..
+    } = &mut updated
+    else {
+        return;
+    };
+    *lat = latitude;
+    *lng = longitude;
+    *live_ended = false;
+    *live_updated_at = Some(ts);
+    if core
+        .checked(core.store.update_message_kind(chat, id, &updated))
+        == Some(true)
+    {
+        core.emit_message(chat, id);
+    }
+}
+
+pub fn live_location_ended(core: &Core, chat: &ChatId, id: &MessageId) {
+    let Some(existing) = core.get_message(chat, id) else {
+        return;
+    };
+    let mut updated = existing.kind.clone();
+    let MessageKind::Location {
+        live: true, live_ended, ..
+    } = &mut updated
+    else {
+        return;
+    };
+    *live_ended = true;
+    if core
+        .checked(core.store.update_message_kind(chat, id, &updated))
+        == Some(true)
+    {
+        core.emit_message(chat, id);
     }
 }

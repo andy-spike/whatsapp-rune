@@ -228,6 +228,8 @@ pub(super) fn list_chat_gallery(
             out.push(message);
             if out.len() >= limit {
                 attach_reactions(&conn, &mut out)?;
+    super::labels::attach_message_labels(&conn, &mut out)?;
+                super::labels::attach_message_labels(&conn, &mut out)?;
                 return Ok(out);
             }
         }
@@ -236,6 +238,7 @@ pub(super) fn list_chat_gallery(
         }
     }
     attach_reactions(&conn, &mut out)?;
+    super::labels::attach_message_labels(&conn, &mut out)?;
     Ok(out)
 }
 
@@ -549,6 +552,7 @@ mod tests {
             caption: None,
             duration_secs: Some(4),
             gif_playback: false,
+            ptv: false,
         };
         let mut doc = text("doc", 300, "report.pdf");
         doc.kind = MessageKind::Document {

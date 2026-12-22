@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::domain::{
-    AppSettings, CallRecord, ChatFilter, ChatId, ChatLabel, ChatPin, ChatSummary, ChatNotify,
-    ContactInfo, GroupInfo, MediaStatus, MessageCursor, MessageId, MessageItem,
-    MessageReceiptEntry, QuickReply, Reaction, ReceiptState, SearchHit, SearchMediaFilter,
+    AppSettings, CallRecord, ChatDraft, ChatFilter, ChatId, ChatLabel, ChatPin, ChatSummary,
+    ChatNotify, ChatTheme, ChatThemeEntry, ContactInfo, DraftEntry, GroupInfo, MediaStatus,
+    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, QuickReply, Reaction,
+    ReceiptState, ScheduledMessageItem, ScheduledState, SearchHit, SearchMediaFilter,
     StatusItem, StatusViewerEntry, UserId,
 };
 
@@ -180,6 +181,16 @@ pub trait ChatStore: Send + Sync {
     fn upsert_label(&self, label: &ChatLabel) -> Result<()>;
     fn delete_label(&self, label_id: &str) -> Result<()>;
     fn set_chat_label(&self, chat: &ChatId, label_id: &str, labeled: bool) -> Result<()>;
+    fn set_message_label(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        label_id: &str,
+        labeled: bool,
+    ) -> Result<bool> {
+        let _ = (chat, id, label_id, labeled);
+        Ok(false)
+    }
     fn replace_labels_snapshot(
         &self,
         labels: &[ChatLabel],
@@ -190,6 +201,70 @@ pub trait ChatStore: Send + Sync {
     fn delete_quick_reply(&self, id: &str) -> Result<()>;
     fn set_unread_count(&self, chat: &ChatId, count: u32) -> Result<bool>;
     fn set_chat_ephemeral(&self, chat: &ChatId, secs: u32) -> Result<bool>;
+    fn save_scheduled_message(&self, item: &ScheduledMessageItem) -> Result<()> {
+        let _ = item;
+        Ok(())
+    }
+    fn delete_scheduled_message(&self, id: &MessageId) -> Result<bool> {
+        let _ = id;
+        Ok(false)
+    }
+    fn update_scheduled_state(&self, id: &MessageId, state: ScheduledState) -> Result<bool> {
+        let _ = (id, state);
+        Ok(false)
+    }
+    fn mark_publishing_scheduled_unconfirmed(&self) -> Result<usize> {
+        Ok(0)
+    }
+    fn delete_scheduled_by_reveal(&self, reveal_key_id: &str) -> Result<bool> {
+        let _ = reveal_key_id;
+        Ok(false)
+    }
+    fn get_scheduled_message(&self, id: &MessageId) -> Result<Option<ScheduledMessageItem>> {
+        Ok(self
+            .list_scheduled_messages(None)?
+            .into_iter()
+            .find(|item| &item.id == id))
+    }
+    fn list_scheduled_messages(
+        &self,
+        chat: Option<&ChatId>,
+    ) -> Result<Vec<ScheduledMessageItem>> {
+        let _ = chat;
+        Ok(Vec::new())
+    }
+    fn set_chat_theme(&self, chat: &ChatId, theme: &ChatTheme) -> Result<bool> {
+        let _ = (chat, theme);
+        Ok(false)
+    }
+    fn clear_chat_theme(&self, chat: &ChatId, timestamp_ms: i64) -> Result<bool> {
+        let _ = (chat, timestamp_ms);
+        Ok(false)
+    }
+    fn get_chat_theme(&self, chat: &ChatId) -> Result<Option<ChatTheme>> {
+        Ok(self
+            .list_chat_themes()?
+            .into_iter()
+            .find(|entry| &entry.chat_id == chat)
+            .map(|entry| entry.theme))
+    }
+    fn list_chat_themes(&self) -> Result<Vec<ChatThemeEntry>> {
+        Ok(Vec::new())
+    }
+    fn save_draft(&self, chat: &ChatId, draft: &ChatDraft) -> Result<()> {
+        let _ = (chat, draft);
+        Ok(())
+    }
+    fn delete_draft(&self, chat: &ChatId) -> Result<bool> {
+        let _ = chat;
+        Ok(false)
+    }
+    fn get_draft(&self, chat: &ChatId) -> Result<Option<ChatDraft>> {
+        Ok(self.list_drafts()?.into_iter().find(|entry| &entry.chat_id == chat).map(|entry| entry.draft))
+    }
+    fn list_drafts(&self) -> Result<Vec<DraftEntry>> {
+        Ok(Vec::new())
+    }
     fn set_chat_pinned_message(
         &self,
         chat: &ChatId,
@@ -388,6 +463,10 @@ pub trait ChatStore: Send + Sync {
         chat: Option<&ChatId>,
         limit: usize,
     ) -> Result<Vec<MessageItem>>;
+    fn list_labeled_messages(&self, label_id: &str, limit: usize) -> Result<Vec<MessageItem>> {
+        let _ = (label_id, limit);
+        Ok(Vec::new())
+    }
     fn list_chat_gallery(&self, chat: &ChatId, limit: usize) -> Result<Vec<MessageItem>>;
     fn find_message_on_or_after(&self, chat: &ChatId, timestamp: i64) -> Result<Option<MessageId>>;
 

@@ -59,6 +59,15 @@ pub(super) const META: TextStyle = typo::META;
 pub(super) const SENDER: TextStyle = typo::CAPTION_STRONG;
 pub(super) const PILL: TextStyle = typo::LABEL;
 
+pub fn argb_color(argb: u32) -> rune::Color {
+    rune::Color {
+        r: ((argb >> 16) & 0xFF) as f32 / 255.0,
+        g: ((argb >> 8) & 0xFF) as f32 / 255.0,
+        b: (argb & 0xFF) as f32 / 255.0,
+        a: ((argb >> 24) & 0xFF) as f32 / 255.0,
+    }
+}
+
 pub fn message_key(id: &MessageId) -> String {
     format!("msg/{id}")
 }
@@ -103,6 +112,12 @@ pub fn chat_pane_view(
     let media_max_w = (bubble_max_w - 22.0).clamp(160.0, 340.0);
 
     let summary = s.active_chat_summary();
+    let pane_bg = s
+        .chat_themes
+        .get(&chat_id)
+        .and_then(|theme| theme.background_argb(t.dark))
+        .map(argb_color)
+        .unwrap_or(t.chat_bg);
     let mut pane = col()
         .key("chat-pane")
         .w_full()
@@ -111,7 +126,7 @@ pub fn chat_pane_view(
         .min_h(0.0)
         .grow(1.0)
         .shrink()
-        .fill(t.chat_bg)
+        .fill(pane_bg)
         .child(header(s, t, &chat_id, summary, scale));
     if let Some(banner) = pinned_banner(s, t, &chat_id, summary) {
         pane = pane.child(banner);

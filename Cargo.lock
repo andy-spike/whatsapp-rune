@@ -4512,6 +4512,7 @@ dependencies = [
  "open",
  "qrcode",
  "rune",
+ "rune-dbus",
  "rune-kit",
  "rune-notify",
  "rusqlite",

@@ -43,6 +43,18 @@ pub(super) fn merge_chat_atomic(
             params![&from.0, &into.0],
         )?;
         tx.execute("DELETE FROM chat_labels WHERE chat_id = ?1", [&from.0])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO message_labels (chat_id, message_id, label_id)
+             SELECT ?2, message_id, label_id FROM message_labels WHERE chat_id = ?1",
+            params![&from.0, &into.0],
+        )?;
+        tx.execute("DELETE FROM message_labels WHERE chat_id = ?1", [&from.0])?;
+        super::drafts::merge_drafts(tx, from, into)?;
+        tx.execute(
+            "UPDATE OR IGNORE chat_themes SET chat_id = ?2 WHERE chat_id = ?1",
+            params![&from.0, &into.0],
+        )?;
+        tx.execute("DELETE FROM chat_themes WHERE chat_id = ?1", [&from.0])?;
         let msgs_sql = format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 ORDER BY timestamp, id"
         );

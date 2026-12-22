@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use crate::domain::{
-    AppSettings, ChatFilter, ChatId, ChatNotify, EventRsvpStatus, GroupParticipantAction, Mention,
+    AppSettings, ChatDraft, ChatFilter, ChatId, ChatNotify, EventRsvpStatus,
+    GroupParticipantAction, Mention,
     MessageCursor, MessageId, OutgoingMediaKind, PresenceState, PrivacyScope, PrivacySettingKind,
     SearchMediaFilter, StatusAudienceChoice, UserId,
 };
@@ -94,6 +95,10 @@ pub enum UiCommand {
         chat: Option<ChatId>,
         limit: usize,
     },
+    LoadLabeledMessages {
+        label_id: String,
+        limit: usize,
+    },
     LoadStickers,
     ImportSticker {
         path: PathBuf,
@@ -162,6 +167,26 @@ pub enum UiCommand {
         view_once: bool,
         hd: bool,
         gif_playback: bool,
+        video_note: bool,
+    },
+    ScheduleMessage {
+        chat: ChatId,
+        text: String,
+        send_at: i64,
+        reply_to: Option<MessageId>,
+        reply_chat: Option<ChatId>,
+        mentions: Vec<Mention>,
+    },
+    CancelScheduledMessage {
+        chat: ChatId,
+        id: MessageId,
+    },
+    LoadScheduledMessages,
+    SendAlbum {
+        chat: ChatId,
+        items: Vec<crate::domain::AlbumItem>,
+        reply_to: Option<MessageId>,
+        reply_chat: Option<ChatId>,
     },
     SendVoiceNote {
         chat: ChatId,
@@ -223,6 +248,19 @@ pub enum UiCommand {
         chat: ChatId,
         display_name: String,
         phone: String,
+    },
+    SendLocation {
+        chat: ChatId,
+        latitude: f64,
+        longitude: f64,
+        name: Option<String>,
+        address: Option<String>,
+        reply_to: Option<MessageId>,
+        reply_chat: Option<ChatId>,
+    },
+    SaveDraft {
+        chat: ChatId,
+        draft: Option<ChatDraft>,
     },
     JoinGroupInvite {
         chat: ChatId,
@@ -326,6 +364,16 @@ pub enum UiCommand {
         chat: ChatId,
         label_id: String,
         labeled: bool,
+    },
+    SetMessageLabel {
+        chat: ChatId,
+        message_id: MessageId,
+        label_id: String,
+        labeled: bool,
+    },
+    SetChatTheme {
+        chat: ChatId,
+        theme: Option<crate::domain::ChatTheme>,
     },
     DeleteChat {
         chat: ChatId,

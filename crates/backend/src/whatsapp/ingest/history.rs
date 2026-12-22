@@ -217,6 +217,23 @@ pub fn history_conversation(
             Content::EphemeralSetting { duration_secs } => {
                 core.set_chat_ephemeral(&chat, duration_secs);
             }
+            Content::LiveLocationUpdate {
+                target,
+                latitude,
+                longitude,
+            } => {
+                live_location_update(
+                    core,
+                    &chat,
+                    &MessageId::new(target),
+                    latitude,
+                    longitude,
+                    ts,
+                );
+            }
+            Content::LiveLocationEnded { target } => {
+                live_location_ended(core, &chat, &MessageId::new(target));
+            }
             Content::Message { .. } | Content::Ignore => {}
         }
     }
@@ -380,6 +397,26 @@ pub fn prepare_history_entries(
                     message,
                 );
                 new_item.view_once = view_once;
+                if let Some(final_live) = entry.final_live_location.as_option()
+                    && let MessageKind::Location {
+                        live: true,
+                        latitude,
+                        longitude,
+                        live_ended,
+                        live_updated_at,
+                        ..
+                    } = &mut new_item.kind
+                {
+                    if let (Some(lat), Some(lng)) = (
+                        final_live.degrees_latitude,
+                        final_live.degrees_longitude,
+                    ) {
+                        *latitude = lat;
+                        *longitude = lng;
+                    }
+                    *live_ended = true;
+                    *live_updated_at = Some(entry_ts);
+                }
                 if new_item.ephemeral_expiration == 0 {
                     new_item.ephemeral_expiration = entry.ephemeral_duration.unwrap_or(0);
                 }

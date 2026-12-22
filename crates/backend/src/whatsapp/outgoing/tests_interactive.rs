@@ -48,6 +48,7 @@ fn fixture(cards: Vec<crate::domain::InteractiveCard>) -> Fixture {
         ephemeral_expiration: 0,
         link_preview: None,
         ephemeral_start: 0,
+        label_ids: Vec::new(),
     };
     store.upsert_message(&item).unwrap();
     Fixture {

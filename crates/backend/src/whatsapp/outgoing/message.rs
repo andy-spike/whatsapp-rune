@@ -65,6 +65,7 @@ pub fn pending(
             .map_or(0, |summary| summary.ephemeral_expiration),
         ephemeral_start: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     }
 }
 pub fn raw_message(core: &Core, chat: &ChatId, id: &MessageId) -> Option<wa::Message> {

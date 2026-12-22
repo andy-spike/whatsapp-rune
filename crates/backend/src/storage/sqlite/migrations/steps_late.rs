@@ -314,6 +314,7 @@ pub(super) fn migrate_v22_to_v23(tx: &Transaction<'_>) -> Result<()> {
             ephemeral_expiration: 0,
             ephemeral_start: 0,
             link_preview: None,
+            label_ids: Vec::new(),
         };
         let kind_json = serde_json::to_string(&message.kind)?;
         let receipt_json = serde_json::to_string(&message.receipt)?;
@@ -533,5 +534,77 @@ pub(super) fn migrate_v30_to_v31_quick_replies(tx: &Transaction<'_>) -> Result<(
              count         INTEGER NOT NULL DEFAULT 0
          );",
     )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v31_to_v32_drafts(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS drafts (
+             chat_id       TEXT PRIMARY KEY NOT NULL,
+             text          TEXT NOT NULL DEFAULT '',
+             reply_json    TEXT,
+             mentions_json TEXT,
+             updated_at    INTEGER NOT NULL DEFAULT 0
+         );",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v32_to_v33_message_labels(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS message_labels (
+             chat_id    TEXT NOT NULL,
+             message_id TEXT NOT NULL,
+             label_id   TEXT NOT NULL,
+             PRIMARY KEY (chat_id, message_id, label_id),
+             FOREIGN KEY (chat_id, message_id) REFERENCES messages (chat_id, id) ON DELETE CASCADE
+         );
+         CREATE INDEX IF NOT EXISTS message_labels_by_label ON message_labels (label_id);",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v33_to_v34_chat_themes(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS chat_themes (
+             chat_id      TEXT PRIMARY KEY NOT NULL,
+             theme_json   TEXT NOT NULL,
+             updated_ms   INTEGER NOT NULL DEFAULT 0
+         );",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v34_to_v35_scheduled_messages(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS scheduled_messages (
+             id            TEXT PRIMARY KEY NOT NULL,
+             chat_id       TEXT NOT NULL,
+             preview       TEXT NOT NULL,
+             send_at       INTEGER NOT NULL,
+             reveal_key_id TEXT NOT NULL,
+             reveal_key    BLOB NOT NULL,
+             created_at    INTEGER NOT NULL,
+             state         TEXT NOT NULL DEFAULT 'scheduled'
+         );
+         CREATE INDEX IF NOT EXISTS scheduled_messages_chat
+             ON scheduled_messages (chat_id, send_at);
+         CREATE INDEX IF NOT EXISTS scheduled_messages_reveal
+             ON scheduled_messages (reveal_key_id);",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_v35_to_v36_scheduled_state(tx: &Transaction<'_>) -> Result<()> {
+    let has_column: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('scheduled_messages') WHERE name = 'state')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_column {
+        tx.execute_batch(
+            "ALTER TABLE scheduled_messages ADD COLUMN state TEXT NOT NULL DEFAULT 'scheduled';",
+        )?;
+    }
     Ok(())
 }

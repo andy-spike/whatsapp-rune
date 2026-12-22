@@ -205,6 +205,19 @@ pub fn load_starred(core: &Core, chat: Option<ChatId>, limit: usize) {
     }
 }
 
+pub fn load_labeled(core: &Core, label_id: String, limit: usize) {
+    let limit = limit.clamp(1, 500);
+    if let Some(mut messages) = core.checked(core.store.list_labeled_messages(&label_id, limit)) {
+        for message in &mut messages {
+            core.canonicalize_message(message);
+        }
+        core.emit(BackendEvent::LabeledMessagesLoaded {
+            label_id,
+            messages,
+        });
+    }
+}
+
 pub fn load_message_info(core: &Core, chat: ChatId, message_id: MessageId) {
     let chat = core.resolve_merged(&chat);
     let mut receipts = match core.checked(core.store.list_message_receipts(&chat, &message_id)) {

@@ -19,9 +19,10 @@ use crate::domain::{
     AuthPrompt, CallDirection, CallOutcome, CallRecord, ChannelPollOption, ChannelPost,
     ChannelPostKind, ChannelReactionCount, ChannelRole, ChannelSummary, ChatId, ChatKind,
     ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo,
-    GroupInfo, GroupParticipant, IncomingCallAlert, LinkPreview, MediaMeta, MediaPreview,
+    ChatDraft, ChatFilter, ChatLabel, GroupInfo, GroupParticipant, IncomingCallAlert, LinkPreview, MediaMeta, MediaPreview,
     MediaStatus, Mention, MessageId, MessageItem, MessageKind, OwnProfile, PresenceState,
-    PollOption, PollVote, QuotedMessage, Reaction, ReceiptState, StickerSound, TextStatusDuration, ThemePreference,
+    PollOption, PollVote, QuotedMessage, Reaction, ReceiptState, ScheduledMessageItem,
+    StickerSound, TextStatusDuration, ThemePreference,
     UserId,
 };
 use crate::ui::AppUiState;
@@ -174,6 +175,16 @@ pub const SCENES: &[Scene] = &[
     ("active-video-call-failed", active_video_call_failed),
     ("active-call-upgrade", active_call_upgrade),
     ("settings-media", settings_media),
+    ("location-dialog", location_dialog),
+    ("location-dialog-light", location_dialog_light),
+    ("scheduled-list", scheduled_list),
+    ("scheduled-list-light", scheduled_list_light),
+    ("message-labels", message_labels),
+    ("message-labels-light", message_labels_light),
+    ("schedule-dialog", schedule_dialog),
+    ("schedule-dialog-light", schedule_dialog_light),
+    ("labeled-messages", labeled_messages),
+    ("labeled-messages-light", labeled_messages_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";
@@ -184,5 +195,9 @@ pub const COMMUNITY_EVENTS: &str = "120363200000000005@g.us";
 
 pub use channels_calls::incoming_call;
 pub use communities::comments;
-pub use scenes::{syncing, syncing_dark};
+pub use scenes::{
+    labeled_messages, labeled_messages_light, location_dialog, location_dialog_light,
+    message_labels, message_labels_light, schedule_dialog, schedule_dialog_light, scheduled_list,
+    scheduled_list_light, syncing, syncing_dark,
+};
 pub use workspace::workspace;

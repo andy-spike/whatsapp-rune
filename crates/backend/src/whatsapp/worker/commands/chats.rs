@@ -182,6 +182,11 @@ impl Worker {
                     actions::load_starred(&core, chat, limit);
                 });
             }
+            UiCommand::LoadLabeledMessages { label_id, limit } => {
+                self.spawn_blocking_read(move || {
+                    actions::load_labeled(&core, label_id, limit);
+                });
+            }
             UiCommand::LoadStickers => {
                 self.spawn_blocking_read(move || actions::load_stickers(&core));
             }

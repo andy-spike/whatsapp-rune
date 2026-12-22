@@ -239,6 +239,7 @@ fn group_history_payload_keeps_only_recent_plain_text() {
             ephemeral_expiration: 0,
             link_preview: None,
             ephemeral_start: 0,
+            label_ids: Vec::new(),
         });
     }
     let mut ephemeral = items[0].clone();
@@ -313,6 +314,7 @@ fn reported_messages_map_preview_and_reporters() {
             ephemeral_expiration: 0,
             link_preview: None,
             ephemeral_start: 0,
+            label_ids: Vec::new(),
         })
         .unwrap();
     use whatsapp_rust::wacore::iq::groups::GetReportedGroupMessagesIq;

@@ -81,6 +81,14 @@ pub fn same_local_day(a: i64, b: i64) -> bool {
     matches!((local_date(a, tz), local_date(b, tz)), (Some(da), Some(db)) if da == db)
 }
 
+pub fn format_local_datetime_input(ts: i64) -> String {
+    strftime(ts, system_tz(), "%Y-%m-%d %H:%M")
+}
+
+pub fn format_scheduled_time(ts: i64) -> String {
+    format_date_divider(ts, now_ts()) + " · " + &format_time(ts)
+}
+
 pub fn now_ts() -> i64 {
     Timestamp::now().as_second()
 }

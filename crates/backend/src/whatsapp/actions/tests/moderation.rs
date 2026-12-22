@@ -68,6 +68,7 @@ pub fn item(chat: &str, id: &str, kind: MessageKind) -> MessageItem {
         ephemeral_expiration: 0,
         ephemeral_start: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     }
 }
 

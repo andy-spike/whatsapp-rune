@@ -27,6 +27,10 @@ fn downgrade_to_v23(store: &SqliteChatStore) {
              DROP TABLE status_viewers;
              DROP TABLE pending_file_deletes;
              DROP TABLE quick_replies;
+             DROP TABLE drafts;
+             DROP TABLE message_labels;
+             DROP TABLE chat_themes;
+             DROP TABLE scheduled_messages;
              ALTER TABLE chats DROP COLUMN notify_for_json;
              ALTER TABLE chats DROP COLUMN pinned_messages_json;
              ALTER TABLE messages DROP COLUMN ephemeral_start;
@@ -266,7 +270,7 @@ fn schema_snapshot(conn: &Connection) -> SchemaSnapshot {
 }
 
 #[test]
-fn v23_database_with_rows_migrates_to_v31_and_keeps_all_rows() {
+fn v23_database_with_rows_migrates_to_v36_and_keeps_all_rows() {
     let (dir, path) = temp_db("migrate-rows");
     let v23_counts = {
         let store = SqliteChatStore::open(&path).unwrap();
@@ -297,7 +301,15 @@ fn v23_database_with_rows_migrates_to_v31_and_keeps_all_rows() {
             "table {table} lost rows"
         );
     }
-    for added in ["status_viewers", "pending_file_deletes", "quick_replies"] {
+    for added in [
+        "status_viewers",
+        "pending_file_deletes",
+        "quick_replies",
+        "drafts",
+        "message_labels",
+        "chat_themes",
+        "scheduled_messages",
+    ] {
         assert!(table_exists(&conn, added), "missing table {added}");
         assert_eq!(migrated_counts.get(added), Some(&0));
     }

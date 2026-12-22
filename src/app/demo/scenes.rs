@@ -123,6 +123,7 @@ pub fn starred(s: &mut AppUiState) {
         ephemeral_expiration: 0,
         ephemeral_start: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     };
     s.chat.messages.insert(ChatId::new(ADA), vec![direct]);
     let mut starred: Vec<MessageItem> = s
@@ -280,6 +281,7 @@ fn poll_message(chat: &ChatId, id: &str, ts: i64) -> MessageItem {
         ephemeral_expiration: 0,
         ephemeral_start: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     }
 }
 
@@ -385,6 +387,7 @@ fn unsupported_scene(s: &mut AppUiState, dark: bool) {
         ephemeral_expiration: 0,
         ephemeral_start: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     };
     if let Some(messages) = s.chat.messages.get_mut(&team) {
         messages.retain(|existing| existing.id != message.id);
@@ -399,4 +402,127 @@ pub fn unsupported_message_dark(s: &mut AppUiState) {
 
 pub fn unsupported_message_light(s: &mut AppUiState) {
     unsupported_scene(s, false);
+}
+
+pub fn location_dialog(s: &mut AppUiState) {
+    chat_dark(s);
+    let _ = s
+        .chat
+        .active_chat
+        .step(ActiveChatEvent::Open(ChatId::new(ADA)));
+    crate::ui::rich_cards::open_location_dialog(s);
+    if let Some(dialog) = s.composer.create_location_dialog.as_mut() {
+        dialog.input = rune::TextEdit::new("https://www.google.com/maps/@4.711,-74.0721,17z");
+    }
+}
+
+pub fn location_dialog_light(s: &mut AppUiState) {
+    chat_light(s);
+    let _ = s
+        .chat
+        .active_chat
+        .step(ActiveChatEvent::Open(ChatId::new(ADA)));
+    crate::ui::rich_cards::open_location_dialog(s);
+    if let Some(dialog) = s.composer.create_location_dialog.as_mut() {
+        dialog.input = rune::TextEdit::new("4.711, -74.0721");
+        dialog.name = rune::TextEdit::new("Botanical Garden");
+        dialog.address = rune::TextEdit::new("Calle 63, Bogotá");
+    }
+}
+
+fn seed_scheduled(s: &mut AppUiState) {
+    let chat = ChatId::new(TEAM);
+    s.scheduled.items = vec![ScheduledMessageItem {
+        id: MessageId::new("scheduled-1"),
+        chat_id: chat.clone(),
+        preview: "Ship it tonight 🚀".into(),
+        send_at: now_ts() + 3_600,
+        reveal_key_id: "rk-demo".into(),
+        reveal_key: vec![0; 32],
+        created_at: now_ts(),
+        state: crate::domain::ScheduledState::Scheduled,
+    }, ScheduledMessageItem {
+        id: MessageId::new("scheduled-2"),
+        chat_id: chat.clone(),
+        preview: "Couldn't confirm this one yet".into(),
+        send_at: now_ts() + 7_200,
+        reveal_key_id: "rk-demo-2".into(),
+        reveal_key: vec![1; 32],
+        created_at: now_ts(),
+        state: crate::domain::ScheduledState::Unconfirmed,
+    }];
+    s.scheduled.list_dialog.open(chat);
+}
+
+pub fn scheduled_list(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_scheduled(s);
+}
+
+pub fn scheduled_list_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_scheduled(s);
+}
+
+fn seed_message_labels(s: &mut AppUiState) {
+    crate::ui::labels::open_message_labels(
+        s,
+        ChatId::new(TEAM),
+        MessageId::new("m7"),
+    );
+}
+
+pub fn message_labels(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_message_labels(s);
+}
+
+pub fn message_labels_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_message_labels(s);
+}
+
+fn seed_schedule_dialog(s: &mut AppUiState) {
+    s.composer.composer_draft = rune::TextEdit::new("Shipping it tonight 🚀");
+    crate::ui::rich_cards::open_schedule_dialog(s);
+}
+
+pub fn schedule_dialog(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_schedule_dialog(s);
+}
+
+pub fn schedule_dialog_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_schedule_dialog(s);
+}
+
+fn seed_labeled_messages(s: &mut AppUiState) {
+    let chat = ChatId::new(TEAM);
+    s.chat_list.filter = ChatFilter::Label("launch".into());
+    s.starred.phase = StarredPhase::LoadedLabel {
+        label_id: "launch".into(),
+    };
+    s.starred.messages = s
+        .chat
+        .messages
+        .get(&chat)
+        .map(|messages| {
+            messages
+                .iter()
+                .filter(|message| message.label_ids.iter().any(|id| id == "launch"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+}
+
+pub fn labeled_messages(s: &mut AppUiState) {
+    chat_dark(s);
+    seed_labeled_messages(s);
+}
+
+pub fn labeled_messages_light(s: &mut AppUiState) {
+    chat_light(s);
+    seed_labeled_messages(s);
 }

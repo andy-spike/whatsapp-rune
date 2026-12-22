@@ -13,6 +13,7 @@ pub struct PendingAttachment {
     pub hd: bool,
     pub send_as_document: bool,
     pub gif_playback: bool,
+    pub video_note: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -149,6 +150,8 @@ pub enum ComposerEvent {
     CloseEventDialog,
     OpenContactDialog(ContactDialogState),
     CloseContactDialog,
+    OpenLocationDialog(LocationDialogState),
+    CloseLocationDialog,
     SetPollQuiz(bool),
     SetPollCorrectOption(usize),
     RemovePollOption(usize),
@@ -168,8 +171,10 @@ pub struct ComposerState {
     pub create_poll_dialog: DialogSlot<PollDialogState>,
     pub create_event_dialog: DialogSlot<EventDialogState>,
     pub create_contact_dialog: DialogSlot<ContactDialogState>,
+    pub create_location_dialog: DialogSlot<LocationDialogState>,
     pub last_send_cooldown: CooldownPhase,
     pub drafts: HashMap<ChatId, String>,
+    pub draft_entries: HashMap<ChatId, ChatDraft>,
     pub composer_picker_tab: ComposerPickerTab,
     pub stickers: Vec<StickerEntry>,
     pub stickers_load: LoadState,
@@ -198,8 +203,10 @@ impl Default for ComposerState {
             create_poll_dialog: DialogSlot::default(),
             create_event_dialog: DialogSlot::default(),
             create_contact_dialog: DialogSlot::default(),
+            create_location_dialog: DialogSlot::default(),
             last_send_cooldown: CooldownPhase::Ready,
             drafts: HashMap::new(),
+            draft_entries: HashMap::new(),
             composer_picker_tab: ComposerPickerTab::Emoji,
             stickers: Vec::new(),
             stickers_load: LoadState::Idle,
@@ -394,6 +401,9 @@ impl ComposerState {
             ComposerEvent::ToggleViewOnce => {
                 let changed = if let Some(item) = self.pending_attachments.first_mut() {
                     item.view_once = !item.view_once;
+                    if item.view_once {
+                        item.video_note = false;
+                    }
                     true
                 } else {
                     false
@@ -607,6 +617,12 @@ impl ComposerState {
             }
             ComposerEvent::CloseContactDialog => {
                 self.create_contact_dialog.step(DialogEvent::Close)
+            }
+            ComposerEvent::OpenLocationDialog(dialog) => {
+                self.create_location_dialog.step(DialogEvent::Open(dialog))
+            }
+            ComposerEvent::CloseLocationDialog => {
+                self.create_location_dialog.step(DialogEvent::Close)
             }
             ComposerEvent::SetPollQuiz(is_quiz) => {
                 if let Some(dialog) = self.create_poll_dialog.as_mut() {

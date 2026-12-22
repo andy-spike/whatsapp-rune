@@ -438,6 +438,34 @@ fn bubble(
     if let Some(quote) = msg.reply_to.as_ref().filter(|_| !msg.deleted) {
         b = b.child(quote_card(s, t, &msg.chat_id, &msg.id, quote, ctx.scale));
     }
+    if !msg.deleted && !msg.label_ids.is_empty() {
+        let mut chips = row()
+            .key(format!("labels/{}", msg.id))
+            .gap(4.0)
+            .flex_wrap();
+        for label in s
+            .labels
+            .items
+            .iter()
+            .filter(|label| msg.label_ids.contains(&label.id))
+        {
+            let ink = crate::ui::labels::label_color(t, label.color);
+            chips = chips.child(
+                el().h(18.0)
+                    .px(6.0)
+                    .radius(9.0)
+                    .center()
+                    .fill(ink.alpha(if t.dark { 0.22 } else { 0.14 }))
+                    .child(
+                        text(label.name.clone())
+                            .font(META)
+                            .color(ink)
+                            .truncate(),
+                    ),
+            );
+        }
+        b = b.child(chips);
+    }
 
     let footer = footer(s, t, msg);
     if msg.deleted {

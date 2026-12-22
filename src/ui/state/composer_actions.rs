@@ -2,8 +2,20 @@ use super::*;
 
 impl AppUiState {
     pub fn composer_step(&mut self, event: ComposerEvent) -> bool {
+        let synced = matches!(
+            event,
+            ComposerEvent::SetReply(_)
+                | ComposerEvent::ClearReply
+                | ComposerEvent::MentionPicked { .. }
+                | ComposerEvent::EndEdit
+                | ComposerEvent::CancelEdit
+        );
         let effect = self.composer.step(event);
-        self.apply_effect(effect)
+        let changed = self.apply_effect(effect);
+        if synced {
+            self.sync_active_draft();
+        }
+        changed
     }
 
     pub fn open_reaction_picker(&mut self, chat: ChatId, message_id: MessageId) {
@@ -115,6 +127,7 @@ impl AppUiState {
         }
         self.select_chat(target_chat);
         self.composer.set_reply(quote);
+        self.sync_active_draft();
         self.request_focus_composer();
         true
     }
@@ -159,6 +172,7 @@ impl AppUiState {
             hd: false,
             send_as_document: false,
             gif_playback,
+            video_note: false,
         });
         if self.composer.pending_attachments.len() == 1 {
             self.composer_step(ComposerEvent::AttachmentForceSelect(0));
@@ -224,6 +238,21 @@ impl AppUiState {
     pub fn toggle_attachment_document(&mut self, index: usize) {
         if let Some(attachment) = self.composer.pending_attachments.get_mut(index) {
             attachment.send_as_document = !attachment.send_as_document;
+            if attachment.send_as_document {
+                attachment.video_note = false;
+            }
+        }
+    }
+
+    pub fn toggle_attachment_video_note(&mut self, index: usize) {
+        if let Some(attachment) = self.composer.pending_attachments.get_mut(index)
+            && attachment.kind == OutgoingMediaKind::Video
+            && !attachment.send_as_document
+        {
+            attachment.video_note = !attachment.video_note;
+            if attachment.video_note {
+                attachment.view_once = false;
+            }
         }
     }
 
@@ -259,21 +288,147 @@ impl AppUiState {
         });
     }
 
-    pub(crate) fn append_to_active_draft(&mut self, extra: String) {
-        if extra.is_empty() {
-            return;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocationLookupPhase {
+    Idle,
+    Requesting,
+    Failed(String),
+}
+
+pub struct LocationDialogState {
+    pub input: TextEdit,
+    pub name: TextEdit,
+    pub address: TextEdit,
+    pub error: Option<String>,
+    pub lookup: LocationLookupPhase,
+}
+
+impl LocationDialogState {
+    pub fn new(input: TextEdit) -> Self {
+        Self {
+            input,
+            name: TextEdit::default(),
+            address: TextEdit::default(),
+            error: None,
+            lookup: LocationLookupPhase::Idle,
         }
-        match &mut self.composer.mode {
-            ComposerMode::Editing { stashed_draft, .. } => {
-                *stashed_draft = merge_draft_strings(std::mem::take(stashed_draft), extra);
+    }
+
+    pub fn is_looking_up(&self) -> bool {
+        self.lookup == LocationLookupPhase::Requesting
+    }
+}
+
+impl AppUiState {
+    pub fn poll_location_lookup(&mut self) -> bool {
+        let outcome = match &self.runtime.location_lookup {
+            Some(rx) => match rx.try_recv() {
+                Ok(Ok(coords)) => Some(Ok(coords)),
+                Ok(Err(message)) => Some(Err(message)),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(
+                    "Couldn't get your current location. Try again.".to_owned(),
+                )),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            },
+            None => None,
+        };
+        let Some(outcome) = outcome else {
+            return false;
+        };
+        self.runtime.location_lookup = None;
+        let Some(dialog) = self.composer.create_location_dialog.as_mut() else {
+            return true;
+        };
+        match outcome {
+            Ok(coords) => {
+                dialog.input = TextEdit::new(coords.formatted());
+                dialog.error = None;
+                dialog.lookup = LocationLookupPhase::Idle;
             }
-            _ => {
-                let combined = merge_draft_strings(
-                    std::mem::take(&mut self.composer.composer_draft.text),
-                    extra,
-                );
-                self.composer.composer_draft = TextEdit::new(combined);
+            Err(message) => {
+                dialog.error = Some(message.clone());
+                dialog.lookup = LocationLookupPhase::Failed(message);
             }
         }
+        true
+    }
+
+    pub fn location_dialog_parsed(&self) -> Option<Result<Coordinates, LocationParseError>> {
+        let dialog = self.composer.create_location_dialog.as_ref()?;
+        let input = dialog.input.text.trim();
+        (!input.is_empty()).then(|| parse_location_input(input))
+    }
+}
+
+pub struct ScheduleSendDialogState {
+    pub when: TextEdit,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingSchedule {
+    pub chat: ChatId,
+    pub draft_text: String,
+}
+
+#[derive(Default)]
+pub struct ScheduledState {
+    pub items: Vec<ScheduledMessageItem>,
+    pub schedule_dialog: DialogSlot<ScheduleSendDialogState>,
+    pub list_dialog: DialogSlot<ChatId>,
+    pub pending: Option<PendingSchedule>,
+}
+
+impl AppUiState {
+    pub fn apply_schedule_result(&mut self, chat: ChatId, outcome: ScheduledSendOutcome) -> bool {
+        let Some(pending) = self
+            .scheduled
+            .pending
+            .take()
+            .filter(|pending| pending.chat == chat)
+        else {
+            return false;
+        };
+        if outcome == ScheduledSendOutcome::Failed {
+            return false;
+        }
+        let active = self.chat.active_chat.id() == Some(&chat);
+        let composer_matches = active
+            && !self.composer.is_editing()
+            && self.composer.pending_attachments.is_empty()
+            && self.composer.composer_draft.text.trim() == pending.draft_text.trim();
+        if composer_matches {
+            self.composer_step(ComposerEvent::ClearAfterSend);
+            self.clear_draft_after_send(&chat);
+            self.request_focus_composer();
+            return true;
+        }
+        let stored = self
+            .composer
+            .draft_entries
+            .get(&chat)
+            .map(|draft| draft.text.trim().to_owned())
+            .or_else(|| self.composer.drafts.get(&chat).map(|text| text.trim().to_owned()));
+        if stored.as_deref() == Some(pending.draft_text.trim()) {
+            self.composer.drafts.remove(&chat);
+            self.composer.draft_entries.remove(&chat);
+            self.bump_chats_version();
+            self.dispatch(UiCommand::SaveDraft {
+                chat: chat.clone(),
+                draft: None,
+            });
+            return true;
+        }
+        false
+    }
+
+    pub fn scheduled_for(&self, chat: &ChatId) -> Vec<&ScheduledMessageItem> {
+        self.scheduled
+            .items
+            .iter()
+            .filter(|item| &item.chat_id == chat)
+            .collect()
     }
 }

@@ -1,6 +1,17 @@
 use super::*;
 
 pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Delivery) {
+    deliver_with(core, delivery, move |chat, id, message, ephemeral| async move {
+        send(client.as_deref(), &chat, &id, message, ephemeral).await
+    })
+    .await;
+}
+
+pub async fn deliver_with<F, Fut>(core: Arc<Core>, delivery: Delivery, sender: F)
+where
+    F: FnOnce(ChatId, MessageId, wa::Message, u32) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
     let Delivery { chat, id, message } = delivery;
     let chat = core.resolve_merged(&chat);
     let phase = DeliveryPhase::Queued;
@@ -14,7 +25,7 @@ pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Del
     let ephemeral_expiration = core
         .get_chat(&chat)
         .map_or(0, |summary| summary.ephemeral_expiration);
-    let result = send(client.as_deref(), &chat, &id, message, ephemeral_expiration).await;
+    let result = sender(chat.clone(), id.clone(), message, ephemeral_expiration).await;
     let chat = core.resolve_merged(&chat);
     core.finish_interactive_response(&id, result.is_ok());
     let event = match result {

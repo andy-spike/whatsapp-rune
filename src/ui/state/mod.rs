@@ -11,6 +11,7 @@ mod composer_phases;
 mod contacts;
 mod core;
 mod dialogs;
+mod drafts;
 mod events;
 mod events_admin;
 mod gallery;
@@ -49,14 +50,15 @@ use crate::domain::{
     AccountNotices, ActiveCallState, AppSettings, AuthPrompt, CHANNEL_PAGE_SIZE, CallCamera,
     CallOutcome, CallRecord, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview,
     ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId,
-    ChatLabel, ChatSummary, CommentItem, CommunitySubgroup, CommunitySummary, ConnectionState,
-    ContactInfo, GroupInfo, GroupInvitePreview, GroupJoinRequest, GroupParticipant,
-    IncomingCallAlert, MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind,
+    ChatDraft, ChatLabel, ChatSummary, ChatTheme, CommentItem, CommunitySubgroup, CommunitySummary,
+    ConnectionState, ContactInfo, Coordinates, DraftEntry, DraftMention, GroupInfo,
+    GroupInvitePreview, GroupJoinRequest, GroupParticipant, IncomingCallAlert, LocationParseError,
+    MediaMeta, MediaStatus, Mention, parse_location_input, MessageId, MessageItem, MessageKind,
     MessageReceiptEntry, OwnProfile, PresenceState, PrivacyScope, PrivacySettingKind,
-    PrivacySettings, QuotedMessage, ReportedGroupMessageEntry, SearchHit, SearchMediaFilter,
-    StatusAudience, StatusAudienceChoice, StatusAudienceMode, StatusAudienceSync,
-    StatusAuthorGroup, StatusContent, StatusItem, StatusViewerEntry, StickerEntry,
-    TextStatusDuration, UserId, UsernameLookupOutcome,
+    PrivacySettings, QuotedMessage, ReportedGroupMessageEntry, ScheduledMessageItem,
+    ScheduledSendOutcome, SearchHit, SearchMediaFilter, StatusAudience, StatusAudienceChoice,
+    StatusAudienceMode, StatusAudienceSync, StatusAuthorGroup, StatusContent, StatusItem,
+    StatusViewerEntry, StickerEntry, TextStatusDuration, UserId, UsernameLookupOutcome,
 };
 use crate::media::{
     DecodedAnimation, DecodedMedia, GIF_MAX_DIM, GIF_MAX_FRAMES, VIDEO_PREVIEW_FPS,
@@ -125,7 +127,8 @@ pub use interactive::{
 };
 pub use labels::{
     ChatLabelsDialogState, LabelEditorTarget, LabelsState, LockAccessEvent, LockAccessPhase,
-    ManageLabelsEvent, ManageLabelsPhase, PasscodeDialogMode, PasscodeDialogState,
+    ManageLabelsEvent, ManageLabelsPhase, MessageLabelsDialogState, PasscodeDialogMode,
+    PasscodeDialogState,
 };
 pub use machine::{
     ConfirmEvent, ConfirmPhase, DialogEvent, DialogSlot, DisclosureEvent, DisclosurePhase,
@@ -155,6 +158,10 @@ pub use session::{PairingPhase, SessionEvent, SessionState};
 pub use settings::{
     DeleteStarredChoice, SettingsDrawerPhase, SettingsEvent, SettingsTab, SettingsUiState,
 };
+pub use composer_actions::{
+    LocationDialogState, LocationLookupPhase, PendingSchedule, ScheduleSendDialogState,
+    ScheduledState,
+};
 pub use starred::{StarredEvent, StarredPhase, StarredState};
 pub use status::{
     StatusAudienceSyncState, StatusPostDialogState, StatusPostTab, StatusState, StatusViewerEvent,
@@ -168,7 +175,7 @@ pub(crate) use core::{
     PINNED_IMAGE_CAPACITY, PREFETCH_CHATS, STATUS_VIEWER_WAKE_KEY, TOAST_WAKE_KEY, VIDEO_WAKE_KEY,
 };
 pub(crate) use helpers::{
-    merge_draft_strings, remove_file_async, sort_contacts, upsert_chat_vec, upsert_message_vec,
+    remove_file_async, sort_contacts, upsert_chat_vec, upsert_message_vec,
 };
 pub(crate) use media::is_gif_file;
 
@@ -189,6 +196,8 @@ pub struct AppUiState {
     pub contacts: ContactsState,
     pub groups: GroupsState,
     pub labels: LabelsState,
+    pub chat_themes: HashMap<ChatId, ChatTheme>,
+    pub scheduled: ScheduledState,
     pub settings: AppSettings,
     pub settings_ui: SettingsUiState,
     pub notices: NoticesState,

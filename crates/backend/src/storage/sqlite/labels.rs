@@ -1,7 +1,7 @@
 use super::SqliteChatStore;
 use rusqlite::{Connection, params};
 
-use crate::domain::{ChatId, ChatLabel, ChatSummary};
+use crate::domain::{ChatId, ChatLabel, ChatSummary, MessageId};
 use crate::storage::Result;
 
 pub(super) fn set_chat_favorite(
@@ -90,6 +90,90 @@ pub(super) fn set_chat_label(
             .conn()
             .prepare_cached("DELETE FROM chat_labels WHERE chat_id = ?1 AND label_id = ?2")?
             .execute(params![&chat.0, label_id])?;
+    }
+    Ok(())
+}
+
+pub(super) fn set_message_label(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    label_id: &str,
+    labeled: bool,
+) -> Result<bool> {
+    let changed = if labeled {
+        store
+            .conn()
+            .prepare_cached(
+                "INSERT OR IGNORE INTO message_labels (chat_id, message_id, label_id)
+                 VALUES (?1, ?2, ?3)",
+            )?
+            .execute(params![&chat.0, &id.0, label_id])?
+    } else {
+        store
+            .conn()
+            .prepare_cached(
+                "DELETE FROM message_labels
+                 WHERE chat_id = ?1 AND message_id = ?2 AND label_id = ?3",
+            )?
+            .execute(params![&chat.0, &id.0, label_id])?
+    };
+    Ok(changed > 0)
+}
+
+pub(super) fn attach_message_labels(
+    conn: &Connection,
+    messages: &mut [crate::domain::MessageItem],
+) -> Result<()> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+    if messages.len() == 1 {
+        let message = &mut messages[0];
+        let mut stmt = conn.prepare_cached(
+            "SELECT label_id FROM message_labels
+             WHERE chat_id = ?1 AND message_id = ?2 ORDER BY label_id ASC",
+        )?;
+        message.label_ids = stmt
+            .query_map([&message.chat_id.0, &message.id.0], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        return Ok(());
+    }
+    let mut by_chat: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    for (index, message) in messages.iter().enumerate() {
+        by_chat
+            .entry(message.chat_id.0.clone())
+            .or_default()
+            .push(index);
+    }
+    for (chat_id, indices) in by_chat {
+        for chunk in indices.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT message_id, label_id FROM message_labels
+                 WHERE chat_id = ? AND message_id IN ({placeholders}) ORDER BY label_id ASC"
+            );
+            let mut lookup: std::collections::HashMap<&str, usize> =
+                std::collections::HashMap::with_capacity(chunk.len());
+            for &index in chunk {
+                lookup.insert(messages[index].id.0.as_str(), index);
+            }
+            let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+            params_vec.push(&chat_id);
+            for &index in chunk {
+                params_vec.push(&messages[index].id.0);
+            }
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (message_id, label_id) = row?;
+                if let Some(&index) = lookup.get(message_id.as_str()) {
+                    messages[index].label_ids.push(label_id);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -271,6 +355,36 @@ mod tests {
                 [],
                 |row| row.get(0),
             )
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn message_labels_attach_to_messages_and_are_removed_with_the_message() {
+        let store = store();
+        store.upsert_chat(&chat("c", 1)).unwrap();
+        let mut item = text("m1", 5, "hello");
+        item.chat_id = ChatId::new("c");
+        store.upsert_message(&item).unwrap();
+        assert!(store
+            .set_message_label(&ChatId::new("c"), &MessageId::new("m1"), "work", true)
+            .unwrap());
+        assert!(!store
+            .set_message_label(&ChatId::new("c"), &MessageId::new("m1"), "work", true)
+            .unwrap());
+        let saved = store
+            .get_message(&ChatId::new("c"), &MessageId::new("m1"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.label_ids, vec!["work".to_owned()]);
+        let listed = store
+            .list_messages(&ChatId::new("c"), None, 10)
+            .unwrap();
+        assert_eq!(listed[0].label_ids, vec!["work".to_owned()]);
+        assert!(store.delete_message(&ChatId::new("c"), &MessageId::new("m1")).unwrap());
+        let left: i64 = store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM message_labels", [], |row| row.get(0))
             .unwrap();
         assert_eq!(left, 0);
     }

@@ -269,7 +269,10 @@ impl Worker {
             match effect {
                 WorkerEffect::StopSession { drain } => self.end_session(drain).await,
                 WorkerEffect::RemoveSessionFiles => remove_session_files(&self.session_db),
-                WorkerEffect::WipeCore => self.core.wipe(),
+                WorkerEffect::WipeCore => {
+                    clear_drafts(&self.draft_writes);
+                    self.core.wipe();
+                }
                 WorkerEffect::ClearOpenChat => self.open_chat = None,
                 WorkerEffect::EmitLoggedOut => self.core.emit(BackendEvent::LoggedOut),
                 WorkerEffect::EmitAuthNone => {

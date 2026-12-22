@@ -179,6 +179,32 @@ pub(super) fn list_starred_messages(
     )
 }
 
+pub(super) fn list_labeled_messages(
+    store: &SqliteChatStore,
+    label_id: &str,
+    limit: usize,
+) -> Result<Vec<MessageItem>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let filter = not_expired_sql("", store.query_now());
+    query_messages(
+        &store.read_conn(),
+        &format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages
+             WHERE deleted = 0 AND {filter}
+               AND EXISTS (
+                   SELECT 1 FROM message_labels
+                   WHERE message_labels.chat_id = messages.chat_id
+                     AND message_labels.message_id = messages.id
+                     AND message_labels.label_id = ?1
+               )
+             ORDER BY timestamp DESC, id DESC LIMIT ?2"
+        ),
+        params![label_id, sql_limit(limit)],
+    )
+}
+
 pub(super) fn plain_snippet(kind: &MessageKind) -> String {
     let raw = kind.searchable_text().unwrap_or_else(|| kind.preview());
     let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -295,6 +321,48 @@ mod tests {
         assert_eq!(hits(&store, "\"hi\" OR"), ["2"]);
     }
     #[test]
+    fn list_labeled_messages_returns_messages_carrying_the_label_newest_first() {
+        let store = store();
+        for (id, caption, label) in [
+            ("old", "old", "work"),
+            ("new", "new", "work"),
+            ("other", "other", "family"),
+            ("none", "none", ""),
+        ] {
+            let mut item = text(id, if id == "new" { 300 } else { 100 }, caption);
+            item.chat_id = ChatId::new("a");
+            store.upsert_message(&item).unwrap();
+            if !label.is_empty() {
+                store
+                    .set_message_label(&ChatId::new("a"), &MessageId::new(id), label, true)
+                    .unwrap();
+            }
+        }
+        let mut deleted = text("deleted", 400, "deleted");
+        deleted.chat_id = ChatId::new("a");
+        store.upsert_message(&deleted).unwrap();
+        store
+            .set_message_label(&ChatId::new("a"), &MessageId::new("deleted"), "work", true)
+            .unwrap();
+        store.mark_deleted(&ChatId::new("a"), &MessageId::new("deleted")).unwrap();
+        let mut expired = text("expired", 500, "expired");
+        expired.chat_id = ChatId::new("a");
+        expired.ephemeral_expiration = 100;
+        store.upsert_message(&expired).unwrap();
+        store
+            .set_message_label(&ChatId::new("a"), &MessageId::new("expired"), "work", true)
+            .unwrap();
+        let found = store.list_labeled_messages("work", 10).unwrap();
+        assert_eq!(
+            found.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["new", "old"]
+        );
+        assert!(found.iter().all(|m| m.label_ids == vec!["work".to_owned()]));
+        assert!(store.list_labeled_messages("work", 0).unwrap().is_empty());
+        assert_eq!(store.list_labeled_messages("family", 10).unwrap().len(), 1);
+    }
+
+    #[test]
     fn list_starred_messages_filters_chat_deleted_and_limits_newest_first() {
         let store = store();
         let mut a_old = text("a-old", 100, "old star");
@@ -358,6 +426,7 @@ mod tests {
             caption: Some("surf clip".into()),
             duration_secs: Some(2),
             gif_playback: false,
+            ptv: false,
         };
         let gif = MessageKind::Video {
             media: MediaMeta {
@@ -367,6 +436,7 @@ mod tests {
             caption: Some("party gif".into()),
             duration_secs: None,
             gif_playback: true,
+            ptv: false,
         };
         let mut gif_msg = text("gif", 250, "party");
         gif_msg.kind = gif;
@@ -511,6 +581,7 @@ mod tests {
             caption: None,
             duration_secs: None,
             gif_playback: false,
+            ptv: false,
         };
         let mut video_gif_playback = text("vid-play", 300, "");
         video_gif_playback.kind = MessageKind::Video {
@@ -521,6 +592,7 @@ mod tests {
             caption: None,
             duration_secs: None,
             gif_playback: true,
+            ptv: false,
         };
         let mut photo = text("photo", 400, "");
         photo.kind = MessageKind::Image {
@@ -539,6 +611,7 @@ mod tests {
             caption: None,
             duration_secs: None,
             gif_playback: false,
+            ptv: false,
         };
         let domain = text("domain", 600, "look at github.com/org/repo");
         let mut preview = text("preview", 700, "no url in body");

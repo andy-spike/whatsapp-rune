@@ -36,6 +36,7 @@ pub(super) fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
         kept: row.get(19)?,
         ephemeral_expiration: row.get(20)?,
         link_preview: from_json_opt(row.get(21)?)?,
+        label_ids: Vec::new(),
         ephemeral_start: 0,
     })
 }
@@ -57,6 +58,7 @@ pub(super) fn query_messages_timeline(
 ) -> Result<Vec<MessageItem>> {
     let mut messages = query_rows(conn, sql, params, message_from_row)?;
     attach_reactions(conn, &mut messages)?;
+    super::labels::attach_message_labels(conn, &mut messages)?;
     Ok(messages)
 }
 

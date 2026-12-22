@@ -153,10 +153,14 @@ pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
         tx.execute_batch(
             "DELETE FROM message_reactions;
              DELETE FROM message_receipts;
+             DELETE FROM message_labels;
              DELETE FROM message_secrets;
              DELETE FROM messages;
              DELETE FROM messages_fts;
              DELETE FROM chat_labels;
+             DELETE FROM drafts;
+             DELETE FROM scheduled_messages;
+             DELETE FROM chat_themes;
              DELETE FROM chats;
              DELETE FROM labels;
              DELETE FROM contacts;
@@ -260,6 +264,41 @@ mod tests {
         let mut item = text("m1", 10, "hello wipe");
         item.chat_id = chat_id.clone();
         db.upsert_message(&item).unwrap();
+        db.set_message_label(&chat_id, &message_id, "l1", true)
+            .unwrap();
+        db.save_draft(
+            &chat_id,
+            &ChatDraft {
+                text: "saved draft".into(),
+                reply: None,
+                mentions: Vec::new(),
+                updated_at: 14,
+            },
+        )
+        .unwrap();
+        db.set_chat_theme(
+            &chat_id,
+            &ChatTheme {
+                color_scheme_id: Some("Emerald".into()),
+                background_light_argb: None,
+                background_dark_argb: None,
+                doodle_enabled: false,
+                stock_image_id: None,
+                timestamp_ms: 15,
+            },
+        )
+        .unwrap();
+        db.save_scheduled_message(&ScheduledMessageItem {
+            id: MessageId::new("scheduled-1"),
+            chat_id: chat_id.clone(),
+            preview: "later".into(),
+            send_at: 200,
+            reveal_key_id: "rk-1".into(),
+            reveal_key: vec![1; 32],
+            created_at: 15,
+            state: ScheduledState::Scheduled,
+        })
+        .unwrap();
         db.set_reaction(&chat_id, &message_id, &reaction("u", "ok"))
             .unwrap();
         db.set_message_secret(&chat_id, &message_id, &[1u8; 32])
@@ -369,6 +408,10 @@ mod tests {
             "labels",
             "chat_labels",
             "messages",
+            "message_labels",
+            "drafts",
+            "chat_themes",
+            "scheduled_messages",
             "message_secrets",
             "message_reactions",
             "message_receipts",

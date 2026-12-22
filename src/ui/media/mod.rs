@@ -116,8 +116,16 @@ pub fn rich_media_body_scaled(
             caption,
             duration_secs,
             gif_playback,
+            ptv,
         } => {
-            let body = if *gif_playback || media.mime_type == "image/gif" {
+            let body = if *ptv {
+                let side = img_max.clamp(150.0, 240.0);
+                el().key(format!("video-note/{}", msg.id))
+                    .size(side, side)
+                    .radius(side / 2.0)
+                    .clip_rounded(side / 2.0)
+                    .child(video_frame(msg, s, t, media, *duration_secs, scale, side))
+            } else if *gif_playback || media.mime_type == "image/gif" {
                 gif_frame(msg, s, t, media, scale, img_max)
             } else {
                 video_frame(msg, s, t, media, *duration_secs, scale, img_max)

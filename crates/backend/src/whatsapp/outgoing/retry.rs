@@ -47,7 +47,7 @@ pub async fn retry(
     }
     match phase {
         ResendPhase::ResentRaw => raw.map(|message| Delivery { chat, id, message }),
-        ResendPhase::Reuploading => upload(&core, client.as_deref(), &item).await,
+        ResendPhase::Reuploading => upload(&core, client, &item).await,
         _ => None,
     }
 }

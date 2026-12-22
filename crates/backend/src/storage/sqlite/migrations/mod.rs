@@ -6,6 +6,8 @@ mod tests_early;
 #[cfg(test)]
 mod tests_late;
 #[cfg(test)]
+mod tests_late_composer;
+#[cfg(test)]
 mod tests_late_tail;
 #[cfg(test)]
 mod tests_integration;
@@ -58,6 +60,11 @@ pub(super) enum MigrationStep {
     AddChatExtrasIndex,
     StatusViewers,
     QuickReplies,
+    Drafts,
+    MessageLabels,
+    ChatThemes,
+    ScheduledMessages,
+    ScheduledStateColumn,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -91,6 +98,11 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::AddChatExtrasIndex,
     MigrationStep::StatusViewers,
     MigrationStep::QuickReplies,
+    MigrationStep::Drafts,
+    MigrationStep::MessageLabels,
+    MigrationStep::ChatThemes,
+    MigrationStep::ScheduledMessages,
+    MigrationStep::ScheduledStateColumn,
 ];
 
 impl MigrationStep {
@@ -126,6 +138,11 @@ impl MigrationStep {
             Self::AddChatExtrasIndex => 29,
             Self::StatusViewers => 30,
             Self::QuickReplies => 31,
+            Self::Drafts => 32,
+            Self::MessageLabels => 33,
+            Self::ChatThemes => 34,
+            Self::ScheduledMessages => 35,
+            Self::ScheduledStateColumn => 36,
         }
     }
 
@@ -163,6 +180,11 @@ impl MigrationStep {
             Self::AddChatExtrasIndex => steps_late::migrate_v28_to_v29_chat_extras_index(tx),
             Self::StatusViewers => steps_late::migrate_v29_to_v30_status_viewers(tx),
             Self::QuickReplies => steps_late::migrate_v30_to_v31_quick_replies(tx),
+            Self::Drafts => steps_late::migrate_v31_to_v32_drafts(tx),
+            Self::MessageLabels => steps_late::migrate_v32_to_v33_message_labels(tx),
+            Self::ChatThemes => steps_late::migrate_v33_to_v34_chat_themes(tx),
+            Self::ScheduledMessages => steps_late::migrate_v34_to_v35_scheduled_messages(tx),
+            Self::ScheduledStateColumn => steps_late::migrate_v35_to_v36_scheduled_state(tx),
         }
     }
 }

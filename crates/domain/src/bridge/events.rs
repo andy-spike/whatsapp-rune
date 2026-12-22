@@ -1,12 +1,13 @@
 use crate::domain::{
     AccountNotices, ActiveCallState, AppSettings, AuthPrompt, BusinessProfile, CallCamera,
     CallRecord, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview, ChannelPost,
-    ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary, CommentItem, CommunitySubgroup,
-    CommunitySummary, ConnectionState, ContactInfo, GroupInfo, GroupInvitePreview,
-    GroupJoinRequest, GroupParticipant, IncomingCallAlert, MediaMeta, MessageCursor, MessageId,
-    MessageItem, MessageReceiptEntry, NotificationPayload, OrderDetails, OwnProfile,
-    PresenceState, PrivacySettings, QuickReply, ReceiptState, ReportedGroupMessageEntry,
-    SearchHit, StatusAudienceSync, StatusAuthorGroup, StatusViewerEntry, StickerEntry, UserId,
+    ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary, ChatThemeEntry, CommentItem,
+    CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, DraftEntry, GroupInfo,
+    GroupInvitePreview, GroupJoinRequest, GroupParticipant, IncomingCallAlert, MediaMeta,
+    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, OrderDetails,
+    OwnProfile, PresenceState, PrivacySettings, QuickReply, ReceiptState,
+    ReportedGroupMessageEntry, ScheduledMessageItem, ScheduledSendOutcome, SearchHit,
+    StatusAudienceSync, StatusAuthorGroup, StatusViewerEntry, StickerEntry, UserId,
     UsernameLookupOutcome,
 };
 
@@ -89,6 +90,10 @@ pub enum BackendEvent {
         chat: Option<ChatId>,
         messages: Vec<MessageItem>,
     },
+    LabeledMessagesLoaded {
+        label_id: String,
+        messages: Vec<MessageItem>,
+    },
     StickersLoaded(Vec<StickerEntry>),
     StatusesLoaded(Vec<StatusAuthorGroup>),
     StatusViewersLoaded {
@@ -98,6 +103,17 @@ pub enum BackendEvent {
     StatusAudienceLoaded(StatusAudienceSync),
     LabelsLoaded(Vec<ChatLabel>),
     QuickRepliesLoaded(Vec<QuickReply>),
+    DraftsLoaded(Vec<DraftEntry>),
+    ChatThemesLoaded(Vec<ChatThemeEntry>),
+    ChatThemeUpdated {
+        chat: ChatId,
+        theme: Option<crate::domain::ChatTheme>,
+    },
+    ScheduledMessagesLoaded(Vec<ScheduledMessageItem>),
+    ScheduleSendResult {
+        chat: ChatId,
+        outcome: ScheduledSendOutcome,
+    },
     BusinessProfileLoaded {
         user: UserId,
         profile: Option<BusinessProfile>,

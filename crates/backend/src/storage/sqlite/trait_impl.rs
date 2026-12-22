@@ -2,9 +2,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::domain::{
-    AppSettings, CallRecord, ChatFilter, ChatId, ChatLabel, ChatPin, ChatNotify, ChatSummary,
-    ContactInfo, GroupInfo, MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind,
-    MessageReceiptEntry, QuickReply, Reaction, ReceiptState, SearchHit, SearchMediaFilter,
+    AppSettings, CallRecord, ChatDraft, ChatFilter, ChatId, ChatLabel, ChatPin, ChatNotify,
+    ChatSummary, ChatTheme, ChatThemeEntry, ContactInfo, DraftEntry, GroupInfo, MediaStatus,
+    MessageCursor, MessageId, MessageItem, MessageKind, MessageReceiptEntry, QuickReply,
+    Reaction, ReceiptState, ScheduledMessageItem, ScheduledState, SearchHit, SearchMediaFilter,
     StatusItem, StatusViewerEntry, UserId,
 };
 use crate::storage::{
@@ -88,6 +89,15 @@ impl ChatStore for SqliteChatStore {
     fn set_chat_label(&self, chat: &ChatId, label_id: &str, labeled: bool) -> Result<()> {
         super::labels::set_chat_label(self, chat, label_id, labeled)
     }
+    fn set_message_label(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        label_id: &str,
+        labeled: bool,
+    ) -> Result<bool> {
+        super::labels::set_message_label(self, chat, id, label_id, labeled)
+    }
     fn replace_labels_snapshot(
         &self,
         labels: &[ChatLabel],
@@ -109,6 +119,54 @@ impl ChatStore for SqliteChatStore {
     }
     fn set_chat_ephemeral(&self, chat: &ChatId, secs: u32) -> Result<bool> {
         super::chats::set_chat_ephemeral(self, chat, secs)
+    }
+    fn save_scheduled_message(&self, item: &ScheduledMessageItem) -> Result<()> {
+        super::scheduled::save_scheduled_message(self, item)
+    }
+    fn delete_scheduled_message(&self, id: &MessageId) -> Result<bool> {
+        super::scheduled::delete_scheduled_message(self, id)
+    }
+    fn update_scheduled_state(&self, id: &MessageId, state: ScheduledState) -> Result<bool> {
+        super::scheduled::update_scheduled_state(self, id, state)
+    }
+    fn mark_publishing_scheduled_unconfirmed(&self) -> Result<usize> {
+        super::scheduled::mark_publishing_unconfirmed(self)
+    }
+    fn delete_scheduled_by_reveal(&self, reveal_key_id: &str) -> Result<bool> {
+        super::scheduled::delete_scheduled_by_reveal(self, reveal_key_id)
+    }
+    fn get_scheduled_message(&self, id: &MessageId) -> Result<Option<ScheduledMessageItem>> {
+        super::scheduled::get_scheduled_message(self, id)
+    }
+    fn list_scheduled_messages(
+        &self,
+        chat: Option<&ChatId>,
+    ) -> Result<Vec<ScheduledMessageItem>> {
+        super::scheduled::list_scheduled_messages(self, chat)
+    }
+    fn set_chat_theme(&self, chat: &ChatId, theme: &ChatTheme) -> Result<bool> {
+        super::chat_themes::set_chat_theme(self, chat, theme)
+    }
+    fn clear_chat_theme(&self, chat: &ChatId, timestamp_ms: i64) -> Result<bool> {
+        super::chat_themes::clear_chat_theme(self, chat, timestamp_ms)
+    }
+    fn get_chat_theme(&self, chat: &ChatId) -> Result<Option<ChatTheme>> {
+        super::chat_themes::get_chat_theme(self, chat)
+    }
+    fn list_chat_themes(&self) -> Result<Vec<ChatThemeEntry>> {
+        super::chat_themes::list_chat_themes(self)
+    }
+    fn save_draft(&self, chat: &ChatId, draft: &ChatDraft) -> Result<()> {
+        super::drafts::save_draft(self, chat, draft)
+    }
+    fn delete_draft(&self, chat: &ChatId) -> Result<bool> {
+        super::drafts::delete_draft(self, chat)
+    }
+    fn get_draft(&self, chat: &ChatId) -> Result<Option<ChatDraft>> {
+        super::drafts::get_draft(self, chat)
+    }
+    fn list_drafts(&self) -> Result<Vec<DraftEntry>> {
+        super::drafts::list_drafts(self)
     }
     fn set_chat_pinned_message(
         &self,
@@ -316,6 +374,9 @@ impl ChatStore for SqliteChatStore {
         limit: usize,
     ) -> Result<Vec<MessageItem>> {
         super::search::list_starred_messages(self, chat, limit)
+    }
+    fn list_labeled_messages(&self, label_id: &str, limit: usize) -> Result<Vec<MessageItem>> {
+        super::search::list_labeled_messages(self, label_id, limit)
     }
     fn upsert_contact(&self, contact: &ContactInfo) -> Result<()> {
         super::contacts::upsert_contact(self, contact)

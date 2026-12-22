@@ -7,23 +7,51 @@ pub fn location_card(msg: &MessageItem, _s: &AppUiState, t: &WhatsAppTheme, max_
         name,
         address,
         live,
+        live_ended,
+        live_updated_at,
+        live_expires_at,
     } = &msg.kind
     else {
         return el();
     };
+    let now = now_ts();
+    let expired = *live && !*live_ended && live_expires_at.is_some_and(|at| at <= now);
+    let ended = *live_ended || expired;
     let title = if *live {
-        "Live location".to_owned()
+        if ended {
+            "Live location ended".to_owned()
+        } else {
+            "Live location".to_owned()
+        }
     } else {
         name.clone()
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| "Location".to_owned())
     };
-    let subtitle = address.clone().filter(|address| !address.trim().is_empty());
-    let (lat, lng) = (*latitude, *longitude);
-    let coordinates = format!("{lat:.5}, {lng:.5}");
-    let url = format!(
-        "https://www.openstreetmap.org/?mlat={lat:.6}&mlon={lng:.6}#map=16/{lat:.6}/{lng:.6}"
-    );
+    let status = if *live {
+        if *live_ended {
+            Some("Sharing ended · last known position".to_owned())
+        } else if expired {
+            Some("Sharing expired · last known position".to_owned())
+        } else if let Some(updated) = live_updated_at {
+            Some(format!("Updated at {}", format_time(*updated)))
+        } else {
+            Some("Live".to_owned())
+        }
+    } else {
+        address.clone().filter(|address| !address.trim().is_empty())
+    };
+    let coords = Coordinates {
+        latitude: *latitude,
+        longitude: *longitude,
+    };
+    let coordinates = coords.formatted();
+    let url = coords.maps_url();
+    let ink = if *live && ended {
+        t.text_secondary
+    } else {
+        t.accent_ink
+    };
     let mut card = col()
         .key(format!("location/{}", msg.id))
         .w(max_w)
@@ -38,7 +66,7 @@ pub fn location_card(msg: &MessageItem, _s: &AppUiState, t: &WhatsAppTheme, max_
                         .radius(19.0)
                         .center()
                         .fill(t.accent.alpha(if t.dark { 0.18 } else { 0.12 }))
-                        .child(icon(&LOCATION_ICON, 20.0).color(t.accent_ink)),
+                        .child(icon(&LOCATION_ICON, 20.0).color(ink)),
                 )
                 .child(
                     col()
@@ -47,23 +75,41 @@ pub fn location_card(msg: &MessageItem, _s: &AppUiState, t: &WhatsAppTheme, max_
                         .min_w(0.0)
                         .gap(2.0)
                         .child(text(title).font(typo::UI_STRONG).color(t.text).wrap())
-                        .child(text(coordinates).font(typo::META).color(t.text_secondary)),
+                        .child(text(coordinates.clone()).font(typo::META).color(t.text_secondary)),
                 ),
         );
-    if let Some(subtitle) = subtitle {
+    if let Some(status) = status {
         card = card.child(
-            text(subtitle)
+            text(status)
                 .font(typo::CAPTION)
                 .color(t.text_secondary)
                 .wrap(),
         );
     }
+    let copy_text = coordinates.clone();
     card.child(
-        Button::new("Open in Maps")
-            .variant(ButtonVariant::Outline)
-            .on_press(move |_s: &mut AppUiState| open_link(&url))
-            .build(&t.kit)
-            .key(format!("location-open/{}", msg.id)),
+        row()
+            .w_full()
+            .gap(8.0)
+            .flex_wrap()
+            .child(
+                Button::new("Open in maps")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(move |_s: &mut AppUiState| open_link(&url))
+                    .build(&t.kit)
+                    .key(format!("location-open/{}", msg.id)),
+            )
+            .child(
+                Button::new("Copy coordinates")
+                    .variant(ButtonVariant::Ghost)
+                    .icon(&glyphs::COPY)
+                    .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+                        tx.copy(copy_text.clone());
+                        s.push_toast("Copied coordinates", false);
+                    })
+                    .build(&t.kit)
+                    .key(format!("location-copy/{}", msg.id)),
+            ),
     )
 }
 

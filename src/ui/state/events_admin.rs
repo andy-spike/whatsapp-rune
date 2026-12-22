@@ -122,3 +122,53 @@ pub fn handle_admin_event(state: &mut AppUiState, event: BackendEvent) -> AdminE
     };
     AdminEventOutcome::Handled(changed)
 }
+
+
+#[allow(clippy::large_enum_variant)]
+pub enum ComposerEventOutcome {
+    Handled(bool),
+    Unhandled(BackendEvent),
+}
+
+pub fn handle_composer_event(state: &mut AppUiState, event: BackendEvent) -> ComposerEventOutcome {
+    let changed = match event {
+        BackendEvent::LabeledMessagesLoaded {
+            label_id,
+            messages,
+        } => state.starred_step(StarredEvent::LabeledLoaded {
+            label_id,
+            messages,
+        }),
+        BackendEvent::DraftsLoaded(entries) => state.apply_drafts_loaded(entries),
+        BackendEvent::ScheduleSendResult { chat, outcome } => {
+            state.apply_schedule_result(chat, outcome)
+        }
+        BackendEvent::ScheduledMessagesLoaded(items) => {
+            let changed = state.scheduled.items != items;
+            state.scheduled.items = items;
+            changed
+        }
+        BackendEvent::ChatThemesLoaded(entries) => {
+            let next: HashMap<ChatId, ChatTheme> = entries
+                .into_iter()
+                .map(|entry| (entry.chat_id, entry.theme))
+                .collect();
+            let changed = state.chat_themes != next;
+            state.chat_themes = next;
+            changed
+        }
+        BackendEvent::ChatThemeUpdated { chat, theme } => match theme {
+            Some(theme) => {
+                if state.chat_themes.get(&chat) == Some(&theme) {
+                    false
+                } else {
+                    state.chat_themes.insert(chat, theme);
+                    true
+                }
+            }
+            None => state.chat_themes.remove(&chat).is_some(),
+        },
+        _ => return ComposerEventOutcome::Unhandled(event),
+    };
+    ComposerEventOutcome::Handled(changed)
+}

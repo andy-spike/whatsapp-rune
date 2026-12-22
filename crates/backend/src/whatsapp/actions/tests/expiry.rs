@@ -45,6 +45,7 @@ fn base_message(chat: &ChatId, id: &str, ts: i64, kind: MessageKind, exp: u32) -
         ephemeral_expiration: exp,
         ephemeral_start: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     }
 }
 
@@ -129,6 +130,9 @@ fn cleanup_deletes_rows_fts_relations_secrets_and_only_owned_cached_media() {
             1_100,
         )
         .unwrap();
+    store
+        .set_message_label(&chat, &MessageId::new("text1"), "work", true)
+        .unwrap();
     let deleted = expire_messages(&core);
     assert_eq!(deleted, 3);
     assert_eq!(store.test_message_rows(&chat, &MessageId::new("text1")), 0);
@@ -137,6 +141,7 @@ fn cleanup_deletes_rows_fts_relations_secrets_and_only_owned_cached_media() {
     assert_eq!(store.test_count("message_reactions"), 0);
     assert_eq!(store.test_count("message_receipts"), 0);
     assert_eq!(store.test_count("message_secrets"), 0);
+    assert_eq!(store.test_count("message_labels"), 0);
     assert_eq!(store.test_count("messages_fts"), 0);
     assert_eq!(store.search_messages("secret", None, 10).unwrap().len(), 0);
     assert_eq!(store.expired_messages(crate::whatsapp::core::now(), 10).unwrap().len(), 0);

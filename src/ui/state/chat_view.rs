@@ -445,6 +445,8 @@ impl AppUiState {
             query: None,
             count: 0,
         });
+        self.composer.create_location_dialog.close();
+        self.runtime.location_lookup = None;
         self.composer.composer_picker_tab = ComposerPickerTab::Emoji;
         self.composer.composer_mentions.clear();
         self.composer.mention_index = 0;
@@ -504,20 +506,7 @@ impl AppUiState {
         self.cancel_voice_recording(true);
         if let Some(prev) = self.chat.active_chat.take() {
             if self.composer.pending_attachments.is_empty() {
-                if let ComposerMode::Editing { stashed_draft, .. } = &mut self.composer.mode {
-                    let stashed = std::mem::take(stashed_draft);
-                    if stashed.is_empty() {
-                        self.composer.drafts.remove(&prev);
-                    } else {
-                        self.composer.drafts.insert(prev.clone(), stashed);
-                    }
-                } else if self.composer.composer_draft.text.is_empty() {
-                    self.composer.drafts.remove(&prev);
-                } else {
-                    self.composer
-                        .drafts
-                        .insert(prev.clone(), self.composer.composer_draft.text.clone());
-                }
+                self.sync_draft_for(&prev);
             } else {
                 let editing = self.composer.is_editing();
                 let caption = self.composer.composer_draft.text.clone();
@@ -545,7 +534,6 @@ impl AppUiState {
                         remove_file_async(attachment.path);
                     }
                 }
-                self.composer.drafts.remove(&prev);
             }
             if self.typing.stop_with_chat(&prev) {
                 self.dispatch(UiCommand::SetTyping {
@@ -555,18 +543,11 @@ impl AppUiState {
             }
         }
 
-        let restored = self
-            .composer
-            .drafts
-            .get(&chat_id)
-            .cloned()
-            .unwrap_or_default();
-        self.composer.composer_draft = TextEdit::new(restored);
         self.reset_active_chat_ephemeral();
+        self.restore_draft_for(&chat_id);
         if let Some((attachments, focus)) =
             self.composer.pending_attachments_by_chat.remove(&chat_id)
         {
-            self.composer.drafts.remove(&chat_id);
             let focus = match focus {
                 AttachmentFocus::Selected(index) if index < attachments.len() => {
                     AttachmentFocus::Selected(index)

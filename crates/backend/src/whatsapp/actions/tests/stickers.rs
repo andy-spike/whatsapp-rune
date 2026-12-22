@@ -171,6 +171,7 @@ async fn set_favorite_sticker_and_sent_sticker_update_catalog() {
         ephemeral_expiration: 0,
         ephemeral_start: 0,
         link_preview: None,
+        label_ids: Vec::new(),
     };
     core.store.upsert_message(&message).unwrap();
     actions::set_sticker_favorite(core.clone(), None, chat.clone(), message.id.clone(), true).await;
@@ -194,6 +195,7 @@ async fn set_favorite_sticker_and_sent_sticker_update_catalog() {
             view_once: false,
             hd: false,
             gif_playback: false,
+            video_note: false,
         },
     )
     .await;

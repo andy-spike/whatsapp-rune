@@ -1,4 +1,5 @@
 use super::*;
+use async_trait::async_trait;
 
 pub struct Attachment {
     pub chat: ChatId,
@@ -11,7 +12,53 @@ pub struct Attachment {
     pub view_once: bool,
     pub hd: bool,
     pub gif_playback: bool,
+    pub video_note: bool,
 }
+
+#[async_trait]
+pub trait MediaUploader: Send + Sync {
+    async fn upload_media(
+        &self,
+        id: &MessageId,
+        bytes: Vec<u8>,
+        media_type: MediaType,
+    ) -> Result<UploadFields, String>;
+}
+
+pub struct ClientUploader {
+    pub client: Option<Arc<Client>>,
+}
+
+#[async_trait]
+impl MediaUploader for ClientUploader {
+    async fn upload_media(
+        &self,
+        _id: &MessageId,
+        bytes: Vec<u8>,
+        media_type: MediaType,
+    ) -> Result<UploadFields, String> {
+        let Some(client) = self.client.as_ref() else {
+            return Err(NOT_CONNECTED.to_owned());
+        };
+        match tokio::time::timeout(
+            UPLOAD_TIMEOUT,
+            client.upload(bytes, media_type, UploadOptions::new()),
+        )
+        .await
+        {
+            Ok(Ok(uploaded)) => Ok(uploaded.into()),
+            Ok(Err(error)) => {
+                tracing::warn!(error = %error, "media upload failed");
+                Err(error.to_string())
+            }
+            Err(_) => {
+                tracing::warn!("media upload timed out");
+                Err("Upload timed out".to_owned())
+            }
+        }
+    }
+}
+
 pub async fn validate_attachment(
     path: &Path,
     kind: OutgoingMediaKind,
@@ -29,6 +76,7 @@ pub async fn validate_attachment(
     }
     Ok((size, mime))
 }
+
 pub fn build_attachment_kind(
     kind: OutgoingMediaKind,
     media: MediaMeta,
@@ -36,6 +84,7 @@ pub fn build_attachment_kind(
     caption: Option<String>,
     voice: Option<(u32, Vec<u8>)>,
     gif_playback: bool,
+    video_note: bool,
 ) -> MessageKind {
     let caption = caption.filter(|c| !c.trim().is_empty());
     match kind {
@@ -45,6 +94,7 @@ pub fn build_attachment_kind(
             caption,
             duration_secs: None,
             gif_playback,
+            ptv: video_note && !gif_playback,
         },
         OutgoingMediaKind::Audio => {
             let ptt = voice.is_some();
@@ -64,11 +114,8 @@ pub fn build_attachment_kind(
         OutgoingMediaKind::Sticker => MessageKind::Sticker { media, sound: None },
     }
 }
-pub async fn attachment(
-    core: Arc<Core>,
-    client: Option<Arc<Client>>,
-    attachment: Attachment,
-) -> Option<Delivery> {
+
+pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<MessageItem> {
     let Attachment {
         chat,
         path,
@@ -80,6 +127,7 @@ pub async fn attachment(
         view_once,
         hd,
         gif_playback,
+        video_note,
     } = attachment;
     let (mut size, mut mime) = match validate_attachment(&path, kind).await {
         Ok(info) => info,
@@ -88,19 +136,26 @@ pub async fn attachment(
             return None;
         }
     };
+    if video_note && kind != OutgoingMediaKind::Video {
+        core.error(Some(chat), "Video notes need a video file");
+        return None;
+    }
     let file_name = path
         .file_name()
         .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
-
     let mut item = pending(
-        &core,
+        core,
         &chat,
         MessageKind::System(String::new()),
         reply_to.as_ref(),
         reply_chat.as_ref(),
     );
     let prepared = if kind == OutgoingMediaKind::Image {
-        process_outgoing_image(&path, hd)
+        let source = path.clone();
+        tokio::task::spawn_blocking(move || process_outgoing_image(&source, hd))
+            .await
+            .ok()
+            .flatten()
     } else {
         None
     };
@@ -144,7 +199,7 @@ pub async fn attachment(
             thumbnail_path = Some(thumb_path);
         }
     }
-    if copied && is_app_temp_file(&core, &path) {
+    if copied && is_app_temp_file(core, &path) {
         let _ = tokio::fs::remove_file(&path).await;
     }
     let media = MediaMeta {
@@ -157,16 +212,26 @@ pub async fn attachment(
         status: MediaStatus::Ready,
         ..MediaMeta::default()
     };
-    item.kind = build_attachment_kind(kind, media, file_name, caption, voice, gif_playback);
+    item.kind = build_attachment_kind(kind, media, file_name, caption, voice, gif_playback, video_note);
     item.view_once =
         view_once && matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video);
-    let saved_chat = record(&core, &item, None)?;
+    let saved_chat = record(core, &item, None)?;
     item.chat_id = saved_chat;
+    Some(item)
+}
+
+pub async fn attachment(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    attachment: Attachment,
+) -> Option<Delivery> {
+    let item = stage_attachment(&core, attachment).await?;
     if matches!(item.kind, MessageKind::Sticker { .. }) {
         record_sent_sticker(&core, &item);
     }
-    upload(&core, client.as_deref(), &item).await
+    upload(&core, client, &item).await
 }
+
 pub fn record_sent_sticker(core: &Core, item: &MessageItem) {
     let MessageKind::Sticker { media, .. } = &item.kind else {
         return;
@@ -181,6 +246,7 @@ pub fn record_sent_sticker(core: &Core, item: &MessageItem) {
         catalog.record_sent_file(&path, timestamp, width, height)
     });
 }
+
 pub fn image_thumbnail(media: &MediaMeta) -> Option<Vec<u8>> {
     if let Some(path) = media.thumbnail_path.as_deref()
         && let Ok(bytes) = std::fs::read(path)
@@ -191,6 +257,7 @@ pub fn image_thumbnail(media: &MediaMeta) -> Option<Vec<u8>> {
     let path = media.local_path.as_deref()?;
     generate_jpeg_thumbnail(path, THUMBNAIL_MAX_SIDE)
 }
+
 pub async fn read_head(path: &std::path::Path) -> Option<Vec<u8>> {
     use tokio::io::AsyncReadExt;
     let file = tokio::fs::File::open(path).await.ok()?;
@@ -198,6 +265,7 @@ pub async fn read_head(path: &std::path::Path) -> Option<Vec<u8>> {
     file.take(256 * 1024).read_to_end(&mut head).await.ok()?;
     Some(head)
 }
+
 pub fn is_app_temp_file(core: &Core, path: &std::path::Path) -> bool {
     let Some(cache_root) = core.media_dir.parent() else {
         return false;
@@ -207,51 +275,55 @@ pub fn is_app_temp_file(core: &Core, path: &std::path::Path) -> bool {
     let recorded = path.parent() == Some(cache_root) && name.starts_with("tmp-");
     in_paste || recorded
 }
-pub async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) -> Option<Delivery> {
+
+pub fn media_type_for(kind: &MessageKind) -> MediaType {
+    match kind {
+        MessageKind::Image { .. } => MediaType::Image,
+        MessageKind::Video { .. } => MediaType::Video,
+        MessageKind::Audio { ptt: true, .. } => MediaType::Ptt,
+        MessageKind::Audio { .. } => MediaType::Audio,
+        MessageKind::Sticker { .. } => MediaType::Sticker,
+        _ => MediaType::Document,
+    }
+}
+
+pub async fn upload(
+    core: &Core,
+    client: Option<Arc<Client>>,
+    item: &MessageItem,
+) -> Option<Delivery> {
+    let uploader = ClientUploader { client };
+    upload_with(core, &uploader, item).await
+}
+
+pub async fn upload_with(
+    core: &Core,
+    uploader: &dyn MediaUploader,
+    item: &MessageItem,
+) -> Option<Delivery> {
     let chat = core.resolve_merged(&item.chat_id);
     let mut phase = UploadPhase::Preparing;
     let prepared = async {
-        let client = client.ok_or(NOT_CONNECTED)?;
         let media = item.kind.media().ok_or("Nothing to upload")?;
         let path = media.local_path.as_ref().ok_or("The file is gone")?;
         let bytes = tokio::fs::read(path).await.map_err(|error| {
             tracing::warn!(error = %error, "could not read attachment for upload");
             "Could not read the file"
         })?;
-        let media_type = match item.kind {
-            MessageKind::Image { .. } => MediaType::Image,
-            MessageKind::Video { .. } => MediaType::Video,
-            MessageKind::Audio { ptt: true, .. } => MediaType::Ptt,
-            MessageKind::Audio { .. } => MediaType::Audio,
-            MessageKind::Sticker { .. } => MediaType::Sticker,
-            _ => MediaType::Document,
-        };
-        Ok::<_, String>((client, bytes, media_type))
+        Ok::<_, String>((bytes, media_type_for(&item.kind)))
     }
     .await;
     let uploaded = match prepared {
-        Ok((client, bytes, media_type)) => {
+        Ok((bytes, media_type)) => {
             let (next, _) = step_upload(phase, UploadEvent::UploadStarted);
             phase = next;
-            match tokio::time::timeout(
-                UPLOAD_TIMEOUT,
-                client.upload(bytes, media_type, UploadOptions::new()),
-            )
-            .await
-            {
-                Ok(Ok(uploaded)) => {
+            match uploader.upload_media(&item.id, bytes, media_type).await {
+                Ok(uploaded) => {
                     let (next, _) = step_upload(phase, UploadEvent::UploadSucceeded);
                     phase = next;
                     Ok(uploaded)
                 }
-                Ok(Err(error)) => {
-                    tracing::warn!(error = %error, "media upload failed");
-                    Err(error.to_string())
-                }
-                Err(_) => {
-                    tracing::warn!("media upload timed out");
-                    Err("Upload timed out".to_owned())
-                }
+                Err(error) => Err(error),
             }
         }
         Err(error) => Err(error),
@@ -270,7 +342,7 @@ pub async fn upload(core: &Core, client: Option<&Client>, item: &MessageItem) ->
         item.reply_to.as_ref().map(|q| &q.message_id),
         item.reply_to.as_ref().and_then(|q| q.remote_jid.as_ref()),
     );
-    let built = media_message(&item.kind, uploaded, context)
+    let built = media_message_fields(&item.kind, uploaded, context)
         .ok_or_else(|| "Nothing to upload".to_owned())
         .map(|inner| wrap_view_once(inner, item.view_once));
     match built {
@@ -349,13 +421,6 @@ impl From<UploadResponse> for UploadFields {
         }
     }
 }
-pub fn media_message(
-    kind: &MessageKind,
-    up: UploadResponse,
-    context: Option<wa::ContextInfo>,
-) -> Option<wa::Message> {
-    media_message_fields(kind, up.into(), context)
-}
 pub fn media_message_fields(
     kind: &MessageKind,
     up: UploadFields,
@@ -391,6 +456,7 @@ pub fn media_message_fields(
             caption,
             duration_secs,
             gif_playback,
+            ptv,
         } => {
             let mut video = wa::message::VideoMessage::default();
             upload_fields!(video);
@@ -399,7 +465,11 @@ pub fn media_message_fields(
             video.seconds = *duration_secs;
             video.gif_playback = gif_playback.then_some(true);
             video.streaming_sidecar = up.streaming_sidecar;
-            message.video_message = MessageField::some(video);
+            if *ptv {
+                message.ptv_message = MessageField::some(video);
+            } else {
+                message.video_message = MessageField::some(video);
+            }
         }
         MessageKind::Audio {
             media,

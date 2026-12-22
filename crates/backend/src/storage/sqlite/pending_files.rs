@@ -46,6 +46,10 @@ pub(super) fn delete_expired_message(
             "DELETE FROM message_receipts WHERE chat_id = ?1 AND message_id = ?2",
             [&chat.0, &id.0],
         )?;
+        tx.execute(
+            "DELETE FROM message_labels WHERE chat_id = ?1 AND message_id = ?2",
+            [&chat.0, &id.0],
+        )?;
         for file in files {
             if path_referenced(tx, &file.path, None)? {
                 continue;

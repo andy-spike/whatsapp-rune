@@ -98,6 +98,21 @@ impl PrivacySettingKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrivacyListLoadState {
+    #[default]
+    NotLoaded,
+    Loading,
+    Loaded,
+    Failed,
+}
+
+impl PrivacyListLoadState {
+    pub fn is_loaded(self) -> bool {
+        matches!(self, Self::Loaded)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivacySettings {
     #[serde(default)]
@@ -126,6 +141,8 @@ pub struct PrivacySettings {
     pub exceptions: HashMap<PrivacySettingKind, Vec<UserId>>,
     #[serde(default)]
     pub exception_hashes: HashMap<PrivacySettingKind, String>,
+    #[serde(default)]
+    pub exception_loads: HashMap<PrivacySettingKind, PrivacyListLoadState>,
 }
 
 impl PrivacySettings {
@@ -166,6 +183,21 @@ impl PrivacySettings {
             None => {
                 self.exception_hashes.remove(&kind);
             }
+        }
+    }
+
+    pub fn exception_load(&self, kind: PrivacySettingKind) -> PrivacyListLoadState {
+        self.exception_loads
+            .get(&kind)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn set_exception_load(&mut self, kind: PrivacySettingKind, state: PrivacyListLoadState) {
+        if state == PrivacyListLoadState::NotLoaded {
+            self.exception_loads.remove(&kind);
+        } else {
+            self.exception_loads.insert(kind, state);
         }
     }
     pub fn scope(&self, kind: PrivacySettingKind) -> Option<&PrivacyScope> {

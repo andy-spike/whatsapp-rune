@@ -577,11 +577,14 @@ pub async fn delete_own_status(core: Arc<Core>, client: Option<Arc<Client>>, id:
         );
         return;
     };
-    let (privacy, recipients) = status_send_audience_for(
-        &core,
-        &client,
-        item.audience.as_ref(),
-    );
+    let effective = match revoke_status_audience(&core, &client, item.audience.as_ref()) {
+        Ok(effective) => effective,
+        Err(message) => {
+            status_toast(&core, message, true);
+            return;
+        }
+    };
+    let (privacy, recipients) = status_send_audience(&core, &effective);
     if recipients.is_empty() {
         status_toast(
             &core,

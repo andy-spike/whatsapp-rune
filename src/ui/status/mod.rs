@@ -15,10 +15,10 @@ use crate::domain::{
 };
 use crate::theme::WhatsAppTheme;
 use crate::ui::format::{IMAGE_ICON, PAUSE_ICON, PLAY_ICON, VIDEO_ICON, format_duration, now_ts};
-use crate::domain::StatusAudienceMode;
+use crate::domain::{StatusAudience, StatusAudienceChoice, StatusAudienceMode};
 use crate::ui::state::{
-    AppUiState, DisclosureEvent, StatusPostDialogState, StatusPostTab, StatusViewerEvent,
-    StatusViewerPlayback, StatusViewerState,
+    AppUiState, DisclosureEvent, StatusAudienceSyncState, StatusPostDialogState, StatusPostTab,
+    StatusViewerEvent, StatusViewerPlayback, StatusViewerState,
 };
 use crate::ui::typo;
 use crate::ui::widgets::{initials_of, open_external, photo_avatar};

@@ -12,9 +12,9 @@ use crate::domain::{
     ChannelRole, ChannelSummary, ChatFilter, ChatId, ChatKind, ChatLabel, ChatSummary, CommentItem,
     CommunitySubgroup, CommunitySummary, ContactInfo, EventRsvp, EventRsvpStatus,     GroupInfo, GroupInvitePreview, GroupJoinRequest, GroupParticipant, GroupParticipantAction,
     MUTED_FOREVER, MediaMeta, MediaStatus, MessageId, MessageItem, MessageKind, OwnProfile,
-    PollOption, PollVote, PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings,
+    PollOption, PollVote, PresenceState, PrivacyListLoadState, PrivacyScope, PrivacySettingKind, PrivacySettings,
     Reaction, ReceiptState, ReportedGroupMessageEntry, STATUS_TTL_SECS, SearchMediaFilter,
-    StatusAudience, StatusAudienceMode, StatusAuthorGroup, StatusContent, StatusItem,
+    StatusAudience, StatusAudienceChoice, StatusAudienceMode, StatusAudienceSync, StatusAuthorGroup, StatusContent, StatusItem,
     StatusViewerEntry, UserId, UsernameLookupOutcome, full_avatar_path,
 };
 use crate::media::StickerCatalog;
@@ -74,6 +74,7 @@ mod privacy_exceptions;
 mod profile;
 mod safety;
 mod status_actions;
+mod status_audience;
 mod status_viewers;
 mod statuses;
 mod stickers;
@@ -105,6 +106,7 @@ pub use self::privacy_exceptions::*;
 pub use self::profile::*;
 pub use self::safety::*;
 pub use self::status_actions::*;
+pub use self::status_audience::*;
 pub use self::status_viewers::*;
 pub use self::statuses::*;
 pub use self::stickers::*;

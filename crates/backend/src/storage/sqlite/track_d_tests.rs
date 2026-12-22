@@ -90,6 +90,10 @@ fn old_status_and_group_rows_deserialize_with_defaults() {
     assert_eq!(restored.exception_hash(PrivacySettingKind::LastSeen), Some("2:hash"));
     let old_privacy: PrivacySettings = serde_json::from_str(r#"{"loaded":true}"#).unwrap();
     assert!(old_privacy.exceptions(PrivacySettingKind::LastSeen).is_empty());
+    assert_eq!(
+        old_privacy.exception_load(PrivacySettingKind::LastSeen),
+        PrivacyListLoadState::NotLoaded
+    );
 }
 
 #[test]

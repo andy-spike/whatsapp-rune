@@ -176,10 +176,12 @@ pub(super) fn submit_add_participants(s: &mut AppUiState) {
 }
 
 pub(super) fn confirm_leave_group(s: &mut AppUiState) {
-    let Some(chat) = s.groups.confirm_leave_group.take() else {
+    let Some(chat) = s.groups.confirm_leave_group.as_ref().cloned() else {
         return;
     };
-    close_info_drawer(s);
+    if !s.begin_destructive(crate::ui::state::DestructiveAction::LeaveGroup(chat.clone())) {
+        return;
+    }
     s.dispatch(UiCommand::LeaveGroup { chat });
 }
 

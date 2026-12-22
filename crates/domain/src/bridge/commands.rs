@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::domain::{
     AppSettings, ChatFilter, ChatId, EventRsvpStatus, GroupParticipantAction, Mention,
     MessageCursor, MessageId, OutgoingMediaKind, PresenceState, PrivacyScope, PrivacySettingKind,
-    SearchMediaFilter, StatusAudience, UserId,
+    SearchMediaFilter, StatusAudienceChoice, UserId,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,12 +130,12 @@ pub enum UiCommand {
         text: String,
         background_argb: u32,
         font: i32,
-        audience: StatusAudience,
+        audience: StatusAudienceChoice,
     },
     PostMediaStatus {
         path: PathBuf,
         caption: Option<String>,
-        audience: StatusAudience,
+        audience: StatusAudienceChoice,
     },
     DeleteOwnStatus {
         id: MessageId,
@@ -143,6 +143,7 @@ pub enum UiCommand {
     LoadStatusViewers {
         status_id: MessageId,
     },
+    LoadStatusAudience,
 
     SendText {
         chat: ChatId,
@@ -491,6 +492,9 @@ pub enum UiCommand {
     SetPrivacyExceptions {
         kind: PrivacySettingKind,
         users: Vec<UserId>,
+    },
+    LoadPrivacyExceptions {
+        kind: PrivacySettingKind,
     },
     SetDefaultDisappearingTimer {
         secs: u32,

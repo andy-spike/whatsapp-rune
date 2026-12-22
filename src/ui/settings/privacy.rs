@@ -118,38 +118,81 @@ fn privacy_choice_row(
     if matches!(current, Some(PrivacyScope::ContactsExcept))
         && PrivacySettings::supports_exceptions(kind)
     {
-        let excluded = s.settings_ui.privacy.exceptions(kind).len();
-        let summary = match excluded {
-            0 => "No contacts excluded yet".to_owned(),
-            1 => "1 contact excluded".to_owned(),
-            count => format!("{count} contacts excluded"),
-        };
+        let load = s.settings_ui.privacy.exception_load(kind);
         let edit_key = format!("{key}-exceptions");
-        container = container.child(
-            row()
+        let retry_key = format!("{key}-exceptions-retry");
+        let row_el = match load {
+            crate::domain::PrivacyListLoadState::Loaded => {
+                let excluded = s.settings_ui.privacy.exceptions(kind).len();
+                let summary = match excluded {
+                    0 => "No contacts excluded yet".to_owned(),
+                    1 => "1 contact excluded".to_owned(),
+                    count => format!("{count} contacts excluded"),
+                };
+                row()
+                    .key(format!("{key}-exceptions-row"))
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        text(summary)
+                            .font(typo::CAPTION)
+                            .color(t.text_secondary)
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .child(
+                        Button::new("Edit exceptions")
+                            .variant(ButtonVariant::Outline)
+                            .on_press(move |s: &mut AppUiState| {
+                                s.open_privacy_exceptions(kind);
+                            })
+                            .build(&t.kit)
+                            .key(edit_key),
+                    )
+            }
+            crate::domain::PrivacyListLoadState::Failed => row()
                 .key(format!("{key}-exceptions-row"))
                 .w_full()
                 .gap(8.0)
                 .center_y()
                 .child(
-                    text(summary)
+                    text("Couldn't load this list")
                         .font(typo::CAPTION)
-                        .color(t.text_secondary)
+                        .color(t.danger)
                         .grow(1.0)
                         .shrink()
                         .min_w(0.0)
                         .truncate(),
                 )
                 .child(
-                    Button::new("Edit exceptions")
+                    Button::new("Retry")
                         .variant(ButtonVariant::Outline)
                         .on_press(move |s: &mut AppUiState| {
-                            s.open_privacy_exceptions(kind);
+                            s.retry_privacy_exceptions(kind);
                         })
                         .build(&t.kit)
-                        .key(edit_key),
+                        .key(retry_key),
                 ),
-        );
+            crate::domain::PrivacyListLoadState::Loading
+            | crate::domain::PrivacyListLoadState::NotLoaded => row()
+                .key(format!("{key}-exceptions-row"))
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text("Loading exceptions…")
+                        .font(typo::CAPTION)
+                        .color(t.text_secondary)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        };
+        container = container.child(row_el);
     }
     container
 }

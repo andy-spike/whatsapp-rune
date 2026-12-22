@@ -7,6 +7,23 @@ pub enum StatusPostTab {
     Media,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum StatusAudienceSyncState {
+    #[default]
+    Unknown,
+    Loading,
+    Known(StatusAudience),
+}
+
+impl StatusAudienceSyncState {
+    pub fn known(&self) -> Option<&StatusAudience> {
+        match self {
+            Self::Known(audience) => Some(audience),
+            _ => None,
+        }
+    }
+}
+
 pub struct StatusPostDialogState {
     pub tab: StatusPostTab,
     pub text_input: TextEdit,
@@ -14,9 +31,39 @@ pub struct StatusPostDialogState {
     pub font: i32,
     pub media_path: Option<PathBuf>,
     pub caption_input: TextEdit,
-    pub audience_mode: StatusAudienceMode,
+    pub audience_choice: StatusAudienceChoice,
     pub audience_query: TextEdit,
-    pub audience_selected: HashSet<UserId>,
+}
+
+impl StatusPostDialogState {
+    pub fn effective_audience(
+        &self,
+        sync: &StatusAudienceSyncState,
+    ) -> Option<StatusAudience> {
+        match &self.audience_choice {
+            StatusAudienceChoice::PhoneSetting => sync.known().cloned(),
+            StatusAudienceChoice::Custom(audience) => Some(audience.clone()),
+        }
+    }
+
+    pub fn audience_ready(&self, sync: &StatusAudienceSyncState) -> bool {
+        match &self.audience_choice {
+            StatusAudienceChoice::PhoneSetting => sync.known().is_some(),
+            StatusAudienceChoice::Custom(audience) => {
+                audience.mode == StatusAudienceMode::Contacts || !audience.users.is_empty()
+            }
+        }
+    }
+
+    pub fn edit_custom_audience(
+        &mut self,
+        sync: &StatusAudienceSyncState,
+        change: impl FnOnce(&mut StatusAudience),
+    ) {
+        let mut audience = self.effective_audience(sync).unwrap_or_default();
+        change(&mut audience);
+        self.audience_choice = StatusAudienceChoice::Custom(audience);
+    }
 }
 
 pub struct StatusViewersDialogState {
@@ -234,6 +281,7 @@ pub struct StatusState {
     pub status_viewer_last_tick: ViewerClock,
     pub status_post_dialog: DialogSlot<StatusPostDialogState>,
     pub status_viewers_dialog: DialogSlot<StatusViewersDialogState>,
+    pub audience_sync: StatusAudienceSyncState,
 }
 
 impl Default for StatusState {
@@ -248,11 +296,22 @@ impl Default for StatusState {
             status_viewer_last_tick: ViewerClock::Unset,
             status_post_dialog: DialogSlot::default(),
             status_viewers_dialog: DialogSlot::default(),
+            audience_sync: StatusAudienceSyncState::default(),
         }
     }
 }
 
 impl AppUiState {
+    pub fn apply_status_audience_loaded(&mut self, sync: StatusAudienceSync) -> bool {
+        let next = match sync {
+            StatusAudienceSync::Known(audience) => StatusAudienceSyncState::Known(audience),
+            StatusAudienceSync::Unknown => StatusAudienceSyncState::Unknown,
+        };
+        let changed = self.status.audience_sync != next;
+        self.status.audience_sync = next;
+        changed
+    }
+
     pub fn open_status_viewers(&mut self, status_id: MessageId) {
         self.status
             .status_viewers_dialog

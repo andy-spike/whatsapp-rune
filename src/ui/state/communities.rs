@@ -237,11 +237,15 @@ impl AppUiState {
     }
 
     pub fn confirm_remove_community_member(&mut self) {
-        let Some((community, user, _)) = self.communities.confirm_remove_member.take() else {
+        let Some((community, user, _)) = self.communities.confirm_remove_member.as_ref().cloned()
+        else {
             return;
         };
-        if let Some(members) = self.communities.community_members.get_mut(&community) {
-            members.retain(|member| member.id != user);
+        if !self.begin_destructive(DestructiveAction::RemoveCommunityMember(
+            community.clone(),
+            user.clone(),
+        )) {
+            return;
         }
         self.dispatch(UiCommand::RemoveCommunityMember { community, user });
     }

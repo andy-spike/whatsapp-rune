@@ -5,6 +5,8 @@ use whatsapp_rust::privacy_settings::{
 };
 use whatsapp_rust::wacore::iq::mex_operations::get_privacy_lists;
 
+pub type PrivacyListsMap = HashMap<PrivacySettingKind, (Vec<UserId>, Option<String>)>;
+
 pub const EXCEPTION_KINDS: [PrivacySettingKind; 4] = [
     PrivacySettingKind::LastSeen,
     PrivacySettingKind::ProfilePhoto,
@@ -41,7 +43,7 @@ pub fn privacy_exception_changes(current: &[UserId], desired: &[UserId]) -> (Vec
 pub fn parse_privacy_lists(
     data: &serde_json::Value,
     kinds: &[PrivacySettingKind],
-) -> HashMap<PrivacySettingKind, (Vec<UserId>, Option<String>)> {
+) -> PrivacyListsMap {
     let mut out = HashMap::new();
     let Some(entries) = data
         .get("xwa2_fetch_wa_users")
@@ -61,7 +63,14 @@ pub fn parse_privacy_lists(
                             .is_some_and(|category| id.eq_ignore_ascii_case(category))
                     })
             })
-            .or_else(|| entries.get(index));
+            .or_else(|| {
+                entries.get(index).filter(|entry| {
+                    entry
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .is_none_or(str::is_empty)
+                })
+            });
         let Some(list) = entry
             .and_then(|entry| entry.get("privacy_contact_list"))
             .and_then(serde_json::Value::as_object)
@@ -118,7 +127,7 @@ pub async fn fetch_privacy_lists(
     client: &Client,
     kinds: &[PrivacySettingKind],
     own_jid: Option<&str>,
-) -> Result<HashMap<PrivacySettingKind, (Vec<UserId>, Option<String>)>, String> {
+) -> Result<PrivacyListsMap, String> {
     let Some(variables) = build_privacy_list_variables(kinds, own_jid) else {
         return Ok(HashMap::new());
     };
@@ -135,11 +144,49 @@ pub async fn fetch_privacy_lists(
     Ok(parse_privacy_lists(data, kinds))
 }
 
+pub fn apply_fetched_privacy_lists(
+    core: &Core,
+    settings: &mut PrivacySettings,
+    fetched: Result<PrivacyListsMap, String>,
+    kinds: &[PrivacySettingKind],
+) {
+    match fetched {
+        Ok(lists) => {
+            for kind in kinds.iter().copied() {
+                let Some((raw_users, dhash)) = lists.get(&kind) else {
+                    settings.set_exception_load(kind, PrivacyListLoadState::Failed);
+                    continue;
+                };
+                let mut users = Vec::new();
+                for user in raw_users {
+                    let canonical = core.canonical_str(user.as_str());
+                    let id = UserId::new(canonical);
+                    if !users.contains(&id) {
+                        users.push(id);
+                    }
+                }
+                users.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+                settings.set_exceptions(kind, users);
+                settings.set_exception_hash(kind, dhash.clone());
+                settings.set_exception_load(kind, PrivacyListLoadState::Loaded);
+            }
+        }
+        Err(_) => {
+            for kind in kinds.iter().copied() {
+                settings.set_exception_load(kind, PrivacyListLoadState::Failed);
+            }
+        }
+    }
+}
+
 pub async fn refresh_privacy_exceptions(
     core: &Core,
     client: &Client,
     settings: &mut PrivacySettings,
 ) {
+    for kind in EXCEPTION_KINDS {
+        settings.set_exception_load(kind, PrivacyListLoadState::Loading);
+    }
     let own = core.own();
     let own_jid = own.pn.clone().or_else(|| own.lid.clone());
     let fetched = match tokio::time::timeout(
@@ -148,28 +195,71 @@ pub async fn refresh_privacy_exceptions(
     )
     .await
     {
-        Ok(Ok(lists)) => lists,
+        Ok(Ok(lists)) => Ok(lists),
         Ok(Err(error)) => {
             tracing::debug!(%error, "could not load privacy exception lists");
-            return;
+            Err(error)
         }
         Err(_) => {
             tracing::debug!("loading privacy exception lists timed out");
-            return;
+            Err("timed out".to_owned())
         }
     };
-    for (kind, (raw_users, dhash)) in fetched {
-        let mut users = Vec::new();
-        for user in raw_users {
-            let canonical = core.canonical_str(user.as_str());
-            let id = UserId::new(canonical);
-            if !users.contains(&id) {
-                users.push(id);
-            }
+    apply_fetched_privacy_lists(core, settings, fetched, &EXCEPTION_KINDS);
+}
+
+pub async fn load_privacy_exceptions(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    kind: PrivacySettingKind,
+) {
+    if !PrivacySettings::supports_exceptions(kind) {
+        core.emit(BackendEvent::PrivacySettingsLoaded(core.privacy_settings()));
+        return;
+    }
+    let mut settings = core.privacy_settings();
+    settings.set_exception_load(kind, PrivacyListLoadState::Loading);
+    core.set_privacy_settings(settings.clone());
+    core.emit(BackendEvent::PrivacySettingsLoaded(settings));
+    let Some(client) = client else {
+        let mut failed = core.privacy_settings();
+        failed.set_exception_load(kind, PrivacyListLoadState::Failed);
+        core.set_privacy_settings(failed.clone());
+        core.emit(BackendEvent::PrivacySettingsLoaded(failed));
+        core.error(
+            None,
+            errors::friendly_action_error("Couldn't load this list. Try again.", NOT_CONNECTED),
+        );
+        return;
+    };
+    let own = core.own();
+    let own_jid = own.pn.clone().or_else(|| own.lid.clone());
+    let fetched = match tokio::time::timeout(
+        Duration::from_secs(15),
+        fetch_privacy_lists(&client, &[kind], own_jid.as_deref()),
+    )
+    .await
+    {
+        Ok(Ok(lists)) => Ok(lists),
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "could not load privacy exception list");
+            Err(error)
         }
-        users.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        settings.set_exceptions(kind, users);
-        settings.set_exception_hash(kind, dhash);
+        Err(_) => {
+            tracing::debug!("loading privacy exception list timed out");
+            Err("timed out".to_owned())
+        }
+    };
+    let mut next = core.privacy_settings();
+    apply_fetched_privacy_lists(&core, &mut next, fetched, &[kind]);
+    let failed = next.exception_load(kind) != PrivacyListLoadState::Loaded;
+    core.set_privacy_settings(next.clone());
+    core.emit(BackendEvent::PrivacySettingsLoaded(next));
+    if failed {
+        core.error(
+            None,
+            errors::friendly_action_error("Couldn't load this list. Try again.", "failed"),
+        );
     }
 }
 
@@ -237,6 +327,14 @@ pub async fn set_privacy_exceptions(
     desired.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     desired.dedup();
     let settings = core.privacy_settings();
+    if settings.exception_load(kind) != PrivacyListLoadState::Loaded {
+        core.emit(BackendEvent::Toast {
+            message: "Couldn't load this list. Retry before saving.".to_owned(),
+            is_error: true,
+        });
+        core.emit(BackendEvent::PrivacySettingsLoaded(settings));
+        return;
+    }
     let (added, removed) = privacy_exception_changes(settings.exceptions(kind), &desired);
     if added.is_empty() && removed.is_empty() {
         core.emit(BackendEvent::PrivacySettingsLoaded(settings));

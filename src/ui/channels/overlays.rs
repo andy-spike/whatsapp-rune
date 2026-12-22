@@ -413,6 +413,9 @@ pub(super) fn confirm_leave_channel_overlay(
         return;
     };
     let k = &t.kit;
+    let pending = s.is_destructive_pending(&crate::ui::state::DestructiveAction::LeaveChannel(
+        channel.clone(),
+    ));
     let name = channel_name(s, channel);
     let body = col().w_full().gap(8.0).child(
         text(format!(
@@ -430,13 +433,15 @@ pub(super) fn confirm_leave_channel_overlay(
         .child(
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
+                .disabled(pending)
                 .on_press(close_leave_channel)
                 .build(k)
                 .key("channel-leave-cancel"),
         )
         .child(
-            Button::new("Unfollow")
+            Button::new(if pending { "Unfollowing…" } else { "Unfollow" })
                 .variant(ButtonVariant::Danger)
+                .disabled(pending)
                 .on_press(confirm_leave_channel)
                 .build(k)
                 .key("channel-leave-confirm"),

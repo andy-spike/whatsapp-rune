@@ -186,9 +186,14 @@ pub(super) fn submit_channel_text(s: &mut AppUiState) {
 }
 
 pub(super) fn confirm_leave_channel(s: &mut AppUiState) {
-    let Some(channel) = s.channels.confirm_leave_channel.take() else {
+    let Some(channel) = s.channels.confirm_leave_channel.as_ref().cloned() else {
         return;
     };
+    if !s.begin_destructive(crate::ui::state::DestructiveAction::LeaveChannel(
+        channel.clone(),
+    )) {
+        return;
+    }
     s.dispatch(UiCommand::LeaveChannel { channel });
 }
 
@@ -258,9 +263,14 @@ pub fn close_demote_channel_admin(s: &mut AppUiState) {
 }
 
 pub(super) fn confirm_demote_channel_admin(s: &mut AppUiState) {
-    let Some((channel, user, _)) = s.channels.confirm_demote_admin.take() else {
+    let Some((channel, user, _)) = s.channels.confirm_demote_admin.as_ref().cloned() else {
         return;
     };
+    if !s.begin_destructive(
+        crate::ui::state::DestructiveAction::DemoteChannelAdmin(channel.clone(), user.clone()),
+    ) {
+        return;
+    }
     s.dispatch(UiCommand::DemoteChannelAdmin { channel, user });
 }
 
@@ -303,13 +313,20 @@ pub(super) fn submit_transfer_channel_ownership(s: &mut AppUiState) {
         s.push_toast("Type the channel name exactly to confirm", true);
         return;
     }
-    let Some(dialog) = s.channels.channel_transfer_dialog.take() else {
+    let Some(dialog) = s.channels.channel_transfer_dialog.as_ref() else {
         return;
     };
-    s.dispatch(UiCommand::TransferChannelOwnership {
-        channel: dialog.channel,
-        user: dialog.user,
-    });
+    let channel = dialog.channel.clone();
+    let user = dialog.user.clone();
+    if !s.begin_destructive(
+        crate::ui::state::DestructiveAction::TransferChannelOwnership(
+            channel.clone(),
+            user.clone(),
+        ),
+    ) {
+        return;
+    }
+    s.dispatch(UiCommand::TransferChannelOwnership { channel, user });
 }
 
 pub fn open_edit_channel_post(s: &mut AppUiState, channel: ChatId, server_id: u64, text: String) {

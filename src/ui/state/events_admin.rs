@@ -92,6 +92,7 @@ pub fn handle_admin_event(state: &mut AppUiState, event: BackendEvent) -> AdminE
             BackendEvent::StatusViewersLoaded { status_id, viewers } => {
                 state.apply_status_viewers(status_id, viewers)
             }
+            BackendEvent::StatusAudienceLoaded(sync) => state.apply_status_audience_loaded(sync),
             BackendEvent::ChannelInvitePreviewLoaded(preview) => {
                 let Some(dialog) = state.channels.channel_join_dialog.as_mut() else {
                     return AdminEventOutcome::Handled(false);

@@ -5,8 +5,8 @@ use rune::TextEdit;
 use super::*;
 use crate::domain::{
     AccountNotices, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview, GroupInvitePreview,
-    GroupParticipant, PrivacyScope, PrivacySettings, ReportedGroupMessageEntry, StatusAudienceMode,
-    StatusAuthorGroup, StatusContent, StatusItem, StatusViewerEntry,
+    GroupParticipant, PrivacyScope, PrivacySettings, ReportedGroupMessageEntry, StatusAudience,
+    StatusAudienceMode, StatusAuthorGroup, StatusContent, StatusItem, StatusViewerEntry,
 };
 use crate::ui::state::{
     ChannelJoinPhase, JoinGroupPhase, LoadState, PrivacyExceptionsDialogState, StatusPostTab,
@@ -79,6 +79,14 @@ fn privacy_exceptions(s: &mut AppUiState) {
     privacy.set_exceptions(
         crate::domain::PrivacySettingKind::ProfilePhoto,
         vec![UserId::new(BOB)],
+    );
+    privacy.set_exception_load(
+        crate::domain::PrivacySettingKind::LastSeen,
+        crate::domain::PrivacyListLoadState::Loaded,
+    );
+    privacy.set_exception_load(
+        crate::domain::PrivacySettingKind::ProfilePhoto,
+        crate::domain::PrivacyListLoadState::Loaded,
     );
     s.settings_ui.settings_tab = crate::ui::state::SettingsTab::Privacy;
     s.settings_ui.privacy = privacy;
@@ -356,14 +364,14 @@ fn status_audience(s: &mut AppUiState) {
     workspace(s);
     fill_contacts(s);
     crate::ui::status::open_post_status(s);
+    s.status.audience_sync = crate::ui::state::StatusAudienceSyncState::Known(StatusAudience {
+        mode: StatusAudienceMode::OnlyWith,
+        users: vec![UserId::new(ADA), UserId::new(BOB)],
+    });
     if let Some(dialog) = s.status.status_post_dialog.as_mut() {
         dialog.tab = StatusPostTab::Text;
         dialog.text_input = TextEdit::new("Shipping a small update today");
-        dialog.audience_mode = StatusAudienceMode::OnlyWith;
-        dialog
-            .audience_selected
-            .insert(UserId::new(ADA));
-        dialog.audience_selected.insert(UserId::new(BOB));
+        dialog.audience_choice = crate::domain::StatusAudienceChoice::PhoneSetting;
     }
 }
 
@@ -472,6 +480,28 @@ fn linking_passkey(s: &mut AppUiState) {
     )));
 }
 
+fn privacy_exceptions_failed(s: &mut AppUiState) {
+    privacy_exceptions(s);
+    let mut privacy = s.settings_ui.privacy.clone();
+    privacy.set_exception_load(
+        crate::domain::PrivacySettingKind::LastSeen,
+        crate::domain::PrivacyListLoadState::Failed,
+    );
+    s.settings_ui.privacy = privacy;
+}
+
+fn status_audience_unknown(s: &mut AppUiState) {
+    workspace(s);
+    fill_contacts(s);
+    crate::ui::status::open_post_status(s);
+    s.status.audience_sync = crate::ui::state::StatusAudienceSyncState::Unknown;
+    if let Some(dialog) = s.status.status_post_dialog.as_mut() {
+        dialog.tab = StatusPostTab::Text;
+        dialog.text_input = TextEdit::new("Shipping a small update today");
+        dialog.audience_choice = crate::domain::StatusAudienceChoice::PhoneSetting;
+    }
+}
+
 macro_rules! scene_pair {
     ($dark:ident, $light:ident, $body:ident) => {
         pub fn $dark(s: &mut AppUiState) {
@@ -505,3 +535,5 @@ scene_pair!(status_viewers_dark, status_viewers_light, status_viewers);
 scene_pair!(account_notices_dark, account_notices_light, account_notices);
 scene_pair!(username_lookup_dark, username_lookup_light, username_lookup);
 scene_pair!(linking_passkey_dark, linking_passkey_light, linking_passkey);
+scene_pair!(privacy_exceptions_failed_dark, privacy_exceptions_failed_light, privacy_exceptions_failed);
+scene_pair!(status_audience_unknown_dark, status_audience_unknown_light, status_audience_unknown);

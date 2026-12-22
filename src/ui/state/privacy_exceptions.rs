@@ -26,6 +26,13 @@ impl AppUiState {
                 selected,
             });
         self.dispatch(UiCommand::LoadContacts);
+        if self.settings_ui.privacy.exception_load(kind) == crate::domain::PrivacyListLoadState::NotLoaded {
+            self.dispatch(UiCommand::LoadPrivacyExceptions { kind });
+        }
+    }
+
+    pub fn retry_privacy_exceptions(&mut self, kind: PrivacySettingKind) {
+        self.dispatch(UiCommand::LoadPrivacyExceptions { kind });
     }
 
     pub fn close_privacy_exceptions(&mut self) {

@@ -108,191 +108,6 @@ pub fn load_statuses(core: &Core) {
     core.emit(BackendEvent::StatusesLoaded(grouped));
 }
 
-pub fn status_recipients(
-    own_jid: Option<&str>,
-    contacts: &[String],
-    audience: Option<&wa::sync_action_value::StatusPrivacyAction>,
-    canonical: &dyn Fn(&str) -> String,
-) -> (StatusPrivacySetting, Vec<String>) {
-    use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
-    let normalize = |raw: &str| -> Option<String> {
-        let parsed = jid::parse(raw)?;
-        if parsed.is_group()
-            || parsed.is_status_broadcast()
-            || parsed.is_broadcast_list()
-            || parsed.is_newsletter()
-        {
-            return None;
-        }
-        let bare = parsed.to_non_ad_string();
-        Some(canonical(&bare))
-    };
-    let listed = |action: &wa::sync_action_value::StatusPrivacyAction| -> HashSet<String> {
-        let mut set = HashSet::new();
-        for raw in &action.user_jid {
-            if let Some(value) = normalize(raw) {
-                set.insert(value);
-            }
-        }
-        for list in &action.custom_lists {
-            if list.is_selected.unwrap_or(false) {
-                for raw in &list.user_jid {
-                    if let Some(value) = normalize(raw) {
-                        set.insert(value);
-                    }
-                }
-            }
-        }
-        set
-    };
-    let mut privacy = StatusPrivacySetting::Contacts;
-    let mut filter: Option<(bool, HashSet<String>)> = None;
-    if let Some(action) = audience {
-        let mode = action.mode.and_then(|value| value.as_known());
-        match mode {
-            Some(Mode::CONTACTS) => privacy = StatusPrivacySetting::Contacts,
-            Some(Mode::ALLOW_LIST) => {
-                privacy = StatusPrivacySetting::AllowList;
-                filter = Some((true, listed(action)));
-            }
-            Some(Mode::DENY_LIST) => {
-                privacy = StatusPrivacySetting::DenyList;
-                filter = Some((false, listed(action)));
-            }
-            Some(Mode::CLOSE_FRIENDS) | Some(Mode::CUSTOM_LIST) | Some(_) => {
-                privacy = StatusPrivacySetting::AllowList;
-                filter = Some((true, listed(action)));
-            }
-            None => {
-                if action.mode.is_some() {
-                    privacy = StatusPrivacySetting::AllowList;
-                    filter = Some((true, listed(action)));
-                }
-            }
-        }
-    }
-    let mut recipients = Vec::new();
-    let mut seen = HashSet::new();
-    if let Some(own) = own_jid.and_then(normalize) {
-        seen.insert(own.clone());
-        recipients.push(own);
-    }
-    for raw in contacts {
-        let Some(value) = normalize(raw) else {
-            continue;
-        };
-        let allowed = match &filter {
-            Some((allow, set)) => {
-                if *allow {
-                    set.contains(&value)
-                } else {
-                    !set.contains(&value)
-                }
-            }
-            None => true,
-        };
-        if allowed && seen.insert(value.clone()) {
-            recipients.push(value);
-        }
-    }
-    (privacy, recipients)
-}
-
-pub fn status_audience_recipients(
-    own_jid: Option<&str>,
-    contacts: &[String],
-    audience: &StatusAudience,
-    canonical: &dyn Fn(&str) -> String,
-) -> (StatusPrivacySetting, Vec<String>) {
-    let normalize = |raw: &str| -> Option<String> {
-        let parsed = jid::parse(raw)?;
-        if parsed.is_group()
-            || parsed.is_status_broadcast()
-            || parsed.is_broadcast_list()
-            || parsed.is_newsletter()
-        {
-            return None;
-        }
-        Some(canonical(&parsed.to_non_ad_string()))
-    };
-    let selected: HashSet<String> = audience
-        .users
-        .iter()
-        .filter_map(|user| normalize(user.as_str()))
-        .collect();
-    let privacy = match audience.mode {
-        StatusAudienceMode::Contacts => StatusPrivacySetting::Contacts,
-        StatusAudienceMode::ContactsExcept => StatusPrivacySetting::DenyList,
-        StatusAudienceMode::OnlyWith => StatusPrivacySetting::AllowList,
-    };
-    let mut recipients = Vec::new();
-    let mut seen = HashSet::new();
-    if let Some(own) = own_jid.and_then(normalize) {
-        seen.insert(own.clone());
-        recipients.push(own);
-    }
-    for raw in contacts {
-        let Some(value) = normalize(raw) else {
-            continue;
-        };
-        let allowed = match audience.mode {
-            StatusAudienceMode::Contacts => true,
-            StatusAudienceMode::ContactsExcept => !selected.contains(&value),
-            StatusAudienceMode::OnlyWith => selected.contains(&value),
-        };
-        if allowed && seen.insert(value.clone()) {
-            recipients.push(value);
-        }
-    }
-    if audience.mode == StatusAudienceMode::OnlyWith {
-        for value in &selected {
-            if seen.insert(value.clone()) {
-                recipients.push(value.clone());
-            }
-        }
-    }
-    (privacy, recipients)
-}
-
-pub fn status_send_audience_for(
-    core: &Core,
-    client: &Client,
-    audience: Option<&StatusAudience>,
-) -> (StatusPrivacySetting, Vec<Jid>) {
-    let contacts: Vec<String> = core
-        .checked(core.store.list_contacts())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|contact| contact.id.0)
-        .collect();
-    let own = core.own();
-    let own_jid = own.pn.clone().or_else(|| {
-        let id = own.id();
-        (!id.is_empty()).then_some(id)
-    });
-    let canonical = |raw: &str| core.canonical_str(raw);
-    let (privacy, strings) = match audience {
-        Some(audience) => {
-            status_audience_recipients(own_jid.as_deref(), &contacts, audience, &canonical)
-        }
-        None => status_recipients(
-            own_jid.as_deref(),
-            &contacts,
-            client.status().audience().as_deref(),
-            &canonical,
-        ),
-    };
-    let mut recipients = Vec::new();
-    for raw in strings {
-        if let Some(parsed) = jid::parse(&raw)
-            && !recipients.contains(&parsed)
-        {
-            recipients.push(parsed);
-        }
-    }
-    (privacy, recipients)
-}
-
 pub fn own_status_author(core: &Core) -> (String, String) {
     let own = core.own();
     let id = core.canonical_str(&own.id());
@@ -310,7 +125,7 @@ pub async fn post_text_status(
     text: String,
     background_argb: u32,
     font: i32,
-    audience: StatusAudience,
+    audience: StatusAudienceChoice,
 ) {
     let text = text.trim().to_owned();
     if text.is_empty() {
@@ -334,13 +149,16 @@ pub async fn post_text_status(
         );
         return;
     }
-    let (privacy, recipients) = status_send_audience_for(&core, &client, Some(&audience));
+    let effective = match resolve_status_choice(&core, &client, &audience) {
+        Ok(effective) => effective,
+        Err(message) => {
+            status_toast(&core, message, true);
+            return;
+        }
+    };
+    let (privacy, recipients) = status_send_audience(&core, &effective);
     if recipients.is_empty() {
-        status_toast(
-            &core,
-            "Choose at least one contact for this status",
-            true,
-        );
+        status_toast(&core, "Choose at least one contact for this status", true);
         return;
     }
     let font_type = wa::message::extended_text_message::FontType::from_i32(font)
@@ -397,7 +215,7 @@ pub async fn post_text_status(
         },
         viewed: true,
         raw_proto: Some(raw.clone()),
-        audience: Some(audience),
+        audience: Some(effective),
     };
     if core
         .checked(core.store.upsert_status(&item, Some(&raw)))
@@ -432,7 +250,7 @@ pub async fn post_media_status(
     client: Option<Arc<Client>>,
     path: PathBuf,
     caption: Option<String>,
-    audience: StatusAudience,
+    audience: StatusAudienceChoice,
 ) {
     let caption = caption
         .map(|text| text.trim().to_owned())
@@ -470,13 +288,16 @@ pub async fn post_media_status(
         );
         return;
     }
-    let (privacy, recipients) = status_send_audience_for(&core, &client, Some(&audience));
+    let effective = match resolve_status_choice(&core, &client, &audience) {
+        Ok(effective) => effective,
+        Err(message) => {
+            status_toast(&core, message, true);
+            return;
+        }
+    };
+    let (privacy, recipients) = status_send_audience(&core, &effective);
     if recipients.is_empty() {
-        status_toast(
-            &core,
-            "Choose at least one contact for this status",
-            true,
-        );
+        status_toast(&core, "Choose at least one contact for this status", true);
         return;
     }
     let local_id = super::core::new_message_id();
@@ -706,7 +527,7 @@ pub async fn post_media_status(
         content,
         viewed: true,
         raw_proto: Some(raw.clone()),
-        audience: Some(audience),
+        audience: Some(effective),
     };
     if core
         .checked(core.store.upsert_status(&item, Some(&raw)))

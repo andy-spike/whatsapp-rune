@@ -15,7 +15,6 @@ use crate::domain::{
 use crate::theme::WhatsAppTheme;
 use crate::ui::contacts::filtered_contacts;
 use crate::ui::format::{format_date_divider, now_ts, phone_display};
-use crate::ui::info_drawer::close_info_drawer;
 use crate::ui::state::{
     AddParticipantsDialogState, AppUiState, CreateGroupDialogState, EditEvent, JoinGroupDialogState,
     JoinGroupPhase, MemberLabelDialogState,

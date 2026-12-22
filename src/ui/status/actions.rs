@@ -1,7 +1,5 @@
-use std::collections::HashSet;
-
 use super::*;
-use crate::domain::{StatusAudience, StatusAudienceMode};
+use crate::domain::StatusAudienceChoice;
 
 pub fn open_post_status(s: &mut AppUiState) {
     let mut input = TextEdit::new("");
@@ -13,10 +11,13 @@ pub fn open_post_status(s: &mut AppUiState) {
         font: 0,
         media_path: None,
         caption_input: TextEdit::default(),
-        audience_mode: StatusAudienceMode::Contacts,
+        audience_choice: StatusAudienceChoice::PhoneSetting,
         audience_query: TextEdit::default(),
-        audience_selected: HashSet::new(),
     });
+    if s.status.audience_sync.known().is_none() {
+        s.status.audience_sync = crate::ui::state::StatusAudienceSyncState::Loading;
+    }
+    s.dispatch(UiCommand::LoadStatusAudience);
     s.dispatch(UiCommand::LoadContacts);
 }
 
@@ -28,15 +29,18 @@ pub fn submit_post_status(s: &mut AppUiState) {
     let Some(dialog) = s.status.status_post_dialog.take() else {
         return;
     };
-    let audience = StatusAudience {
-        mode: dialog.audience_mode,
-        users: dialog.audience_selected.iter().cloned().collect(),
-    };
-    if dialog.audience_mode != StatusAudienceMode::Contacts && audience.users.is_empty() {
+    if !dialog.audience_ready(&s.status.audience_sync) {
+        let message = match &dialog.audience_choice {
+            StatusAudienceChoice::PhoneSetting => {
+                "Your status audience from your phone hasn't synced yet. Choose who can see this status."
+            }
+            StatusAudienceChoice::Custom(_) => "Choose at least one contact",
+        };
         s.status.status_post_dialog.open(dialog);
-        s.push_toast("Choose at least one contact", true);
+        s.push_toast(message, true);
         return;
     }
+    let audience = dialog.audience_choice.clone();
     match dialog.tab {
         StatusPostTab::Text => {
             let text = dialog.text_input.text.trim().to_owned();

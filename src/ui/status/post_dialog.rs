@@ -276,12 +276,22 @@ pub(super) fn media_status_editor(
 }
 
 
-fn audience_mode_button(
+fn audience_choice_button(
     t: &WhatsAppTheme,
-    mode: StatusAudienceMode,
+    key: &str,
+    label: &str,
     selected: bool,
+    disabled: bool,
+    on_press: impl Fn(&mut AppUiState) + 'static,
 ) -> El {
-    el().key(format!("status-audience-{}", mode.label()))
+    let ink = if disabled {
+        t.text_secondary.alpha(0.6)
+    } else if selected {
+        t.accent
+    } else {
+        t.text
+    };
+    el().key(key.to_owned())
         .px(10.0)
         .py(7.0)
         .radius(9.0)
@@ -290,25 +300,75 @@ fn audience_mode_button(
         } else {
             Color::default()
         })
-        .border(1.0, if selected { t.accent } else { t.separator })
+        .border(
+            1.0,
+            if selected {
+                t.accent
+            } else {
+                t.separator
+            },
+        )
         .role("radio")
-        .label(mode.label().to_owned())
+        .label(label.to_owned())
         .checked(selected)
-        .focusable(true)
+        .disabled(disabled)
+        .focusable(!disabled)
         .press_on_return()
-        .cursor(Cursor::Pointer)
+        .cursor(if disabled {
+            Cursor::Default
+        } else {
+            Cursor::Pointer
+        })
         .hover(t.tok.hover)
         .press(t.tok.press)
-        .on_press(move |s: &mut AppUiState| {
-            if let Some(dialog) = s.status.status_post_dialog.as_mut() {
-                dialog.audience_mode = mode;
-            }
-        })
+        .on_press(on_press)
         .child(
-            text(mode.label().to_owned())
+            text(label.to_owned())
                 .font(typo::CAPTION_STRONG)
-                .color(if selected { t.accent } else { t.text }),
+                .color(ink),
         )
+}
+
+fn audience_mode_button(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    mode: StatusAudienceMode,
+    selected: bool,
+) -> El {
+    let sync = s.status.audience_sync.clone();
+    audience_choice_button(
+        t,
+        &format!("status-audience-{}", mode.label()),
+        mode.label(),
+        selected,
+        false,
+        move |s: &mut AppUiState| {
+            if let Some(dialog) = s.status.status_post_dialog.as_mut() {
+                dialog.edit_custom_audience(&sync, |audience| {
+                    if audience.mode != mode {
+                        audience.users.clear();
+                    }
+                    audience.mode = mode;
+                });
+            }
+        },
+    )
+}
+
+fn audience_summary(audience: &StatusAudience) -> String {
+    match audience.mode {
+        StatusAudienceMode::Contacts => "My contacts".to_owned(),
+        StatusAudienceMode::ContactsExcept => match audience.users.len() {
+            0 => "My contacts except…".to_owned(),
+            1 => "My contacts except 1 contact".to_owned(),
+            count => format!("My contacts except {count} contacts"),
+        },
+        StatusAudienceMode::OnlyWith => match audience.users.len() {
+            0 => "Only share with…".to_owned(),
+            1 => "Only shared with 1 contact".to_owned(),
+            count => format!("Only shared with {count} contacts"),
+        },
+    }
 }
 
 fn audience_section(
@@ -317,18 +377,10 @@ fn audience_section(
     t: &WhatsAppTheme,
     k: &rune_kit::Kit,
 ) -> El {
-    let mut choices = row().key("status-audience-choices").w_full().gap(6.0).flex_wrap();
-    for mode in [
-        StatusAudienceMode::Contacts,
-        StatusAudienceMode::ContactsExcept,
-        StatusAudienceMode::OnlyWith,
-    ] {
-        choices = choices.child(audience_mode_button(
-            t,
-            mode,
-            dialog.audience_mode == mode,
-        ));
-    }
+    let sync = &s.status.audience_sync;
+    let effective = dialog.effective_audience(sync);
+    let choice_is_phone = matches!(dialog.audience_choice, StatusAudienceChoice::PhoneSetting);
+    let phone_known = sync.known().is_some();
     let mut section = col()
         .key("status-audience")
         .w_full()
@@ -338,8 +390,78 @@ fn audience_section(
                 .font(typo::CAPTION_STRONG)
                 .color(t.text_secondary),
         )
-        .child(choices);
-    if dialog.audience_mode == StatusAudienceMode::Contacts {
+        .child(audience_choice_button(
+            t,
+            "status-audience-phone",
+            "Same as on your phone",
+            choice_is_phone && phone_known,
+            !phone_known,
+            |s: &mut AppUiState| {
+                if let Some(dialog) = s.status.status_post_dialog.as_mut() {
+                    dialog.audience_choice = StatusAudienceChoice::PhoneSetting;
+                }
+            },
+        ));
+    match sync {
+        StatusAudienceSyncState::Unknown => {
+            section = section.child(
+                text("Your status audience from your phone hasn't synced yet. Choose who can see this status.")
+                    .key("status-audience-unknown")
+                    .font(typo::CAPTION)
+                    .color(t.warning)
+                    .wrap()
+                    .w_full(),
+            );
+        }
+        StatusAudienceSyncState::Loading => {
+            section = section.child(
+                text("Checking your phone's status audience… Choose who can see this status if it doesn't load.")
+                    .key("status-audience-loading")
+                    .font(typo::CAPTION)
+                    .color(t.text_secondary)
+                    .wrap()
+                    .w_full(),
+            );
+        }
+        StatusAudienceSyncState::Known(audience) => {
+            if choice_is_phone {
+                section = section.child(
+                    text(format!(
+                        "Same as on your phone · {}",
+                        audience_summary(audience)
+                    ))
+                    .key("status-audience-phone-summary")
+                    .font(typo::CAPTION)
+                    .color(t.text_secondary)
+                    .wrap()
+                    .w_full(),
+                );
+            }
+        }
+    }
+    let mut choices = row()
+        .key("status-audience-choices")
+        .w_full()
+        .gap(6.0)
+        .flex_wrap();
+    let displayed_mode = effective.as_ref().map(|audience| audience.mode);
+    for mode in [
+        StatusAudienceMode::Contacts,
+        StatusAudienceMode::ContactsExcept,
+        StatusAudienceMode::OnlyWith,
+    ] {
+        choices = choices.child(audience_mode_button(
+            s,
+            t,
+            mode,
+            displayed_mode == Some(mode),
+        ));
+    }
+    section = section.child(choices);
+    let Some(effective) = effective else {
+        return section;
+    };
+    if effective.mode == StatusAudienceMode::Contacts {
         return section;
     }
     let query = TextInput::new(&dialog.audience_query)
@@ -373,10 +495,11 @@ fn audience_section(
         );
     }
     for contact in contacts {
-        let selected = dialog.audience_selected.contains(&contact.id);
+        let selected = effective.users.contains(&contact.id);
         let name = crate::ui::format::phone_display(&contact.display_name());
         let initials = initials_of(&name);
         let user = contact.id.clone();
+        let sync = s.status.audience_sync.clone();
         list = list.child(
             row()
                 .key(format!("status-audience-contact-{}", contact.id))
@@ -395,10 +518,16 @@ fn audience_section(
                 .hover(t.tok.hover)
                 .press(t.tok.press)
                 .on_press(move |s: &mut AppUiState| {
-                    if let Some(dialog) = s.status.status_post_dialog.as_mut()
-                        && !dialog.audience_selected.remove(&user)
-                    {
-                        dialog.audience_selected.insert(user.clone());
+                    if let Some(dialog) = s.status.status_post_dialog.as_mut() {
+                        dialog.edit_custom_audience(&sync, |audience| {
+                            if let Some(index) =
+                                audience.users.iter().position(|existing| existing == &user)
+                            {
+                                audience.users.remove(index);
+                            } else {
+                                audience.users.push(user.clone());
+                            }
+                        });
                     }
                 })
                 .child(
@@ -479,6 +608,11 @@ pub fn post_status_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         StatusPostTab::Text => text_status_editor(dialog, t, k),
         StatusPostTab::Media => media_status_editor(dialog, t, k),
     };
+    let content_ready = match dialog.tab {
+        StatusPostTab::Text => !dialog.text_input.text.trim().is_empty(),
+        StatusPostTab::Media => dialog.media_path.is_some(),
+    };
+    let can_post = content_ready && dialog.audience_ready(&s.status.audience_sync);
     let footer = row()
         .w_full()
         .gap(8.0)
@@ -493,6 +627,7 @@ pub fn post_status_dialog(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>
         .child(
             Button::new("Post")
                 .variant(ButtonVariant::Submit)
+                .disabled(!can_post)
                 .on_press(|s: &mut AppUiState| submit_post_status(s))
                 .build(k)
                 .key("status-post-submit"),

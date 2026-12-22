@@ -101,6 +101,10 @@ pub const SCENES: &[Scene] = &[
     ("username-lookup-light", username_lookup_light),
     ("linking-passkey", linking_passkey_dark),
     ("linking-passkey-light", linking_passkey_light),
+    ("privacy-exceptions-failed", privacy_exceptions_failed_dark),
+    ("privacy-exceptions-failed-light", privacy_exceptions_failed_light),
+    ("status-audience-unknown", status_audience_unknown_dark),
+    ("status-audience-unknown-light", status_audience_unknown_light),
 ];
 
 pub const COMMUNITY: &str = "120363200000000001@g.us";

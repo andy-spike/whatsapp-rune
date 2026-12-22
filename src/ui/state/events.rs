@@ -47,11 +47,14 @@ fn sanitize_ui_error(message: String) -> String {
 
 impl AppUiState {
     pub fn apply_event(&mut self, event: BackendEvent) -> bool {
+        let pending_changed = self.resolve_pending_action(&event);
         let event = match events_admin::handle_admin_event(self, event) {
-            events_admin::AdminEventOutcome::Handled(changed) => return changed,
+            events_admin::AdminEventOutcome::Handled(changed) => {
+                return changed || pending_changed;
+            }
             events_admin::AdminEventOutcome::Unhandled(event) => event,
         };
-        match event {
+        let changed = match event {
             BackendEvent::ConnectionChanged(state) => {
                 if matches!(state, ConnectionState::Connected) {
                     self.media.auto_retried_media.clear();
@@ -767,6 +770,7 @@ impl AppUiState {
                 true
             }
             _ => false,
-        }
+        };
+        changed || pending_changed
     }
 }

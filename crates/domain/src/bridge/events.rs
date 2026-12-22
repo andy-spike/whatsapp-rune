@@ -5,7 +5,7 @@ use crate::domain::{
     ContactInfo, GroupInfo, GroupInvitePreview, GroupJoinRequest, GroupParticipant,
     IncomingCallAlert, MediaMeta, MessageCursor, MessageId, MessageItem, MessageReceiptEntry,
     NotificationPayload, OwnProfile, PresenceState, PrivacySettings, ReceiptState,
-    ReportedGroupMessageEntry, SearchHit, StatusAuthorGroup, StatusViewerEntry, StickerEntry,
+    ReportedGroupMessageEntry, SearchHit, StatusAudienceSync, StatusAuthorGroup, StatusViewerEntry, StickerEntry,
     UserId, UsernameLookupOutcome,
 };
 
@@ -94,6 +94,7 @@ pub enum BackendEvent {
         status_id: MessageId,
         viewers: Vec<StatusViewerEntry>,
     },
+    StatusAudienceLoaded(StatusAudienceSync),
     LabelsLoaded(Vec<ChatLabel>),
     ContactsLoaded(Vec<ContactInfo>),
     UsernameLookupFinished {

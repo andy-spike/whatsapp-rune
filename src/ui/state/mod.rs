@@ -21,6 +21,7 @@ mod machine;
 mod media;
 mod messages;
 mod notices;
+mod pending_actions;
 mod privacy_exceptions;
 mod profile;
 mod runtime;
@@ -50,8 +51,9 @@ use crate::domain::{
     GroupInfo, GroupInvitePreview, GroupJoinRequest, GroupParticipant, IncomingCallAlert,
     MediaMeta, MediaStatus, Mention, MessageId, MessageItem, MessageKind, MessageReceiptEntry,
     OwnProfile, PresenceState, PrivacyScope, PrivacySettingKind, PrivacySettings, QuotedMessage,
-    ReportedGroupMessageEntry, SearchHit, SearchMediaFilter, StatusAudienceMode,
-    StatusAuthorGroup, StatusContent, StatusItem, StatusViewerEntry, StickerEntry,
+    ReportedGroupMessageEntry, SearchHit, SearchMediaFilter, StatusAudience,
+    StatusAudienceChoice, StatusAudienceMode, StatusAudienceSync, StatusAuthorGroup,
+    StatusContent, StatusItem, StatusViewerEntry, StickerEntry,
     TextStatusDuration, UserId, UsernameLookupOutcome,
 };
 use crate::media::{
@@ -127,6 +129,7 @@ pub use media::{
     VideoLightboxEvent, VideoLightboxPhase, VideoLightboxState, ViewOnceRequest,
 };
 pub use notices::NoticesState;
+pub use pending_actions::{DestructiveAction, PendingActionsState};
 pub use privacy_exceptions::PrivacyExceptionsDialogState;
 pub use profile::{ProfileEvent, ProfilePanelPhase, ProfileState};
 pub use runtime::{
@@ -143,8 +146,8 @@ pub use settings::{
 };
 pub use starred::{StarredEvent, StarredPhase, StarredState};
 pub use status::{
-    StatusPostDialogState, StatusPostTab, StatusState, StatusViewerEvent, StatusViewerPlayback,
-    StatusViewerState, StatusViewersDialogState, ViewerClock,
+    StatusAudienceSyncState, StatusPostDialogState, StatusPostTab, StatusState, StatusViewerEvent,
+    StatusViewerPlayback, StatusViewerState, StatusViewersDialogState, ViewerClock,
 };
 pub use toasts::{ToastEntry, ToastState};
 pub use typing::{TypingEvent, TypingPhase, TypingState, TypingStep};
@@ -176,6 +179,7 @@ pub struct AppUiState {
     pub settings: AppSettings,
     pub settings_ui: SettingsUiState,
     pub notices: NoticesState,
+    pub pending: PendingActionsState,
     pub dialogs: DialogsState,
     pub starred: StarredState,
     pub media: MediaState,

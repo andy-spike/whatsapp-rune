@@ -128,6 +128,20 @@ pub struct StatusAudience {
     pub users: Vec<UserId>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusAudienceChoice {
+    #[default]
+    PhoneSetting,
+    Custom(StatusAudience),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusAudienceSync {
+    #[default]
+    Unknown,
+    Known(StatusAudience),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusViewerEntry {
     pub user_id: UserId,

@@ -81,6 +81,10 @@ impl Worker {
                 self.tasks
                     .spawn(actions::set_privacy_exceptions(core, client, kind, users));
             }
+            UiCommand::LoadPrivacyExceptions { kind } => {
+                self.tasks
+                    .spawn(actions::load_privacy_exceptions(core, client, kind));
+            }
             UiCommand::LoadAccountNotices => {
                 self.tasks
                     .spawn(actions::load_account_notices(core, client));

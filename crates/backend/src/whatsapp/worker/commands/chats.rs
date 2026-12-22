@@ -255,6 +255,10 @@ impl Worker {
             UiCommand::LoadStatusViewers { status_id } => {
                 self.spawn_blocking_read(move || actions::load_status_viewers(&core, status_id));
             }
+            UiCommand::LoadStatusAudience => {
+                self.tasks
+                    .spawn(actions::load_status_audience(core, client));
+            }
             other => self.command_messages(other, core, client).await,
         }
     }

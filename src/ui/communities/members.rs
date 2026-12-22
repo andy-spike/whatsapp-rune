@@ -185,10 +185,14 @@ pub(super) fn confirm_remove_member_overlay(
     t: &WhatsAppTheme,
     layer: &mut Vec<El>,
 ) {
-    let Some((community, _, name)) = s.communities.confirm_remove_member.as_ref() else {
+    let Some((community, user, name)) = s.communities.confirm_remove_member.as_ref() else {
         return;
     };
     let k = &t.kit;
+    let pending = s.is_destructive_pending(&DestructiveAction::RemoveCommunityMember(
+        community.clone(),
+        user.clone(),
+    ));
     let community_name = s
         .communities
         .items
@@ -212,13 +216,15 @@ pub(super) fn confirm_remove_member_overlay(
         .child(
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
+                .disabled(pending)
                 .on_press(|s: &mut AppUiState| s.cancel_remove_community_member())
                 .build(k)
                 .key("community-remove-member-cancel"),
         )
         .child(
-            Button::new("Remove")
+            Button::new(if pending { "Removing…" } else { "Remove" })
                 .variant(ButtonVariant::Danger)
+                .disabled(pending)
                 .on_press(|s: &mut AppUiState| s.confirm_remove_community_member())
                 .build(k)
                 .key("community-remove-member-confirm"),

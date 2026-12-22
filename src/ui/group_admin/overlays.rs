@@ -481,6 +481,9 @@ pub(super) fn confirm_leave_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
                 .map(|summary| summary.title.clone())
         })
         .unwrap_or_else(|| "this group".to_owned());
+    let pending = s.is_destructive_pending(&crate::ui::state::DestructiveAction::LeaveGroup(
+        chat.clone(),
+    ));
     let body = col().w_full().gap(8.0).child(
         text(format!(
             "Leave \"{name}\"? You won't receive new messages from this group."
@@ -497,13 +500,15 @@ pub(super) fn confirm_leave_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
         .child(
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
+                .disabled(pending)
                 .on_press(close_leave_group)
                 .build(k)
                 .key("leave-group-cancel"),
         )
         .child(
-            Button::new("Leave group")
+            Button::new(if pending { "Leaving…" } else { "Leave group" })
                 .variant(ButtonVariant::Danger)
+                .disabled(pending)
                 .on_press(confirm_leave_group)
                 .build(k)
                 .key("leave-group-confirm"),
@@ -524,10 +529,13 @@ pub(super) fn confirm_remove_participant_overlay(
     t: &WhatsAppTheme,
     layer: &mut Vec<El>,
 ) {
-    let Some((_, _, name)) = s.groups.confirm_remove_participant.as_ref() else {
+    let Some((chat, user, name)) = s.groups.confirm_remove_participant.as_ref() else {
         return;
     };
     let k = &t.kit;
+    let pending = s.is_destructive_pending(
+        &crate::ui::state::DestructiveAction::RemoveGroupParticipant(chat.clone(), user.clone()),
+    );
     let body = col().w_full().gap(8.0).child(
         text(format!("Remove {name} from this group?"))
             .font(typo::BODY)
@@ -542,13 +550,15 @@ pub(super) fn confirm_remove_participant_overlay(
         .child(
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
+                .disabled(pending)
                 .on_press(close_remove_participant)
                 .build(k)
                 .key("remove-participant-cancel"),
         )
         .child(
-            Button::new("Remove")
+            Button::new(if pending { "Removing…" } else { "Remove" })
                 .variant(ButtonVariant::Danger)
+                .disabled(pending)
                 .on_press(confirm_remove_participant)
                 .build(k)
                 .key("remove-participant-confirm"),
@@ -565,9 +575,15 @@ pub(super) fn confirm_remove_participant_overlay(
 }
 
 fn confirm_remove_participant(s: &mut AppUiState) {
-    let Some((chat, user, _)) = s.groups.confirm_remove_participant.take() else {
+    let Some((chat, user, _)) = s.groups.confirm_remove_participant.as_ref().cloned() else {
         return;
     };
+    if !s.begin_destructive(crate::ui::state::DestructiveAction::RemoveGroupParticipant(
+        chat.clone(),
+        user.clone(),
+    )) {
+        return;
+    }
     apply_participant_action(
         s,
         &chat,

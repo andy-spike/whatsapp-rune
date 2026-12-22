@@ -343,10 +343,16 @@ fn admins_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
 }
 
 fn demote_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
-    let Some((_, _, name)) = s.channels.confirm_demote_admin.as_ref() else {
+    let Some((channel, user, name)) = s.channels.confirm_demote_admin.as_ref() else {
         return;
     };
     let k = &t.kit;
+    let pending = s.is_destructive_pending(
+        &crate::ui::state::DestructiveAction::DemoteChannelAdmin(
+            channel.clone(),
+            user.clone(),
+        ),
+    );
     let body = col().w_full().gap(8.0).child(
         text(format!("Remove {name} as a channel admin? They will become a follower again."))
             .font(typo::BODY)
@@ -361,13 +367,15 @@ fn demote_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         .child(
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
+                .disabled(pending)
                 .on_press(close_demote_channel_admin)
                 .build(k)
                 .key("channel-demote-cancel"),
         )
         .child(
-            Button::new("Demote admin")
+            Button::new(if pending { "Removing…" } else { "Demote admin" })
                 .variant(ButtonVariant::Danger)
+                .disabled(pending)
                 .on_press(confirm_demote_channel_admin)
                 .build(k)
                 .key("channel-demote-confirm"),
@@ -402,6 +410,12 @@ fn transfer_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         .on_submit(|s: &mut AppUiState, _tx| submit_transfer_channel_ownership(s))
         .build(k)
         .key("channel-transfer-confirmation");
+    let pending = s.is_destructive_pending(
+        &crate::ui::state::DestructiveAction::TransferChannelOwnership(
+            dialog.channel.clone(),
+            dialog.user.clone(),
+        ),
+    );
     let confirmed = dialog.confirmation.text.trim() == dialog.expected_name.trim();
     let body = col()
         .w_full()
@@ -429,17 +443,22 @@ fn transfer_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         .child(
             Button::new("Cancel")
                 .variant(ButtonVariant::Ghost)
+                .disabled(pending)
                 .on_press(close_transfer_channel_ownership)
                 .build(k)
                 .key("channel-transfer-cancel"),
         )
         .child(
-            Button::new("Transfer ownership")
-                .variant(ButtonVariant::Danger)
-                .disabled(!confirmed)
-                .on_press(submit_transfer_channel_ownership)
-                .build(k)
-                .key("channel-transfer-confirm"),
+            Button::new(if pending {
+                "Transferring…"
+            } else {
+                "Transfer ownership"
+            })
+            .variant(ButtonVariant::Danger)
+            .disabled(!confirmed || pending)
+            .on_press(submit_transfer_channel_ownership)
+            .build(k)
+            .key("channel-transfer-confirm"),
         );
     Dialog::new("channel-transfer", "Transfer channel ownership")
         .open(true)

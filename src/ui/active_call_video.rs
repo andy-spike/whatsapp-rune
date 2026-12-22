@@ -3,7 +3,7 @@ use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant};
 
 use crate::domain::{ActiveCallState, CallVideoState};
 use crate::theme::WhatsAppTheme;
-use crate::ui::active_call::VIDEO_CALL_ICON;
+use crate::ui::active_call::{VIDEO_CALL_ICON};
 use crate::ui::state::{AppUiState, CallEvent};
 use crate::ui::typo;
 use crate::ui::widgets::initials_of;
@@ -20,19 +20,24 @@ pub(super) fn compact_status(call: &ActiveCallState, default: &str) -> String {
     }
 }
 
-fn peer_avatar(t: &WhatsAppTheme, title: &str, caption: &str) -> El {
+fn peer_avatar(_t: &WhatsAppTheme, title: &str, caption: &str, fullscreen: bool) -> El {
+    let side = if fullscreen { 88.0 } else { 64.0 };
     col()
         .center()
         .gap(10.0)
         .child(
-            el().size(64.0, 64.0)
-                .radius(32.0)
+            el().size(side, side)
+                .radius(side / 2.0)
                 .center()
-                .fill(t.accent.alpha(if t.dark { 0.28 } else { 0.18 }))
+                .fill(Color::WHITE.alpha(0.16))
                 .child(
                     text(initials_of(title))
-                        .font(typo::HEADING)
-                        .color(t.accent_ink),
+                        .font(if fullscreen {
+                            typo::DISPLAY
+                        } else {
+                            typo::HEADING
+                        })
+                        .color(Color::WHITE),
                 ),
         )
         .child(
@@ -42,12 +47,17 @@ fn peer_avatar(t: &WhatsAppTheme, title: &str, caption: &str) -> El {
         )
 }
 
-fn self_preview(s: &AppUiState, _t: &WhatsAppTheme, call: &ActiveCallState) -> El {
+fn self_preview(
+    s: &AppUiState,
+    call: &ActiveCallState,
+    fullscreen: bool,
+) -> El {
+    let (width, height) = if fullscreen { (160.0, 120.0) } else { (104.0, 78.0) };
     let mut preview = el()
         .key("call-video-self")
         .pin(None, Some(8.0), Some(8.0), None)
-        .w(104.0)
-        .h(78.0)
+        .w(width)
+        .h(height)
         .radius(8.0)
         .clip_rounded(8.0)
         .center()
@@ -75,20 +85,25 @@ fn self_preview(s: &AppUiState, _t: &WhatsAppTheme, call: &ActiveCallState) -> E
     preview
 }
 
-pub(super) fn remote_stage(
+fn build_stage(
     s: &AppUiState,
     t: &WhatsAppTheme,
     call: &ActiveCallState,
     title: &str,
+    fullscreen: bool,
 ) -> El {
     let mut stage = el()
         .key("call-video-remote")
         .w_full()
-        .h(220.0)
         .radius(12.0)
         .clip_rounded(12.0)
         .center()
         .fill(Color::BLACK);
+    if fullscreen {
+        stage = stage.grow(1.0).min_h(0.0);
+    } else {
+        stage = stage.h(220.0);
+    }
     if call.video.peer_camera_on() {
         if let Some(image) = &s.calls.video_remote {
             stage = stage.child(
@@ -98,13 +113,13 @@ pub(super) fn remote_stage(
                     .pixels_fit(image.pixels(), SurfaceFit::Fit),
             );
         } else {
-            stage = stage.child(peer_avatar(t, title, "Starting video…"));
+            stage = stage.child(peer_avatar(t, title, "Starting video…", fullscreen));
         }
     } else {
-        stage = stage.child(peer_avatar(t, title, "Camera off"));
+        stage = stage.child(peer_avatar(t, title, "Camera off", fullscreen));
     }
     if call.video.local_camera_on() {
-        stage = stage.child(self_preview(s, t, call));
+        stage = stage.child(self_preview(s, call, fullscreen));
     }
     let local_failed = matches!(call.video, CallVideoState::Failed(_));
     if local_failed {
@@ -123,6 +138,24 @@ pub(super) fn remote_stage(
         );
     }
     stage
+}
+
+pub(super) fn remote_stage(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    call: &ActiveCallState,
+    title: &str,
+) -> El {
+    build_stage(s, t, call, title, false)
+}
+
+pub(super) fn fullscreen_stage(
+    s: &AppUiState,
+    t: &WhatsAppTheme,
+    call: &ActiveCallState,
+    title: &str,
+) -> El {
+    build_stage(s, t, call, title, true)
 }
 
 pub(super) fn upgrade_prompt(s: &AppUiState, t: &WhatsAppTheme, call: &ActiveCallState) -> Option<El> {
@@ -191,7 +224,7 @@ fn camera_action(call: &ActiveCallState) -> Option<CameraAction> {
     }
 }
 
-fn camera_label(action: &CameraAction) -> &'static str {
+fn camera_label(action: CameraAction) -> &'static str {
     match action {
         CameraAction::Start => "Turn on camera",
         CameraAction::Stop => "Turn camera off",
@@ -200,7 +233,7 @@ fn camera_label(action: &CameraAction) -> &'static str {
     }
 }
 
-fn on_camera_press(s: &mut AppUiState, action: &CameraAction) {
+fn on_camera_press(s: &mut AppUiState, action: CameraAction) {
     match action {
         CameraAction::Stop => {
             s.calls_step(CallEvent::StopCallVideo);
@@ -212,33 +245,7 @@ fn on_camera_press(s: &mut AppUiState, action: &CameraAction) {
     }
 }
 
-pub(super) fn expanded_camera_button(
-    _s: &AppUiState,
-    t: &WhatsAppTheme,
-    call: &ActiveCallState,
-) -> Option<El> {
-    let action = camera_action(call)?;
-    let waiting = matches!(action, CameraAction::Waiting);
-    let variant = match action {
-        CameraAction::Stop => ButtonVariant::Ghost,
-        CameraAction::Start | CameraAction::Retry => ButtonVariant::Submit,
-        CameraAction::Waiting => ButtonVariant::Outline,
-    };
-    let label = camera_label(&action);
-    let enabled = !waiting;
-    let mut button = Button::new(label)
-        .variant(variant)
-        .disabled(!enabled)
-        .icon(&VIDEO_CALL_ICON);
-    if enabled {
-        button = button.on_press(move |s: &mut AppUiState| {
-            on_camera_press(s, &action);
-        });
-    }
-    Some(button.build(&t.kit).key("call-camera-toggle"))
-}
-
-pub(super) fn compact_camera_button(
+pub(super) fn camera_icon_button(
     _s: &AppUiState,
     t: &WhatsAppTheme,
     call: &ActiveCallState,
@@ -250,7 +257,7 @@ pub(super) fn compact_camera_button(
     } else {
         IconButtonVariant::GhostMuted
     };
-    let label = camera_label(&action).trim_end_matches('…').to_owned();
+    let label = camera_label(action).trim_end_matches('…').to_owned();
     let waiting = matches!(action, CameraAction::Waiting);
     let mut button = IconButton::new(&VIDEO_CALL_ICON)
         .variant(variant)
@@ -260,7 +267,7 @@ pub(super) fn compact_camera_button(
         .disabled(waiting);
     if !waiting {
         button = button.on_press(move |s: &mut AppUiState| {
-            on_camera_press(s, &action);
+            on_camera_press(s, action);
         });
     }
     Some(button.build(&t.kit).key("call-camera-toggle"))

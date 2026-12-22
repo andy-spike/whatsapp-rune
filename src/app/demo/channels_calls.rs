@@ -3,7 +3,7 @@ use super::*;
 use crate::domain::{
     ActiveCallState, CallCamera, CallPeerVideo, CallPhaseUi, CallVideoState,
 };
-use crate::ui::state::{ActiveCallPhase, CallCamerasPhase, SettingsTab};
+use crate::ui::state::{ActiveCallPhase, CallCamerasPhase, CallViewMode, SettingsTab};
 
 pub fn channels(s: &mut AppUiState) {
     s.session_step(SessionEvent::ConnectionChanged(ConnectionState::Connected));
@@ -291,7 +291,7 @@ pub fn active_video_call(s: &mut AppUiState) {
     };
     s.calls.active = ActiveCallPhase::Active {
         call,
-        expanded: true,
+        mode: CallViewMode::Expanded,
         elapsed_secs: 125,
     };
 }
@@ -301,6 +301,32 @@ pub fn active_video_call_peer_off(s: &mut AppUiState) {
     if let ActiveCallPhase::Active { call, .. } = &mut s.calls.active {
         call.video = CallVideoState::On(CallPeerVideo::Off);
     }
+    s.calls.video_remote = None;
+}
+
+
+pub fn active_video_call_compact(s: &mut AppUiState) {
+    active_video_call(s);
+    if let ActiveCallPhase::Active { mode, .. } = &mut s.calls.active {
+        *mode = CallViewMode::Compact;
+    }
+}
+
+pub fn active_video_call_fullscreen(s: &mut AppUiState) {
+    active_video_call(s);
+    if let ActiveCallPhase::Active { mode, .. } = &mut s.calls.active {
+        *mode = CallViewMode::Fullscreen;
+    }
+}
+
+pub fn active_video_call_failed(s: &mut AppUiState) {
+    active_video_call(s);
+    if let ActiveCallPhase::Active { call, .. } = &mut s.calls.active {
+        call.is_video = true;
+        call.video = CallVideoState::Failed(CallPeerVideo::Off);
+        call.video_prompt = 0;
+    }
+    s.calls.video_local = None;
     s.calls.video_remote = None;
 }
 
@@ -326,7 +352,7 @@ pub fn active_call_upgrade(s: &mut AppUiState) {
     };
     s.calls.active = ActiveCallPhase::Active {
         call,
-        expanded: true,
+        mode: CallViewMode::Expanded,
         elapsed_secs: 42,
     };
 }

@@ -136,13 +136,21 @@ impl MissedCallsBadge {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CallViewMode {
+    Compact,
+    #[default]
+    Expanded,
+    Fullscreen,
+}
+
 #[derive(Default)]
 pub enum ActiveCallPhase {
     #[default]
     Idle,
     Active {
         call: ActiveCallState,
-        expanded: bool,
+        mode: CallViewMode,
         elapsed_secs: u64,
     },
 }
@@ -159,8 +167,19 @@ impl ActiveCallPhase {
         matches!(self, Self::Active { .. })
     }
 
+    pub fn view_mode(&self) -> CallViewMode {
+        match self {
+            Self::Active { mode, .. } => *mode,
+            Self::Idle => CallViewMode::Expanded,
+        }
+    }
+
     pub fn is_expanded(&self) -> bool {
-        matches!(self, Self::Active { expanded: true, .. })
+        matches!(self, Self::Active { mode: CallViewMode::Expanded, .. })
+    }
+
+    pub fn is_fullscreen(&self) -> bool {
+        matches!(self, Self::Active { mode: CallViewMode::Fullscreen, .. })
     }
 
     pub fn elapsed_secs(&self) -> u64 {
@@ -181,6 +200,7 @@ pub enum CallEvent {
     SetFilter(CallFilter),
     ToggleExpanded,
     SetExpanded(bool),
+    SetViewMode(CallViewMode),
     ActiveUpdated(Option<ActiveCallState>),
     ActiveTimer {
         connected_at: Option<i64>,
@@ -308,19 +328,34 @@ impl CallsState {
                 Effect::changed(changed)
             }
             CallEvent::ToggleExpanded => {
-                if let ActiveCallPhase::Active { expanded, .. } = &mut self.active {
-                    *expanded = !*expanded;
-                    return Effect::changed(true);
+                if let ActiveCallPhase::Active { mode, .. } = &mut self.active {
+                    let next = match *mode {
+                        CallViewMode::Compact | CallViewMode::Fullscreen => CallViewMode::Expanded,
+                        CallViewMode::Expanded => CallViewMode::Compact,
+                    };
+                    let changed = *mode != next;
+                    *mode = next;
+                    return Effect::changed(changed);
                 }
                 Effect::none()
             }
             CallEvent::SetExpanded(expanded) => {
-                if let ActiveCallPhase::Active {
-                    expanded: current, ..
-                } = &mut self.active
-                {
-                    let changed = *current != expanded;
-                    *current = expanded;
+                let next = if expanded {
+                    CallViewMode::Expanded
+                } else {
+                    CallViewMode::Compact
+                };
+                if let ActiveCallPhase::Active { mode, .. } = &mut self.active {
+                    let changed = *mode != next;
+                    *mode = next;
+                    return Effect::changed(changed);
+                }
+                Effect::none()
+            }
+            CallEvent::SetViewMode(next) => {
+                if let ActiveCallPhase::Active { mode, .. } = &mut self.active {
+                    let changed = *mode != next;
+                    *mode = next;
                     return Effect::changed(changed);
                 }
                 Effect::none()
@@ -339,16 +374,16 @@ impl CallsState {
                             self.video_local = None;
                             self.dismissed_video_prompt = 0;
                         }
-                        let (mut expanded, mut elapsed_secs) = match &self.active {
+                        let (mut mode, mut elapsed_secs) = match &self.active {
                             ActiveCallPhase::Active {
-                                expanded,
+                                mode,
                                 elapsed_secs,
                                 ..
-                            } => (*expanded, *elapsed_secs),
-                            ActiveCallPhase::Idle => (true, 0),
+                            } => (*mode, *elapsed_secs),
+                            ActiveCallPhase::Idle => (CallViewMode::Expanded, 0),
                         };
                         if was_idle {
-                            expanded = true;
+                            mode = CallViewMode::Expanded;
                             elapsed_secs = 0;
                         }
                         if active.connected_at.is_none() {
@@ -362,7 +397,7 @@ impl CallsState {
                         }
                         self.active = ActiveCallPhase::Active {
                             call: active,
-                            expanded,
+                            mode,
                             elapsed_secs,
                         };
                     }

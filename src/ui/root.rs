@@ -5,7 +5,9 @@ use crate::domain::{AppSettings, AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
 use crate::ui::nav_rail;
 pub use crate::ui::nav_rail::NAV_RAIL_WIDTH;
-use crate::ui::state::{AppUiState, CallEvent, ComposerEvent, NavSection, SettingsEvent};
+use crate::ui::state::{
+    AppUiState, CallEvent, CallViewMode, ComposerEvent, NavSection, SettingsEvent,
+};
 use crate::ui::{
     active_call, calls, channels, chat, communities, composer, contacts, gallery, group_admin,
     info_drawer, labels, linking, media, menus, profile, rich_cards, search, settings, sidebar,
@@ -392,7 +394,9 @@ fn toggle_switcher(s: &mut AppUiState) {
 }
 
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
-    if s.status.status_viewer.is_some() {
+    if s.calls.active.is_fullscreen() {
+        s.calls_step(CallEvent::SetViewMode(CallViewMode::Expanded));
+    } else if s.status.status_viewer.is_some() {
         status::close_viewer(s);
     } else if s.status.status_post_dialog.is_some() {
         status::close_post_status(s);

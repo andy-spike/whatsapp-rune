@@ -63,6 +63,9 @@ pub const SCENES: &[Scene] = &[
     ("incoming-video-call", incoming_video_call),
     ("active-video-call", active_video_call),
     ("active-video-call-peer-off", active_video_call_peer_off),
+    ("active-video-call-compact", active_video_call_compact),
+    ("active-video-call-fullscreen", active_video_call_fullscreen),
+    ("active-video-call-failed", active_video_call_failed),
     ("active-call-upgrade", active_call_upgrade),
     ("settings-media", settings_media),
 ];

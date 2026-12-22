@@ -183,27 +183,16 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
             .w_full()
             .gap(8.0)
             .child(
-                row()
-                    .w_full()
-                    .justify_end()
-                    .gap(8.0)
-                    .child(
-                        Button::new("Decline")
-                            .variant(ButtonVariant::Danger)
-                            .on_press(|s: &mut AppUiState| s.decline_incoming_call())
-                            .build(&t.kit)
-                            .key("incoming-call-decline"),
-                    )
-                    .child(
-                        Button::new("Accept with video")
-                            .variant(ButtonVariant::Submit)
-                            .disabled(busy)
-                            .on_press(|s: &mut AppUiState| {
-                                s.calls_step(CallEvent::AcceptIncomingVideo { with_video: true });
-                            })
-                            .build(&t.kit)
-                            .key("incoming-call-accept-video"),
-                    ),
+                row().w_full().justify_end().child(
+                    Button::new("Accept with video")
+                        .variant(ButtonVariant::Submit)
+                        .disabled(busy)
+                        .on_press(|s: &mut AppUiState| {
+                            s.calls_step(CallEvent::AcceptIncomingVideo { with_video: true });
+                        })
+                        .build(&t.kit)
+                        .key("incoming-call-accept-video"),
+                ),
             )
             .child(
                 row().w_full().justify_end().child(
@@ -215,6 +204,15 @@ pub fn incoming_call_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<
                         })
                         .build(&t.kit)
                         .key("incoming-call-accept-voice"),
+                ),
+            )
+            .child(
+                row().w_full().justify_end().child(
+                    Button::new("Decline")
+                        .variant(ButtonVariant::Danger)
+                        .on_press(|s: &mut AppUiState| s.decline_incoming_call())
+                        .build(&t.kit)
+                        .key("incoming-call-decline"),
                 ),
             )
     } else {

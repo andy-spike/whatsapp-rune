@@ -61,7 +61,8 @@ pub use audio::{
 };
 pub use calls::{
     ActiveCallPhase, CallCamerasPhase, CallEvent, CallFilter, CallLinkDialogPhase,
-    CallLinkDialogState, CallSelection, CallsState, IncomingCallPhase, MissedCallsBadge,
+    CallLinkDialogState, CallSelection, CallViewMode, CallsState, IncomingCallPhase,
+    MissedCallsBadge,
 };
 pub use channels::{
     ChannelEditorDialogState, ChannelEditorTarget, ChannelFeedPhase, ChannelJoinDialogState,

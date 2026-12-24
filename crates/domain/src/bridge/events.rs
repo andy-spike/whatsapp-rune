@@ -248,6 +248,9 @@ pub enum BackendEvent {
     CallLinkPreviewFinished {
         preview: Option<CallLinkPreviewInfo>,
     },
+    UpdateAvailable {
+        version: String,
+    },
     Notify(NotificationPayload),
     Toast {
         message: String,

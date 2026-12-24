@@ -20,6 +20,21 @@ pub fn settings_about_light(s: &mut AppUiState) {
     s.settings.theme = ThemePreference::Light;
 }
 
+pub fn update_available_dark(s: &mut AppUiState) {
+    chat_dark(s);
+    s.updates_step(crate::ui::state::UpdateEvent::Found("0.2.0".into()));
+}
+
+pub fn update_available_light(s: &mut AppUiState) {
+    update_available_dark(s);
+    s.settings.theme = ThemePreference::Light;
+}
+
+pub fn settings_update_dark(s: &mut AppUiState) {
+    settings_about_dark(s);
+    s.updates_step(crate::ui::state::UpdateEvent::Found("0.2.0".into()));
+}
+
 pub fn linking_qr(s: &mut AppUiState) {
     s.session_step(SessionEvent::AcceptLinkNotice);
     s.session_step(SessionEvent::ConnectionChanged(ConnectionState::Linking));

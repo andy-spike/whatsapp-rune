@@ -279,6 +279,7 @@ async fn worker_logout_removes_app_lock_hash_with_the_data_wipe() {
         voip_audio: crate::media::unavailable_voip_audio(),
         voip_video: crate::media::unavailable_voip_video(),
         screen_share: crate::media::unavailable_screen_share(),
+        updates: crate::updates::UpdatePolicy::Never,
     };
     run_worker(config, store.clone(), worker).await;
     let stored = store.load_settings().unwrap();
@@ -446,6 +447,7 @@ async fn worker_logout_cancels_a_running_export() {
         voip_audio: crate::media::unavailable_voip_audio(),
         voip_video: crate::media::unavailable_voip_video(),
         screen_share: crate::media::unavailable_screen_share(),
+        updates: crate::updates::UpdatePolicy::Never,
     };
     let handle = tokio::task::spawn_blocking(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()

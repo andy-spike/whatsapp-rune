@@ -61,7 +61,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         SettingsTab::QuickReplies => {
             tab_body("settings-tab-quick-replies").child(quick_replies(s, t))
         }
-        SettingsTab::About => tab_body("settings-tab-about").child(about(t)),
+        SettingsTab::About => tab_body("settings-tab-about").child(about(s, t)),
     };
     let content = col()
         .key("settings-content")

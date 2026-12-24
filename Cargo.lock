@@ -4605,14 +4605,17 @@ dependencies = [
  "open",
  "phonenumber",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "ureq",
  "whatsapp-rune-domain",
  "whatsapp-rust",
+ "whatsapp-rust-ureq-http-client",
  "zip",
 ]
 

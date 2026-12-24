@@ -1,4 +1,14 @@
 use super::*;
+use whatsapp_rune_backend::updates::UpdatePolicy;
+
+const UPDATE_POLICY: UpdatePolicy = if cfg!(debug_assertions) {
+    UpdatePolicy::Never
+} else {
+    UpdatePolicy::Check {
+        repository: desktop::support::REPOSITORY,
+        version: desktop::support::VERSION,
+    }
+};
 
 pub(super) fn init_worker_and_cache(
     wake: &rune::Waker,
@@ -71,6 +81,7 @@ pub(super) fn init_worker_and_cache(
                     voip_audio: Arc::new(crate::media::RuneVoipAudio),
                     voip_video: Arc::new(voip_video),
                     screen_share: Arc::new(desktop::screencast::ScreenCastPortal::new()),
+                    updates: UPDATE_POLICY,
                 },
                 store,
                 worker_end,

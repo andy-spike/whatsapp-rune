@@ -35,6 +35,7 @@ pub use worker::run_worker;
 use crate::bridge::{BackendEvent, WorkerBridge};
 use crate::media::{ScreenShareProvider, VoipAudioOpener, VoipVideoOpener};
 use crate::storage::ChatStore;
+use crate::updates::UpdatePolicy;
 
 #[derive(Clone)]
 pub struct WorkerConfig {
@@ -43,6 +44,7 @@ pub struct WorkerConfig {
     pub voip_audio: Arc<dyn VoipAudioOpener>,
     pub voip_video: Arc<dyn VoipVideoOpener>,
     pub screen_share: Arc<dyn ScreenShareProvider>,
+    pub updates: UpdatePolicy,
 }
 
 pub fn spawn_worker(

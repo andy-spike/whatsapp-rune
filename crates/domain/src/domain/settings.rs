@@ -307,6 +307,8 @@ pub struct AppSettings {
     pub status_archive_enabled: bool,
     #[serde(default)]
     pub call_favorite_contacts: Vec<String>,
+    #[serde(default = "default_true")]
+    pub check_for_updates: bool,
 }
 
 impl Default for AppSettings {
@@ -345,6 +347,7 @@ impl Default for AppSettings {
             start_at_login: false,
             status_archive_enabled: true,
             call_favorite_contacts: Vec::new(),
+            check_for_updates: true,
         }
     }
 }

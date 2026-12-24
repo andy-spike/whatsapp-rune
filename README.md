@@ -9,19 +9,44 @@ A native desktop WhatsApp client for Linux, written in Rust. No Electron, no web
 > `whatsapp-rust` is an **unofficial** protocol client, not affiliated with or endorsed by
 > WhatsApp or Meta. Using it may break WhatsApp's terms and could get an account restricted.
 
-## Prerequisites
+## Install
 
-A recent stable Rust (edition 2024), a C compiler, and these runtime libraries: Wayland or
+```sh
+curl -fsSL https://raw.githubusercontent.com/andy-spike/whatsapp-rune/main/install.sh | sh
+```
+
+You can [read the script](install.sh) first. It installs the app for your user in `~/.local`, adds
+it to the app menu, and installs missing system packages, which is when it asks for your password.
+Run it again to update. It needs a 64-bit Intel or AMD computer with glibc 2.35 or newer.
+
+- **Tested on:** Ubuntu 22.04 and 24.04, Debian 12, Fedora and Arch. On other distributions it
+  installs the app and lists the packages you need to add.
+- **Fedora:** sending video in calls needs the full `ffmpeg` from RPM Fusion. The script asks before
+  adding it.
+- **Not installed:** GeoClue2, which only the "Use current location" button needs.
+
+To remove the app, add `--uninstall`. Your chats stay unless you also add `--delete-data`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/andy-spike/whatsapp-rune/main/install.sh | sh -s -- --uninstall
+```
+
+The app asks GitHub once a day whether a newer version exists. You can turn this off in
+**Settings → About**.
+
+## Build from source
+
+A recent stable Rust (edition 2024), a C compiler, CMake, and these runtime libraries: Wayland or
 X11, `libxkbcommon`, fontconfig, a Vulkan loader plus your GPU's driver, and ALSA or
 PulseAudio/PipeWire for voice notes.
 
 ```sh
 # Arch (pick the vulkan-* driver for your GPU)
-sudo pacman -S base-devel wayland libxkbcommon fontconfig vulkan-icd-loader vulkan-radeon alsa-lib libpulse
+sudo pacman -S base-devel cmake wayland libxkbcommon fontconfig vulkan-icd-loader vulkan-radeon alsa-lib libpulse
 # Fedora
-sudo dnf install gcc wayland-devel libxkbcommon-devel fontconfig vulkan-loader mesa-vulkan-drivers alsa-lib pulseaudio-libs
+sudo dnf install gcc gcc-c++ cmake wayland-devel libxkbcommon-devel fontconfig vulkan-loader mesa-vulkan-drivers alsa-lib pulseaudio-libs
 # Debian / Ubuntu
-sudo apt install build-essential libwayland-client0 libxkbcommon0 libfontconfig1 libvulkan1 mesa-vulkan-drivers libasound2 libpulse0
+sudo apt install build-essential cmake libwayland-client0 libxkbcommon0 libfontconfig1 libvulkan1 mesa-vulkan-drivers libasound2 libpulse0
 ```
 
 Optional desktop tools:
@@ -109,6 +134,18 @@ scripts/a11y_check.sh      # checks every scene for unnamed/unfocusable actions
 
 `--snap` renders one scene with demo data to a PNG, without connecting.
 List every scene with `cargo run -- --list-scenes`.
+
+## Release
+
+1. Set the new version in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, and commit.
+2. Push a matching tag, for example `v0.1.0-beta.1`.
+3. GitHub builds the package on Ubuntu 22.04, tests `install.sh` on every supported distribution and
+   creates a draft release.
+4. Review the draft and publish it as the latest release, not as a pre-release: the install command
+   and the update notice only see the latest release.
+
+`scripts/build-release.sh` makes the same package locally, and
+`scripts/test-install.sh ubuntu:24.04 dist` tests it in a container.
 
 ## Architecture
 

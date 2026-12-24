@@ -21,6 +21,9 @@ ogg = { workspace = true }
 zip = { workspace = true }
 jiff = { workspace = true }
 open = { workspace = true }
+semver = { workspace = true }
+ureq = { workspace = true }
+whatsapp-rust-ureq-http-client = { workspace = true }
 
 [dev-dependencies]
 phonenumber = { workspace = true }

@@ -93,6 +93,9 @@ pub fn sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) 
         .min_h(0.0)
         .fill(t.sidebar)
         .child(header(s, t, compact_pill));
+    if let Some(notice) = update_notice(s, t) {
+        sidebar = sidebar.child(notice);
+    }
     if let ConnectionState::Syncing { progress } = &s.session.connection
         && !s.chat_list.chats.is_empty()
     {
@@ -347,9 +350,11 @@ fn connection_pill(state: &ConnectionState, t: &WhatsAppTheme, compact: bool) ->
 mod filters;
 mod list;
 mod locked;
+mod update_notice;
 
 use filters::{filter_pills, search_bar};
 use list::chat_list;
+use update_notice::update_notice;
 use locked::{archived_entry, archived_header, locked_entry, locked_gate, locked_header};
 
 pub(crate) use filters::clear_search;

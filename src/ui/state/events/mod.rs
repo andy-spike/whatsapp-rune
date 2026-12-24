@@ -49,6 +49,9 @@ impl AppUiState {
                 };
                 changed || cleared_remote || cleared_incoming
             }
+            BackendEvent::UpdateAvailable { version } => {
+                self.updates_step(UpdateEvent::Found(version))
+            }
             BackendEvent::Auth(prompt) => self.session_step(SessionEvent::AuthUpdated(prompt)),
             BackendEvent::OwnUserLoaded(user) => {
                 self.session_step(SessionEvent::OwnUserLoaded(user))

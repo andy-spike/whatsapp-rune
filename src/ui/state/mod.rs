@@ -39,6 +39,7 @@ mod starred;
 mod status;
 mod toasts;
 mod typing;
+mod updates;
 mod video;
 
 use std::cell::RefCell;
@@ -190,6 +191,7 @@ pub use media_ops::{
 };
 pub use toasts::{ToastEntry, ToastState};
 pub use typing::{TypingEvent, TypingPhase, TypingState, TypingStep};
+pub use updates::{UpdateEvent, UpdateState};
 
 pub(crate) use core::{
     CALL_TIMER_WAKE_KEY, HIGHLIGHT_WAKE_KEY, INLINE_GIF_CACHE_BYTES, INLINE_GIF_CACHE_ENTRIES,
@@ -235,5 +237,6 @@ pub struct AppUiState {
     pub audio: AudioState,
     pub typing: TypingState,
     pub toasts: ToastState,
+    pub updates: UpdateState,
     pub runtime: RuntimeState,
 }

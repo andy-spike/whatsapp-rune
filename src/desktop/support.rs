@@ -9,6 +9,8 @@ pub const APP_NAME: &str = "WhatsApp Rune";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
+pub const INSTALL_COMMAND: &str = "curl -fsSL https://raw.githubusercontent.com/andy-spike/whatsapp-rune/main/install.sh | sh";
+
 const REPORT_TEMPLATE: &str = "\
 **What happened?**
 

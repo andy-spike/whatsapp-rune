@@ -92,6 +92,7 @@ impl AppUiState {
         self.prepare_logout();
         let old = std::mem::take(self);
         let toasts = old.toasts;
+        let updates = old.updates;
         let chat_themes = old.chat_themes;
         let scheduled = old.scheduled;
         let search_request_id = old.search.search_request_id;
@@ -111,6 +112,7 @@ impl AppUiState {
             chat_themes,
             scheduled,
             toasts,
+            updates,
             media,
             runtime,
             search: SearchState {

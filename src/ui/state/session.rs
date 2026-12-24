@@ -13,7 +13,15 @@ impl PairingPhase {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkNotice {
+    #[default]
+    Unread,
+    Accepted,
+}
+
 pub enum SessionEvent {
+    AcceptLinkNotice,
     ConnectionChanged(ConnectionState),
     AuthUpdated(AuthPrompt),
     OwnUserLoaded(UserId),
@@ -31,6 +39,7 @@ pub struct SessionState {
     pub auth: AuthPrompt,
     pub own_user_id: Option<UserId>,
     pub pairing: PairingPhase,
+    pub link_notice: LinkNotice,
     pub phone_input: TextEdit,
 }
 
@@ -41,6 +50,7 @@ impl Default for SessionState {
             auth: AuthPrompt::None,
             own_user_id: None,
             pairing: PairingPhase::Qr,
+            link_notice: LinkNotice::Unread,
             phone_input: TextEdit::default(),
         }
     }
@@ -53,6 +63,13 @@ impl SessionState {
 
     pub fn step(&mut self, event: SessionEvent) -> Effect {
         match event {
+            SessionEvent::AcceptLinkNotice => {
+                self.link_notice = LinkNotice::Accepted;
+                if matches!(self.auth, AuthPrompt::Error(_)) {
+                    return self.step(SessionEvent::ClearAuthAndConnect);
+                }
+                Effect::changed(true)
+            }
             SessionEvent::ConnectionChanged(state) => {
                 let auth_cleared = matches!(state, ConnectionState::Connected)
                     && !matches!(self.auth, AuthPrompt::None);

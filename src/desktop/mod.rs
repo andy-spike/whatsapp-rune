@@ -6,6 +6,7 @@ pub mod location;
 pub mod notify;
 pub mod paths;
 pub mod screencast;
+pub mod support;
 pub mod tray;
 
 pub use clipboard::{

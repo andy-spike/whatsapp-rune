@@ -3,19 +3,19 @@
 use std::time::Duration;
 
 use rune::{App, AppSpec};
-use tracing_subscriber::EnvFilter;
 use whatsapp_rune::app;
 use whatsapp_rune::desktop::APP_ID;
 use whatsapp_rune::ui::{root::handle_global_key, root_view};
 
 fn main() {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,whatsapp_rust=warn"));
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
-
     let headless = rune::is_headless();
     if !headless && !rune::single_instance(APP_ID) {
         return;
+    }
+    if headless {
+        app::logging::init_console();
+    } else {
+        app::logging::init();
     }
     rune::set_app_id(APP_ID);
     if let Err(error) = rune::set_app_icon(include_bytes!("../assets/whatsapp-rune.png")) {

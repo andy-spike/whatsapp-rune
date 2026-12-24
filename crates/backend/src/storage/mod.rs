@@ -26,6 +26,8 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("database schema version {found} is newer than supported version {supported}")]
     UnsupportedSchema { found: u32, supported: u32 },
+    #[error("messages could not be backed up before updating the database: {0}")]
+    Backup(String),
     #[error("stored data is corrupt: {0}")]
     Corrupt(String),
 }

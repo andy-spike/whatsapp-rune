@@ -121,7 +121,7 @@ pub(super) fn header(
         let voice_call = IconButton::new(&crate::ui::active_call::VOICE_CALL_ICON)
             .variant(IconButtonVariant::GhostMuted)
             .label("Voice call")
-            .help("Voice call")
+            .help("Voice call (experimental)")
             .disabled(call_disabled)
             .on_press(move |s: &mut AppUiState| {
                 if s.calls.active.is_active()
@@ -146,7 +146,7 @@ pub(super) fn header(
                 IconButton::new(&crate::ui::active_call::VIDEO_CALL_ICON)
                     .variant(IconButtonVariant::GhostMuted)
                     .label("Video call")
-                    .help("Video call")
+                    .help("Video call (experimental)")
                     .disabled(call_disabled)
                     .on_press(move |s: &mut AppUiState| {
                         if s.calls.active.is_active()

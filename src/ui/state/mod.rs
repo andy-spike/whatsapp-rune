@@ -167,7 +167,7 @@ pub use search::{
     QuickSwitcherPhase, QuickSwitcherState, SearchEvent, SearchFilter, SearchState,
 };
 pub use selection::{SelectionEvent, SelectionState, message_selectable};
-pub use session::{PairingPhase, SessionEvent, SessionState};
+pub use session::{LinkNotice, PairingPhase, SessionEvent, SessionState};
 pub use settings::{
     ClearChatMode, DeleteStarredChoice, SettingsDrawerPhase, SettingsEvent, SettingsTab,
     SettingsUiState,

@@ -197,6 +197,10 @@ impl MigrationStep {
     }
 }
 
+pub(super) fn is_pending(version: u32) -> bool {
+    version != 0 && first_step(version).is_some()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MigrationState {
     Detecting,

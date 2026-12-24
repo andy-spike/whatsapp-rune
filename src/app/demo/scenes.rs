@@ -1,5 +1,27 @@
 use super::*;
+pub fn link_notice_dark(s: &mut AppUiState) {
+    s.settings.theme = ThemePreference::Dark;
+    s.session_step(SessionEvent::ConnectionChanged(ConnectionState::Linking));
+}
+
+pub fn link_notice_light(s: &mut AppUiState) {
+    link_notice_dark(s);
+    s.settings.theme = ThemePreference::Light;
+}
+
+pub fn settings_about_dark(s: &mut AppUiState) {
+    chat_dark(s);
+    let _ = s.settings_step(SettingsEvent::Open);
+    let _ = s.settings_step(SettingsEvent::SelectTab(crate::ui::state::SettingsTab::About));
+}
+
+pub fn settings_about_light(s: &mut AppUiState) {
+    settings_about_dark(s);
+    s.settings.theme = ThemePreference::Light;
+}
+
 pub fn linking_qr(s: &mut AppUiState) {
+    s.session_step(SessionEvent::AcceptLinkNotice);
     s.session_step(SessionEvent::ConnectionChanged(ConnectionState::Linking));
     s.session_step(SessionEvent::AuthUpdated(AuthPrompt::QrCode {
         data: DEMO_QR.into(),
@@ -8,6 +30,7 @@ pub fn linking_qr(s: &mut AppUiState) {
 }
 
 pub fn linking_phone(s: &mut AppUiState) {
+    s.session_step(SessionEvent::AcceptLinkNotice);
     s.session_step(SessionEvent::ConnectionChanged(ConnectionState::Linking));
     s.session.pairing = PairingPhase::Phone;
     s.session.phone_input = rune::TextEdit::new("+1 555 123 4567");

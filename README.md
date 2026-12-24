@@ -48,6 +48,14 @@ Data lives in `~/.local/share/whatsapp-rune/` (messages and session keys) and
 `~/.cache/whatsapp-rune/` (media), honouring `XDG_DATA_HOME` and `XDG_CACHE_HOME`.
 The databases are not encrypted.
 
+Before an update changes the message database, the app saves a copy next to it
+(`whatsapp-app.db.backup-v<N>`). Only the latest copy is kept. It is deleted after 7 days or when
+you log out.
+
+The error log is in `~/.local/state/whatsapp-rune/logs/` (honouring `XDG_STATE_HOME`). It stays on
+your computer and removes phone numbers, chat IDs, links and file paths. **Settings → About** opens
+the folder and the problem report form.
+
 ### Features
 
 - Chats and groups: direct and group chats, channels, communities, labels, stars,
@@ -57,7 +65,7 @@ The databases are not encrypted.
   documents, contact and location cards, a global media browser, storage management with
   per-chat media clearing and deletion, chat export to a ZIP file, and photo capture from a
   camera.
-- Calls: one-to-one and group voice/video calls, group grid, waiting room and admission,
+- Calls (experimental, including screen sharing): one-to-one and group voice/video calls, group grid, waiting room and admission,
   call links with preview and join, mute/speaker controls, reactions, raised hands, call
   history and favorite contacts. Sending a screen share is offered in group video calls and
   video call links; remote screen shares can be viewed.
@@ -126,6 +134,10 @@ The UI thread never touches the network or database.
   token for other businesses that the client does not obtain
   (`BusinessError::CatalogVisitorTokenRequired`).
 - Call transfer is not offered: `whatsapp-rust` 0.9 exposes no call-transfer API.
+
+## License
+
+[MIT](LICENSE)
 
 ## Rune pin
 

@@ -1,6 +1,7 @@
 mod camera;
 pub mod demo;
 mod dev_state;
+pub mod logging;
 mod playback;
 mod recording;
 mod runtime;

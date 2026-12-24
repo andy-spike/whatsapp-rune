@@ -381,7 +381,7 @@ fn call_link_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                         .color(t.text_secondary),
                 )
                 .child(
-                    text("Create a reusable link anyone on WhatsApp can use to join.")
+                    text("Create a reusable link anyone on WhatsApp can use to join. Calls are experimental and may drop or fail to connect.")
                         .font(typo::CAPTION)
                         .color(t.text_secondary)
                         .wrap()

@@ -10,7 +10,7 @@ use crate::ui::format::phone_display;
 use crate::ui::sidebar::connection_label;
 use crate::ui::state::{AppUiState, SettingsEvent, SettingsTab};
 use crate::ui::typo;
-use crate::ui::widgets::{Toggle, setting_row};
+use crate::ui::widgets::{Toggle, setting_row, status_badge};
 
 const HEADING: TextStyle = typo::SECTION;
 const BODY: TextStyle = typo::BODY;
@@ -53,8 +53,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
             .child(appearance(s, t))
             .child(spell_check_section(s, t))
             .child(notifications(s, t))
-            .child(desktop(s, t))
-            .child(account(s, t)),
+            .child(desktop(s, t)),
         SettingsTab::Privacy => tab_body("settings-tab-privacy").child(privacy(s, t)),
         SettingsTab::Media => tab_body("settings-tab-media").child(media(s, t)),
         SettingsTab::Shortcuts => tab_body("settings-tab-shortcuts").child(shortcuts(t)),
@@ -62,6 +61,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         SettingsTab::QuickReplies => {
             tab_body("settings-tab-quick-replies").child(quick_replies(s, t))
         }
+        SettingsTab::About => tab_body("settings-tab-about").child(about(s, t)),
     };
     let content = col()
         .key("settings-content")
@@ -192,6 +192,7 @@ fn note_badge(t: &WhatsAppTheme, message: &str) -> El {
         )
 }
 
+mod about;
 mod app_lock;
 mod general;
 mod media_storage;
@@ -201,6 +202,7 @@ mod quick_replies;
 mod shortcuts;
 mod spell_check;
 
+use about::about;
 use app_lock::app_lock_section;
 use general::{account, appearance, desktop, notifications};
 use media_storage::media;

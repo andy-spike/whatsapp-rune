@@ -1,3 +1,4 @@
+mod backup;
 mod calls;
 mod chat_merge;
 mod chat_themes;

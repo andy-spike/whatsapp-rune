@@ -3,3 +3,4 @@ git-fetch-with-cli = true
 
 [env]
 SCCACHE_IDLE_TIMEOUT = "0"
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"

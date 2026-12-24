@@ -2,6 +2,7 @@
 name = "whatsapp-rune-backend"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 whatsapp-rune-domain = { workspace = true }
@@ -20,6 +21,9 @@ ogg = { workspace = true }
 zip = { workspace = true }
 jiff = { workspace = true }
 open = { workspace = true }
+semver = { workspace = true }
+ureq = { workspace = true }
+whatsapp-rust-ureq-http-client = { workspace = true }
 
 [dev-dependencies]
 phonenumber = { workspace = true }

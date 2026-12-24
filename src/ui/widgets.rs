@@ -64,6 +64,17 @@ pub(crate) fn fnv1a(seed: &str) -> u64 {
     })
 }
 
+pub(crate) fn status_badge(t: &WhatsAppTheme, label: &'static str) -> El {
+    row()
+        .h(20.0)
+        .px(7.0)
+        .radius(10.0)
+        .center()
+        .fill(t.warning.alpha(if t.dark { 0.14 } else { 0.16 }))
+        .border(1.0, t.warning.alpha(0.35))
+        .child(text(label).font(typo::LABEL).color(t.text))
+}
+
 pub(crate) fn initials_of(title: &str) -> String {
     title
         .split_whitespace()

@@ -6,6 +6,7 @@ use std::rc::Rc;
 use rune::{GrowthSpec, memo};
 
 use super::*;
+use crate::ui::widgets::status_badge;
 
 fn filtered_call_indices(s: &AppUiState) -> Vec<usize> {
     let mut indices: Vec<usize> = s
@@ -272,6 +273,7 @@ pub fn calls_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiSt
         .px(12.0)
         .pb(10.0)
         .gap(6.0)
+        .center_y()
         .child(filter_pill(
             t,
             CallFilter::All,
@@ -281,7 +283,9 @@ pub fn calls_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiSt
             t,
             CallFilter::Missed,
             s.calls.call_filter == CallFilter::Missed,
-        ));
+        ))
+        .child(el().grow(1.0))
+        .child(status_badge(t, "Experimental"));
     let body = if s.calls.records.is_empty() {
         if s.calls.load.is_loaded() {
             empty_sidebar(

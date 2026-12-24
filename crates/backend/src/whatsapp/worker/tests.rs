@@ -27,6 +27,7 @@ async fn worker_hydrates_offline_then_shuts_down() {
         voip_audio: crate::media::unavailable_voip_audio(),
         voip_video: crate::media::unavailable_voip_video(),
         screen_share: crate::media::unavailable_screen_share(),
+        updates: crate::updates::UpdatePolicy::Never,
     };
     let settings = AppSettings {
         notification_preview: false,
@@ -133,6 +134,7 @@ fn worker_serves_message_loads_and_search_asynchronously() {
         voip_audio: crate::media::unavailable_voip_audio(),
         voip_video: crate::media::unavailable_voip_video(),
         screen_share: crate::media::unavailable_screen_share(),
+        updates: crate::updates::UpdatePolicy::Never,
     };
     let handle = spawn_worker(config, store, worker);
     assert!(app.send(UiCommand::LoadMessages {

@@ -29,7 +29,8 @@ if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
   runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   for socket in "$runtime_dir"/wayland-*; do
     if [ -S "$socket" ]; then
-      export WAYLAND_DISPLAY="$(basename "$socket")"
+      WAYLAND_DISPLAY="$(basename "$socket")"
+      export WAYLAND_DISPLAY
       export DISPLAY=:0
       break
     fi

@@ -1,10 +1,10 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 
-use super::migrations;
+use super::{backup, migrations};
 use crate::domain::{ChatId, MessageId};
 use crate::storage::Result;
 
@@ -20,7 +20,16 @@ impl SqliteChatStore {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        let mut store = Self::init(Connection::open(path)?)?;
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_millis(5000))?;
+        let version = migrations::check_version(&conn)?;
+        if migrations::is_pending(version) {
+            backup::create(&conn, path, version)?;
+            tracing::info!(version, "backed up the message database before updating it");
+        } else if let Err(error) = backup::remove_expired(path, SystemTime::now()) {
+            tracing::warn!(%error, "could not remove an old database backup");
+        }
+        let mut store = Self::init(conn)?;
         let read_conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -149,6 +158,10 @@ impl SqliteChatStore {
 }
 
 pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
+    let db = store.conn().path().map(std::path::PathBuf::from);
+    if let Some(db) = db.filter(|db| !db.as_os_str().is_empty()) {
+        backup::remove_all(&db)?;
+    }
     store.with_tx(|tx| {
         tx.execute_batch(
             "DELETE FROM message_reactions;

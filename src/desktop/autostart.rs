@@ -48,7 +48,8 @@ pub fn sync(settings: &AppSettings) -> Result<(), String> {
     }
     let exec = std::env::current_exe().map_err(|error| error.to_string())?;
     let exec = exec.to_string_lossy();
-    let content = autostart_desktop_entry(&exec, settings.keep_running_in_tray);
+    let exec = exec.strip_suffix(" (deleted)").unwrap_or(&exec);
+    let content = autostart_desktop_entry(exec, settings.keep_running_in_tray);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }

@@ -64,6 +64,13 @@ pub type Scene = (&'static str, fn(&mut AppUiState));
 
 pub const SCENES: &[Scene] = &[
     ("default", |_| {}),
+    ("linking-notice-dark", link_notice_dark),
+    ("linking-notice-light", link_notice_light),
+    ("settings-about-dark", settings_about_dark),
+    ("settings-about-light", settings_about_light),
+    ("settings-update-dark", settings_update_dark),
+    ("update-available-dark", update_available_dark),
+    ("update-available-light", update_available_light),
     ("linking-qr", linking_qr),
     ("linking-phone", linking_phone),
     ("syncing", syncing),

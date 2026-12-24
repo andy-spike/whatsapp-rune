@@ -226,7 +226,7 @@ fn screen_share_button(t: &WhatsAppTheme, call: &ActiveCallState) -> Option<El> 
             ("Stopping screen share", false, true, None)
         }
         CallLocalVideoState::Off | CallLocalVideoState::Camera => {
-            ("Share screen", false, false, Some(true))
+            ("Share screen (experimental)", false, false, Some(true))
         }
     };
     let mut button = IconButton::new(&SCREEN_SHARE_ICON)

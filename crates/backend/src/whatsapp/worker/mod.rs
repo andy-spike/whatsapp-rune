@@ -50,6 +50,7 @@ mod session;
 mod signals;
 mod sync;
 mod tasks;
+mod updates;
 
 pub(crate) use self::durability::recover_staged_chunks;
 pub(crate) use self::identities::learn_lid;
@@ -193,6 +194,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     worker.startup_housekeeping = Some(housekeeping_rx);
     worker.startup_reads = Some(reads_rx);
     worker.spawn_expiry_scheduler();
+    worker.spawn_update_checks(config.updates);
     let backfill_core = worker.core.clone();
     worker.tasks.spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;

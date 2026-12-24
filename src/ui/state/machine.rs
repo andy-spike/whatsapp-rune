@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(clippy::large_enum_variant)]
 pub enum SideEffect {
     Command(UiCommand),
     Toast { message: String, is_error: bool },

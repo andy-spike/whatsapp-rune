@@ -3,7 +3,7 @@ use rune_kit::{Button, ButtonVariant, Spinner, TextInput, glyphs};
 
 use crate::domain::{AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
-use crate::ui::state::{AppUiState, SessionEvent};
+use crate::ui::state::{AppUiState, LinkNotice, SessionEvent};
 use crate::ui::typo;
 
 const QUIET_ZONE: usize = 4;
@@ -34,24 +34,15 @@ pub fn qr_runs(data: &str) -> Option<(usize, Vec<QrRun>)> {
 }
 
 pub fn linking_view(s: &AppUiState, t: &WhatsAppTheme, _cx: &mut Cx<AppUiState>) -> El {
-    let content = if s.session.is_pairing_phone() {
-        phone_mode(s, t)
-    } else {
-        qr_mode(s, t)
+    let card = match s.session.link_notice {
+        LinkNotice::Unread => link_notice_card(t),
+        LinkNotice::Accepted => col()
+            .w_full()
+            .gap(20.0)
+            .items_center()
+            .child(linking_card(s, t))
+            .child(encryption_note(t)),
     };
-
-    let card = row()
-        .key("linking-card")
-        .w_full()
-        .max_w(880.0)
-        .padding(40.0)
-        .gap(48.0)
-        .radius(18.0)
-        .fill(t.sidebar)
-        .border(1.0, t.separator)
-        .shadow(12.0, 40.0, t.tok.shadow_soft)
-        .child(instructions(s, t))
-        .child(content);
 
     col()
         .key("linking")
@@ -63,16 +54,104 @@ pub fn linking_view(s: &AppUiState, t: &WhatsAppTheme, _cx: &mut Cx<AppUiState>)
         .center()
         .child(brand(t))
         .child(card)
+}
+
+fn encryption_note(t: &WhatsAppTheme) -> El {
+    row()
+        .gap(6.0)
+        .center_y()
+        .child(icon(&glyphs::LOCK, 12.0).color(t.text_secondary))
         .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(icon(&glyphs::LOCK, 12.0).color(t.text_secondary))
+            text("Your personal messages are end-to-end encrypted")
+                .font(typo::LABEL)
+                .color(t.text_secondary),
+        )
+}
+
+fn linking_card(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let content = if s.session.is_pairing_phone() {
+        phone_mode(s, t)
+    } else {
+        qr_mode(s, t)
+    };
+    row()
+        .key("linking-card")
+        .w_full()
+        .max_w(880.0)
+        .padding(40.0)
+        .gap(48.0)
+        .radius(18.0)
+        .fill(t.sidebar)
+        .border(1.0, t.separator)
+        .shadow(12.0, 40.0, t.tok.shadow_soft)
+        .child(instructions(s, t))
+        .child(content)
+}
+
+const LINK_NOTICES: [(&str, &str); 3] = [
+    (
+        "This isn't an official app",
+        "It isn't made by, connected to or endorsed by WhatsApp or Meta.",
+    ),
+    (
+        "Your account could be restricted",
+        "WhatsApp doesn't allow unofficial apps and may limit or ban accounts that use them.",
+    ),
+    (
+        "Messages on this computer aren't encrypted",
+        "Your chats are saved here so they open quickly. Anyone who can read your files can read them.",
+    ),
+];
+
+fn link_notice_card(t: &WhatsAppTheme) -> El {
+    let mut points = col().w_full().gap(18.0);
+    for (title, detail) in LINK_NOTICES {
+        points = points.child(
+            col()
+                .w_full()
+                .gap(3.0)
                 .child(
-                    text("Your personal messages are end-to-end encrypted")
-                        .font(typo::LABEL)
-                        .color(t.text_secondary),
+                    text(title)
+                        .font(typo::HEADING)
+                        .color(t.text)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(
+                    text(detail)
+                        .font(TextStyle::new(14.0, 400.0).lh(20.0))
+                        .color(t.text_secondary)
+                        .wrap()
+                        .w_full(),
                 ),
+        );
+    }
+    col()
+        .key("link-notice")
+        .w_full()
+        .max_w(560.0)
+        .padding(36.0)
+        .gap(24.0)
+        .radius(18.0)
+        .fill(t.sidebar)
+        .border(1.0, t.separator)
+        .shadow(12.0, 40.0, t.tok.shadow_soft)
+        .child(
+            text("Before you link your phone")
+                .font(typo::DISPLAY)
+                .color(t.text)
+                .wrap(),
+        )
+        .child(points)
+        .child(
+            Button::new("I understand, continue")
+                .variant(ButtonVariant::Submit)
+                .on_press(|s: &mut AppUiState| {
+                    s.session_step(SessionEvent::AcceptLinkNotice);
+                })
+                .build(&t.kit)
+                .key("link-notice-accept")
+                .w_full(),
         )
 }
 

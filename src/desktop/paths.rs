@@ -15,6 +15,7 @@ pub struct AppPaths {
     pub app_db: PathBuf,
     pub session_db: PathBuf,
     pub media_cache_dir: PathBuf,
+    pub log_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -41,13 +42,23 @@ impl AppPaths {
             app_db: data_dir.join("whatsapp-app.db"),
             session_db: data_dir.join("whatsapp-session.db"),
             media_cache_dir: cache_dir.join("media"),
+            log_dir: base("XDG_STATE_HOME", ".local/state")?.join("logs"),
             data_dir,
             cache_dir,
         })
     }
 
+    pub fn log_file(&self) -> PathBuf {
+        self.log_dir.join("whatsapp-rune.log")
+    }
+
     pub fn ensure_dirs(&self) -> io::Result<()> {
-        for dir in [&self.data_dir, &self.cache_dir, &self.media_cache_dir] {
+        for dir in [
+            &self.data_dir,
+            &self.cache_dir,
+            &self.media_cache_dir,
+            &self.log_dir,
+        ] {
             create_private_dir(dir)?;
         }
         for db in [&self.app_db, &self.session_db] {

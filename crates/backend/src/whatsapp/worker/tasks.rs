@@ -57,6 +57,11 @@ impl Worker {
         }
     }
 
+    #[allow(dead_code)]
+    pub(super) fn enqueue_local(&mut self, job: impl Future<Output = ()> + Send + 'static) {
+        let _ = self.offline_outbox.send(Box::pin(job));
+    }
+
     pub(super) fn spawn_blocking_read(&mut self, read: impl FnOnce() + Send + 'static) {
         let core = self.core.clone();
         self.tasks.spawn(async move {

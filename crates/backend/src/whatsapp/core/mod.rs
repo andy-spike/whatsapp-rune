@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use std::hash::RandomState;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -21,9 +21,9 @@ use super::jid::{self, LidMap};
 use crate::bridge::{BackendEvent, EventSink};
 
 use crate::domain::{
-    AccountSwitchPrompt, AppLockTimeout, AppSettings, ChannelPost, ChannelSummary, ChatFilter,
-    ChatId, ChatLabel, ChatSummary, CommentItem, ContactInfo, Mention, MessageId, MessageItem,
-    PresenceState, PrivacySettings, ReceiptState, StickerEntry, UserId,
+    AccountSwitchPrompt, AppSettings, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel,
+    ChatSummary, CommentItem, ContactInfo, Mention, MessageId, MessageItem, PresenceState,
+    PrivacySettings, ReceiptState, StickerEntry, UserId,
 };
 
 use crate::media::StickerCatalog;
@@ -403,6 +403,8 @@ pub struct Core {
     expiry_wake: tokio::sync::Notify,
     interactive_guard: Mutex<InteractiveGuard>,
     offline_flush_active: AtomicBool,
+    in_flight_offline_ids: Mutex<HashSet<i64>>,
+    last_integrity_check: Mutex<Option<(bool, Option<String>, i64)>>,
 }
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -469,6 +471,8 @@ impl Core {
             expiry_wake: tokio::sync::Notify::new(),
             interactive_guard: Mutex::default(),
             offline_flush_active: AtomicBool::new(false),
+            in_flight_offline_ids: Mutex::default(),
+            last_integrity_check: Mutex::new(None),
         };
         core.migrate_legacy_comments();
         core
@@ -516,43 +520,30 @@ impl Core {
     }
 
     pub fn finish_pending_wipe(&self) -> bool {
-        let mut media_wipe_ok = true;
-        if let Err(error) = std::fs::remove_dir_all(&self.media_dir)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            media_wipe_ok = false;
-            tracing::warn!(%error, "could not remove cached media");
-        }
-        let stickers_dir = self.cache_dir.join(crate::media::stickers::STICKERS_DIR);
-        if let Err(error) = std::fs::remove_dir_all(&stickers_dir)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            media_wipe_ok = false;
-            tracing::warn!(%error, "could not remove cached stickers");
-        }
-        if !clean_temp_cache_dir(&self.cache_dir) {
-            media_wipe_ok = false;
-        }
-        StickerCatalog::wipe(&self.cache_dir);
-        CommentCatalog::wipe(&self.cache_dir);
-        if media_wipe_ok
-            && let Err(error) = crate::domain::platform_fs::create_private_dir(&self.media_dir)
-        {
-            media_wipe_ok = false;
-            tracing::warn!(%error, "could not recreate private media directory");
-        }
-        media_wipe_ok
+        lock(&self.sticker_catalog).entries.clear();
+        clean_pending_wipe_disk(&self.cache_dir, &self.media_dir, None)
     }
 
     pub fn wipe(&self) -> bool {
+        self.wipe_with_session(None)
+    }
+
+    pub fn wipe_with_session(&self, session_db: Option<&Path>) -> bool {
         let wiped = {
             let _guard = lock(&self.writes);
             self.advance_wipe_epoch();
-            match self.store.clear_account_data() {
+            let result = if session_db.is_some() {
+                self.store.clear_account_data()
+            } else {
+                self.store.clear_account_data_keeping_session()
+            };
+            match result {
                 Ok(()) => {
                     self.reset_server_clock();
                     self.store.set_clock_offset_secs(0);
                     self.offline_flush_requested.store(false, Ordering::Release);
+                    self.clear_integrity_check();
+                    self.clear_offline_claims();
                     true
                 }
                 Err(error) => {
@@ -566,7 +557,7 @@ impl Core {
         if !wiped {
             return false;
         }
-        let media_wipe_ok = self.finish_pending_wipe();
+        let media_wipe_ok = clean_pending_wipe_disk(&self.cache_dir, &self.media_dir, session_db);
         lock(&self.lids).clear();
         *lock(&self.own) = Own::default();
         *lock(&self.own_username) = None;
@@ -589,22 +580,9 @@ impl Core {
         lock(&self.interactive_guard).clear();
         self.reset_linking();
         let mut settings = self.settings();
-        settings.app_lock_hash = None;
-        settings.app_lock_timeout = AppLockTimeout::default();
-        settings.app_lock_failed_attempts = 0;
-        settings.app_lock_lockout_until = 0;
-        settings.chat_lock_passcode_hash = None;
-        settings.chat_lock_passcode_salt = None;
-        settings.channel_notifications.clear();
-        settings.call_favorite_contacts.clear();
-        settings.keep_chats_archived = true;
-        settings.disable_link_previews = false;
-        if lock(&self.settings_load_error).is_none() {
-            self.set_settings(settings);
-        } else {
-            *lock(&self.settings) = settings;
-            self.emit(BackendEvent::SettingsLoaded(self.settings()));
-        }
+        settings.reset_account_scoped();
+        *lock(&self.settings_load_error) = None;
+        self.set_settings(settings);
         if !media_wipe_ok {
             return false;
         }
@@ -729,10 +707,11 @@ mod quick_replies;
 use self::clock::ServerClockState;
 pub use self::assets::MEDIA_CACHE_MAX_BYTES;
 #[allow(unused_imports)]
-pub use self::fence::{BlockingDbGuard, HistoryImportGuard};
+pub use self::fence::{BlockingDbGuard, HistoryImportGuard, OfflineClaimGuard};
 use self::fence::UPLOAD_MEMORY_LIMIT_MIB;
 pub use self::interactive_guard::*;
 pub use self::linking::*;
+pub(crate) use self::paths::{clean_pending_wipe_disk, finish_pending_wipe_before_init};
 pub use self::paths::jid_of;
 
 #[cfg(test)]
@@ -741,38 +720,3 @@ mod tests;
 mod tests_wave2;
 #[cfg(test)]
 mod tests_wave3;
-
-fn clean_temp_cache_dir(cache_dir: &std::path::Path) -> bool {
-    let mut ok = true;
-    for sub in ["video-posters", "paste"] {
-        if let Err(error) = std::fs::remove_dir_all(cache_dir.join(sub))
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            ok = false;
-            tracing::warn!(%error, "could not remove temporary cache directory");
-        }
-    }
-    let Ok(entries) = std::fs::read_dir(cache_dir) else {
-        return ok;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if !name.to_string_lossy().starts_with("tmp-") {
-            continue;
-        }
-        let path = entry.path();
-        let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
-        let result = if is_dir {
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
-        if let Err(error) = result
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            ok = false;
-            tracing::warn!(%error, "could not remove temporary cache entry");
-        }
-    }
-    ok
-}

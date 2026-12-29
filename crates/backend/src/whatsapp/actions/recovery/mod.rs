@@ -1,14 +1,22 @@
 use super::*;
 use crate::domain::{DatabaseBackupKind, DatabaseHealth};
 
-pub fn load_database_health(core: &Core) {
+fn emit_database_health(core: &Core) {
     let backups = core.checked(core.store.list_backups()).unwrap_or_default();
+    let (integrity_ok, detail, last_checked_at) = match core.last_integrity_check() {
+        Some((ok, detail, at)) => (ok, detail, Some(at)),
+        None => (true, None, None),
+    };
     core.emit(BackendEvent::DatabaseHealthLoaded(DatabaseHealth {
-        integrity_ok: true,
-        detail: None,
-        last_checked_at: None,
+        integrity_ok,
+        detail,
+        last_checked_at,
         backups,
     }));
+}
+
+pub fn load_database_health(core: &Core) {
+    emit_database_health(core);
 }
 
 pub fn check_database_integrity(core: &Core) {
@@ -19,11 +27,13 @@ pub fn check_database_integrity(core: &Core) {
             (false, Some(error.to_string()))
         }
     };
+    let checked_at = now();
+    core.record_integrity_check(integrity_ok, detail.clone(), checked_at);
     let backups = core.checked(core.store.list_backups()).unwrap_or_default();
     core.emit(BackendEvent::DatabaseHealthLoaded(DatabaseHealth {
         integrity_ok,
         detail: detail.clone(),
-        last_checked_at: Some(now()),
+        last_checked_at: Some(checked_at),
         backups,
     }));
     if integrity_ok {
@@ -53,13 +63,7 @@ pub fn create_database_backup(core: &Core) {
     if core.is_fenced(epoch) {
         return;
     }
-    let backups = core.checked(core.store.list_backups()).unwrap_or_default();
-    core.emit(BackendEvent::DatabaseHealthLoaded(DatabaseHealth {
-        integrity_ok: true,
-        detail: None,
-        last_checked_at: None,
-        backups,
-    }));
+    emit_database_health(core);
     match result {
         Ok(Some(_)) => core.emit(BackendEvent::Toast {
             message: "Database backup created".to_owned(),

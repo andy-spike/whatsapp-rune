@@ -162,7 +162,7 @@ impl InboundDurabilityHook for Durable {
             self.core.set_quarantined(true);
             return Err("account switch or logout in progress; writes paused".into());
         }
-        learn_batch_identities(&self.core, &client, batch).await;
+        learn_batch_identities(&self.core, &client, batch, epoch).await;
         if self.core.is_fenced(epoch) {
             return Err("account switch or logout in progress; writes paused".into());
         }

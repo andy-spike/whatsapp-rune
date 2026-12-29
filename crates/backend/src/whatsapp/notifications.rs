@@ -154,8 +154,7 @@ pub fn message_payload(
         NotificationDecision::Generic => Some(generic_payload(&summary.id, message_id)),
         NotificationDecision::Full { preview } => {
             let body = if preview {
-                let rendered =
-                    render_mentions(core, &new.kind.preview(), &new.mentions);
+                let rendered = render_mentions(core, &new.preview(), &new.mentions);
                 let rendered = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
                 if summary.kind == ChatKind::Group && !sender_name.trim().is_empty() {
                     format!("{}: {rendered}", sender_name.trim())
@@ -203,7 +202,7 @@ pub fn reaction_payload(
                 reactor_name.trim()
             };
             let body = if preview {
-                let target_preview = render_mentions(core, &target.kind.preview(), &target.mentions);
+                let target_preview = render_mentions(core, &target.preview(), &target.mentions);
                 let target_preview = target_preview
                     .split_whitespace()
                     .collect::<Vec<_>>()

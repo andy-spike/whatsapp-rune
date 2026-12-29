@@ -62,17 +62,17 @@ pub(super) async fn pump(
             drain = &mut stop => {
                 if drain.unwrap_or(false) {
                     while let Ok(event) = events.try_recv() {
-                        if core.is_quarantined() {
+                        if core.is_fenced(session_epoch) {
                             break;
                         }
                         if !matches!(&*event, Event::PairSuccess(_)) {
-                            learn_identities(&core, &client, &event).await;
+                            learn_identities(&core, &client, &event, session_epoch).await;
                         }
-                        if core.is_quarantined() {
+                        if core.is_fenced(session_epoch) {
                             break;
                         }
                         let _ = process_event(&core, event).await;
-                        if core.is_quarantined() {
+                        if core.is_fenced(session_epoch) {
                             break;
                         }
                     }
@@ -107,7 +107,7 @@ pub(super) async fn pump(
             continue;
         }
         if !matches!(&*event, Event::PairSuccess(_)) {
-            learn_identities(&core, &client, &event).await;
+            learn_identities(&core, &client, &event, session_epoch).await;
         }
         if core.is_quarantined() {
             if core.wipe_epoch() != session_epoch {

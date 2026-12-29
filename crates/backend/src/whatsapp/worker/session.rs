@@ -442,7 +442,7 @@ impl Worker {
                 WorkerEffect::WipeCore => {
                     clear_drafts(&self.draft_writes);
                     self.wait_for_blocking_db_work_before_wipe().await;
-                    wipe_ok = self.core.wipe();
+                    wipe_ok = self.core.wipe_with_session(Some(&self.session_db));
                     self.respawn_background_tasks();
                     if !wipe_ok {
                         let (failed_phase, failed_effects) =
@@ -588,7 +588,7 @@ impl Worker {
         self.end_session(false).await;
         clear_drafts(&self.draft_writes);
         self.wait_for_blocking_db_work_before_wipe().await;
-        let wipe_ok = self.core.wipe();
+        let wipe_ok = self.core.wipe_with_session(None);
         self.respawn_background_tasks();
         if !wipe_ok {
             self.core.error(

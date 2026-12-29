@@ -84,24 +84,29 @@ impl Core {
         if name.is_none() && push_name.is_none() {
             return;
         }
-        let id = UserId::new(user);
-        let old = self.contact(user);
-        let mut contact = old.clone().unwrap_or_else(|| ContactInfo {
-            id: id.clone(),
-            name: None,
-            push_name: None,
-            phone: jid::phone_of(user),
-            about: None,
-            avatar_path: None,
-        username: None,
-        });
-        contact.name = name.or(contact.name);
-        contact.push_name = push_name.or(contact.push_name);
-        if old.as_ref() == Some(&contact) {
-            return;
-        }
-        if self.checked(self.store.upsert_contact(&contact)).is_some() {
-            self.rename_chat(&ChatId::new(user), &contact.display_name());
+        let display_name = {
+            let _guard = lock(&self.writes);
+            let id = UserId::new(user);
+            let old = self.contact(user);
+            let mut contact = old.clone().unwrap_or_else(|| ContactInfo {
+                id: id.clone(),
+                name: None,
+                push_name: None,
+                phone: jid::phone_of(user),
+                about: None,
+                avatar_path: None,
+                username: None,
+            });
+            contact.name = name.or(contact.name);
+            contact.push_name = push_name.or(contact.push_name);
+            if old.as_ref() == Some(&contact) {
+                return;
+            }
+            self.checked(self.store.upsert_contact(&contact))
+                .map(|_| contact.display_name())
+        };
+        if let Some(display_name) = display_name {
+            self.rename_chat(&ChatId::new(user), &display_name);
         }
     }
 
@@ -143,36 +148,46 @@ impl Core {
     }
 
     pub fn update_pushnames_batch(&self, entries: Vec<(String, String)>) {
-        let mut changed: Vec<ContactInfo> = Vec::new();
-        for (user, name) in entries {
-            if name.is_empty() {
-                continue;
+        let renames = {
+            let _guard = lock(&self.writes);
+            let mut changed: Vec<ContactInfo> = Vec::new();
+            for (user, name) in entries {
+                if name.is_empty() {
+                    continue;
+                }
+                let old = self.contact(&user);
+                let mut contact = old.clone().unwrap_or_else(|| ContactInfo {
+                    id: UserId::new(user.clone()),
+                    name: None,
+                    push_name: None,
+                    phone: jid::phone_of(&user),
+                    about: None,
+                    avatar_path: None,
+                    username: None,
+                });
+                contact.push_name = Some(name);
+                if old.as_ref() == Some(&contact) {
+                    continue;
+                }
+                changed.push(contact);
             }
-            let old = self.contact(&user);
-            let mut contact = old.clone().unwrap_or_else(|| ContactInfo {
-                id: UserId::new(user.clone()),
-                name: None,
-                push_name: None,
-                phone: jid::phone_of(&user),
-                about: None,
-                avatar_path: None,
-                username: None,
-            });
-            contact.push_name = Some(name);
-            if old.as_ref() == Some(&contact) {
-                continue;
+            if changed.is_empty() {
+                return;
             }
-            changed.push(contact);
-        }
-        if changed.is_empty() {
-            return;
-        }
-        if self.checked(self.store.upsert_contacts_batch(&changed)).is_some() {
-            for contact in &changed {
-                self.rename_chat(
-                    &ChatId::new(contact.id.0.clone()),
-                    &contact.display_name(),
-                );
+            self.checked(self.store.upsert_contacts_batch(&changed))
+                .map(|_| {
+                    changed
+                        .into_iter()
+                        .map(|contact| {
+                            let name = contact.display_name();
+                            (ChatId::new(contact.id.0), name)
+                        })
+                        .collect::<Vec<_>>()
+                })
+        };
+        if let Some(renames) = renames {
+            for (chat_id, display_name) in renames {
+                self.rename_chat(&chat_id, &display_name);
             }
         }
     }
@@ -182,35 +197,45 @@ impl Core {
             .map(str::trim)
             .filter(|text| !text.is_empty())
             .map(str::to_owned);
-        let id = UserId::new(user);
-        let old = self.contact(user);
-        let mut contact = old.clone().unwrap_or_else(|| ContactInfo {
-            id,
-            name: None,
-            push_name: None,
-            phone: jid::phone_of(user),
-            about: None,
-            avatar_path: None,
-            username: None,
-        });
-        if contact.about == about && old.is_some() {
-            return;
-        }
-        contact.about = about;
-        if self.checked(self.store.upsert_contact(&contact)).is_some() {
+        let updated = {
+            let _guard = lock(&self.writes);
+            let id = UserId::new(user);
+            let old = self.contact(user);
+            let mut contact = old.clone().unwrap_or_else(|| ContactInfo {
+                id,
+                name: None,
+                push_name: None,
+                phone: jid::phone_of(user),
+                about: None,
+                avatar_path: None,
+                username: None,
+            });
+            if contact.about == about && old.is_some() {
+                return;
+            }
+            contact.about = about;
+            self.checked(self.store.upsert_contact(&contact))
+                .map(|_| contact)
+        };
+        if let Some(contact) = updated {
             self.emit(BackendEvent::ContactInfoLoaded(contact));
         }
     }
 
     pub fn forget_contact_name(&self, user: &str) {
-        let Some(mut contact) = self.contact(user) else {
-            return;
+        let display_name = {
+            let _guard = lock(&self.writes);
+            let Some(mut contact) = self.contact(user) else {
+                return;
+            };
+            if contact.name.take().is_none() {
+                return;
+            }
+            self.checked(self.store.upsert_contact(&contact))
+                .map(|_| contact.display_name())
         };
-        if contact.name.take().is_none() {
-            return;
-        }
-        if self.checked(self.store.upsert_contact(&contact)).is_some() {
-            self.rename_chat(&ChatId::new(user), &contact.display_name());
+        if let Some(display_name) = display_name {
+            self.rename_chat(&ChatId::new(user), &display_name);
         }
     }
 

@@ -24,6 +24,18 @@ impl Drop for StorageFailureScopeGuard {
     }
 }
 
+#[allow(dead_code)]
+pub struct OfflineClaimGuard {
+    core: Arc<Core>,
+    id: i64,
+}
+
+impl Drop for OfflineClaimGuard {
+    fn drop(&mut self) {
+        lock(&self.core.in_flight_offline_ids).remove(&self.id);
+    }
+}
+
 pub struct BlockingDbGuard {
     tracker: Arc<(Mutex<usize>, Condvar)>,
 }
@@ -162,5 +174,35 @@ impl Core {
         let result = f();
         let failed = SCOPED_STORAGE_FAILURES.with(|cell| cell.get().unwrap_or(0) > 0);
         (result, failed)
+    }
+
+    #[allow(dead_code)]
+    pub fn claim_offline_id(self: &Arc<Self>, id: i64) -> OfflineClaimGuard {
+        lock(&self.in_flight_offline_ids).insert(id);
+        OfflineClaimGuard {
+            core: self.clone(),
+            id,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_offline_id_claimed(&self, id: i64) -> bool {
+        lock(&self.in_flight_offline_ids).contains(&id)
+    }
+
+    pub fn clear_offline_claims(&self) {
+        lock(&self.in_flight_offline_ids).clear();
+    }
+
+    pub fn record_integrity_check(&self, ok: bool, detail: Option<String>, at: i64) {
+        *lock(&self.last_integrity_check) = Some((ok, detail, at));
+    }
+
+    pub fn last_integrity_check(&self) -> Option<(bool, Option<String>, i64)> {
+        lock(&self.last_integrity_check).clone()
+    }
+
+    pub fn clear_integrity_check(&self) {
+        *lock(&self.last_integrity_check) = None;
     }
 }

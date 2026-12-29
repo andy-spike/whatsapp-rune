@@ -54,7 +54,11 @@ mod tasks;
 mod updates;
 
 pub(crate) use self::durability::recover_staged_chunks;
-pub(crate) use self::identities::learn_lid;
+
+pub(crate) async fn learn_lid(core: &Core, client: &Client, address: &Jid) {
+    let epoch = core.wipe_epoch();
+    identities::learn_lid(core, client, address, epoch).await;
+}
 
 use self::drafts::*;
 use self::durability::*;
@@ -129,7 +133,7 @@ pub(super) fn step_app_state_sync(
             }
         }
         AppStateSyncEvent::ResyncFinished { ok } => {
-            if ok {
+            if ok && current == AppStateSyncHealth::Resyncing {
                 (AppStateSyncHealth::Clean, Vec::new())
             } else {
                 (AppStateSyncHealth::NeedsResync, Vec::new())
@@ -181,8 +185,8 @@ fn startup_housekeeping(core: &Core) {
     let Some((epoch, _db_guard)) = core.begin_blocking_db_work() else {
         return;
     };
-    if core.checked(core.store.get_wipe_pending()) == Some(true) {
-        if core.finish_pending_wipe() {
+    if let Some((true, wipe_session)) = core.checked(core.store.get_wipe_state()) {
+        if core.finish_pending_wipe() && !wipe_session {
             let _ = core.checked(core.store.set_wipe_pending(false));
         }
         if core.is_fenced(epoch) {
@@ -251,6 +255,11 @@ fn load_secondary_startup_data(core: &Core) {
 }
 
 pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bridge: WorkerBridge) {
+    core::finish_pending_wipe_before_init(
+        store.as_ref(),
+        &config.media_cache_dir,
+        &config.session_db_path,
+    );
     let core = Arc::new(Core::new(store, bridge.sink(), config.media_cache_dir));
     if let Some(error) = core.settings_load_error() {
         core.emit(BackendEvent::SettingsLoadFailed {

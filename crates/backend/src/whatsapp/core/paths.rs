@@ -1,5 +1,150 @@
 use super::*;
 use crate::domain::platform_fs::{create_private_dir, write_private_atomic};
+use std::path::Path;
+
+pub(crate) fn clean_temp_cache_dir(cache_dir: &Path) -> bool {
+    let mut ok = true;
+    for sub in ["video-posters", "paste"] {
+        if let Err(error) = std::fs::remove_dir_all(cache_dir.join(sub))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            ok = false;
+            tracing::warn!(%error, "could not remove temporary cache directory");
+        }
+    }
+    let entries = match std::fs::read_dir(cache_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ok,
+        Err(error) => {
+            tracing::warn!(%error, "could not list temporary cache directory");
+            return false;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                ok = false;
+                tracing::warn!(%error, "could not read temporary cache entry");
+                continue;
+            }
+        };
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("tmp-") {
+            continue;
+        }
+        let path = entry.path();
+        let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
+        let result = if is_dir {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(error) = result
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            ok = false;
+            tracing::warn!(%error, "could not remove temporary cache entry");
+        }
+    }
+    ok
+}
+
+fn remove_file_checked(path: &Path, label: &str) -> bool {
+    match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => {
+            tracing::warn!(%error, "could not remove {label}");
+            false
+        }
+    }
+}
+
+pub(crate) fn clean_pending_wipe_disk(
+    cache_dir: &Path,
+    media_dir: &Path,
+    session_db: Option<&Path>,
+) -> bool {
+    let mut media_wipe_ok = true;
+    if let Err(error) = std::fs::remove_dir_all(media_dir)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        media_wipe_ok = false;
+        tracing::warn!(%error, "could not remove cached media");
+    }
+    let stickers_dir = cache_dir.join(crate::media::stickers::STICKERS_DIR);
+    if let Err(error) = std::fs::remove_dir_all(&stickers_dir)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        media_wipe_ok = false;
+        tracing::warn!(%error, "could not remove cached stickers");
+    }
+    if !clean_temp_cache_dir(cache_dir) {
+        media_wipe_ok = false;
+    }
+    if !remove_file_checked(&StickerCatalog::file_path(cache_dir), "cached sticker catalog") {
+        media_wipe_ok = false;
+    }
+    if !remove_file_checked(&CommentCatalog::file_path(cache_dir), "cached comments") {
+        media_wipe_ok = false;
+    }
+    if media_wipe_ok && let Err(error) = create_private_dir(media_dir) {
+        media_wipe_ok = false;
+        tracing::warn!(%error, "could not recreate private media directory");
+    }
+    let mut session_wipe_ok = true;
+    if let Some(path) = session_db {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut file = path.as_os_str().to_owned();
+            file.push(suffix);
+            if !remove_file_checked(Path::new(&file), "session database") {
+                session_wipe_ok = false;
+            }
+        }
+    }
+    media_wipe_ok && session_wipe_ok
+}
+
+pub(crate) fn finish_pending_wipe_before_init(
+    store: &dyn ChatStore,
+    cache_dir: &Path,
+    session_db: &Path,
+) {
+    let (pending, wipe_session) = match store.get_wipe_state() {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::warn!(%error, "could not read pending wipe state");
+            return;
+        }
+    };
+    if !pending {
+        return;
+    }
+    let media_dir = cache_dir.join("wa");
+    let db_wipe_ok = match if wipe_session {
+        store.clear_account_data()
+    } else {
+        store.clear_account_data_keeping_session()
+    } {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, "could not finish pending database wipe");
+            false
+        }
+    };
+    let disk_wipe_ok = clean_pending_wipe_disk(
+        cache_dir,
+        &media_dir,
+        wipe_session.then_some(session_db),
+    );
+    if db_wipe_ok
+        && disk_wipe_ok
+        && let Err(error) = store.set_wipe_pending(false)
+    {
+        tracing::warn!(%error, "could not clear pending wipe flag");
+    }
+}
 
 pub fn cache_hash(domain: &str, first: &str, second: &str) -> String {
     let mut hasher = Sha256::new();
@@ -106,7 +251,8 @@ impl Core {
             chat_updated = true;
             true
         });
-        if !chat.as_str().ends_with("@g.us") {
+        let updated_contact = if !chat.as_str().ends_with("@g.us") {
+            let _guard = lock(&self.writes);
             let user_id = UserId::new(chat.0.clone());
             let mut contact = self.contact(chat.as_str()).unwrap_or_else(|| ContactInfo {
                 id: user_id,
@@ -124,9 +270,18 @@ impl Core {
                     if let Some(old) = old {
                         superseded.push(old);
                     }
-                    self.emit(BackendEvent::ContactInfoLoaded(contact));
+                    Some(contact)
+                } else {
+                    None
                 }
+            } else {
+                None
             }
+        } else {
+            None
+        };
+        if let Some(contact) = updated_contact {
+            self.emit(BackendEvent::ContactInfoLoaded(contact));
         }
         if !chat_updated && superseded.is_empty() {
             return;

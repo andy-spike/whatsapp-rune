@@ -447,7 +447,12 @@ pub fn status_message(core: &Core, inbound: &InboundMessage) {
     let author = core.canonical(&source.sender, source.sender_alt.as_ref());
     match convert::classify(&inbound.message) {
         Content::Revoke { target } => {
-            if core.checked(core.store.delete_status(&MessageId::new(target))) == Some(true) {
+            if core.checked(core.store.delete_status_for_author(
+                &MessageId::new(target),
+                &UserId::new(author.as_str()),
+                from_me,
+            )) == Some(true)
+            {
                 super::actions::load_statuses(core);
             }
             return;
@@ -662,18 +667,11 @@ pub fn message_with_mode(
             latitude,
             longitude,
         } => {
-            live_location_update(
-                core,
-                &chat,
-                &MessageId::new(target),
-                latitude,
-                longitude,
-                ts,
-            );
+            live_location_update(core, &chat, &MessageId::new(target), &author, latitude, longitude, ts);
             None
         }
         Content::LiveLocationEnded { target } => {
-            live_location_ended(core, &chat, &MessageId::new(target));
+            live_location_ended(core, &chat, &MessageId::new(target), &author);
             None
         }
         Content::Ignore => None,
@@ -688,6 +686,8 @@ pub fn ingest_comment(
     parent: &str,
     ts: i64,
 ) {
+    let chat = core.resolve_merged(chat);
+    let chat = &chat;
     let Content::Message { kind, .. } = convert::classify(&inbound.message) else {
         return;
     };
@@ -699,12 +699,7 @@ pub fn ingest_comment(
         return;
     }
     let parent_message_id = MessageId::new(parent);
-    let name = sender_name(
-        core,
-        &author.id,
-        author.from_me,
-        inbound.info.push_name.as_str(),
-    );
+    let name = sender_name(core, &author.id, author.from_me, inbound.info.push_name.as_str());
     let comment = CommentItem {
         id: MessageId::new(inbound.info.id.as_str()),
         chat_id: chat.clone(),
@@ -732,53 +727,59 @@ pub fn live_location_update(
     core: &Core,
     chat: &ChatId,
     id: &MessageId,
+    author: &Author,
     latitude: f64,
     longitude: f64,
     ts: i64,
 ) {
-    let Some(existing) = core.get_message(chat, id) else {
-        return;
+    let (chat, updated) = {
+        let _guard = super::core::lock(&core.writes);
+        let chat = core.resolve_merged(chat);
+        let Some(existing) = core.get_message(&chat, id) else { return };
+        if !author.wrote(core, &existing) {
+            return;
+        }
+        let mut kind = existing.kind;
+        let MessageKind::Location {
+            live: true,
+            latitude: lat,
+            longitude: lng,
+            live_ended,
+            live_updated_at,
+            ..
+        } = &mut kind
+        else {
+            return;
+        };
+        *lat = latitude;
+        *lng = longitude;
+        *live_ended = false;
+        *live_updated_at = Some(ts);
+        let updated = core.checked(core.store.update_message_kind(&chat, id, &kind)) == Some(true);
+        (chat, updated)
     };
-    let mut updated = existing.kind.clone();
-    let MessageKind::Location {
-        live: true,
-        latitude: lat,
-        longitude: lng,
-        live_ended,
-        live_updated_at,
-        ..
-    } = &mut updated
-    else {
-        return;
-    };
-    *lat = latitude;
-    *lng = longitude;
-    *live_ended = false;
-    *live_updated_at = Some(ts);
-    if core
-        .checked(core.store.update_message_kind(chat, id, &updated))
-        == Some(true)
-    {
-        core.emit_message(chat, id);
+    if updated {
+        core.emit_message(&chat, id);
     }
 }
 
-pub fn live_location_ended(core: &Core, chat: &ChatId, id: &MessageId) {
-    let Some(existing) = core.get_message(chat, id) else {
-        return;
+pub fn live_location_ended(core: &Core, chat: &ChatId, id: &MessageId, author: &Author) {
+    let (chat, updated) = {
+        let _guard = super::core::lock(&core.writes);
+        let chat = core.resolve_merged(chat);
+        let Some(existing) = core.get_message(&chat, id) else { return };
+        if !author.wrote(core, &existing) {
+            return;
+        }
+        let mut kind = existing.kind;
+        let MessageKind::Location { live: true, live_ended, .. } = &mut kind else {
+            return;
+        };
+        *live_ended = true;
+        let updated = core.checked(core.store.update_message_kind(&chat, id, &kind)) == Some(true);
+        (chat, updated)
     };
-    let mut updated = existing.kind.clone();
-    let MessageKind::Location {
-        live: true, live_ended, ..
-    } = &mut updated
-    else {
-        return;
-    };
-    *live_ended = true;
-    if core
-        .checked(core.store.update_message_kind(chat, id, &updated))
-        == Some(true)
-    {
-        core.emit_message(chat, id);
+    if updated {
+        core.emit_message(&chat, id);
     }
 }

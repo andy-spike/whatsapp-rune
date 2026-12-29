@@ -9,8 +9,9 @@ pub fn stage_pending_mutation(
     ts: i64,
     kind: PendingMutationKind,
 ) {
+    let chat = core.resolve_merged(chat);
     let _ = core.checked(core.store.save_pending_mutation(&PendingMutation {
-        chat_id: chat.clone(),
+        chat_id: chat,
         target_id: target.clone(),
         author_id: UserId::new(author.id.as_str()),
         from_me: author.from_me,
@@ -20,15 +21,18 @@ pub fn stage_pending_mutation(
 }
 
 pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
-    let Some(mutations) = core.checked(core.store.take_pending_mutations(chat, target)) else {
+    let chat = core.resolve_merged(chat);
+    let chat = &chat;
+    let Some(mutations) = core.checked(core.store.list_pending_mutations(chat, target)) else {
         return;
     };
-    for mutation in mutations {
+    let mut succeeded_seqs = Vec::new();
+    for (seq, mutation) in mutations {
         let author = Author {
             id: core.canonical_str(mutation.author_id.as_str()),
             from_me: mutation.from_me,
         };
-        match mutation.kind {
+        let (_, had_failure) = core.scope_storage_failures(|| match mutation.kind {
             PendingMutationKind::Edit { body } => {
                 edit(core, chat, target, &author, &body, mutation.timestamp);
             }
@@ -98,7 +102,13 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
                     core.emit_message(chat, target);
                 }
             }
+        });
+        if !had_failure {
+            succeeded_seqs.push(seq);
         }
+    }
+    if !succeeded_seqs.is_empty() {
+        let _ = core.checked(core.store.delete_pending_mutations_by_seq(&succeeded_seqs));
     }
 }
 
@@ -130,6 +140,8 @@ fn replay_read_self(core: &Core, chat: &ChatId, target: &MessageId) {
 }
 
 pub fn edit(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, body: &str, ts: i64) {
+    let chat = core.resolve_merged(chat);
+    let chat = &chat;
     let Some(original) = core.get_message(chat, target) else {
         stage_pending_mutation(
             core,
@@ -195,44 +207,51 @@ pub fn event_edit(
     kind: MessageKind,
     _ts: i64,
 ) {
-    let Some(original) = core.get_message(chat, target) else {
-        return;
+    let (chat, updated) = {
+        let _guard = super::core::lock(&core.writes);
+        let chat = core.resolve_merged(chat);
+        let Some(original) = core.get_message(&chat, target) else {
+            return;
+        };
+        if original.deleted || !author.wrote(core, &original) {
+            return;
+        }
+        let MessageKind::Event { responses, .. } = original.kind else {
+            return;
+        };
+        let MessageKind::Event {
+            name,
+            description,
+            start_time,
+            end_time,
+            location_name,
+            location_address,
+            join_link,
+            canceled,
+            extra_guests_allowed,
+            ..
+        } = kind
+        else {
+            return;
+        };
+        let next = MessageKind::Event {
+            name,
+            description,
+            start_time,
+            end_time,
+            location_name,
+            location_address,
+            join_link,
+            canceled,
+            extra_guests_allowed,
+            responses,
+        };
+        let updated =
+            core.checked(core.store.update_message_kind(&chat, target, &next)) == Some(true);
+        (chat, updated)
     };
-    if original.deleted || !author.wrote(core, &original) {
-        return;
-    }
-    let MessageKind::Event { responses, .. } = original.kind else {
-        return;
-    };
-    let MessageKind::Event {
-        name,
-        description,
-        start_time,
-        end_time,
-        location_name,
-        location_address,
-        join_link,
-        canceled,
-        extra_guests_allowed,
-        ..
-    } = kind
-    else {
-        return;
-    };
-    let updated = MessageKind::Event {
-        name,
-        description,
-        start_time,
-        end_time,
-        location_name,
-        location_address,
-        join_link,
-        canceled,
-        extra_guests_allowed,
-        responses,
-    };
-    if core.checked(core.store.update_message_kind(chat, target, &updated)) == Some(true) {
-        core.emit_message_and_preview(chat, target);
+    if updated {
+        core.emit_message_and_preview(&chat, target);
     }
 }
 
@@ -244,6 +263,8 @@ pub fn revoke(
     admin: bool,
     ts: i64,
 ) {
+    let chat = core.resolve_merged(chat);
+    let chat = &chat;
     let Some(original) = core.get_message(chat, target) else {
         stage_pending_mutation(
             core,
@@ -259,6 +280,7 @@ pub fn revoke(
         return;
     }
     if core.checked(core.store.mark_deleted(chat, target)) == Some(true) {
+        let scrubbed = core.checked(core.store.scrub_deleted_message(chat, target)) == Some(true);
         core.emit_message(chat, target);
         if !original.outgoing && original.receipt != ReceiptState::Read && !original.deleted {
             core.update_chat(chat, |summary| {
@@ -293,10 +315,15 @@ pub fn revoke(
         } else {
             core.refresh_preview(chat);
         }
+        if scrubbed {
+            actions::retry_pending_file_deletes(core);
+        }
     }
 }
 
 pub fn keep_changed(core: &Core, chat: &ChatId, target: &MessageId, keep: bool) {
+    let chat = core.resolve_merged(chat);
+    let chat = &chat;
     if core.checked(core.store.set_message_kept(chat, target, keep)) == Some(true) {
         core.emit_message(chat, target);
         core.wake_expiry();
@@ -312,6 +339,8 @@ pub fn react(
     ts: i64,
     live: bool,
 ) {
+    let chat = core.resolve_merged(chat);
+    let chat = &chat;
     let Some(original) = core.get_message(chat, target) else {
         stage_pending_mutation(
             core,

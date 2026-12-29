@@ -41,7 +41,7 @@ pub fn drain_committed(core: &Core, batch: &[InboundMessage]) {
         };
         let chat = core.resolve_merged(&chat);
         match convert::classify(&inbound.message) {
-            Content::Message { .. } => {
+            Content::Message { .. } | Content::ScheduledEnvelope { .. } => {
                 let id = MessageId::new(inbound.info.id.as_str());
                 let _ = core.take_committed_message(&chat, &id);
             }
@@ -66,7 +66,7 @@ pub fn announce_committed(core: &Core, batch: &[InboundMessage]) -> Vec<Signal> 
         };
         let chat = core.resolve_merged(&chat);
         match convert::classify(&inbound.message) {
-            Content::Message { .. } => {
+            Content::Message { .. } | Content::ScheduledEnvelope { .. } => {
                 let id = MessageId::new(inbound.info.id.as_str());
                 if !core.take_committed_message(&chat, &id) {
                     continue;
@@ -217,10 +217,9 @@ pub fn scheduled_envelope(
     mode: IngestMode,
 ) -> Option<Signal> {
     use whatsapp_rust::wacore::scheduled::{ScheduledMessage, ScheduledRevealKey};
-    if let Some(reveal) = core
-        .checked(core.store.take_pending_scheduled_reveal(&reveal_key_id))
-        .flatten()
-    {
+    let chat = core.resolve_merged(chat);
+    let maybe_reveal = core.checked(core.store.get_pending_scheduled_reveal(&reveal_key_id))?;
+    if let Some(reveal) = maybe_reveal {
         let Ok(key_bytes): Result<[u8; 32], _> = reveal.reveal_key.as_slice().try_into() else {
             return None;
         };
@@ -234,14 +233,20 @@ pub fn scheduled_envelope(
             return None;
         };
         let open_ts = reveal.scheduled_at.filter(|&s| s > 0).unwrap_or(ts);
-        return ingest_opened_scheduled(core, inbound, chat, id, author, opened, open_ts, mode);
+        let (signal, had_failure) = core.scope_storage_failures(|| {
+            ingest_opened_scheduled(core, inbound, &chat, id, author, opened, open_ts, mode)
+        });
+        if !had_failure {
+            let _ = core.checked(core.store.delete_pending_scheduled_reveal(&reveal_key_id));
+        }
+        return signal;
     }
     let scheduled_at = inbound
         .scheduled_metadata()
         .map_or(0, |meta| meta.scheduled_at as i64);
     let env = crate::storage::IncomingScheduledEnvelope {
         reveal_key_id,
-        chat_id: core.resolve_merged(chat),
+        chat_id: chat,
         message_id: id,
         sender_id: UserId::new(author.id.as_str()),
         sender_name: sender_name(
@@ -269,10 +274,8 @@ pub fn scheduled_revealed(
     use whatsapp_rust::types::message::MessageSource;
     use whatsapp_rust::wacore::scheduled::ScheduledMessage;
     let reveal_key_id = revealed.reveal_key_id.as_str();
-    let Some(env) = core
-        .checked(core.store.take_incoming_scheduled_envelope(reveal_key_id))
-        .flatten()
-    else {
+    let maybe_env = core.checked(core.store.get_incoming_scheduled_envelope(reveal_key_id))?;
+    let Some(env) = maybe_env else {
         let pending = crate::storage::PendingScheduledReveal {
             reveal_key_id: reveal_key_id.to_owned(),
             chat_id: revealed.chat.as_ref().map(|j| chat_id(core, j)),
@@ -337,16 +340,22 @@ pub fn scheduled_revealed(
         id: core.canonical_str(env.sender_id.as_str()),
         from_me: env.outgoing,
     };
-    ingest_opened_scheduled(
-        core,
-        &inbound,
-        &chat,
-        env.message_id,
-        &author,
-        (*inbound.message).clone(),
-        ts,
-        IngestMode::Live,
-    )
+    let (signal, had_failure) = core.scope_storage_failures(|| {
+        ingest_opened_scheduled(
+            core,
+            &inbound,
+            &chat,
+            env.message_id,
+            &author,
+            (*inbound.message).clone(),
+            ts,
+            IngestMode::Live,
+        )
+    });
+    if !had_failure {
+        let _ = core.checked(core.store.delete_incoming_scheduled_envelope(reveal_key_id));
+    }
+    signal
 }
 
 #[allow(clippy::too_many_arguments)]

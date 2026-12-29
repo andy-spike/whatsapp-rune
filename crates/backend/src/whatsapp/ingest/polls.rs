@@ -11,9 +11,10 @@ pub fn stage_poll_vote(
     enc_iv: &[u8],
     ts: i64,
 ) {
+    let chat = core.resolve_merged(chat);
     stage_pending_mutation(
         core,
-        chat,
+        &chat,
         target,
         author,
         ts,
@@ -73,10 +74,11 @@ pub fn poll_vote(
     enc_iv: &[u8],
     ts: i64,
 ) {
-    let Some(message) = core.get_message(chat, target) else {
+    let chat = core.resolve_merged(chat);
+    let Some(message) = core.get_message(&chat, target) else {
         stage_poll_vote(
             core,
-            chat,
+            &chat,
             target,
             author,
             voter_wire,
@@ -89,7 +91,7 @@ pub fn poll_vote(
     if message.kind == MessageKind::Unavailable {
         stage_poll_vote(
             core,
-            chat,
+            &chat,
             target,
             author,
             voter_wire,
@@ -103,7 +105,7 @@ pub fn poll_vote(
         return;
     };
     let Some(secret) = core
-        .checked(core.store.get_message_secret(chat, target))
+        .checked(core.store.get_message_secret(&chat, target))
         .flatten()
     else {
         return;
@@ -132,17 +134,51 @@ pub fn poll_vote(
     } else {
         Some(sender_name(core, &author.id, false, ""))
     };
-    let mut kind = message.kind.clone();
-    if !kind.apply_poll_vote(PollVote {
+    let vote = PollVote {
         voter_id: UserId::new(author.id.as_str()),
         voter_name,
         selected,
         timestamp: ts,
-    }) {
-        return;
-    }
-    if core.checked(core.store.update_message_kind(chat, target, &kind)) == Some(true) {
-        core.emit_message(chat, target);
+    };
+    let (chat, updated) = {
+        let _guard = super::core::lock(&core.writes);
+        let chat = core.resolve_merged(&chat);
+        let Some(latest) = core.get_message(&chat, target) else {
+            stage_poll_vote(
+                core,
+                &chat,
+                target,
+                author,
+                voter_wire,
+                enc_payload,
+                enc_iv,
+                ts,
+            );
+            return;
+        };
+        if latest.kind == MessageKind::Unavailable {
+            stage_poll_vote(
+                core,
+                &chat,
+                target,
+                author,
+                voter_wire,
+                enc_payload,
+                enc_iv,
+                ts,
+            );
+            return;
+        }
+        let mut kind = latest.kind;
+        if !kind.apply_poll_vote(vote) {
+            return;
+        }
+        let updated =
+            core.checked(core.store.update_message_kind(&chat, target, &kind)) == Some(true);
+        (chat, updated)
+    };
+    if updated {
+        core.emit_message(&chat, target);
     }
 }
 
@@ -157,9 +193,10 @@ pub fn stage_event_response(
     enc_iv: &[u8],
     ts: i64,
 ) {
+    let chat = core.resolve_merged(chat);
     stage_pending_mutation(
         core,
-        chat,
+        &chat,
         target,
         author,
         ts,
@@ -207,10 +244,11 @@ pub fn event_response(
     enc_iv: &[u8],
     ts: i64,
 ) {
-    let Some(message) = core.get_message(chat, target) else {
+    let chat = core.resolve_merged(chat);
+    let Some(message) = core.get_message(&chat, target) else {
         stage_event_response(
             core,
-            chat,
+            &chat,
             target,
             author,
             responder_wire,
@@ -223,7 +261,7 @@ pub fn event_response(
     if message.kind == MessageKind::Unavailable {
         stage_event_response(
             core,
-            chat,
+            &chat,
             target,
             author,
             responder_wire,
@@ -237,7 +275,7 @@ pub fn event_response(
         return;
     }
     let Some(secret) = core
-        .checked(core.store.get_message_secret(chat, target))
+        .checked(core.store.get_message_secret(&chat, target))
         .flatten()
     else {
         return;
@@ -283,17 +321,51 @@ pub fn event_response(
     } else {
         Some(sender_name(core, &author.id, false, ""))
     };
-    let mut kind = message.kind.clone();
-    if !kind.apply_event_rsvp(EventRsvp {
+    let rsvp = EventRsvp {
         user_id: UserId::new(author.id.as_str()),
         user_name,
         status,
         extra_guests: payload.extra_guest_count.unwrap_or(0).max(0) as u32,
         timestamp,
-    }) {
-        return;
-    }
-    if core.checked(core.store.update_message_kind(chat, target, &kind)) == Some(true) {
-        core.emit_message(chat, target);
+    };
+    let (chat, updated) = {
+        let _guard = super::core::lock(&core.writes);
+        let chat = core.resolve_merged(&chat);
+        let Some(latest) = core.get_message(&chat, target) else {
+            stage_event_response(
+                core,
+                &chat,
+                target,
+                author,
+                responder_wire,
+                enc_payload,
+                enc_iv,
+                ts,
+            );
+            return;
+        };
+        if latest.kind == MessageKind::Unavailable {
+            stage_event_response(
+                core,
+                &chat,
+                target,
+                author,
+                responder_wire,
+                enc_payload,
+                enc_iv,
+                ts,
+            );
+            return;
+        }
+        let mut kind = latest.kind;
+        if !kind.apply_event_rsvp(rsvp) {
+            return;
+        }
+        let updated =
+            core.checked(core.store.update_message_kind(&chat, target, &kind)) == Some(true);
+        (chat, updated)
+    };
+    if updated {
+        core.emit_message(&chat, target);
     }
 }

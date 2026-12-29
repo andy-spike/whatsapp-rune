@@ -258,7 +258,7 @@ impl ChatFlags {
         }
     }
 
-    fn apply(self, chat: &mut ChatSummary) {
+    pub(crate) fn apply(self, chat: &mut ChatSummary) {
         if let Some(pinned) = self.pinned {
             chat.pinned = pinned;
         }

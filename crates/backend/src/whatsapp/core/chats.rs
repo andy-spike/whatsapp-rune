@@ -305,6 +305,14 @@ impl Core {
         chat
     }
 
+    pub fn peek_deferred(&self, id: &ChatId) -> Option<ChatFlags> {
+        lock(&self.deferred).get(id).copied()
+    }
+
+    pub fn clear_deferred(&self, id: &ChatId) {
+        lock(&self.deferred).remove(id);
+    }
+
     pub fn add_joined_groups(&self, groups: Vec<(ChatId, Option<String>)>) -> usize {
         let missing: Vec<(ChatId, Option<String>)> = groups
             .into_iter()

@@ -555,45 +555,20 @@ pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
             );
         }
         Event::ClientExpirationChanged(update) => {
-            tracing::warn!(
-                expires_at = ?update.expires_at,
-                withdrawn = update.withdrawn,
-                version = ?update.version,
-                "client build expiration changed"
-            );
+            tracing::warn!(expires_at = ?update.expires_at, withdrawn = update.withdrawn, version = ?update.version, "client build expiration changed");
         }
-        Event::StreamError(error) => {
-            tracing::warn!(code = %error.code, "received a stream error");
-        }
+        Event::StreamError(error) => tracing::warn!(code = %error.code, "received a stream error"),
         Event::OfflineSyncPreview(preview) => {
-            tracing::debug!(
-                total = preview.total,
-                messages = preview.messages,
-                receipts = preview.receipts,
-                calls = preview.calls,
-                "offline sync preview received"
-            );
+            tracing::debug!(total = preview.total, messages = preview.messages, receipts = preview.receipts, calls = preview.calls, "offline sync preview received");
         }
         Event::FullHistorySyncOnDemandResponse(response) => {
-            tracing::debug!(
-                request_id = ?response.request_id,
-                stanza_id = ?response.stanza_id,
-                has_code = response.response_code.is_some(),
-                "history sync on demand response received"
-            );
+            tracing::debug!(request_id = ?response.request_id, stanza_id = ?response.stanza_id, has_code = response.response_code.is_some(), "history sync on demand response received");
         }
         Event::LabelSublistUpdate(update) => {
-            tracing::debug!(
-                predefined_id = update.predefined_id,
-                "label sublist update received"
-            );
+            tracing::debug!(predefined_id = update.predefined_id, "label sublist update received");
         }
-        Event::CompanionCodeRequest(_) => {
-            tracing::debug!("companion code request ignored by this client");
-        }
-        Event::NoteEditUpdate(_)
-        | Event::ChatAssignmentUpdate(_)
-        | Event::DeviceAgentUpdate(_) => {
+        Event::CompanionCodeRequest(_) => tracing::debug!("companion code request ignored by this client"),
+        Event::NoteEditUpdate(_) | Event::ChatAssignmentUpdate(_) | Event::DeviceAgentUpdate(_) => {
             tracing::debug!("business event ignored by this client");
         }
         Event::UserStatusMuteUpdate(update) => {
@@ -623,12 +598,7 @@ pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
         }
         Event::UsernameDelete(update) => {
             let user = core.canonical(&update.lid, None);
-            let display_name = update
-                .display_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned);
+            let display_name = update.display_name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
             let old = core.contact(&user);
             if old.is_some() || display_name.is_some() {
                 let mut contact = old.unwrap_or_else(|| blank_contact(&user));
@@ -643,25 +613,17 @@ pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
                 }
             }
         }
+        Event::OwnUsernameUpdate(update) => handle_own_username_update(core, update),
         Event::ReachoutTimelockUpdate(update) => match update.state.is_active {
             Some(true) => {
-                let ends = update
-                    .state
-                    .time_enforcement_ends
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty());
+                let ends = update.state.time_enforcement_ends.as_deref().map(str::trim).filter(|value| !value.is_empty());
                 let detail = match ends {
-                    Some(ends) => format!(
-                        "WhatsApp temporarily restricted messaging new contacts on this account until {ends}."
-                    ),
+                    Some(ends) => format!("WhatsApp temporarily restricted messaging new contacts on this account until {ends}."),
                     None => "WhatsApp temporarily restricted messaging new contacts on this account.".to_owned(),
                 };
                 core.emit(BackendEvent::ReachoutTimelockUpdated { active: true, detail: Some(detail) });
             }
-            Some(false) => {
-                core.emit(BackendEvent::ReachoutTimelockUpdated { active: false, detail: None });
-            }
+            Some(false) => core.emit(BackendEvent::ReachoutTimelockUpdated { active: false, detail: None }),
             None => tracing::debug!("reachout timelock update carried no active state"),
         },
         Event::EncDecryptFailed(_) => {
@@ -670,6 +632,37 @@ pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
         _ => {}
     }
     Vec::new()
+}
+
+fn handle_own_username_update(
+    core: &Core,
+    update: &whatsapp_rust::types::events::OwnUsernameUpdate,
+) {
+    let Some(info) = &update.info else {
+        tracing::debug!("own username update carried no settings payload");
+        return;
+    };
+    let next_username = if info.context.as_deref() == Some("REVOKED") {
+        None
+    } else {
+        info.username
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    };
+    let own = core.own();
+    let user = if !own.id().is_empty() { own.id() } else { core.canonical(&update.lid, None) };
+    if user.is_empty() {
+        return;
+    }
+    core.set_own_username(next_username.clone());
+    let mut contact = core.contact(&user).unwrap_or_else(|| blank_contact(&user));
+    contact.username = next_username;
+    if core.checked(core.store.upsert_contact(&contact)).is_some() {
+        core.emit(BackendEvent::ContactInfoLoaded(contact));
+    }
+    super::actions::emit_own_profile(core, None);
 }
 
 fn blank_contact(user: &str) -> crate::domain::ContactInfo {

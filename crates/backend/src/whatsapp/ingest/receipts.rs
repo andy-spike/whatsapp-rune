@@ -11,6 +11,18 @@ pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
         rollback_action(core, action, code);
         return;
     }
+    if ack.error.is_none()
+        && let Some(PendingAction::Revoke { chat, id, .. }) = core.take_pending_action(&ack.id)
+    {
+        let scrubbed = {
+            let _guard = super::core::lock(&core.writes);
+            let chat = core.resolve_merged(&chat);
+            core.checked(core.store.scrub_deleted_message(&chat, &id)) == Some(true)
+        };
+        if scrubbed {
+            actions::retry_pending_file_deletes(core);
+        }
+    }
     let chat = super::core::lock(&core.sending)
         .remove(&ack.id)
         .or_else(|| ack.from.as_ref().map(|from| chat_id(core, from)))

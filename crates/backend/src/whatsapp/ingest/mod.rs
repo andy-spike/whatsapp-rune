@@ -127,17 +127,21 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
                 .filter(|&p| p > 0 && p < 100)
                 .map(|p| (p as f32) / 100.0);
             state(core, ConnectionState::Syncing { progress });
-            let failures_before = core.storage_failures();
-            let synced = match history_stream(
-                core,
-                sync.compressed_bytes(),
-                sync.decompressed_size() as u64,
-            ) {
+            let epoch = core.wipe_epoch();
+            let (result, had_failure) = core.scope_storage_failures(|| {
+                history_stream(
+                    core,
+                    sync.compressed_bytes(),
+                    sync.decompressed_size() as u64,
+                )
+            });
+            let fenced = core.is_fenced(epoch);
+            let synced = match result {
                 Ok(synced) => {
-                    if core.storage_failures() == failures_before {
+                    if !fenced && !had_failure {
                         let hash = crate::storage::sha256_hex(sync.compressed_bytes());
                         let _ = core.checked(core.store.mark_staged_history_ingested_by_hash(&hash));
-                    } else {
+                    } else if !fenced {
                         tracing::warn!(
                             sync_type = sync.sync_type(),
                             chunk_order = ?sync.chunk_order(),
@@ -153,7 +157,11 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
                         %error,
                         "dropped an unreadable chat history chunk"
                     );
-                    core.error(None, "Could not read part of the chat history");
+                    if !fenced {
+                        let hash = crate::storage::sha256_hex(sync.compressed_bytes());
+                        let _ = core.checked(core.store.mark_staged_history_ingested_by_hash(&hash));
+                        core.error(None, "Could not read part of the chat history");
+                    }
                     Vec::new()
                 }
             };

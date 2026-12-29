@@ -140,6 +140,7 @@ impl Core {
         }
     }
 
+    #[cfg(test)]
     pub fn storage_failures(&self) -> u64 {
         self.storage_failures
             .load(std::sync::atomic::Ordering::SeqCst)

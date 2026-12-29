@@ -6,9 +6,20 @@ pub fn history_stream(
     compressed: &[u8],
     max_decompressed: u64,
 ) -> Result<Vec<(ChatId, usize)>, whatsapp_rust::wacore::history_sync::HistorySyncError> {
+    if core.is_quarantined() {
+        return Ok(Vec::new());
+    }
+    let epoch = core.wipe_epoch();
     let mut meta_stream =
         whatsapp_rust::wacore::history_sync::HistorySyncStream::new(compressed, max_decompressed);
-    while meta_stream.next_conversation_bytes()?.is_some() {}
+    while meta_stream.next_conversation_bytes()?.is_some() {
+        if core.is_fenced(epoch) {
+            return Ok(Vec::new());
+        }
+    }
+    if core.is_fenced(epoch) {
+        return Ok(Vec::new());
+    }
     let remainder = meta_stream.remainder()?;
     apply_history_metadata(core, &remainder);
     let sync_type = Some(remainder.sync_type);
@@ -18,7 +29,11 @@ pub fn history_stream(
     let mut conversation = wa::Conversation::default();
     let mut synced = Vec::new();
     while stream.next_conversation_into(&mut conversation)? {
-        if let Some(entry) = history_conversation_for_sync(core, &conversation, sync_type) {
+        if core.is_fenced(epoch) {
+            return Ok(Vec::new());
+        }
+        if let Some(entry) = history_conversation_for_sync_at(core, &conversation, sync_type, epoch)
+        {
             synced.push(entry);
         }
     }
@@ -29,31 +44,48 @@ pub fn history_stream(
             "skipped undecodable conversations in a history sync chunk"
         );
     }
-    sweep_pending_mutations(core);
+    if core.is_fenced(epoch) {
+        return Ok(Vec::new());
+    }
+    sweep_pending_mutations(core, epoch);
     Ok(canonical_history_chats(core, synced))
 }
 
 #[allow(dead_code)]
 pub fn history(core: &Core, data: &wa::HistorySync) -> Vec<(ChatId, usize)> {
+    if core.is_quarantined() {
+        return Vec::new();
+    }
+    let epoch = core.wipe_epoch();
     apply_history_metadata(core, data);
     let sync_type = Some(data.sync_type);
     let mut synced = Vec::new();
     for conversation in &data.conversations {
-        if let Some(entry) = history_conversation_for_sync(core, conversation, sync_type) {
+        if core.is_fenced(epoch) {
+            return Vec::new();
+        }
+        if let Some(entry) = history_conversation_for_sync_at(core, conversation, sync_type, epoch)
+        {
             synced.push(entry);
         }
     }
-    sweep_pending_mutations(core);
+    if core.is_fenced(epoch) {
+        return Vec::new();
+    }
+    sweep_pending_mutations(core, epoch);
     synced
 }
 
-fn sweep_pending_mutations(core: &Core) {
+fn sweep_pending_mutations(core: &Core, epoch: u64) {
     let Some(targets) =
         core.checked(core.store.list_pending_mutation_targets_for_existing_messages())
     else {
         return;
     };
     for (chat, target) in targets {
+        if core.is_fenced(epoch) {
+            return;
+        }
         apply_pending_mutations(core, &chat, &target);
     }
 }
@@ -71,6 +103,21 @@ pub fn history_conversation_for_sync(
     conversation: &wa::Conversation,
     sync_type: Option<wa::history_sync::HistorySyncType>,
 ) -> Option<(ChatId, usize)> {
+    if core.is_quarantined() {
+        return None;
+    }
+    history_conversation_for_sync_at(core, conversation, sync_type, core.wipe_epoch())
+}
+
+fn history_conversation_for_sync_at(
+    core: &Core,
+    conversation: &wa::Conversation,
+    sync_type: Option<wa::history_sync::HistorySyncType>,
+    epoch: u64,
+) -> Option<(ChatId, usize)> {
+    if core.is_fenced(epoch) {
+        return None;
+    }
     let address = jid::parse(&conversation.id).filter(jid::is_chat)?;
     let pn = conversation.pn_jid.as_deref().and_then(jid::parse);
     let lid = conversation.lid_jid.as_deref().and_then(jid::parse);
@@ -122,11 +169,13 @@ pub fn history_conversation_for_sync(
         new_ids,
         existing_chat_existed,
         media_sha256,
-        secrets,
         changes,
         scheduled_changed,
     ) = {
         let _guard = super::core::lock(&core.writes);
+        if core.is_fenced(epoch) {
+            return None;
+        }
         let chat = core.resolve_merged(&initial_chat);
         if super::core::lock(&core.deleted_chats).contains(&chat) {
             return None;
@@ -158,19 +207,29 @@ pub fn history_conversation_for_sync(
         for msg in &mut new_items {
             msg.chat_id = chat.clone();
         }
-        let mut updated_ids = core.checked(core.store.commit_history_conversation(
+        if core.is_fenced(epoch) {
+            return None;
+        }
+        let mut updated_ids = core.checked(core.store.commit_history_conversation_with_secrets(
             &chat,
             &existing_updates,
             &new_items,
             &raw,
             &wire_senders,
+            &secrets,
         ))?;
         for (id, reaction, ts) in existing_reactions {
+            if core.is_fenced(epoch) {
+                return None;
+            }
             if core.checked(core.store.set_reaction_at(&chat, &id, &reaction, ts)) == Some(true)
                 && !updated_ids.contains(&id)
             {
                 updated_ids.push(id);
             }
+        }
+        if core.is_fenced(epoch) {
+            return None;
         }
         let summary = write_history_summary_locked(
             core,
@@ -188,11 +247,13 @@ pub fn history_conversation_for_sync(
             new_ids,
             existing_chat_existed,
             media_sha256,
-            secrets,
             changes,
             scheduled_changed,
         )
     };
+    if core.is_fenced(epoch) {
+        return None;
+    }
     if let Some(summary) = summary {
         core.emit_chat(summary);
     }
@@ -209,93 +270,48 @@ pub fn history_conversation_for_sync(
             .collect();
         let _ = core.checked(core.store.set_media_sha256_batch(&entries));
     }
-    for (id, secret) in secrets {
-        let _ = core.checked(core.store.set_message_secret(&chat, &id, &secret));
-    }
     for id in &new_ids {
+        if core.is_fenced(epoch) {
+            return None;
+        }
         apply_pending_mutations(core, &chat, id);
     }
     for id in &updated_ids {
+        if core.is_fenced(epoch) {
+            return None;
+        }
         apply_pending_mutations(core, &chat, id);
     }
     for (author, change, admin, ts) in changes {
+        if core.is_fenced(epoch) {
+            return None;
+        }
         match change {
-            Content::Edit { target, body, .. } => {
-                edit(core, &chat, &MessageId::new(target), &author, &body, ts);
+            Content::Edit { target, body, .. } => edit(core, &chat, &MessageId::new(target), &author, &body, ts),
+            Content::EventEdit { target, kind } => event_edit(core, &chat, &MessageId::new(target), &author, kind, ts),
+            Content::Revoke { target } => revoke(core, &chat, &MessageId::new(target), &author, admin, ts),
+            Content::Reaction { target, emoji } => react(core, &chat, &MessageId::new(target), &author, emoji, ts, false),
+            Content::PollVote { target, enc_payload, enc_iv } => {
+                poll_vote(core, &chat, &MessageId::new(target), &author, author.id.as_str(), &enc_payload, &enc_iv, ts);
             }
-            Content::EventEdit { target, kind } => {
-                event_edit(core, &chat, &MessageId::new(target), &author, kind, ts);
+            Content::EventResponse { target, enc_payload, enc_iv } => {
+                event_response(core, &chat, &MessageId::new(target), &author, author.id.as_str(), &enc_payload, &enc_iv, ts);
             }
-            Content::Revoke { target } => {
-                revoke(core, &chat, &MessageId::new(target), &author, admin, ts);
-            }
-            Content::Reaction { target, emoji } => {
-                react(core, &chat, &MessageId::new(target), &author, emoji, ts, false);
-            }
-            Content::PollVote {
-                target,
-                enc_payload,
-                enc_iv,
-            } => {
-                poll_vote(
-                    core,
-                    &chat,
-                    &MessageId::new(target),
-                    &author,
-                    author.id.as_str(),
-                    &enc_payload,
-                    &enc_iv,
-                    ts,
-                );
-            }
-            Content::EventResponse {
-                target,
-                enc_payload,
-                enc_iv,
-            } => {
-                event_response(
-                    core,
-                    &chat,
-                    &MessageId::new(target),
-                    &author,
-                    author.id.as_str(),
-                    &enc_payload,
-                    &enc_iv,
-                    ts,
-                );
-            }
-            Content::Pin {
-                target,
-                pin,
-                duration_secs,
-            } => {
+            Content::Pin { target, pin, duration_secs } => {
                 apply_pin_event(core, &chat, &MessageId::new(target), pin, duration_secs, ts);
             }
-            Content::Keep { target, keep } => {
-                keep_changed(core, &chat, &MessageId::new(target), keep);
-            }
+            Content::Keep { target, keep } => keep_changed(core, &chat, &MessageId::new(target), keep),
             Content::EphemeralSetting { duration_secs } => {
                 if existing_chat_existed && !is_initial_bootstrap {
                     continue;
                 }
                 core.set_chat_ephemeral(&chat, duration_secs);
             }
-            Content::LiveLocationUpdate {
-                target,
-                latitude,
-                longitude,
-            } => {
-                live_location_update(
-                    core,
-                    &chat,
-                    &MessageId::new(target),
-                    latitude,
-                    longitude,
-                    ts,
-                );
+            Content::LiveLocationUpdate { target, latitude, longitude } => {
+                live_location_update(core, &chat, &MessageId::new(target), &author, latitude, longitude, ts);
             }
             Content::LiveLocationEnded { target } => {
-                live_location_ended(core, &chat, &MessageId::new(target));
+                live_location_ended(core, &chat, &MessageId::new(target), &author);
             }
             Content::Message { .. } | Content::ScheduledEnvelope { .. } | Content::Ignore => {}
         }
@@ -595,7 +611,11 @@ pub fn prepare_history_entries(
                 target,
                 body,
                 edited_kind,
-            } if target == id.as_str() && !existing_map.contains_key(&id) => {
+            } if target == id.as_str()
+                && existing_map
+                    .get(&id)
+                    .is_none_or(|m| m.kind == MessageKind::Unavailable) =>
+            {
                 let entry_ts = entry
                     .message_timestamp
                     .and_then(normalize_secs)

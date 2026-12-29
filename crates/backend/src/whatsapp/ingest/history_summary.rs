@@ -367,6 +367,17 @@ pub fn write_history_summary_locked(
         .or(conversation.display_name.as_deref())
         .filter(|n| !n.is_empty());
     let has_address_book_name = !group && core.contact(&chat.0).is_some_and(|c| c.name.is_some());
+    let deferred_flags = if !existing_is_some {
+        core.checked(core.store.get_deferred_chat_flags(chat))
+            .flatten()
+    } else {
+        None
+    };
+    let mem_deferred = if !existing_is_some {
+        core.peek_deferred(chat)
+    } else {
+        None
+    };
     let mut summary = existing.unwrap_or_else(|| core.blank_chat(chat));
     if let Some(name) = name.filter(|_| !has_address_book_name) {
         summary.title = name.to_owned();
@@ -431,6 +442,26 @@ pub fn write_history_summary_locked(
             actual_unread
         };
     }
+    if let Some(flags) = deferred_flags {
+        if let Some(pinned) = flags.pinned {
+            summary.pinned = pinned;
+        }
+        if let Some(archived) = flags.archived {
+            summary.archived = archived;
+        }
+        if let Some(muted_until) = flags.muted_until {
+            summary.muted_until = muted_until;
+        }
+        if let Some(locked) = flags.locked {
+            summary.locked = locked;
+        }
+        if let Some(favorite) = flags.favorite {
+            summary.favorite = favorite;
+        }
+    }
+    if let Some(flags) = mem_deferred {
+        flags.apply(&mut summary);
+    }
     if let Some(newest) = newest {
         set_last(&mut summary, newest);
     } else if existing_last_ts == 0 {
@@ -444,7 +475,12 @@ pub fn write_history_summary_locked(
             summary.last_receipt = None;
         }
     }
-    core.checked(core.store.upsert_chat(&summary))?;
+    if !existing_is_some {
+        core.checked(core.store.upsert_chat_clearing_deferred(&summary))?;
+        core.clear_deferred(chat);
+    } else {
+        core.checked(core.store.upsert_chat(&summary))?;
+    }
     if mark_chat_unread {
         let _ = core.checked(core.store.set_marked_unread(chat, true));
     }

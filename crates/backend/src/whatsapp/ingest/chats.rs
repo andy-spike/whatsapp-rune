@@ -5,6 +5,8 @@ pub fn chat_id(core: &Core, jid: &Jid) -> ChatId {
 }
 
 pub fn remove_message(core: &Core, chat: &ChatId, id: &MessageId) {
+    let chat = core.resolve_merged(chat);
+    let chat = &chat;
     if core.checked(core.store.delete_message(chat, id)) == Some(true) {
         core.emit(BackendEvent::MessageRemoved {
             chat: chat.clone(),
@@ -38,6 +40,8 @@ pub fn remove_message(core: &Core, chat: &ChatId, id: &MessageId) {
 
 pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_starred: bool) {
     let guard = super::core::lock(&core.writes);
+    let chat = core.resolve_merged(chat);
+    let chat = &chat;
     let Some(mut summary) = core.get_chat(chat) else {
         return;
     };
@@ -69,12 +73,15 @@ pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_s
         summary.last_message_outgoing = false;
         summary.last_receipt = None;
     }
-    let retained_unread = remaining_page
-        .iter()
-        .filter(|m| !m.outgoing && m.receipt != ReceiptState::Read)
-        .count() as u32;
-    if remaining_page.len() <= 50 {
-        summary.unread_count = summary.unread_count.min(retained_unread);
+    if let Some(remaining) = core.checked(core.store.count_unread_incoming_after(chat, 0)) {
+        let marked = core
+            .checked(core.store.is_marked_unread(chat))
+            .unwrap_or(false);
+        summary.unread_count = if marked {
+            summary.unread_count.min(remaining.max(1))
+        } else {
+            summary.unread_count.min(remaining)
+        };
     }
     let saved = core.checked(core.store.upsert_chat(&summary)).is_some();
     drop(guard);

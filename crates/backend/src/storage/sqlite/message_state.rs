@@ -94,6 +94,10 @@ type ViewOnceRow = (i64, String, Option<String>, Option<String>, Option<String>)
 pub(super) fn strip_view_once_caption(kind_json: &str) -> Option<String> {
     let mut kind: crate::domain::MessageKind = serde_json::from_str(kind_json).ok()?;
     let changed = match &mut kind {
+        crate::domain::MessageKind::Text(text) if !text.is_empty() => {
+            text.clear();
+            true
+        }
         crate::domain::MessageKind::Image { caption, .. }
         | crate::domain::MessageKind::Video { caption, .. }
         | crate::domain::MessageKind::Document { caption, .. }
@@ -211,19 +215,19 @@ pub(super) fn scrub_view_once_media(
 pub(super) fn scrub_opened_view_once_messages(store: &SqliteChatStore) -> Result<usize> {
     let now = store.query_now();
     store.with_tx(|tx| {
-        let rows: Vec<ViewOnceRow> = {
+        type ScrubVoRow = (i64, String, String, String, Option<String>, Option<String>, Option<String>);
+        let rows: Vec<ScrubVoRow> = {
             let mut stmt = tx.prepare_cached(
-                "SELECT row_id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
+                "SELECT row_id, chat_id, id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
                  FROM messages
                  WHERE view_once = 1
                    AND (view_once_opened = 1 OR (outgoing = 1 AND receipt NOT IN ('\"Pending\"', '\"Failed\"')))
                    AND (
-                       raw_proto IS NOT NULL
-                       OR media_local_path IS NOT NULL
-                       OR media_thumbnail_path IS NOT NULL
-                       OR media_sha256 IS NOT NULL
+                       raw_proto IS NOT NULL OR media_local_path IS NOT NULL
+                       OR media_thumbnail_path IS NOT NULL OR media_sha256 IS NOT NULL
                        OR link_preview_json IS NOT NULL
                        OR (media_status_json IS NOT NULL AND media_status_json != '\"DeletedPermanently\"')
+                       OR (json_extract(kind_json, '$.Text') IS NOT NULL AND json_extract(kind_json, '$.Text') != '')
                        OR json_extract(kind_json, '$.Image.caption') IS NOT NULL
                        OR json_extract(kind_json, '$.Video.caption') IS NOT NULL
                        OR json_extract(kind_json, '$.Document.caption') IS NOT NULL
@@ -232,7 +236,7 @@ pub(super) fn scrub_opened_view_once_messages(store: &SqliteChatStore) -> Result
                    )",
             )?;
             let mapped = stmt.query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?))
             })?;
             mapped.collect::<rusqlite::Result<_>>()?
         };
@@ -240,21 +244,14 @@ pub(super) fn scrub_opened_view_once_messages(store: &SqliteChatStore) -> Result
             return Ok(0);
         }
         let mut files = Vec::new();
-        let mut scrub = tx.prepare_cached(SCRUB_VIEW_ONCE_SQL)?;
-        let mut del_fts = tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?;
-        for (row_id, kind_json, local, thumb, link) in &rows {
-            files.extend(super::pending_files::collect_message_delete_files(
-                kind_json,
-                local.as_deref(),
-                thumb.as_deref(),
-                link.as_deref(),
-            ));
+        for (row_id, chat_id, id, kind_json, local, thumb, link) in &rows {
+            files.extend(super::pending_files::collect_message_delete_files(kind_json, local.as_deref(), thumb.as_deref(), link.as_deref()));
             let stripped = strip_view_once_caption(kind_json);
-            scrub.execute(params![row_id, stripped])?;
-            del_fts.execute([row_id])?;
+            tx.prepare_cached(SCRUB_VIEW_ONCE_SQL)?.execute(params![row_id, stripped])?;
+            tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?.execute([row_id])?;
+            let stub = super::messages::wipe_cutoffs::view_once_stub_preview(kind_json);
+            super::messages::wipe_cutoffs::redact_replies_to_view_once_in_tx(tx, chat_id, id, stub)?;
         }
-        drop(scrub);
-        drop(del_fts);
         if !files.is_empty() {
             super::pending_files::queue_unreferenced_files(tx, &files, now)?;
         }

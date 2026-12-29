@@ -72,11 +72,15 @@ pub(super) fn get_group(store: &SqliteChatStore, id: &ChatId) -> Result<Option<G
 }
 
 pub(super) fn list_common_groups(store: &SqliteChatStore, user: &UserId) -> Result<Vec<GroupInfo>> {
-    let mut groups: Vec<GroupInfo> =
-        query_rows(&store.read_conn(), "SELECT json FROM groups", [], |row| {
+    let mut groups: Vec<GroupInfo> = query_rows(
+        &store.read_conn(),
+        "SELECT g.json FROM groups g LEFT JOIN chats c ON c.id = g.id WHERE COALESCE(c.is_locked, 0) = 0",
+        [],
+        |row| {
             let json: String = row.get(0)?;
             Ok(serde_json::from_str(&json)?)
-        })?;
+        },
+    )?;
     groups.retain(|group| group.participants.iter().any(|p| &p.id == user));
     groups.sort_by(|a, b| {
         a.subject
@@ -305,6 +309,16 @@ mod tests {
         store
             .upsert_group(&group("g3", "Beta", &["other"]))
             .unwrap();
+        store
+            .upsert_group(&group("g4", "Locked Group", &["u", "other"]))
+            .unwrap();
+        let mut locked_chat = chat("g4", 10);
+        locked_chat.kind = ChatKind::Group;
+        locked_chat.locked = true;
+        store.upsert_chat(&locked_chat).unwrap();
+        let mut open_chat = chat("g1", 10);
+        open_chat.kind = ChatKind::Group;
+        store.upsert_chat(&open_chat).unwrap();
         let common = store.list_common_groups(&UserId::new("u")).unwrap();
         assert_eq!(
             common

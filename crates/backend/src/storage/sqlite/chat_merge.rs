@@ -50,7 +50,7 @@ pub(super) fn merge_chat_atomic(
                 existing_target.is_none(),
             )?;
             if has_orphan_msgs {
-                cleanup_merged_source_messages(tx, from)?;
+                cleanup_merged_source_messages(tx, from, now)?;
             }
             super::chat_merge_aux::remap_user_in_group_messages_in_tx(tx, &from.0, &into.0)?;
             let Some(mut target) = existing_target else {
@@ -157,7 +157,7 @@ pub(super) fn merge_chat_atomic(
                 [&into.0],
             )?;
         }
-        cleanup_merged_source_messages(tx, from)?;
+        cleanup_merged_source_messages(tx, from, now)?;
         tx.execute("DELETE FROM chats WHERE id = ?1", [&from.0])?;
         super::chat_merge_aux::remap_user_in_group_messages_in_tx(tx, &from.0, &into.0)?;
         Ok(Some((merged, moved_any)))
@@ -304,7 +304,33 @@ fn migrate_messages_and_metadata(
     Ok((moved_any, dup_unread))
 }
 
-fn cleanup_merged_source_messages(tx: &Transaction<'_>, from: &ChatId) -> Result<()> {
+fn collect_paths_for_chat(
+    tx: &Transaction<'_>,
+    chat: &ChatId,
+) -> Result<Vec<crate::storage::PendingDeleteFile>> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT kind_json, media_local_path, media_thumbnail_path, link_preview_json
+         FROM messages WHERE chat_id = ?1",
+    )?;
+    let mut rows = stmt.query([&chat.0])?;
+    let mut files = Vec::new();
+    while let Some(row) = rows.next()? {
+        let kind_json: String = row.get(0)?;
+        let local: Option<String> = row.get(1)?;
+        let thumb: Option<String> = row.get(2)?;
+        let link: Option<String> = row.get(3)?;
+        files.extend(super::pending_files::collect_message_delete_files(
+            &kind_json,
+            local.as_deref(),
+            thumb.as_deref(),
+            link.as_deref(),
+        ));
+    }
+    Ok(files)
+}
+
+fn cleanup_merged_source_messages(tx: &Transaction<'_>, from: &ChatId, now: i64) -> Result<()> {
+    let files = collect_paths_for_chat(tx, from)?;
     tx.execute(
         "DELETE FROM message_reactions WHERE chat_id = ?1",
         [&from.0],
@@ -312,6 +338,9 @@ fn cleanup_merged_source_messages(tx: &Transaction<'_>, from: &ChatId) -> Result
     tx.execute("DELETE FROM message_receipts WHERE chat_id = ?1", [&from.0])?;
     tx.execute("DELETE FROM messages_fts WHERE chat_id = ?1", [&from.0])?;
     tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&from.0])?;
+    if !files.is_empty() {
+        super::pending_files::queue_unreferenced_files(tx, &files, now)?;
+    }
     Ok(())
 }
 
@@ -470,14 +499,19 @@ pub(super) fn reconcile_duplicate_message(
                 final_view_once,
             )?;
         }
-    } else if message.edited && (!existing.edited || source_edited_at > existing_edited_at) {
+    } else if !final_view_once
+        && message.edited
+        && (!existing.edited || source_edited_at > existing_edited_at)
+    {
+        let mut kind = message.kind.clone();
+        let _ = take_media_columns(&mut kind);
         tx.execute(
             "UPDATE messages SET kind_json = ?3, edited = 1, edited_at = MAX(edited_at, ?4)
              WHERE chat_id = ?1 AND id = ?2",
             params![
                 &into.0,
                 &message.id.0,
-                to_json(&message.kind)?,
+                to_json(&kind)?,
                 source_edited_at,
             ],
         )?;
@@ -494,7 +528,7 @@ pub(super) fn reconcile_duplicate_message(
                 row_id,
                 into,
                 &message.id,
-                &message.kind,
+                &kind,
                 false,
                 final_view_once,
             )?;

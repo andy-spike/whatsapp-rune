@@ -89,9 +89,12 @@ pub(in crate::storage::sqlite) fn redact_replies_to_view_once_in_tx(
     let rows: Vec<(i64, String)> = {
         let mut stmt = tx.prepare_cached(
             "SELECT row_id, reply_json FROM messages
-             WHERE chat_id = ?1
-               AND reply_json IS NOT NULL
-               AND json_extract(reply_json, '$.message_id') = ?2",
+             WHERE reply_json IS NOT NULL
+               AND json_extract(reply_json, '$.message_id') = ?2
+               AND (
+                   (chat_id = ?1 AND json_extract(reply_json, '$.remote_jid') IS NULL)
+                   OR json_extract(reply_json, '$.remote_jid') = ?1
+               )",
         )?;
         let mapped = stmt.query_map([chat_id, target_id], |row| {
             Ok((row.get(0)?, row.get(1)?))

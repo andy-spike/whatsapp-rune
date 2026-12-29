@@ -11,6 +11,7 @@ use crate::domain::{ChatId, DatabaseBackupInfo, DatabaseBackupKind, MessageId};
 use crate::storage::{AccountOwner, Result, StorageError};
 
 pub struct SqliteChatStore {
+    read_interrupt: Option<rusqlite::InterruptHandle>,
     read_conn: Option<Mutex<Connection>>,
     conn: Mutex<Connection>,
     pub(super) backup_lock: Mutex<()>,
@@ -86,6 +87,7 @@ impl SqliteChatStore {
             )
             .map_err(backup::map_corrupt_error)?;
         read_conn.set_prepared_statement_cache_capacity(128);
+        store.read_interrupt = Some(read_conn.get_interrupt_handle());
         store.read_conn = Some(Mutex::new(read_conn));
         crate::domain::platform_fs::restrict_database_files(path);
         Ok(store)
@@ -125,6 +127,7 @@ impl SqliteChatStore {
         conn.set_prepared_statement_cache_capacity(128);
         Ok(Self {
             conn: Mutex::new(conn),
+            read_interrupt: None,
             read_conn: None,
             backup_lock: Mutex::new(()),
             wipe_gen: AtomicU64::new(0),
@@ -249,9 +252,45 @@ pub(super) fn clear_account_data_keeping_session(store: &SqliteChatStore) -> Res
     clear_account_data_inner(store, false)
 }
 
+fn checkpoint_truncate_checked(conn: &Connection) -> Result<()> {
+    let (busy, _log, _checkpointed): (i64, i64, i64) =
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    if busy != 0 {
+        return Err(StorageError::Database(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            Some("wal checkpoint busy".into()),
+        )));
+    }
+    Ok(())
+}
+
+fn acquire_read_guard_interrupting(store: &SqliteChatStore) -> Option<MutexGuard<'_, Connection>> {
+    let mutex = store.read_conn.as_ref()?;
+    loop {
+        match mutex.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                return Some(poisoned.into_inner());
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if let Some(handle) = &store.read_interrupt {
+                    handle.interrupt();
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
 fn clear_account_data_inner(store: &SqliteChatStore, wipe_session: bool) -> Result<()> {
     let _backup_guard = store.backup_lock();
     store.wipe_gen.fetch_add(1, Ordering::AcqRel);
+    if let Some(handle) = &store.read_interrupt {
+        handle.interrupt();
+    }
+    let _read_guard = acquire_read_guard_interrupting(store);
     let db = store
         .conn()
         .path()
@@ -312,15 +351,22 @@ fn clear_account_data_inner(store: &SqliteChatStore, wipe_session: bool) -> Resu
              INSERT INTO messages_fts(messages_fts, rank) VALUES('secure-delete', 1);",
         )?;
         tx.execute(
-            "INSERT INTO account_meta (id, wipe_db, wipe_session, wipe_pending) VALUES (1, 0, ?1, 1)",
+            "INSERT INTO account_meta (id, wipe_db, wipe_session, wipe_pending) VALUES (1, 1, ?1, 1)",
             [i64::from(wipe_session)],
         )?;
         super::messages::wipe_cutoffs::sanitize_settings_in_tx(tx)?;
         Ok(())
     })?;
-    store
-        .conn()
-        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+    {
+        let conn = store.conn();
+        conn.execute_batch("VACUUM;")?;
+        checkpoint_truncate_checked(&conn)?;
+        conn.execute("UPDATE account_meta SET wipe_db = 0 WHERE id = 1", [])?;
+        if let Err(err) = checkpoint_truncate_checked(&conn) {
+            let _ = conn.execute("UPDATE account_meta SET wipe_db = 1 WHERE id = 1", []);
+            return Err(err);
+        }
+    }
     if let Some(db) = db.as_deref() {
         backup::remove_all(db)?;
     }

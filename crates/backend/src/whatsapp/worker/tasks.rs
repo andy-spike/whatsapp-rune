@@ -78,8 +78,16 @@ impl Worker {
         &mut self,
         read: impl FnOnce() + Send + 'static,
     ) {
+        let core = self.core.clone();
+        let epoch = core.wipe_epoch();
         self.tasks.spawn(async move {
-            let _ = tokio::task::spawn_blocking(read).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                if core.wipe_epoch() != epoch {
+                    return;
+                }
+                read();
+            })
+            .await;
         });
     }
 

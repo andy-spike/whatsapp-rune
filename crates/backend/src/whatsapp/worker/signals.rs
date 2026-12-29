@@ -269,8 +269,23 @@ impl Worker {
             }
             Signal::Paired => self.pairing_phone = None,
             Signal::AccountSwitched => {
-                self.account_epoch = self.account_epoch.wrapping_add(1);
+                self.emit_logged_out_events();
                 self.clear_session_caches();
+                let (pn, lid) = match self.client() {
+                    Some(client) if client.pn().is_some() || client.lid().is_some() => {
+                        (client.pn(), client.lid())
+                    }
+                    _ => match self.core.checked(self.core.store.get_account_owner()).flatten() {
+                        Some(owner) => (
+                            owner.pn.as_deref().and_then(jid::parse),
+                            owner.lid.as_deref().and_then(jid::parse),
+                        ),
+                        None => (None, None),
+                    },
+                };
+                if pn.is_some() || lid.is_some() {
+                    self.core.set_own(pn.as_ref(), lid.as_ref());
+                }
             }
             Signal::AccountSwitchConfirmRequired { pn, lid, prompt } => {
                 self.end_session(false).await;

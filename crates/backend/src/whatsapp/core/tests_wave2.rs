@@ -99,6 +99,9 @@ fn ensure_account_owner_fails_closed_on_wipe_or_read_error_and_switches_cleanly(
         })
     );
 
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    events.clear();
     assert_eq!(
         core.ensure_account_owner(Some(&pn_b), Some(&lid_b)),
         AccountOwnerOutcome::Switched
@@ -110,26 +113,16 @@ fn ensure_account_owner_fails_closed_on_wipe_or_read_error_and_switches_cleanly(
             lid: Some("100000000000002@lid".into()),
         })
     );
+    assert_eq!(core.own().pn, None);
+    assert_eq!(core.own().lid, None);
     app.drain_events(&mut events);
-    let logged_out_idx = events
-        .iter()
-        .position(|e| matches!(e, BackendEvent::LoggedOut))
-        .expect("LoggedOut");
-    assert!(events.iter().any(|e| matches!(
+    assert!(!events.iter().any(|e| matches!(
         e,
-        BackendEvent::ScheduledMessagesLoaded(items) if items.is_empty()
+        BackendEvent::LoggedOut
+            | BackendEvent::ScheduledMessagesLoaded(_)
+            | BackendEvent::ChatThemesLoaded(_)
+            | BackendEvent::OwnUserLoaded(_)
     )));
-    assert!(events.iter().any(|e| matches!(
-        e,
-        BackendEvent::ChatThemesLoaded(items) if items.is_empty()
-    )));
-    let own_idx = events
-        .iter()
-        .position(|e| {
-            matches!(e, BackendEvent::OwnUserLoaded(id) if id.as_str() == "15550002222@s.whatsapp.net")
-        })
-        .expect("OwnUserLoaded");
-    assert!(logged_out_idx < own_idx);
 
     let external = rusqlite::Connection::open(&app_db).unwrap();
     external.execute("DROP TABLE account_meta", []).unwrap();

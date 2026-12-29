@@ -684,10 +684,6 @@ impl Core {
                 lid: lid_str,
             };
             let _ = self.checked(self.store.set_account_owner(&owner));
-            self.emit(BackendEvent::LoggedOut);
-            self.emit(BackendEvent::ScheduledMessagesLoaded(Vec::new()));
-            self.emit(BackendEvent::ChatThemesLoaded(Vec::new()));
-            self.set_own(pn, lid);
             return AccountOwnerOutcome::Switched;
         }
         let merged = match existing {

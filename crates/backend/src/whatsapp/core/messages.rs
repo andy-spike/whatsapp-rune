@@ -332,6 +332,7 @@ impl Core {
                 .retain(|(c, _), seen| c != from && !seen.contains(&from_user));
         }
         drop(_guard);
+        crate::whatsapp::actions::retry_pending_file_deletes(self);
         if let Some((chat, moved_any)) = outcome {
             self.emit(BackendEvent::ChatMerged {
                 from: from.clone(),

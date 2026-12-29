@@ -629,6 +629,7 @@ fn ensure_account_owner_preserves_same_account_and_wipes_on_switch() {
 
     let mut events = Vec::new();
     app.drain_events(&mut events);
+    events.clear();
     assert_eq!(
         core.ensure_account_owner(Some(&pn_b), Some(&lid_b)),
         AccountOwnerOutcome::Switched
@@ -643,17 +644,10 @@ fn ensure_account_owner_preserves_same_account_and_wipes_on_switch() {
             lid: Some("100000000000002@lid".into()),
         })
     );
-    assert_eq!(core.own().pn.as_deref(), Some("15550002222@s.whatsapp.net"));
-    assert_eq!(core.own().lid.as_deref(), Some("100000000000002@lid"));
+    assert_eq!(core.own().pn, None);
+    assert_eq!(core.own().lid, None);
     app.drain_events(&mut events);
-    let logged_out_idx = events
-        .iter()
-        .position(|e| matches!(e, BackendEvent::LoggedOut))
-        .expect("LoggedOut event");
-    let own_idx = events
-        .iter()
-        .position(|e| matches!(e, BackendEvent::OwnUserLoaded(id) if id.as_str() == "15550002222@s.whatsapp.net"))
-        .expect("OwnUserLoaded event for new account");
-    assert!(logged_out_idx < own_idx);
+    assert!(!events.iter().any(|e| matches!(e, BackendEvent::LoggedOut)));
+    assert!(!events.iter().any(|e| matches!(e, BackendEvent::OwnUserLoaded(_))));
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -52,6 +52,7 @@ mod signals;
 mod sync;
 mod tasks;
 mod updates;
+mod wipe;
 
 pub(crate) use self::durability::recover_staged_chunks;
 
@@ -547,3 +548,5 @@ mod tests_wave5;
 mod tests_wave8;
 #[cfg(test)]
 mod tests_wave9;
+#[cfg(test)]
+mod tests_wave10;

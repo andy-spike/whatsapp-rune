@@ -596,7 +596,8 @@ pub(super) fn update_message_kind(
     store.with_tx(|tx| {
         let stored: Option<(i64, bool, bool)> = tx
             .prepare_cached(
-                "SELECT row_id, deleted, view_once FROM messages WHERE chat_id = ?1 AND id = ?2",
+                "SELECT row_id, deleted, view_once FROM messages
+                 WHERE chat_id = ?1 AND id = ?2 AND deleted = 0",
             )?
             .query_row([&chat.0, &id.0], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -642,3 +643,5 @@ pub(super) mod wipe_cutoffs;
 mod tests;
 #[cfg(test)]
 mod tests_hardening;
+#[cfg(test)]
+mod tests_ronda10;

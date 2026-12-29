@@ -159,6 +159,18 @@ impl AppUiState {
         self.labels.passcode_dialog.close();
     }
 
+    pub(crate) fn clamp_persisted_chat_lockout(&mut self, now: i64) -> bool {
+        let max_until = now.saturating_add(crate::domain::CHAT_LOCK_MAX_BACKOFF_SECS);
+        if self.settings.chat_lock_lockout_until > max_until {
+            self.settings.chat_lock_lockout_until = max_until;
+            let settings = self.settings.clone();
+            self.dispatch(UiCommand::UpdateSettings(settings));
+            true
+        } else {
+            false
+        }
+    }
+
     fn reset_chat_lock_failures(&mut self) {
         if self.settings.chat_lock_failed_attempts != 0
             || self.settings.chat_lock_lockout_until != 0
@@ -232,6 +244,7 @@ impl AppUiState {
             return;
         }
         let now = crate::ui::format::now_ts();
+        self.clamp_persisted_chat_lockout(now);
         let remaining =
             crate::domain::chat_lock_lockout_remaining(self.settings.chat_lock_lockout_until, now);
         if remaining > 0 {
@@ -276,14 +289,15 @@ impl AppUiState {
         if self.labels.crypto_rx.is_some() {
             return;
         }
-        let Some(dialog) = self.labels.passcode_dialog.as_ref() else {
+        let Some(mode) = self.labels.passcode_dialog.as_ref().map(|d| d.mode) else {
             return;
         };
-        let mode = dialog.mode;
         if mode != PasscodeDialogMode::Set {
+            let now = crate::ui::format::now_ts();
+            self.clamp_persisted_chat_lockout(now);
             let remaining = crate::domain::chat_lock_lockout_remaining(
                 self.settings.chat_lock_lockout_until,
-                crate::ui::format::now_ts(),
+                now,
             );
             if remaining > 0 {
                 if let Some(dialog) = self.labels.passcode_dialog.as_mut() {
@@ -291,13 +305,21 @@ impl AppUiState {
                 }
                 return;
             }
-            if dialog.current.text.is_empty() {
+            if self
+                .labels
+                .passcode_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.current.text.is_empty())
+            {
                 if let Some(dialog) = self.labels.passcode_dialog.as_mut() {
                     dialog.error = Some("Enter your current passcode".to_owned());
                 }
                 return;
             }
         }
+        let Some(dialog) = self.labels.passcode_dialog.as_ref() else {
+            return;
+        };
         if mode != PasscodeDialogMode::Remove
             && let Err(error) =
                 crate::domain::validate_new_chat_lock_passcode(&dialog.next.text, &dialog.confirm.text)
@@ -449,9 +471,10 @@ impl AppUiState {
     }
 
     pub fn poll_chat_lock_crypto(&mut self) -> bool {
+        let changed = self.clamp_persisted_chat_lockout(crate::ui::format::now_ts());
         let state = match self.labels.crypto_rx.as_ref() {
             Some(rx) => rx.try_recv(),
-            None => return false,
+            None => return changed,
         };
         match state {
             Ok(result) => {
@@ -460,9 +483,9 @@ impl AppUiState {
                 if result.generation() != self.labels.crypto_generation {
                     return true;
                 }
-                self.apply_chat_lock_crypto(result)
+                self.apply_chat_lock_crypto(result) || changed
             }
-            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Empty) => changed,
             Err(TryRecvError::Disconnected) => {
                 self.labels.crypto_rx = None;
                 self.labels.verifying = false;

@@ -546,6 +546,9 @@ pub(super) fn media_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<E
             );
             options.title = "Choose post media".into();
             tx.open_file(options, |s: &mut AppUiState, result, _tx| {
+                if s.is_app_lock_locked() {
+                    return;
+                }
                 if let Ok(Some(path)) = result
                     && let Some(dialog) = s.channels.channel_media_dialog.as_mut()
                 {

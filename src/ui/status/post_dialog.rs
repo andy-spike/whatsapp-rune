@@ -187,6 +187,9 @@ pub(super) fn open_media_picker(tx: &mut Tx) {
     );
     options.title = "Choose status media".into();
     tx.open_file(options, |s: &mut AppUiState, result, _tx| {
+        if s.is_app_lock_locked() {
+            return;
+        }
         if let Ok(Some(path)) = result
             && let Some(dialog) = s.status.status_post_dialog.as_mut()
         {

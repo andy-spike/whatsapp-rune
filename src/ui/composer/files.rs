@@ -58,6 +58,12 @@ fn handle_files(
     result: FileDialogFilesResult,
     documents: bool,
 ) {
+    if s.is_app_lock_locked()
+        || s.is_chat_locked_hidden(captured_chat)
+        || !s.active_chat_accessible()
+    {
+        return;
+    }
     match result {
         Ok(Some(paths)) => {
             if s.chat.active_chat.id() != Some(captured_chat) {

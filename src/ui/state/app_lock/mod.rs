@@ -6,8 +6,8 @@ use zeroize::Zeroize;
 
 use super::*;
 use crate::domain::{
-    AppLockPasswordError, app_lock_lockout_remaining, app_lock_record_failure,
-    hash_app_lock_password, validate_new_app_lock_password, verify_app_lock_password,
+    AppLockPasswordError, app_lock_lockout_remaining, hash_app_lock_password,
+    validate_new_app_lock_password, verify_app_lock_password,
 };
 
 pub const APP_LOCK_WAKE_KEY: WakeKey = WakeKey::new(0x41A1_0C01);
@@ -56,6 +56,7 @@ impl AppLockState {
     }
 }
 
+mod lockout;
 mod setup;
 pub use setup::{
     AppLockSetupAction, AppLockSetupEvent, AppLockSetupPhase, AppLockSetupState,
@@ -178,6 +179,7 @@ pub struct AppLockUi {
     pub forgot_confirm: ConfirmPhase,
     pub setup: AppLockSetupState,
     pub last_activity_at: Option<Instant>,
+    pub last_activity_wall: Option<i64>,
     pub crypto_rx: Option<Receiver<AppLockCryptoResult>>,
     pub crypto_generation: u64,
     pub settings_error: Option<String>,
@@ -194,6 +196,7 @@ impl Default for AppLockUi {
             forgot_confirm: ConfirmPhase::default(),
             setup: AppLockSetupState::default(),
             last_activity_at: None,
+            last_activity_wall: None,
             crypto_rx: None,
             crypto_generation: 0,
             settings_error: None,
@@ -213,7 +216,7 @@ impl AppLockUi {
         self.error = None;
         self.forgot_confirm = ConfirmPhase::Closed;
         self.setup.step(AppLockSetupEvent::Close);
-        self.last_activity_at = None;
+        self.clear_activity();
         self.state = AppLockState::Locked;
         Effect::changed(true)
             .with_side(SideEffect::ClearNotifications)
@@ -229,6 +232,7 @@ impl AppLockUi {
         self.error = None;
         self.forgot_confirm = ConfirmPhase::Closed;
         self.setup.step(AppLockSetupEvent::Close);
+        self.clear_activity();
         self.state = AppLockState::Disabled;
         changed
     }
@@ -237,7 +241,7 @@ impl AppLockUi {
         match event {
             AppLockEvent::SettingsLoaded { has_password } => {
                 if self.last_activity_at.is_none() {
-                    self.last_activity_at = Some(Instant::now());
+                    self.record_activity();
                 }
                 let cleared_error = self.settings_error.take().is_some();
                 let cleared_backup = self.startup_backup.take().is_some();
@@ -278,7 +282,7 @@ impl AppLockUi {
             }
             AppLockEvent::Activity => {
                 if matches!(self.state, AppLockState::Unlocked) {
-                    self.last_activity_at = Some(Instant::now());
+                    self.record_activity();
                 }
                 Effect::none()
             }
@@ -286,12 +290,13 @@ impl AppLockUi {
                 timeout_secs,
                 has_password,
             } => {
+                let now = crate::ui::format::now_ts();
                 if has_password
                     && matches!(self.state, AppLockState::Unlocked)
                     && timeout_secs > 0
                     && self
-                        .last_activity_at
-                        .is_some_and(|at| at.elapsed().as_secs() >= u64::from(timeout_secs))
+                        .idle_elapsed_secs(now)
+                        .is_some_and(|elapsed| elapsed >= u64::from(timeout_secs))
                 {
                     self.lock()
                 } else {
@@ -335,7 +340,7 @@ impl AppLockUi {
                     clear_secret_text(&mut self.input);
                     self.error = None;
                     self.forgot_confirm = ConfirmPhase::Closed;
-                    self.last_activity_at = Some(Instant::now());
+                    self.record_activity();
                     self.state = AppLockState::Unlocked;
                 } else {
                     clear_secret_text(&mut self.input);
@@ -373,7 +378,7 @@ impl AppLockUi {
                     self.error = None;
                     self.forgot_confirm = ConfirmPhase::Closed;
                     self.setup.step(AppLockSetupEvent::Close);
-                    self.last_activity_at = None;
+                    self.clear_activity();
                     self.state = next_state;
                     Effect::changed(true)
                         .with_side(SideEffect::ClearNotifications)
@@ -446,6 +451,7 @@ impl AppUiState {
         let was_locked = self.app_lock.is_locked();
         let was_state = self.app_lock.state;
         let unlocked_ok = matches!(event, AppLockEvent::UnlockFinished { ok: true });
+        let settings_loaded = matches!(event, AppLockEvent::SettingsLoaded { .. });
         let settings_disabled = matches!(
             event,
             AppLockEvent::SettingsLoaded {
@@ -454,6 +460,11 @@ impl AppUiState {
         );
         let effect = self.app_lock.step(event);
         let mut changed = self.apply_effect(effect);
+        if settings_loaded {
+            let now = crate::ui::format::now_ts();
+            changed |= self.clamp_persisted_app_lockout(now);
+            changed |= self.clamp_persisted_chat_lockout(now);
+        }
         let now_locked = self.app_lock.is_locked();
         if !matches!(
             was_state,
@@ -504,9 +515,11 @@ impl AppUiState {
     }
 
     pub fn app_lock_submit(&mut self) {
+        let now = crate::ui::format::now_ts();
+        self.clamp_persisted_app_lockout(now);
         let event = AppLockEvent::Submit {
             hash: self.settings.app_lock_hash.clone(),
-            now: crate::ui::format::now_ts(),
+            now,
             lockout_until: self.settings.app_lock_lockout_until,
         };
         self.app_lock_step(event);
@@ -514,7 +527,7 @@ impl AppUiState {
 
     pub fn app_lock_note_activity(&mut self) {
         if self.app_lock.state.is_unlocked() && self.app_lock_configured() {
-            self.app_lock.last_activity_at = Some(Instant::now());
+            self.app_lock.record_activity();
         }
     }
 
@@ -541,6 +554,7 @@ impl AppUiState {
 
     pub fn app_lock_setup_submit(&mut self) {
         let now = crate::ui::format::now_ts();
+        self.clamp_persisted_app_lockout(now);
         let remaining = app_lock_lockout_remaining(self.settings.app_lock_lockout_until, now);
         if remaining > 0
             && matches!(
@@ -553,27 +567,6 @@ impl AppUiState {
         }
         let current_hash = self.settings.app_lock_hash.clone();
         self.app_lock_setup_step(AppLockSetupEvent::Submit { current_hash });
-    }
-
-    fn reset_app_lock_failures(&mut self) {
-        if self.settings.app_lock_failed_attempts != 0
-            || self.settings.app_lock_lockout_until != 0
-        {
-            self.settings.app_lock_failed_attempts = 0;
-            self.settings.app_lock_lockout_until = 0;
-            let settings = self.settings.clone();
-            self.dispatch(UiCommand::UpdateSettings(settings));
-        }
-    }
-
-    fn record_app_lock_failure(&mut self, now: i64) -> i64 {
-        let (attempts, until) =
-            app_lock_record_failure(self.settings.app_lock_failed_attempts, now);
-        self.settings.app_lock_failed_attempts = attempts;
-        self.settings.app_lock_lockout_until = until;
-        let settings = self.settings.clone();
-        self.dispatch(UiCommand::UpdateSettings(settings));
-        app_lock_lockout_remaining(until, now)
     }
 
     pub fn prepare_logout(&mut self) {
@@ -713,34 +706,49 @@ impl AppUiState {
     pub fn app_lock_poll(&mut self, t: f64, tx: &mut Tx) -> bool {
         let mut changed = self.app_lock_drain_crypto();
         let now = crate::ui::format::now_ts();
+        changed |= self.clamp_persisted_app_lockout(now);
         if self.app_lock.state.is_unlocked() && self.app_lock_configured() {
-            if let Some(scroll_at) = crate::ui::widgets::scroll_activity_at()
-                && self
-                    .app_lock
-                    .last_activity_at
-                    .is_none_or(|prev| scroll_at > prev)
-            {
-                self.app_lock.last_activity_at = Some(scroll_at);
-            }
-            let call_visible = self.runtime.window.is_focused()
-                && self.runtime.window.is_visible()
-                && self.calls.active.call().is_some();
-            let media_playing = self.runtime.window.is_focused()
-                && self.runtime.window.is_visible()
-                && ((self.audio.playing_target().is_some() && !self.audio.is_paused())
-                    || self.media.video_playback.is_playing());
-            let recording_active = self.audio.recording.is_active();
-            if call_visible || media_playing || recording_active {
-                self.app_lock.last_activity_at = Some(Instant::now());
-            }
             let timeout_secs = self.settings.app_lock_timeout.secs();
+            let timeout = u64::from(timeout_secs);
+            if self.app_lock.last_activity_at.is_none() {
+                self.app_lock.record_activity();
+            } else if self.app_lock.last_activity_wall.is_none() {
+                self.app_lock.last_activity_wall = Some(now);
+            }
+            let prior_mono = self
+                .app_lock
+                .last_activity_at
+                .map_or(0, |at| at.elapsed().as_secs());
+            let prior_wall = self
+                .app_lock
+                .last_activity_wall
+                .map_or(0, |prev| now.saturating_sub(prev).max(0) as u64);
+            let suspended_past_timeout = timeout_secs > 0
+                && prior_wall >= timeout
+                && prior_wall > prior_mono.saturating_add(5);
+            if !suspended_past_timeout {
+                if let Some(scroll_at) = crate::ui::widgets::scroll_activity_at()
+                    && self
+                        .app_lock
+                        .last_activity_at
+                        .is_none_or(|prev| scroll_at > prev)
+                {
+                    self.app_lock.record_activity();
+                }
+                let call_visible = self.runtime.window.is_focused()
+                    && self.runtime.window.is_visible()
+                    && self.calls.active.call().is_some();
+                let media_playing = self.runtime.window.is_focused()
+                    && self.runtime.window.is_visible()
+                    && ((self.audio.playing_target().is_some() && !self.audio.is_paused())
+                        || self.media.video_playback.is_playing());
+                let recording_active = self.audio.recording.is_active();
+                if call_visible || media_playing || recording_active {
+                    self.app_lock.record_activity();
+                }
+            }
             if timeout_secs > 0 {
-                let last = *self
-                    .app_lock
-                    .last_activity_at
-                    .get_or_insert_with(Instant::now);
-                let elapsed = last.elapsed().as_secs();
-                let timeout = u64::from(timeout_secs);
+                let elapsed = self.app_lock.idle_elapsed_secs(now).unwrap_or(0);
                 if elapsed >= timeout {
                     self.save_draft_before_lock();
                     changed |= self.app_lock_step(AppLockEvent::AutoLock {

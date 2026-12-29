@@ -20,6 +20,9 @@ fn open_avatar_picker(tx: &mut Tx) {
         FileDialogOptions::new().filter("Images", &["jpg", "jpeg", "png", "webp", "gif"]);
     options.title = "Choose profile photo".into();
     tx.open_file(options, |s: &mut AppUiState, result, _tx| {
+        if s.is_app_lock_locked() {
+            return;
+        }
         if let Ok(Some(path)) = result {
             s.submit_own_profile_picture(path);
         }

@@ -59,6 +59,9 @@ pub(super) fn open_create_avatar_picker(tx: &mut Tx) {
         FileDialogOptions::new().filter("Images", &["jpg", "jpeg", "png", "webp", "gif"]);
     options.title = "Choose group photo".into();
     tx.open_file(options, |s: &mut AppUiState, result, _tx| {
+        if s.is_app_lock_locked() {
+            return;
+        }
         if let Ok(Some(path)) = result
             && let Some(dialog) = s.groups.create_group_dialog.as_mut()
         {
@@ -72,6 +75,9 @@ pub(super) fn open_group_avatar_picker(tx: &mut Tx, chat: ChatId) {
         FileDialogOptions::new().filter("Images", &["jpg", "jpeg", "png", "webp", "gif"]);
     options.title = "Choose group photo".into();
     tx.open_file(options, move |s: &mut AppUiState, result, _tx| {
+        if s.is_app_lock_locked() || s.is_chat_locked_hidden(&chat) {
+            return;
+        }
         if let Ok(Some(path)) = result {
             s.dispatch(UiCommand::SetGroupAvatar {
                 chat: chat.clone(),

@@ -424,12 +424,22 @@ pub fn recent_gif_paths(s: &AppUiState) -> Vec<PathBuf> {
     paths
 }
 
-pub(super) fn open_gif_dialog(_s: &AppUiState, tx: &mut Tx) {
+pub(super) fn open_gif_dialog(s: &AppUiState, tx: &mut Tx) {
+    let Some(chat) = s.chat.active_chat.id_cloned() else {
+        return;
+    };
     let mut options = FileDialogOptions::new()
         .filter("GIFs", &["gif", "mp4"])
         .filter("All files", &["*"]);
     options.title = "Attach GIF".into();
-    tx.open_file(options, |s: &mut AppUiState, result, _tx| {
+    tx.open_file(options, move |s: &mut AppUiState, result, _tx| {
+        if s.is_app_lock_locked()
+            || s.chat.active_chat.id() != Some(&chat)
+            || s.is_chat_locked_hidden(&chat)
+            || !s.active_chat_accessible()
+        {
+            return;
+        }
         if let Ok(Some(path)) = result
             && stage_gif_attachment(s, path, false)
         {
@@ -439,12 +449,22 @@ pub(super) fn open_gif_dialog(_s: &AppUiState, tx: &mut Tx) {
     });
 }
 
-pub(super) fn open_video_note_dialog(_s: &AppUiState, tx: &mut Tx) {
+pub(super) fn open_video_note_dialog(s: &AppUiState, tx: &mut Tx) {
+    let Some(chat) = s.chat.active_chat.id_cloned() else {
+        return;
+    };
     let mut options = FileDialogOptions::new()
         .filter("Videos", &["mp4", "mov", "mkv", "webm"])
         .filter("All files", &["*"]);
     options.title = "Choose a video for a video note".into();
-    tx.open_file(options, |s: &mut AppUiState, result, _tx| {
+    tx.open_file(options, move |s: &mut AppUiState, result, _tx| {
+        if s.is_app_lock_locked()
+            || s.chat.active_chat.id() != Some(&chat)
+            || s.is_chat_locked_hidden(&chat)
+            || !s.active_chat_accessible()
+        {
+            return;
+        }
         if let Ok(Some(path)) = result {
             if infer_media_kind(&path) != OutgoingMediaKind::Video {
                 s.push_toast("Video notes need a video file", true);
@@ -463,6 +483,9 @@ pub(super) fn open_sticker_dialog(_s: &AppUiState, tx: &mut Tx) {
     let mut options = FileDialogOptions::new().filter("WebP stickers", &["webp"]);
     options.title = "Import sticker".into();
     tx.open_file(options, |s: &mut AppUiState, result, _tx| {
+        if s.is_app_lock_locked() {
+            return;
+        }
         if let Ok(Some(path)) = result {
             s.dispatch(UiCommand::ImportSticker { path });
         }

@@ -66,6 +66,7 @@ impl DesktopRuntime {
             }
             if self.playback.is_ended() {
                 if s.autoplay_next_voice(&chat, &id) {
+                    s.finish_view_once_media(&chat, &id);
                     self.playback.stop();
                     self.playing = None;
                     self.audio_paused = false;

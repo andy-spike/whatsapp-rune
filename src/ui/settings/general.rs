@@ -438,6 +438,7 @@ fn logout_row(t: &WhatsAppTheme) -> El {
 
 fn logout(s: &mut AppUiState) {
     close(s);
+    s.app_lock_step(crate::ui::state::AppLockEvent::StartLogout);
     s.prepare_logout();
     s.dispatch(UiCommand::Logout);
 }

@@ -153,10 +153,14 @@ pub enum AppLockEvent {
     },
     RequestForgot,
     CancelForgot,
+    StartLogout,
     LoggedOut {
         has_password: bool,
     },
-    LogoutFailed(String),
+    LogoutFailed {
+        message: String,
+        has_password: bool,
+    },
     SettingsLoadFailed {
         message: String,
     },
@@ -351,6 +355,24 @@ impl AppLockUi {
                     Effect::none()
                 }
             }
+            AppLockEvent::StartLogout => {
+                if matches!(
+                    self.state,
+                    AppLockState::Disabled | AppLockState::Unlocked | AppLockState::Locked
+                ) {
+                    clear_secret_text(&mut self.input);
+                    self.error = None;
+                    self.forgot_confirm = ConfirmPhase::Closed;
+                    self.setup.step(AppLockSetupEvent::Close);
+                    self.last_activity_at = None;
+                    self.state = AppLockState::LoggingOut;
+                    Effect::changed(true)
+                        .with_side(SideEffect::ClearNotifications)
+                        .command(UiCommand::SetOnline(false))
+                } else {
+                    Effect::none()
+                }
+            }
             AppLockEvent::LoggedOut { has_password } => {
                 if has_password {
                     let changed = self.state != AppLockState::Locked;
@@ -361,13 +383,22 @@ impl AppLockUi {
                     Effect::changed(self.disable())
                 }
             }
-            AppLockEvent::LogoutFailed(message) => {
+            AppLockEvent::LogoutFailed {
+                message,
+                has_password,
+            } => {
                 if matches!(self.state, AppLockState::LoggingOut) {
                     clear_secret_text(&mut self.input);
                     self.forgot_confirm = ConfirmPhase::Closed;
-                    self.error = Some(message);
-                    self.state = AppLockState::Locked;
-                    Effect::changed(true)
+                    if has_password {
+                        self.error = Some(message);
+                        self.state = AppLockState::Locked;
+                        Effect::changed(true)
+                    } else {
+                        self.error = None;
+                        self.state = AppLockState::Disabled;
+                        Effect::changed(true).toast(message, true)
+                    }
                 } else {
                     Effect::changed(true).toast(message, true)
                 }
@@ -402,11 +433,16 @@ impl AppUiState {
         let effect = self.app_lock.step(event);
         let mut changed = self.apply_effect(effect);
         let now_locked = self.app_lock.is_locked();
-        if !matches!(was_state, AppLockState::Locked | AppLockState::Unlocking)
-            && self.app_lock.state == AppLockState::Locked
-        {
+        if !matches!(
+            was_state,
+            AppLockState::Locked | AppLockState::Unlocking | AppLockState::LoggingOut
+        ) && matches!(
+            self.app_lock.state,
+            AppLockState::Locked | AppLockState::LoggingOut
+        ) {
             changed |= self.cancel_voice_recording(false);
             self.stop_audio_playback();
+            self.close_lightbox();
             self.close_video_lightbox();
             self.lock_chat_access();
         }
@@ -529,11 +565,7 @@ impl AppUiState {
         if !matches!(self.app_lock.state, AppLockState::Locked) {
             return;
         }
-        self.app_lock_setup_close();
-        clear_secret_text(&mut self.app_lock.input);
-        self.app_lock.error = None;
-        self.app_lock.forgot_confirm = ConfirmPhase::Closed;
-        self.app_lock.state = AppLockState::LoggingOut;
+        self.app_lock_step(AppLockEvent::StartLogout);
         self.prepare_logout();
         self.dispatch(UiCommand::Logout);
     }

@@ -31,7 +31,7 @@ pub fn set_locked(s: &mut AppUiState, chat: &ChatId, locked: bool) {
 }
 
 pub fn message_text(msg: &MessageItem) -> Option<String> {
-    if msg.deleted {
+    if msg.deleted || msg.view_once {
         return None;
     }
     match &msg.kind {

@@ -190,6 +190,7 @@ pub(crate) fn previewable_avatar(
                 caption: None,
                 natural: Some([640, 640]),
                 preview: None,
+                view_once: false,
             });
         })
 }

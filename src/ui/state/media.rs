@@ -18,6 +18,7 @@ pub struct LightboxState {
     pub caption: Option<String>,
     pub natural: Option<[u32; 2]>,
     pub preview: Option<LightboxPreview>,
+    pub view_once: bool,
 }
 
 impl LightboxState {
@@ -47,6 +48,7 @@ impl LightboxState {
             caption,
             natural,
             preview: None,
+            view_once: msg.view_once,
         }
     }
 }
@@ -389,12 +391,38 @@ impl AppUiState {
         true
     }
 
+    fn finish_lightbox_view_once(&mut self, chat: &ChatId, message_id: &MessageId) {
+        let present = self
+            .chat
+            .messages
+            .get(chat)
+            .is_some_and(|list| list.iter().any(|m| &m.id == message_id));
+        if present {
+            self.finish_view_once_media(chat, message_id);
+        } else if self.runtime.bridge.is_some() {
+            self.media.inline_gif_cache.remove_message(chat, message_id);
+            self.media
+                .inline_gif_attempted
+                .retain(|(c, m, _)| !(c == chat && m == message_id));
+            self.dispatch(UiCommand::FinishViewOnceMedia {
+                chat: chat.clone(),
+                message_id: message_id.clone(),
+            });
+        }
+    }
+
     pub fn open_lightbox(&mut self, state: LightboxState) {
         let previous = self.media.lightbox.state().cloned();
         if let Some(previous) = previous
             && let Some(id) = previous.message_id.as_ref()
         {
-            self.finish_view_once_media(&previous.chat_id, id);
+            if previous.view_once {
+                if previous.chat_id != state.chat_id || previous.message_id != state.message_id {
+                    self.finish_lightbox_view_once(&previous.chat_id, id);
+                }
+            } else {
+                self.finish_view_once_media(&previous.chat_id, id);
+            }
         }
         let effect = self.media.lightbox.step(LightboxEvent::Open(state));
         self.apply_effect(effect);
@@ -405,7 +433,11 @@ impl AppUiState {
         if let Some(previous) = previous
             && let Some(id) = previous.message_id.as_ref()
         {
-            self.finish_view_once_media(&previous.chat_id, id);
+            if previous.view_once {
+                self.finish_lightbox_view_once(&previous.chat_id, id);
+            } else {
+                self.finish_view_once_media(&previous.chat_id, id);
+            }
         }
         let effect = self.media.lightbox.step(LightboxEvent::Close);
         self.apply_effect(effect);

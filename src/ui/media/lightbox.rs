@@ -213,61 +213,8 @@ fn lightbox_footer(
     path: &Path,
     copy_image: Option<Image>,
     position: Option<(usize, usize)>,
+    view_once: bool,
 ) -> El {
-    let open_path = path.to_path_buf();
-    let copy_button = Button::new("Copy image")
-        .variant(ButtonVariant::Ghost)
-        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
-            let Some(image) = copy_image.clone() else {
-                s.push_toast("This photo isn't ready to copy yet", true);
-                return;
-            };
-            tx.copy_image_then(&image, |s: &mut AppUiState, result, _tx| match result {
-                Ok(()) => s.push_toast("Image copied", false),
-                Err(error) => s.push_toast(format!("Couldn't copy image: {error}"), true),
-            });
-        })
-        .build(&t.kit);
-    let save_source = path.to_path_buf();
-    let save_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "photo".to_owned());
-    let save_button = Button::new("Save as…")
-        .variant(ButtonVariant::Ghost)
-        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
-            let source = save_source.clone();
-            let options = FileDialogOptions {
-                title: "Save image".into(),
-                directory: s.settings.download_dir.clone(),
-                file_name: Some(save_name.clone()),
-                ..FileDialogOptions::default()
-            }
-            .filter("Images", &["png", "jpg", "jpeg", "webp", "gif"]);
-            tx.save_file(
-                options,
-                move |s: &mut AppUiState, result, _tx| match result {
-                    Ok(Some(dest)) => {
-                        if dest == source {
-                            s.push_toast("Choose a different file name or folder", true);
-                            return;
-                        }
-                        s.push_toast("Saving image…", false);
-                        spawn_media_copy(source, dest);
-                    }
-                    Ok(None) => {}
-                    Err(error) => s.push_toast(format!("Couldn't save image: {error}"), true),
-                },
-            );
-        })
-        .build(&t.kit);
-    let open_button = Button::new("Open in app")
-        .variant(ButtonVariant::Ghost)
-        .icon(&OPEN_EXTERNAL_ICON)
-        .on_press(move |s: &mut AppUiState| open_external(s, &open_path))
-        .build(&t.kit);
-
     let mut footer = row().key("lightbox-footer").w_full().center_y().gap(6.0);
     if let Some((index, total)) = position.filter(|(_, total)| *total > 1) {
         footer = footer
@@ -306,11 +253,66 @@ fn lightbox_footer(
     } else {
         footer = footer.child(el().grow(1.0));
     }
-    footer
-        .child(el().key(LIGHTBOX_COPY_KEY).child(copy_button))
-        .child(el().key(LIGHTBOX_SAVE_KEY).child(save_button))
-        .child(el().key(LIGHTBOX_OPEN_KEY).child(open_button))
-        .on_key_preview(lightbox_key_nav)
+    if !view_once {
+        let open_path = path.to_path_buf();
+        let copy_button = Button::new("Copy image")
+            .variant(ButtonVariant::Ghost)
+            .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+                let Some(image) = copy_image.clone() else {
+                    s.push_toast("This photo isn't ready to copy yet", true);
+                    return;
+                };
+                tx.copy_image_then(&image, |s: &mut AppUiState, result, _tx| match result {
+                    Ok(()) => s.push_toast("Image copied", false),
+                    Err(error) => s.push_toast(format!("Couldn't copy image: {error}"), true),
+                });
+            })
+            .build(&t.kit);
+        let save_source = path.to_path_buf();
+        let save_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "photo".to_owned());
+        let save_button = Button::new("Save as…")
+            .variant(ButtonVariant::Ghost)
+            .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+                let source = save_source.clone();
+                let options = FileDialogOptions {
+                    title: "Save image".into(),
+                    directory: s.settings.download_dir.clone(),
+                    file_name: Some(save_name.clone()),
+                    ..FileDialogOptions::default()
+                }
+                .filter("Images", &["png", "jpg", "jpeg", "webp", "gif"]);
+                tx.save_file(
+                    options,
+                    move |s: &mut AppUiState, result, _tx| match result {
+                        Ok(Some(dest)) => {
+                            if dest == source {
+                                s.push_toast("Choose a different file name or folder", true);
+                                return;
+                            }
+                            s.push_toast("Saving image…", false);
+                            spawn_media_copy(source, dest);
+                        }
+                        Ok(None) => {}
+                        Err(error) => s.push_toast(format!("Couldn't save image: {error}"), true),
+                    },
+                );
+            })
+            .build(&t.kit);
+        let open_button = Button::new("Open in app")
+            .variant(ButtonVariant::Ghost)
+            .icon(&OPEN_EXTERNAL_ICON)
+            .on_press(move |s: &mut AppUiState| open_external(s, &open_path))
+            .build(&t.kit);
+        footer = footer
+            .child(el().key(LIGHTBOX_COPY_KEY).child(copy_button))
+            .child(el().key(LIGHTBOX_SAVE_KEY).child(save_button))
+            .child(el().key(LIGHTBOX_OPEN_KEY).child(open_button));
+    }
+    footer.on_key_preview(lightbox_key_nav)
 }
 
 pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], layer: &mut Vec<El>) {
@@ -351,9 +353,13 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], lay
         (None, _) => [640.0, 480.0],
     };
     let size = lightbox_stage_size(natural, window, caption);
-    let copy_image = match &image {
-        LightboxImage::Ready(image) | LightboxImage::Placeholder(image) => Some(image.clone()),
-        LightboxImage::Loading | LightboxImage::Failed => None,
+    let copy_image = if lb.view_once {
+        None
+    } else {
+        match &image {
+            LightboxImage::Ready(image) | LightboxImage::Placeholder(image) => Some(image.clone()),
+            LightboxImage::Loading | LightboxImage::Failed => None,
+        }
     };
     let position = lightbox_gallery_position(s, lb);
     let body = match image {
@@ -385,7 +391,13 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], lay
                 .on_key_preview(lightbox_key_nav)
                 .child(body),
         )
-        .footer(lightbox_footer(t, shown_path, copy_image, position))
+        .footer(lightbox_footer(
+            t,
+            shown_path,
+            copy_image,
+            position,
+            lb.view_once,
+        ))
         .on_close(close_lightbox);
     if let Some(caption) = caption {
         dialog = dialog.child(lightbox_caption_section(t, caption, size[0]));

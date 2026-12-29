@@ -203,6 +203,10 @@ impl AppUiState {
         });
     }
 
+    pub(crate) fn is_chat_locked_hidden(&self, chat: &ChatId) -> bool {
+        self.chat_by_id(chat).is_some_and(|c| c.locked) && !self.locked_chats_accessible()
+    }
+
     pub(crate) fn on_messages_loaded(
         &mut self,
         chat: ChatId,
@@ -210,6 +214,9 @@ impl AppUiState {
         messages: Vec<MessageItem>,
         has_more: bool,
     ) -> bool {
+        if self.is_chat_locked_hidden(&chat) {
+            return false;
+        }
         let visible = self.chat.active_chat.id() == Some(&chat);
         self.note_own_from_messages(&messages);
         self.chat.loading_older.remove(&chat);

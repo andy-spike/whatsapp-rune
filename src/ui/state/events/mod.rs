@@ -6,6 +6,9 @@ mod calls;
 impl AppUiState {
     pub fn apply_event(&mut self, event: BackendEvent) -> bool {
         let pending_changed = self.resolve_pending_action(&event);
+        if matches!(&event, BackendEvent::StorageChatFilesLoaded(files) if self.is_chat_locked_hidden(&files.chat_id)) {
+            return pending_changed;
+        }
         let event = match super::media_ops::route_media_event(self, event) {
             Ok(event) => event,
             Err(changed) => return changed || pending_changed,
@@ -69,9 +72,9 @@ impl AppUiState {
                 }
                 changed || cleared_incoming || locked
             }
-            BackendEvent::LogoutFailed { message } => {
-                self.app_lock_step(AppLockEvent::LogoutFailed(message))
-            }
+            BackendEvent::LogoutFailed { message } => self.app_lock_step(
+                AppLockEvent::LogoutFailed { message, has_password: self.app_lock_configured() },
+            ),
             BackendEvent::ChatsLoaded { filter, chats } => {
                 if filter == ChatFilter::All || self.chat_list.chats.is_empty() {
                     let archived_keep: Vec<ChatSummary> = {
@@ -335,6 +338,9 @@ impl AppUiState {
                 self.on_search_results(request_id, hits)
             }
             BackendEvent::ChatGalleryLoaded { chat, messages } => {
+                if self.is_chat_locked_hidden(&chat) {
+                    return pending_changed;
+                }
                 let mut changed = self
                     .media
                     .gallery_cache
@@ -348,7 +354,6 @@ impl AppUiState {
                 changed |= self.apply_effect(fx);
                 changed
             }
-
             BackendEvent::CommonGroupsLoaded { user, groups } => {
                 let changed = self.contacts.common_groups.get(&user) != Some(&groups);
                 self.contacts.common_groups.insert(user, groups);

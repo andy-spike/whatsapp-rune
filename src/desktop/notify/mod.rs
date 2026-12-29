@@ -139,6 +139,8 @@ impl DesktopNotifier {
         }
         let id = if locked {
             format!("app-lock/{}", payload.message_id)
+        } else if payload.private {
+            format!("private/{}", payload.message_id)
         } else {
             format!("{}/{}", payload.chat_id, payload.message_id)
         };
@@ -171,7 +173,7 @@ impl DesktopNotifier {
                     .info(CALL_KEY, call_id)
                     .action(ANSWER_ACTION, "Answer")
                     .action(DECLINE_ACTION, "Decline");
-            } else {
+            } else if !payload.private {
                 notification = notification.info(CHAT_KEY, payload.chat_id.as_str());
             }
             if let Some(avatar) = avatar {
@@ -204,7 +206,7 @@ impl DesktopNotifier {
             {
                 notification = notification.info(CALL_KEY, call_id);
             }
-        } else {
+        } else if !payload.private {
             notification = notification.info(CHAT_KEY, payload.chat_id.as_str());
         }
         if let Some(avatar) = avatar {

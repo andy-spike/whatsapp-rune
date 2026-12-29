@@ -563,6 +563,12 @@ impl AppUiState {
 
     pub fn start_playback(&mut self, target: (ChatId, MessageId)) {
         let (chat, id) = (target.0.clone(), target.1.clone());
+        if self
+            .message(&chat, &id)
+            .is_some_and(|m| m.view_once && !m.view_once_opened)
+        {
+            return;
+        }
         if let Some((prev_chat, prev_id)) = self.audio.playing_target().cloned()
             && (&prev_chat, &prev_id) != (&chat, &id)
         {
@@ -635,7 +641,9 @@ impl AppUiState {
         let Some(current_msg) = messages.get(index) else {
             return false;
         };
-        if current_msg.deleted || !matches!(current_msg.kind, MessageKind::Audio { ptt: true, .. })
+        if current_msg.deleted
+            || current_msg.view_once
+            || !matches!(current_msg.kind, MessageKind::Audio { ptt: true, .. })
         {
             return false;
         }
@@ -643,6 +651,7 @@ impl AppUiState {
             return false;
         };
         if next.deleted
+            || next.view_once
             || next.sender_id != current_msg.sender_id
             || next.outgoing != current_msg.outgoing
         {
@@ -677,6 +686,12 @@ impl AppUiState {
     }
 
     pub fn download_and_play(&mut self, chat: ChatId, message_id: MessageId) {
+        if self
+            .message(&chat, &message_id)
+            .is_some_and(|m| m.view_once && !m.view_once_opened)
+        {
+            return;
+        }
         self.audio_step(AudioEvent::SetPendingPlayback {
             chat: chat.clone(),
             message_id: message_id.clone(),

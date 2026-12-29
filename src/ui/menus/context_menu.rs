@@ -305,13 +305,15 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
             .icon(&glyphs::CHECK_SMALL),
         ));
 
-        let (c, i) = (chat.clone(), id.clone());
-        items.push(Some(
-            menu_action("Labels…", "ctx-message-labels", move |s| {
-                crate::ui::labels::open_message_labels(s, c.clone(), i.clone());
-            })
-            .icon(&LABELS),
-        ));
+        if !m.view_once {
+            let (c, i) = (chat.clone(), id.clone());
+            items.push(Some(
+                menu_action("Labels…", "ctx-message-labels", move |s| {
+                    crate::ui::labels::open_message_labels(s, c.clone(), i.clone());
+                })
+                .icon(&LABELS),
+            ));
+        }
     }
 
     if let Some(body) = body.clone() {
@@ -336,24 +338,23 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
                 })
                 .icon(&FORWARD_ICON),
             ));
+            let starred = m.starred;
+            let (c, i) = (chat.clone(), id.clone());
+            items.push(Some(
+                menu_action(
+                    if starred { "Unstar" } else { "Star" },
+                    "ctx-star",
+                    move |s| {
+                        s.set_message_starred(&c, &i, !starred);
+                    },
+                )
+                .icon(if starred {
+                    &glyphs::STAR_FILLED
+                } else {
+                    &glyphs::STAR
+                }),
+            ));
         }
-
-        let starred = m.starred;
-        let (c, i) = (chat.clone(), id.clone());
-        items.push(Some(
-            menu_action(
-                if starred { "Unstar" } else { "Star" },
-                "ctx-star",
-                move |s| {
-                    s.set_message_starred(&c, &i, !starred);
-                },
-            )
-            .icon(if starred {
-                &glyphs::STAR_FILLED
-            } else {
-                &glyphs::STAR
-            }),
-        ));
 
         let pinned_here = s.chat_by_id(chat).is_some_and(|summary| {
             summary

@@ -122,6 +122,11 @@ pub fn lock_screen_view(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .child(card);
     }
     if matches!(s.app_lock.state, AppLockState::LoggingOut) {
+        let title = if s.app_lock_configured() {
+            "App locked"
+        } else {
+            "WhatsApp"
+        };
         return col()
             .key("app-lock-root")
             .w_full()
@@ -142,7 +147,7 @@ pub fn lock_screen_view(s: &AppUiState, t: &WhatsAppTheme) -> El {
                     .items_center()
                     .child(icon(&glyphs::LOCK, 30.0).color(t.accent))
                     .child(
-                        text("App locked")
+                        text(title)
                             .key("app-lock-title")
                             .font(typo::TITLE)
                             .color(t.text),

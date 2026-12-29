@@ -44,7 +44,7 @@ impl LocalCapture {
     }
 }
 
-fn spawn_au_bridge(
+pub(super) fn spawn_au_bridge(
     queue: AuQueue<Vec<u8>>,
     dest: Sender<Vec<u8>>,
 ) -> Option<JoinHandle<()>> {
@@ -52,8 +52,10 @@ fn spawn_au_bridge(
         .name("voip-video-au-out".into())
         .spawn(move || {
             while let Some(au) = queue.pop_blocking() {
-                if dest.send_blocking(au).is_err() {
-                    break;
+                match dest.try_send(au) {
+                    Ok(()) => {}
+                    Err(whatsapp_rust::async_channel::TrySendError::Full(_)) => {}
+                    Err(whatsapp_rust::async_channel::TrySendError::Closed(_)) => break,
                 }
             }
         })

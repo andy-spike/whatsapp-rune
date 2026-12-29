@@ -685,7 +685,11 @@ fn camera_device_check_accepts_char_devices_and_rejects_regular_files() {
     let regular = dir.join("video0");
     std::fs::write(&regular, b"x").expect("temp regular file");
     assert!(devices::is_camera_device_node(std::path::Path::new("/dev/null")));
-    assert!(camera_path_exists("/dev/null"));
+    assert!(!camera_path_exists("/dev/null"));
+    assert!(!camera_path_exists("/dev/../dev/video0"));
+    assert!(!camera_path_exists("/tmp/video0"));
+    assert!(!camera_path_exists("/dev/video"));
+    assert!(!camera_path_exists("/dev/videoX"));
     assert!(!devices::is_camera_device_node(&regular));
     assert!(!camera_path_exists(regular.to_str().unwrap()));
     assert!(scan_camera_nodes(&dir).is_empty());
@@ -694,5 +698,89 @@ fn camera_device_check_accepts_char_devices_and_rejects_regular_files() {
     assert!(devices::is_camera_device_node(&link));
     assert!(!camera_path_exists(link.to_str().unwrap()));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn au_bridge_drops_when_full_and_exits_promptly_on_close() {
+    let (out_tx, out_rx) = async_channel::bounded::<Vec<u8>>(4);
+    for index in 0..4u8 {
+        out_tx.try_send(vec![index]).expect("fill channel");
+    }
+    let outbound = AuQueue::new(32, None);
+    let bridge = local::spawn_au_bridge(outbound.clone(), out_tx).expect("au bridge");
+    for index in 0..25u8 {
+        outbound.push(vec![100 + index], index == 0);
+    }
+    outbound.close();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = bridge.join();
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("au bridge must exit without deadlocking");
+    assert_eq!(out_rx.len(), 4);
+}
+
+#[test]
+fn ffmpeg_video_io_stop_closes_source_and_finishes_with_full_channel() {
+    let _video_test_lock = VIDEO_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let io = local::FfmpegVideoIo::test_io();
+    let source = io.source();
+    let rx = source.frames();
+    let dest = io.outbound_sender().expect("outbound sender");
+    for index in 0..4u8 {
+        dest.try_send(vec![index]).expect("fill channel");
+    }
+    let outbound = AuQueue::new(32, None);
+    let preview_feed = AuQueue::new(4, None);
+    let bridge = local::spawn_au_bridge(outbound.clone(), dest).expect("au bridge");
+    for index in 0..25u8 {
+        outbound.push(vec![200 + index], index == 0);
+    }
+    if ffmpeg_has_encoder("libx264") {
+        let encoder = EncoderSession::spawn(
+            EncoderSource::Lavfi {
+                filter: "testsrc=size=64x64:rate=15".to_string(),
+                frames: None,
+            },
+            outbound.clone(),
+            preview_feed.clone(),
+            None,
+        )
+        .expect("test camera encoder");
+        let preview = DecoderSession::spawn_preview(
+            PREVIEW_VIDEO_WIDTH,
+            PREVIEW_VIDEO_HEIGHT,
+            io.local_slot.clone(),
+            preview_feed,
+        )
+        .expect("test camera preview");
+        *io.local.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(local::LocalCapture::Camera {
+                encoder,
+                preview,
+                bridge: Some(bridge),
+            });
+    } else {
+        outbound.close();
+        let _ = bridge.join();
+    }
+    let io = Arc::new(io);
+    let stopper = io.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        stopper.stop();
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("io stop must not deadlock on full outbound channel");
+    assert!(rx.is_closed());
+    assert!(io.outbound_sender().is_err());
+    assert_eq!(rx.len(), 4);
 }
 

@@ -533,6 +533,24 @@ async fn accept_call_video_locked(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartVideoKind {
+    AlreadyUpgrading,
+    StartCall,
+    ResumeCall,
+    AlreadyActive,
+}
+
+pub(super) fn start_video_completion_event(is_group: bool, kind: StartVideoKind) -> VideoEvent {
+    match kind {
+        StartVideoKind::AlreadyUpgrading => VideoEvent::LocalStartRequested,
+        StartVideoKind::StartCall if is_group => VideoEvent::LocalStarted,
+        StartVideoKind::StartCall => VideoEvent::LocalStartRequested,
+        StartVideoKind::ResumeCall => VideoEvent::LocalResumed,
+        StartVideoKind::AlreadyActive => VideoEvent::LocalStarted,
+    }
+}
+
 async fn start_call_video_task(
     core: &Arc<Core>,
     inner: &Arc<Mutex<VoipInner>>,
@@ -549,7 +567,7 @@ async fn start_call_video_task(
         (active.seq, active.video.lock.clone())
     };
     let _action_guard = action_lock.lock().await;
-    let (handle, existing_io, state, failures) = {
+    let (handle, existing_io, state, failures, is_group) = {
         let guard = lock_voip(inner);
         let CallSlot::Active(active) = &guard.slot else {
             return Ok(());
@@ -562,6 +580,7 @@ async fn start_call_video_task(
             active.video.io.clone(),
             active.video.state,
             active.video.failures.clone(),
+            active.state.is_group,
         )
     };
     if let Some(token) = state.peer_request_token() {
@@ -605,19 +624,19 @@ async fn start_call_video_task(
         return Err("That video request is no longer available".to_owned());
     }
     let result = if self_state.is_upgrade_request() {
-        Ok(VideoEvent::LocalStartRequested)
+        Ok(start_video_completion_event(is_group, StartVideoKind::AlreadyUpgrading))
     } else if self_state.is_inactive_for_call_mode() && peer_state.is_inactive_for_call_mode() {
         handle
             .start_video(io.source(), io.sink())
             .await
-            .map(|()| VideoEvent::LocalStartRequested)
+            .map(|()| start_video_completion_event(is_group, StartVideoKind::StartCall))
     } else if self_state.is_inactive_for_call_mode() {
         handle
             .resume_video(io.source(), io.sink())
             .await
-            .map(|()| VideoEvent::LocalResumed)
+            .map(|()| start_video_completion_event(is_group, StartVideoKind::ResumeCall))
     } else {
-        Ok(VideoEvent::LocalStarted)
+        Ok(start_video_completion_event(is_group, StartVideoKind::AlreadyActive))
     };
     match result {
         Ok(event) => finish_start_video_attempt(core, inner, seq, io, newly_opened, event).await,

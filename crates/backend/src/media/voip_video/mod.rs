@@ -426,14 +426,7 @@ impl VoipVideoIo for FfmpegVideoIo {
     }
 
     fn stop(&self) {
-        let _gate = self
-            .capture_gate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if self.stopped.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        self.stop_local_capture_locked();
+        self.stopped.store(true, Ordering::SeqCst);
         self.out_tx
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -442,6 +435,11 @@ impl VoipVideoIo for FfmpegVideoIo {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .close();
+        let _gate = self
+            .capture_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.stop_local_capture_locked();
         self.sink.close();
         self.group.clear();
         self.peer_decoder.stop();

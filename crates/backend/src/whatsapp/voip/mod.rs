@@ -52,6 +52,8 @@ mod tests_controls;
 #[cfg(test)]
 mod tests_mute;
 #[cfg(test)]
+mod tests_ronda12;
+#[cfg(test)]
 mod tests_screen;
 #[cfg(test)]
 mod tests_video;

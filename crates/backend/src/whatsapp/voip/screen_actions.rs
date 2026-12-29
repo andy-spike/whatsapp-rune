@@ -73,6 +73,34 @@ fn fail_screen_start(
         .then(|| active.state.clone())
 }
 
+pub(super) fn apply_failed_camera_restore_state(
+    video: &mut VideoState,
+    prompt_seq: &mut u64,
+    local_video: &mut LocalVideoState,
+    call_state: &mut ActiveCallState,
+) -> bool {
+    let (next_local, screen_effects) =
+        step_local_video(*local_video, LocalVideoEvent::ScreenStopped);
+    *local_video = next_local;
+    call_state.local_video_state = next_local.to_domain();
+    let (next_local, camera_effects) =
+        step_local_video(*local_video, LocalVideoEvent::CameraStopped);
+    *local_video = next_local;
+    call_state.local_video_state = next_local.to_domain();
+    let video_outcome = apply_video_event_state(
+        video,
+        prompt_seq,
+        local_video,
+        call_state,
+        VideoEvent::LocalFailed,
+    );
+    video_outcome.publish
+        || screen_effects
+            .iter()
+            .chain(camera_effects.iter())
+            .any(|effect| matches!(effect, LocalVideoEffect::Publish))
+}
+
 async fn restore_after_screen(
     core: &Arc<Core>,
     inner: &Arc<Mutex<VoipInner>>,
@@ -94,14 +122,22 @@ async fn restore_after_screen(
                 }
                 Err(error) => {
                     let _ = handle.stop_video().await;
-                    if let Some(state) =
-                        apply_local_video(core, inner, seq, LocalVideoEvent::ScreenStopped)
-                    {
-                        core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
-                    }
-                    if let Some(state) =
-                        apply_local_video(core, inner, seq, LocalVideoEvent::CameraStopped)
-                    {
+                    let snapshot = {
+                        let mut guard = lock_voip(inner);
+                        match &mut guard.slot {
+                            CallSlot::Active(active) if active.seq == seq => {
+                                let publish = apply_failed_camera_restore_state(
+                                    &mut active.video.state,
+                                    &mut active.video.prompt_seq,
+                                    &mut active.local_video,
+                                    &mut active.state,
+                                );
+                                publish.then(|| active.state.clone())
+                            }
+                            _ => None,
+                        }
+                    };
+                    if let Some(state) = snapshot {
                         core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
                     }
                     Err(error.message().to_owned())

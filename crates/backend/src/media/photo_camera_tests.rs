@@ -1,7 +1,8 @@
 use std::time::{Duration, Instant};
 
 use super::photo_camera::{
-    PHOTO_HEIGHT, PHOTO_WIDTH, PhotoCamera, PhotoSource, photo_capture_args,
+    CameraAttempt, FirstFrameState, PHOTO_HEIGHT, PHOTO_WIDTH, PhotoCamera, PhotoSource,
+    next_camera_attempt, photo_capture_args, photo_capture_args_unconstrained,
     photo_source_for_choice,
 };
 use super::voip_video::LatestFrameSlot;
@@ -34,8 +35,65 @@ fn capture_args_use_lavfi_or_v4l2_raw_rgba() {
     assert!(lavfi_args.contains("format=rgba"));
     let camera_args = photo_capture_args(&PhotoSource::Camera("/dev/video99".into())).join(" ");
     assert!(camera_args.contains("-f v4l2"));
+    assert!(camera_args.contains("-framerate 15"));
+    assert!(camera_args.contains("-video_size 640x480"));
     assert!(camera_args.contains("-i /dev/video99"));
     assert!(camera_args.contains("960:720"));
+}
+
+#[test]
+fn unconstrained_capture_args_omit_framerate_and_video_size() {
+    let camera = PhotoSource::Camera("/dev/video99".into());
+    let args = photo_capture_args_unconstrained(&camera);
+    assert!(!args.iter().any(|arg| arg == "-framerate"));
+    assert!(!args.iter().any(|arg| arg == "-video_size"));
+    assert!(args.windows(2).any(|pair| pair == ["-f", "v4l2"]));
+    assert!(args.windows(2).any(|pair| pair == ["-i", "/dev/video99"]));
+    assert_eq!(
+        next_camera_attempt(
+            &camera,
+            CameraAttempt::Constrained,
+            FirstFrameState::Awaiting,
+            Duration::from_millis(100),
+        ),
+        Some(CameraAttempt::Unconstrained)
+    );
+    assert_eq!(
+        next_camera_attempt(
+            &camera,
+            CameraAttempt::Unconstrained,
+            FirstFrameState::Awaiting,
+            Duration::from_millis(100),
+        ),
+        None
+    );
+    assert_eq!(
+        next_camera_attempt(
+            &camera,
+            CameraAttempt::Constrained,
+            FirstFrameState::Received,
+            Duration::from_millis(100),
+        ),
+        None
+    );
+    assert_eq!(
+        next_camera_attempt(
+            &camera,
+            CameraAttempt::Constrained,
+            FirstFrameState::Awaiting,
+            Duration::from_secs(3),
+        ),
+        None
+    );
+    assert_eq!(
+        next_camera_attempt(
+            &lavfi("testsrc2=size=320x240:rate=10"),
+            CameraAttempt::Constrained,
+            FirstFrameState::Awaiting,
+            Duration::from_millis(100),
+        ),
+        None
+    );
 }
 
 #[test]
@@ -47,16 +105,23 @@ fn camera_choice_rejects_missing_device_without_opening_it() {
 
 #[cfg(unix)]
 #[test]
-fn camera_choice_accepts_dev_char_device_and_rejects_regular_file() {
+fn camera_choice_rejects_non_video_and_traversal_paths() {
     let dir = TestDir::new();
     let regular = dir.path().join("video0");
     std::fs::write(&regular, b"x").expect("regular file");
-    let regular_error = photo_source_for_choice(Some(regular.to_string_lossy().into_owned()))
-        .expect_err("regular file must not be treated as a camera device");
-    assert_eq!(regular_error.message(), "No camera was found.");
-    let source = photo_source_for_choice(Some("/dev/null".into()))
-        .expect("real character device under /dev must pass validation");
-    assert_eq!(source, PhotoSource::Camera("/dev/null".into()));
+    assert!(super::voip_video::devices::is_camera_device_node(
+        std::path::Path::new("/dev/null")
+    ));
+    for invalid in [
+        regular.to_string_lossy().into_owned(),
+        "/dev/null".to_owned(),
+        "/dev/../dev/video0".to_owned(),
+        "/tmp/video0".to_owned(),
+    ] {
+        let error = photo_source_for_choice(Some(invalid))
+            .expect_err("invalid camera path must be refused");
+        assert_eq!(error.message(), "No camera was found.");
+    }
 }
 
 #[test]

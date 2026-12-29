@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::domain::CallCamera;
@@ -27,6 +27,14 @@ pub fn is_camera_device_node(path: &Path) -> bool {
     }
 }
 
+fn parse_video_node_index(name: &str) -> Option<u32> {
+    let suffix = name.strip_prefix("video")?;
+    if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    suffix.parse::<u32>().ok()
+}
+
 pub(crate) fn scan_camera_nodes_with(
     dir: &Path,
     is_device: impl Fn(&Path) -> bool,
@@ -43,13 +51,7 @@ pub(crate) fn scan_camera_nodes_with(
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        let Some(suffix) = name.strip_prefix("video") else {
-            continue;
-        };
-        if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
-            continue;
-        }
-        let Ok(index) = suffix.parse::<u32>() else {
+        let Some(index) = parse_video_node_index(name) else {
             continue;
         };
         nodes.push((path, index));
@@ -116,5 +118,20 @@ pub fn default_camera() -> Option<CallCamera> {
 
 pub fn camera_path_exists(path: &str) -> bool {
     let path = Path::new(path);
-    path.starts_with("/dev") && is_camera_device_node(path)
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return false;
+    }
+    if path.parent() != Some(Path::new("/dev")) {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if parse_video_node_index(name).is_none() {
+        return false;
+    }
+    is_camera_device_node(path)
 }

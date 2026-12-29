@@ -56,7 +56,7 @@ impl AppUiState {
                     self.settings.app_lock_lockout_until = 0;
                     self.app_lock.state = AppLockState::Unlocked;
                     self.app_lock.error = None;
-                    self.app_lock.last_activity = crate::ui::format::now_ts();
+                    self.app_lock.last_activity_at = Some(std::time::Instant::now());
                     let settings = self.settings.clone();
                     self.dispatch(UiCommand::UpdateSettings(settings));
                     self.push_toast("App lock on", false);
@@ -89,6 +89,7 @@ impl AppUiState {
     }
 
     pub(crate) fn reset_account(&mut self) {
+        self.cancel_chat_lock_crypto();
         self.prepare_logout();
         let old = std::mem::take(self);
         let toasts = old.toasts;

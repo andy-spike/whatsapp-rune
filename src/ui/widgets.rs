@@ -26,15 +26,15 @@ const FILE_EXISTS_CACHE_MAX: usize = 512;
 thread_local! {
     static FILE_EXISTS_CACHE: RefCell<HashMap<PathBuf, (bool, Instant)>> =
         RefCell::new(HashMap::new());
-    static SCROLL_ACTIVITY_TS: Cell<i64> = const { Cell::new(0) };
+    static SCROLL_ACTIVITY_AT: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 pub(crate) fn note_scroll_activity() {
-    SCROLL_ACTIVITY_TS.with(|cell| cell.set(crate::ui::format::now_ts()));
+    SCROLL_ACTIVITY_AT.with(|cell| cell.set(Some(Instant::now())));
 }
 
-pub(crate) fn scroll_activity_ts() -> i64 {
-    SCROLL_ACTIVITY_TS.with(Cell::get)
+pub(crate) fn scroll_activity_at() -> Option<Instant> {
+    SCROLL_ACTIVITY_AT.with(Cell::get)
 }
 
 pub(crate) fn path_is_file_cached(path: &Path) -> bool {

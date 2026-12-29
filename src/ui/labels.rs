@@ -1,13 +1,11 @@
 use rune::{Color, Cursor, El, TextEdit, col, el, icon, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, TextInput, glyphs};
-use zeroize::Zeroize;
 
 use crate::bridge::UiCommand;
-use crate::domain::{ChatId, MessageId, make_chat_lock_passcode};
+use crate::domain::{CHAT_LOCK_MIN_PASSCODE_LEN, ChatId, MessageId};
 use crate::theme::WhatsAppTheme;
-use crate::ui::settings;
 use crate::ui::state::{
-    AppUiState, ChatLabelsDialogState, LabelEditorTarget, LockAccessEvent, ManageLabelsEvent,
+    AppUiState, ChatLabelsDialogState, LabelEditorTarget, ManageLabelsEvent,
     MessageLabelsDialogState, PasscodeDialogMode, PasscodeDialogState, clear_secret_text,
     secret_text_edit,
 };
@@ -105,92 +103,20 @@ pub fn open_passcode_dialog(s: &mut AppUiState) {
 }
 
 pub fn close_passcode_dialog(s: &mut AppUiState) {
-    if let Some(dialog) = s.labels.passcode_dialog.as_mut() {
-        clear_secret_text(&mut dialog.current);
-        clear_secret_text(&mut dialog.next);
-        clear_secret_text(&mut dialog.confirm);
-    }
-    s.labels.passcode_dialog.close();
+    s.close_passcode_dialog_state();
 }
 
 pub fn unlock_locked_chats(s: &mut AppUiState) {
-    let mut passcode = s.labels.lock_gate_input.text.clone();
-    let unlocked = s.try_unlock_locked_chats(&passcode);
-    passcode.zeroize();
-    if unlocked {
-        s.push_toast("Locked chats unlocked", false);
+    if s.labels.crypto_rx.is_some() {
+        return;
     }
-}
-
-fn set_passcode_error(s: &mut AppUiState, message: &str) {
-    if let Some(dialog) = s.labels.passcode_dialog.as_mut() {
-        dialog.error = Some(message.to_owned());
-    }
+    let passcode = std::mem::take(&mut s.labels.lock_gate_input.text);
+    clear_secret_text(&mut s.labels.lock_gate_input);
+    s.try_unlock_locked_chats(passcode);
 }
 
 fn save_passcode_dialog(s: &mut AppUiState) {
-    let Some(dialog) = s.labels.passcode_dialog.as_ref() else {
-        return;
-    };
-    let mode = dialog.mode;
-    let mut current = dialog.current.text.clone();
-    let mut next = dialog.next.text.clone();
-    let mut confirm = dialog.confirm.text.clone();
-    if mode != PasscodeDialogMode::Set
-        && let Err(error) = s.verify_chat_lock_passcode_checked(&current, false)
-    {
-        current.zeroize();
-        next.zeroize();
-        confirm.zeroize();
-        set_passcode_error(s, &error);
-        return;
-    }
-    match mode {
-        PasscodeDialogMode::Set | PasscodeDialogMode::Change => {
-            if next.is_empty() {
-                current.zeroize();
-                next.zeroize();
-                confirm.zeroize();
-                set_passcode_error(s, "Enter a passcode");
-                return;
-            }
-            if next != confirm {
-                current.zeroize();
-                next.zeroize();
-                confirm.zeroize();
-                set_passcode_error(s, "Passcodes do not match");
-                return;
-            }
-            let (hash, salt) = make_chat_lock_passcode(&next);
-            current.zeroize();
-            next.zeroize();
-            confirm.zeroize();
-            settings::update_settings(s, |st| {
-                st.chat_lock_passcode_hash = Some(hash);
-                st.chat_lock_passcode_salt = Some(salt);
-            });
-            s.labels.lock_failed_attempts = 0;
-            s.labels.lock_lockout_until = 0;
-            clear_secret_text(&mut s.labels.lock_gate_input);
-            let _ = s.labels.lock_access.step(LockAccessEvent::UnlockSuccess);
-            close_passcode_dialog(s);
-            s.push_toast("Passcode saved", false);
-        }
-        PasscodeDialogMode::Remove => {
-            current.zeroize();
-            next.zeroize();
-            confirm.zeroize();
-            settings::update_settings(s, |st| {
-                st.chat_lock_passcode_hash = None;
-                st.chat_lock_passcode_salt = None;
-            });
-            s.labels.lock_failed_attempts = 0;
-            s.labels.lock_lockout_until = 0;
-            s.lock_chat_access();
-            close_passcode_dialog(s);
-            s.push_toast("Passcode removed", false);
-        }
-    }
+    s.submit_passcode_dialog();
 }
 
 pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
@@ -653,18 +579,23 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         return;
     };
     let k = &t.kit;
+    let busy = s.labels.verifying || s.labels.crypto_rx.is_some();
     let (title, detail) = match dialog.mode {
         PasscodeDialogMode::Set => (
             "Set passcode",
-            "Locked chats stay hidden until you enter this passcode on this computer.",
+            format!(
+                "Locked chats stay hidden until you enter this passcode on this computer (at least {CHAT_LOCK_MIN_PASSCODE_LEN} characters)."
+            ),
         ),
         PasscodeDialogMode::Change => (
             "Change passcode",
-            "Enter your current passcode, then choose a new one.",
+            format!(
+                "Enter your current passcode, then choose a new one (at least {CHAT_LOCK_MIN_PASSCODE_LEN} characters)."
+            ),
         ),
         PasscodeDialogMode::Remove => (
             "Remove passcode",
-            "Enter your current passcode to remove desktop chat lock protection.",
+            "Enter your current passcode to remove desktop chat lock protection.".to_owned(),
         ),
     };
     let mut content = col().key("passcode-content").w_full().gap(10.0).child(
@@ -740,6 +671,7 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             el().key("passcode-remove").child(
                 Button::new("Remove passcode")
                     .variant(ButtonVariant::Outline)
+                    .disabled(busy)
                     .on_press(|s: &mut AppUiState| {
                         close_passcode_dialog(s);
                         s.labels.passcode_dialog.open(PasscodeDialogState {
@@ -754,9 +686,13 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
             ),
         );
     }
-    let save_label = match dialog.mode {
-        PasscodeDialogMode::Remove => "Remove passcode",
-        PasscodeDialogMode::Set | PasscodeDialogMode::Change => "Save passcode",
+    let save_label = if busy {
+        "Saving..."
+    } else {
+        match dialog.mode {
+            PasscodeDialogMode::Remove => "Remove passcode",
+            PasscodeDialogMode::Set | PasscodeDialogMode::Change => "Save passcode",
+        }
     };
     let save_variant = match dialog.mode {
         PasscodeDialogMode::Remove => ButtonVariant::Danger,
@@ -766,6 +702,7 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         el().key("passcode-save").child(
             Button::new(save_label)
                 .variant(save_variant)
+                .disabled(busy)
                 .on_press(save_passcode_dialog)
                 .build(k),
         ),

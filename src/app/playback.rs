@@ -12,6 +12,18 @@ impl DesktopRuntime {
     }
 
     pub(super) fn sync_playback(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
+        if s.is_app_lock_locked() {
+            let mut changed = false;
+            if self.playing.is_some()
+                || s.audio.playing_target().is_some()
+                || self.playback.status().is_some()
+            {
+                self.clear_playing(s);
+                changed = true;
+            }
+            changed |= self.clear_recording_preview(s);
+            return changed;
+        }
         if s.audio.recording.is_active() {
             if self.playing.is_some() || s.audio.playing_target().is_some() {
                 self.clear_playing(s);
@@ -152,14 +164,15 @@ impl DesktopRuntime {
 
     fn stop_video_audio(&mut self) -> bool {
         let had_track = self.video_audio_track.take().is_some();
-        if had_track {
+        let had_status = self.video_audio.status().is_some();
+        if had_track || had_status {
             self.video_audio.stop();
         }
-        had_track
+        had_track || had_status
     }
 
     pub(super) fn sync_video_audio(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
-        if s.audio.recording.is_active() {
+        if s.is_app_lock_locked() || s.audio.recording.is_active() {
             return self.stop_video_audio();
         }
         let Some(status) = s.media.video_playback.status() else {

@@ -1,4 +1,8 @@
+mod crypto;
+
 use super::*;
+
+pub use crypto::ChatLockCryptoResult;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasscodeDialogMode {
@@ -132,14 +136,6 @@ impl LockAccessPhase {
     }
 }
 
-fn chat_lock_lockout_message(remaining: i64) -> String {
-    if remaining == 1 {
-        "Too many attempts. Try again in 1 second.".to_owned()
-    } else {
-        format!("Too many attempts. Try again in {remaining} seconds.")
-    }
-}
-
 impl AppUiState {
     pub fn has_chat_lock_passcode(&self) -> bool {
         self.settings.chat_lock_passcode_hash.is_some()
@@ -156,69 +152,8 @@ impl AppUiState {
                 && !self.locked_chats_accessible())
     }
 
-    pub(crate) fn verify_chat_lock_passcode_checked(
-        &mut self,
-        passcode: &str,
-        upgrade_legacy: bool,
-    ) -> Result<(), String> {
-        let now = crate::ui::format::now_ts();
-        let remaining =
-            crate::domain::chat_lock_lockout_remaining(self.labels.lock_lockout_until, now);
-        if remaining > 0 {
-            return Err(chat_lock_lockout_message(remaining));
-        }
-        let (verified, should_upgrade) = match (
-            self.settings.chat_lock_passcode_hash.as_deref(),
-            self.settings.chat_lock_passcode_salt.as_deref(),
-        ) {
-            (Some(hash), Some(salt)) => {
-                let ok = crate::domain::verify_chat_lock_passcode(passcode, hash, salt);
-                let upgrade =
-                    ok && upgrade_legacy && crate::domain::is_legacy_chat_lock_hash(hash);
-                (ok, upgrade)
-            }
-            _ => (true, false),
-        };
-        if verified {
-            self.labels.lock_failed_attempts = 0;
-            self.labels.lock_lockout_until = 0;
-            if should_upgrade {
-                let (hash, salt) = crate::domain::make_chat_lock_passcode(passcode);
-                self.settings.chat_lock_passcode_hash = Some(hash);
-                self.settings.chat_lock_passcode_salt = Some(salt);
-                let settings = self.settings.clone();
-                self.dispatch(UiCommand::UpdateSettings(settings));
-            }
-            Ok(())
-        } else {
-            let (attempts, until) =
-                crate::domain::chat_lock_record_failure(self.labels.lock_failed_attempts, now);
-            self.labels.lock_failed_attempts = attempts;
-            self.labels.lock_lockout_until = until;
-            let wait = crate::domain::chat_lock_lockout_remaining(until, now);
-            if wait > 0 {
-                Err(chat_lock_lockout_message(wait))
-            } else {
-                Err("Incorrect passcode".to_owned())
-            }
-        }
-    }
-
-    pub fn try_unlock_locked_chats(&mut self, passcode: &str) -> bool {
-        let result = self.verify_chat_lock_passcode_checked(passcode, true);
-        let effect = match &result {
-            Ok(()) => self.labels.lock_access.step(LockAccessEvent::UnlockSuccess),
-            Err(error) => self
-                .labels
-                .lock_access
-                .step(LockAccessEvent::UnlockFailed(error.clone())),
-        };
-        self.apply_effect(effect);
-        clear_secret_text(&mut self.labels.lock_gate_input);
-        result.is_ok()
-    }
-
     pub fn lock_chat_access(&mut self) {
+        self.cancel_chat_lock_crypto();
         let effect = self.labels.lock_access.step(LockAccessEvent::Lock);
         self.apply_effect(effect);
         clear_secret_text(&mut self.labels.lock_gate_input);
@@ -589,8 +524,9 @@ pub struct LabelsState {
     pub message_labels_dialog: DialogSlot<MessageLabelsDialogState>,
     pub lock_access: LockAccessPhase,
     pub lock_gate_input: TextEdit,
-    pub lock_failed_attempts: u32,
-    pub lock_lockout_until: i64,
+    pub crypto_rx: Option<Receiver<ChatLockCryptoResult>>,
+    pub crypto_generation: u64,
+    pub verifying: bool,
     pub passcode_dialog: DialogSlot<PasscodeDialogState>,
 }
 
@@ -607,8 +543,9 @@ impl Default for LabelsState {
             message_labels_dialog: DialogSlot::default(),
             lock_access: LockAccessPhase::default(),
             lock_gate_input: secret_text_edit(),
-            lock_failed_attempts: 0,
-            lock_lockout_until: 0,
+            crypto_rx: None,
+            crypto_generation: 0,
+            verifying: false,
             passcode_dialog: DialogSlot::default(),
         }
     }

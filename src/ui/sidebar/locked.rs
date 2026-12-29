@@ -92,11 +92,13 @@ pub(super) fn locked_gate(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .color(t.danger),
         );
     }
+    let busy = s.labels.verifying || s.labels.crypto_rx.is_some();
     content
         .child(
             el().key("locked-gate-unlock").child(
-                Button::new("Unlock")
+                Button::new(if busy { "Unlocking..." } else { "Unlock" })
                     .variant(ButtonVariant::Submit)
+                    .disabled(busy)
                     .on_press(unlock_locked_chats)
                     .build(k),
             ),

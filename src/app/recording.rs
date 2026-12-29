@@ -2,6 +2,20 @@ use super::*;
 
 impl DesktopRuntime {
     pub(super) fn sync_recording(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {
+        if s.is_app_lock_locked() {
+            let mut changed = self.clear_recording_preview(s);
+            if self.recorder.is_recording()
+                || s.audio.recording.is_active()
+                || self.recording_chat.is_some()
+                || self.recording_secs != 0
+            {
+                s.audio_step(AudioEvent::RecordingEnd(VoiceRecordingAction::Cancel));
+                changed |= self.finish_recording(s);
+                self.recording_chat = None;
+                self.recording_secs = 0;
+            }
+            return changed;
+        }
         if self.recorder.is_recording()
             && (!s.runtime.window.is_visible()
                 || s.chat.active_chat.id() != self.recording_chat.as_ref())
@@ -59,20 +73,23 @@ impl DesktopRuntime {
         true
     }
 
-    fn clear_recording_preview(&mut self, s: &mut AppUiState) -> bool {
+    pub(super) fn clear_recording_preview(&mut self, s: &mut AppUiState) -> bool {
         let had = self.preview.status().is_some()
             || self.preview_file.is_some()
             || self.preview_playing
             || s.audio.recording.preview_is_playing()
             || s.audio.recording.preview_progress > 0.0
             || s.audio.recording.preview_position_secs > 0.0;
+        if !had {
+            return false;
+        }
         self.preview.stop();
         self.preview_playing = false;
         if let Some(path) = self.preview_file.take() {
             let _ = std::fs::remove_file(path);
         }
         s.audio_step(AudioEvent::RecordingPreviewReset);
-        had
+        true
     }
 
     fn sync_recording_preview(&mut self, s: &mut AppUiState, tx: &mut Tx) -> bool {

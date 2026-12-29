@@ -1,10 +1,16 @@
 use super::*;
 
 pub(super) async fn learn_batch_identities(core: &Core, client: &Client, batch: &[InboundMessage]) {
+    if core.is_quarantined() {
+        return;
+    }
     if core.own().pn.is_none() {
         core.set_own(client.pn().as_ref(), client.lid().as_ref());
     }
     for inbound in batch {
+        if core.is_quarantined() {
+            return;
+        }
         for address in [&inbound.info.source.chat, &inbound.info.source.sender] {
             learn_lid(core, client, address).await;
         }
@@ -12,10 +18,15 @@ pub(super) async fn learn_batch_identities(core: &Core, client: &Client, batch: 
 }
 
 pub(crate) async fn learn_lid(core: &Core, client: &Client, address: &whatsapp_rust::Jid) {
-    if !address.is_lid() || address.is_group() || core.knows_lid(&address.to_non_ad_string()) {
+    if core.is_quarantined()
+        || !address.is_lid()
+        || address.is_group()
+        || core.knows_lid(&address.to_non_ad_string())
+    {
         return;
     }
     if let Ok(Some(entry)) = client.get_lid_pn_entry(address).await
+        && !core.is_quarantined()
         && let Some(pn) = super::jid::parse(&format!("{}@s.whatsapp.net", entry.phone_number))
     {
         core.learn(address, &pn);
@@ -23,6 +34,9 @@ pub(crate) async fn learn_lid(core: &Core, client: &Client, address: &whatsapp_r
 }
 
 pub(super) async fn learn_identities(core: &Core, client: &Client, event: &Event) {
+    if core.is_quarantined() {
+        return;
+    }
     if core.own().pn.is_none() {
         core.set_own(client.pn().as_ref(), client.lid().as_ref());
     }

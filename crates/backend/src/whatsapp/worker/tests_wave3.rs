@@ -189,7 +189,11 @@ async fn account_switch_confirmation_gate_keeps_or_replaces_account() {
                 .build(),
         ),
     );
-    assert_eq!(signals.len(), 1);
+    assert!(matches!(
+        signals.as_slice(),
+        [Signal::AccountSwitchConfirmRequired { .. }]
+    ));
+    assert!(core.is_quarantined());
     let mut worker = test_worker(core.clone(), session_db.clone());
     worker.signal(signals.into_iter().next().unwrap()).await;
     assert_eq!(worker.lifecycle, WorkerPhase::Idle);
@@ -203,7 +207,8 @@ async fn account_switch_confirmation_gate_keeps_or_replaces_account() {
             if prompt.previous_label == "+•••1111" && prompt.new_label == "+•••2222"
     )));
 
-    assert!(!worker.apply_account_switch_resolution(false));
+    assert!(!worker.apply_account_switch_resolution(false).await);
+    assert!(!core.is_quarantined());
     assert!(!session_db.exists());
     assert!(store.get_chat(&chat).unwrap().is_some());
     assert_eq!(
@@ -217,7 +222,8 @@ async fn account_switch_confirmation_gate_keeps_or_replaces_account() {
     app.drain_events(&mut events);
     assert!(events.iter().any(|e| matches!(
         e,
-        BackendEvent::Toast { message, is_error: false } if message == "Kept your existing local chats."
+        BackendEvent::Toast { message, is_error: false }
+            if message == "Kept your existing local chats. Remove this device under Linked devices on the other phone if it still appears."
     )));
 
     std::fs::write(&session_db, b"account-b-session").unwrap();
@@ -233,7 +239,8 @@ async fn account_switch_confirmation_gate_keeps_or_replaces_account() {
     )
     .unwrap();
     drop(conn);
-    assert!(!worker.apply_account_switch_resolution(true));
+    assert!(!worker.apply_account_switch_resolution(true).await);
+    assert!(core.is_quarantined());
     assert!(worker.pending_account_switch.is_some());
     assert!(store.get_chat(&chat).unwrap().is_some());
 
@@ -241,7 +248,8 @@ async fn account_switch_confirmation_gate_keeps_or_replaces_account() {
     conn.execute("DROP TRIGGER fail_switch_wipe", []).unwrap();
     drop(conn);
     worker.open_chat = Some(chat.clone());
-    assert!(worker.apply_account_switch_resolution(true));
+    assert!(worker.apply_account_switch_resolution(true).await);
+    assert!(!core.is_quarantined());
     assert!(worker.open_chat.is_none());
     assert!(store.get_chat(&chat).unwrap().is_none());
     assert_eq!(
@@ -270,6 +278,181 @@ async fn account_switch_confirmation_gate_keeps_or_replaces_account() {
         e,
         BackendEvent::ChatThemesLoaded(items) if items.is_empty()
     )));
+
+    worker.bg_tasks.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn quarantine_blocks_history_durability_hooks_and_recovery_and_fences_drafts() {
+    let dir = temp_dir("wr-wave3-quarantine-hooks");
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, bridge_worker) = bridge::channel(None);
+    let core = Arc::new(Core::new(store.clone(), bridge_worker.sink(), dir.join("cache")));
+    let key = HistorySyncKey::new(ANA, ANA, "chunk-q");
+    let meta = HistorySyncMetadata::default();
+    let history_hook = HistoryDurable { core: core.clone() };
+
+    core.set_quarantined(true);
+    assert!(
+        history_hook
+            .on_notification(&key, &meta, b"notif")
+            .await
+            .is_err()
+    );
+    assert!(
+        history_hook
+            .on_compressed_chunk(&key, &meta, b"chunk")
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .list_pending_staged_history_chunks()
+            .unwrap()
+            .is_empty()
+    );
+    recover_staged_chunks(&core);
+
+    let lid_jid = jid::parse("999111@lid").unwrap();
+    let pn_jid = jid::parse(ANA).unwrap();
+    let lid_chat = ChatId::new("999111@lid");
+    let pn_chat = ChatId::new(ANA);
+    store.upsert_chat(&core.blank_chat(&pn_chat)).unwrap();
+    core.learn(&lid_jid, &pn_jid);
+
+    core.set_quarantined(false);
+    let stale_epoch = core.wipe_epoch();
+    let _ = core.advance_wipe_epoch();
+    save_draft_now(
+        &core,
+        &lid_chat,
+        stale_epoch,
+        Some(ChatDraft {
+            text: "stale".into(),
+            reply: None,
+            mentions: Vec::new(),
+            updated_at: 1,
+        }),
+    );
+    assert!(store.get_draft(&lid_chat).unwrap().is_none());
+    assert!(store.get_draft(&pn_chat).unwrap().is_none());
+
+    let current_epoch = core.wipe_epoch();
+    save_draft_now(
+        &core,
+        &lid_chat,
+        current_epoch,
+        Some(ChatDraft {
+            text: "merged".into(),
+            reply: None,
+            mentions: Vec::new(),
+            updated_at: 2,
+        }),
+    );
+    assert!(store.get_draft(&lid_chat).unwrap().is_none());
+    assert_eq!(store.get_draft(&pn_chat).unwrap().unwrap().text, "merged");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn startup_housekeeping_scrubs_deleted_messages_and_durable_blocks_when_quarantined() {
+    let dir = temp_dir("wr-wave3-startup-scrub");
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, bridge_worker) = bridge::channel(None);
+    let core = Arc::new(Core::new(store.clone(), bridge_worker.sink(), dir.join("cache")));
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&sample_chat(&chat, "secret")).unwrap();
+    let id = MessageId::new("DEL-LEGACY");
+    let mut item = MessageItem {
+        id: id.clone(),
+        chat_id: chat.clone(),
+        sender_id: UserId::new(ANA),
+        sender_name: "Ana".into(),
+        outgoing: false,
+        timestamp: 100,
+        seq: 0,
+        kind: MessageKind::Text("secret payload".into()),
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Delivered,
+        edited: false,
+        deleted: true,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
+        link_preview: None,
+        label_ids: Vec::new(),
+    };
+    item.deleted = true;
+    store.upsert_message(&item).unwrap();
+    store.set_raw_message(&chat, &id, b"secret-raw").unwrap();
+
+    startup_housekeeping(&core);
+    let scrubbed = store.get_message(&chat, &id).unwrap().unwrap();
+    assert!(scrubbed.deleted);
+    assert_eq!(scrubbed.kind, MessageKind::Text(String::new()));
+    assert!(store.get_raw_message(&chat, &id).unwrap().is_none());
+
+    let db_path = dir.join("wa.db");
+    let backend = SqliteStore::open(db_path.to_str().unwrap()).await.unwrap();
+    let client = Bot::builder()
+        .with_backend(backend)
+        .build()
+        .await
+        .unwrap()
+        .client();
+    let durable = Durable { core: core.clone() };
+    let msg = match batch(
+        wa::Message::text("blocked"),
+        MessageInfo {
+            source: MessageSource {
+                chat: jid::parse(ANA).unwrap(),
+                sender: jid::parse(ANA).unwrap(),
+                ..Default::default()
+            },
+            id: "BLOCKED-1".into(),
+            ..Default::default()
+        },
+    ) {
+        Event::Messages(b) => b.iter().cloned().collect::<Vec<_>>(),
+        _ => unreachable!(),
+    };
+    core.set_quarantined(true);
+    assert!(durable.on_messages(client, &msg).await.is_err());
+    assert!(
+        store
+            .get_message(&chat, &MessageId::new("BLOCKED-1"))
+            .unwrap()
+            .is_none()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn user_logout_clears_quarantine_and_respawns_offline_outbox() {
+    let dir = temp_dir("wr-wave3-logout-respawn");
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, bridge_worker) = bridge::channel(None);
+    let core = Arc::new(Core::new(store, bridge_worker.sink(), dir.join("cache")));
+    let mut worker = test_worker(core.clone(), dir.join("session.db"));
+
+    worker.user_logout().await;
+    assert!(!core.is_quarantined());
+
+    let (tx, rx) = oneshot::channel();
+    worker.enqueue(async move {
+        let _ = tx.send(());
+    });
+    tokio::time::timeout(Duration::from_secs(2), rx)
+        .await
+        .expect("offline outbox should be respawned after logout")
+        .unwrap();
 
     worker.bg_tasks.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

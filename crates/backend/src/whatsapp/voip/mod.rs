@@ -343,11 +343,16 @@ impl VoipManager {
     }
 
     pub async fn shutdown(&self, core: &Arc<Core>) {
-        let active = {
+        let (active, cancel_start) = {
             let mut inner = lock_voip(&self.inner);
             let (next, effects) = step_call_slot(inner.slot.phase(), CallSlotEvent::Shutdown);
-            apply_call_slot_transition(&mut inner.slot, next, &effects)
+            let active = apply_call_slot_transition(&mut inner.slot, next, &effects);
+            let cancel_start = inner.take_cancel();
+            (active, cancel_start)
         };
+        if let PendingStartCancel::Armed { cancel, .. } = cancel_start {
+            let _ = cancel.send(());
+        }
         let Some(active) = active else {
             return;
         };
@@ -736,4 +741,20 @@ impl VoipManager {
         let client = online?;
         Some((client, seq))
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn shutdown_cancels_pending_waiting_room_join() {
+    let rig = crate::whatsapp::test_support::Rig::new();
+    let manager = VoipManager::new();
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    {
+        let mut inner = lock_voip(&manager.inner);
+        inner.slot = CallSlot::Starting { seq: 1 };
+        inner.arm_cancel(1, cancel_tx);
+    }
+    manager.shutdown(&rig.core).await;
+    assert!(cancel_rx.await.is_ok());
+    assert!(matches!(lock_voip(&manager.inner).slot, CallSlot::Idle));
 }

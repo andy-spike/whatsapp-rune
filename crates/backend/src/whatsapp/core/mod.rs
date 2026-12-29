@@ -34,6 +34,8 @@ const RECENT_JOIN_LIMIT: usize = 3;
 
 const MAX_COMMITTED_LIVE_ENTRIES: usize = 2048;
 
+const MAX_PENDING_EPHEMERAL_IDS: usize = 256;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountOwnerOutcome {
     Matched,
@@ -316,7 +318,9 @@ pub type PendingReadBatches = Vec<(Option<String>, Vec<String>)>;
 #[derive(Default)]
 struct EphemeralState {
     nacked_ids: HashMap<String, String>,
+    nacked_id_order: std::collections::VecDeque<String>,
     pending_actions: HashMap<String, PendingAction>,
+    pending_action_order: std::collections::VecDeque<String>,
     readers: HashMap<MessageKey, HashSet<UserId>>,
     wire_senders: HashMap<MessageKey, String>,
     read_watermarks: HashMap<ChatId, ReadWatermark>,
@@ -331,12 +335,16 @@ impl EphemeralState {
             | PendingAction::Revoke { chat: c, .. }
             | PendingAction::React { chat: c, .. } => c != chat,
         });
+        self.pending_action_order
+            .retain(|id| self.pending_actions.contains_key(id));
         self.read_watermarks.remove(chat);
     }
 
     fn clear(&mut self) {
         self.nacked_ids.clear();
+        self.nacked_id_order.clear();
         self.pending_actions.clear();
+        self.pending_action_order.clear();
         self.readers.clear();
         self.wire_senders.clear();
         self.read_watermarks.clear();
@@ -349,8 +357,13 @@ pub struct Core {
     pub media_dir: PathBuf,
     pub cache_dir: PathBuf,
     sticker_catalog: Mutex<StickerCatalog>,
-    storage_failures: std::sync::atomic::AtomicU64,
-    server_clock: Mutex<Option<(i64, std::time::Instant)>>,
+    storage_failures: AtomicU64,
+    wipe_epoch: AtomicU64,
+    quarantined: AtomicBool,
+    active_history_imports: Arc<(Mutex<usize>, std::sync::Condvar)>,
+    offline_flush_requested: AtomicBool,
+    upload_memory_permits: Arc<tokio::sync::Semaphore>,
+    server_clock: Mutex<ServerClockState>,
     settings: Mutex<AppSettings>,
     settings_load_error: Mutex<Option<String>>,
     privacy: Mutex<PrivacySettings>,
@@ -409,8 +422,13 @@ impl Core {
             media_dir: media_cache_dir.join("wa"),
             cache_dir: media_cache_dir,
             sticker_catalog: Mutex::new(sticker_catalog),
-            storage_failures: std::sync::atomic::AtomicU64::new(0),
-            server_clock: Mutex::new(None),
+            storage_failures: AtomicU64::new(0),
+            wipe_epoch: AtomicU64::new(0),
+            quarantined: AtomicBool::new(false),
+            active_history_imports: Arc::new((Mutex::new(0), std::sync::Condvar::new())),
+            offline_flush_requested: AtomicBool::new(false),
+            upload_memory_permits: Arc::new(tokio::sync::Semaphore::new(UPLOAD_MEMORY_LIMIT_MIB)),
+            server_clock: Mutex::new(ServerClockState::default()),
             settings: Mutex::new(settings),
             settings_load_error: Mutex::new(settings_load_error),
             privacy: Mutex::default(),
@@ -485,10 +503,16 @@ impl Core {
     pub fn wipe(&self) -> bool {
         let wiped = {
             let _guard = lock(&self.writes);
+            self.advance_wipe_epoch();
             match self.store.clear_account_data() {
-                Ok(()) => true,
+                Ok(()) => {
+                    self.reset_server_clock();
+                    self.store.set_clock_offset_secs(0);
+                    self.offline_flush_requested.store(false, Ordering::Release);
+                    true
+                }
                 Err(error) => {
-                    self.storage_failures.fetch_add(1, Ordering::SeqCst);
+                    self.record_storage_failure();
                     tracing::warn!(%error, "storage operation failed");
                     self.error(None, "Couldn't erase local data. Try again.");
                     false
@@ -504,8 +528,6 @@ impl Core {
             tracing::warn!(%error, "could not remove cached media");
         }
         clean_temp_cache_dir(&self.cache_dir);
-        *lock(&self.server_clock) = None;
-        self.store.set_clock_offset_secs(0);
         lock(&self.lids).clear();
         *lock(&self.own) = Own::default();
         *lock(&self.own_username) = None;
@@ -656,13 +678,19 @@ pub fn set_last(chat: &mut ChatSummary, message: &MessageItem) {
 }
 mod assets;
 mod chats;
+mod clock;
+mod fence;
 mod interactive_guard;
 mod linking;
 mod messages;
 mod paths;
 mod quick_replies;
 
+use self::clock::ServerClockState;
 pub use self::assets::MEDIA_CACHE_MAX_BYTES;
+#[allow(unused_imports)]
+pub use self::fence::HistoryImportGuard;
+use self::fence::UPLOAD_MEMORY_LIMIT_MIB;
 pub use self::interactive_guard::*;
 pub use self::linking::*;
 pub use self::paths::jid_of;
@@ -671,6 +699,8 @@ pub use self::paths::jid_of;
 mod tests;
 #[cfg(test)]
 mod tests_wave2;
+#[cfg(test)]
+mod tests_wave3;
 
 fn clean_temp_cache_dir(cache_dir: &std::path::Path) {
     for sub in ["video-posters", "paste"] {
@@ -700,44 +730,5 @@ fn clean_temp_cache_dir(cache_dir: &std::path::Path) {
         {
             tracing::warn!(%error, "could not remove temporary cache entry");
         }
-    }
-}
-
-impl Core {
-    pub fn observe_server_timestamp(&self, ts: i64) {
-        if ts > 1_577_836_800 && ts < 4_102_444_800 {
-            *lock(&self.server_clock) = Some((ts, std::time::Instant::now()));
-            let diff = ts.saturating_sub(now());
-            self.store
-                .set_clock_offset_secs(if diff.abs() > 300 { diff } else { 0 });
-        }
-    }
-
-    pub fn effective_now(&self) -> i64 {
-        let local = now();
-        if let Some((ts, at)) = *lock(&self.server_clock) {
-            let server_now = ts.saturating_add(at.elapsed().as_secs() as i64);
-            if (local - server_now).abs() > 300 {
-                return server_now;
-            }
-        }
-        local
-    }
-
-    #[allow(dead_code)]
-    pub fn clock_ahead(&self) -> bool {
-        if let Some((ts, at)) = *lock(&self.server_clock) {
-            let server_now = ts.saturating_add(at.elapsed().as_secs() as i64);
-            return now() > server_now.saturating_add(86_400);
-        }
-        false
-    }
-
-    pub fn wake_expiry(&self) {
-        self.expiry_wake.notify_one();
-    }
-
-    pub fn expiry_wake_notified(&self) -> tokio::sync::futures::Notified<'_> {
-        self.expiry_wake.notified()
     }
 }

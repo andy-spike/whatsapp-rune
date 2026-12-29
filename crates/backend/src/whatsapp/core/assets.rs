@@ -35,7 +35,10 @@ impl Core {
         let Some(statuses) = self.checked(self.store.list_active_statuses(since)) else {
             return 0;
         };
-        for status in statuses {
+        let Some(archived) = self.checked(self.store.list_archived_own_statuses(since)) else {
+            return 0;
+        };
+        for status in statuses.into_iter().chain(archived) {
             let media = match &status.content {
                 crate::domain::StatusContent::Image { media, .. }
                 | crate::domain::StatusContent::Video { media, .. } => Some(media),
@@ -145,8 +148,7 @@ impl Core {
     pub fn checked<T>(&self, result: Result<T, StorageError>) -> Option<T> {
         result
             .map_err(|error| {
-                self.storage_failures
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.record_storage_failure();
                 tracing::warn!(%error, "storage operation failed");
                 self.error(None, "Could not access the local database");
             })

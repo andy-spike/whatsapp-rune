@@ -102,10 +102,12 @@ pub(super) async fn start_session(
     if pn.is_some() || lid.is_some() {
         match core.account_owner_mismatch(pn.as_ref(), lid.as_ref()) {
             Err(()) => {
+                core.set_quarantined(true);
                 drop(bot);
                 return Err("Could not verify local account owner".to_owned());
             }
             Ok(Some(prompt)) => {
+                core.set_quarantined(true);
                 let pn_str = pn
                     .as_ref()
                     .map(Jid::to_non_ad_string)
@@ -125,9 +127,11 @@ pub(super) async fn start_session(
                 if core.ensure_account_owner(pn.as_ref(), lid.as_ref())
                     == super::core::AccountOwnerOutcome::WipeFailed
                 {
+                    core.set_quarantined(true);
                     drop(bot);
                     return Err("Could not erase previous account data".to_owned());
                 }
+                core.set_quarantined(false);
             }
         }
     }
@@ -201,6 +205,7 @@ impl Worker {
                 *lock(&self.active_session) =
                     Some((session.client.clone(), session.outbox.clone()));
                 self.session = Some(session);
+                self.apply_app_state_sync_event(AppStateSyncEvent::SessionStarted);
                 let (next, effects) =
                     step_worker(self.lifecycle, WorkerEvent::SessionStarted { linked });
                 self.lifecycle = next;
@@ -348,6 +353,36 @@ impl Worker {
         }
     }
 
+    fn apply_app_state_sync_event(&mut self, event: AppStateSyncEvent) {
+        let (next_sync, sync_effects) = step_app_state_sync(self.app_state_sync, event);
+        self.app_state_sync = next_sync;
+        for effect in sync_effects {
+            if let AppStateSyncEffect::PersistNeedsResync(needs) = effect {
+                let _ = self
+                    .core
+                    .checked(self.core.store.set_app_state_needs_resync(needs));
+            }
+        }
+    }
+
+    async fn wait_for_history_imports_before_wipe(&self) {
+        let core = self.core.clone();
+        let drained = tokio::task::spawn_blocking(move || {
+            core.wait_for_history_imports(Duration::from_secs(5))
+        })
+        .await
+        .unwrap_or(false);
+        if !drained {
+            tracing::warn!("timed out waiting for active history imports before wipe");
+        }
+    }
+
+    fn respawn_background_tasks(&mut self) {
+        self.offline_outbox = spawn_offline_outbox(&mut self.bg_tasks);
+        self.spawn_expiry_scheduler();
+        self.spawn_routine_backup_task();
+    }
+
     fn cancel_exports(&self) {
         let mut cancels = lock(&self.export_cancels);
         for cancel in cancels.values() {
@@ -357,6 +392,8 @@ impl Worker {
     }
 
     pub(super) async fn user_logout(&mut self) {
+        self.core.set_quarantined(true);
+        self.core.advance_wipe_epoch();
         self.cancel_exports();
         let (next, effects) = step_worker(self.lifecycle, WorkerEvent::UserLogout);
         self.lifecycle = next;
@@ -366,7 +403,13 @@ impl Worker {
                 WorkerEffect::StopSession { drain } => self.end_session(drain).await,
                 WorkerEffect::WipeCore => {
                     clear_drafts(&self.draft_writes);
+                    self.bg_tasks.shutdown().await;
+                    self.wait_for_history_imports_before_wipe().await;
                     wipe_ok = self.core.wipe();
+                    self.respawn_background_tasks();
+                    if wipe_ok {
+                        self.core.set_quarantined(false);
+                    }
                 }
                 WorkerEffect::RemoveSessionFiles => {
                     if wipe_ok {
@@ -452,6 +495,7 @@ impl Worker {
     pub(super) async fn prepare_session_reset(&mut self) {
         self.end_session(false).await;
         remove_session_files(&self.session_db);
+        self.core.set_quarantined(false);
         self.lifecycle = WorkerPhase::Idle;
         self.core.reset_linking();
         self.pending_account_switch = None;
@@ -471,21 +515,31 @@ impl Worker {
         self.connect().await;
     }
 
-    pub(super) fn apply_account_switch_resolution(&mut self, confirm_replace: bool) -> bool {
+    pub(super) async fn apply_account_switch_resolution(&mut self, confirm_replace: bool) -> bool {
         let Some((pn, lid)) = self.pending_account_switch.take() else {
             return false;
         };
         if !confirm_replace {
+            self.core.set_quarantined(false);
             remove_session_files(&self.session_db);
             self.core
                 .emit(BackendEvent::ConnectionChanged(ConnectionState::Unlinked));
             self.core.emit(BackendEvent::Toast {
-                message: "Kept your existing local chats.".to_owned(),
+                message: "Kept your existing local chats. Remove this device under Linked devices on the other phone if it still appears.".to_owned(),
                 is_error: false,
             });
             return false;
         }
-        if !self.core.wipe() {
+        self.core.set_quarantined(true);
+        self.core.advance_wipe_epoch();
+        self.cancel_exports();
+        self.end_session(false).await;
+        clear_drafts(&self.draft_writes);
+        self.bg_tasks.shutdown().await;
+        self.wait_for_history_imports_before_wipe().await;
+        let wipe_ok = self.core.wipe();
+        self.respawn_background_tasks();
+        if !wipe_ok {
             self.core.error(
                 None,
                 "Couldn't erase the previous account's data. Try again.",
@@ -510,11 +564,12 @@ impl Worker {
             let lid_jid = lid.as_deref().and_then(jid::parse);
             self.core.set_own(pn_jid.as_ref(), lid_jid.as_ref());
         }
+        self.core.set_quarantined(false);
         true
     }
 
     pub(super) async fn resolve_account_switch(&mut self, confirm_replace: bool) {
-        if self.apply_account_switch_resolution(confirm_replace) {
+        if self.apply_account_switch_resolution(confirm_replace).await {
             self.connect().await;
         }
     }

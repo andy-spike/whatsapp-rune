@@ -75,6 +75,7 @@ pub(super) enum AppStateSyncHealth {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AppStateSyncEvent {
+    SessionStarted,
     SessionEnded {
         drain: bool,
         pump_timed_out: bool,
@@ -96,17 +97,24 @@ pub(super) fn step_app_state_sync(
     event: AppStateSyncEvent,
 ) -> (AppStateSyncHealth, Vec<AppStateSyncEffect>) {
     match event {
+        AppStateSyncEvent::SessionStarted => (
+            current,
+            vec![AppStateSyncEffect::PersistNeedsResync(true)],
+        ),
         AppStateSyncEvent::SessionEnded {
             drain,
             pump_timed_out,
         } => {
-            if !drain || pump_timed_out || current == AppStateSyncHealth::Resyncing {
+            if !drain || pump_timed_out || current != AppStateSyncHealth::Clean {
                 (
                     AppStateSyncHealth::NeedsResync,
                     vec![AppStateSyncEffect::PersistNeedsResync(true)],
                 )
             } else {
-                (current, Vec::new())
+                (
+                    AppStateSyncHealth::Clean,
+                    vec![AppStateSyncEffect::PersistNeedsResync(false)],
+                )
             }
         }
         AppStateSyncEvent::Connected => {
@@ -184,6 +192,7 @@ fn startup_housekeeping(core: &Core) {
             ingest::apply_pending_mutations(core, &chat, &id);
         }
     }
+    let _ = core.checked(core.store.scrub_all_deleted_messages());
     actions::retry_pending_file_deletes(core);
 }
 
@@ -306,24 +315,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         tokio::time::sleep(Duration::from_secs(2)).await;
         let _ = tokio::task::spawn_blocking(move || backfill_media_sha256(&backfill_core)).await;
     });
-    let backup_core = worker.core.clone();
-    worker.bg_tasks.spawn(async move {
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        loop {
-            let step_core = backup_core.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                step_core.store.create_routine_backup_if_due(core::now())
-            })
-            .await;
-            match result {
-                Ok(Ok(Some(_))) => tracing::info!("created routine database backup"),
-                Ok(Ok(None)) => {}
-                Ok(Err(error)) => tracing::warn!(%error, "could not create routine database backup"),
-                Err(error) => tracing::warn!(%error, "routine database backup task failed"),
-            }
-            tokio::time::sleep(ROUTINE_BACKUP_INTERVAL).await;
-        }
-    });
+    worker.spawn_routine_backup_task();
     loop {
         tokio::select! {
             command = bridge.recv_command() => match command {
@@ -348,6 +340,31 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     flush_drafts(&worker.core, &worker.draft_writes);
     worker.end_session(true).await;
     worker.bg_tasks.shutdown().await;
+}
+
+impl Worker {
+    pub(super) fn spawn_routine_backup_task(&mut self) {
+        let backup_core = self.core.clone();
+        self.bg_tasks.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            loop {
+                let step_core = backup_core.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    step_core.store.create_routine_backup_if_due(core::now())
+                })
+                .await;
+                match result {
+                    Ok(Ok(Some(_))) => tracing::info!("created routine database backup"),
+                    Ok(Ok(None)) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "could not create routine database backup")
+                    }
+                    Err(error) => tracing::warn!(%error, "routine database backup task failed"),
+                }
+                tokio::time::sleep(ROUTINE_BACKUP_INTERVAL).await;
+            }
+        });
+    }
 }
 
 pub(crate) fn backfill_media_sha256(core: &Core) {

@@ -33,14 +33,25 @@ impl HistorySyncDurabilityHook for HistoryDurable {
         metadata: &HistorySyncMetadata<'_>,
         notification: &[u8],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if self.core.is_quarantined() {
+            return Err("account switch or logout in progress; writes paused".into());
+        }
+        let epoch = self.core.wipe_epoch();
         let core = self.core.clone();
         let key = staged_key(key);
         let meta = staged_meta(metadata);
         let owned = notification.to_vec();
         let created_at = super::core::now();
-        tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            let Some((import_epoch, _guard)) = core.begin_history_import() else {
+                return Err("account switch or logout in progress; writes paused".into());
+            };
+            if core.is_fenced(epoch) || core.is_fenced(import_epoch) {
+                return Err("account switch or logout in progress; writes paused".into());
+            }
             core.store
-                .stage_history_notification(&key, &meta, &owned, created_at)
+                .stage_history_notification(&key, &meta, &owned, created_at)?;
+            Ok(())
         })
         .await??;
         Ok(())
@@ -52,14 +63,25 @@ impl HistorySyncDurabilityHook for HistoryDurable {
         metadata: &HistorySyncMetadata<'_>,
         compressed: &[u8],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if self.core.is_quarantined() {
+            return Err("account switch or logout in progress; writes paused".into());
+        }
+        let epoch = self.core.wipe_epoch();
         let core = self.core.clone();
         let key = staged_key(key);
         let meta = staged_meta(metadata);
         let owned = compressed.to_vec();
         let created_at = super::core::now();
-        tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            let Some((import_epoch, _guard)) = core.begin_history_import() else {
+                return Err("account switch or logout in progress; writes paused".into());
+            };
+            if core.is_fenced(epoch) || core.is_fenced(import_epoch) {
+                return Err("account switch or logout in progress; writes paused".into());
+            }
             core.store
-                .stage_history_chunk(&key, &meta, &owned, created_at)
+                .stage_history_chunk(&key, &meta, &owned, created_at)?;
+            Ok(())
         })
         .await??;
         Ok(())
@@ -67,18 +89,29 @@ impl HistorySyncDurabilityHook for HistoryDurable {
 }
 
 pub(crate) fn recover_staged_chunks(core: &Core) {
+    let Some((epoch, _guard)) = core.begin_history_import() else {
+        return;
+    };
     let Some(chunks) = core.checked(core.store.list_pending_staged_history_chunks()) else {
         return;
     };
     for chunk in chunks {
-        let failures_before = core.storage_failures();
-        match ingest::history_stream(
-            core,
-            &chunk.compressed,
-            whatsapp_rust::wacore::history_sync::MAX_DECOMPRESSED,
-        ) {
+        if core.is_fenced(epoch) {
+            break;
+        }
+        let (result, had_failure) = core.scope_storage_failures(|| {
+            ingest::history_stream(
+                core,
+                &chunk.compressed,
+                whatsapp_rust::wacore::history_sync::MAX_DECOMPRESSED,
+            )
+        });
+        if core.is_fenced(epoch) {
+            break;
+        }
+        match result {
             Ok(_) => {
-                if core.storage_failures() == failures_before {
+                if !had_failure {
                     let _ =
                         core.checked(core.store.mark_staged_history_ingested_by_key(&chunk.key));
                 } else {
@@ -109,18 +142,30 @@ impl InboundDurabilityHook for Durable {
         client: Arc<Client>,
         batch: &[InboundMessage],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if self.core.is_quarantined() {
+            return Err("account switch or logout in progress; writes paused".into());
+        }
+        let epoch = self.core.wipe_epoch();
         learn_batch_identities(&self.core, &client, batch).await;
+        if self.core.is_fenced(epoch) {
+            return Err("account switch or logout in progress; writes paused".into());
+        }
         let core = self.core.clone();
         let owned = batch.to_vec();
-        let failures_before = core.storage_failures();
-        let failed = tokio::task::spawn_blocking(move || {
-            ingest::persist_batch(&core, &owned);
-            core.storage_failures() != failures_before
+        let outcome = tokio::task::spawn_blocking(move || {
+            if core.is_fenced(epoch) {
+                return Err("account switch or logout in progress; writes paused");
+            }
+            let (_, failed) = core.scope_storage_failures(|| {
+                ingest::persist_batch(&core, &owned);
+            });
+            if failed {
+                return Err("could not save incoming messages; WhatsApp will resend them");
+            }
+            Ok(())
         })
         .await?;
-        if failed {
-            return Err("could not save incoming messages; WhatsApp will resend them".into());
-        }
+        outcome?;
         Ok(())
     }
 }

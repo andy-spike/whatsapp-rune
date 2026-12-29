@@ -4,6 +4,21 @@ use crate::whatsapp::test_support::*;
 
 #[test]
 fn app_state_sync_state_machine_persists_until_confirmed_success() {
+    let (next, effects) =
+        step_app_state_sync(AppStateSyncHealth::Clean, AppStateSyncEvent::SessionStarted);
+    assert_eq!(next, AppStateSyncHealth::Clean);
+    assert_eq!(effects, vec![AppStateSyncEffect::PersistNeedsResync(true)]);
+
+    let (next, effects) = step_app_state_sync(
+        next,
+        AppStateSyncEvent::SessionEnded {
+            drain: true,
+            pump_timed_out: false,
+        },
+    );
+    assert_eq!(next, AppStateSyncHealth::Clean);
+    assert_eq!(effects, vec![AppStateSyncEffect::PersistNeedsResync(false)]);
+
     let (next, effects) = step_app_state_sync(
         AppStateSyncHealth::Clean,
         AppStateSyncEvent::SessionEnded {
@@ -199,13 +214,51 @@ async fn process_event_observes_server_timestamps() {
     assert!((core.effective_now() - server_ts).abs() <= 5);
 
     let newer_ts = server_ts + 3600;
-    let live = batch(
+    let offline_receipt = Event::Receipt(
+        whatsapp_rust::types::events::Receipt::builder()
+            .source(whatsapp_rust::types::message::MessageSource {
+                chat: jid::parse(ANA).unwrap(),
+                sender: jid::parse(ANA).unwrap(),
+                ..Default::default()
+            })
+            .message_ids(vec!["R-OLD".into()])
+            .timestamp(whatsapp_rust::time::from_secs_or_now(server_ts - 5 * 86_400))
+            .r#type(whatsapp_rust::types::presence::ReceiptType::Delivered)
+            .offline(true)
+            .build(),
+    );
+    let _ = process_event(&core, Arc::new(offline_receipt)).await;
+    assert!((core.effective_now() - server_ts).abs() <= 5);
+
+    let pdo = batch(
         wa::Message::default(),
         MessageInfo {
             timestamp: whatsapp_rust::time::from_secs_or_now(newer_ts),
+            unavailable_request_id: Some("pdo-req-1".into()),
             ..MessageInfo::default()
         },
     );
-    let _ = process_event(&core, Arc::new(live)).await;
-    assert!((core.effective_now() - newer_ts).abs() <= 5);
+    let _ = process_event(&core, Arc::new(pdo)).await;
+    assert!((core.effective_now() - server_ts).abs() <= 5);
+
+    for offset in [0, 10] {
+        let live = batch(
+            wa::Message::default(),
+            MessageInfo {
+                timestamp: whatsapp_rust::time::from_secs_or_now(newer_ts + offset),
+                ..MessageInfo::default()
+            },
+        );
+        let _ = process_event(&core, Arc::new(live)).await;
+        assert!((core.effective_now() - server_ts).abs() <= 5);
+    }
+    let live_third = batch(
+        wa::Message::default(),
+        MessageInfo {
+            timestamp: whatsapp_rust::time::from_secs_or_now(newer_ts + 20),
+            ..MessageInfo::default()
+        },
+    );
+    let _ = process_event(&core, Arc::new(live_third)).await;
+    assert!((core.effective_now() - (newer_ts + 10)).abs() <= 5);
 }

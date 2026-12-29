@@ -10,12 +10,17 @@ use crate::whatsapp::core::Core;
 const BATCH_LIMIT: usize = 200;
 pub const CLOCK_SKEW_LIMIT_SECS: i64 = 86_400;
 const CLOCK_SKEW_RETRY: Duration = Duration::from_secs(3_600);
+const MAX_PLAUSIBLE_MESSAGE_TS: i64 = 2_524_608_000;
 
 pub fn clock_behind(core: &Core) -> bool {
+    if core.has_server_clock() {
+        return false;
+    }
     let newest = core
         .checked(core.store.max_message_timestamp())
         .unwrap_or(0);
     newest > core.effective_now().saturating_add(CLOCK_SKEW_LIMIT_SECS)
+        && newest < MAX_PLAUSIBLE_MESSAGE_TS
 }
 
 pub fn expire_messages(core: &Core) -> usize {

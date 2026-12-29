@@ -130,7 +130,7 @@ impl Core {
     }
 
     pub fn reconcile_unmerged_lid_chats(&self) {
-        let Some(entries) = self.checked(self.store.load_lid_pn_map()) else {
+        let Some(entries) = self.checked(self.store.list_unmerged_lid_pairs()) else {
             return;
         };
         for (lid, pn) in entries {

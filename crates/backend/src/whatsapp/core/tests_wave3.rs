@@ -1,0 +1,392 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::{Core, PendingAction};
+use crate::bridge;
+use crate::domain::{
+    ChatId, MediaMeta, MediaStatus, MessageId, StatusContent, StatusItem, UserId,
+};
+use crate::storage::{ChatStore, SqliteChatStore, StorageError};
+use crate::whatsapp::actions::clock_behind;
+use crate::whatsapp::jid;
+use crate::whatsapp::test_support::*;
+
+fn temp_dir(prefix: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        super::now()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn pending_edit(chat: &ChatId, id: &str) -> PendingAction {
+    PendingAction::Edit {
+        chat: chat.clone(),
+        id: MessageId::new(id),
+        old_body: "old".into(),
+        old_raw: None,
+    }
+}
+
+#[test]
+fn wipe_epoch_quarantine_and_history_import_wait_coordinate_safely() {
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, worker) = bridge::channel(None);
+    let core = Arc::new(Core::new(
+        store,
+        worker.sink(),
+        temp_dir("wr-core-w3-fence"),
+    ));
+
+    let e0 = core.wipe_epoch();
+    assert!(!core.is_quarantined());
+    assert!(!core.is_fenced(e0));
+
+    let (import_epoch, guard) = core.begin_history_import().expect("import allowed");
+    assert_eq!(import_epoch, e0);
+    assert!(!core.wait_for_history_imports(Duration::from_millis(25)));
+
+    let waiter_core = core.clone();
+    let waiter = std::thread::spawn(move || waiter_core.wait_for_history_imports(Duration::from_secs(2)));
+    std::thread::sleep(Duration::from_millis(20));
+    drop(guard);
+    assert!(waiter.join().unwrap());
+
+    core.set_quarantined(true);
+    assert!(core.is_quarantined());
+    assert!(core.is_fenced(e0));
+    assert!(core.begin_history_import().is_none());
+
+    core.set_quarantined(false);
+    let e1 = core.advance_wipe_epoch();
+    assert!(e1 > e0);
+    assert!(core.is_fenced(e0));
+    assert!(!core.is_fenced(e1));
+
+    core.observe_authoritative_server_timestamp(super::now() - 86_400);
+    assert!(core.has_server_clock());
+    core.request_offline_flush();
+    assert!(core.take_offline_flush_requested());
+    assert!(!core.take_offline_flush_requested());
+    assert_eq!(core.upload_memory_permits().available_permits(), 512);
+
+    assert!(core.wipe());
+    assert!(core.wipe_epoch() > e1);
+    assert!(!core.has_server_clock());
+}
+
+#[test]
+fn pair_success_mismatch_and_read_error_quarantine_synchronously() {
+    let dir = temp_dir("wr-core-w3-pair-quarantine");
+    let app_db = dir.join("app.db");
+    let store = Arc::new(SqliteChatStore::open(&app_db).unwrap());
+    let (_app, worker) = bridge::channel(None);
+    let core = Core::new(store, worker.sink(), dir.join("cache"));
+
+    let pn_a = jid::parse("15550001111@s.whatsapp.net").unwrap();
+    let lid_a = jid::parse("100000000000001@lid").unwrap();
+    let pn_b = jid::parse("15550002222@s.whatsapp.net").unwrap();
+    let lid_b = jid::parse("100000000000002@lid").unwrap();
+    core.ensure_account_owner(Some(&pn_a), Some(&lid_a));
+    assert!(!core.is_quarantined());
+
+    let pair_b = Event::PairSuccess(
+        whatsapp_rust::types::events::PairSuccess::builder()
+            .id(pn_b.clone())
+            .lid(lid_b.clone())
+            .business_name(String::new())
+            .platform(String::new())
+            .build(),
+    );
+    let signals = crate::whatsapp::ingest::handle(&core, &pair_b);
+    assert!(matches!(
+        signals.as_slice(),
+        [crate::whatsapp::ingest::Signal::AccountSwitchConfirmRequired { .. }]
+    ));
+    assert!(core.is_quarantined());
+
+    core.set_quarantined(false);
+    let conn = rusqlite::Connection::open(&app_db).unwrap();
+    conn.execute("DROP TABLE account_meta", []).unwrap();
+    drop(conn);
+    let signals = crate::whatsapp::ingest::handle(&core, &pair_b);
+    assert_eq!(signals, vec![crate::whatsapp::ingest::Signal::Ended]);
+    assert!(core.is_quarantined());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn server_clock_requires_quorum_for_live_and_ignores_stale_samples() {
+    let rig = Rig::new();
+    let base = super::now();
+    let future = base + 3_600;
+
+    rig.core.observe_live_timestamp(future);
+    assert!(!rig.core.has_server_clock());
+    assert!((rig.core.effective_now() - base).abs() <= 5);
+
+    rig.core.observe_live_timestamp(future + 15);
+    assert!(!rig.core.has_server_clock());
+    assert!((rig.core.effective_now() - base).abs() <= 5);
+
+    rig.core.observe_live_timestamp(future + 30);
+    assert!(rig.core.has_server_clock());
+    assert!((rig.core.effective_now() - (future + 15)).abs() <= 5);
+
+    let stale = base - 5 * 86_400;
+    rig.core.observe_authoritative_server_timestamp(stale);
+    assert!((rig.core.effective_now() - (future + 15)).abs() <= 5);
+
+    rig.core.observe_live_timestamp(future + 10_000);
+    rig.core.observe_live_timestamp(future + 11_000);
+    rig.core.observe_live_timestamp(future + 12_000);
+    assert!((rig.core.effective_now() - (future + 15)).abs() <= 5);
+
+    let rig_back = Rig::new();
+    let old_anchor = base - 2 * 86_400;
+    rig_back.core.observe_authoritative_server_timestamp(old_anchor);
+    assert!((rig_back.core.effective_now() - old_anchor).abs() <= 5);
+    rig_back.core.observe_live_timestamp(old_anchor + 10);
+    rig_back.core.observe_live_timestamp(old_anchor + 20);
+    rig_back.core.observe_live_timestamp(old_anchor + 30);
+    assert!((rig_back.core.effective_now() - (old_anchor + 20)).abs() <= 5);
+}
+
+#[test]
+fn clock_behind_respects_server_clock_and_2050_plausibility_cap() {
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, worker) = bridge::channel(None);
+    let core = Core::new(
+        store.clone(),
+        worker.sink(),
+        temp_dir("wr-core-w3-clock-behind"),
+    );
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+
+    let make_msg = |id: &str, ts: i64| MessageItem {
+        id: MessageId::new(id),
+        chat_id: chat.clone(),
+        sender_id: UserId::new(ANA),
+        sender_name: "Ana".into(),
+        outgoing: false,
+        timestamp: ts,
+        seq: 0,
+        kind: MessageKind::Text("ts".into()),
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Delivered,
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
+        link_preview: None,
+        label_ids: Vec::new(),
+    };
+
+    store.upsert_message(&make_msg("ROGUE-2099", 4_070_908_800)).unwrap();
+    assert!(!core.has_server_clock());
+    assert!(!clock_behind(&core));
+
+    store.delete_chat(&chat).unwrap();
+    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+    store
+        .upsert_message(&make_msg("FUTURE-2D", super::now() + 2 * 86_400))
+        .unwrap();
+    assert!(clock_behind(&core));
+
+    core.observe_authoritative_server_timestamp(super::now());
+    assert!(core.has_server_clock());
+    assert!(!clock_behind(&core));
+}
+
+#[test]
+fn scope_storage_failures_ignores_concurrent_errors_on_other_threads() {
+    let rig = Rig::new();
+    let other_core = rig.core.clone();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (proceed_tx, proceed_rx) = std::sync::mpsc::channel();
+
+    let (value, failed) = {
+        let handle = std::thread::spawn(move || {
+            started_rx.recv().unwrap();
+            let _: Option<()> = other_core.checked(Err(StorageError::Corrupt("other".into())));
+            proceed_tx.send(()).unwrap();
+        });
+        let outcome = rig.core.scope_storage_failures(|| {
+            started_tx.send(()).unwrap();
+            proceed_rx.recv().unwrap();
+            42
+        });
+        handle.join().unwrap();
+        outcome
+    };
+    assert_eq!(value, 42);
+    assert!(!failed);
+    assert_eq!(rig.core.storage_failures(), 1);
+
+    let (_, outer_failed) = rig.core.scope_storage_failures(|| {
+        let (_, inner_failed) = rig.core.scope_storage_failures(|| {
+            let _: Option<()> = rig.core.checked(Err(StorageError::Corrupt("same".into())));
+        });
+        assert!(inner_failed);
+    });
+    assert!(outer_failed);
+}
+
+#[test]
+fn prune_media_cache_protects_archived_own_status_media_and_thumbnail() {
+    let dir = temp_dir("wr-core-w3-status-prune");
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, worker) = bridge::channel(None);
+    let core = Core::new(store.clone(), worker.sink(), dir.join("cache"));
+    std::fs::create_dir_all(&core.media_dir).unwrap();
+
+    let archived_media = core.media_dir.join("archived-own.jpg");
+    let archived_thumb = core.media_dir.join("archived-own-thumb.jpg");
+    let prunable = core.media_dir.join("prunable.jpg");
+    for path in [&archived_media, &archived_thumb, &prunable] {
+        std::fs::write(path, vec![7u8; 4096]).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+    let prunable_id = MessageId::new("PRUNABLE-STATUS-TEST");
+    store
+        .upsert_message(&MessageItem {
+            id: prunable_id.clone(),
+            chat_id: chat.clone(),
+            sender_id: UserId::new(ANA),
+            sender_name: "Ana".into(),
+            outgoing: false,
+            timestamp: 100,
+            seq: 0,
+            kind: MessageKind::Image {
+                media: MediaMeta {
+                    status: MediaStatus::Ready,
+                    local_path: Some(prunable.clone()),
+                    thumbnail_path: None,
+                    mime_type: "image/jpeg".into(),
+                    size_bytes: Some(4096),
+                    width: None,
+                    height: None,
+                    remote_ref: None,
+                },
+                caption: None,
+            },
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Delivered,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+            mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 0,
+            ephemeral_start: 0,
+            link_preview: None,
+            label_ids: Vec::new(),
+        })
+        .unwrap();
+    store
+        .set_raw_message(&chat, &prunable_id, b"raw-media")
+        .unwrap();
+
+    store
+        .upsert_status(
+            &StatusItem {
+                id: MessageId::new("OWN-ARCHIVED"),
+                author: UserId::new("me"),
+                author_name: "You".into(),
+                wire_author: None,
+                outgoing: true,
+                timestamp: super::now() - crate::domain::STATUS_TTL_SECS - 3600,
+                content: StatusContent::Image {
+                    media: MediaMeta {
+                        status: MediaStatus::Ready,
+                        local_path: Some(archived_media.clone()),
+                        thumbnail_path: Some(archived_thumb.clone()),
+                        mime_type: "image/jpeg".into(),
+                        size_bytes: Some(4096),
+                        width: None,
+                        height: None,
+                        remote_ref: None,
+                    },
+                    caption: None,
+                },
+                viewed: true,
+                raw_proto: None,
+                audience: None,
+            },
+            None,
+        )
+        .unwrap();
+
+    assert_eq!(core.prune_media_cache(0), 1);
+    assert!(archived_media.exists());
+    assert!(archived_thumb.exists());
+    assert!(!prunable.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pending_actions_and_nacks_evict_fifo_and_take_removes_on_ack() {
+    let rig = Rig::new();
+    let chat = ChatId::new(ANA);
+
+    for idx in 1..=257 {
+        let id = format!("PA-{idx}");
+        assert!(
+            rig.core
+                .take_nack_or_register(id.clone(), pending_edit(&chat, &id))
+                .is_none()
+        );
+    }
+    assert!(rig.core.record_nack("PA-1", "403").is_none());
+    assert!(rig.core.record_nack("PA-2", "403").is_some());
+    assert!(rig.core.take_pending_action("PA-3").is_some());
+    assert!(rig.core.record_nack("PA-3", "403").is_none());
+    assert!(rig.core.record_nack("PA-257", "403").is_some());
+
+    for idx in 1..=257 {
+        let id = format!("NK-{idx}");
+        assert!(rig.core.record_nack(&id, "403").is_none());
+    }
+    assert!(
+        rig.core
+            .take_nack_or_register("NK-1".into(), pending_edit(&chat, "NK-1"))
+            .is_none()
+    );
+    assert_eq!(
+        rig.core
+            .take_nack_or_register("NK-2".into(), pending_edit(&chat, "NK-2"))
+            .as_deref(),
+        Some("403")
+    );
+    assert_eq!(
+        rig.core
+            .take_nack_or_register("NK-257".into(), pending_edit(&chat, "NK-257"))
+            .as_deref(),
+        Some("403")
+    );
+}

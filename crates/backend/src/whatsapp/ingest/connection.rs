@@ -69,6 +69,7 @@ pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>
         Event::PairSuccess(paired) => {
             match core.account_owner_mismatch(Some(&paired.id), Some(&paired.lid)) {
                 Err(()) => {
+                    core.set_quarantined(true);
                     core.error(
                         None,
                         "Couldn't verify the existing local account. Disconnecting to keep accounts separate.",
@@ -76,6 +77,7 @@ pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>
                     return Some(ended(core, "Couldn't verify local account owner"));
                 }
                 Ok(Some(prompt)) => {
+                    core.set_quarantined(true);
                     return Some(vec![Signal::AccountSwitchConfirmRequired {
                         pn: Some(paired.id.to_non_ad_string()),
                         lid: Some(paired.lid.to_non_ad_string()),

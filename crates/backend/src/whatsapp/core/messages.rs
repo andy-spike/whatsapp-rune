@@ -48,10 +48,17 @@ impl Core {
     pub fn record_nack(&self, stanza_id: &str, code: &str) -> Option<PendingAction> {
         let mut eph = lock(&self.ephemeral);
         if let Some(action) = eph.pending_actions.remove(stanza_id) {
+            eph.pending_action_order.retain(|id| id != stanza_id);
             return Some(action);
         }
-        if eph.nacked_ids.len() >= 256 {
-            eph.nacked_ids.clear();
+        if !eph.nacked_ids.contains_key(stanza_id) {
+            while eph.nacked_ids.len() >= MAX_PENDING_EPHEMERAL_IDS {
+                let Some(oldest) = eph.nacked_id_order.pop_front() else {
+                    break;
+                };
+                eph.nacked_ids.remove(&oldest);
+            }
+            eph.nacked_id_order.push_back(stanza_id.to_owned());
         }
         eph.nacked_ids.insert(stanza_id.to_owned(), code.to_owned());
         None
@@ -64,13 +71,28 @@ impl Core {
     ) -> Option<String> {
         let mut eph = lock(&self.ephemeral);
         if let Some(code) = eph.nacked_ids.remove(&stanza_id) {
+            eph.nacked_id_order.retain(|id| id != &stanza_id);
             return Some(code);
         }
-        if eph.pending_actions.len() >= 256 {
-            eph.pending_actions.clear();
+        if !eph.pending_actions.contains_key(&stanza_id) {
+            while eph.pending_actions.len() >= MAX_PENDING_EPHEMERAL_IDS {
+                let Some(oldest) = eph.pending_action_order.pop_front() else {
+                    break;
+                };
+                eph.pending_actions.remove(&oldest);
+            }
+            eph.pending_action_order.push_back(stanza_id.clone());
         }
         eph.pending_actions.insert(stanza_id, action);
         None
+    }
+
+    #[allow(dead_code)]
+    pub fn take_pending_action(&self, stanza_id: &str) -> Option<PendingAction> {
+        let mut eph = lock(&self.ephemeral);
+        let action = eph.pending_actions.remove(stanza_id)?;
+        eph.pending_action_order.retain(|id| id != stanza_id);
+        Some(action)
     }
 
     pub fn insert_message_with_chat(

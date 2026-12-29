@@ -25,8 +25,19 @@ pub(super) async fn pump(
             drain = &mut stop => {
                 if drain.unwrap_or(false) {
                     while let Ok(event) = events.try_recv() {
-                        learn_identities(&core, &client, &event).await;
+                        if core.is_quarantined() {
+                            break;
+                        }
+                        if !matches!(&*event, Event::PairSuccess(_)) {
+                            learn_identities(&core, &client, &event).await;
+                        }
+                        if core.is_quarantined() {
+                            break;
+                        }
                         let _ = process_event(&core, event).await;
+                        if core.is_quarantined() {
+                            break;
+                        }
                     }
                 }
                 break;
@@ -46,10 +57,22 @@ pub(super) async fn pump(
             }
         };
         let Some(event) = event else { break };
-        learn_identities(&core, &client, &event).await;
+        if core.is_quarantined() {
+            break;
+        }
+        if !matches!(&*event, Event::PairSuccess(_)) {
+            learn_identities(&core, &client, &event).await;
+        }
+        if core.is_quarantined() {
+            break;
+        }
         let results = process_event(&core, event).await;
         for signal in results {
             match signal {
+                Signal::AccountSwitchConfirmRequired { .. } => {
+                    let _ = signals.send((generation, signal));
+                    return;
+                }
                 Signal::Paired => apply_sync(
                     &mut sync_phase,
                     &mut sync_deadline,
@@ -107,6 +130,9 @@ pub(super) async fn pump(
                 ),
                 signal => {
                     if signals.send((generation, signal)).is_err() {
+                        return;
+                    }
+                    if core.is_quarantined() {
                         return;
                     }
                 }
@@ -182,11 +208,8 @@ fn observe_event_clock(core: &Core, event: &Event) {
     match event {
         Event::ServerAck(ack) => {
             if let Some(ts) = ack.timestamp {
-                core.observe_server_timestamp(ts.as_secs());
+                core.observe_authoritative_server_timestamp(ts.as_secs());
             }
-        }
-        Event::Receipt(receipt) => {
-            core.observe_server_timestamp(receipt.timestamp.as_secs());
         }
         Event::Messages(batch)
             if matches!(
@@ -195,7 +218,10 @@ fn observe_event_clock(core: &Core, event: &Event) {
             ) =>
         {
             for inbound in batch.iter() {
-                core.observe_server_timestamp(inbound.info.timestamp.as_secs());
+                if inbound.info.unavailable_request_id.is_some() {
+                    continue;
+                }
+                core.observe_live_timestamp(inbound.info.timestamp.as_secs());
             }
         }
         _ => {}
@@ -203,15 +229,26 @@ fn observe_event_clock(core: &Core, event: &Event) {
 }
 
 pub(super) async fn process_event(core: &Arc<Core>, event: Arc<Event>) -> Vec<Signal> {
+    if core.is_quarantined() {
+        return Vec::new();
+    }
     observe_event_clock(core, &event);
     if matches!(&*event, Event::HistorySync(_)) {
         let core = core.clone();
-        tokio::task::spawn_blocking(move || ingest::handle(&core, &event))
-            .await
-            .unwrap_or_else(|error| {
-                tracing::error!(%error, "history sync ingestion failed");
-                Vec::new()
-            })
+        tokio::task::spawn_blocking(move || {
+            let Some((epoch, _guard)) = core.begin_history_import() else {
+                return Vec::new();
+            };
+            if core.is_fenced(epoch) {
+                return Vec::new();
+            }
+            ingest::handle(&core, &event)
+        })
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, "history sync ingestion failed");
+            Vec::new()
+        })
     } else {
         ingest::handle(core, &event)
     }

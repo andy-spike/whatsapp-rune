@@ -143,6 +143,7 @@ fn migrate_v23_to_v24_adds_status_audience_and_viewers_table() {
     assert!(table_exists);
     let viewer = UserId::new("15550002222@s.whatsapp.net");
     let mut own = active[0].clone();
+    own.id = MessageId::new("own-status-1");
     own.outgoing = true;
     reopened.upsert_status(&own, None).unwrap();
     assert!(reopened.record_status_viewer(&own.id, &viewer, 5).unwrap());

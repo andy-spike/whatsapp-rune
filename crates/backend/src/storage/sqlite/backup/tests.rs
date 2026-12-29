@@ -93,27 +93,40 @@ fn a_failed_backup_stops_the_migration_and_leaves_the_database_untouched() {
 }
 
 #[test]
-fn erasing_account_data_removes_backups() {
+fn erasing_account_data_removes_backups_corrupt_and_partial_files() {
     let dir = TempDir::new("wipe");
     let db = dir.db();
     store_at_previous_version(&db);
+    let corrupt = with_suffix(&db, ".corrupt-123");
+    let backup_partial = with_suffix(&db, PARTIAL_SUFFIX);
+    let restore_partial = with_suffix(&db, RESTORE_PARTIAL_SUFFIX);
+    fs::write(&corrupt, b"old corrupt").unwrap();
+    fs::write(&backup_partial, b"partial backup").unwrap();
+    fs::write(&restore_partial, b"partial restore").unwrap();
     let store = SqliteChatStore::open(&db).unwrap();
     assert_eq!(existing(&db).unwrap().len(), 1);
     store.clear_account_data().unwrap();
     assert!(existing(&db).unwrap().is_empty());
+    assert!(!corrupt.exists());
+    assert!(!backup_partial.exists());
+    assert!(!restore_partial.exists());
 }
 
 #[test]
-fn backups_are_removed_after_the_retention_period() {
+fn backups_and_corrupt_files_are_removed_after_the_retention_period() {
     let dir = TempDir::new("expired");
     let db = dir.db();
     let backup = backup_path(&db, 1);
+    let corrupt = with_suffix(&db, ".corrupt-999");
     fs::write(&backup, b"copy").unwrap();
+    fs::write(&corrupt, b"broken").unwrap();
     let now = SystemTime::now();
     remove_expired(&db, now + RETENTION / 2).unwrap();
     assert!(backup.exists());
+    assert!(corrupt.exists());
     remove_expired(&db, now + RETENTION * 2).unwrap();
     assert!(!backup.exists());
+    assert!(!corrupt.exists());
 }
 
 #[test]
@@ -231,25 +244,9 @@ fn create_kind_retention_and_routine_backup_if_due() {
         vec![40, 30, 20]
     );
 
-    for ts in [100_i64, 200, 300] {
-        store
-            .create_backup(DatabaseBackupKind::PreAccountSwitch, ts)
-            .unwrap()
-            .unwrap();
-    }
-    let switches: Vec<_> = list_backups(&db)
-        .into_iter()
-        .filter(|b| b.kind == DatabaseBackupKind::PreAccountSwitch)
-        .collect();
-    assert_eq!(switches.len(), 2);
-    assert_eq!(
-        switches.iter().map(|b| b.created_at).collect::<Vec<_>>(),
-        vec![300, 200]
-    );
-
     let now = SystemTime::now();
     remove_expired(&db, now + RETENTION * 3).unwrap();
-    assert_eq!(list_backups(&db).len(), 8);
+    assert_eq!(list_backups(&db).len(), 6);
 
     assert!(
         store
@@ -321,6 +318,122 @@ fn restore_backup_recovers_corrupt_db_and_rejects_corrupt_backup() {
 
     let recovered = SqliteChatStore::open(&db).unwrap();
     assert!(recovered.get_chat(&ChatId::new("survived")).unwrap().is_some());
+    assert!(recovered.get_app_state_needs_resync().unwrap());
+    assert!(recovered.list_offline_actions().unwrap().is_empty());
+    assert!(recovered.list_pending_read_receipts().unwrap().is_empty());
+    assert!(recovered.list_pending_unread_marks().unwrap().is_empty());
+}
+
+#[test]
+fn restore_marks_resync_clears_queues_and_open_detects_interrupted_restore() {
+    let dir = TempDir::new("interrupted-restore");
+    let db = dir.db();
+    let store = SqliteChatStore::open(&db).unwrap();
+    store.upsert_chat(&chat("c1", 10)).unwrap();
+    store
+        .add_pending_read_receipt(&ChatId::new("c1"), None, &["m1".into()], 10)
+        .unwrap();
+    store.add_pending_unread_mark(&ChatId::new("c1"), 10).unwrap();
+    store
+        .enqueue_offline_action(
+            &ChatId::new("c1"),
+            &crate::storage::OfflineActionKind::DeleteChat,
+            10,
+        )
+        .unwrap();
+    let backup = store
+        .create_backup(DatabaseBackupKind::Manual, 200)
+        .unwrap()
+        .unwrap();
+    drop(store);
+
+    fs::remove_file(&db).unwrap();
+    let partial = with_suffix(&db, RESTORE_PARTIAL_SUFFIX);
+    fs::write(&partial, b"half-written").unwrap();
+    assert!(has_interrupted_restore(&db));
+    assert!(matches!(
+        SqliteChatStore::open(&db),
+        Err(StorageError::Corrupt(_))
+    ));
+
+    fs::remove_file(&partial).unwrap();
+    let corrupt = with_suffix(&db, ".corrupt-200");
+    fs::write(&corrupt, b"moved-aside").unwrap();
+    assert!(has_interrupted_restore(&db));
+    assert!(matches!(
+        SqliteChatStore::open(&db),
+        Err(StorageError::Corrupt(_))
+    ));
+
+    restore_backup(&db, &backup.path, 300).unwrap();
+    assert!(!has_interrupted_restore(&db));
+    let reopened = SqliteChatStore::open(&db).unwrap();
+    assert!(reopened.get_chat(&ChatId::new("c1")).unwrap().is_some());
+    assert!(reopened.get_app_state_needs_resync().unwrap());
+    assert!(reopened.list_offline_actions().unwrap().is_empty());
+    assert!(reopened.list_pending_read_receipts().unwrap().is_empty());
+    assert!(reopened.list_pending_unread_marks().unwrap().is_empty());
+}
+
+#[test]
+fn restore_handles_older_backup_without_resync_or_queue_tables() {
+    let dir = TempDir::new("restore-legacy");
+    let db = dir.db();
+    let legacy_backup = dir.0.join("legacy.db");
+    {
+        let conn = Connection::open(&legacy_backup).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE chats (id TEXT PRIMARY KEY NOT NULL);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    restore_backup(&db, &legacy_backup, 50).unwrap();
+    assert!(db.exists());
+    let conn = Connection::open(&db).unwrap();
+    let version: u32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+}
+
+#[test]
+fn fresh_database_is_created_with_private_permissions() {
+    let dir = TempDir::new("private-create");
+    let db = dir.db();
+    let store = SqliteChatStore::open(&db).unwrap();
+    assert_eq!(
+        fs::metadata(&db).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    drop(store);
+}
+
+#[test]
+fn backup_uses_read_connection_while_write_transaction_is_open() {
+    let dir = TempDir::new("backup-nonblock");
+    let db = dir.db();
+    let store = SqliteChatStore::open(&db).unwrap();
+    store.upsert_chat(&chat("c1", 10)).unwrap();
+    let mut conn = store.conn();
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    tx.execute("UPDATE chats SET title = 'in-flight' WHERE id = 'c1'", [])
+        .unwrap();
+    let info = std::thread::scope(|scope| {
+        scope
+            .spawn(|| store.create_backup(DatabaseBackupKind::Manual, 500).unwrap().unwrap())
+            .join()
+            .unwrap()
+    });
+    tx.commit().unwrap();
+    drop(conn);
+    let copy = Connection::open(&info.path).unwrap();
+    let title: String = copy
+        .query_row("SELECT title FROM chats WHERE id = 'c1'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(title, "Title c1");
 }
 
 #[test]

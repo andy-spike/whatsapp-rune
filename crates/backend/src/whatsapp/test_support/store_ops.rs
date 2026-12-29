@@ -24,7 +24,7 @@ impl MemStore {
         let Some(old) = data.chats.remove(from) else {
             return Ok(None);
         };
-        for mutation in &mut data.pending_mutations {
+        for (_, mutation) in &mut data.pending_mutations {
             if &mutation.chat_id == from {
                 mutation.chat_id = into.clone();
             }

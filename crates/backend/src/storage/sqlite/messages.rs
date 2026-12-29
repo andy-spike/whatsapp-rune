@@ -179,6 +179,26 @@ pub(super) fn commit_history_conversation(
     raw: &[(MessageId, Vec<u8>)],
     wire_senders: &[(MessageId, String)],
 ) -> Result<Vec<MessageId>> {
+    commit_history_conversation_with_secrets(
+        store,
+        chat,
+        existing_updates,
+        messages,
+        raw,
+        wire_senders,
+        &[],
+    )
+}
+
+pub(super) fn commit_history_conversation_with_secrets(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    existing_updates: &[HistoryExistingUpdate],
+    messages: &[MessageItem],
+    raw: &[(MessageId, Vec<u8>)],
+    wire_senders: &[(MessageId, String)],
+    secrets: &[(MessageId, Vec<u8>)],
+) -> Result<Vec<MessageId>> {
     store.with_tx(|tx| {
         let mut changed = Vec::new();
         {
@@ -220,6 +240,15 @@ pub(super) fn commit_history_conversation(
             )?;
             for (id, sender) in wire_senders {
                 stmt.execute(params![chat.0, id.0, sender])?;
+            }
+        }
+        if !secrets.is_empty() {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR REPLACE INTO message_secrets (chat_id, message_id, secret)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            for (id, secret) in secrets {
+                stmt.execute(params![chat.0, id.0, secret])?;
             }
         }
         Ok(changed)
@@ -282,6 +311,116 @@ pub(super) fn delete_message(
 
 pub(super) fn mark_deleted(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
     store.with_tx(|tx| mark_deleted_in_tx(tx, chat, id))
+}
+
+const SCRUB_SQL: &str = "UPDATE messages
+     SET kind_json = '{\"Text\":\"\"}',
+         raw_proto = NULL,
+         reply_json = NULL,
+         mentions_json = NULL,
+         link_preview_json = NULL,
+         media_local_path = NULL,
+         media_thumbnail_path = NULL,
+         media_status_json = NULL,
+         media_sha256 = NULL
+     WHERE row_id = ?1";
+
+type ScrubRow = (i64, String, Option<String>, Option<String>, Option<String>);
+
+pub(super) fn scrub_deleted_message(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<bool> {
+    let now = store.query_now();
+    store.with_tx(|tx| {
+        let row: Option<ScrubRow> = tx
+            .prepare_cached(
+                "SELECT row_id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
+                 FROM messages WHERE chat_id = ?1 AND id = ?2 AND deleted = 1",
+            )?
+            .query_row([&chat.0, &id.0], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .optional()?;
+        let Some((row_id, kind_json, local, thumb, link)) = row else {
+            return Ok(false);
+        };
+        let files = super::pending_files::collect_message_delete_files(
+            &kind_json,
+            local.as_deref(),
+            thumb.as_deref(),
+            link.as_deref(),
+        );
+        tx.prepare_cached(SCRUB_SQL)?.execute([row_id])?;
+        tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
+            .execute([row_id])?;
+        if !files.is_empty() {
+            super::pending_files::queue_unreferenced_files(tx, &files, now)?;
+        }
+        Ok(true)
+    })
+}
+
+pub(super) fn scrub_all_deleted_messages(store: &SqliteChatStore) -> Result<usize> {
+    let now = store.query_now();
+    store.with_tx(|tx| {
+        let rows: Vec<ScrubRow> = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT row_id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
+                 FROM messages
+                 WHERE deleted = 1 AND (
+                     kind_json != '{\"Text\":\"\"}'
+                     OR raw_proto IS NOT NULL
+                     OR reply_json IS NOT NULL
+                     OR mentions_json IS NOT NULL
+                     OR link_preview_json IS NOT NULL
+                     OR media_local_path IS NOT NULL
+                     OR media_thumbnail_path IS NOT NULL
+                     OR media_status_json IS NOT NULL
+                     OR media_sha256 IS NOT NULL
+                 )",
+            )?;
+            let mapped = stmt.query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?;
+            mapped.collect::<rusqlite::Result<_>>()?
+        };
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let mut files = Vec::new();
+        let mut scrub = tx.prepare_cached(SCRUB_SQL)?;
+        let mut del_fts = tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?;
+        for (row_id, kind_json, local, thumb, link) in &rows {
+            files.extend(super::pending_files::collect_message_delete_files(
+                kind_json,
+                local.as_deref(),
+                thumb.as_deref(),
+                link.as_deref(),
+            ));
+            scrub.execute([row_id])?;
+            del_fts.execute([row_id])?;
+        }
+        drop(scrub);
+        drop(del_fts);
+        if !files.is_empty() {
+            super::pending_files::queue_unreferenced_files(tx, &files, now)?;
+        }
+        Ok(rows.len())
+    })
 }
 
 pub(super) fn update_body(

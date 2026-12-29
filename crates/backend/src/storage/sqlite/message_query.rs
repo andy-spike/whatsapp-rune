@@ -47,9 +47,7 @@ pub(super) fn query_messages(
     sql: &str,
     params: impl rusqlite::Params,
 ) -> Result<Vec<MessageItem>> {
-    let mut messages = query_messages_timeline(conn, sql, params)?;
-    hydrate_ephemeral_start(conn, &mut messages)?;
-    Ok(messages)
+    query_messages_timeline(conn, sql, params)
 }
 
 pub(super) fn query_messages_timeline(
@@ -58,6 +56,7 @@ pub(super) fn query_messages_timeline(
     params: impl rusqlite::Params,
 ) -> Result<Vec<MessageItem>> {
     let mut messages = query_rows(conn, sql, params, message_from_row)?;
+    hydrate_ephemeral_start(conn, &mut messages)?;
     attach_reactions(conn, &mut messages)?;
     super::labels::attach_message_labels(conn, &mut messages)?;
     Ok(messages)

@@ -84,11 +84,16 @@ impl ChatStore for MemStore {
     fn set_contact_disappearing_default(&self, u: &UserId, d: u32, ts: i64) -> Result<bool> { self.set_contact_disappearing_default_impl(u, d, ts) }
     fn get_contact_disappearing_default(&self, u: &UserId) -> Result<Option<(u32, i64)>> { self.get_contact_disappearing_default_impl(u) }
     fn save_incoming_scheduled_envelope(&self, env: &IncomingScheduledEnvelope) -> Result<()> { self.save_incoming_scheduled_envelope_impl(env) }
+    fn get_incoming_scheduled_envelope(&self, k: &str) -> Result<Option<IncomingScheduledEnvelope>> { self.get_incoming_scheduled_envelope_impl(k) }
+    fn delete_incoming_scheduled_envelope(&self, k: &str) -> Result<bool> { self.delete_incoming_scheduled_envelope_impl(k) }
     fn take_incoming_scheduled_envelope(&self, k: &str) -> Result<Option<IncomingScheduledEnvelope>> { self.take_incoming_scheduled_envelope_impl(k) }
     fn save_pending_scheduled_reveal(&self, r: &PendingScheduledReveal) -> Result<()> { self.save_pending_scheduled_reveal_impl(r) }
+    fn get_pending_scheduled_reveal(&self, k: &str) -> Result<Option<PendingScheduledReveal>> { self.get_pending_scheduled_reveal_impl(k) }
+    fn delete_pending_scheduled_reveal(&self, k: &str) -> Result<bool> { self.delete_pending_scheduled_reveal_impl(k) }
     fn take_pending_scheduled_reveal(&self, k: &str) -> Result<Option<PendingScheduledReveal>> { self.take_pending_scheduled_reveal_impl(k) }
     fn get_scheduled_by_reveal(&self, k: &str) -> Result<Option<ScheduledMessageItem>> { self.get_scheduled_by_reveal_impl(k) }
     fn add_pending_read_receipt(&self, c: &ChatId, s: Option<&str>, ids: &[String], at: i64) -> Result<()> { self.add_pending_read_receipt_impl(c, s, ids, at) }
+    fn add_pending_read_receipt_with_range(&self, c: &ChatId, s: Option<&str>, ids: &[String], r: Option<&OfflineMessageRange>, at: i64) -> Result<i64> { self.add_pending_read_receipt_with_range_impl(c, s, ids, r, at) }
     fn list_pending_read_receipts(&self) -> Result<Vec<PendingReadReceiptRow>> { self.list_pending_read_receipts_impl() }
     fn delete_pending_read_receipt(&self, id: i64) -> Result<()> { self.delete_pending_read_receipt_impl(id) }
     fn delete_pending_read_receipts_for_chat(&self, c: &ChatId) -> Result<()> { self.delete_pending_read_receipts_for_chat_impl(c) }
@@ -96,6 +101,7 @@ impl ChatStore for MemStore {
     fn list_pending_unread_marks(&self) -> Result<Vec<ChatId>> { self.list_pending_unread_marks_impl() }
     fn delete_pending_unread_mark(&self, c: &ChatId) -> Result<()> { self.delete_pending_unread_mark_impl(c) }
     fn enqueue_offline_action(&self, c: &ChatId, k: &OfflineActionKind, at: i64) -> Result<i64> { self.enqueue_offline_action_impl(c, k, at) }
+    fn enqueue_offline_action_with_range(&self, c: &ChatId, k: &OfflineActionKind, r: Option<&OfflineMessageRange>, at: i64) -> Result<i64> { self.enqueue_offline_action_with_range_impl(c, k, r, at) }
     fn list_offline_actions(&self) -> Result<Vec<OfflineQueueItem>> { self.list_offline_actions_impl() }
     fn delete_offline_action(&self, id: i64) -> Result<bool> { self.delete_offline_action_impl(id) }
     fn record_offline_action_attempt(&self, id: i64, e: &str) -> Result<u32> { self.record_offline_action_attempt_impl(id, e) }
@@ -260,9 +266,9 @@ impl ChatStore for MemStore {
         data.message_labels.retain(|(c, m, _)| !(c == chat && m == id));
         Ok(data.messages.remove(&key).is_some())
     }
-    fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        self.message(chat, id, |m| m.deleted = true)
-    }
+    fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.message(chat, id, |m| m.deleted = true) }
+    fn scrub_deleted_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.scrub_deleted_message_impl(chat, id) }
+    fn scrub_all_deleted_messages(&self) -> Result<usize> { self.scrub_all_deleted_messages_impl() }
     fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool> {
         self.message(chat, id, |m| {
             m.kind = MessageKind::Text(body.into());
@@ -362,41 +368,42 @@ impl ChatStore for MemStore {
     fn fail_all_pending_outgoing(&self) -> Result<usize> { self.fail_all_pending_outgoing_impl() }
     fn save_pending_mutation(&self, mutation: &PendingMutation) -> Result<()> {
         let mut data = self.data();
-        let duplicate = data.pending_mutations.iter().any(|m| {
-            m.chat_id == mutation.chat_id
-                && m.target_id == mutation.target_id
-                && m.author_id == mutation.author_id
-                && m.from_me == mutation.from_me
+        let duplicate = data.pending_mutations.iter().any(|(_, m)| {
+            m.chat_id == mutation.chat_id && m.target_id == mutation.target_id
+                && m.author_id == mutation.author_id && m.from_me == mutation.from_me
                 && m.kind == mutation.kind
         });
         if !duplicate {
-            data.pending_mutations.push(mutation.clone());
+            data.next_pending_mutation_seq = data.next_pending_mutation_seq.saturating_add(1);
+            let seq = data.next_pending_mutation_seq;
+            data.pending_mutations.push((seq, mutation.clone()));
         }
         Ok(())
     }
-    fn take_pending_mutations(
-        &self,
-        chat: &ChatId,
-        target: &MessageId,
-    ) -> Result<Vec<PendingMutation>> {
+    fn list_pending_mutations(&self, chat: &ChatId, target: &MessageId) -> Result<Vec<(i64, PendingMutation)>> {
+        let mut list: Vec<_> = self.data().pending_mutations.iter().filter(|(_, m)| &m.chat_id == chat && &m.target_id == target).cloned().collect();
+        list.sort_by_key(|(seq, m)| (m.timestamp, *seq));
+        Ok(list)
+    }
+    fn delete_pending_mutations_by_seq(&self, seqs: &[i64]) -> Result<usize> {
+        let mut data = self.data();
+        let before = data.pending_mutations.len();
+        data.pending_mutations.retain(|(seq, _)| !seqs.contains(seq));
+        Ok(before - data.pending_mutations.len())
+    }
+    fn take_pending_mutations(&self, chat: &ChatId, target: &MessageId) -> Result<Vec<PendingMutation>> {
         let mut data = self.data();
         let mut taken = Vec::new();
-        data.pending_mutations.retain(|m| {
-            if &m.chat_id == chat && &m.target_id == target {
-                taken.push(m.clone());
-                false
-            } else {
-                true
-            }
+        data.pending_mutations.retain(|(seq, m)| {
+            if &m.chat_id == chat && &m.target_id == target { taken.push((*seq, m.clone())); false } else { true }
         });
-        taken.sort_by_key(|m| m.timestamp);
-        Ok(taken)
+        taken.sort_by_key(|(seq, m)| (m.timestamp, *seq));
+        Ok(taken.into_iter().map(|(_, m)| m).collect())
     }
     fn prune_pending_mutations_before(&self, cutoff_ts: i64) -> Result<usize> {
         let mut data = self.data();
         let before = data.pending_mutations.len();
-        data.pending_mutations
-            .retain(|m| !(m.timestamp > 0 && m.timestamp < cutoff_ts));
+        data.pending_mutations.retain(|(_, m)| !(m.timestamp > 0 && m.timestamp < cutoff_ts));
         Ok(before - data.pending_mutations.len())
     }
     fn set_reaction(&self, chat: &ChatId, id: &MessageId, reaction: &Reaction) -> Result<bool> {
@@ -682,9 +689,8 @@ impl ChatStore for MemStore {
     fn upsert_status(&self, item: &StatusItem, raw_proto: Option<&[u8]>) -> Result<()> {
         self.upsert_status_impl(item, raw_proto)
     }
-    fn delete_status(&self, id: &MessageId) -> Result<bool> {
-        self.delete_status_impl(id)
-    }
+    fn delete_status(&self, id: &MessageId) -> Result<bool> { self.delete_status_impl(id) }
+    fn delete_status_for_author(&self, id: &MessageId, author: &UserId, outgoing: bool) -> Result<bool> { self.delete_status_for_author_impl(id, author, outgoing) }
     fn list_active_statuses(&self, since_ts: i64) -> Result<Vec<StatusItem>> {
         self.list_active_statuses_impl(since_ts)
     }

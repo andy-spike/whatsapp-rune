@@ -50,6 +50,62 @@ pub(super) fn save_pending_mutation(
     })
 }
 
+pub(super) fn list_pending_mutations(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    target: &MessageId,
+) -> Result<Vec<(i64, PendingMutation)>> {
+    let conn = store.read_conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, author_id, from_me, timestamp, kind_json FROM pending_mutations
+         WHERE chat_id = ?1 AND target_id = ?2
+         ORDER BY timestamp ASC, seq ASC",
+    )?;
+    let rows = stmt.query_map([&chat.0, &target.0], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, bool>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    })?;
+    let mut mutations = Vec::new();
+    for row in rows {
+        let (seq, author_id, from_me, timestamp, kind_json) = row?;
+        mutations.push((
+            seq,
+            PendingMutation {
+                chat_id: chat.clone(),
+                target_id: target.clone(),
+                author_id: UserId::new(author_id),
+                from_me,
+                timestamp,
+                kind: serde_json::from_str::<PendingMutationKind>(&kind_json)?,
+            },
+        ));
+    }
+    Ok(mutations)
+}
+
+pub(super) fn delete_pending_mutations_by_seq(
+    store: &SqliteChatStore,
+    seqs: &[i64],
+) -> Result<usize> {
+    if seqs.is_empty() {
+        return Ok(0);
+    }
+    store.with_tx(|tx| {
+        let mut deleted = 0usize;
+        for chunk in seqs.chunks(400) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!("DELETE FROM pending_mutations WHERE seq IN ({placeholders})");
+            deleted += tx.execute(&sql, rusqlite::params_from_iter(chunk.iter()))?;
+        }
+        Ok(deleted)
+    })
+}
+
 pub(super) fn take_pending_mutations(
     store: &SqliteChatStore,
     chat: &ChatId,
@@ -344,7 +400,13 @@ mod tests {
             store
                 .list_pending_mutation_targets_for_existing_messages()
                 .unwrap(),
-            vec![(cid, m("real"))]
+            vec![(cid.clone(), m("real"))]
         );
+        let listed = store.list_pending_mutations(&cid, &m("real")).unwrap();
+        assert_eq!(listed.len(), 1);
+        let seq = listed[0].0;
+        assert_eq!(store.delete_pending_mutations_by_seq(&[]).unwrap(), 0);
+        assert_eq!(store.delete_pending_mutations_by_seq(&[seq]).unwrap(), 1);
+        assert!(store.list_pending_mutations(&cid, &m("real")).unwrap().is_empty());
     }
 }

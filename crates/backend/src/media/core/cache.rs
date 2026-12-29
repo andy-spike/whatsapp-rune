@@ -78,8 +78,7 @@ fn sticker_sound_beside(path: &Path) -> bool {
 
 fn never_prune(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name.ends_with(".thumb.jpg")
-        || name.ends_with(".link.jpg")
+    name.ends_with(".link.jpg")
         || name.ends_with(".part")
         || name == super::stickers::STICKERS_FILE
         || name == crate::storage::comments::COMMENTS_FILE
@@ -239,5 +238,27 @@ mod tests {
         assert!(!voice.exists());
         assert!(removed.contains(&voice));
         assert!(removed.contains(&sticker));
+    }
+
+    #[test]
+    fn prune_cache_paths_prunes_orphaned_thumbs_and_keeps_protected_thumbs() {
+        let dir = TestDir::new();
+        let old = SystemTime::now() - std::time::Duration::from_secs(3600);
+        let orphan = dir.path().join("orphan.thumb.jpg");
+        let kept = dir.path().join("active.thumb.jpg");
+        for file in [&orphan, &kept] {
+            fs::write(file, b"thumb-bytes").unwrap();
+            File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        let kept_clone = kept.clone();
+        let removed = prune_cache_paths(dir.path(), 0, &|p| p == kept_clone).unwrap();
+        assert_eq!(removed, vec![orphan.clone()]);
+        assert!(!orphan.exists());
+        assert!(kept.exists());
     }
 }

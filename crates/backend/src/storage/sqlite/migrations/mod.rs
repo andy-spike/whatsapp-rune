@@ -3,6 +3,7 @@ mod steps_late;
 mod steps_v40;
 mod steps_v41;
 mod steps_v42;
+mod steps_v43;
 
 #[cfg(test)]
 mod tests_early;
@@ -16,6 +17,8 @@ mod tests_late_tail;
 mod tests_integration;
 #[cfg(test)]
 mod tests_v42;
+#[cfg(test)]
+mod tests_v43;
 
 use rusqlite::{Connection, Transaction};
 
@@ -76,6 +79,7 @@ pub(super) enum MigrationStep {
     AddDurableAppState,
     Wave2DurableState,
     OfflineQueue,
+    HardeningIndexesAndFts,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -120,6 +124,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::AddDurableAppState,
     MigrationStep::Wave2DurableState,
     MigrationStep::OfflineQueue,
+    MigrationStep::HardeningIndexesAndFts,
 ];
 
 impl MigrationStep {
@@ -166,6 +171,7 @@ impl MigrationStep {
             Self::AddDurableAppState => 40,
             Self::Wave2DurableState => 41,
             Self::OfflineQueue => 42,
+            Self::HardeningIndexesAndFts => 43,
         }
     }
 
@@ -214,6 +220,7 @@ impl MigrationStep {
             Self::AddDurableAppState => steps_v40::migrate_v39_to_v40_durable_app_state(tx),
             Self::Wave2DurableState => steps_v41::migrate_v40_to_v41(tx),
             Self::OfflineQueue => steps_v42::migrate_v41_to_v42(tx),
+            Self::HardeningIndexesAndFts => steps_v43::migrate_v42_to_v43(tx),
         }
     }
 }

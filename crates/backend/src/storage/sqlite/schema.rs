@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 42;
+pub(super) const SCHEMA_VERSION: u32 = 43;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -78,6 +78,7 @@ CREATE TABLE messages (
     edited_at            INTEGER NOT NULL DEFAULT 0,
     UNIQUE (chat_id, id)
 );
+CREATE INDEX messages_sender ON messages (sender_id);
 CREATE INDEX messages_page ON messages (chat_id, timestamp, seq, id);
 CREATE INDEX messages_active_ts ON messages (timestamp DESC, seq DESC, id DESC) WHERE deleted = 0;
 CREATE INDEX messages_expiry_due
@@ -150,6 +151,7 @@ CREATE TABLE message_reactions (
     PRIMARY KEY (chat_id, message_id, sender_id),
     FOREIGN KEY (chat_id, message_id) REFERENCES messages (chat_id, id) ON DELETE CASCADE
 );
+CREATE INDEX message_reactions_sender ON message_reactions (sender_id);
 
 CREATE TABLE message_receipts (
     chat_id      TEXT NOT NULL,
@@ -161,6 +163,7 @@ CREATE TABLE message_receipts (
     PRIMARY KEY (chat_id, message_id, user_id),
     FOREIGN KEY (chat_id, message_id) REFERENCES messages (chat_id, id) ON DELETE CASCADE
 );
+CREATE INDEX message_receipts_user ON message_receipts (user_id);
 
 CREATE VIRTUAL TABLE messages_fts USING fts5 (
     chat_id UNINDEXED,
@@ -171,6 +174,7 @@ CREATE VIRTUAL TABLE messages_fts USING fts5 (
 CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
     DELETE FROM messages_fts WHERE rowid = old.row_id;
 END;
+INSERT INTO messages_fts(messages_fts, rank) VALUES('secure-delete', 1);
 
 CREATE TABLE drafts (
     chat_id       TEXT PRIMARY KEY NOT NULL,
@@ -350,11 +354,12 @@ CREATE TABLE pending_scheduled_reveals (
 );
 
 CREATE TABLE pending_read_receipts (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    chat_id     TEXT NOT NULL,
-    sender_jid  TEXT,
-    message_ids TEXT NOT NULL,
-    created_at  INTEGER NOT NULL
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id            TEXT NOT NULL,
+    sender_jid         TEXT,
+    message_ids        TEXT NOT NULL,
+    created_at         INTEGER NOT NULL,
+    message_range_json TEXT
 );
 CREATE INDEX pending_read_receipts_chat
     ON pending_read_receipts (chat_id);
@@ -379,12 +384,13 @@ CREATE INDEX community_comments_thread
     ON community_comments (chat_id, parent_message_id, timestamp, id);
 
 CREATE TABLE offline_queue (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    chat_id    TEXT NOT NULL,
-    kind_json  TEXT NOT NULL,
-    attempts   INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL,
-    last_error TEXT
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id            TEXT NOT NULL,
+    kind_json          TEXT NOT NULL,
+    attempts           INTEGER NOT NULL DEFAULT 0,
+    created_at         INTEGER NOT NULL,
+    last_error         TEXT,
+    message_range_json TEXT
 );
 CREATE INDEX offline_queue_chat ON offline_queue (chat_id, id);
 ";

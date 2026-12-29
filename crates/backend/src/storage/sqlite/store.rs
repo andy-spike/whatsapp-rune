@@ -1,3 +1,4 @@
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -20,6 +21,24 @@ impl SqliteChatStore {
         let path = path.as_ref();
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
+        }
+        if !path.exists() && backup::has_interrupted_restore(path) {
+            return Err(StorageError::Corrupt(
+                "A previous database restore was interrupted; restore from a backup to continue."
+                    .into(),
+            ));
+        }
+        if !path.exists() {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         backup::verify_sqlite_header(path)?;
         let conn = Connection::open(path)?;
@@ -79,6 +98,7 @@ impl SqliteChatStore {
              WHERE media_status_json LIKE '{\"Downloading\":%'",
             [],
         )?;
+        super::status::reset_downloading_statuses_in_tx(&tx)?;
         tx.commit()?;
         conn.set_prepared_statement_cache_capacity(128);
         Ok(Self {
@@ -228,7 +248,19 @@ pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
              DELETE FROM pending_file_deletes;
              DELETE FROM quick_replies;
              DELETE FROM call_logs;
-             DELETE FROM account_meta;",
+             DELETE FROM account_meta;
+             DROP TRIGGER IF EXISTS messages_fts_delete;
+             DROP TABLE IF EXISTS messages_fts;
+             CREATE VIRTUAL TABLE messages_fts USING fts5 (
+                 chat_id UNINDEXED,
+                 message_id UNINDEXED,
+                 body,
+                 tokenize = 'unicode61 remove_diacritics 2'
+             );
+             CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
+                 DELETE FROM messages_fts WHERE rowid = old.row_id;
+             END;
+             INSERT INTO messages_fts(messages_fts, rank) VALUES('secure-delete', 1);",
         )?;
         Ok(())
     })?;
@@ -242,13 +274,29 @@ pub(super) fn check_integrity(store: &SqliteChatStore) -> Result<()> {
     backup::quick_check_connection(&store.read_conn())
 }
 
+fn open_backup_conn(store: &SqliteChatStore) -> Result<Option<(Connection, std::path::PathBuf)>> {
+    let Some(db) = store
+        .read_conn()
+        .path()
+        .map(std::path::PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+    else {
+        return Ok(None);
+    };
+    let conn = Connection::open_with_flags(
+        &db,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_millis(5000))?;
+    Ok(Some((conn, db)))
+}
+
 pub(super) fn create_backup(
     store: &SqliteChatStore,
     kind: DatabaseBackupKind,
     now: i64,
 ) -> Result<Option<DatabaseBackupInfo>> {
-    let conn = store.conn();
-    let Some(db) = conn.path().map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty()) else {
+    let Some((conn, db)) = open_backup_conn(store)? else {
         return Ok(None);
     };
     backup::create_kind(&conn, &db, kind, now).map(Some)
@@ -258,8 +306,7 @@ pub(super) fn create_routine_backup_if_due(
     store: &SqliteChatStore,
     now: i64,
 ) -> Result<Option<DatabaseBackupInfo>> {
-    let conn = store.conn();
-    let Some(db) = conn.path().map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty()) else {
+    let Some((conn, db)) = open_backup_conn(store)? else {
         return Ok(None);
     };
     backup::create_routine_if_due(&conn, &db, now)

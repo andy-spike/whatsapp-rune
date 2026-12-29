@@ -52,11 +52,20 @@ pub trait ChatStore: Send + Sync {
     fn set_contact_disappearing_default(&self, user: &UserId, duration: u32, setting_timestamp: i64) -> Result<bool> { let _ = (user, duration, setting_timestamp); Ok(false) }
     fn get_contact_disappearing_default(&self, user: &UserId) -> Result<Option<(u32, i64)>> { let _ = user; Ok(None) }
     fn save_incoming_scheduled_envelope(&self, env: &IncomingScheduledEnvelope) -> Result<()> { let _ = env; Ok(()) }
+    fn get_incoming_scheduled_envelope(&self, reveal_key_id: &str) -> Result<Option<IncomingScheduledEnvelope>> { let _ = reveal_key_id; Ok(None) }
+    fn delete_incoming_scheduled_envelope(&self, reveal_key_id: &str) -> Result<bool> { let _ = reveal_key_id; Ok(false) }
     fn take_incoming_scheduled_envelope(&self, reveal_key_id: &str) -> Result<Option<IncomingScheduledEnvelope>> { let _ = reveal_key_id; Ok(None) }
     fn save_pending_scheduled_reveal(&self, reveal: &PendingScheduledReveal) -> Result<()> { let _ = reveal; Ok(()) }
+    fn get_pending_scheduled_reveal(&self, reveal_key_id: &str) -> Result<Option<PendingScheduledReveal>> { let _ = reveal_key_id; Ok(None) }
+    fn delete_pending_scheduled_reveal(&self, reveal_key_id: &str) -> Result<bool> { let _ = reveal_key_id; Ok(false) }
     fn take_pending_scheduled_reveal(&self, reveal_key_id: &str) -> Result<Option<PendingScheduledReveal>> { let _ = reveal_key_id; Ok(None) }
     fn get_scheduled_by_reveal(&self, reveal_key_id: &str) -> Result<Option<ScheduledMessageItem>> { let _ = reveal_key_id; Ok(None) }
     fn add_pending_read_receipt(&self, chat: &ChatId, sender_jid: Option<&str>, message_ids: &[String], created_at: i64) -> Result<()> { let _ = (chat, sender_jid, message_ids, created_at); Ok(()) }
+    fn add_pending_read_receipt_with_range(&self, chat: &ChatId, sender_jid: Option<&str>, message_ids: &[String], message_range: Option<&OfflineMessageRange>, created_at: i64) -> Result<i64> {
+        let _ = message_range;
+        self.add_pending_read_receipt(chat, sender_jid, message_ids, created_at)?;
+        Ok(0)
+    }
     fn list_pending_read_receipts(&self) -> Result<Vec<PendingReadReceiptRow>> { Ok(Vec::new()) }
     fn delete_pending_read_receipt(&self, id: i64) -> Result<()> { let _ = id; Ok(()) }
     fn delete_pending_read_receipts_for_chat(&self, chat: &ChatId) -> Result<()> { let _ = chat; Ok(()) }
@@ -64,6 +73,10 @@ pub trait ChatStore: Send + Sync {
     fn list_pending_unread_marks(&self) -> Result<Vec<ChatId>> { Ok(Vec::new()) }
     fn delete_pending_unread_mark(&self, chat: &ChatId) -> Result<()> { let _ = chat; Ok(()) }
     fn enqueue_offline_action(&self, chat: &ChatId, kind: &OfflineActionKind, created_at: i64) -> Result<i64> { let _ = (chat, kind, created_at); Ok(0) }
+    fn enqueue_offline_action_with_range(&self, chat: &ChatId, kind: &OfflineActionKind, message_range: Option<&OfflineMessageRange>, created_at: i64) -> Result<i64> {
+        let _ = message_range;
+        self.enqueue_offline_action(chat, kind, created_at)
+    }
     fn list_offline_actions(&self) -> Result<Vec<OfflineQueueItem>> { Ok(Vec::new()) }
     fn delete_offline_action(&self, id: i64) -> Result<bool> { let _ = id; Ok(false) }
     fn record_offline_action_attempt(&self, id: i64, error: &str) -> Result<u32> { let _ = (id, error); Ok(0) }
@@ -246,6 +259,17 @@ pub trait ChatStore: Send + Sync {
         raw: &[(MessageId, Vec<u8>)],
         wire_senders: &[(MessageId, String)],
     ) -> Result<Vec<MessageId>> {
+        self.commit_history_conversation_with_secrets(chat, existing_updates, messages, raw, wire_senders, &[])
+    }
+    fn commit_history_conversation_with_secrets(
+        &self,
+        chat: &ChatId,
+        existing_updates: &[HistoryExistingUpdate],
+        messages: &[MessageItem],
+        raw: &[(MessageId, Vec<u8>)],
+        wire_senders: &[(MessageId, String)],
+        secrets: &[(MessageId, Vec<u8>)],
+    ) -> Result<Vec<MessageId>> {
         let mut changed = Vec::new();
         for update in existing_updates {
             let mut did_change = false;
@@ -269,10 +293,15 @@ pub trait ChatStore: Send + Sync {
         for (id, sender) in wire_senders {
             self.set_wire_sender(chat, id, sender)?;
         }
+        for (id, secret) in secrets {
+            self.set_message_secret(chat, id, secret)?;
+        }
         Ok(changed)
     }
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
+    fn scrub_deleted_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { let _ = (chat, id); Ok(false) }
+    fn scrub_all_deleted_messages(&self) -> Result<usize> { Ok(0) }
     fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool>;
     fn update_body_at(
         &self,
@@ -318,6 +347,14 @@ pub trait ChatStore: Send + Sync {
     fn save_pending_mutation(&self, mutation: &PendingMutation) -> Result<()> {
         let _ = mutation;
         Ok(())
+    }
+    fn list_pending_mutations(&self, chat: &ChatId, target_id: &MessageId) -> Result<Vec<(i64, PendingMutation)>> {
+        let _ = (chat, target_id);
+        Ok(Vec::new())
+    }
+    fn delete_pending_mutations_by_seq(&self, seqs: &[i64]) -> Result<usize> {
+        let _ = seqs;
+        Ok(0)
     }
     fn take_pending_mutations(
         &self,
@@ -366,6 +403,9 @@ pub trait ChatStore: Send + Sync {
     }
     fn load_lid_pn_map(&self) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
+    }
+    fn list_unmerged_lid_pairs(&self) -> Result<Vec<(String, String)>> {
+        self.load_lid_pn_map()
     }
     fn set_wire_sender(&self, chat: &ChatId, id: &MessageId, sender: &str) -> Result<bool> {
         let _ = (chat, id, sender);
@@ -463,6 +503,10 @@ pub trait ChatStore: Send + Sync {
     }
     fn delete_status(&self, id: &MessageId) -> Result<bool> {
         let _ = id;
+        Ok(false)
+    }
+    fn delete_status_for_author(&self, id: &MessageId, author: &UserId, outgoing: bool) -> Result<bool> {
+        let _ = (id, author, outgoing);
         Ok(false)
     }
     fn list_active_statuses(&self, since_ts: i64) -> Result<Vec<StatusItem>> {

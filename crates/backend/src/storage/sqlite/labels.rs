@@ -486,18 +486,13 @@ mod tests {
                 },
             )
             .unwrap();
-        store.merge_chat_atomic(&lid, &pn).unwrap().unwrap();
+        let (merged, _) = store.merge_chat_atomic(&lid, &pn).unwrap().unwrap();
+        assert!(merged.pinned);
+        assert!(merged.archived);
         let favs = store.list_favorite_chat_ids().unwrap();
         assert!(!favs.contains(&lid));
         assert!(favs.contains(&pn));
-        assert_eq!(
-            store.take_deferred_chat_flags(&pn).unwrap(),
-            Some(StoredChatFlags {
-                pinned: Some(true),
-                archived: Some(true),
-                ..Default::default()
-            })
-        );
+        assert_eq!(store.take_deferred_chat_flags(&pn).unwrap(), None);
         assert_eq!(store.take_deferred_chat_flags(&lid).unwrap(), None);
 
         store

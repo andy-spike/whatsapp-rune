@@ -29,6 +29,9 @@ fn downgrade_to_v23(store: &SqliteChatStore) {
              DROP INDEX messages_media_local_path;
              DROP INDEX messages_media_thumbnail_path;
              DROP INDEX messages_link_preview_thumbnail;
+             DROP INDEX messages_sender;
+             DROP INDEX message_reactions_sender;
+             DROP INDEX message_receipts_user;
              DROP TABLE status_viewers;
              DROP TABLE pending_file_deletes;
              DROP TABLE quick_replies;
@@ -464,6 +467,9 @@ fn migrate_v37_to_v38_backfills_seq_reversing_history_runs_and_matches_new_schem
                  DROP INDEX messages_starred;
                  DROP INDEX messages_global_media_ts;
                  DROP INDEX messages_global_media_size;
+                 DROP INDEX messages_sender;
+                 DROP INDEX message_reactions_sender;
+                 DROP INDEX message_receipts_user;
                  DROP TABLE message_seq;
                  DROP TABLE account_meta;
                  DROP TABLE favorite_chats;

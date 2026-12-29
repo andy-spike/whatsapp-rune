@@ -258,12 +258,31 @@ pub struct PendingScheduledReveal {
     pub created_at: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OfflineMessageRangeKey {
+    pub message_id: MessageId,
+    pub from_me: bool,
+    #[serde(default)]
+    pub wire_sender: Option<String>,
+    pub timestamp: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OfflineMessageRange {
+    pub last_message_timestamp: i64,
+    #[serde(default)]
+    pub last_system_message_timestamp: Option<i64>,
+    #[serde(default)]
+    pub messages: Vec<OfflineMessageRangeKey>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingReadReceiptRow {
     pub id: i64,
     pub chat_id: ChatId,
     pub sender_jid: Option<String>,
     pub message_ids: Vec<String>,
+    pub message_range: Option<OfflineMessageRange>,
     pub created_at: i64,
 }
 
@@ -299,6 +318,7 @@ pub struct OfflineQueueItem {
     pub id: i64,
     pub chat_id: ChatId,
     pub kind: OfflineActionKind,
+    pub message_range: Option<OfflineMessageRange>,
     pub attempts: u32,
     pub created_at: i64,
     pub last_error: Option<String>,

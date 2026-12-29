@@ -12,13 +12,13 @@ use crate::domain::{DatabaseBackupInfo, DatabaseBackupKind, platform_fs};
 use crate::storage::{Result, StorageError};
 
 const BACKUP_MARKER: &str = ".backup-";
+const CORRUPT_MARKER: &str = ".corrupt-";
 const PARTIAL_SUFFIX: &str = ".backup-partial";
 const RESTORE_PARTIAL_SUFFIX: &str = ".restore-partial";
 const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const ROUTINE_INTERVAL_SECS: i64 = 24 * 60 * 60;
 const KEEP_AUTOMATIC: usize = 3;
 const KEEP_MANUAL: usize = 3;
-const KEEP_PRE_ACCOUNT_SWITCH: usize = 2;
 
 fn with_suffix(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.as_os_str().to_owned();
@@ -39,9 +39,6 @@ fn kind_path(db: &Path, conn: &Connection, kind: DatabaseBackupKind, now: i64) -
         }
         DatabaseBackupKind::Automatic => with_suffix(db, &format!("{BACKUP_MARKER}auto-{stamp}")),
         DatabaseBackupKind::Manual => with_suffix(db, &format!("{BACKUP_MARKER}manual-{stamp}")),
-        DatabaseBackupKind::PreAccountSwitch => {
-            with_suffix(db, &format!("{BACKUP_MARKER}switch-{stamp}"))
-        }
     })
 }
 
@@ -50,7 +47,6 @@ fn retention_limit(kind: DatabaseBackupKind) -> usize {
         DatabaseBackupKind::Migration => 1,
         DatabaseBackupKind::Automatic => KEEP_AUTOMATIC,
         DatabaseBackupKind::Manual => KEEP_MANUAL,
-        DatabaseBackupKind::PreAccountSwitch => KEEP_PRE_ACCOUNT_SWITCH,
     }
 }
 
@@ -72,15 +68,6 @@ fn parse_backup_suffix(suffix: &str) -> Option<(DatabaseBackupKind, Option<i64>)
             .then(|| rest.parse::<i64>().ok().map(|ts| (DatabaseBackupKind::Manual, Some(ts))))
             .flatten();
     }
-    if let Some(rest) = suffix.strip_prefix("switch-") {
-        return is_all_digits(rest)
-            .then(|| {
-                rest.parse::<i64>()
-                    .ok()
-                    .map(|ts| (DatabaseBackupKind::PreAccountSwitch, Some(ts)))
-            })
-            .flatten();
-    }
     None
 }
 
@@ -91,12 +78,12 @@ fn modified_unix_secs(meta: &fs::Metadata) -> i64 {
         .map_or(0, |duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
 }
 
-fn existing(db: &Path) -> io::Result<Vec<PathBuf>> {
+fn existing_with_marker(db: &Path, marker: &str) -> io::Result<Vec<PathBuf>> {
     let Some(name) = db.file_name() else {
         return Ok(Vec::new());
     };
     let mut prefix = OsString::from(name);
-    prefix.push(BACKUP_MARKER);
+    prefix.push(marker);
     let parent = db
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -120,6 +107,10 @@ fn existing(db: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
+fn existing(db: &Path) -> io::Result<Vec<PathBuf>> {
+    existing_with_marker(db, BACKUP_MARKER)
+}
+
 fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -128,7 +119,14 @@ fn remove(path: &Path) -> io::Result<()> {
 }
 
 pub(super) fn remove_all(db: &Path) -> io::Result<()> {
-    existing(db)?.iter().try_for_each(|path| remove(path))
+    existing_with_marker(db, BACKUP_MARKER)?
+        .iter()
+        .try_for_each(|path| remove(path))?;
+    existing_with_marker(db, CORRUPT_MARKER)?
+        .iter()
+        .try_for_each(|path| remove(path))?;
+    remove(&with_suffix(db, PARTIAL_SUFFIX))?;
+    remove(&with_suffix(db, RESTORE_PARTIAL_SUFFIX))
 }
 
 pub(super) fn remove_expired(db: &Path, now: SystemTime) -> io::Result<()> {
@@ -157,7 +155,23 @@ pub(super) fn remove_expired(db: &Path, now: SystemTime) -> io::Result<()> {
             remove(&path)?;
         }
     }
+    for path in existing_with_marker(db, CORRUPT_MARKER)? {
+        let modified = fs::metadata(&path)?.modified()?;
+        if now
+            .duration_since(modified)
+            .is_ok_and(|age| age >= RETENTION)
+        {
+            remove(&path)?;
+        }
+    }
     Ok(())
+}
+
+pub fn has_interrupted_restore(db: &Path) -> bool {
+    !db.exists()
+        && (with_suffix(db, RESTORE_PARTIAL_SUFFIX).exists()
+            || existing_with_marker(db, CORRUPT_MARKER)
+                .is_ok_and(|paths| !paths.is_empty()))
 }
 
 pub fn map_corrupt_error(error: rusqlite::Error) -> StorageError {
@@ -352,9 +366,7 @@ pub fn create_kind(
         .unwrap_or_default();
     let created_at = match kind {
         DatabaseBackupKind::Migration => now,
-        DatabaseBackupKind::Automatic
-        | DatabaseBackupKind::Manual
-        | DatabaseBackupKind::PreAccountSwitch => now.max(0),
+        DatabaseBackupKind::Automatic | DatabaseBackupKind::Manual => now.max(0),
     };
     Ok(DatabaseBackupInfo {
         file_name,
@@ -420,20 +432,87 @@ fn copy_to_staging(backup_path: &Path, staging: &Path) -> Result<()> {
     Ok(())
 }
 
+fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(map_corrupt_error)?;
+    Ok(exists)
+}
+
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let sql = format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1)");
+    let exists: bool = conn
+        .query_row(&sql, [column], |row| row.get(0))
+        .map_err(map_corrupt_error)?;
+    Ok(exists)
+}
+
+fn cleanup_staging(staging: &Path) {
+    let _ = remove(staging);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let _ = remove(&with_suffix(staging, suffix));
+    }
+}
+
+fn mark_staging_for_resync(staging: &Path) -> Result<()> {
+    {
+        let mut conn = Connection::open(staging).map_err(map_corrupt_error)?;
+        conn.busy_timeout(Duration::from_millis(2000))
+            .map_err(map_corrupt_error)?;
+        let tx = conn.transaction().map_err(map_corrupt_error)?;
+        if table_exists(&tx, "account_meta")?
+            && column_exists(&tx, "account_meta", "app_state_needs_resync")?
+        {
+            tx.execute(
+                "INSERT INTO account_meta (id, app_state_needs_resync) VALUES (1, 1)
+                 ON CONFLICT(id) DO UPDATE SET app_state_needs_resync = 1",
+                [],
+            )
+            .map_err(map_corrupt_error)?;
+        }
+        for table in [
+            "offline_queue",
+            "pending_read_receipts",
+            "pending_unread_marks",
+        ] {
+            if table_exists(&tx, table)? {
+                tx.execute(&format!("DELETE FROM {table}"), [])
+                    .map_err(map_corrupt_error)?;
+            }
+        }
+        tx.commit().map_err(map_corrupt_error)?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(map_corrupt_error)?;
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let _ = remove(&with_suffix(staging, suffix));
+    }
+    File::open(staging)?.sync_all()?;
+    Ok(())
+}
+
 pub fn restore_backup(db: &Path, backup_path: &Path, now: i64) -> Result<()> {
     verify_backup_file(backup_path)?;
     if let Some(parent) = db.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
     let staging = with_suffix(db, RESTORE_PARTIAL_SUFFIX);
-    if let Err(error) = copy_to_staging(backup_path, &staging).and_then(|()| verify_backup_file(&staging)) {
-        let _ = remove(&staging);
+    if let Err(error) = copy_to_staging(backup_path, &staging)
+        .and_then(|()| verify_backup_file(&staging))
+        .and_then(|()| mark_staging_for_resync(&staging))
+        .and_then(|()| verify_backup_file(&staging))
+    {
+        cleanup_staging(&staging);
         return Err(error);
     }
     let moved_aside = if db.exists() {
         let corrupt = next_corrupt_path(db, now.max(0));
         if let Err(error) = fs::rename(db, &corrupt) {
-            let _ = remove(&staging);
+            cleanup_staging(&staging);
             return Err(error.into());
         }
         Some(corrupt)
@@ -447,7 +526,7 @@ pub fn restore_backup(db: &Path, backup_path: &Path, now: i64) -> Result<()> {
         if let Some(corrupt) = moved_aside {
             let _ = fs::rename(&corrupt, db);
         }
-        let _ = remove(&staging);
+        cleanup_staging(&staging);
         return Err(error.into());
     }
     platform_fs::restrict_database_files(db);

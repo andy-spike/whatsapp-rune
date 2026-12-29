@@ -14,18 +14,53 @@ impl MemStore {
     ) -> Result<()> {
         let mut data = self.data();
         let mut stored = item.clone();
-        if let Some(raw) = raw_proto.or(item.raw_proto.as_deref()) {
-            data.status_raw.insert(item.id.clone(), raw.to_vec());
-        }
         stored.raw_proto = None;
         if let Some(existing) = data.status_items.get(&item.id) {
+            if existing.author != item.author || existing.outgoing != item.outgoing {
+                return Ok(());
+            }
             stored.viewed |= existing.viewed;
+            if let (Some(prev), Some(next)) =
+                (existing.content.media(), stored.content.media_mut())
+            {
+                if next.local_path.is_none() && prev.local_path.is_some() {
+                    next.local_path = prev.local_path.clone();
+                }
+                if next.thumbnail_path.is_none() && prev.thumbnail_path.is_some() {
+                    next.thumbnail_path = prev.thumbnail_path.clone();
+                }
+                if matches!(next.status, MediaStatus::NotDownloaded)
+                    && prev.status == MediaStatus::Ready
+                {
+                    next.status = MediaStatus::Ready;
+                }
+            }
+        }
+        if let Some(raw) = raw_proto.or(item.raw_proto.as_deref()) {
+            data.status_raw.insert(item.id.clone(), raw.to_vec());
         }
         data.status_items.insert(item.id.clone(), stored);
         Ok(())
     }
     pub(crate) fn delete_status_impl(&self, id: &MessageId) -> Result<bool> {
         let mut data = self.data();
+        data.status_raw.remove(id);
+        Ok(data.status_items.remove(id).is_some())
+    }
+    pub(crate) fn delete_status_for_author_impl(
+        &self,
+        id: &MessageId,
+        author: &UserId,
+        outgoing: bool,
+    ) -> Result<bool> {
+        let mut data = self.data();
+        if !data
+            .status_items
+            .get(id)
+            .is_some_and(|item| &item.author == author && item.outgoing == outgoing)
+        {
+            return Ok(false);
+        }
         data.status_raw.remove(id);
         Ok(data.status_items.remove(id).is_some())
     }
@@ -201,6 +236,19 @@ impl MemStore {
             .insert(env.reveal_key_id.clone(), env.clone());
         Ok(())
     }
+    pub(crate) fn get_incoming_scheduled_envelope_impl(
+        &self,
+        key: &str,
+    ) -> Result<Option<IncomingScheduledEnvelope>> {
+        Ok(self.data().incoming_scheduled_envelopes.get(key).cloned())
+    }
+    pub(crate) fn delete_incoming_scheduled_envelope_impl(&self, key: &str) -> Result<bool> {
+        Ok(self
+            .data()
+            .incoming_scheduled_envelopes
+            .remove(key)
+            .is_some())
+    }
     pub(crate) fn take_incoming_scheduled_envelope_impl(
         &self,
         key: &str,
@@ -215,6 +263,15 @@ impl MemStore {
             .pending_scheduled_reveals
             .insert(reveal.reveal_key_id.clone(), reveal.clone());
         Ok(())
+    }
+    pub(crate) fn get_pending_scheduled_reveal_impl(
+        &self,
+        key: &str,
+    ) -> Result<Option<PendingScheduledReveal>> {
+        Ok(self.data().pending_scheduled_reveals.get(key).cloned())
+    }
+    pub(crate) fn delete_pending_scheduled_reveal_impl(&self, key: &str) -> Result<bool> {
+        Ok(self.data().pending_scheduled_reveals.remove(key).is_some())
     }
     pub(crate) fn take_pending_scheduled_reveal_impl(
         &self,
@@ -240,6 +297,17 @@ impl MemStore {
         ids: &[String],
         created_at: i64,
     ) -> Result<()> {
+        self.add_pending_read_receipt_with_range_impl(chat, sender_jid, ids, None, created_at)?;
+        Ok(())
+    }
+    pub(crate) fn add_pending_read_receipt_with_range_impl(
+        &self,
+        chat: &ChatId,
+        sender_jid: Option<&str>,
+        ids: &[String],
+        message_range: Option<&OfflineMessageRange>,
+        created_at: i64,
+    ) -> Result<i64> {
         let mut data = self.data();
         data.next_pending_read_receipt_id += 1;
         let id = data.next_pending_read_receipt_id;
@@ -248,9 +316,10 @@ impl MemStore {
             chat_id: chat.clone(),
             sender_jid: sender_jid.map(str::to_owned),
             message_ids: ids.to_vec(),
+            message_range: message_range.cloned(),
             created_at,
         });
-        Ok(())
+        Ok(id)
     }
     pub(crate) fn list_pending_read_receipts_impl(&self) -> Result<Vec<PendingReadReceiptRow>> {
         Ok(self.data().pending_read_receipts.clone())
@@ -300,7 +369,7 @@ impl MemStore {
         data.message_secrets.retain(|k, _| &k.0 != chat);
         data.receipts.retain(|k, _| &k.0 != chat);
         data.wire_senders.retain(|k, _| &k.0 != chat);
-        data.pending_mutations.retain(|m| &m.chat_id != chat);
+        data.pending_mutations.retain(|(_, m)| &m.chat_id != chat);
         data.chat_labels.remove(chat);
         data.favorite_chats.remove(chat);
         data.deferred_chat_flags.remove(chat);
@@ -365,6 +434,15 @@ impl MemStore {
         kind: &OfflineActionKind,
         created_at: i64,
     ) -> Result<i64> {
+        self.enqueue_offline_action_with_range_impl(chat, kind, None, created_at)
+    }
+    pub(crate) fn enqueue_offline_action_with_range_impl(
+        &self,
+        chat: &ChatId,
+        kind: &OfflineActionKind,
+        message_range: Option<&OfflineMessageRange>,
+        created_at: i64,
+    ) -> Result<i64> {
         let mut data = self.data();
         match kind {
             OfflineActionKind::SendMessage { message_id } => {
@@ -376,9 +454,12 @@ impl MemStore {
                 }
             }
             OfflineActionKind::DeleteChat => {
-                if let Some(existing) = data.offline_queue.iter().find(|item| {
+                if let Some(existing) = data.offline_queue.iter_mut().find(|item| {
                     &item.chat_id == chat && matches!(item.kind, OfflineActionKind::DeleteChat)
                 }) {
+                    if message_range.is_some() {
+                        existing.message_range = message_range.cloned();
+                    }
                     return Ok(existing.id);
                 }
             }
@@ -398,6 +479,7 @@ impl MemStore {
             id,
             chat_id: chat.clone(),
             kind: kind.clone(),
+            message_range: message_range.cloned(),
             attempts: 0,
             created_at,
             last_error: None,
@@ -603,7 +685,7 @@ impl MemStore {
         let data = self.data();
         let mut targets: std::collections::BTreeSet<(ChatId, MessageId)> =
             std::collections::BTreeSet::new();
-        for pm in &data.pending_mutations {
+        for (_, pm) in &data.pending_mutations {
             let key = (pm.chat_id.clone(), pm.target_id.clone());
             if data
                 .messages
@@ -614,5 +696,52 @@ impl MemStore {
             }
         }
         Ok(targets.into_iter().collect())
+    }
+    pub(crate) fn scrub_deleted_message_impl(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        let key = (chat.clone(), id.clone());
+        let mut data = self.data();
+        let Some(msg) = data.messages.get_mut(&key).filter(|m| m.deleted) else {
+            return Ok(false);
+        };
+        msg.kind = MessageKind::Text(String::new());
+        msg.reply_to = None;
+        msg.mentions.clear();
+        msg.link_preview = None;
+        data.raw.remove(&key);
+        data.media_sha256.remove(&key);
+        Ok(true)
+    }
+    pub(crate) fn scrub_all_deleted_messages_impl(&self) -> Result<usize> {
+        let mut data = self.data();
+        let super::store_data::Data {
+            messages,
+            raw,
+            media_sha256,
+            ..
+        } = &mut *data;
+        let mut keys = Vec::new();
+        for (key, msg) in messages.iter_mut() {
+            if !msg.deleted {
+                continue;
+            }
+            let dirty = msg.kind != MessageKind::Text(String::new())
+                || msg.reply_to.is_some()
+                || !msg.mentions.is_empty()
+                || msg.link_preview.is_some()
+                || raw.contains_key(key)
+                || media_sha256.contains_key(key);
+            if dirty {
+                msg.kind = MessageKind::Text(String::new());
+                msg.reply_to = None;
+                msg.mentions.clear();
+                msg.link_preview = None;
+                keys.push(key.clone());
+            }
+        }
+        for key in &keys {
+            raw.remove(key);
+            media_sha256.remove(key);
+        }
+        Ok(keys.len())
     }
 }

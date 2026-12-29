@@ -11,6 +11,44 @@ pub(super) struct AuxMergeOutcome {
     pub(super) deferred_from: Option<StoredChatFlags>,
 }
 
+pub(super) fn list_unmerged_lid_pairs(store: &SqliteChatStore) -> Result<Vec<(String, String)>> {
+    let conn = store.read_conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT l.lid, l.pn
+         FROM lid_pn_map l
+         WHERE l.lid != '' AND l.pn != '' AND (
+             EXISTS(SELECT 1 FROM chats WHERE id = l.lid)
+             OR EXISTS(SELECT 1 FROM messages WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM messages WHERE sender_id = l.lid)
+             OR EXISTS(SELECT 1 FROM message_reactions WHERE sender_id = l.lid)
+             OR EXISTS(SELECT 1 FROM message_receipts WHERE user_id = l.lid)
+             OR EXISTS(SELECT 1 FROM contacts WHERE id = l.lid)
+             OR EXISTS(SELECT 1 FROM chat_labels WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM favorite_chats WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM deferred_chat_flags WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM drafts WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM chat_themes WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM scheduled_messages WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM call_logs WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM pending_mutations WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM message_secrets WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM incoming_scheduled_envelopes WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM pending_scheduled_reveals WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM pending_read_receipts WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM pending_unread_marks WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM community_comments WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM contact_disappearing_defaults WHERE user_id = l.lid)
+             OR EXISTS(SELECT 1 FROM offline_queue WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM status_items WHERE author_id = l.lid)
+             OR EXISTS(SELECT 1 FROM status_mutes WHERE user_id = l.lid)
+             OR EXISTS(SELECT 1 FROM status_viewers WHERE viewer_id = l.lid)
+         )
+         ORDER BY l.lid ASC",
+    )?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub(super) fn remap_user_in_group_messages(
     store: &SqliteChatStore,
     from_lid: &UserId,
@@ -74,6 +112,10 @@ pub(super) fn remap_user_in_group_messages_in_tx(
         params![from, into],
     )?;
     tx.execute("DELETE FROM message_receipts WHERE user_id = ?1", [from])?;
+    tx.execute(
+        "UPDATE messages SET sender_id = ?2 WHERE sender_id = ?1 AND chat_id LIKE '%@g.us'",
+        params![from, into],
+    )?;
     Ok(())
 }
 

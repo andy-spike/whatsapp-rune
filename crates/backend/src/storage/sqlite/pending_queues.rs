@@ -1,11 +1,11 @@
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::SqliteChatStore;
-use super::sql::to_json;
+use super::sql::{from_json_opt, to_json};
 use crate::domain::{ChatId, MessageId, UserId};
 use crate::storage::{
-    IncomingScheduledEnvelope, OfflineActionKind, OfflineQueueItem, PendingReadReceiptRow,
-    PendingScheduledReveal, Result,
+    IncomingScheduledEnvelope, OfflineActionKind, OfflineMessageRange, OfflineQueueItem,
+    PendingReadReceiptRow, PendingScheduledReveal, Result,
 };
 
 pub(super) fn get_app_state_needs_resync(store: &SqliteChatStore) -> Result<bool> {
@@ -88,33 +88,58 @@ pub(super) fn save_incoming_scheduled_envelope(
     Ok(())
 }
 
+fn read_incoming_scheduled_envelope(
+    conn: &Connection,
+    reveal_key_id: &str,
+) -> Result<Option<IncomingScheduledEnvelope>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT reveal_key_id, chat_id, message_id, sender_id, sender_name, wire_sender,
+                    outgoing, timestamp, scheduled_at, raw_proto, created_at
+             FROM incoming_scheduled_envelopes WHERE reveal_key_id = ?1",
+        )?
+        .query_row([reveal_key_id], |row| {
+            Ok(IncomingScheduledEnvelope {
+                reveal_key_id: row.get(0)?,
+                chat_id: ChatId::new(row.get::<_, String>(1)?),
+                message_id: MessageId::new(row.get::<_, String>(2)?),
+                sender_id: UserId::new(row.get::<_, String>(3)?),
+                sender_name: row.get(4)?,
+                wire_sender: row.get(5)?,
+                outgoing: row.get(6)?,
+                timestamp: row.get(7)?,
+                scheduled_at: row.get(8)?,
+                raw_proto: row.get(9)?,
+                created_at: row.get(10)?,
+            })
+        })
+        .optional()?)
+}
+
+pub(super) fn get_incoming_scheduled_envelope(
+    store: &SqliteChatStore,
+    reveal_key_id: &str,
+) -> Result<Option<IncomingScheduledEnvelope>> {
+    read_incoming_scheduled_envelope(&store.read_conn(), reveal_key_id)
+}
+
+pub(super) fn delete_incoming_scheduled_envelope(
+    store: &SqliteChatStore,
+    reveal_key_id: &str,
+) -> Result<bool> {
+    let changed = store.conn().execute(
+        "DELETE FROM incoming_scheduled_envelopes WHERE reveal_key_id = ?1",
+        [reveal_key_id],
+    )?;
+    Ok(changed > 0)
+}
+
 pub(super) fn take_incoming_scheduled_envelope(
     store: &SqliteChatStore,
     reveal_key_id: &str,
 ) -> Result<Option<IncomingScheduledEnvelope>> {
     store.with_tx(|tx| {
-        let env = tx
-            .prepare_cached(
-                "SELECT reveal_key_id, chat_id, message_id, sender_id, sender_name, wire_sender,
-                        outgoing, timestamp, scheduled_at, raw_proto, created_at
-                 FROM incoming_scheduled_envelopes WHERE reveal_key_id = ?1",
-            )?
-            .query_row([reveal_key_id], |row| {
-                Ok(IncomingScheduledEnvelope {
-                    reveal_key_id: row.get(0)?,
-                    chat_id: ChatId::new(row.get::<_, String>(1)?),
-                    message_id: MessageId::new(row.get::<_, String>(2)?),
-                    sender_id: UserId::new(row.get::<_, String>(3)?),
-                    sender_name: row.get(4)?,
-                    wire_sender: row.get(5)?,
-                    outgoing: row.get(6)?,
-                    timestamp: row.get(7)?,
-                    scheduled_at: row.get(8)?,
-                    raw_proto: row.get(9)?,
-                    created_at: row.get(10)?,
-                })
-            })
-            .optional()?;
+        let env = read_incoming_scheduled_envelope(tx, reveal_key_id)?;
         if env.is_some() {
             tx.execute(
                 "DELETE FROM incoming_scheduled_envelopes WHERE reveal_key_id = ?1",
@@ -146,27 +171,52 @@ pub(super) fn save_pending_scheduled_reveal(
     Ok(())
 }
 
+fn read_pending_scheduled_reveal(
+    conn: &Connection,
+    reveal_key_id: &str,
+) -> Result<Option<PendingScheduledReveal>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT reveal_key_id, chat_id, reveal_key, scheduled_at, created_at
+             FROM pending_scheduled_reveals WHERE reveal_key_id = ?1",
+        )?
+        .query_row([reveal_key_id], |row| {
+            let chat_id: Option<String> = row.get(1)?;
+            Ok(PendingScheduledReveal {
+                reveal_key_id: row.get(0)?,
+                chat_id: chat_id.map(ChatId::new),
+                reveal_key: row.get(2)?,
+                scheduled_at: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })
+        .optional()?)
+}
+
+pub(super) fn get_pending_scheduled_reveal(
+    store: &SqliteChatStore,
+    reveal_key_id: &str,
+) -> Result<Option<PendingScheduledReveal>> {
+    read_pending_scheduled_reveal(&store.read_conn(), reveal_key_id)
+}
+
+pub(super) fn delete_pending_scheduled_reveal(
+    store: &SqliteChatStore,
+    reveal_key_id: &str,
+) -> Result<bool> {
+    let changed = store.conn().execute(
+        "DELETE FROM pending_scheduled_reveals WHERE reveal_key_id = ?1",
+        [reveal_key_id],
+    )?;
+    Ok(changed > 0)
+}
+
 pub(super) fn take_pending_scheduled_reveal(
     store: &SqliteChatStore,
     reveal_key_id: &str,
 ) -> Result<Option<PendingScheduledReveal>> {
     store.with_tx(|tx| {
-        let reveal = tx
-            .prepare_cached(
-                "SELECT reveal_key_id, chat_id, reveal_key, scheduled_at, created_at
-                 FROM pending_scheduled_reveals WHERE reveal_key_id = ?1",
-            )?
-            .query_row([reveal_key_id], |row| {
-                let chat_id: Option<String> = row.get(1)?;
-                Ok(PendingScheduledReveal {
-                    reveal_key_id: row.get(0)?,
-                    chat_id: chat_id.map(ChatId::new),
-                    reveal_key: row.get(2)?,
-                    scheduled_at: row.get(3)?,
-                    created_at: row.get(4)?,
-                })
-            })
-            .optional()?;
+        let reveal = read_pending_scheduled_reveal(tx, reveal_key_id)?;
         if reveal.is_some() {
             tx.execute(
                 "DELETE FROM pending_scheduled_reveals WHERE reveal_key_id = ?1",
@@ -184,15 +234,28 @@ pub(super) fn add_pending_read_receipt(
     message_ids: &[String],
     created_at: i64,
 ) -> Result<()> {
-    let ids_json = to_json(&message_ids)?;
-    store
-        .conn()
-        .prepare_cached(
-            "INSERT INTO pending_read_receipts (chat_id, sender_jid, message_ids, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
-        )?
-        .execute(params![&chat.0, sender_jid, ids_json, created_at])?;
+    add_pending_read_receipt_with_range(store, chat, sender_jid, message_ids, None, created_at)?;
     Ok(())
+}
+
+pub(super) fn add_pending_read_receipt_with_range(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    sender_jid: Option<&str>,
+    message_ids: &[String],
+    message_range: Option<&OfflineMessageRange>,
+    created_at: i64,
+) -> Result<i64> {
+    let ids_json = to_json(&message_ids)?;
+    let range_json = message_range.map(to_json).transpose()?;
+    let conn = store.conn();
+    conn.prepare_cached(
+        "INSERT INTO pending_read_receipts
+             (chat_id, sender_jid, message_ids, created_at, message_range_json)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?
+    .execute(params![&chat.0, sender_jid, ids_json, created_at, range_json])?;
+    Ok(conn.last_insert_rowid())
 }
 
 pub(super) fn list_pending_read_receipts(
@@ -200,7 +263,7 @@ pub(super) fn list_pending_read_receipts(
 ) -> Result<Vec<PendingReadReceiptRow>> {
     let conn = store.read_conn();
     let mut stmt = conn.prepare_cached(
-        "SELECT id, chat_id, sender_jid, message_ids, created_at
+        "SELECT id, chat_id, sender_jid, message_ids, created_at, message_range_json
          FROM pending_read_receipts ORDER BY id ASC",
     )?;
     let mut rows = stmt.query([])?;
@@ -212,6 +275,7 @@ pub(super) fn list_pending_read_receipts(
             chat_id: ChatId::new(row.get::<_, String>(1)?),
             sender_jid: row.get(2)?,
             message_ids: serde_json::from_str(&ids_json)?,
+            message_range: from_json_opt(row.get(5)?)?,
             created_at: row.get(4)?,
         });
     }
@@ -276,7 +340,18 @@ pub(super) fn enqueue_offline_action(
     kind: &OfflineActionKind,
     created_at: i64,
 ) -> Result<i64> {
+    enqueue_offline_action_with_range(store, chat, kind, None, created_at)
+}
+
+pub(super) fn enqueue_offline_action_with_range(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    kind: &OfflineActionKind,
+    message_range: Option<&OfflineMessageRange>,
+    created_at: i64,
+) -> Result<i64> {
     let kind_json = to_json(kind)?;
+    let range_json = message_range.map(to_json).transpose()?;
     store.with_tx(|tx| {
         match kind {
             OfflineActionKind::SendMessage { message_id } => {
@@ -303,6 +378,12 @@ pub(super) fn enqueue_offline_action(
                     .query_row([&chat.0], |row| row.get(0))
                     .optional()?;
                 if let Some(id) = existing {
+                    if let Some(range_json) = &range_json {
+                        tx.prepare_cached(
+                            "UPDATE offline_queue SET message_range_json = ?2 WHERE id = ?1",
+                        )?
+                        .execute(params![id, range_json])?;
+                    }
                     return Ok(id);
                 }
             }
@@ -319,10 +400,11 @@ pub(super) fn enqueue_offline_action(
             | OfflineActionKind::CancelScheduled { .. } => {}
         }
         tx.prepare_cached(
-            "INSERT INTO offline_queue (chat_id, kind_json, attempts, created_at, last_error)
-             VALUES (?1, ?2, 0, ?3, NULL)",
+            "INSERT INTO offline_queue
+                 (chat_id, kind_json, attempts, created_at, last_error, message_range_json)
+             VALUES (?1, ?2, 0, ?3, NULL, ?4)",
         )?
-        .execute(params![&chat.0, &kind_json, created_at])?;
+        .execute(params![&chat.0, &kind_json, created_at, range_json])?;
         Ok(tx.last_insert_rowid())
     })
 }
@@ -330,7 +412,7 @@ pub(super) fn enqueue_offline_action(
 pub(super) fn list_offline_actions(store: &SqliteChatStore) -> Result<Vec<OfflineQueueItem>> {
     let conn = store.read_conn();
     let mut stmt = conn.prepare_cached(
-        "SELECT id, chat_id, kind_json, attempts, created_at, last_error
+        "SELECT id, chat_id, kind_json, attempts, created_at, last_error, message_range_json
          FROM offline_queue ORDER BY id ASC",
     )?;
     let mut rows = stmt.query([])?;
@@ -341,6 +423,7 @@ pub(super) fn list_offline_actions(store: &SqliteChatStore) -> Result<Vec<Offlin
             id: row.get(0)?,
             chat_id: ChatId::new(row.get::<_, String>(1)?),
             kind: serde_json::from_str(&kind_json)?,
+            message_range: from_json_opt(row.get(6)?)?,
             attempts: row.get(3)?,
             created_at: row.get(4)?,
             last_error: row.get(5)?,
@@ -513,8 +596,47 @@ mod tests {
             store.list_pending_unread_marks().unwrap(),
             vec![chat_id.clone(), other.clone()]
         );
+        assert!(!store.list_pending_unread_marks().unwrap().is_empty());
         store.delete_pending_unread_mark(&chat_id).unwrap();
         assert_eq!(store.list_pending_unread_marks().unwrap(), vec![other]);
+    }
+
+    #[test]
+    fn non_destructive_scheduled_reads_and_offline_message_ranges_round_trip() {
+        use crate::storage::{OfflineActionKind, OfflineMessageRange, OfflineMessageRangeKey};
+        let store = store();
+        let c1 = ChatId::new("c1");
+        let env = IncomingScheduledEnvelope {
+            reveal_key_id: "ek1".into(), chat_id: c1.clone(), message_id: MessageId::new("m1"),
+            sender_id: UserId::new("u1"), sender_name: "Ana".into(), wire_sender: None,
+            outgoing: false, timestamp: 10, scheduled_at: 20, raw_proto: vec![4], created_at: 11,
+        };
+        store.save_incoming_scheduled_envelope(&env).unwrap();
+        assert_eq!(store.get_incoming_scheduled_envelope("ek1").unwrap(), Some(env.clone()));
+        assert_eq!(store.get_incoming_scheduled_envelope("ek1").unwrap(), Some(env));
+        assert!(store.delete_incoming_scheduled_envelope("ek1").unwrap());
+        assert!(!store.delete_incoming_scheduled_envelope("ek1").unwrap());
+        let rev = PendingScheduledReveal {
+            reveal_key_id: "rv1".into(), chat_id: Some(c1.clone()), reveal_key: vec![5; 32],
+            scheduled_at: Some(30), created_at: 12,
+        };
+        store.save_pending_scheduled_reveal(&rev).unwrap();
+        assert_eq!(store.get_pending_scheduled_reveal("rv1").unwrap(), Some(rev.clone()));
+        assert_eq!(store.get_pending_scheduled_reveal("rv1").unwrap(), Some(rev));
+        assert!(store.delete_pending_scheduled_reveal("rv1").unwrap());
+        assert!(!store.delete_pending_scheduled_reveal("rv1").unwrap());
+        let r1 = OfflineMessageRange {
+            last_message_timestamp: 100, last_system_message_timestamp: Some(90),
+            messages: vec![OfflineMessageRangeKey { message_id: MessageId::new("m1"), from_me: false, wire_sender: Some("1@lid".into()), timestamp: 100 }],
+        };
+        let r2 = OfflineMessageRange { last_message_timestamp: 200, last_system_message_timestamp: None, messages: Vec::new() };
+        let rid = store.add_pending_read_receipt_with_range(&c1, None, &["m1".into()], Some(&r1), 50).unwrap();
+        assert!(rid > 0);
+        assert_eq!(store.list_pending_read_receipts().unwrap()[0].message_range, Some(r1.clone()));
+        let q1 = store.enqueue_offline_action_with_range(&c1, &OfflineActionKind::DeleteChat, Some(&r1), 51).unwrap();
+        let q2 = store.enqueue_offline_action_with_range(&c1, &OfflineActionKind::DeleteChat, Some(&r2), 52).unwrap();
+        assert_eq!(q1, q2);
+        assert_eq!(store.list_offline_actions().unwrap()[0].message_range, Some(r2));
     }
 
     #[test]

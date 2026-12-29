@@ -193,7 +193,31 @@ pub(super) fn irreplaceable_media_paths(store: &SqliteChatStore) -> Result<Vec<P
     {
         let mut stmt = conn.prepare_cached(
             "SELECT media_local_path FROM messages
-             WHERE media_local_path IS NOT NULL AND (raw_proto IS NULL OR outgoing = 1)",
+             WHERE media_local_path IS NOT NULL
+               AND (raw_proto IS NULL OR (outgoing = 1 AND receipt IN ('\"Pending\"', '\"Failed\"')))",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            out.push(PathBuf::from(row?));
+        }
+    }
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT media_thumbnail_path FROM messages
+             WHERE media_thumbnail_path IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            out.push(PathBuf::from(row?));
+        }
+    }
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT json_extract(content_json, '$.Image.media.thumbnail_path') FROM status_items
+             WHERE json_extract(content_json, '$.Image.media.thumbnail_path') IS NOT NULL
+             UNION ALL
+             SELECT json_extract(content_json, '$.Video.media.thumbnail_path') FROM status_items
+             WHERE json_extract(content_json, '$.Video.media.thumbnail_path') IS NOT NULL",
         )?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         for row in rows {
@@ -423,15 +447,38 @@ mod tests {
     }
 
     #[test]
-    fn irreplaceable_media_protects_outgoing_link_thumbs_and_sticker_sounds() {
+    fn irreplaceable_media_protects_unsent_outgoing_thumbs_link_thumbs_and_sticker_sounds() {
         use crate::domain::*;
         let store = store();
-        let mut out_img = image("out", "mine");
-        out_img.outgoing = true;
-        out_img.kind.media_mut().unwrap().local_path = Some("/m/out.jpg".into());
+        let mut pending_out = image("out-pending", "mine");
+        pending_out.outgoing = true;
+        pending_out.receipt = ReceiptState::Pending;
+        pending_out.kind.media_mut().unwrap().local_path = Some("/m/out-pending.jpg".into());
+        pending_out.kind.media_mut().unwrap().thumbnail_path = Some("/m/out.thumb.jpg".into());
+        let mut failed_out = image("out-failed", "failed");
+        failed_out.outgoing = true;
+        failed_out.receipt = ReceiptState::Failed;
+        failed_out.kind.media_mut().unwrap().local_path = Some("/m/out-failed.jpg".into());
+        let mut sent_out = image("out-sent", "sent");
+        sent_out.outgoing = true;
+        sent_out.receipt = ReceiptState::Sent;
+        sent_out.kind.media_mut().unwrap().local_path = Some("/m/out-sent.jpg".into());
         let mut in_raw = image("in-raw", "theirs");
         in_raw.outgoing = false;
         in_raw.kind.media_mut().unwrap().local_path = Some("/m/in-raw.jpg".into());
+        let mut status = status_item(
+            "st-thumb",
+            "15550001111@s.whatsapp.net",
+            10,
+            StatusContent::Image {
+                media: MediaMeta {
+                    thumbnail_path: Some("/m/status.thumb.jpg".into()),
+                    ..Default::default()
+                },
+                caption: None,
+            },
+        );
+        status.outgoing = true;
         let mut link_msg = text("lnk", 2, "https://example.com");
         link_msg.link_preview = Some(LinkPreview {
             url: "https://example.com".into(),
@@ -456,12 +503,18 @@ mod tests {
             },
         );
         store
-            .upsert_messages(&[out_img, in_raw, link_msg, stk])
+            .upsert_messages(&[pending_out, failed_out, sent_out, in_raw, link_msg, stk])
             .unwrap();
-        store.set_raw_message(&c(), &m("out"), b"raw").unwrap();
-        store.set_raw_message(&c(), &m("in-raw"), b"raw").unwrap();
+        store.upsert_status(&status, None).unwrap();
+        for id in ["out-pending", "out-failed", "out-sent", "in-raw"] {
+            store.set_raw_message(&c(), &m(id), b"raw").unwrap();
+        }
         let protected = store.irreplaceable_media_paths().unwrap();
-        assert!(protected.contains(&PathBuf::from("/m/out.jpg")));
+        assert!(protected.contains(&PathBuf::from("/m/out-pending.jpg")));
+        assert!(protected.contains(&PathBuf::from("/m/out-failed.jpg")));
+        assert!(!protected.contains(&PathBuf::from("/m/out-sent.jpg")));
+        assert!(protected.contains(&PathBuf::from("/m/out.thumb.jpg")));
+        assert!(protected.contains(&PathBuf::from("/m/status.thumb.jpg")));
         assert!(protected.contains(&PathBuf::from("/m/preview.link.jpg")));
         assert!(protected.contains(&PathBuf::from("/m/s.sound.ogg")));
         assert!(!protected.contains(&PathBuf::from("/m/in-raw.jpg")));

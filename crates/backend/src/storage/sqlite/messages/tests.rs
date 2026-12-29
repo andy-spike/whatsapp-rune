@@ -625,3 +625,70 @@ fn delete_message_queues_unreferenced_media_and_sticker_sounds() {
     assert!(queued.contains(&"/m/stk.thumb.jpg".to_owned()));
     assert!(queued.contains(&"/m/stk.link.jpg".to_owned()));
 }
+
+#[test]
+fn commit_history_with_secrets_scrub_deleted_and_ephemeral_hydration() {
+    let store = store();
+    store.set_test_now(100);
+    let cid = c();
+    store.upsert_chat(&chat("c", 100)).unwrap();
+    let mut hist = text("h1", 50, "secret msg");
+    hist.ephemeral_expiration = 3600;
+    hist.ephemeral_start = 40;
+    let secret = vec![0xABu8; 32];
+    store
+        .commit_history_conversation_with_secrets(
+            &cid,
+            &[],
+            &[hist],
+            &[(m("h1"), vec![1, 2, 3])],
+            &[],
+            &[(m("h1"), secret.clone())],
+        )
+        .unwrap();
+    assert_eq!(store.get_message_secret(&cid, &m("h1")).unwrap(), Some(secret));
+    let listed = store.list_messages(&cid, None, 10).unwrap();
+    assert_eq!(listed[0].ephemeral_start, 40);
+    let around = store.list_messages_around(&cid, &m("h1"), 5).unwrap();
+    assert_eq!(around[0].ephemeral_start, 40);
+
+    let mut d1 = image("d1", "delete me one");
+    d1.kind.media_mut().unwrap().local_path = Some("/m/d1.jpg".into());
+    d1.kind.media_mut().unwrap().thumbnail_path = Some("/m/d1.thumb.jpg".into());
+    d1.deleted = true;
+    d1.link_preview = Some(LinkPreview {
+        url: "https://example.com".into(),
+        title: None,
+        description: None,
+        canonical_url: None,
+        thumbnail_path: Some("/m/d1.link.jpg".into()),
+    });
+    let mut d2 = text("d2", 60, "delete me two");
+    d2.deleted = true;
+    store.upsert_messages(&[d1, d2]).unwrap();
+    store.set_raw_message(&cid, &m("d1"), b"raw1").unwrap();
+    store.set_raw_message(&cid, &m("d2"), b"raw2").unwrap();
+
+    assert!(!store.scrub_deleted_message(&cid, &m("h1")).unwrap());
+    assert!(store.scrub_deleted_message(&cid, &m("d1")).unwrap());
+    let scrubbed = store.get_message(&cid, &m("d1")).unwrap().unwrap();
+    assert_eq!(scrubbed.kind, MessageKind::Text(String::new()));
+    assert!(scrubbed.link_preview.is_none());
+    assert!(store.get_raw_message(&cid, &m("d1")).unwrap().is_none());
+    let queued: Vec<_> = store
+        .pending_file_deletes()
+        .unwrap()
+        .into_iter()
+        .map(|p| p.path.to_string_lossy().into_owned())
+        .collect();
+    for expected in ["/m/d1.jpg", "/m/d1.thumb.jpg", "/m/d1.link.jpg"] {
+        assert!(queued.contains(&expected.to_owned()));
+    }
+    assert_eq!(store.scrub_all_deleted_messages().unwrap(), 1);
+    assert_eq!(store.scrub_all_deleted_messages().unwrap(), 0);
+    assert_eq!(
+        store.get_message(&cid, &m("d2")).unwrap().unwrap().kind,
+        MessageKind::Text(String::new())
+    );
+    assert!(store.get_raw_message(&cid, &m("d2")).unwrap().is_none());
+}

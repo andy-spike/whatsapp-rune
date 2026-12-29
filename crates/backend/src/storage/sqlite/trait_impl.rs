@@ -10,9 +10,10 @@ use crate::domain::{
 };
 use crate::storage::{
     AccountOwner, ChatStore, ExpiredMessage, HistoryExistingUpdate, IncomingScheduledEnvelope,
-    MediaShaSibling, OfflineActionKind, OfflineQueueItem, PendingDeleteFile, PendingFileDelete,
-    PendingMutation, PendingReadReceiptRow, PendingScheduledReveal, Result, StagedHistoryChunk,
-    StagedHistoryKey, StagedHistoryMeta, StagedHistoryNotification, StoredChatFlags,
+    MediaShaSibling, OfflineActionKind, OfflineMessageRange, OfflineQueueItem, PendingDeleteFile,
+    PendingFileDelete, PendingMutation, PendingReadReceiptRow, PendingScheduledReveal, Result,
+    StagedHistoryChunk, StagedHistoryKey, StagedHistoryMeta, StagedHistoryNotification,
+    StoredChatFlags,
 };
 
 use super::SqliteChatStore;
@@ -114,41 +115,25 @@ impl ChatStore for SqliteChatStore {
     fn get_contact_disappearing_default(&self, user: &UserId) -> Result<Option<(u32, i64)>> {
         super::pending_queues::get_contact_disappearing_default(self, user)
     }
-    fn save_incoming_scheduled_envelope(&self, env: &IncomingScheduledEnvelope) -> Result<()> {
-        super::pending_queues::save_incoming_scheduled_envelope(self, env)
-    }
-    fn take_incoming_scheduled_envelope(&self, key: &str) -> Result<Option<IncomingScheduledEnvelope>> {
-        super::pending_queues::take_incoming_scheduled_envelope(self, key)
-    }
-    fn save_pending_scheduled_reveal(&self, reveal: &PendingScheduledReveal) -> Result<()> {
-        super::pending_queues::save_pending_scheduled_reveal(self, reveal)
-    }
-    fn take_pending_scheduled_reveal(&self, key: &str) -> Result<Option<PendingScheduledReveal>> {
-        super::pending_queues::take_pending_scheduled_reveal(self, key)
-    }
-    fn get_scheduled_by_reveal(&self, reveal_key_id: &str) -> Result<Option<ScheduledMessageItem>> {
-        super::scheduled::get_scheduled_by_reveal(self, reveal_key_id)
-    }
-    fn add_pending_read_receipt(&self, chat: &ChatId, sender: Option<&str>, ids: &[String], at: i64) -> Result<()> {
-        super::pending_queues::add_pending_read_receipt(self, chat, sender, ids, at)
-    }
-    fn list_pending_read_receipts(&self) -> Result<Vec<PendingReadReceiptRow>> {
-        super::pending_queues::list_pending_read_receipts(self)
-    }
-    fn delete_pending_read_receipt(&self, id: i64) -> Result<()> {
-        super::pending_queues::delete_pending_read_receipt(self, id)
-    }
-    fn delete_pending_read_receipts_for_chat(&self, chat: &ChatId) -> Result<()> {
-        super::pending_queues::delete_pending_read_receipts_for_chat(self, chat)
-    }
-    fn add_pending_unread_mark(&self, chat: &ChatId, created_at: i64) -> Result<()> {
-        super::pending_queues::add_pending_unread_mark(self, chat, created_at)
-    }
-    fn list_pending_unread_marks(&self) -> Result<Vec<ChatId>> {
-        super::pending_queues::list_pending_unread_marks(self)
-    }
+    fn save_incoming_scheduled_envelope(&self, env: &IncomingScheduledEnvelope) -> Result<()> { super::pending_queues::save_incoming_scheduled_envelope(self, env) }
+    fn get_incoming_scheduled_envelope(&self, key: &str) -> Result<Option<IncomingScheduledEnvelope>> { super::pending_queues::get_incoming_scheduled_envelope(self, key) }
+    fn delete_incoming_scheduled_envelope(&self, key: &str) -> Result<bool> { super::pending_queues::delete_incoming_scheduled_envelope(self, key) }
+    fn take_incoming_scheduled_envelope(&self, key: &str) -> Result<Option<IncomingScheduledEnvelope>> { super::pending_queues::take_incoming_scheduled_envelope(self, key) }
+    fn save_pending_scheduled_reveal(&self, reveal: &PendingScheduledReveal) -> Result<()> { super::pending_queues::save_pending_scheduled_reveal(self, reveal) }
+    fn get_pending_scheduled_reveal(&self, key: &str) -> Result<Option<PendingScheduledReveal>> { super::pending_queues::get_pending_scheduled_reveal(self, key) }
+    fn delete_pending_scheduled_reveal(&self, key: &str) -> Result<bool> { super::pending_queues::delete_pending_scheduled_reveal(self, key) }
+    fn take_pending_scheduled_reveal(&self, key: &str) -> Result<Option<PendingScheduledReveal>> { super::pending_queues::take_pending_scheduled_reveal(self, key) }
+    fn get_scheduled_by_reveal(&self, reveal_key_id: &str) -> Result<Option<ScheduledMessageItem>> { super::scheduled::get_scheduled_by_reveal(self, reveal_key_id) }
+    fn add_pending_read_receipt(&self, chat: &ChatId, sender: Option<&str>, ids: &[String], at: i64) -> Result<()> { super::pending_queues::add_pending_read_receipt(self, chat, sender, ids, at) }
+    fn add_pending_read_receipt_with_range(&self, chat: &ChatId, sender: Option<&str>, ids: &[String], range: Option<&OfflineMessageRange>, at: i64) -> Result<i64> { super::pending_queues::add_pending_read_receipt_with_range(self, chat, sender, ids, range, at) }
+    fn list_pending_read_receipts(&self) -> Result<Vec<PendingReadReceiptRow>> { super::pending_queues::list_pending_read_receipts(self) }
+    fn delete_pending_read_receipt(&self, id: i64) -> Result<()> { super::pending_queues::delete_pending_read_receipt(self, id) }
+    fn delete_pending_read_receipts_for_chat(&self, chat: &ChatId) -> Result<()> { super::pending_queues::delete_pending_read_receipts_for_chat(self, chat) }
+    fn add_pending_unread_mark(&self, chat: &ChatId, created_at: i64) -> Result<()> { super::pending_queues::add_pending_unread_mark(self, chat, created_at) }
+    fn list_pending_unread_marks(&self) -> Result<Vec<ChatId>> { super::pending_queues::list_pending_unread_marks(self) }
     fn delete_pending_unread_mark(&self, chat: &ChatId) -> Result<()> { super::pending_queues::delete_pending_unread_mark(self, chat) }
     fn enqueue_offline_action(&self, chat: &ChatId, kind: &OfflineActionKind, created_at: i64) -> Result<i64> { super::pending_queues::enqueue_offline_action(self, chat, kind, created_at) }
+    fn enqueue_offline_action_with_range(&self, chat: &ChatId, kind: &OfflineActionKind, range: Option<&OfflineMessageRange>, created_at: i64) -> Result<i64> { super::pending_queues::enqueue_offline_action_with_range(self, chat, kind, range, created_at) }
     fn list_offline_actions(&self) -> Result<Vec<OfflineQueueItem>> { super::pending_queues::list_offline_actions(self) }
     fn delete_offline_action(&self, id: i64) -> Result<bool> { super::pending_queues::delete_offline_action(self, id) }
     fn record_offline_action_attempt(&self, id: i64, error: &str) -> Result<u32> { super::pending_queues::record_offline_action_attempt(self, id, error) }
@@ -339,12 +324,16 @@ impl ChatStore for SqliteChatStore {
             wire_senders,
         )
     }
-    fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        super::messages::delete_message(self, chat, id)
+    fn commit_history_conversation_with_secrets(
+        &self, chat: &ChatId, existing_updates: &[HistoryExistingUpdate], messages: &[MessageItem],
+        raw: &[(MessageId, Vec<u8>)], wire_senders: &[(MessageId, String)], secrets: &[(MessageId, Vec<u8>)],
+    ) -> Result<Vec<MessageId>> {
+        super::messages::commit_history_conversation_with_secrets(self, chat, existing_updates, messages, raw, wire_senders, secrets)
     }
-    fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        super::messages::mark_deleted(self, chat, id)
-    }
+    fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { super::messages::delete_message(self, chat, id) }
+    fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { super::messages::mark_deleted(self, chat, id) }
+    fn scrub_deleted_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { super::messages::scrub_deleted_message(self, chat, id) }
+    fn scrub_all_deleted_messages(&self) -> Result<usize> { super::messages::scrub_all_deleted_messages(self) }
     fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool> {
         super::messages::update_body(self, chat, id, body)
     }
@@ -404,13 +393,9 @@ impl ChatStore for SqliteChatStore {
     fn save_pending_mutation(&self, mutation: &PendingMutation) -> Result<()> {
         super::mutations::save_pending_mutation(self, mutation)
     }
-    fn take_pending_mutations(
-        &self,
-        chat: &ChatId,
-        target: &MessageId,
-    ) -> Result<Vec<PendingMutation>> {
-        super::mutations::take_pending_mutations(self, chat, target)
-    }
+    fn list_pending_mutations(&self, chat: &ChatId, target: &MessageId) -> Result<Vec<(i64, PendingMutation)>> { super::mutations::list_pending_mutations(self, chat, target) }
+    fn delete_pending_mutations_by_seq(&self, seqs: &[i64]) -> Result<usize> { super::mutations::delete_pending_mutations_by_seq(self, seqs) }
+    fn take_pending_mutations(&self, chat: &ChatId, target: &MessageId) -> Result<Vec<PendingMutation>> { super::mutations::take_pending_mutations(self, chat, target) }
     fn prune_pending_mutations_before(&self, cutoff_ts: i64) -> Result<usize> {
         super::mutations::prune_pending_mutations_before(self, cutoff_ts)
     }
@@ -450,9 +435,8 @@ impl ChatStore for SqliteChatStore {
     fn upsert_lid_pn_batch(&self, pairs: &[(String, String)]) -> Result<()> {
         super::message_state::upsert_lid_pn_batch(self, pairs)
     }
-    fn load_lid_pn_map(&self) -> Result<Vec<(String, String)>> {
-        super::message_state::load_lid_pn_map(self)
-    }
+    fn load_lid_pn_map(&self) -> Result<Vec<(String, String)>> { super::message_state::load_lid_pn_map(self) }
+    fn list_unmerged_lid_pairs(&self) -> Result<Vec<(String, String)>> { super::chat_merge_aux::list_unmerged_lid_pairs(self) }
     fn set_wire_sender(&self, chat: &ChatId, id: &MessageId, sender: &str) -> Result<bool> {
         super::message_state::set_wire_sender(self, chat, id, sender)
     }
@@ -554,9 +538,8 @@ impl ChatStore for SqliteChatStore {
     fn upsert_status(&self, item: &StatusItem, raw_proto: Option<&[u8]>) -> Result<()> {
         super::status::upsert_status(self, item, raw_proto)
     }
-    fn delete_status(&self, id: &MessageId) -> Result<bool> {
-        super::status::delete_status(self, id)
-    }
+    fn delete_status(&self, id: &MessageId) -> Result<bool> { super::status::delete_status(self, id) }
+    fn delete_status_for_author(&self, id: &MessageId, author: &UserId, outgoing: bool) -> Result<bool> { super::status::delete_status_for_author(self, id, author, outgoing) }
     fn list_active_statuses(&self, since_ts: i64) -> Result<Vec<StatusItem>> {
         super::status::list_active_statuses(self, since_ts)
     }

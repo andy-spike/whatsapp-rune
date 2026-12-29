@@ -7,7 +7,6 @@ pub enum DatabaseBackupKind {
     Migration,
     Automatic,
     Manual,
-    PreAccountSwitch,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

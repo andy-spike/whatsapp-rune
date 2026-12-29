@@ -6,3 +6,5 @@ pub mod stickers;
 pub mod video_decode;
 pub mod video_state;
 pub mod waveform;
+
+pub use video_decode::strip_video_metadata;

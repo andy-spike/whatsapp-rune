@@ -3,6 +3,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use whatsapp_rust::async_channel::Sender;
 use whatsapp_rust::voip::VideoFrame;
@@ -16,6 +17,112 @@ pub const PREVIEW_VIDEO_WIDTH: u32 = 256;
 pub const PREVIEW_VIDEO_HEIGHT: u32 = 192;
 const PEER_QUEUE_CAPACITY: usize = 6;
 const PEER_SINK_CAPACITY: usize = 8;
+pub(crate) const MAX_CONSECUTIVE_CRASHES: u32 = 5;
+const MAX_ATTEMPTS_PER_FRAME: u32 = 2;
+const BASE_BACKOFF: Duration = Duration::from_millis(50);
+const MAX_BACKOFF: Duration = Duration::from_millis(400);
+const CIRCUIT_COOLDOWN: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BackoffConfig {
+    pub base_backoff: Duration,
+    pub max_backoff: Duration,
+    pub max_consecutive_crashes: u32,
+    pub cooldown: Duration,
+}
+
+impl Default for BackoffConfig {
+    fn default() -> Self {
+        Self {
+            base_backoff: BASE_BACKOFF,
+            max_backoff: MAX_BACKOFF,
+            max_consecutive_crashes: MAX_CONSECUTIVE_CRASHES,
+            cooldown: CIRCUIT_COOLDOWN,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SupervisorHealth {
+    Healthy,
+    BackingOff {
+        consecutive_crashes: u32,
+        next_retry: Instant,
+    },
+    Tripped {
+        retry_at: Instant,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum HealthEvent {
+    DecodedFrame,
+    Crashed { now: Instant },
+}
+
+pub(crate) fn backoff_delay(consecutive_crashes: u32, config: &BackoffConfig) -> Duration {
+    let shift = consecutive_crashes.saturating_sub(1).min(31);
+    let factor = 1u32 << shift;
+    config
+        .base_backoff
+        .saturating_mul(factor)
+        .min(config.max_backoff)
+}
+
+pub(crate) fn step_health(
+    state: SupervisorHealth,
+    event: HealthEvent,
+    config: &BackoffConfig,
+) -> SupervisorHealth {
+    match event {
+        HealthEvent::DecodedFrame => SupervisorHealth::Healthy,
+        HealthEvent::Crashed { now } => {
+            let previous = match state {
+                SupervisorHealth::Healthy => 0,
+                SupervisorHealth::BackingOff {
+                    consecutive_crashes,
+                    ..
+                } => consecutive_crashes,
+                SupervisorHealth::Tripped { .. } => config.max_consecutive_crashes,
+            };
+            let consecutive_crashes = previous.saturating_add(1);
+            if consecutive_crashes >= config.max_consecutive_crashes {
+                SupervisorHealth::Tripped {
+                    retry_at: now + config.cooldown,
+                }
+            } else {
+                SupervisorHealth::BackingOff {
+                    consecutive_crashes,
+                    next_retry: now + backoff_delay(consecutive_crashes, config),
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn can_spawn_now(state: SupervisorHealth, now: Instant) -> bool {
+    match state {
+        SupervisorHealth::Healthy => true,
+        SupervisorHealth::BackingOff { next_retry, .. } => now >= next_retry,
+        SupervisorHealth::Tripped { retry_at } => now >= retry_at,
+    }
+}
+
+fn sync_decoded_progress(
+    decoded_frames: &AtomicU64,
+    last_decoded_frames: &mut u64,
+    health: &mut SupervisorHealth,
+) {
+    let current = decoded_frames.load(Ordering::Acquire);
+    if current > *last_decoded_frames {
+        *last_decoded_frames = current;
+        *health = step_health(
+            *health,
+            HealthEvent::DecodedFrame,
+            &BackoffConfig::default(),
+        );
+    }
+}
 
 pub type KeyframeRequesterSlot = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 pub(crate) type CommandFactory = Arc<dyn Fn() -> Command + Send + Sync>;
@@ -144,6 +251,7 @@ fn spawn_reader(
     stop: Arc<AtomicBool>,
     current_generation: Arc<AtomicU64>,
     orientation: Arc<AtomicU8>,
+    decoded_frames: Arc<AtomicU64>,
     generation: u64,
 ) -> std::io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
@@ -188,6 +296,7 @@ fn spawn_reader(
                     break;
                 }
                 slot.publish(out_width, out_height, rgba);
+                decoded_frames.fetch_add(1, Ordering::Release);
             }
         })
 }
@@ -200,6 +309,7 @@ fn start_decoder(
     stop: &Arc<AtomicBool>,
     current_generation: &Arc<AtomicU64>,
     orientation: &Arc<AtomicU8>,
+    decoded_frames: &Arc<AtomicU64>,
     generation: u64,
     factory: &CommandFactory,
     guard: &ChildGuard,
@@ -227,6 +337,7 @@ fn start_decoder(
         stop.clone(),
         current_generation.clone(),
         orientation.clone(),
+        decoded_frames.clone(),
         generation,
     ) {
         Ok(reader) => reader,
@@ -264,12 +375,16 @@ fn run_supervisor(
     stop: Arc<AtomicBool>,
     guard: ChildGuard,
     factory: CommandFactory,
+    backoff: BackoffConfig,
+    decoded_frames: Arc<AtomicU64>,
 ) {
     let current_generation = Arc::new(AtomicU64::new(0));
     let orientation = Arc::new(AtomicU8::new(0));
     let mut generation = 0u64;
     let mut started: Option<StartedDecoder> = None;
     let mut saw_sync = false;
+    let mut health = SupervisorHealth::Healthy;
+    let mut last_decoded_frames = 0u64;
     'outer: while !stop.load(Ordering::Acquire) {
         let Some(input) = feed.pop_blocking() else {
             break;
@@ -277,12 +392,17 @@ fn run_supervisor(
         if stop.load(Ordering::Acquire) {
             break;
         }
-        let mut attempts = 0;
+        sync_decoded_progress(&decoded_frames, &mut last_decoded_frames, &mut health);
+        let mut attempts = 0u32;
         loop {
             if stop.load(Ordering::Acquire) {
                 break 'outer;
             }
+            sync_decoded_progress(&decoded_frames, &mut last_decoded_frames, &mut health);
             if started.is_none() {
+                if !can_spawn_now(health, Instant::now()) {
+                    break;
+                }
                 generation = generation.wrapping_add(1).max(1);
                 current_generation.store(generation, Ordering::Release);
                 match start_decoder(
@@ -292,6 +412,7 @@ fn run_supervisor(
                     &stop,
                     &current_generation,
                     &orientation,
+                    &decoded_frames,
                     generation,
                     &factory,
                     &guard,
@@ -303,13 +424,32 @@ fn run_supervisor(
                     }
                     Err(_) => {
                         request_keyframe(&requester);
+                        health = step_health(
+                            health,
+                            HealthEvent::Crashed {
+                                now: Instant::now(),
+                            },
+                            &backoff,
+                        );
                         break;
                     }
                 }
             }
             if guard.try_exited() {
                 cleanup_decoder(&guard, &mut started);
+                sync_decoded_progress(&decoded_frames, &mut last_decoded_frames, &mut health);
                 request_keyframe(&requester);
+                health = step_health(
+                    health,
+                    HealthEvent::Crashed {
+                        now: Instant::now(),
+                    },
+                    &backoff,
+                );
+                attempts += 1;
+                if attempts >= MAX_ATTEMPTS_PER_FRAME {
+                    break;
+                }
                 continue;
             }
             if au_carries_parameter_or_idr(&input.data) {
@@ -326,9 +466,17 @@ fn run_supervisor(
                 break;
             }
             cleanup_decoder(&guard, &mut started);
+            sync_decoded_progress(&decoded_frames, &mut last_decoded_frames, &mut health);
             request_keyframe(&requester);
+            health = step_health(
+                health,
+                HealthEvent::Crashed {
+                    now: Instant::now(),
+                },
+                &backoff,
+            );
             attempts += 1;
-            if attempts >= 2 {
+            if attempts >= MAX_ATTEMPTS_PER_FRAME {
                 break;
             }
         }
@@ -425,7 +573,28 @@ impl DecoderSession {
         requester: KeyframeRequesterSlot,
         factory: CommandFactory,
     ) -> Result<Self, VoipVideoError> {
-        Self::spawn_inner(width, height, slot, feed, requester, factory)
+        Self::spawn_inner(
+            width,
+            height,
+            slot,
+            feed,
+            requester,
+            factory,
+            BackoffConfig::default(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spawn_with_command_and_backoff(
+        width: u32,
+        height: u32,
+        slot: LatestFrameSlot,
+        feed: AuQueue<DecodeInput>,
+        requester: KeyframeRequesterSlot,
+        factory: CommandFactory,
+        backoff: BackoffConfig,
+    ) -> Result<Self, VoipVideoError> {
+        Self::spawn_inner(width, height, slot, feed, requester, factory, backoff)
     }
 
     fn spawn(
@@ -440,7 +609,15 @@ impl DecoderSession {
             command.args(decoder_args(width, height));
             command
         });
-        Self::spawn_inner(width, height, slot, feed, requester, factory)
+        Self::spawn_inner(
+            width,
+            height,
+            slot,
+            feed,
+            requester,
+            factory,
+            BackoffConfig::default(),
+        )
     }
 
     fn spawn_inner(
@@ -450,9 +627,11 @@ impl DecoderSession {
         feed: AuQueue<DecodeInput>,
         requester: KeyframeRequesterSlot,
         factory: CommandFactory,
+        backoff: BackoffConfig,
     ) -> Result<Self, VoipVideoError> {
         let stop = Arc::new(AtomicBool::new(false));
         let guard = ChildGuard::empty();
+        let decoded_frames = Arc::new(AtomicU64::new(0));
         let stop_thread = stop.clone();
         let guard_thread = guard.clone();
         let feed_thread = feed.clone();
@@ -468,6 +647,8 @@ impl DecoderSession {
                     stop_thread,
                     guard_thread,
                     factory,
+                    backoff,
+                    decoded_frames,
                 );
             })
             .map_err(|_| VoipVideoError::new("Couldn't start video decoding."))?;

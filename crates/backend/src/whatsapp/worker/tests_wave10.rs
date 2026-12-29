@@ -180,3 +180,133 @@ async fn l2_signal_account_switched_bumps_epoch_and_orders_logged_out_before_own
     worker.bg_tasks.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn m3_pair_success_owner_read_error_quarantines() {
+    let dir = temp_dir("wr-w13-m3-pair-err");
+    let app_db = dir.join("app.db");
+    let store = Arc::new(SqliteChatStore::open(&app_db).unwrap());
+    let (_app, bridge_worker) = bridge::channel(None);
+    let core = Arc::new(Core::new(store, bridge_worker.sink(), dir.join("cache")));
+    let conn = rusqlite::Connection::open(&app_db).unwrap();
+    conn.execute("DROP TABLE account_meta", []).unwrap();
+    drop(conn);
+
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let forward = Forward(event_tx, core.clone());
+    let pair = Arc::new(Event::PairSuccess(
+        whatsapp_rust::types::events::PairSuccess::builder()
+            .id(jid::parse("15550002222@s.whatsapp.net").unwrap())
+            .lid(jid::parse("100000000000002@lid").unwrap())
+            .business_name(String::new())
+            .platform(String::new())
+            .build(),
+    ));
+    forward.handle_event(pair);
+    assert!(core.is_quarantined());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn m3_history_durable_rejects_owner_mismatch_and_read_error() {
+    let dir = temp_dir("wr-w13-m3-history");
+    let app_db = dir.join("app.db");
+    let wa_db = dir.join("wa.db");
+    let store = Arc::new(SqliteChatStore::open(&app_db).unwrap());
+    let (_app, bridge_worker) = bridge::channel(None);
+    let core = Arc::new(Core::new(store.clone(), bridge_worker.sink(), dir.join("cache")));
+    let pn_a = jid::parse("15550001111@s.whatsapp.net").unwrap();
+    let lid_a = jid::parse("100000000000001@lid").unwrap();
+    let pn_b = jid::parse("15550002222@s.whatsapp.net").unwrap();
+    let lid_b = jid::parse("100000000000002@lid").unwrap();
+    assert_eq!(
+        core.ensure_account_owner(Some(&pn_a), Some(&lid_a)),
+        core::AccountOwnerOutcome::Matched
+    );
+
+    let backend = SqliteStore::open(wa_db.to_str().unwrap()).await.unwrap();
+    let client = Bot::builder()
+        .with_backend(backend)
+        .build()
+        .await
+        .unwrap()
+        .client();
+    client
+        .persistence_manager()
+        .modify_device(|device| {
+            device.pn = Some(pn_b.clone());
+            device.lid = Some(lid_b.clone());
+        })
+        .await;
+
+    let history_client = Arc::new(std::sync::OnceLock::new());
+    let _ = history_client.set(Arc::downgrade(&client));
+    let hook = HistoryDurable {
+        core: core.clone(),
+        client: history_client.clone(),
+    };
+    let key = HistorySyncKey::new(ANA, ANA, "chunk-m3");
+    let meta = HistorySyncMetadata::default();
+
+    assert!(hook.on_notification(&key, &meta, b"notif").await.is_err());
+    assert!(core.is_quarantined());
+    core.set_quarantined(false);
+    assert!(
+        hook.on_compressed_chunk(&key, &meta, b"chunk")
+            .await
+            .is_err()
+    );
+    assert!(core.is_quarantined());
+    assert!(
+        store
+            .list_pending_staged_history_chunks()
+            .unwrap()
+            .is_empty()
+    );
+
+    let app_db_err = dir.join("app-err.db");
+    let err_store = Arc::new(SqliteChatStore::open(&app_db_err).unwrap());
+    let (_app2, bridge_worker2) = bridge::channel(None);
+    let err_core = Arc::new(Core::new(
+        err_store,
+        bridge_worker2.sink(),
+        dir.join("cache-err"),
+    ));
+    let conn = rusqlite::Connection::open(&app_db_err).unwrap();
+    conn.execute("DROP TABLE account_meta", []).unwrap();
+    drop(conn);
+
+    let err_hook = HistoryDurable {
+        core: err_core.clone(),
+        client: history_client,
+    };
+    assert!(
+        err_hook
+            .on_notification(&key, &meta, b"notif")
+            .await
+            .is_err()
+    );
+    assert!(err_core.is_quarantined());
+    err_core.set_quarantined(false);
+    assert!(
+        err_hook
+            .on_compressed_chunk(&key, &meta, b"chunk")
+            .await
+            .is_err()
+    );
+    assert!(err_core.is_quarantined());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn m3_capped_expiry_sleep_secs_clamps_bounds() {
+    assert_eq!(expiry::capped_expiry_sleep_secs(0), 1);
+    assert_eq!(expiry::capped_expiry_sleep_secs(1), 1);
+    assert_eq!(expiry::capped_expiry_sleep_secs(30), 30);
+    assert_eq!(expiry::capped_expiry_sleep_secs(60), 60);
+    assert_eq!(expiry::capped_expiry_sleep_secs(61), 60);
+    assert_eq!(expiry::capped_expiry_sleep_secs(8 * 3600), 60);
+    assert_eq!(expiry::capped_expiry_sleep_secs(u64::MAX), 60);
+}

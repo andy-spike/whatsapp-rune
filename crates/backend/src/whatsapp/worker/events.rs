@@ -251,7 +251,7 @@ impl EventHandler for Forward {
             && !self.1.is_quarantined()
             && matches!(
                 self.1.account_owner_mismatch(Some(&paired.id), Some(&paired.lid)),
-                Ok(Some(_))
+                Ok(Some(_)) | Err(())
             )
         {
             self.1.set_quarantined(true);

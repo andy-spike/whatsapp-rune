@@ -104,16 +104,21 @@ pub(super) async fn start_session(
     let store = SqliteStore::open(path).await.map_err(|e| e.to_string())?;
     crate::domain::platform_fs::restrict_database_files(session_db);
     let (event_tx, event_rx) = mpsc::unbounded_channel();
+    let history_client = Arc::new(std::sync::OnceLock::new());
     let bot = Bot::builder()
         .with_backend(store)
         .with_device_props(device_props())
         .with_event_handler(Forward(event_tx, core.clone()))
         .with_inbound_durability_hook(Durable { core: core.clone() })
-        .with_history_sync_durability_hook(HistoryDurable { core: core.clone() })
+        .with_history_sync_durability_hook(HistoryDurable {
+            core: core.clone(),
+            client: history_client.clone(),
+        })
         .build()
         .await
         .map_err(|e| e.to_string())?;
     let client = bot.client();
+    let _ = history_client.set(Arc::downgrade(&client));
     let pn = client.pn();
     let lid = client.lid();
     let mut account_switched = false;

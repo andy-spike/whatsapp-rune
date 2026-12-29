@@ -260,7 +260,7 @@ async fn h2_cancel_account_switch_and_session_reset_keep_quarantine_until_wipe_c
 }
 
 #[tokio::test]
-async fn m1_owner_read_error_does_not_quarantine_and_fenced_persist_batch_returns_false() {
+async fn m1_owner_read_error_quarantines_and_fenced_persist_batch_returns_false() {
     let dir = temp_dir("wr-w9-m1-owner");
     let app_db = dir.join("app.db");
     let store = Arc::new(SqliteChatStore::open(&app_db).unwrap());
@@ -281,7 +281,7 @@ async fn m1_owner_read_error_does_not_quarantine_and_fenced_persist_batch_return
             .build(),
     ));
     forward.handle_event(pair);
-    assert!(!core.is_quarantined());
+    assert!(core.is_quarantined());
 
     let inbound = match batch(
         wa::Message::text("fenced"),

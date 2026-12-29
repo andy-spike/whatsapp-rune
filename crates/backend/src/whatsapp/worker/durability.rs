@@ -6,6 +6,39 @@ pub(super) struct Durable {
 
 pub(super) struct HistoryDurable {
     pub(super) core: Arc<Core>,
+    pub(super) client: Arc<std::sync::OnceLock<std::sync::Weak<Client>>>,
+}
+
+impl HistoryDurable {
+    pub(super) fn verify_owner(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        Self::verify_owner_for(&self.core, &self.client)
+    }
+
+    fn verify_owner_for(
+        core: &Core,
+        client_slot: &std::sync::OnceLock<std::sync::Weak<Client>>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if let Some(client) = client_slot.get().and_then(std::sync::Weak::upgrade) {
+            let pn = client.pn();
+            let lid = client.lid();
+            if pn.is_some() || lid.is_some() {
+                match core.account_owner_mismatch(pn.as_ref(), lid.as_ref()) {
+                    Ok(None) => {}
+                    Ok(Some(_)) => {
+                        core.set_quarantined(true);
+                        return Err("account switch pending; history writes paused".into());
+                    }
+                    Err(()) => {
+                        core.set_quarantined(true);
+                        return Err(
+                            "account owner verification failed; history writes paused".into(),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn staged_key(key: &HistorySyncKey) -> StagedHistoryKey {
@@ -36,8 +69,10 @@ impl HistorySyncDurabilityHook for HistoryDurable {
         if self.core.is_quarantined() {
             return Err("account switch or logout in progress; writes paused".into());
         }
+        self.verify_owner()?;
         let epoch = self.core.wipe_epoch();
         let core = self.core.clone();
+        let client = self.client.clone();
         let key = staged_key(key);
         let meta = staged_meta(metadata);
         let owned = notification.to_vec();
@@ -49,6 +84,7 @@ impl HistorySyncDurabilityHook for HistoryDurable {
             if db_epoch != epoch || core.is_fenced(epoch) || core.is_fenced(db_epoch) {
                 return Err("account switch or logout in progress; writes paused".into());
             }
+            HistoryDurable::verify_owner_for(&core, &client)?;
             core.store
                 .stage_history_notification(&key, &meta, &owned, created_at)?;
             Ok(())
@@ -66,8 +102,10 @@ impl HistorySyncDurabilityHook for HistoryDurable {
         if self.core.is_quarantined() {
             return Err("account switch or logout in progress; writes paused".into());
         }
+        self.verify_owner()?;
         let epoch = self.core.wipe_epoch();
         let core = self.core.clone();
+        let client = self.client.clone();
         let key = staged_key(key);
         let meta = staged_meta(metadata);
         let owned = compressed.to_vec();
@@ -79,6 +117,7 @@ impl HistorySyncDurabilityHook for HistoryDurable {
             if db_epoch != epoch || core.is_fenced(epoch) || core.is_fenced(db_epoch) {
                 return Err("account switch or logout in progress; writes paused".into());
             }
+            HistoryDurable::verify_owner_for(&core, &client)?;
             core.store
                 .stage_history_chunk(&key, &meta, &owned, created_at)?;
             Ok(())

@@ -1,5 +1,11 @@
 use super::*;
 
+const MAX_EXPIRY_SLEEP_SECS: u64 = 60;
+
+pub(super) fn capped_expiry_sleep_secs(remaining_secs: u64) -> u64 {
+    remaining_secs.clamp(1, MAX_EXPIRY_SLEEP_SECS)
+}
+
 impl Worker {
     pub(super) fn spawn_expiry_scheduler(&mut self) {
         let core = self.core.clone();
@@ -15,9 +21,11 @@ impl Worker {
                 notified.as_mut().enable();
                 match actions::next_wake(&core) {
                     Some(delay) if !delay.is_zero() => {
+                        let sleep_for =
+                            Duration::from_secs(capped_expiry_sleep_secs(delay.as_secs()));
                         tokio::select! {
                             _ = &mut notified => {}
-                            _ = tokio::time::sleep(delay) => {}
+                            _ = tokio::time::sleep(sleep_for) => {}
                         }
                     }
                     Some(_) => {}

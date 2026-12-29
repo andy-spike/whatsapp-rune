@@ -291,7 +291,10 @@ async fn quarantine_blocks_history_durability_hooks_and_recovery_and_fences_draf
     let core = Arc::new(Core::new(store.clone(), bridge_worker.sink(), dir.join("cache")));
     let key = HistorySyncKey::new(ANA, ANA, "chunk-q");
     let meta = HistorySyncMetadata::default();
-    let history_hook = HistoryDurable { core: core.clone() };
+    let history_hook = HistoryDurable {
+        core: core.clone(),
+        client: Arc::new(std::sync::OnceLock::new()),
+    };
 
     core.set_quarantined(true);
     assert!(

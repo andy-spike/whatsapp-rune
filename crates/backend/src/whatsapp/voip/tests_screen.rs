@@ -665,3 +665,130 @@ fn peer_withdrew_during_screen_share_preserves_screen_and_downgrades_return_role
     ));
     assert!(!can_stop_camera(VideoState::Off, LocalVideoState::Off));
 }
+
+#[test]
+fn reused_video_io_stops_camera_on_early_return_and_seq_mismatch() {
+    let _video_test_lock = crate::media::voip_video::VIDEO_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let io = Arc::new(crate::media::voip_video::local::FfmpegVideoIo::test_io());
+    io.install_test_camera();
+    io.publish_test_local_frame();
+    assert!(io.is_local_camera() && io.has_local_frame());
+    runtime.block_on(cleanup_uncommitted_video_io(io.clone(), false));
+    assert!(io.is_local_empty() && !io.has_local_frame());
+    io.install_test_camera();
+    io.publish_test_local_frame();
+    let rig = Rig::new();
+    rig.events();
+    let inner = Arc::new(Mutex::new(VoipInner::default()));
+    lock_voip(&inner).slot = CallSlot::Starting { seq: 2 };
+    let seq_res = runtime.block_on(finish_start_video_attempt(
+        &rig.core, &inner, 1, io.clone(), false, VideoEvent::LocalStarted,
+    ));
+    seq_res.expect("seq mismatch returns ok");
+    assert!(io.is_local_empty() && !io.has_local_frame() && rig.events().is_empty());
+    io.install_test_camera();
+    runtime.block_on(cleanup_uncommitted_video_io(io.clone(), true));
+    let (stream, _) = std::os::unix::net::UnixStream::pair().expect("pair");
+    let source = crate::media::ScreenSource { fd: stream.into(), node_id: 21 };
+    let lease = crate::media::ScreenSourceLease::new(source, || {});
+    let error = io.start_screen(lease).expect_err("newly opened io stopped");
+    assert_eq!(error.message(), "Video calling is unavailable.");
+}
+
+#[tokio::test]
+async fn stop_screen_rereads_screen_state_after_acquiring_video_lock() {
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    let held = lock.clone().lock_owned().await;
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let io: Arc<dyn VoipVideoIo> = Arc::new(FakeScreenIo::new(stopped.clone()));
+    let cancel = Arc::new(crate::media::ScreenShareCancellation::new().expect("cancel token"));
+    let start_state = LocalVideoState::StartingScreen {
+        return_to: ScreenReturnRole::Camera,
+    };
+    let shared = Arc::new(Mutex::new((
+        start_state,
+        sample_active_call_state(VideoState::On(PeerVideo::On).to_domain(), start_state.to_domain()),
+        ScreenStartCancel::Active(cancel.clone()),
+    )));
+    let stop_task = {
+        let (cancel, io, lock, shared) = (cancel.clone(), io.clone(), lock.clone(), shared.clone());
+        tokio::spawn(async move {
+            cancel.cancel();
+            let _guard = stop_capture_then_lock(io, lock).await;
+            let mut guard = shared.lock().unwrap();
+            let (local_video, call_state, screen_cancel) = &mut *guard;
+            step_stop_screen_state(local_video, call_state, screen_cancel)
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    assert!(cancel.is_cancelled() && stopped.load(std::sync::atomic::Ordering::SeqCst));
+    {
+        let mut guard = shared.lock().unwrap();
+        guard.0 = LocalVideoState::Screen {
+            return_to: ScreenReturnRole::Camera,
+        };
+        guard.1.local_video_state = CallLocalVideoState::Screen;
+        guard.2 = ScreenStartCancel::Idle;
+    }
+    drop(held);
+    let decision = tokio::time::timeout(std::time::Duration::from_secs(2), stop_task)
+        .await
+        .expect("stop task finishes")
+        .expect("stop task joins");
+    let expected_stopping = CallLocalVideoState::StoppingScreen {
+        returning: crate::domain::CallLocalVideoRole::Camera,
+    };
+    assert!(matches!(
+        decision,
+        StopScreenDecision::StopActiveScreen {
+            return_to: ScreenReturnRole::Camera,
+            state: Some(ref state),
+        } if state.local_video_state == expected_stopping
+    ));
+    let guard = shared.lock().unwrap();
+    assert_eq!(
+        guard.0,
+        LocalVideoState::StoppingScreen {
+            return_to: ScreenReturnRole::Camera,
+        }
+    );
+    assert!(matches!(guard.2, ScreenStartCancel::Idle));
+}
+
+#[test]
+fn step_stop_screen_state_covers_starting_screen_and_noop_states() {
+    let cancel = Arc::new(crate::media::ScreenShareCancellation::new().expect("cancel token"));
+    let mut local_video = LocalVideoState::StartingScreen {
+        return_to: ScreenReturnRole::Off,
+    };
+    let mut call_state =
+        sample_active_call_state(VideoState::Off.to_domain(), local_video.to_domain());
+    let mut screen_cancel = ScreenStartCancel::Active(cancel);
+    let decision = step_stop_screen_state(&mut local_video, &mut call_state, &mut screen_cancel);
+    assert!(matches!(
+        decision,
+        StopScreenDecision::CancelledStart(Some(ref state))
+            if state.local_video_state == CallLocalVideoState::Off
+    ));
+    assert_eq!(local_video, LocalVideoState::Off);
+    assert!(matches!(screen_cancel, ScreenStartCancel::Idle));
+    for state in [
+        LocalVideoState::Off,
+        LocalVideoState::Camera,
+        LocalVideoState::StoppingScreen {
+            return_to: ScreenReturnRole::Camera,
+        },
+    ] {
+        let mut local_video = state;
+        assert_eq!(
+            step_stop_screen_state(&mut local_video, &mut call_state, &mut screen_cancel),
+            StopScreenDecision::Noop
+        );
+    }
+}

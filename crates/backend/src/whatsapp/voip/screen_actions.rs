@@ -336,9 +336,63 @@ pub(super) fn start_screen_share_task(
     })
 }
 
-enum StopScreenMode {
-    Screen(ScreenReturnRole),
-    Starting,
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum StopScreenDecision {
+    Noop,
+    CancelledStart(Option<ActiveCallState>),
+    StopActiveScreen {
+        return_to: ScreenReturnRole,
+        state: Option<ActiveCallState>,
+    },
+}
+
+pub(super) fn step_stop_screen_state(
+    local_video: &mut LocalVideoState,
+    call_state: &mut ActiveCallState,
+    screen_cancel: &mut ScreenStartCancel,
+) -> StopScreenDecision {
+    match *local_video {
+        LocalVideoState::StartingScreen { .. } => {
+            let (next, effects) = step_local_video(*local_video, LocalVideoEvent::StopScreen);
+            *local_video = next;
+            call_state.local_video_state = next.to_domain();
+            *screen_cancel = ScreenStartCancel::Idle;
+            let state = effects
+                .iter()
+                .any(|effect| matches!(effect, LocalVideoEffect::Publish))
+                .then(|| call_state.clone());
+            StopScreenDecision::CancelledStart(state)
+        }
+        LocalVideoState::Screen { return_to } => {
+            let (next, effects) = step_local_video(*local_video, LocalVideoEvent::StopScreen);
+            *local_video = next;
+            call_state.local_video_state = next.to_domain();
+            *screen_cancel = ScreenStartCancel::Idle;
+            let state = effects
+                .iter()
+                .any(|effect| matches!(effect, LocalVideoEffect::Publish))
+                .then(|| call_state.clone());
+            StopScreenDecision::StopActiveScreen { return_to, state }
+        }
+        LocalVideoState::Off | LocalVideoState::Camera | LocalVideoState::StoppingScreen { .. } => {
+            StopScreenDecision::Noop
+        }
+    }
+}
+
+fn transition_stop_screen_locked(inner: &Arc<Mutex<VoipInner>>, seq: u64) -> StopScreenDecision {
+    let mut guard = lock_voip(inner);
+    let CallSlot::Active(active) = &mut guard.slot else {
+        return StopScreenDecision::Noop;
+    };
+    if active.seq != seq {
+        return StopScreenDecision::Noop;
+    }
+    step_stop_screen_state(
+        &mut active.local_video,
+        &mut active.state,
+        &mut active.screen_cancel,
+    )
 }
 
 pub(super) fn stop_screen_share_task(
@@ -350,7 +404,7 @@ pub(super) fn stop_screen_share_task(
     video_lock: Arc<tokio::sync::Mutex<()>>,
 ) -> tokio::task::JoinHandle<Result<(), String>> {
     tokio::spawn(async move {
-        let (mode, io, cancel) = {
+        let (io, cancel) = {
             let guard = lock_voip(&inner);
             let CallSlot::Active(active) = &guard.slot else {
                 return Ok(());
@@ -359,11 +413,11 @@ pub(super) fn stop_screen_share_task(
                 return Ok(());
             }
             match active.local_video {
-                LocalVideoState::Screen { return_to } => {
+                LocalVideoState::Screen { .. } => {
                     let Some(io) = io else {
                         return Err("Video calling is unavailable.".to_owned());
                     };
-                    (StopScreenMode::Screen(return_to), io, None)
+                    (io, None)
                 }
                 LocalVideoState::StartingScreen { .. } => {
                     let Some(io) = io else {
@@ -373,7 +427,7 @@ pub(super) fn stop_screen_share_task(
                         ScreenStartCancel::Active(cancel) => Some(cancel.clone()),
                         ScreenStartCancel::Idle => None,
                     };
-                    (StopScreenMode::Starting, io, cancel)
+                    (io, cancel)
                 }
                 _ => return Ok(()),
             }
@@ -382,49 +436,16 @@ pub(super) fn stop_screen_share_task(
             cancel.cancel();
         }
         let _guard = stop_capture_then_lock(io.clone(), video_lock).await;
-        match mode {
-            StopScreenMode::Starting => {
-                let state = {
-                    let mut guard = lock_voip(&inner);
-                    let CallSlot::Active(active) = &mut guard.slot else {
-                        return Ok(());
-                    };
-                    if active.seq != seq
-                        || !matches!(active.local_video, LocalVideoState::StartingScreen { .. })
-                    {
-                        return Ok(());
-                    }
-                    let (next, effects) =
-                        step_local_video(active.local_video, LocalVideoEvent::StopScreen);
-                    active.local_video = next;
-                    active.state.local_video_state = next.to_domain();
-                    active.screen_cancel = ScreenStartCancel::Idle;
-                    effects
-                        .iter()
-                        .any(|effect| matches!(effect, LocalVideoEffect::Publish))
-                        .then(|| active.state.clone())
-                };
+        match transition_stop_screen_locked(&inner, seq) {
+            StopScreenDecision::Noop => Ok(()),
+            StopScreenDecision::CancelledStart(state) => {
                 if let Some(state) = state {
                     core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
                 }
                 Ok(())
             }
-            StopScreenMode::Screen(return_to) => {
-                {
-                    let guard = lock_voip(&inner);
-                    let still_screen = matches!(
-                        &guard.slot,
-                        CallSlot::Active(active)
-                            if active.seq == seq
-                                && matches!(active.local_video, LocalVideoState::Screen { .. })
-                    );
-                    if !still_screen {
-                        return Ok(());
-                    }
-                }
-                if let Some(state) =
-                    apply_local_video(&core, &inner, seq, LocalVideoEvent::StopScreen)
-                {
+            StopScreenDecision::StopActiveScreen { return_to, state } => {
+                if let Some(state) = state {
                     core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
                 }
                 let signal_error = handle.stop_screen_share().await.err();

@@ -137,6 +137,73 @@ pub(super) async fn start_outgoing_call_task(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AcceptVideoOpen {
+    WithCamera,
+    DeferredNoCamera,
+    None,
+}
+
+pub(super) fn accept_video_open_mode(
+    is_video: bool,
+    is_group: bool,
+    with_video: bool,
+) -> AcceptVideoOpen {
+    match (is_video, is_group, with_video) {
+        (true, _, true) => AcceptVideoOpen::WithCamera,
+        (true, true, false) => AcceptVideoOpen::DeferredNoCamera,
+        _ => AcceptVideoOpen::None,
+    }
+}
+
+pub(super) async fn open_accept_call_video(
+    core: &Arc<Core>,
+    video: &Arc<dyn VoipVideoOpener>,
+    failures: &Sender<VoipVideoError>,
+    is_video: bool,
+    is_group: bool,
+    with_video: bool,
+) -> (Option<Box<dyn VoipVideoIo>>, VideoState) {
+    match accept_video_open_mode(is_video, is_group, with_video) {
+        AcceptVideoOpen::WithCamera => {
+            match open_call_video_async(core, video, Some(failures.clone())).await {
+                Ok(io) => (Some(io), VideoState::On(PeerVideo::On)),
+                Err(message) => {
+                    toast(core, format!("{message} Answering with voice instead."), true);
+                    (None, VideoState::Failed(PeerVideo::Off))
+                }
+            }
+        }
+        AcceptVideoOpen::DeferredNoCamera => {
+            match open_call_video_deferred_async(core, video, Some(failures.clone())).await {
+                Ok(io) => (Some(io), VideoState::Off),
+                Err(message) => {
+                    toast(core, format!("{message} Answering with voice only."), true);
+                    (None, VideoState::Failed(PeerVideo::Off))
+                }
+            }
+        }
+        AcceptVideoOpen::None => (None, VideoState::Off),
+    }
+}
+
+pub(super) async fn restart_boxed_camera_async(
+    io: Box<dyn VoipVideoIo>,
+    camera: Option<String>,
+) -> (Option<Box<dyn VoipVideoIo>>, Result<(), String>) {
+    match tokio::task::spawn_blocking(move || {
+        let result = io
+            .restart_camera(camera)
+            .map_err(|error| error.message().to_owned());
+        (io, result)
+    })
+    .await
+    {
+        Ok((io, result)) => (Some(io), result),
+        Err(_) => (None, Err("Couldn't turn on video. Please try again.".to_owned())),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn accept_call_task(
     core: &Arc<Core>,
@@ -159,24 +226,8 @@ pub(super) async fn accept_call_task(
     })?;
     let (video_failures, video_failures_rx) =
         whatsapp_rust::async_channel::bounded::<VoipVideoError>(8);
-    let mut video_io: Option<Box<dyn VoipVideoIo>> = None;
-    let mut video_state = VideoState::Off;
-    if with_video && is_video {
-        match open_call_video_async(core, &video, Some(video_failures.clone())).await {
-            Ok(io) => {
-                video_io = Some(io);
-                video_state = VideoState::On(PeerVideo::On);
-            }
-            Err(message) => {
-                video_state = VideoState::Failed(PeerVideo::Off);
-                toast(
-                    core,
-                    format!("{message} Answering with voice instead."),
-                    true,
-                );
-            }
-        }
-    }
+    let (video_io, video_state) =
+        open_accept_call_video(core, &video, &video_failures, is_video, is_group, with_video).await;
     let source = bridge.source();
     let sink = bridge.sink();
     let started_at = now();
@@ -304,17 +355,16 @@ pub(super) async fn join_call_link_task(
     match started {
         Ok(handle) => {
             if deferred_camera
-                && let Some(io) = video_io.as_ref()
+                && let Some(io) = video_io.take()
             {
-                match io.restart_camera(core.settings().video_camera) {
+                let (io, result) =
+                    restart_boxed_camera_async(io, core.settings().video_camera).await;
+                video_io = io;
+                match result {
                     Ok(()) => video_state = VideoState::On(PeerVideo::On),
-                    Err(error) => {
+                    Err(message) => {
                         video_state = VideoState::Failed(PeerVideo::Off);
-                        toast(
-                            core,
-                            format!("{} Joined with voice instead.", error.message()),
-                            true,
-                        );
+                        toast(core, format!("{message} Joined with voice instead."), true);
                     }
                 }
             }

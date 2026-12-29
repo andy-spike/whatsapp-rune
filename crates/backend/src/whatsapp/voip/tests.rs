@@ -320,3 +320,315 @@ fn record_finished_call_skips_db_writes_when_fenced() {
             .is_some()
     );
 }
+
+struct RecordingVideoIo {
+    source: crate::media::VoipVideoSource,
+    sink: crate::media::VoipVideoSink,
+    _out_tx: whatsapp_rust::async_channel::Sender<Vec<u8>>,
+    _sink_rx: whatsapp_rust::async_channel::Receiver<whatsapp_rust::voip::VideoFrame>,
+    restart_thread: Arc<Mutex<Option<std::thread::ThreadId>>>,
+    restart_camera: Arc<Mutex<Option<Option<String>>>>,
+    restart_error: Option<&'static str>,
+}
+
+impl RecordingVideoIo {
+    fn new(
+        restart_thread: Arc<Mutex<Option<std::thread::ThreadId>>>,
+        restart_camera: Arc<Mutex<Option<Option<String>>>>,
+        restart_error: Option<&'static str>,
+    ) -> Self {
+        let (out_tx, out_rx) = whatsapp_rust::async_channel::bounded(1);
+        let (sink_tx, sink_rx) = whatsapp_rust::async_channel::bounded(1);
+        Self {
+            source: crate::media::VoipVideoSource::new(out_rx),
+            sink: crate::media::VoipVideoSink::new(sink_tx),
+            _out_tx: out_tx,
+            _sink_rx: sink_rx,
+            restart_thread,
+            restart_camera,
+            restart_error,
+        }
+    }
+}
+
+impl VoipVideoIo for RecordingVideoIo {
+    fn source(&self) -> crate::media::VoipVideoSource {
+        self.source.clone()
+    }
+
+    fn sink(&self) -> crate::media::VoipVideoSink {
+        self.sink.clone()
+    }
+
+    fn restart_camera(&self, camera: Option<String>) -> std::result::Result<(), VoipVideoError> {
+        *self.restart_thread.lock().unwrap() = Some(std::thread::current().id());
+        *self.restart_camera.lock().unwrap() = Some(camera);
+        match self.restart_error {
+            Some(message) => Err(VoipVideoError::new(message)),
+            None => Ok(()),
+        }
+    }
+
+    fn stop_camera(&self) {}
+
+    fn stop(&self) {}
+
+    fn set_keyframe_requester(&self, _requester: Arc<dyn Fn() + Send + Sync>) {}
+}
+
+struct RecordingVideoOpener {
+    local: crate::media::LatestFrameSlot,
+    peer: crate::media::LatestFrameSlot,
+    requests: Mutex<Vec<crate::media::VoipVideoRequest>>,
+    fail: Option<&'static str>,
+}
+
+impl RecordingVideoOpener {
+    fn working() -> Self {
+        Self {
+            local: crate::media::LatestFrameSlot::new(),
+            peer: crate::media::LatestFrameSlot::new(),
+            requests: Mutex::new(Vec::new()),
+            fail: None,
+        }
+    }
+
+    fn failing(message: &'static str) -> Self {
+        Self {
+            fail: Some(message),
+            ..Self::working()
+        }
+    }
+}
+
+impl VoipVideoOpener for RecordingVideoOpener {
+    fn open(&self, request: crate::media::VoipVideoRequest) -> std::result::Result<Box<dyn VoipVideoIo>, VoipVideoError> {
+        self.requests.lock().unwrap().push(request);
+        if let Some(message) = self.fail {
+            return Err(VoipVideoError::new(message));
+        }
+        Ok(Box::new(RecordingVideoIo::new(
+            Arc::new(Mutex::new(None)),
+            Arc::new(Mutex::new(None)),
+            None,
+        )))
+    }
+
+    fn local_slot(&self) -> crate::media::LatestFrameSlot {
+        self.local.clone()
+    }
+
+    fn peer_slot(&self) -> crate::media::LatestFrameSlot {
+        self.peer.clone()
+    }
+}
+
+fn call_state_for_peer_video(
+    is_group: bool,
+    video: VideoState,
+    local_video: LocalVideoState,
+) -> ActiveCallState {
+    ActiveCallState {
+        call_id: "CALL-PEER-VIDEO".into(),
+        peer_chat: None,
+        title: "Call".into(),
+        is_group,
+        is_video: true,
+        phase: CallPhaseUi::Connected,
+        connected_at: Some(10),
+        muted: false,
+        speaker_muted: false,
+        participants: Vec::new(),
+        hand_raised: false,
+        waiting_room: None,
+        call_link_url: None,
+        video: video.to_domain(),
+        video_prompt: 0,
+        local_video_state: local_video.to_domain(),
+        remote_screen_share: None,
+    }
+}
+
+#[test]
+fn peer_video_state_is_ignored_in_group_calls_and_applied_in_direct_calls() {
+    let mut group_video = VideoState::On(PeerVideo::On);
+    let mut group_prompt = 0;
+    let mut group_local = LocalVideoState::Camera;
+    let mut group_state = call_state_for_peer_video(true, group_video, group_local);
+    for event in [
+        VideoEvent::PeerWithdrew,
+        VideoEvent::PeerStopped,
+        VideoEvent::PeerRejected,
+        VideoEvent::PeerRequested(Some(whatsapp_rust::voip::VideoUpgradeToken::from_parts(9, 1))),
+    ] {
+        let decision = apply_peer_video_event(
+            &mut group_video,
+            &mut group_prompt,
+            &mut group_local,
+            &mut group_state,
+            event,
+        );
+        assert!(decision.is_none());
+        assert_eq!(group_video, VideoState::On(PeerVideo::On));
+        assert_eq!(group_local, LocalVideoState::Camera);
+        assert_eq!(group_state.video, VideoState::On(PeerVideo::On).to_domain());
+        assert_eq!(group_state.local_video_state, CallLocalVideoState::Camera);
+        assert_eq!(group_prompt, 0);
+    }
+
+    let mut direct_video = VideoState::On(PeerVideo::On);
+    let mut direct_prompt = 0;
+    let mut direct_local = LocalVideoState::Camera;
+    let mut direct_state = call_state_for_peer_video(false, direct_video, direct_local);
+    let decision = apply_peer_video_event(
+        &mut direct_video,
+        &mut direct_prompt,
+        &mut direct_local,
+        &mut direct_state,
+        VideoEvent::PeerWithdrew,
+    )
+    .expect("direct call applies peer withdrawal");
+    assert!(decision.stop_camera);
+    assert!(decision.snapshot.is_some());
+    assert_eq!(decision.notice, None);
+    assert_eq!(direct_video, VideoState::Off);
+    assert_eq!(direct_local, LocalVideoState::Off);
+    assert_eq!(direct_state.video, CallVideoState::Off);
+    assert_eq!(direct_state.local_video_state, CallLocalVideoState::Off);
+
+    let mut req_video = VideoState::Requesting;
+    let mut req_prompt = 0;
+    let mut req_local = LocalVideoState::Camera;
+    let mut req_state = call_state_for_peer_video(false, req_video, req_local);
+    let decision = apply_peer_video_event(
+        &mut req_video,
+        &mut req_prompt,
+        &mut req_local,
+        &mut req_state,
+        VideoEvent::PeerRejected,
+    )
+    .expect("direct call applies peer rejection");
+    assert!(decision.stop_camera);
+    assert_eq!(decision.notice, Some("Video request was declined"));
+    assert_eq!(req_video, VideoState::Failed(PeerVideo::Off));
+
+    let mut cancel_video = VideoState::Requesting;
+    let mut cancel_prompt = 0;
+    let mut cancel_local = LocalVideoState::Camera;
+    let mut cancel_state = call_state_for_peer_video(false, cancel_video, cancel_local);
+    let decision = apply_peer_video_event(
+        &mut cancel_video,
+        &mut cancel_prompt,
+        &mut cancel_local,
+        &mut cancel_state,
+        VideoEvent::PeerWithdrew,
+    )
+    .expect("direct call applies peer cancel");
+    assert!(decision.stop_camera);
+    assert_eq!(decision.notice, Some("Video request was cancelled"));
+    assert_eq!(cancel_video, VideoState::Off);
+}
+
+#[test]
+fn accept_video_open_mode_covers_direct_and_group_combinations() {
+    assert_eq!(accept_video_open_mode(false, false, false), AcceptVideoOpen::None);
+    assert_eq!(accept_video_open_mode(false, false, true), AcceptVideoOpen::None);
+    assert_eq!(accept_video_open_mode(false, true, false), AcceptVideoOpen::None);
+    assert_eq!(accept_video_open_mode(false, true, true), AcceptVideoOpen::None);
+    assert_eq!(accept_video_open_mode(true, false, false), AcceptVideoOpen::None);
+    assert_eq!(
+        accept_video_open_mode(true, false, true),
+        AcceptVideoOpen::WithCamera
+    );
+    assert_eq!(
+        accept_video_open_mode(true, true, true),
+        AcceptVideoOpen::WithCamera
+    );
+    assert_eq!(
+        accept_video_open_mode(true, true, false),
+        AcceptVideoOpen::DeferredNoCamera
+    );
+}
+
+#[tokio::test]
+async fn open_accept_call_video_opens_deferred_io_for_group_voice_only_answer() {
+    let rig = Rig::new();
+    rig.events();
+    let (failures, _failures_rx) = whatsapp_rust::async_channel::bounded(2);
+
+    let opener = Arc::new(RecordingVideoOpener::working());
+    let dynamic: Arc<dyn VoipVideoOpener> = opener.clone();
+    let (io, state) = open_accept_call_video(&rig.core, &dynamic, &failures, true, true, false).await;
+    assert!(io.is_some());
+    assert_eq!(state, VideoState::Off);
+    assert!(rig.events().is_empty());
+    {
+        let requests = opener.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].defer_camera);
+    }
+
+    let failing = Arc::new(RecordingVideoOpener::failing("No camera was found."));
+    let dynamic: Arc<dyn VoipVideoOpener> = failing;
+    let (io, state) = open_accept_call_video(&rig.core, &dynamic, &failures, true, true, false).await;
+    assert!(io.is_none());
+    assert_eq!(state, VideoState::Failed(PeerVideo::Off));
+    assert!(rig.events().iter().any(|event| matches!(
+        event,
+        BackendEvent::Toast { message, is_error: true }
+            if message == "No camera was found. Answering with voice only."
+    )));
+
+    let direct_opener = Arc::new(RecordingVideoOpener::working());
+    let dynamic: Arc<dyn VoipVideoOpener> = direct_opener.clone();
+    let (io, state) = open_accept_call_video(&rig.core, &dynamic, &failures, true, false, false).await;
+    assert!(io.is_none());
+    assert_eq!(state, VideoState::Off);
+    assert!(direct_opener.requests.lock().unwrap().is_empty());
+
+    let camera_opener = Arc::new(RecordingVideoOpener::working());
+    let dynamic: Arc<dyn VoipVideoOpener> = camera_opener.clone();
+    let (io, state) = open_accept_call_video(&rig.core, &dynamic, &failures, true, true, true).await;
+    assert!(io.is_some());
+    assert_eq!(state, VideoState::On(PeerVideo::On));
+    let requests = camera_opener.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(!requests[0].defer_camera);
+}
+
+#[tokio::test]
+async fn restart_boxed_camera_async_runs_off_runtime_thread() {
+    let caller_thread = std::thread::current().id();
+
+    let recorded_thread = Arc::new(Mutex::new(None));
+    let recorded_camera = Arc::new(Mutex::new(None));
+    let io: Box<dyn VoipVideoIo> = Box::new(RecordingVideoIo::new(
+        recorded_thread.clone(),
+        recorded_camera.clone(),
+        None,
+    ));
+    let (returned_io, result) =
+        restart_boxed_camera_async(io, Some("/dev/video3".to_owned())).await;
+    assert!(returned_io.is_some());
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        *recorded_camera.lock().unwrap(),
+        Some(Some("/dev/video3".to_owned()))
+    );
+    let worker_thread = recorded_thread.lock().unwrap().expect("restart ran");
+    assert_ne!(worker_thread, caller_thread);
+
+    let err_thread = Arc::new(Mutex::new(None));
+    let err_camera = Arc::new(Mutex::new(None));
+    let failing_io: Box<dyn VoipVideoIo> = Box::new(RecordingVideoIo::new(
+        err_thread.clone(),
+        err_camera.clone(),
+        Some("No camera was found."),
+    ));
+    let (returned_io, result) = restart_boxed_camera_async(failing_io, None).await;
+    assert!(returned_io.is_some());
+    assert_eq!(result, Err("No camera was found.".to_owned()));
+    assert_eq!(*err_camera.lock().unwrap(), Some(None));
+    let err_worker_thread = err_thread.lock().unwrap().expect("restart ran");
+    assert_ne!(err_worker_thread, caller_thread);
+}

@@ -294,6 +294,38 @@ async fn update_video_event(
     }
 }
 
+pub(super) struct PeerVideoDecision {
+    pub(super) snapshot: Option<ActiveCallState>,
+    pub(super) stop_camera: bool,
+    pub(super) notice: Option<&'static str>,
+}
+
+pub(super) fn apply_peer_video_event(
+    video: &mut VideoState,
+    prompt_seq: &mut u64,
+    local_video: &mut super::screen_share::LocalVideoState,
+    call_state: &mut ActiveCallState,
+    event: VideoEvent,
+) -> Option<PeerVideoDecision> {
+    if call_state.is_group {
+        return None;
+    }
+    let previous = *video;
+    let outcome = apply_video_event_state(video, prompt_seq, local_video, call_state, event);
+    let notice = if previous.local_camera_requesting() && event == VideoEvent::PeerRejected {
+        Some("Video request was declined")
+    } else if previous.local_camera_requesting() && event == VideoEvent::PeerWithdrew {
+        Some("Video request was cancelled")
+    } else {
+        None
+    };
+    Some(PeerVideoDecision {
+        snapshot: outcome.publish.then(|| call_state.clone()),
+        stop_camera: outcome.stop_camera,
+        notice,
+    })
+}
+
 pub(super) async fn handle_peer_video_state(
     core: &Arc<Core>,
     inner: &Arc<Mutex<VoipInner>>,
@@ -309,19 +341,23 @@ pub(super) async fn handle_peer_video_state(
         let CallSlot::Active(active) = &mut guard.slot else {
             return;
         };
-        if active.seq != seq {
+        if active.seq != seq || active.state.is_group {
             return;
         }
-        let previous = active.video.state;
-        let (snapshot, io) = apply_video_event(active, event);
-        let notice = if previous.local_camera_requesting() && event == VideoEvent::PeerRejected {
-            Some("Video request was declined")
-        } else if previous.local_camera_requesting() && event == VideoEvent::PeerWithdrew {
-            Some("Video request was cancelled")
-        } else {
-            None
+        let Some(decision) = apply_peer_video_event(
+            &mut active.video.state,
+            &mut active.video.prompt_seq,
+            &mut active.local_video,
+            &mut active.state,
+            event,
+        ) else {
+            return;
         };
-        (snapshot, io, notice)
+        let io = decision
+            .stop_camera
+            .then(|| active.video.io.clone())
+            .flatten();
+        (decision.snapshot, io, decision.notice)
     };
     if let Some(io) = io {
         stop_camera_async(io).await;

@@ -50,6 +50,7 @@ pub fn status_reply(
             .media()
             .and_then(|media| media.thumbnail_path.clone()),
         remote_jid: Some(ChatId::new("status@broadcast")),
+        from_me: status.outgoing,
     });
     let saved_chat = record(core, &item, Some(&message))?;
     Some(Delivery {

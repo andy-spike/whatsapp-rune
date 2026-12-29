@@ -126,6 +126,22 @@ pub fn expire_messages(core: &Core) -> usize {
             break;
         }
     }
+    if !core.is_fenced(epoch)
+        && let Some(comment_threads) =
+            core.checked(core.store.delete_expired_community_comments(core.effective_now()))
+        && !comment_threads.is_empty()
+    {
+        let mut chats_seen = HashSet::new();
+        total += comment_threads.len();
+        for (chat, parent_message_id) in comment_threads {
+            let resolved = core.resolve_merged(&chat);
+            chats_seen.insert(resolved);
+            super::load_message_comments(core, chat, parent_message_id);
+        }
+        for chat in chats_seen {
+            super::load_comment_counts(core, chat);
+        }
+    }
     retry_pending_file_deletes(core);
     total
 }

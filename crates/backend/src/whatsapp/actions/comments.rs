@@ -110,6 +110,7 @@ pub async fn send_message_comment(
     };
     match sent {
         Ok(result) => {
+            let current = core.effective_now();
             let comment = CommentItem {
                 id: MessageId::new(result.message_id.as_str()),
                 chat_id: chat.clone(),
@@ -117,10 +118,15 @@ pub async fn send_message_comment(
                 sender_id: UserId::new(core.own().id()),
                 sender_name: "You".to_owned(),
                 outgoing: true,
-                timestamp: now(),
+                timestamp: current,
                 text,
+                ephemeral_expiration: ephemeral,
+                ephemeral_start: if ephemeral > 0 { current } else { 0 },
             };
             core.upsert_comment(comment);
+            if ephemeral > 0 {
+                core.wake_expiry();
+            }
             load_message_comments(&core, chat.clone(), parent_message_id);
             load_comment_counts(&core, chat);
         }

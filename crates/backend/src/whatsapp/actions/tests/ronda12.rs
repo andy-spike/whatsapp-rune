@@ -395,6 +395,7 @@ fn l1_confirmed_revoke_reemits_redacted_quoting_messages() {
         preview: "secret".into(),
         thumbnail_path: Some(PathBuf::from("/tmp/thumb.jpg")),
         remote_jid: None,
+        from_me: true,
     });
     store.upsert_message(&quoter).unwrap();
 
@@ -405,6 +406,7 @@ fn l1_confirmed_revoke_reemits_redacted_quoting_messages() {
         preview: "cross secret".into(),
         thumbnail_path: Some(PathBuf::from("/tmp/cross.jpg")),
         remote_jid: Some(chat.clone()),
+        from_me: true,
     });
     store.upsert_message(&cross).unwrap();
 

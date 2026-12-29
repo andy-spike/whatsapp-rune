@@ -148,6 +148,69 @@ pub fn encode_group_avatar(path: &Path) -> Option<Vec<u8>> {
     let resized = fit_within(&decoded, GROUP_AVATAR_MAX_SIDE);
     encode_jpeg(&resized, GROUP_AVATAR_JPEG_QUALITY)
 }
+pub(crate) struct TempStrippedVideo {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempStrippedVideo {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempStrippedVideo {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn allocate_private_strip_path(cache_dir: &Path, ext: &str) -> Result<TempStrippedVideo, String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    crate::domain::platform_fs::create_private_dir(cache_dir)
+        .map_err(|error| format!("could not create cache directory: {error}"))?;
+    let safe_ext = if !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+        ext.to_ascii_lowercase()
+    } else {
+        "mp4".to_owned()
+    };
+    for _ in 0..16 {
+        let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = cache_dir.join(format!("tmp-strip-{}-{seq}.{safe_ext}", std::process::id()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&path) {
+            Ok(_) => {
+                return Ok(TempStrippedVideo { path, armed: true });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("could not create temporary file: {error}")),
+        }
+    }
+    Err("could not allocate temporary video path".to_owned())
+}
+
+pub(crate) async fn strip_video_to_private_temp(
+    cache_dir: &Path,
+    src: &Path,
+    ext: &str,
+) -> Result<TempStrippedVideo, String> {
+    let dir_owned = cache_dir.to_path_buf();
+    let src_owned = src.to_path_buf();
+    let ext_owned = ext.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let guard = allocate_private_strip_path(&dir_owned, &ext_owned)?;
+        crate::media::strip_video_metadata(&src_owned, guard.path())?;
+        Ok(guard)
+    })
+    .await
+    .map_err(|error| format!("video strip task failed: {error}"))?
+}
+
 pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let be16 = |i: usize| {
         Some(u32::from(u16::from_be_bytes(

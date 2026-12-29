@@ -590,14 +590,35 @@ pub async fn post_media_status(
             cleanup,
         )
     } else {
-        let byte_len = metadata.len();
         let extension = path
             .extension()
             .and_then(|ext| ext.to_str())
             .map(str::to_ascii_lowercase)
             .filter(|ext| !ext.is_empty())
             .unwrap_or_else(|| "mp4".to_owned());
-        let thumb_path = path.clone();
+        let stripped = match super::outgoing::strip_video_to_private_temp(
+            &core.cache_dir,
+            &path,
+            &extension,
+        )
+        .await
+        {
+            Ok(stripped) => stripped,
+            Err(error) => {
+                tracing::warn!(error = %error, "could not strip status video metadata");
+                status_toast(&core, "Couldn't prepare the video for sending.", true);
+                return;
+            }
+        };
+        let stripped_path = stripped.path().to_path_buf();
+        let byte_len = match tokio::fs::metadata(&stripped_path).await {
+            Ok(meta) if meta.is_file() && meta.len() > 0 => meta.len(),
+            _ => {
+                status_toast(&core, "Couldn't prepare the video for sending.", true);
+                return;
+            }
+        };
+        let thumb_path = stripped_path.clone();
         let cache_dir = core.cache_dir.clone();
         let thumbnail = tokio::task::spawn_blocking(move || {
             super::extract_video_thumbnail_bytes(&cache_dir, &thumb_path)
@@ -609,11 +630,11 @@ pub async fn post_media_status(
             &core,
             &local_id,
             &extension,
-            &path,
+            &stripped_path,
             thumbnail.as_deref(),
         )
         .await;
-        let upload_path = cached.as_deref().unwrap_or(path.as_path());
+        let upload_path = cached.as_deref().unwrap_or(stripped_path.as_path());
         let upload = match super::outgoing::upload_file_media(
             &core,
             &client,

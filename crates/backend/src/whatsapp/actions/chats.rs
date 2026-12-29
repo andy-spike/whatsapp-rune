@@ -201,35 +201,34 @@ pub async fn mark_audio_played(
     id: MessageId,
 ) {
     let chat = core.resolve_merged(&chat);
+    let epoch = core.wipe_epoch();
     let Some(message) = core.get_message(&chat, &id).filter(|m| {
-        !m.outgoing && !m.deleted && matches!(m.kind, MessageKind::Audio { ptt: true, .. })
+        !m.outgoing
+            && !m.deleted
+            && matches!(m.kind, MessageKind::Audio { ptt, .. } if ptt || m.view_once)
     }) else {
         return;
     };
-    let Some(client) = client else {
-        return;
-    };
-    let Ok(address) = jid_of(chat.as_str()) else {
-        return;
-    };
-    let group = chat.as_str().ends_with("@g.us")
-        || chat.as_str().ends_with("@broadcast")
+    let group = jid_of(chat.as_str()).is_ok_and(|j| j.is_group() || j.is_broadcast_list())
         || core
             .get_chat(&chat)
             .is_some_and(|c| c.kind == ChatKind::Group);
-    let sender = if group {
-        let Some(sender) = jid::parse(&core.wire_sender(&message)) else {
+    let sender_jid = if group {
+        let wire = core.wire_sender(&message);
+        if jid::parse(&wire).is_none() {
             return;
-        };
-        Some(sender)
+        }
+        Some(wire)
     } else {
         None
     };
-    if let Err(error) = client
-        .mark_as_played(&address, sender.as_ref(), &[id.as_str()])
-        .await
-    {
-        tracing::debug!(%error, "could not send played receipt");
+    match client {
+        None => {
+            offline::queue_mark_played_offline(&core, &chat, &id, sender_jid.as_deref(), epoch);
+        }
+        Some(client) => {
+            super::send_played_receipt(core, client, chat, id, sender_jid, epoch).await;
+        }
     }
 }
 

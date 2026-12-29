@@ -596,7 +596,33 @@ pub async fn send_channel_media(
             ("image/jpeg".to_owned(), prepared.thumbnail, upload)
         }
         ChannelMediaKind::Video => {
-            let thumb_source = path.clone();
+            let extension = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("mp4");
+            let stripped = match super::outgoing::strip_video_to_private_temp(
+                &core.cache_dir,
+                &path,
+                extension,
+            )
+            .await
+            {
+                Ok(stripped) => stripped,
+                Err(error) => {
+                    tracing::warn!(error = %error, "could not strip channel video metadata");
+                    core.error(Some(channel), "Couldn't prepare the video for sending.");
+                    return;
+                }
+            };
+            let stripped_path = stripped.path();
+            let stripped_len = match tokio::fs::metadata(stripped_path).await {
+                Ok(meta) if meta.is_file() && meta.len() > 0 => meta.len(),
+                _ => {
+                    core.error(Some(channel), "Couldn't prepare the video for sending.");
+                    return;
+                }
+            };
+            let thumb_source = stripped_path.to_path_buf();
             let cache_dir = core.cache_dir.clone();
             let thumbnail = tokio::task::spawn_blocking(move || {
                 extract_video_thumbnail_bytes(&cache_dir, &thumb_source)
@@ -605,20 +631,27 @@ pub async fn send_channel_media(
             .ok()
             .flatten()
             .unwrap_or_default();
-            let upload =
-                match upload_file_media(&core, &client, &path, MediaType::Video, size_bytes).await {
-                    Ok(upload) => upload,
-                    Err(error) => {
-                        core.error(
-                            Some(channel),
-                            errors::friendly_action_error(
-                                "Couldn't upload the post media. Try again.",
-                                &error,
-                            ),
-                        );
-                        return;
-                    }
-                };
+            let upload = match upload_file_media(
+                &core,
+                &client,
+                stripped_path,
+                MediaType::Video,
+                stripped_len,
+            )
+            .await
+            {
+                Ok(upload) => upload,
+                Err(error) => {
+                    core.error(
+                        Some(channel),
+                        errors::friendly_action_error(
+                            "Couldn't upload the post media. Try again.",
+                            &error,
+                        ),
+                    );
+                    return;
+                }
+            };
             (
                 mime_for(&path, OutgoingMediaKind::Video).to_owned(),
                 thumbnail,

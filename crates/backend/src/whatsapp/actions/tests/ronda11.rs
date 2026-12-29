@@ -106,6 +106,7 @@ fn neon_h1_expire_messages_redacts_and_reemits_quoting_messages_and_drafts() {
         preview: "secret text".into(),
         thumbnail_path: Some(PathBuf::from("/tmp/secret-thumb.jpg")),
         remote_jid: None,
+        from_me: false,
     });
     store.upsert_message(&quoting).unwrap();
 
@@ -116,6 +117,7 @@ fn neon_h1_expire_messages_redacts_and_reemits_quoting_messages_and_drafts() {
         preview: "secret cross".into(),
         thumbnail_path: Some(PathBuf::from("/tmp/secret-cross.jpg")),
         remote_jid: Some(chat.clone()),
+        from_me: false,
     });
     store.upsert_message(&cross_quoting).unwrap();
 
@@ -130,6 +132,7 @@ fn neon_h1_expire_messages_redacts_and_reemits_quoting_messages_and_drafts() {
                     preview: "secret draft".into(),
                     thumbnail_path: Some(PathBuf::from("/tmp/secret-draft.jpg")),
                     remote_jid: None,
+                    from_me: false,
                 }),
                 mentions: Vec::new(),
                 updated_at: ts + 10,

@@ -625,20 +625,106 @@ pub async fn keep_message(
     }
 }
 
-pub async fn mark_view_once_opened(core: Arc<Core>, chat: ChatId, id: MessageId) {
+pub(crate) async fn send_played_receipt(
+    core: Arc<Core>,
+    client: Arc<Client>,
+    chat: ChatId,
+    id: MessageId,
+    sender_jid: Option<String>,
+    epoch: u64,
+) {
+    let (chat_jid, sender) = match offline::parse_mark_played_target(&chat, sender_jid.as_deref()) {
+        Ok(target) => target,
+        Err(error) => {
+            tracing::warn!(error = %error, "could not parse played receipt target");
+            return;
+        }
+    };
+    if let Err(error) = client
+        .mark_as_played(&chat_jid, sender.as_ref(), &[id.as_str()])
+        .await
+    {
+        let detail = error.to_string();
+        tracing::warn!(error = %detail, "could not send played receipt");
+        if offline::is_transient_offline_error(&detail) {
+            offline::queue_mark_played_offline(&core, &chat, &id, sender_jid.as_deref(), epoch);
+        }
+    }
+}
+
+pub async fn mark_view_once_opened(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    id: MessageId,
+) {
     let chat = core.resolve_merged(&chat);
-    if core.checked(core.store.mark_view_once_opened(&chat, &id)) == Some(true) {
+    let epoch = core.wipe_epoch();
+    let existing = core.get_message(&chat, &id);
+    let needs_sender = jid_of(chat.as_str())
+        .is_ok_and(|j| j.is_group() || j.is_broadcast_list())
+        || core
+            .get_chat(&chat)
+            .is_some_and(|c| c.kind == ChatKind::Group);
+    let (should_send_played, sender_jid) = match existing.as_ref() {
+        Some(m) if !m.outgoing && m.view_once && !m.view_once_opened && !m.deleted => {
+            if needs_sender {
+                let wire = core.wire_sender(m);
+                match jid::parse(&wire) {
+                    Some(_) => (true, Some(wire)),
+                    None => (false, None),
+                }
+            } else {
+                (true, None)
+            }
+        }
+        _ => (false, None),
+    };
+    if let Some((true, redacted_quotes)) =
+        core.checked(core.store.mark_view_once_opened_collecting_quotes(&chat, &id))
+    {
         super::retry_pending_file_deletes(&core);
         core.refresh_preview(&chat);
         core.emit_message(&chat, &id);
+        for (q_chat, q_id) in redacted_quotes {
+            core.emit_message(&q_chat, &q_id);
+        }
+        if should_send_played {
+            match client {
+                None => {
+                    offline::queue_mark_played_offline(
+                        &core,
+                        &chat,
+                        &id,
+                        sender_jid.as_deref(),
+                        epoch,
+                    );
+                }
+                Some(client) => {
+                    tokio::spawn(send_played_receipt(
+                        core,
+                        client,
+                        chat,
+                        id,
+                        sender_jid,
+                        epoch,
+                    ));
+                }
+            }
+        }
     }
 }
 
 pub async fn finish_view_once_media(core: Arc<Core>, chat: ChatId, id: MessageId) {
     let chat = core.resolve_merged(&chat);
-    if core.checked(core.store.scrub_view_once_media(&chat, &id)) == Some(true) {
+    if let Some((true, redacted_quotes)) =
+        core.checked(core.store.scrub_view_once_media_collecting_quotes(&chat, &id))
+    {
         super::retry_pending_file_deletes(&core);
         core.refresh_preview(&chat);
         core.emit_message(&chat, &id);
+        for (q_chat, q_id) in redacted_quotes {
+            core.emit_message(&q_chat, &q_id);
+        }
     }
 }

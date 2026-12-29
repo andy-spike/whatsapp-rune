@@ -14,6 +14,63 @@ pub(crate) fn persist_claimed_offline_action(
     (id, claim)
 }
 
+pub(crate) fn queue_offline_action(
+    core: &Core,
+    chat: &ChatId,
+    kind: &OfflineActionKind,
+    epoch: u64,
+) -> Option<i64> {
+    if core.is_fenced(epoch) {
+        return None;
+    }
+    core.checked(core.store.enqueue_offline_action(chat, kind, now()))
+}
+
+pub(crate) fn queue_mark_played_offline(
+    core: &Core,
+    chat: &ChatId,
+    message_id: &MessageId,
+    sender_jid: Option<&str>,
+    epoch: u64,
+) -> Option<i64> {
+    let kind = OfflineActionKind::MarkPlayed {
+        message_id: message_id.clone(),
+        sender_jid: sender_jid.map(str::to_owned),
+    };
+    queue_offline_action(core, chat, &kind, epoch)
+}
+
+pub(crate) fn parse_mark_played_target(
+    chat: &ChatId,
+    sender_jid: Option<&str>,
+) -> Result<(Jid, Option<Jid>), String> {
+    let chat_jid = jid_of(chat.as_str())?;
+    let sender = match sender_jid {
+        Some(raw) => Some(jid::parse(raw).ok_or_else(|| "invalid sender jid".to_owned())?),
+        None => None,
+    };
+    Ok((chat_jid, sender))
+}
+
+pub(crate) async fn execute_mark_played(
+    client: &Client,
+    chat: &ChatId,
+    message_id: &MessageId,
+    sender_jid: Option<&str>,
+) -> OfflineExecResult {
+    let (chat_jid, sender) = match parse_mark_played_target(chat, sender_jid) {
+        Ok(target) => target,
+        Err(err) => return OfflineExecResult::Failed(err),
+    };
+    match client
+        .mark_as_played(&chat_jid, sender.as_ref(), &[message_id.as_str()])
+        .await
+    {
+        Ok(()) => OfflineExecResult::Succeeded,
+        Err(err) => OfflineExecResult::Failed(err.to_string()),
+    }
+}
+
 pub(crate) fn finish_claimed_offline_action(
     core: &Core,
     chat: &ChatId,

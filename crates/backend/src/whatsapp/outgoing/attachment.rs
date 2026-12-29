@@ -262,18 +262,46 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
     })
     .await
     .is_ok_and(|res| res.is_ok());
-    let copied = dir_ready
-        && match prepared.as_ref().and_then(|image| image.encoded.as_ref()) {
-            Some(bytes) => write_private_file(&cached, bytes).await.is_ok(),
-            None => copy_private_file(&path, &cached).await.is_ok(),
-        };
+    let copied = if kind == OutgoingMediaKind::Video {
+        if !dir_ready {
+            core.error(Some(chat), "Couldn't prepare the video for sending.");
+            return None;
+        }
+        let src_owned = path.clone();
+        let dst_owned = cached.clone();
+        match tokio::task::spawn_blocking(move || {
+            crate::media::strip_video_metadata(&src_owned, &dst_owned)
+        })
+        .await
+        {
+            Ok(Ok(())) => true,
+            Ok(Err(error)) => {
+                let _ = tokio::fs::remove_file(&cached).await;
+                tracing::warn!(error = %error, "could not strip outgoing video metadata");
+                core.error(Some(chat), "Couldn't prepare the video for sending.");
+                return None;
+            }
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&cached).await;
+                tracing::warn!(error = %error, "video metadata strip task failed");
+                core.error(Some(chat), "Couldn't prepare the video for sending.");
+                return None;
+            }
+        }
+    } else {
+        dir_ready
+            && match prepared.as_ref().and_then(|image| image.encoded.as_ref()) {
+                Some(bytes) => write_private_file(&cached, bytes).await.is_ok(),
+                None => copy_private_file(&path, &cached).await.is_ok(),
+            }
+    };
     if kind == OutgoingMediaKind::Image && !copied {
         core.error(Some(chat), "Couldn't process that image");
         return None;
     }
-    if let Some(prepared) = &prepared
-        && prepared.encoded.is_some()
-        && copied
+    if copied
+        && (kind == OutgoingMediaKind::Video
+            || prepared.as_ref().is_some_and(|image| image.encoded.is_some()))
         && let Ok(metadata) = tokio::fs::metadata(&cached).await
     {
         size = metadata.len();

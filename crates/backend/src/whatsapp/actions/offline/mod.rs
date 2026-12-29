@@ -185,7 +185,8 @@ fn action_category(kind: &OfflineActionKind) -> OfflineActionCategory {
         OfflineActionKind::CancelScheduled { .. } => OfflineActionCategory::CancelScheduled,
         OfflineActionKind::DeleteMessageForMe { .. }
         | OfflineActionKind::ClearChat { .. }
-        | OfflineActionKind::DeleteChat => OfflineActionCategory::GenericRemote,
+        | OfflineActionKind::DeleteChat
+        | OfflineActionKind::MarkPlayed { .. } => OfflineActionCategory::GenericRemote,
     }
 }
 
@@ -198,6 +199,9 @@ fn failure_prompt(kind: &OfflineActionKind) -> &'static str {
         OfflineActionKind::SetStarred { .. } => "Couldn't sync the star. Try again.",
         OfflineActionKind::CancelScheduled { .. } => {
             "Couldn't cancel the scheduled message. Try again."
+        }
+        OfflineActionKind::MarkPlayed { .. } => {
+            "Couldn't mark the voice message as played. Try again."
         }
     }
 }
@@ -758,6 +762,7 @@ async fn execute_offline_action(
                 Err(err) => OfflineExecResult::Failed(err.to_string()),
             }
         }
+        OfflineActionKind::MarkPlayed { message_id, sender_jid } => execute_mark_played(client, chat, message_id, sender_jid.as_deref()).await,
     }
 }
 

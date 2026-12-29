@@ -56,6 +56,7 @@ pub fn quoted_reply(
         preview,
         thumbnail_path,
         remote_jid: (source_chat != chat).then(|| source_chat.clone()),
+        from_me: original.outgoing,
     })
 }
 pub fn pending(

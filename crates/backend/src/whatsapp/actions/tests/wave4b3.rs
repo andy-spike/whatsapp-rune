@@ -186,7 +186,7 @@ async fn mark_view_once_opened_keeps_media_and_finish_scrubs_and_refreshes_previ
     };
     store.upsert_message(&item).unwrap();
 
-    actions::mark_view_once_opened(core.clone(), chat.clone(), item.id.clone()).await;
+    actions::mark_view_once_opened(core.clone(), None, chat.clone(), item.id.clone()).await;
     assert!(media_path.exists());
     assert!(!thumb_path.exists());
     let opened_preview = store.get_chat(&chat).unwrap().unwrap().last_message_preview;

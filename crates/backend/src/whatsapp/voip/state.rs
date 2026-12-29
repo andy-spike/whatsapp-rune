@@ -44,17 +44,22 @@ pub(crate) fn step_call_slot(
                 Err(message) => (state, vec![CallSlotEffect::Reject(message)]),
             }
         }
-        CallSlotEvent::Release { .. } => match state {
-            CallSlotState::Starting { .. } => (CallSlotState::Idle, vec![CallSlotEffect::Released]),
+        CallSlotEvent::Release { seq } => match state {
+            CallSlotState::Starting { seq: active } if active == seq => {
+                (CallSlotState::Idle, vec![CallSlotEffect::Released])
+            }
             other => (other, Vec::new()),
         },
-        CallSlotEvent::Install { seq } => (
-            CallSlotState::Active { seq },
-            vec![CallSlotEffect::Installed],
-        ),
+        CallSlotEvent::Install { seq } => match state {
+            CallSlotState::Starting { seq: active } if active == seq => {
+                (CallSlotState::Active { seq }, vec![CallSlotEffect::Installed])
+            }
+            other => (other, Vec::new()),
+        },
         CallSlotEvent::HangUp => match state {
             CallSlotState::Active { .. } => (CallSlotState::Idle, vec![CallSlotEffect::StopActive]),
-            other => (other, Vec::new()),
+            CallSlotState::Starting { .. } => (CallSlotState::Idle, Vec::new()),
+            CallSlotState::Idle => (CallSlotState::Idle, Vec::new()),
         },
         CallSlotEvent::Shutdown => match state {
             CallSlotState::Active { .. } => (CallSlotState::Idle, vec![CallSlotEffect::StopActive]),

@@ -139,6 +139,7 @@ impl Worker {
             Signal::Disconnected => {
                 let (next, _) = step_worker(self.lifecycle, WorkerEvent::SocketDisconnected);
                 self.lifecycle = next;
+                self.requeue_or_fail_inflight_sends();
             }
             Signal::ServerLoggedOut {
                 reason,
@@ -260,18 +261,10 @@ impl Worker {
                     .emit(BackendEvent::AccountSwitchConfirmRequired(prompt));
             }
             Signal::AppStateResyncFinished { ok } => {
-                let (next_sync, sync_effects) = step_app_state_sync(
-                    self.app_state_sync,
-                    AppStateSyncEvent::ResyncFinished { ok },
-                );
-                self.app_state_sync = next_sync;
-                for effect in sync_effects {
-                    if let AppStateSyncEffect::PersistNeedsResync(needs) = effect {
-                        let _ = self
-                            .core
-                            .checked(self.core.store.set_app_state_needs_resync(needs));
-                    }
-                }
+                self.apply_app_state_sync_event(AppStateSyncEvent::ResyncFinished { ok });
+            }
+            Signal::AppStateStorageFailed => {
+                self.apply_app_state_sync_event(AppStateSyncEvent::StorageFailed);
             }
             Signal::OfflineSyncCompleted | Signal::Syncing { .. } => {}
         }

@@ -10,10 +10,16 @@ pub(super) async fn run_call_pump(
     mut events: Option<CallEvents>,
     handle: CallHandle,
     seq: u64,
+    epoch: u64,
     inner: Arc<Mutex<VoipInner>>,
     core: Arc<Core>,
     mut video_failures: Option<Receiver<VoipVideoError>>,
 ) {
+    if core.is_fenced(epoch) {
+        finish_call(&inner, &core, seq, None, false);
+        let _ = handle.terminate().await;
+        return;
+    }
     sync_call_phase(&handle, seq, &inner, &core);
     let mut ticker = tokio::time::interval(Duration::from_millis(250));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -21,6 +27,9 @@ pub(super) async fn run_call_pump(
     let mut ended = false;
     let mut end_toast = "Call ended".to_owned();
     loop {
+        if core.is_fenced(epoch) {
+            break;
+        }
         let next_event = async {
             match events.as_mut() {
                 Some(events) => match events.recv().await {
@@ -72,11 +81,15 @@ pub(super) async fn run_call_pump(
                 FailurePoll::Closed => video_failures = None,
             },
             _ = ticker.tick() => {
+                if core.is_fenced(epoch) {
+                    break;
+                }
                 sync_call_phase(&handle, seq, &inner, &core);
             }
         }
     }
-    finish_call(&inner, &core, seq, Some(end_toast), false);
+    let toast_message = (!core.is_fenced(epoch)).then_some(end_toast);
+    finish_call(&inner, &core, seq, toast_message, false);
     if !ended {
         let _ = handle.terminate().await;
     }

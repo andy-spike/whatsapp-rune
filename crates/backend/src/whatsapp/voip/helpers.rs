@@ -2,20 +2,95 @@ use super::*;
 
 use crate::domain::{CallOutcome, CallRecord};
 
+pub(super) fn spawn_starting_call(
+    core: Arc<Core>,
+    inner: Arc<Mutex<VoipInner>>,
+    seq: u64,
+    cancelled_toast: Option<&'static str>,
+    clear_active_on_cancel_or_error: bool,
+    work: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+) {
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    {
+        let mut inner_guard = lock_voip(&inner);
+        if !matches!(
+            inner_guard.slot.phase(),
+            CallSlotState::Starting { seq: active } if active == seq
+        ) {
+            drop(inner_guard);
+            if clear_active_on_cancel_or_error {
+                core.emit(BackendEvent::ActiveCallUpdated(None));
+            }
+            return;
+        }
+        inner_guard.arm_cancel(seq, cancel_tx);
+    }
+    tokio::spawn(async move {
+        let outcome = tokio::select! {
+            _ = cancel_rx => None,
+            result = work => Some(result),
+        };
+        {
+            let mut guard = lock_voip(&inner);
+            guard.disarm_cancel(seq);
+        }
+        match outcome {
+            Some(Ok(())) => {}
+            Some(Err(message)) => {
+                release_starting(&inner, seq);
+                if clear_active_on_cancel_or_error {
+                    core.emit(BackendEvent::ActiveCallUpdated(None));
+                }
+                toast(&core, message, true);
+            }
+            None => {
+                release_starting(&inner, seq);
+                if clear_active_on_cancel_or_error {
+                    core.emit(BackendEvent::ActiveCallUpdated(None));
+                }
+                if let Some(message) = cancelled_toast {
+                    toast(&core, message, false);
+                }
+            }
+        }
+    });
+}
+
 pub(super) fn record_finished_call(core: &Core, active: &ActiveCall, local_hangup: bool) {
-    let Some(chat_id) = active.state.peer_chat.clone() else {
+    record_finished_call_fields(
+        core,
+        &active.state,
+        active.direction,
+        active.started_at,
+        active.epoch,
+        local_hangup,
+    );
+}
+
+pub(super) fn record_finished_call_fields(
+    core: &Core,
+    state: &ActiveCallState,
+    direction: CallDirection,
+    started_at: i64,
+    epoch: u64,
+    local_hangup: bool,
+) {
+    if core.is_fenced(epoch) {
+        return;
+    }
+    let Some(chat_id) = state.peer_chat.clone() else {
         return;
     };
-    let call_id = active.state.call_id.trim().to_owned();
+    let call_id = state.call_id.trim().to_owned();
     if call_id.is_empty() {
         return;
     }
-    let (outcome, duration_secs) = if let Some(connected_at) = active.state.connected_at {
+    let (outcome, duration_secs) = if let Some(connected_at) = state.connected_at {
         (
             CallOutcome::Connected,
             Some(now().saturating_sub(connected_at).max(0) as u32),
         )
-    } else if active.direction == CallDirection::Outgoing {
+    } else if direction == CallDirection::Outgoing {
         (
             if local_hangup {
                 CallOutcome::Cancelled
@@ -27,51 +102,64 @@ pub(super) fn record_finished_call(core: &Core, active: &ActiveCall, local_hangu
     } else {
         (CallOutcome::Missed, None)
     };
-    let existing = crate::whatsapp::ingest::stored_call_log(core, &call_id);
-    let mut record = existing.unwrap_or_else(|| {
-        let peer_id = if active.state.is_group {
-            active
-                .state
-                .participants
-                .iter()
-                .find(|participant| !core.own().is(participant.user_id.as_str()))
-                .map(|participant| participant.user_id.clone())
-                .unwrap_or_else(|| UserId::new(chat_id.as_str()))
-        } else {
-            UserId::new(chat_id.as_str())
-        };
-        CallRecord {
-            call_id: call_id.clone(),
-            peer_id,
-            peer_name: active.state.title.clone(),
-            chat_id: Some(chat_id.clone()),
-            direction: active.direction,
-            is_video: active.state.is_video,
-            is_group: active.state.is_group,
-            outcome,
-            started_at: active.started_at,
-            duration_secs,
-            participants: active
-                .state
-                .participants
-                .iter()
-                .map(|participant| participant.user_id.clone())
-                .collect(),
+    let record = {
+        let _guard = crate::whatsapp::core::lock(&core.writes);
+        if core.is_fenced(epoch) {
+            return;
         }
-    });
-    record.chat_id = Some(chat_id);
-    if record.started_at <= 0 {
-        record.started_at = active.started_at;
+        let existing = crate::whatsapp::ingest::stored_call_log(core, &call_id);
+        let mut record = existing.unwrap_or_else(|| {
+            let peer_id = if state.is_group {
+                state
+                    .participants
+                    .iter()
+                    .find(|participant| !core.own().is(participant.user_id.as_str()))
+                    .map(|participant| participant.user_id.clone())
+                    .unwrap_or_else(|| UserId::new(chat_id.as_str()))
+            } else {
+                UserId::new(chat_id.as_str())
+            };
+            CallRecord {
+                call_id: call_id.clone(),
+                peer_id,
+                peer_name: state.title.clone(),
+                chat_id: Some(chat_id.clone()),
+                direction,
+                is_video: state.is_video,
+                is_group: state.is_group,
+                outcome,
+                started_at,
+                duration_secs,
+                participants: state
+                    .participants
+                    .iter()
+                    .map(|participant| participant.user_id.clone())
+                    .collect(),
+            }
+        });
+        record.chat_id = Some(chat_id);
+        if record.started_at <= 0 {
+            record.started_at = started_at;
+        }
+        if record.peer_name.trim().is_empty() {
+            record.peer_name = state.title.clone();
+        }
+        record.is_video = record.is_video || state.is_video;
+        record.is_group = record.is_group || state.is_group;
+        record.outcome = outcome;
+        record.duration_secs = duration_secs;
+        if core.checked(core.store.upsert_call_log(&record)).is_none() {
+            return;
+        }
+        record
+    };
+    if core.is_fenced(epoch) {
+        return;
     }
-    if record.peer_name.trim().is_empty() {
-        record.peer_name = active.state.title.clone();
-    }
-    record.is_video = record.is_video || active.state.is_video;
-    record.is_group = record.is_group || active.state.is_group;
-    record.outcome = outcome;
-    record.duration_secs = duration_secs;
-    let _ = core.checked(core.store.upsert_call_log(&record));
     crate::whatsapp::actions::load_call_logs(core);
+    if core.is_fenced(epoch) {
+        return;
+    }
     crate::whatsapp::ingest::sync_call_to_chat_message(core, &record, true);
 }
 

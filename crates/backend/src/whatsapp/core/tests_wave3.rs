@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{Core, PendingAction};
+use super::{ActionAckState, Core, PendingAction};
 use crate::bridge;
 use crate::domain::{
     ChatId, MediaMeta, MediaStatus, MessageId, StatusContent, StatusItem, UserId,
@@ -530,6 +530,14 @@ fn save_thumbnails_write_private_mode_atomically_without_part_files() {
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
+            std::fs::metadata(&core.media_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
             std::fs::metadata(&thumb_path).unwrap().permissions().mode() & 0o777,
             0o600
         );
@@ -543,6 +551,90 @@ fn save_thumbnails_write_private_mode_atomically_without_part_files() {
         .flatten()
         .any(|entry| entry.file_name().to_string_lossy().ends_with(".part"));
     assert!(!has_part);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn positive_ack_ring_evicts_fifo_and_matches_early_acks() {
+    let rig = Rig::new();
+    let chat = ChatId::new(ANA);
+
+    for idx in 1..=257 {
+        assert!(rig.core.record_ack(&format!("AK-{idx}")).is_none());
+    }
+    assert_eq!(
+        rig.core
+            .take_ack_or_nack_or_register("AK-1".into(), pending_edit(&chat, "AK-1")),
+        ActionAckState::Pending
+    );
+    assert_eq!(
+        rig.core
+            .take_ack_or_nack_or_register("AK-2".into(), pending_edit(&chat, "AK-2")),
+        ActionAckState::Acked
+    );
+    assert_eq!(
+        rig.core
+            .take_ack_or_nack_or_register("AK-257".into(), pending_edit(&chat, "AK-257")),
+        ActionAckState::Acked
+    );
+
+    assert_eq!(
+        rig.core
+            .take_ack_or_nack_or_register("P-1".into(), pending_edit(&chat, "P-1")),
+        ActionAckState::Pending
+    );
+    assert!(rig.core.record_ack("P-1").is_some());
+    assert!(rig.core.record_nack("P-1", "403").is_none());
+
+    assert!(rig.core.record_nack("EARLY-NACK", "479").is_none());
+    assert_eq!(
+        rig.core
+            .take_ack_or_nack_or_register("EARLY-NACK".into(), pending_edit(&chat, "EARLY-NACK")),
+        ActionAckState::Nacked("479".into())
+    );
+}
+
+#[test]
+fn set_avatar_deletes_superseded_unreferenced_avatar_and_full_sibling() {
+    let dir = temp_dir("wr-core-w5-avatar-evict");
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, worker) = bridge::channel(None);
+    let core = Core::new(store.clone(), worker.sink(), dir.join("cache"));
+    let ana = ChatId::new(ANA);
+    let bob = ChatId::new("15550009999@s.whatsapp.net");
+    store.upsert_chat(&core.blank_chat(&ana)).unwrap();
+    store.upsert_chat(&core.blank_chat(&bob)).unwrap();
+
+    let avatars_dir = core.media_dir.join("avatars");
+    std::fs::create_dir_all(&avatars_dir).unwrap();
+    let old_path = core.avatar_path(&ana, "old");
+    let old_full = crate::domain::full_avatar_path(&old_path);
+    let shared_path = core.avatar_path(&ana, "shared");
+    let shared_full = crate::domain::full_avatar_path(&shared_path);
+    let new_path = core.avatar_path(&ana, "new");
+    std::fs::write(&old_path, b"old").unwrap();
+    std::fs::write(&old_full, b"old-full").unwrap();
+    std::fs::write(&shared_path, b"shared").unwrap();
+    std::fs::write(&shared_full, b"shared-full").unwrap();
+    std::fs::write(&new_path, b"new").unwrap();
+
+    core.set_avatar(&ana, Some(old_path.clone()));
+    core.set_avatar(&ana, Some(shared_path.clone()));
+    assert!(!old_path.exists());
+    assert!(!old_full.exists());
+    assert!(shared_path.exists());
+    assert!(shared_full.exists());
+
+    core.set_avatar(&bob, Some(shared_path.clone()));
+    core.set_avatar(&ana, Some(new_path.clone()));
+    assert!(shared_path.exists());
+    assert!(shared_full.exists());
+    assert!(new_path.exists());
+
+    core.set_avatar(&bob, None);
+    assert!(!shared_path.exists());
+    assert!(!shared_full.exists());
+    assert!(new_path.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -293,6 +293,13 @@ impl ReadWatermark {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActionAckState {
+    Pending,
+    Acked,
+    Nacked(String),
+}
+
 pub enum PendingAction {
     Edit {
         chat: ChatId,
@@ -319,6 +326,8 @@ pub type PendingReadBatches = Vec<(Option<String>, Vec<String>)>;
 
 #[derive(Default)]
 struct EphemeralState {
+    acked_ids: HashSet<String>,
+    acked_id_order: std::collections::VecDeque<String>,
     nacked_ids: HashMap<String, String>,
     nacked_id_order: std::collections::VecDeque<String>,
     pending_actions: HashMap<String, PendingAction>,
@@ -343,6 +352,8 @@ impl EphemeralState {
     }
 
     fn clear(&mut self) {
+        self.acked_ids.clear();
+        self.acked_id_order.clear();
         self.nacked_ids.clear();
         self.nacked_id_order.clear();
         self.pending_actions.clear();
@@ -504,6 +515,35 @@ impl Core {
         self.emit(BackendEvent::Error { chat, message });
     }
 
+    pub fn finish_pending_wipe(&self) -> bool {
+        let mut media_wipe_ok = true;
+        if let Err(error) = std::fs::remove_dir_all(&self.media_dir)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            media_wipe_ok = false;
+            tracing::warn!(%error, "could not remove cached media");
+        }
+        let stickers_dir = self.cache_dir.join(crate::media::stickers::STICKERS_DIR);
+        if let Err(error) = std::fs::remove_dir_all(&stickers_dir)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            media_wipe_ok = false;
+            tracing::warn!(%error, "could not remove cached stickers");
+        }
+        if !clean_temp_cache_dir(&self.cache_dir) {
+            media_wipe_ok = false;
+        }
+        StickerCatalog::wipe(&self.cache_dir);
+        CommentCatalog::wipe(&self.cache_dir);
+        if media_wipe_ok
+            && let Err(error) = crate::domain::platform_fs::create_private_dir(&self.media_dir)
+        {
+            media_wipe_ok = false;
+            tracing::warn!(%error, "could not recreate private media directory");
+        }
+        media_wipe_ok
+    }
+
     pub fn wipe(&self) -> bool {
         let wiped = {
             let _guard = lock(&self.writes);
@@ -526,12 +566,7 @@ impl Core {
         if !wiped {
             return false;
         }
-        if let Err(error) = std::fs::remove_dir_all(&self.media_dir)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(%error, "could not remove cached media");
-        }
-        clean_temp_cache_dir(&self.cache_dir);
+        let media_wipe_ok = self.finish_pending_wipe();
         lock(&self.lids).clear();
         *lock(&self.own) = Own::default();
         *lock(&self.own_username) = None;
@@ -547,8 +582,6 @@ impl Core {
         lock(&self.committed_live).clear();
         lock(&self.community_parents).clear();
         lock(&self.sticker_catalog).entries.clear();
-        StickerCatalog::wipe(&self.cache_dir);
-        CommentCatalog::wipe(&self.cache_dir);
         *lock(&self.privacy) = PrivacySettings::default();
         lock(&self.channels).clear();
         lock(&self.channel_posts).clear();
@@ -572,7 +605,10 @@ impl Core {
             *lock(&self.settings) = settings;
             self.emit(BackendEvent::SettingsLoaded(self.settings()));
         }
-        true
+        if !media_wipe_ok {
+            return false;
+        }
+        self.checked(self.store.set_wipe_pending(false)).is_some()
     }
 
     pub fn begin_offline_flush(&self) -> Option<OfflineFlushGuard<'_>> {
@@ -706,16 +742,18 @@ mod tests_wave2;
 #[cfg(test)]
 mod tests_wave3;
 
-fn clean_temp_cache_dir(cache_dir: &std::path::Path) {
+fn clean_temp_cache_dir(cache_dir: &std::path::Path) -> bool {
+    let mut ok = true;
     for sub in ["video-posters", "paste"] {
         if let Err(error) = std::fs::remove_dir_all(cache_dir.join(sub))
             && error.kind() != std::io::ErrorKind::NotFound
         {
+            ok = false;
             tracing::warn!(%error, "could not remove temporary cache directory");
         }
     }
     let Ok(entries) = std::fs::read_dir(cache_dir) else {
-        return;
+        return ok;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -732,7 +770,9 @@ fn clean_temp_cache_dir(cache_dir: &std::path::Path) {
         if let Err(error) = result
             && error.kind() != std::io::ErrorKind::NotFound
         {
+            ok = false;
             tracing::warn!(%error, "could not remove temporary cache entry");
         }
     }
+    ok
 }

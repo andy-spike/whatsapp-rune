@@ -243,20 +243,48 @@ impl Worker {
         }
     }
 
-    pub(super) fn fail_inflight_sends(&self) {
+    pub(super) fn requeue_or_fail_inflight_sends(&self) {
         let stuck_sending: Vec<(String, ChatId)> = lock(&self.core.sending).drain().collect();
+        if self.core.is_quarantined() {
+            return;
+        }
         for (raw_id, chat) in stuck_sending {
             let chat = self.core.resolve_merged(&chat);
             let id = MessageId::new(raw_id);
+            let Some(message) = self.core.get_message(&chat, &id) else {
+                continue;
+            };
+            if message.deleted || message.receipt != crate::domain::ReceiptState::Pending {
+                continue;
+            }
             if self
                 .core
-                .get_message(&chat, &id)
-                .is_some_and(|m| m.receipt == crate::domain::ReceiptState::Pending)
-                && self
-                    .core
-                    .checked(self.core.store.has_queued_offline_send(&chat, &id))
-                    != Some(true)
+                .checked(self.core.store.has_queued_offline_send(&chat, &id))
+                == Some(true)
             {
+                continue;
+            }
+            if matches!(
+                self.core
+                    .checked(self.core.store.get_raw_message(&chat, &id)),
+                Some(Some(raw)) if !raw.is_empty()
+            ) {
+                let kind = crate::storage::OfflineActionKind::SendMessage {
+                    message_id: id.clone(),
+                };
+                if self
+                    .core
+                    .checked(
+                        self.core
+                            .store
+                            .enqueue_offline_action(&chat, &kind, core::now()),
+                    )
+                    .is_none()
+                {
+                    self.core
+                        .receipts(&chat, &[id], crate::domain::ReceiptState::Failed);
+                }
+            } else {
                 self.core
                     .receipts(&chat, &[id], crate::domain::ReceiptState::Failed);
             }
@@ -275,7 +303,7 @@ impl Worker {
         *lock(&self.active_session) = None;
         let Some(session) = self.session.take() else {
             self.tasks.shutdown().await;
-            self.fail_inflight_sends();
+            self.requeue_or_fail_inflight_sends();
             self.fail_inflight_remote_history();
             return;
         };
@@ -322,7 +350,7 @@ impl Worker {
         {
             outbox_task.abort();
         }
-        self.fail_inflight_sends();
+        self.requeue_or_fail_inflight_sends();
         if tokio::time::timeout(SHUTDOWN_TIMEOUT, handle.shutdown())
             .await
             .is_err()
@@ -355,7 +383,7 @@ impl Worker {
         }
     }
 
-    fn apply_app_state_sync_event(&mut self, event: AppStateSyncEvent) {
+    pub(super) fn apply_app_state_sync_event(&mut self, event: AppStateSyncEvent) {
         let (next_sync, sync_effects) = step_app_state_sync(self.app_state_sync, event);
         self.app_state_sync = next_sync;
         for effect in sync_effects {

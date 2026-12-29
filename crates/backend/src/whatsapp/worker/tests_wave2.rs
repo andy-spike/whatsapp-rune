@@ -57,6 +57,34 @@ fn app_state_sync_state_machine_persists_until_confirmed_success() {
 
     let (next, effects) = step_app_state_sync(next, AppStateSyncEvent::ResyncFinished { ok: true });
     assert_eq!(next, AppStateSyncHealth::Clean);
+    assert!(effects.is_empty());
+
+    let (next, effects) = step_app_state_sync(next, AppStateSyncEvent::StorageFailed);
+    assert_eq!(next, AppStateSyncHealth::NeedsResync);
+    assert_eq!(effects, vec![AppStateSyncEffect::PersistNeedsResync(true)]);
+
+    let (next, effects) = step_app_state_sync(
+        next,
+        AppStateSyncEvent::SessionEnded {
+            drain: true,
+            pump_timed_out: false,
+        },
+    );
+    assert_eq!(next, AppStateSyncHealth::NeedsResync);
+    assert_eq!(effects, vec![AppStateSyncEffect::PersistNeedsResync(true)]);
+
+    let (next, effects) = step_app_state_sync(AppStateSyncHealth::Clean, AppStateSyncEvent::ResyncFinished { ok: true });
+    assert_eq!(next, AppStateSyncHealth::Clean);
+    assert!(effects.is_empty());
+
+    let (next, effects) = step_app_state_sync(
+        next,
+        AppStateSyncEvent::SessionEnded {
+            drain: true,
+            pump_timed_out: false,
+        },
+    );
+    assert_eq!(next, AppStateSyncHealth::Clean);
     assert_eq!(effects, vec![AppStateSyncEffect::PersistNeedsResync(false)]);
 }
 
@@ -85,6 +113,23 @@ async fn worker_persists_resync_signal_and_clears_only_on_ok() {
     worker
         .signal(Signal::AppStateResyncFinished { ok: true })
         .await;
+    assert_eq!(worker.app_state_sync, AppStateSyncHealth::Clean);
+    assert!(store.get_app_state_needs_resync().unwrap());
+
+    worker.signal(Signal::AppStateStorageFailed).await;
+    assert_eq!(worker.app_state_sync, AppStateSyncHealth::NeedsResync);
+    assert!(store.get_app_state_needs_resync().unwrap());
+
+    worker
+        .signal(Signal::AppStateResyncFinished { ok: true })
+        .await;
+    assert_eq!(worker.app_state_sync, AppStateSyncHealth::Clean);
+    assert!(store.get_app_state_needs_resync().unwrap());
+
+    worker.apply_app_state_sync_event(AppStateSyncEvent::SessionEnded {
+        drain: true,
+        pump_timed_out: false,
+    });
     assert_eq!(worker.app_state_sync, AppStateSyncHealth::Clean);
     assert!(!store.get_app_state_needs_resync().unwrap());
     worker.bg_tasks.shutdown().await;

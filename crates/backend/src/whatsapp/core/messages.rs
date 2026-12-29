@@ -45,6 +45,25 @@ impl Core {
             .is_some_and(|watermark| watermark.is_read(ts))
     }
 
+    pub fn record_ack(&self, stanza_id: &str) -> Option<PendingAction> {
+        let mut eph = lock(&self.ephemeral);
+        if let Some(action) = eph.pending_actions.remove(stanza_id) {
+            eph.pending_action_order.retain(|id| id != stanza_id);
+            return Some(action);
+        }
+        if !eph.acked_ids.contains(stanza_id) {
+            while eph.acked_ids.len() >= MAX_PENDING_EPHEMERAL_IDS {
+                let Some(oldest) = eph.acked_id_order.pop_front() else {
+                    break;
+                };
+                eph.acked_ids.remove(&oldest);
+            }
+            eph.acked_id_order.push_back(stanza_id.to_owned());
+            eph.acked_ids.insert(stanza_id.to_owned());
+        }
+        None
+    }
+
     pub fn record_nack(&self, stanza_id: &str, code: &str) -> Option<PendingAction> {
         let mut eph = lock(&self.ephemeral);
         if let Some(action) = eph.pending_actions.remove(stanza_id) {
@@ -64,15 +83,19 @@ impl Core {
         None
     }
 
-    pub fn take_nack_or_register(
+    pub fn take_ack_or_nack_or_register(
         &self,
         stanza_id: String,
         action: PendingAction,
-    ) -> Option<String> {
+    ) -> ActionAckState {
         let mut eph = lock(&self.ephemeral);
         if let Some(code) = eph.nacked_ids.remove(&stanza_id) {
             eph.nacked_id_order.retain(|id| id != &stanza_id);
-            return Some(code);
+            return ActionAckState::Nacked(code);
+        }
+        if eph.acked_ids.remove(&stanza_id) {
+            eph.acked_id_order.retain(|id| id != &stanza_id);
+            return ActionAckState::Acked;
         }
         if !eph.pending_actions.contains_key(&stanza_id) {
             while eph.pending_actions.len() >= MAX_PENDING_EPHEMERAL_IDS {
@@ -84,7 +107,18 @@ impl Core {
             eph.pending_action_order.push_back(stanza_id.clone());
         }
         eph.pending_actions.insert(stanza_id, action);
-        None
+        ActionAckState::Pending
+    }
+
+    pub fn take_nack_or_register(
+        &self,
+        stanza_id: String,
+        action: PendingAction,
+    ) -> Option<String> {
+        match self.take_ack_or_nack_or_register(stanza_id, action) {
+            ActionAckState::Nacked(code) => Some(code),
+            ActionAckState::Pending | ActionAckState::Acked => None,
+        }
     }
 
     #[allow(dead_code)]

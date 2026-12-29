@@ -12,7 +12,7 @@ pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
         return;
     }
     if ack.error.is_none()
-        && let Some(PendingAction::Revoke { chat, id, .. }) = core.take_pending_action(&ack.id)
+        && let Some(PendingAction::Revoke { chat, id, .. }) = core.record_ack(&ack.id)
     {
         let scrubbed = {
             let _guard = super::core::lock(&core.writes);
@@ -30,6 +30,7 @@ pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
     if let Some(chat) = chat {
         let msg_id = MessageId::new(ack.id.as_str());
         if let Some(code) = &ack.error {
+            let _ = core.checked(core.store.delete_offline_send_for_message(&chat, &msg_id));
             if core.checked(core.store.set_receipt_failed(&chat, &msg_id)) == Some(true) {
                 tracing::warn!(code = %code, "message rejected by server");
                 core.emit_message_and_preview(&chat, &msg_id);
@@ -40,6 +41,7 @@ pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
             }
             return;
         }
+        let _ = core.checked(core.store.delete_offline_send_for_message(&chat, &msg_id));
         if let Some(ts) = ack.timestamp {
             let secs = ts.as_secs();
             if secs > 0

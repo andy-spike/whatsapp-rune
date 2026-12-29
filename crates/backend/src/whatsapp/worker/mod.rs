@@ -84,6 +84,7 @@ pub(super) enum AppStateSyncEvent {
     ResyncFinished {
         ok: bool,
     },
+    StorageFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,14 +130,15 @@ pub(super) fn step_app_state_sync(
         }
         AppStateSyncEvent::ResyncFinished { ok } => {
             if ok {
-                (
-                    AppStateSyncHealth::Clean,
-                    vec![AppStateSyncEffect::PersistNeedsResync(false)],
-                )
+                (AppStateSyncHealth::Clean, Vec::new())
             } else {
                 (AppStateSyncHealth::NeedsResync, Vec::new())
             }
         }
+        AppStateSyncEvent::StorageFailed => (
+            AppStateSyncHealth::NeedsResync,
+            vec![AppStateSyncEffect::PersistNeedsResync(true)],
+        ),
     }
 }
 
@@ -179,6 +181,14 @@ fn startup_housekeeping(core: &Core) {
     let Some((epoch, _db_guard)) = core.begin_blocking_db_work() else {
         return;
     };
+    if core.checked(core.store.get_wipe_pending()) == Some(true) {
+        if core.finish_pending_wipe() {
+            let _ = core.checked(core.store.set_wipe_pending(false));
+        }
+        if core.is_fenced(epoch) {
+            return;
+        }
+    }
     core.reconcile_unmerged_lid_chats();
     if core.is_fenced(epoch) {
         return;
@@ -492,3 +502,5 @@ mod tests;
 mod tests_wave2;
 #[cfg(test)]
 mod tests_wave3;
+#[cfg(test)]
+mod tests_wave5;

@@ -58,8 +58,15 @@ impl Worker {
     }
 
     pub(super) fn spawn_blocking_read(&mut self, read: impl FnOnce() + Send + 'static) {
+        let core = self.core.clone();
         self.tasks.spawn(async move {
-            let _ = tokio::task::spawn_blocking(read).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                let Some((_epoch, _db_guard)) = core.begin_blocking_db_work() else {
+                    return;
+                };
+                read();
+            })
+            .await;
         });
     }
 

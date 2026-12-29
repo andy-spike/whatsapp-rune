@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::platform_fs::{create_private_dir, write_private_atomic};
 
 pub fn cache_hash(domain: &str, first: &str, second: &str) -> String {
     let mut hasher = Sha256::new();
@@ -22,35 +23,12 @@ pub fn jid_of(chat: &str) -> Result<Jid, String> {
     jid::parse(chat).ok_or_else(|| "Invalid chat address".to_owned())
 }
 
-fn write_private_atomic(
-    dir: &std::path::Path,
-    dest: &std::path::Path,
-    bytes: &[u8],
-) -> std::io::Result<()> {
-    use std::io::Write;
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    std::fs::create_dir_all(dir)?;
-    let name = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
-    let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let temp = dir.join(format!("{name}.{}.{seq}.part", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&temp)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    let result = written.and_then(|()| std::fs::rename(&temp, dest));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result
-}
-
 impl Core {
+    #[allow(dead_code)]
+    pub fn ensure_media_dir(&self) -> std::io::Result<()> {
+        create_private_dir(&self.media_dir)
+    }
+
     pub fn media_path(&self, chat: &ChatId, id: &MessageId, extension: &str) -> PathBuf {
         let stem = cache_hash("media", chat.as_str(), id.as_str());
         let extension: String = extension
@@ -115,11 +93,17 @@ impl Core {
     }
 
     pub fn set_avatar(&self, chat: &ChatId, path: Option<PathBuf>) {
+        let mut superseded = Vec::new();
+        let mut chat_updated = false;
         self.update_chat(chat, |summary| {
             if summary.avatar_path == path {
                 return false;
             }
+            if let Some(old) = summary.avatar_path.clone() {
+                superseded.push(old);
+            }
             summary.avatar_path = path.clone();
+            chat_updated = true;
             true
         });
         if !chat.as_str().ends_with("@g.us") {
@@ -131,15 +115,84 @@ impl Core {
                 phone: jid::phone_of(chat.as_str()),
                 about: None,
                 avatar_path: None,
-            username: None,
+                username: None,
             });
             if contact.avatar_path != path {
-                contact.avatar_path = path;
+                let old = contact.avatar_path.clone();
+                contact.avatar_path = path.clone();
                 if self.checked(self.store.upsert_contact(&contact)).is_some() {
+                    if let Some(old) = old {
+                        superseded.push(old);
+                    }
                     self.emit(BackendEvent::ContactInfoLoaded(contact));
                 }
             }
         }
+        if !chat_updated && superseded.is_empty() {
+            return;
+        }
+        superseded.retain(|old| Some(old) != path.as_ref());
+        superseded.sort();
+        superseded.dedup();
+        if !superseded.is_empty() {
+            self.delete_unreferenced_avatars(&superseded);
+        }
+    }
+
+    fn delete_unreferenced_avatars(&self, candidates: &[PathBuf]) {
+        let avatars_dir = self.media_dir.join("avatars");
+        let Ok(canonical_root) = std::fs::canonicalize(&avatars_dir) else {
+            return;
+        };
+        let Some(referenced) = self.referenced_avatar_paths() else {
+            return;
+        };
+        let mut to_remove = Vec::new();
+        for old in candidates {
+            let full = crate::domain::full_avatar_path(old);
+            for path in [old.clone(), full] {
+                if !to_remove.contains(&path) {
+                    to_remove.push(path);
+                }
+            }
+        }
+        for path in to_remove {
+            let Ok(canonical) = std::fs::canonicalize(&path) else {
+                continue;
+            };
+            if !canonical.starts_with(&canonical_root) {
+                continue;
+            }
+            if referenced.contains(&path) || referenced.contains(&canonical) {
+                continue;
+            }
+            if let Err(error) = std::fs::remove_file(&canonical)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(%error, "could not remove superseded avatar file");
+            }
+        }
+    }
+
+    fn referenced_avatar_paths(&self) -> Option<HashSet<PathBuf>> {
+        let mut referenced = HashSet::new();
+        for filter in [ChatFilter::All, ChatFilter::Archived, ChatFilter::Locked] {
+            let chats = self.checked(self.store.list_chats(filter))?;
+            for chat in chats {
+                if let Some(p) = chat.avatar_path {
+                    referenced.insert(crate::domain::full_avatar_path(&p));
+                    referenced.insert(p);
+                }
+            }
+        }
+        let contacts = self.checked(self.store.list_contacts())?;
+        for contact in contacts {
+            if let Some(p) = contact.avatar_path {
+                referenced.insert(crate::domain::full_avatar_path(&p));
+                referenced.insert(p);
+            }
+        }
+        Some(referenced)
     }
 
     pub fn save_thumbnail(&self, item: &mut MessageItem, bytes: &[u8]) {
@@ -150,7 +203,7 @@ impl Core {
         let path = self
             .media_path(&item.chat_id, &item.id, "jpg")
             .with_extension("thumb.jpg");
-        if write_private_atomic(&self.media_dir, &path, bytes).is_ok() {
+        if write_private_atomic(&path, bytes).is_ok() {
             if let Some(media) = item.kind.media_mut() {
                 media.thumbnail_path = Some(path);
             } else if let crate::domain::MessageKind::Order(card) = &mut item.kind {
@@ -163,7 +216,7 @@ impl Core {
         let path = self
             .media_path(&item.chat_id, &item.id, "jpg")
             .with_extension("link.jpg");
-        if write_private_atomic(&self.media_dir, &path, bytes).is_ok()
+        if write_private_atomic(&path, bytes).is_ok()
             && let Some(preview) = item.link_preview.as_mut()
         {
             preview.thumbnail_path = Some(path);

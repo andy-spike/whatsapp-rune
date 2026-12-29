@@ -102,6 +102,7 @@ pub(super) struct ActiveCall {
     pub(super) video: ActiveVideo,
     pub(super) pump: Option<tokio::task::JoinHandle<()>>,
     pub(super) seq: u64,
+    pub(super) epoch: u64,
     pub(super) started_at: i64,
     pub(super) direction: CallDirection,
     pub(super) local_video: LocalVideoState,
@@ -255,21 +256,26 @@ impl VoipManager {
         chat: ChatId,
         kind: OutgoingCallKind,
     ) {
-        let Some((client, seq)) = self.reserve_start(core, &client) else {
+        let Some((client, seq, epoch)) = self.reserve_start(core, &client) else {
             return;
         };
-        let core = core.clone();
-        let inner = self.inner.clone();
+        let task_core = core.clone();
+        let task_inner = self.inner.clone();
         let audio = self.audio.clone();
         let video = self.video.clone();
-        tokio::spawn(async move {
-            if let Err(message) =
-                start_outgoing_call_task(&core, &client, &chat, &inner, seq, audio, video, kind)
-                    .await
-            {
-                release_starting(&inner, seq);
-                toast(&core, message, true);
-            }
+        spawn_starting_call(core.clone(), self.inner.clone(), seq, None, false, async move {
+            start_outgoing_call_task(
+                &task_core,
+                &client,
+                &chat,
+                &task_inner,
+                seq,
+                epoch,
+                audio,
+                video,
+                kind,
+            )
+            .await
         });
     }
 
@@ -280,7 +286,7 @@ impl VoipManager {
         call_id: String,
         with_video: bool,
     ) {
-        let Some((client, seq)) = self.reserve_start(core, &client) else {
+        let Some((client, seq, epoch)) = self.reserve_start(core, &client) else {
             return;
         };
         let Some(incoming) = core.take_voip_incoming_call(&call_id) else {
@@ -288,29 +294,33 @@ impl VoipManager {
             toast(core, "That call is no longer available", true);
             return;
         };
-        let core = core.clone();
-        let inner = self.inner.clone();
+        let task_core = core.clone();
+        let task_inner = self.inner.clone();
         let audio = self.audio.clone();
         let video = self.video.clone();
-        tokio::spawn(async move {
-            if let Err(message) =
-                accept_call_task(&core, &client, incoming, &inner, seq, audio, video, with_video)
-                    .await
-            {
-                release_starting(&inner, seq);
-                toast(&core, message, true);
-            }
+        spawn_starting_call(core.clone(), self.inner.clone(), seq, None, false, async move {
+            accept_call_task(
+                &task_core,
+                &client,
+                incoming,
+                &task_inner,
+                seq,
+                epoch,
+                audio,
+                video,
+                with_video,
+            )
+            .await
         });
     }
 
     pub fn hang_up(&self, core: &Arc<Core>) {
         let (active, cancel_start) = {
             let mut inner = lock_voip(&self.inner);
+            let was_starting = matches!(inner.slot.phase(), CallSlotState::Starting { .. });
             let (next, effects) = step_call_slot(inner.slot.phase(), CallSlotEvent::HangUp);
             let active = apply_call_slot_transition(&mut inner.slot, next, &effects);
-            let cancel_start = matches!(inner.slot.phase(), CallSlotState::Starting { .. })
-                || matches!(next, CallSlotState::Idle) && active.is_none();
-            let pending = if cancel_start {
+            let pending = if was_starting {
                 inner.take_cancel()
             } else {
                 PendingStartCancel::None
@@ -535,11 +545,11 @@ impl VoipManager {
             return;
         };
         let is_video = is_video_call_link(&url_or_token);
-        let Some((client, seq)) = self.reserve_start(core, &client) else {
+        let Some((client, seq, epoch)) = self.reserve_start(core, &client) else {
             return;
         };
-        let core = core.clone();
-        let inner = self.inner.clone();
+        let task_core = core.clone();
+        let task_inner = self.inner.clone();
         let audio = self.audio.clone();
         let video = self.video.clone();
         let media_path = if is_video { "video" } else { "voice" };
@@ -565,47 +575,29 @@ impl VoipManager {
                 remote_screen_share: None,
             })));
         }
-        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
-        {
-            let mut inner_guard = lock_voip(&self.inner);
-            inner_guard.arm_cancel(seq, cancel_tx);
-        }
-        tokio::spawn(async move {
-            let outcome = tokio::select! {
-                _ = cancel_rx => None,
-                result = join_call_link_task(
-                    &core,
+        spawn_starting_call(
+            core.clone(),
+            self.inner.clone(),
+            seq,
+            Some("Left the waiting room"),
+            waiting_room,
+            async move {
+                join_call_link_task(
+                    &task_core,
                     &client,
                     token,
                     link_url,
-                    &inner,
+                    &task_inner,
                     seq,
+                    epoch,
                     audio,
                     video,
                     is_video,
                     waiting_room,
-                ) => Some(result),
-            };
-            {
-                let mut guard = lock_voip(&inner);
-                guard.disarm_cancel(seq);
-            }
-            match outcome {
-                Some(Ok(())) => {}
-                Some(Err(message)) => {
-                    release_starting(&inner, seq);
-                    if waiting_room {
-                        core.emit(BackendEvent::ActiveCallUpdated(None));
-                    }
-                    toast(&core, message, true);
-                }
-                None => {
-                    release_starting(&inner, seq);
-                    core.emit(BackendEvent::ActiveCallUpdated(None));
-                    toast(&core, "Left the waiting room", false);
-                }
-            }
-        });
+                )
+                .await
+            },
+        );
     }
 
     pub fn set_call_approval_required(&self, core: &Arc<Core>, enabled: bool) {
@@ -711,7 +703,11 @@ impl VoipManager {
         &self,
         core: &Core,
         client: &Option<Arc<Client>>,
-    ) -> Option<(Arc<Client>, u64)> {
+    ) -> Option<(Arc<Client>, u64, u64)> {
+        let epoch = core.wipe_epoch();
+        if core.is_fenced(epoch) {
+            return None;
+        }
         let online = client
             .as_ref()
             .filter(|client| client.is_socket_connected())
@@ -739,7 +735,7 @@ impl VoipManager {
         self.next_seq.fetch_add(1, Ordering::Relaxed);
         inner.slot = CallSlot::Starting { seq };
         let client = online?;
-        Some((client, seq))
+        Some((client, seq, epoch))
     }
 }
 

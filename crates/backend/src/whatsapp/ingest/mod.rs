@@ -46,6 +46,7 @@ pub enum Signal {
     AppStateResyncFinished {
         ok: bool,
     },
+    AppStateStorageFailed,
     Connected,
     Disconnected,
     ServerLoggedOut {

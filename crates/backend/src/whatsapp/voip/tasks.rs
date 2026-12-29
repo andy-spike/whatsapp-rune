@@ -13,6 +13,7 @@ pub(super) async fn start_outgoing_call_task(
     chat: &ChatId,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
+    epoch: u64,
     audio: Arc<dyn VoipAudioOpener>,
     video: Arc<dyn VoipVideoOpener>,
     kind: OutgoingCallKind,
@@ -112,6 +113,7 @@ pub(super) async fn start_outgoing_call_task(
                 core,
                 inner,
                 seq,
+                epoch,
                 state,
                 handle,
                 bridge,
@@ -142,6 +144,7 @@ pub(super) async fn accept_call_task(
     incoming: IncomingCall,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
+    epoch: u64,
     audio: Arc<dyn VoipAudioOpener>,
     video: Arc<dyn VoipVideoOpener>,
     with_video: bool,
@@ -216,6 +219,7 @@ pub(super) async fn accept_call_task(
                 core,
                 inner,
                 seq,
+                epoch,
                 state,
                 handle,
                 bridge,
@@ -247,6 +251,7 @@ pub(super) async fn join_call_link_task(
     link_url: String,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
+    epoch: u64,
     audio: Arc<dyn VoipAudioOpener>,
     video: Arc<dyn VoipVideoOpener>,
     is_video: bool,
@@ -338,6 +343,7 @@ pub(super) async fn join_call_link_task(
                 core,
                 inner,
                 seq,
+                epoch,
                 state,
                 handle,
                 bridge,
@@ -368,10 +374,11 @@ pub(super) fn install_active(
     core: &Arc<Core>,
     inner: &Arc<Mutex<VoipInner>>,
     seq: u64,
+    epoch: u64,
     mut state: ActiveCallState,
     handle: CallHandle,
     bridge: Box<dyn VoipAudioIo>,
-    mut video_io: Option<Box<dyn VoipVideoIo>>,
+    video_io: Option<Box<dyn VoipVideoIo>>,
     video_state: VideoState,
     video_failures: Sender<VoipVideoError>,
     video_failures_rx: Receiver<VoipVideoError>,
@@ -397,43 +404,66 @@ pub(super) fn install_active(
     }
     let events = handle.take_events();
     let pump_handle = handle.clone();
-    {
+    let rejected = {
         let mut inner_guard = lock_voip(inner);
-        let (next, effects) =
-            step_call_slot(inner_guard.slot.phase(), CallSlotEvent::Install { seq });
-        if !matches!(next, CallSlotState::Active { seq: active } if active == seq)
-            || !effects
+        if core.is_fenced(epoch) {
+            let (next, effects) =
+                step_call_slot(inner_guard.slot.phase(), CallSlotEvent::Release { seq });
+            if effects
                 .iter()
-                .any(|effect| matches!(effect, CallSlotEffect::Installed))
-        {
-            if let Some(io) = video_io.take() {
-                io.stop();
+                .any(|effect| matches!(effect, CallSlotEffect::Released))
+            {
+                apply_call_slot_transition(&mut inner_guard.slot, next, &[]);
+                inner_guard.disarm_cancel(seq);
             }
-            bridge.stop();
-            return;
+            Some((bridge, video_io))
+        } else {
+            let (next, effects) =
+                step_call_slot(inner_guard.slot.phase(), CallSlotEvent::Install { seq });
+            let ok = matches!(next, CallSlotState::Active { seq: active } if active == seq)
+                && effects
+                    .iter()
+                    .any(|effect| matches!(effect, CallSlotEffect::Installed));
+            if ok {
+                inner_guard.disarm_cancel(seq);
+                let camera_on = video_io.is_some() && matches!(video_state, VideoState::On(_));
+                let phase = CallPhaseMachine::from_state(&state);
+                inner_guard.slot = CallSlot::Active(Box::new(ActiveCall {
+                    state: state.clone(),
+                    phase,
+                    handle,
+                    bridge,
+                    video: ActiveVideo::new(video_state, video_io, video_failures),
+                    pump: None,
+                    seq,
+                    epoch,
+                    started_at,
+                    direction,
+                    local_video: initial_local_video(camera_on),
+                    screen_cancel: ScreenStartCancel::Idle,
+                }));
+                None
+            } else {
+                Some((bridge, video_io))
+            }
         }
-        inner_guard.disarm_cancel(seq);
-        let camera_on = video_io.is_some() && matches!(video_state, VideoState::On(_));
-        let phase = CallPhaseMachine::from_state(&state);
-        inner_guard.slot = CallSlot::Active(Box::new(ActiveCall {
-            state: state.clone(),
-            phase,
-            handle,
-            bridge,
-            video: ActiveVideo::new(video_state, video_io, video_failures),
-            pump: None,
-            seq,
-            started_at,
-            direction,
-            local_video: initial_local_video(camera_on),
-            screen_cancel: ScreenStartCancel::Idle,
-        }));
+    };
+    if let Some((bridge, mut video_io)) = rejected {
+        if let Some(io) = video_io.take() {
+            io.stop();
+        }
+        bridge.stop();
+        tokio::spawn(async move {
+            let _ = pump_handle.terminate().await;
+        });
+        return;
     }
     core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
     let pump = tokio::spawn(run_call_pump(
         events,
         pump_handle,
         seq,
+        epoch,
         inner.clone(),
         core.clone(),
         Some(video_failures_rx),

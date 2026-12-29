@@ -2,16 +2,39 @@ use super::*;
 
 pub(super) struct Forward(pub(super) mpsc::UnboundedSender<Arc<Event>>, pub(super) Arc<Core>);
 
-fn is_quarantined_pair_to_forward(core: &Core, event: &Event, session_epoch: u64) -> bool {
-    if core.wipe_epoch() != session_epoch {
-        return false;
-    }
-    let Event::PairSuccess(paired) = event else {
-        return false;
-    };
-    !matches!(
-        core.account_owner_mismatch(Some(&paired.id), Some(&paired.lid)),
-        Ok(None)
+fn is_app_state_event(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::PinUpdate(_)
+            | Event::MuteUpdate(_)
+            | Event::ArchiveUpdate(_)
+            | Event::LockChatUpdate(_)
+            | Event::FavoritesUpdate(_)
+            | Event::QuickReplyUpdate(_)
+            | Event::LabelEditUpdate(_)
+            | Event::LabelAssociationUpdate(_)
+            | Event::MessageLabelAssociationUpdate(_)
+            | Event::ChatThemeUpdate(_)
+            | Event::MarkChatAsReadUpdate(_)
+            | Event::StarUpdate(_)
+            | Event::DeleteMessageForMeUpdate(_)
+            | Event::DeleteChatUpdate(_)
+            | Event::ClearChatUpdate(_)
+            | Event::ContactUpdate(_)
+            | Event::ContactRemoved(_)
+            | Event::ContactNumberChanged(_)
+            | Event::DisableLinkPreviewsUpdate(_)
+            | Event::UnarchiveChatsSettingUpdate(_)
+            | Event::FavoriteStickerUpdate(_)
+            | Event::RemoveRecentStickerUpdate(_)
+            | Event::DisappearingModeChanged(_)
+            | Event::UserStatusMuteUpdate(_)
+            | Event::StatusPrivacyUpdate(_)
+            | Event::SelfPushNameUpdated(_)
+            | Event::UsernameSet(_)
+            | Event::UsernameDelete(_)
+            | Event::OwnUsernameUpdate(_)
+            | Event::UserAboutUpdate(_)
     )
 }
 
@@ -71,21 +94,28 @@ pub(super) async fn pump(
             }
         };
         let Some(event) = event else { break };
-        let results = if core.is_quarantined() {
-            if is_quarantined_pair_to_forward(&core, &event, session_epoch) {
-                ingest::handle(&core, &event)
-            } else {
+        if core.is_quarantined() {
+            if core.wipe_epoch() != session_epoch {
                 break;
             }
-        } else {
-            if !matches!(&*event, Event::PairSuccess(_)) {
-                learn_identities(&core, &client, &event).await;
+            if matches!(&*event, Event::PairSuccess(_)) {
+                for signal in ingest::handle(&core, &event) {
+                    let _ = signals.send((generation, signal));
+                }
+                return;
             }
-            if core.is_quarantined() {
+            continue;
+        }
+        if !matches!(&*event, Event::PairSuccess(_)) {
+            learn_identities(&core, &client, &event).await;
+        }
+        if core.is_quarantined() {
+            if core.wipe_epoch() != session_epoch {
                 break;
             }
-            process_event(&core, event).await
-        };
+            continue;
+        }
+        let results = process_event(&core, event).await;
         for signal in results {
             match signal {
                 Signal::AccountSwitchConfirmRequired { .. } => {
@@ -278,6 +308,12 @@ pub(super) async fn process_event(core: &Arc<Core>, event: Arc<Event>) -> Vec<Si
             Vec::new()
         })
     } else {
-        ingest::handle(core, &event)
+        let is_app_state = is_app_state_event(&event);
+        let (mut signals, had_failure) =
+            core.scope_storage_failures(|| ingest::handle(core, &event));
+        if had_failure && is_app_state {
+            signals.push(Signal::AppStateStorageFailed);
+        }
+        signals
     }
 }

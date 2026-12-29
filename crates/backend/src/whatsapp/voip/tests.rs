@@ -200,3 +200,123 @@ fn voip_manager_emits_offline_toasts_and_ignores_controls_without_active_call() 
     manager.hang_up(&rig.core);
     assert!(rig.events().is_empty());
 }
+
+#[test]
+fn call_slot_rejects_mismatched_install_and_release_seqs() {
+    for state in [
+        CallSlotState::Idle,
+        CallSlotState::Starting { seq: 2 },
+        CallSlotState::Active { seq: 2 },
+    ] {
+        let (next, effects) = step_call_slot(state, CallSlotEvent::Install { seq: 1 });
+        assert_eq!(next, state);
+        assert!(effects.is_empty());
+        let (next, effects) = step_call_slot(state, CallSlotEvent::Release { seq: 1 });
+        assert_eq!(next, state);
+        assert!(effects.is_empty());
+    }
+    let (next, effects) = step_call_slot(
+        CallSlotState::Starting { seq: 2 },
+        CallSlotEvent::Release { seq: 2 },
+    );
+    assert_eq!(next, CallSlotState::Idle);
+    assert_eq!(effects, vec![CallSlotEffect::Released]);
+    let (next, effects) = step_call_slot(
+        CallSlotState::Starting { seq: 2 },
+        CallSlotEvent::HangUp,
+    );
+    assert_eq!(next, CallSlotState::Idle);
+    assert!(effects.is_empty());
+}
+
+#[tokio::test]
+async fn hang_up_in_starting_transitions_to_idle_and_cancels_setup() {
+    let rig = Rig::new();
+    let manager = VoipManager::new();
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    {
+        let mut inner = lock_voip(&manager.inner);
+        inner.slot = CallSlot::Starting { seq: 7 };
+        inner.arm_cancel(7, cancel_tx);
+    }
+    manager.hang_up(&rig.core);
+    assert!(matches!(lock_voip(&manager.inner).slot, CallSlot::Idle));
+    assert!(cancel_rx.await.is_ok());
+}
+
+#[test]
+fn record_finished_call_skips_db_writes_when_fenced() {
+    let rig = Rig::new();
+    let chat = ChatId::new(ANA);
+    let state = ActiveCallState {
+        call_id: "CALL-FENCED-1".into(),
+        peer_chat: Some(chat.clone()),
+        title: "Ana".into(),
+        is_group: false,
+        is_video: false,
+        phase: CallPhaseUi::Connected,
+        connected_at: Some(now().saturating_sub(30)),
+        muted: false,
+        speaker_muted: false,
+        participants: Vec::new(),
+        hand_raised: false,
+        waiting_room: None,
+        call_link_url: None,
+        video: CallVideoState::Off,
+        video_prompt: 0,
+        local_video_state: CallLocalVideoState::Off,
+        remote_screen_share: None,
+    };
+    let stale_epoch = rig.core.wipe_epoch();
+    let _ = rig.core.advance_wipe_epoch();
+    record_finished_call_fields(
+        &rig.core,
+        &state,
+        CallDirection::Outgoing,
+        now().saturating_sub(40),
+        stale_epoch,
+        true,
+    );
+    assert!(rig.store.list_call_logs(10).unwrap().is_empty());
+    assert!(
+        rig.store
+            .get_message(&chat, &MessageId::new("call:CALL-FENCED-1"))
+            .unwrap()
+            .is_none()
+    );
+
+    let live_epoch = rig.core.wipe_epoch();
+    rig.core.set_quarantined(true);
+    record_finished_call_fields(
+        &rig.core,
+        &state,
+        CallDirection::Outgoing,
+        now().saturating_sub(40),
+        live_epoch,
+        true,
+    );
+    assert!(rig.store.list_call_logs(10).unwrap().is_empty());
+    assert!(
+        rig.store
+            .get_message(&chat, &MessageId::new("call:CALL-FENCED-1"))
+            .unwrap()
+            .is_none()
+    );
+
+    rig.core.set_quarantined(false);
+    record_finished_call_fields(
+        &rig.core,
+        &state,
+        CallDirection::Outgoing,
+        now().saturating_sub(40),
+        live_epoch,
+        true,
+    );
+    assert_eq!(rig.store.list_call_logs(10).unwrap().len(), 1);
+    assert!(
+        rig.store
+            .get_message(&chat, &MessageId::new("call:CALL-FENCED-1"))
+            .unwrap()
+            .is_some()
+    );
+}

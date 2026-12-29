@@ -23,6 +23,27 @@ pub trait MediaUploader: Send + Sync {
         bytes: Vec<u8>,
         media_type: MediaType,
     ) -> Result<UploadFields, String>;
+
+    async fn upload_file(
+        &self,
+        core: &Core,
+        id: &MessageId,
+        path: &Path,
+        media_type: MediaType,
+        size_bytes: u64,
+    ) -> Result<UploadFields, String> {
+        let permits = upload_memory_permits_for(size_bytes);
+        let _budget = core
+            .upload_memory_permits()
+            .acquire_many(permits)
+            .await
+            .map_err(|_| "Upload canceled".to_owned())?;
+        let bytes = tokio::fs::read(path).await.map_err(|error| {
+            tracing::warn!(error = %error, "could not read attachment for upload");
+            "Could not read the file".to_owned()
+        })?;
+        self.upload_media(id, bytes, media_type).await
+    }
 }
 
 pub struct ClientUploader {
@@ -40,8 +61,9 @@ impl MediaUploader for ClientUploader {
         let Some(client) = self.client.as_ref() else {
             return Err(NOT_CONNECTED.to_owned());
         };
+        let timeout = upload_timeout_for(bytes.len() as u64);
         match tokio::time::timeout(
-            UPLOAD_TIMEOUT,
+            timeout,
             client.upload(bytes, media_type, UploadOptions::new()),
         )
         .await
@@ -56,6 +78,22 @@ impl MediaUploader for ClientUploader {
                 Err("Upload timed out".to_owned())
             }
         }
+    }
+
+    async fn upload_file(
+        &self,
+        core: &Core,
+        _id: &MessageId,
+        path: &Path,
+        media_type: MediaType,
+        size_bytes: u64,
+    ) -> Result<UploadFields, String> {
+        let Some(client) = self.client.as_ref() else {
+            return Err(NOT_CONNECTED.to_owned());
+        };
+        upload_file_media(core, client, path, media_type, size_bytes)
+            .await
+            .map(Into::into)
     }
 }
 
@@ -191,10 +229,17 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
     );
     let prepared = if kind == OutgoingMediaKind::Image {
         let source = path.clone();
-        tokio::task::spawn_blocking(move || process_outgoing_image(&source, hd))
+        match tokio::task::spawn_blocking(move || process_outgoing_image(&source, hd))
             .await
             .ok()
             .flatten()
+        {
+            Some(image) if image.encoded.is_some() => Some(image),
+            _ => {
+                core.error(Some(chat), "Couldn't process that image");
+                return None;
+            }
+        }
     } else {
         None
     };
@@ -222,6 +267,10 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
             Some(bytes) => write_private_file(&cached, bytes).await.is_ok(),
             None => copy_private_file(&path, &cached).await.is_ok(),
         };
+    if kind == OutgoingMediaKind::Image && !copied {
+        core.error(Some(chat), "Couldn't process that image");
+        return None;
+    }
     if let Some(prepared) = &prepared
         && prepared.encoded.is_some()
         && copied
@@ -385,20 +434,10 @@ pub async fn upload_with(
                 "Could not read the file".to_owned()
             })?
             .len();
-        let permits = upload_memory_permits_for(size_bytes);
-        let _budget = core
-            .upload_memory_permits()
-            .acquire_many(permits)
-            .await
-            .map_err(|_| "Upload canceled".to_owned())?;
-        let bytes = tokio::fs::read(path).await.map_err(|error| {
-            tracing::warn!(error = %error, "could not read attachment for upload");
-            "Could not read the file".to_owned()
-        })?;
         let (next, _) = step_upload(phase, UploadEvent::UploadStarted);
         phase = next;
         match uploader
-            .upload_media(&item.id, bytes, media_type_for(&item.kind))
+            .upload_file(core, &item.id, path, media_type_for(&item.kind), size_bytes)
             .await
         {
             Ok(uploaded) => {

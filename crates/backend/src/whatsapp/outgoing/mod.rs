@@ -35,6 +35,7 @@ mod preview;
 mod resend;
 mod retry;
 mod status;
+mod stream_upload;
 
 pub use self::album::*;
 pub use self::attachment::*;
@@ -49,6 +50,7 @@ pub use self::preview::*;
 pub use self::resend::*;
 pub use self::retry::*;
 pub use self::status::*;
+pub(crate) use self::stream_upload::*;
 
 #[cfg(test)]
 mod album_tests;
@@ -58,5 +60,7 @@ mod location_tests;
 mod tests;
 #[cfg(test)]
 mod tests_interactive;
+#[cfg(test)]
+mod tests_ronda12;
 #[cfg(test)]
 mod tests_wave5;

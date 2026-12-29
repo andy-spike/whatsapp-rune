@@ -1,8 +1,9 @@
 use super::*;
-use super::outgoing::{generate_jpeg_thumbnail, mime_for, process_outgoing_image, THUMBNAIL_MAX_SIDE};
+use super::outgoing::{
+    MAX_UPLOAD_BYTES, THUMBNAIL_MAX_SIDE, generate_jpeg_thumbnail, mime_for,
+    process_outgoing_image, upload_bytes_media, upload_file_media,
+};
 use whatsapp_rust::media::{self, ImageOptions, VideoOptions};
-
-pub const CHANNEL_MEDIA_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub fn channel_invite_preview_from_metadata(
     code: &str,
@@ -535,82 +536,81 @@ pub async fn send_channel_media(
             return;
         }
     };
-    let (bytes, mime, thumbnail, upload_type) = match kind {
+    let size_bytes = match tokio::fs::metadata(&path).await {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => meta.len(),
+        _ => {
+            core.error(
+                Some(channel),
+                match kind {
+                    ChannelMediaKind::Image => "Could not read that photo",
+                    ChannelMediaKind::Video => "Could not read that video",
+                },
+            );
+            return;
+        }
+    };
+    if size_bytes > MAX_UPLOAD_BYTES {
+        core.error(Some(channel), "Files larger than 2 GB cannot be sent");
+        return;
+    }
+    let (mime, thumbnail, upload) = match kind {
         ChannelMediaKind::Image => {
-            let Some(prepared) = process_outgoing_image(&path, false) else {
-                core.error(Some(channel), "Could not read that photo");
+            let source = path.clone();
+            let prepared = tokio::task::spawn_blocking(move || process_outgoing_image(&source, false))
+                .await
+                .ok()
+                .flatten();
+            let Some(prepared) = prepared else {
+                core.error(Some(channel), "Couldn't process that image");
                 return;
             };
-            let (bytes, mime) = match prepared.encoded {
-                Some(encoded) => (encoded, "image/jpeg".to_owned()),
-                None => {
-                    let bytes = match tokio::fs::read(&path).await {
-                        Ok(bytes) => bytes,
-                        Err(_) => {
-                            core.error(Some(channel), "Could not read that photo");
-                            return;
-                        }
-                    };
-                    (
-                        bytes,
-                        mime_for(&path, OutgoingMediaKind::Image).to_owned(),
-                    )
-                }
+            let Some(encoded) = prepared.encoded else {
+                core.error(Some(channel), "Couldn't process that image");
+                return;
             };
-            (
-                bytes,
-                mime,
-                prepared.thumbnail,
-                MediaType::Image,
-            )
-        }
-        ChannelMediaKind::Video => {
-            let bytes = match tokio::fs::read(&path).await {
-                Ok(bytes) => bytes,
-                Err(_) => {
-                    core.error(Some(channel), "Could not read that video");
+            let upload = match upload_bytes_media(&core, &client, encoded, MediaType::Image).await {
+                Ok(upload) => upload,
+                Err(error) => {
+                    core.error(
+                        Some(channel),
+                        errors::friendly_action_error(
+                            "Couldn't upload the post media. Try again.",
+                            &error,
+                        ),
+                    );
                     return;
                 }
             };
-            let thumbnail =
-                generate_jpeg_thumbnail(&path, THUMBNAIL_MAX_SIDE).unwrap_or_default();
+            ("image/jpeg".to_owned(), prepared.thumbnail, upload)
+        }
+        ChannelMediaKind::Video => {
+            let thumb_source = path.clone();
+            let thumbnail = tokio::task::spawn_blocking(move || {
+                generate_jpeg_thumbnail(&thumb_source, THUMBNAIL_MAX_SIDE)
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+            let upload =
+                match upload_file_media(&core, &client, &path, MediaType::Video, size_bytes).await {
+                    Ok(upload) => upload,
+                    Err(error) => {
+                        core.error(
+                            Some(channel),
+                            errors::friendly_action_error(
+                                "Couldn't upload the post media. Try again.",
+                                &error,
+                            ),
+                        );
+                        return;
+                    }
+                };
             (
-                bytes,
                 mime_for(&path, OutgoingMediaKind::Video).to_owned(),
                 thumbnail,
-                MediaType::Video,
+                upload,
             )
-        }
-    };
-    if bytes.is_empty() {
-        core.error(Some(channel), "Choose a photo or video");
-        return;
-    }
-    let upload = match tokio::time::timeout(
-        CHANNEL_MEDIA_TIMEOUT,
-        client.upload(bytes, upload_type, UploadOptions::new()),
-    )
-    .await
-    {
-        Ok(Ok(upload)) => upload,
-        Ok(Err(error)) => {
-            tracing::warn!(error = %error, "could not upload channel media");
-            core.error(
-                Some(channel),
-                errors::friendly_action_error(
-                    "Couldn't upload the post media. Try again.",
-                    &error.to_string(),
-                ),
-            );
-            return;
-        }
-        Err(_) => {
-            tracing::warn!("uploading channel media timed out");
-            core.error(
-                Some(channel),
-                errors::friendly_action_error("Couldn't upload the post media. Try again.", "timed out"),
-            );
-            return;
         }
     };
     let message = match kind {

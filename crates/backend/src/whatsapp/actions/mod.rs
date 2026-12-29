@@ -34,7 +34,6 @@ use whatsapp_rust::download::{DownloadLimits, DownloadParams, DownloadWriter, Do
 use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::types::message::{EditAttribute, MessageInfo, MessageSource};
-use whatsapp_rust::upload::UploadOptions;
 use whatsapp_rust::wacore::poll::compute_option_hash;
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::waproto::protobuf::{Enumeration as _, MessageField};

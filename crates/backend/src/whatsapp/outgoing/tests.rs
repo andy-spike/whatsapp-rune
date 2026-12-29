@@ -205,7 +205,7 @@ fn image_processing_generates_thumbnails_and_scales_standard_quality() {
 
     let hd = process_outgoing_image(&big, true).unwrap();
     assert_eq!((hd.width, hd.height), (2000, 1000));
-    assert!(hd.encoded.is_none());
+    assert!(hd.encoded.is_some());
     assert!(hd.thumbnail.starts_with(&[0xff, 0xd8]));
 
     let huge = dir.path().join("huge.png");

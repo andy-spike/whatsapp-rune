@@ -388,6 +388,71 @@ pub(crate) async fn stage_status_media_bytes(
     (cached, thumbnail_path, cleanup)
 }
 
+async fn copy_status_file_private_atomic(source: &Path, target: &Path) -> std::io::Result<()> {
+    let parent = target.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "target has no parent")
+    })?;
+    let parent_owned = parent.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        crate::domain::platform_fs::create_private_dir(&parent_owned)
+    })
+    .await
+    .map_err(std::io::Error::other)??;
+    let seq = AVATAR_PART_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| std::borrow::Cow::Borrowed("file"));
+    let temp = parent.join(format!(".{name}.{}.{seq}.part", std::process::id()));
+    let mut reader = tokio::fs::File::open(source).await?;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut writer = options.open(&temp).await?;
+    let mut part_guard = PartFileGuard::new(temp.clone());
+    tokio::io::copy(&mut reader, &mut writer).await?;
+    writer.sync_all().await?;
+    drop(writer);
+    tokio::fs::rename(&temp, target).await?;
+    part_guard.disarm();
+    Ok(())
+}
+
+async fn stage_status_media_file(
+    core: &Core,
+    local_id: &MessageId,
+    extension: &str,
+    source: &Path,
+    thumbnail: Option<&[u8]>,
+) -> (Option<PathBuf>, Option<PathBuf>, StagedStatusCleanup) {
+    let mut cleanup = StagedStatusCleanup::new();
+    let media_path = core.status_media_path(local_id, extension);
+    cleanup.track(media_path.clone());
+    let cached = if copy_status_file_private_atomic(source, &media_path)
+        .await
+        .is_ok()
+    {
+        Some(media_path)
+    } else {
+        None
+    };
+    let mut thumbnail_path = None;
+    if let (Some(cached), Some(thumb_bytes)) = (cached.as_ref(), thumbnail)
+        && !thumb_bytes.is_empty()
+    {
+        let thumb_path = cached.with_extension("thumb.jpg");
+        cleanup.track(thumb_path.clone());
+        if write_status_file_private_atomic(&thumb_path, thumb_bytes)
+            .await
+            .is_ok()
+        {
+            thumbnail_path = Some(thumb_path);
+        }
+    }
+    (cached, thumbnail_path, cleanup)
+}
+
 #[cfg(test)]
 pub(crate) async fn stage_status_media(
     core: &Core,
@@ -454,122 +519,134 @@ pub async fn post_media_status(
         status_toast(&core, "Choose at least one contact for this status", true);
         return;
     }
-    let permits = crate::whatsapp::outgoing::upload_memory_permits_for(metadata.len());
-    let budget = match core.upload_memory_permits().acquire_many(permits).await {
-        Ok(guard) => guard,
-        Err(_) => {
-            status_toast(&core, "Couldn't upload status media. Try again.", true);
-            return;
-        }
-    };
     let local_id = super::core::new_message_id();
     let is_image = kind == OutgoingMediaKind::Image;
-    let (bytes, mime, width, height, thumbnail, extension) = if is_image {
-        let Some(prepared) = super::outgoing::process_outgoing_image(&path, false) else {
+    let (
+        upload,
+        mime,
+        width,
+        height,
+        thumbnail,
+        byte_len,
+        cached,
+        thumbnail_path,
+        mut cleanup,
+    ) = if is_image {
+        let img_path = path.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            super::outgoing::process_outgoing_image(&img_path, false)
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(prepared) = prepared else {
             status_toast(&core, "Could not read that photo", true);
             return;
         };
-        let (bytes, mime, extension) = if let Some(encoded) = prepared.encoded {
-            (encoded, "image/jpeg".to_owned(), "jpg".to_owned())
-        } else {
-            let bytes = match tokio::fs::read(&path).await {
-                Ok(bytes) => bytes,
-                Err(_) => {
-                    status_toast(&core, "Could not read that photo", true);
-                    return;
-                }
-            };
-            let extension = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(str::to_ascii_lowercase)
-                .filter(|ext| !ext.is_empty())
-                .unwrap_or_else(|| "jpg".to_owned());
-            (
-                bytes,
-                super::outgoing::mime_for(&path, kind).to_owned(),
-                extension,
-            )
+        let Some(bytes) = prepared.encoded else {
+            status_toast(&core, "Could not read that photo", true);
+            return;
         };
-        (
-            bytes,
-            mime,
-            Some(prepared.width),
-            Some(prepared.height),
-            Some(prepared.thumbnail),
-            extension,
+        let byte_len = bytes.len() as u64;
+        let (cached, thumbnail_path, cleanup) = stage_status_media_bytes(
+            &core,
+            &local_id,
+            "jpg",
+            &bytes,
+            Some(&prepared.thumbnail),
         )
-    } else {
-        let bytes = match tokio::fs::read(&path).await {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                status_toast(&core, "Could not read that video", true);
+        .await;
+        let upload = match super::outgoing::upload_bytes_media(
+            &core,
+            &client,
+            bytes,
+            MediaType::Image,
+        )
+        .await
+        {
+            Ok(upload) => upload,
+            Err(error) => {
+                tracing::warn!(error = %error, "could not upload status media");
+                status_toast(
+                    &core,
+                    errors::friendly_action_error(
+                        "Couldn't upload status media. Try again.",
+                        &error,
+                    ),
+                    true,
+                );
                 return;
             }
         };
+        (
+            upload,
+            "image/jpeg".to_owned(),
+            Some(prepared.width),
+            Some(prepared.height),
+            Some(prepared.thumbnail),
+            byte_len,
+            cached,
+            thumbnail_path,
+            cleanup,
+        )
+    } else {
+        let byte_len = metadata.len();
         let extension = path
             .extension()
             .and_then(|ext| ext.to_str())
             .map(str::to_ascii_lowercase)
             .filter(|ext| !ext.is_empty())
             .unwrap_or_else(|| "mp4".to_owned());
-        let thumbnail =
-            super::outgoing::generate_jpeg_thumbnail(&path, super::outgoing::THUMBNAIL_MAX_SIDE);
+        let thumb_path = path.clone();
+        let thumbnail = tokio::task::spawn_blocking(move || {
+            super::outgoing::generate_jpeg_thumbnail(&thumb_path, super::outgoing::THUMBNAIL_MAX_SIDE)
+        })
+        .await
+        .ok()
+        .flatten();
+        let (cached, thumbnail_path, cleanup) = stage_status_media_file(
+            &core,
+            &local_id,
+            &extension,
+            &path,
+            thumbnail.as_deref(),
+        )
+        .await;
+        let upload_path = cached.as_deref().unwrap_or(path.as_path());
+        let upload = match super::outgoing::upload_file_media(
+            &core,
+            &client,
+            upload_path,
+            MediaType::Video,
+            byte_len,
+        )
+        .await
+        {
+            Ok(upload) => upload,
+            Err(error) => {
+                tracing::warn!(error = %error, "could not upload status media");
+                status_toast(
+                    &core,
+                    errors::friendly_action_error(
+                        "Couldn't upload status media. Try again.",
+                        &error,
+                    ),
+                    true,
+                );
+                return;
+            }
+        };
         (
-            bytes,
+            upload,
             super::outgoing::mime_for(&path, kind).to_owned(),
             None,
             None,
             thumbnail,
-            extension,
+            byte_len,
+            cached,
+            thumbnail_path,
+            cleanup,
         )
-    };
-    let (cached, thumbnail_path, mut cleanup) = stage_status_media_bytes(
-        &core,
-        &local_id,
-        &extension,
-        &bytes,
-        thumbnail.as_deref(),
-    )
-    .await;
-    let byte_len = bytes.len() as u64;
-    let upload_type = if is_image {
-        MediaType::Image
-    } else {
-        MediaType::Video
-    };
-    let uploaded = tokio::time::timeout(
-        Duration::from_secs(180),
-        client.upload(bytes, upload_type, UploadOptions::new()),
-    )
-    .await;
-    drop(budget);
-    let upload = match uploaded {
-        Ok(Ok(upload)) => upload,
-        Ok(Err(error)) => {
-            tracing::warn!(error = %error, "could not upload status media");
-            status_toast(
-                &core,
-                errors::friendly_action_error(
-                    "Couldn't upload status media. Try again.",
-                    &error.to_string(),
-                ),
-                true,
-            );
-            return;
-        }
-        Err(_) => {
-            tracing::warn!("uploading status media timed out");
-            status_toast(
-                &core,
-                errors::friendly_action_error(
-                    "Couldn't upload status media. Try again.",
-                    "timed out",
-                ),
-                true,
-            );
-            return;
-        }
     };
     let wa_id = match whatsapp_rust::MessageId::new(local_id.as_str()) {
         Ok(id) => id,

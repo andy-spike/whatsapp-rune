@@ -56,12 +56,18 @@ pub struct OutgoingImage {
     pub encoded: Option<Vec<u8>>,
 }
 pub fn decode_image(path: &Path) -> Option<image::DynamicImage> {
-    image::ImageReader::open(path)
+    use image::ImageDecoder;
+    use image::metadata::Orientation;
+    let mut decoder = image::ImageReader::open(path)
         .ok()?
         .with_guessed_format()
         .ok()?
-        .decode()
-        .ok()
+        .into_decoder()
+        .ok()?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(orientation);
+    Some(img)
 }
 pub fn fit_within(image: &image::DynamicImage, max_side: u32) -> image::DynamicImage {
     let (w, h) = (image.width(), image.height());
@@ -120,14 +126,6 @@ pub fn process_outgoing_image(path: &Path, hd: bool) -> Option<OutgoingImage> {
     } else {
         STANDARD_IMAGE_MAX_SIDE
     };
-    if hd && width.max(height) <= max_side {
-        return Some(OutgoingImage {
-            width,
-            height,
-            thumbnail,
-            encoded: None,
-        });
-    }
     let resized = fit_within(&decoded, max_side);
     let quality = if hd {
         HD_JPEG_QUALITY

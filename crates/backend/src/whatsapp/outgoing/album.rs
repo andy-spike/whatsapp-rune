@@ -38,6 +38,19 @@ impl MediaUploader for ClientTransport {
     ) -> Result<UploadFields, String> {
         self.uploader.upload_media(id, bytes, media_type).await
     }
+
+    async fn upload_file(
+        &self,
+        core: &Core,
+        id: &MessageId,
+        path: &Path,
+        media_type: MediaType,
+        size_bytes: u64,
+    ) -> Result<UploadFields, String> {
+        self.uploader
+            .upload_file(core, id, path, media_type, size_bytes)
+            .await
+    }
 }
 
 #[async_trait]
@@ -135,9 +148,9 @@ pub async fn album_with(
     let semaphore = Arc::new(tokio::sync::Semaphore::new(2));
     let mut jobs = tokio::task::JoinSet::new();
     for (position, item) in staged.iter().enumerate() {
+        let core = core.clone();
         let transport = transport.clone();
         let semaphore = semaphore.clone();
-        let budget_pool = core.upload_memory_permits().clone();
         let media = item.kind.media().cloned();
         let media_type = media_type_for(&item.kind);
         let item_id = item.id.clone();
@@ -157,18 +170,12 @@ pub async fn album_with(
                     return (position, Err("Could not read the file".to_owned()));
                 }
             };
-            let permits = upload_memory_permits_for(size_bytes);
-            let Ok(_budget) = budget_pool.acquire_many(permits).await else {
-                return (position, Err("Upload canceled".to_owned()));
-            };
-            let bytes = match tokio::fs::read(&path).await {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    tracing::warn!(error = %error, "could not read album attachment for upload");
-                    return (position, Err("Could not read the file".to_owned()));
-                }
-            };
-            (position, transport.upload_media(&item_id, bytes, media_type).await)
+            (
+                position,
+                transport
+                    .upload_file(&core, &item_id, &path, media_type, size_bytes)
+                    .await,
+            )
         });
     }
     let mut results: Vec<Option<Result<UploadFields, String>>> =

@@ -7,7 +7,7 @@ use super::schema::MESSAGE_COLUMNS;
 use crate::domain::{ChatId, MessageItem};
 use crate::storage::Result;
 
-const EXPORT_EXCLUDED_SQL: &str = "(view_once = 1 OR (ephemeral_expiration > 0 AND kind_json NOT LIKE '{\"System\"%' AND kind_json NOT LIKE '{\"Call\"%'))";
+const EXPORT_EXCLUDED_SQL: &str = "(view_once = 1 OR ephemeral_expiration > 0)";
 
 fn export_filter_sql(now: i64) -> String {
     let filter = not_expired_sql("", now);

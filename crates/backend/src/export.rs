@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -41,6 +41,8 @@ struct PlannedAttachment {
     zip_name: String,
     source: PathBuf,
     omitted_line: String,
+    start_offset: u64,
+    end_offset: u64,
 }
 
 struct TempGuard {
@@ -360,10 +362,33 @@ fn write_failed() -> ExportError {
     ExportError::Failed("Couldn't write the export file.".to_owned())
 }
 
-fn rewrite_missing_lines(
+fn copy_exact_bytes(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    mut remaining: u64,
+    buffer: &mut [u8],
+) -> Result<(), ExportError> {
+    while remaining > 0 {
+        let to_read = remaining.min(buffer.len() as u64) as usize;
+        let read = input
+            .read(&mut buffer[..to_read])
+            .map_err(|_| write_failed())?;
+        if read == 0 {
+            return Err(write_failed());
+        }
+        output
+            .write_all(&buffer[..read])
+            .map_err(|_| write_failed())?;
+        remaining -= read as u64;
+    }
+    Ok(())
+}
+
+fn rewrite_missing_spans(
     chat_temp: &Path,
     target: &Path,
-    missing_lines: &[(String, String)],
+    planned: &[PlannedAttachment],
+    missing_indices: &[usize],
 ) -> Result<(), ExportError> {
     let rewrite_temp = temp_path_beside(target);
     let mut guard = TempGuard {
@@ -371,34 +396,30 @@ fn rewrite_missing_lines(
         armed: true,
     };
     let mut output = create_private_file(&rewrite_temp).map_err(create_error)?;
-    let input = File::open(chat_temp).map_err(|_| write_failed())?;
-    let mut reader = BufReader::new(input);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let read = reader.read_line(&mut line).map_err(|_| write_failed())?;
-        if read == 0 {
-            break;
+    let mut input = File::open(chat_temp).map_err(|_| write_failed())?;
+    let mut buffer = vec![0u8; EXPORT_COPY_BUFFER];
+    let mut cursor = 0u64;
+    for &index in missing_indices {
+        let span = &planned[index];
+        if span.start_offset < cursor || span.end_offset < span.start_offset {
+            return Err(write_failed());
         }
-        let replacement = missing_lines
-            .iter()
-            .find(|(name, _)| line.contains(&format!(": {name}")))
-            .map(|(_, omitted)| omitted.as_str());
-        match replacement {
-            Some(omitted) => {
-                output
-                    .write_all(omitted.as_bytes())
-                    .and_then(|()| output.write_all(b"\n"))
-                    .map_err(|_| write_failed())?;
-            }
-            None => output
-                .write_all(line.as_bytes())
-                .map_err(|_| write_failed())?,
-        }
+        copy_exact_bytes(&mut input, &mut output, span.start_offset - cursor, &mut buffer)?;
+        let skip_len = i64::try_from(span.end_offset - span.start_offset)
+            .map_err(|_| write_failed())?;
+        input
+            .seek(SeekFrom::Current(skip_len))
+            .map_err(|_| write_failed())?;
+        output
+            .write_all(span.omitted_line.as_bytes())
+            .and_then(|()| output.write_all(b"\n"))
+            .map_err(|_| write_failed())?;
+        cursor = span.end_offset;
     }
+    io::copy(&mut input, &mut output).map_err(|_| write_failed())?;
     output.flush().map_err(|_| write_failed())?;
     drop(output);
-    drop(reader);
+    drop(input);
     fs::rename(&rewrite_temp, chat_temp).map_err(|_| write_failed())?;
     guard.armed = false;
     Ok(())
@@ -445,6 +466,7 @@ pub fn export_chat_to_zip(
     let mut chat_file = create_private_file(&chat_temp).map_err(create_error)?;
     let tz = TimeZone::system();
     let mut messages_written = 0u64;
+    let mut chat_offset = 0u64;
     let mut planned: Vec<PlannedAttachment> = Vec::new();
     let mut progress_done = 0u64;
     {
@@ -463,19 +485,37 @@ pub fn export_chat_to_zip(
                         zip_name,
                         source: source.clone(),
                         omitted_line: message_line(&message, None, &tz),
+                        start_offset: 0,
+                        end_offset: 0,
                     })
                 })
             } else {
                 None
             };
-            let included_name = included.as_ref().map(|item| item.zip_name.clone());
-            if let Some(item) = included {
-                planned.push(item);
-            }
-            let line = message_line(&message, included_name.as_deref(), &tz);
-            if writeln!(chat_file, "{line}").is_err() {
+            let line = message_line(
+                &message,
+                included.as_ref().map(|item| item.zip_name.as_str()),
+                &tz,
+            );
+            let line_bytes = line.as_bytes();
+            let start_offset = chat_offset;
+            let Some(record_len) = (line_bytes.len() as u64).checked_add(1) else {
                 stream_error = Some(write_failed());
                 return Ok(false);
+            };
+            let Some(end_offset) = start_offset.checked_add(record_len) else {
+                stream_error = Some(write_failed());
+                return Ok(false);
+            };
+            if chat_file.write_all(line_bytes).is_err() || chat_file.write_all(b"\n").is_err() {
+                stream_error = Some(write_failed());
+                return Ok(false);
+            }
+            chat_offset = end_offset;
+            if let Some(mut item) = included {
+                item.start_offset = start_offset;
+                item.end_offset = end_offset;
+                planned.push(item);
             }
             messages_written += 1;
             progress_done += 1;
@@ -501,8 +541,8 @@ pub fn export_chat_to_zip(
     let mut zip = ZipWriter::new(zip_file);
     let mut media_files = 0u64;
     let mut missing_media = 0u64;
-    let mut missing_lines: Vec<(String, String)> = Vec::new();
-    for attachment in &planned {
+    let mut missing_indices: Vec<usize> = Vec::new();
+    for (index, attachment) in planned.iter().enumerate() {
         if cancel() {
             return Err(ExportError::Cancelled);
         }
@@ -510,7 +550,7 @@ pub fn export_chat_to_zip(
             Ok(file) if file.metadata().is_ok_and(|meta| meta.is_file()) => file,
             _ => {
                 missing_media += 1;
-                missing_lines.push((attachment.zip_name.clone(), attachment.omitted_line.clone()));
+                missing_indices.push(index);
                 progress_done += 1;
                 on_progress(progress_done, total_work);
                 continue;
@@ -532,8 +572,8 @@ pub fn export_chat_to_zip(
         progress_done += 1;
         on_progress(progress_done, total_work);
     }
-    if !missing_lines.is_empty() {
-        rewrite_missing_lines(&chat_temp, target, &missing_lines)?;
+    if !missing_indices.is_empty() {
+        rewrite_missing_spans(&chat_temp, target, &planned, &missing_indices)?;
     }
     {
         let mut footer = OpenOptions::new()
@@ -582,3 +622,155 @@ pub fn export_chat_to_zip(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_regression {
+    use super::*;
+    use crate::domain::{
+        CHAT_LOCK_LOCKOUT_THRESHOLD, CallOutcome, MediaMeta, MediaStatus, MessageId, ReceiptState,
+        UserId, chat_lock_backoff_secs, chat_lock_lockout_remaining, chat_lock_record_failure,
+        hash_chat_lock_passcode, is_legacy_chat_lock_hash, make_chat_lock_passcode,
+        make_chat_lock_passcode_checked, new_chat_lock_salt, verify_chat_lock_passcode,
+    };
+    use crate::storage::SqliteChatStore;
+    use std::cell::Cell;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("wr-export-reg-{}-{name}-{nanos}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn msg(chat: &ChatId, id: &str, ts: i64, kind: MessageKind) -> MessageItem {
+        MessageItem {
+            id: MessageId::new(id), chat_id: chat.clone(), sender_id: UserId::new(chat.0.clone()),
+            sender_name: "Ana".into(), outgoing: false, timestamp: ts, seq: 0, kind, reply_to: None,
+            reactions: Vec::new(), receipt: ReceiptState::Read, edited: false, deleted: false,
+            starred: false, forwarded: false, mentions: Vec::new(), view_once: false,
+            view_once_opened: false, kept: false, ephemeral_expiration: 0, ephemeral_start: 0,
+            link_preview: None, label_ids: Vec::new(),
+        }
+    }
+
+    fn media(mime: &str, path: &Path) -> MediaMeta {
+        MediaMeta { mime_type: mime.into(), size_bytes: Some(5), local_path: Some(path.to_path_buf()), status: MediaStatus::Ready, ..MediaMeta::default() }
+    }
+
+    fn export_and_read(dir: &Path, msgs: &[MessageItem], remove: &[PathBuf]) -> (ExportSummary, String) {
+        let target = dir.join("chat.zip");
+        let store = SqliteChatStore::open_in_memory().unwrap();
+        store.upsert_messages(msgs).unwrap();
+        let (expected, vanished) = (msgs.len() as u64, Cell::new(false));
+        let summary = export_chat_to_zip(&store, &msgs[0].chat_id, true, &target, &|| false, &mut |done, total| {
+            if !vanished.get() && total == expected && done == expected {
+                for path in remove { fs::remove_file(path).unwrap(); }
+                vanished.set(true);
+            }
+        }).unwrap();
+        assert!(vanished.get());
+        let mut archive = zip::ZipArchive::new(File::open(&target).unwrap()).unwrap();
+        let mut chat_txt = String::new();
+        archive.by_name("chat.txt").unwrap().read_to_string(&mut chat_txt).unwrap();
+        (summary, chat_txt)
+    }
+
+    #[test]
+    fn missing_media_with_multiline_caption_does_not_duplicate_lines() {
+        let dir = temp_dir("multiline");
+        let photo = dir.join("multi.jpg");
+        fs::write(&photo, b"photo").unwrap();
+        let (chat, base) = (ChatId::new("15550002222@s.whatsapp.net"), 1_700_000_000i64);
+        let caption = Some("Alpha line\nBeta line\nGamma line".into());
+        let img = MessageKind::Image { media: media("image/jpeg", &photo), caption };
+        let msgs = [msg(&chat, "m1", base, img), msg(&chat, "m2", base + 10, MessageKind::Text("After".into()))];
+        let (summary, txt) = export_and_read(&dir, &msgs, &[photo]);
+        assert_eq!(summary.media_files, 0);
+        assert_eq!(txt.matches("<media omitted>:").count(), 1);
+        for needle in ["Alpha line", "Beta line", "Gamma line", "] Ana: After"] {
+            assert_eq!(txt.matches(needle).count(), 1, "{needle}");
+        }
+        assert!(!txt.contains(&format!("photo-{base}-1.jpg")));
+        assert!(txt.contains("1 media file was missing and not included."));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_media_rewrite_leaves_text_with_matching_filename_or_prefix_untouched() {
+        let dir = temp_dir("prefix");
+        let (photo, doc) = (dir.join("p.jpg"), dir.join("d.pdf"));
+        fs::write(&photo, b"photo").unwrap();
+        fs::write(&doc, b"doc").unwrap();
+        let (chat, base) = (ChatId::new("15550003333@s.whatsapp.net"), 1_700_000_000i64);
+        let ref_photo = format!("Look at this: photo-{base}-1.jpg please");
+        let (ref_prefix, ref_exact) = ("See ref: doc-1 for notes", "Exact mention: doc-10.pdf");
+        let img = MessageKind::Image { media: media("image/jpeg", &photo), caption: Some("Pic".into()) };
+        let mut msgs = vec![msg(&chat, "m1", base, img)];
+        for idx in 2..=7 {
+            msgs.push(msg(&chat, &format!("m{idx}"), base + idx, MessageKind::Text(format!("filler {idx}"))));
+        }
+        let pdf = MessageKind::Document { media: media("application/pdf", &doc), file_name: "doc.pdf".into(), caption: Some("Ten".into()) };
+        msgs.extend([
+            msg(&chat, "m8", base + 8, MessageKind::Text(ref_photo.clone())),
+            msg(&chat, "m9", base + 9, MessageKind::Text(ref_prefix.into())),
+            msg(&chat, "m10", base + 10, pdf),
+            msg(&chat, "m11", base + 11, MessageKind::Text(ref_exact.into())),
+        ]);
+        let (summary, txt) = export_and_read(&dir, &msgs, &[photo, doc]);
+        assert_eq!(summary.media_files, 0);
+        for line in [ref_photo.as_str(), ref_prefix, ref_exact] {
+            assert!(txt.contains(&format!("] Ana: {line}\n")), "{line}");
+        }
+        assert!(txt.contains("] Ana: <media omitted>: Pic\n"));
+        assert!(txt.contains("] Ana: <media omitted>: doc.pdf — Ten\n"));
+        assert!(txt.contains("2 media files were missing and not included."));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_counts_include_ephemeral_system_and_call_as_excluded() {
+        let store = SqliteChatStore::open_in_memory().unwrap();
+        let (chat, now) = (ChatId::new("15550004444@s.whatsapp.net"), 1_700_000_500i64);
+        let normal = msg(&chat, "n", now, MessageKind::Text("hi".into()));
+        let mut vo = msg(&chat, "vo", now + 1, MessageKind::Text("once".into()));
+        vo.view_once = true;
+        let mut eph_text = msg(&chat, "et", now + 2, MessageKind::Text("soon".into()));
+        eph_text.ephemeral_expiration = 86_400;
+        let mut eph_sys = msg(&chat, "es", now + 3, MessageKind::System("notice".into()));
+        eph_sys.ephemeral_expiration = 86_400;
+        let call = MessageKind::Call { call_id: None, is_video: false, is_group: false, outcome: CallOutcome::Missed, duration_secs: None };
+        let mut eph_call = msg(&chat, "ec", now + 4, call);
+        eph_call.ephemeral_expiration = 86_400;
+        let sys_plain = msg(&chat, "sp", now + 5, MessageKind::System("plain".into()));
+        let rows = [normal, vo, eph_text, eph_sys, eph_call, sys_plain];
+        store.upsert_messages(&rows).unwrap();
+        let (included, excluded) = (store.count_export_messages(&chat, now + 10).unwrap(), store.count_export_excluded(&chat).unwrap());
+        assert_eq!((included, excluded), (2, 4));
+        assert_eq!(included + excluded, rows.len() as u64);
+        let mut streamed = Vec::new();
+        store.stream_export_messages(&chat, now + 10, &mut |m| { streamed.push(m.id.0); Ok(true) }).unwrap();
+        assert_eq!(streamed, ["n", "sp"]);
+    }
+
+    #[test]
+    fn chat_lock_argon2id_round_trip_legacy_fallback_and_lockout() {
+        let ((h1, s1), (h2, s2)) = (make_chat_lock_passcode("1234"), make_chat_lock_passcode("1234"));
+        assert!(h1.starts_with("$argon2id$v=19$m=19456,t=2,p=1$") && h1 != h2);
+        assert!(s1.is_empty() && s2.is_empty() && !is_legacy_chat_lock_hash(&h1));
+        assert!(verify_chat_lock_passcode("1234", &h1, &s1) && !verify_chat_lock_passcode("9999", &h1, &s1));
+        let downgraded = h1.replacen("$argon2id$", "$argon2i$", 1);
+        assert!(is_legacy_chat_lock_hash(&downgraded) && !verify_chat_lock_passcode("1234", &downgraded, ""));
+        assert!(!verify_chat_lock_passcode("1234", "$argon2id$bad", ""));
+        let (ch, cs) = make_chat_lock_passcode_checked("5678").unwrap();
+        assert!(cs.is_empty() && verify_chat_lock_passcode("5678", &ch, &cs));
+        let ls = new_chat_lock_salt();
+        let lh = hash_chat_lock_passcode("4321", &ls);
+        assert!(is_legacy_chat_lock_hash(&lh) && verify_chat_lock_passcode("4321", &lh, &ls));
+        assert!(!verify_chat_lock_passcode("0000", &lh, &ls) && !verify_chat_lock_passcode("4321", &lh, "other-salt"));
+        assert_eq!(CHAT_LOCK_LOCKOUT_THRESHOLD, 5);
+        assert_eq!((chat_lock_backoff_secs(4), chat_lock_backoff_secs(5), chat_lock_backoff_secs(10)), (0, 30, 900));
+        assert_eq!((chat_lock_record_failure(0, 100), chat_lock_record_failure(4, 100), chat_lock_record_failure(5, 200)), ((1, 0), (5, 130), (6, 260)));
+        assert_eq!(chat_lock_lockout_remaining(130, 100), 30);
+    }
+}

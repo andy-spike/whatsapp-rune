@@ -180,6 +180,7 @@ impl AppUiState {
                 {
                     self.close_video_lightbox();
                 }
+                let lightbox_closed = self.close_lightbox_for_message(&chat, &message_id);
                 self.media
                     .inline_gif_cache
                     .remove_message(&chat, &message_id);
@@ -227,7 +228,7 @@ impl AppUiState {
                     chat: chat.clone(),
                     message_id: message_id.clone(),
                 });
-                (visible && removed) || starred_changed || gallery_changed || media_view_changed
+                (visible && removed) || starred_changed || gallery_changed || media_view_changed || lightbox_closed
             }
             BackendEvent::ReceiptChanged {
                 chat,

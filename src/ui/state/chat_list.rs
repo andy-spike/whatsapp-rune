@@ -676,6 +676,7 @@ impl AppUiState {
         {
             self.close_video_lightbox();
         }
+        let lightbox_closed = self.close_lightbox_for_chat(&chat_id);
         if self
             .media
             .pending_video_decode
@@ -730,7 +731,7 @@ impl AppUiState {
             self.reset_active_chat_ephemeral();
             self.composer.composer_draft = TextEdit::default();
         }
-        removed
+        removed || lightbox_closed
     }
 }
 

@@ -88,6 +88,10 @@ impl AppUiState {
         }
     }
 
+    pub fn try_recv_backend_event(&self) -> Option<BackendEvent> {
+        self.runtime.bridge.as_ref()?.try_recv_event()
+    }
+
     pub(crate) fn reset_account(&mut self) {
         self.cancel_chat_lock_crypto();
         self.prepare_logout();

@@ -18,9 +18,10 @@ pub(super) fn shows_video(call: &ActiveCallState) -> bool {
     call.is_video || call.video.shows_video() || call.remote_screen_share.is_some()
 }
 
-pub(super) fn compact_status(call: &ActiveCallState, default: &str) -> String {
+pub(super) fn compact_status(s: &AppUiState, call: &ActiveCallState, default: &str) -> String {
     if let Some(sharer) = &call.remote_screen_share {
-        format!("{} is sharing their screen", sharer.name)
+        let name = active_call_user_name(s, &sharer.user_id, &sharer.name);
+        format!("{name} is sharing their screen")
     } else if call.video == CallVideoState::PeerRequesting {
         "Video request".to_owned()
     } else {

@@ -42,12 +42,17 @@ impl AppBridge {
         self.commands.send((epoch, command)).is_ok()
     }
 
+    pub fn try_recv_event(&self) -> Option<BackendEvent> {
+        let event = self.events.try_recv().ok()?;
+        if matches!(event, BackendEvent::LoggedOut) {
+            self.account_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        Some(event)
+    }
+
     pub fn drain_events(&self, out: &mut Vec<BackendEvent>) -> bool {
         let before = out.len();
-        for event in self.events.try_iter() {
-            if matches!(event, BackendEvent::LoggedOut) {
-                self.account_epoch.fetch_add(1, Ordering::AcqRel);
-            }
+        while let Some(event) = self.try_recv_event() {
             out.push(event);
         }
         out.len() > before

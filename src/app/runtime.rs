@@ -18,7 +18,6 @@ pub struct DesktopRuntime {
     pub(super) camera_frame_seq: u64,
     pub(super) media_cache_dir: PathBuf,
     pub(super) wake: rune::Waker,
-    pub(super) events: Vec<BackendEvent>,
     pub(super) video_display: Option<crate::media::CallVideoDisplay>,
     pub(super) tray_state: Option<(u32, bool, bool, bool)>,
     pub(super) last_active_chat: Option<ChatId>,
@@ -107,15 +106,8 @@ impl DesktopRuntime {
     }
 
     fn drain_backend(&mut self, s: &mut AppUiState) -> bool {
-        let Some(app_bridge) = &s.runtime.bridge else {
-            return false;
-        };
-        if !app_bridge.drain_events(&mut self.events) {
-            return false;
-        }
-        let mut events = std::mem::take(&mut self.events);
         let mut changed = false;
-        for event in events.drain(..) {
+        while let Some(event) = s.try_recv_backend_event() {
             if let Some(n) = &self.notifier {
                 match &event {
                     BackendEvent::Notify(payload) => {
@@ -184,7 +176,6 @@ impl DesktopRuntime {
                 s.dispatch(UiCommand::Connect);
             }
         }
-        self.events = events;
         changed
     }
 

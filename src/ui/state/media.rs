@@ -442,6 +442,34 @@ impl AppUiState {
         let effect = self.media.lightbox.step(LightboxEvent::Close);
         self.apply_effect(effect);
     }
+
+    pub(crate) fn close_lightbox_for_message(&mut self, chat: &ChatId, id: &MessageId) -> bool {
+        if self
+            .media
+            .lightbox
+            .state()
+            .is_some_and(|lb| &lb.chat_id == chat && lb.message_id.as_ref() == Some(id))
+        {
+            self.close_lightbox();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn close_lightbox_for_chat(&mut self, chat: &ChatId) -> bool {
+        if self
+            .media
+            .lightbox
+            .state()
+            .is_some_and(|lb| &lb.chat_id == chat)
+        {
+            self.close_lightbox();
+            true
+        } else {
+            false
+        }
+    }
 }
 
 #[allow(clippy::large_enum_variant)]

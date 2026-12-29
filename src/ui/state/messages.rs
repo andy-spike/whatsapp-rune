@@ -381,6 +381,7 @@ impl AppUiState {
         {
             self.session.own_user_id = Some(msg.sender_id.clone());
         }
+        let mut lightbox_closed = false;
         if msg.deleted {
             if self.audio.is_playing_target(&chat_id, &msg.id) {
                 self.stop_audio_playback();
@@ -390,6 +391,7 @@ impl AppUiState {
             {
                 self.close_video_lightbox();
             }
+            lightbox_closed = self.close_lightbox_for_message(&chat_id, &msg.id);
             self.media
                 .inline_gif_cache
                 .remove_message(&chat_id, &msg.id);
@@ -413,7 +415,7 @@ impl AppUiState {
             locked_accessible,
         });
         if chat_locked && !locked_accessible {
-            return starred_changed;
+            return starred_changed || lightbox_closed;
         }
         let in_around = self.chat.viewing_around.contains(&chat_id);
         let history_loaded = self.chat.history_loaded.contains(&chat_id);
@@ -424,7 +426,7 @@ impl AppUiState {
                 let effect = self.chat.timeline.step(TimelineEvent::UnseenIncrement);
                 self.apply_effect(effect);
             }
-            return visible || starred_changed;
+            return visible || starred_changed || lightbox_closed;
         }
         if was_new
             && history_loaded
@@ -433,7 +435,7 @@ impl AppUiState {
                 .is_some_and(|oldest| msg.cursor() < oldest.cursor())
         {
             self.chat.has_more.insert(chat_id, true);
-            return starred_changed;
+            return starred_changed || lightbox_closed;
         }
         let announcement = (visible && incoming && was_new && self.runtime.window.is_visible())
             .then(|| {
@@ -485,6 +487,6 @@ impl AppUiState {
                 self.apply_effect(effect);
             }
         }
-        visible || starred_changed
+        visible || starred_changed || lightbox_closed
     }
 }

@@ -14,6 +14,7 @@ fn filtered_contacts<'a>(s: &'a AppUiState, query: &str) -> Vec<&'a ContactInfo>
         .contacts
         .items
         .values()
+        .filter(|contact| !s.is_chat_locked_hidden(&ChatId::new(contact.id.as_str())))
         .filter(|contact| {
             needle.is_empty()
                 || contact.display_name().to_lowercase().contains(&needle)
@@ -37,6 +38,7 @@ pub(super) fn favorites_section(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .call_favorite_contacts
         .iter()
         .filter_map(|id| s.contacts.items.get(&UserId::new(id.clone())))
+        .filter(|contact| !s.is_chat_locked_hidden(&ChatId::new(contact.id.as_str())))
         .collect();
     favorites.sort_by(|a, b| {
         a.display_name()

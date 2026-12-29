@@ -114,7 +114,6 @@ pub fn start(handle: AppHandle<AppUiState>) {
             camera_frame_seq: 0,
             media_cache_dir,
             wake: wake.clone(),
-            events: Vec::new(),
             video_display,
             tray_state: None,
             last_active_chat: None,

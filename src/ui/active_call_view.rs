@@ -5,8 +5,8 @@ use crate::bridge::UiCommand;
 use crate::domain::{ActiveCallState, CallLocalVideoState, CallMuteState, CallPhaseUi};
 use crate::theme::WhatsAppTheme;
 use crate::ui::active_call::{
-    active_call_participant_name, active_call_title, call_status_label, CALL_LINK_ICON,
-    HANGUP_ICON, SCREEN_SHARE_ICON, SPEAKER_ICON, open_call_link_dialog,
+    active_call_participant_name, active_call_title, active_call_user_name, call_status_label,
+    CALL_LINK_ICON, HANGUP_ICON, SCREEN_SHARE_ICON, SPEAKER_ICON, open_call_link_dialog,
 };
 use crate::ui::active_call_video;
 use crate::ui::active_call_waiting::{sharing_banner, waiting_overlay, waiting_room_section};
@@ -120,6 +120,7 @@ fn reaction_strip(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
     }
     let mut list = col().key("call-reactions").w_full().gap(4.0);
     for reaction in &s.calls.reactions {
+        let name = active_call_user_name(s, &reaction.participant, &reaction.name);
         list = list.child(
             row()
                 .key(format!("call-reaction-{}", reaction.id))
@@ -135,7 +136,7 @@ fn reaction_strip(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
                         .color(t.text),
                 )
                 .child(
-                    text(reaction.name.clone())
+                    text(name)
                         .font(typo::META)
                         .color(t.text_secondary)
                         .grow(1.0)
@@ -484,7 +485,7 @@ fn compact_overlay(
                         .truncate(),
                 )
                 .child(
-                    text(active_call_video::compact_status(call, status))
+                    text(active_call_video::compact_status(s, call, status))
                         .key("call-status")
                         .font(typo::CAPTION)
                         .color(status_color)

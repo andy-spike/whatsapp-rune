@@ -176,7 +176,7 @@ pub fn undecryptable(core: &Core, event: &UndecryptableMessage) {
     let ts = normalize_secs(raw_ts.max(0) as u64).unwrap_or(raw_ts);
     let watermarked = !author.from_me && core.is_read_at(&chat, ts);
     let name = sender_name(core, &author.id, author.from_me, info.push_name.as_str());
-    let mut placeholder = item(
+    let placeholder = item(
         core,
         &chat,
         id,
@@ -185,8 +185,8 @@ pub fn undecryptable(core: &Core, event: &UndecryptableMessage) {
         ts,
         MessageKind::Unavailable,
         None,
+        event.unavailable_type == UnavailableType::ViewOnce,
     );
-    placeholder.view_once = event.unavailable_type == UnavailableType::ViewOnce;
     let from_me = author.from_me;
     if let Some((saved, _)) =
         core.insert_message_with_chat(placeholder, None, false, |summary, saved| {

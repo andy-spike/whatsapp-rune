@@ -393,6 +393,8 @@ pub fn prepare_history_entries(
     let mut existing_updates: Vec<HistoryExistingUpdate> = Vec::new();
     let mut existing_reactions: Vec<(MessageId, Reaction, i64)> = Vec::new();
     let mut secrets: Vec<(MessageId, Vec<u8>)> = Vec::new();
+    let mut batch_authors: std::collections::HashMap<MessageId, Author> =
+        std::collections::HashMap::new();
     let mut scheduled_changed = false;
     for (_, entry) in entries {
         let Some(key) = entry.key.as_option() else {
@@ -468,7 +470,18 @@ pub fn prepare_history_entries(
         if let Some(message) = message
             && let Some(secret) = convert::message_secret(message)
         {
-            secrets.push((id.clone(), secret));
+            let allow_secret = match existing_map.get(&id) {
+                Some(existing) if existing.kind != MessageKind::Unavailable => {
+                    author.wrote(core, existing)
+                }
+                _ => match batch_authors.get(&id) {
+                    Some(first) => first.from_me == author.from_me && first.id == author.id,
+                    None => true,
+                },
+            };
+            if allow_secret {
+                secrets.push((id.clone(), secret));
+            }
         }
         let revoked = message.is_none()
             && matches!(
@@ -553,8 +566,8 @@ pub fn prepare_history_entries(
                     effective_ts,
                     kind,
                     message,
+                    view_once,
                 );
-                new_item.view_once = view_once;
                 if let Some(final_live) = entry.final_live_location.as_option()
                     && let MessageKind::Location {
                         live: true,
@@ -615,6 +628,9 @@ pub fn prepare_history_entries(
                     }
                     raw.push((id, bytes));
                 }
+                if new_item.kind != MessageKind::Unavailable {
+                    batch_authors.entry(new_item.id.clone()).or_insert(author);
+                }
                 new.push(new_item);
             }
             Content::Ignore | Content::ScheduledEnvelope { .. } => {}
@@ -644,6 +660,8 @@ pub fn prepare_history_entries(
                     .and_then(|p| p.edited_message.as_option());
                 let content_msg = edited_msg.or(message);
                 let kind = edited_kind.unwrap_or(MessageKind::Text(body));
+                let view_once = message.is_some_and(|m| m.is_view_once())
+                    || content_msg.is_some_and(|m| m.is_view_once());
                 let mut new_item = item(
                     core,
                     chat,
@@ -653,10 +671,9 @@ pub fn prepare_history_entries(
                     effective_ts,
                     kind,
                     content_msg,
+                    view_once,
                 );
                 new_item.edited = true;
-                new_item.view_once = message.is_some_and(|m| m.is_view_once())
-                    || content_msg.is_some_and(|m| m.is_view_once());
                 if new_item.ephemeral_expiration == 0 {
                     new_item.ephemeral_expiration = entry.ephemeral_duration.unwrap_or(0);
                 }
@@ -696,16 +713,25 @@ pub fn prepare_history_entries(
                     }
                     raw.push((id, bytes));
                 }
+                if new_item.kind != MessageKind::Unavailable {
+                    batch_authors.entry(new_item.id.clone()).or_insert(author);
+                }
                 new.push(new_item);
             }
             change => {
-                let admin = message.is_some_and(|m| {
-                    m.get_base_message()
-                        .protocol_message
-                        .as_option()
-                        .and_then(|p| p.key.as_option())
-                        .is_some_and(|k| group && k.from_me == Some(false))
-                });
+                let admin = group
+                    && matches!(change, Content::Revoke { .. })
+                    && (entry.message_stub_type
+                        == Some(wa::web_message_info::StubType::ADMIN_REVOKE)
+                        || (message.is_some_and(|m| {
+                            m.get_base_message()
+                                .protocol_message
+                                .as_option()
+                                .and_then(|p| p.key.as_option())
+                                .is_some_and(|k| history_revoke_targets_other(core, &author, &own, k))
+                        }) && core
+                            .get_group(chat)
+                            .is_some_and(|info| is_group_admin(core, &info, &author))));
                 let ts = entry
                     .message_timestamp
                     .and_then(normalize_secs)

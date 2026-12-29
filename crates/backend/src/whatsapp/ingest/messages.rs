@@ -87,6 +87,7 @@ pub fn item(
     timestamp: i64,
     kind: MessageKind,
     message: Option<&wa::Message>,
+    view_once: bool,
 ) -> MessageItem {
     let mentions = message
         .map(|m| mentions(core, m, &kind.preview()))
@@ -112,7 +113,7 @@ pub fn item(
         starred: false,
         forwarded: message.is_some_and(convert::is_forwarded),
         mentions,
-        view_once: false,
+        view_once,
         view_once_opened: false,
         kept: false,
         ephemeral_expiration: message
@@ -131,12 +132,16 @@ pub fn item(
     {
         *live_updated_at = Some(timestamp);
     }
-    if let Some(bytes) = message.and_then(convert::thumbnail) {
+    if !view_once
+        && let Some(bytes) = message.and_then(convert::thumbnail)
+    {
         core.save_thumbnail(&mut item, bytes);
     }
     if let Some(parsed) = message.and_then(convert::link_preview) {
         item.link_preview = Some(parsed.preview);
-        if let Some(bytes) = parsed.thumbnail {
+        if !view_once
+            && let Some(bytes) = parsed.thumbnail
+        {
             core.save_link_preview_thumbnail(&mut item, &bytes);
         }
     }
@@ -334,8 +339,8 @@ pub(super) fn ingest_new_message(
         ts,
         kind,
         Some(&inbound.message),
+        view_once,
     );
-    new.view_once = view_once;
     if new.ephemeral_expiration == 0 {
         new.ephemeral_expiration = inbound.ephemeral_expiration.unwrap_or(0);
     }

@@ -520,3 +520,261 @@ fn l6_remove_message_preserves_marked_unread_flag() {
     ingest::remove_message(&core, &plain, &MessageId::new("PL1"));
     assert_eq!(store.get_chat(&plain).unwrap().unwrap().unread_count, 0);
 }
+
+fn image_with_thumb(thumb: &[u8], view_once: bool) -> wa::Message {
+    let mut image = wa::message::ImageMessage::default();
+    image.mimetype = Some("image/jpeg".into());
+    image.jpeg_thumbnail = Some(thumb.to_vec());
+    image.view_once = view_once.then_some(true);
+    let mut inner = wa::Message::default();
+    inner.image_message = MessageField::some(image);
+    if view_once {
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some(inner);
+        let mut outer = wa::Message::default();
+        outer.view_once_message_v2 = MessageField::some(wrapper);
+        outer
+    } else {
+        inner
+    }
+}
+
+fn video_with_thumb(thumb: &[u8], view_once: bool) -> wa::Message {
+    let mut video = wa::message::VideoMessage::default();
+    video.mimetype = Some("video/mp4".into());
+    video.jpeg_thumbnail = Some(thumb.to_vec());
+    video.view_once = view_once.then_some(true);
+    let mut inner = wa::Message::default();
+    inner.video_message = MessageField::some(video);
+    if view_once {
+        let mut wrapper = wa::message::FutureProofMessage::default();
+        wrapper.message = MessageField::some(inner);
+        let mut outer = wa::Message::default();
+        outer.view_once_message_v2 = MessageField::some(wrapper);
+        outer
+    } else {
+        inner
+    }
+}
+
+fn group_history_entry(
+    id: &str,
+    ts: u64,
+    participant: &str,
+    from_me: bool,
+    message: wa::Message,
+    stub_type: Option<wa::web_message_info::StubType>,
+) -> wa::HistorySyncMsg {
+    let mut key = wa::MessageKey::default();
+    key.id = Some(id.into());
+    key.from_me = Some(from_me);
+    key.remote_jid = Some(GROUP.into());
+    key.participant = Some(participant.into());
+    let mut info = wa::WebMessageInfo::default();
+    info.key = MessageField::some(key);
+    info.message_timestamp = Some(ts);
+    info.message = MessageField::some(message);
+    info.message_stub_type = stub_type;
+    let mut entry = wa::HistorySyncMsg::default();
+    entry.message = MessageField::some(info);
+    entry
+}
+
+fn group_revoke_msg(target_id: &str, target_participant: &str) -> wa::Message {
+    let mut key = wa::MessageKey::default();
+    key.id = Some(target_id.into());
+    key.from_me = Some(false);
+    key.remote_jid = Some(GROUP.into());
+    key.participant = Some(target_participant.into());
+    let mut proto = wa::message::ProtocolMessage::default();
+    proto.r#type = Some(wa::message::protocol_message::Type::REVOKE);
+    proto.key = MessageField::some(key);
+    let mut msg = wa::Message::default();
+    msg.protocol_message = MessageField::some(proto);
+    msg
+}
+
+#[test]
+fn h8_view_once_thumbnails_are_never_written_to_disk() {
+    let (store, core, _app, _db) = sqlite_core();
+    let chat = ChatId::new(ANA);
+    let src = MessageSource {
+        chat: jid::parse(ANA).unwrap(),
+        sender: jid::parse(ANA).unwrap(),
+        ..MessageSource::default()
+    };
+    let thumb_path = |id: &str| {
+        core.media_path(&chat, &MessageId::new(id), "jpg")
+            .with_extension("thumb.jpg")
+    };
+
+    receive_live(&core, src.clone(), "L-VO-IMG", 100, image_with_thumb(b"vo-img", true));
+    receive_live(&core, src.clone(), "L-VO-VID", 101, video_with_thumb(b"vo-vid", true));
+    receive_live(&core, src, "L-NORM-IMG", 102, image_with_thumb(b"ok-img", false));
+
+    let mut conv = wa::Conversation::default();
+    conv.id = ANA.into();
+    conv.messages = vec![
+        history_entry("H-VO-IMG", 110, false, image_with_thumb(b"h-vo-img", true)),
+        history_entry("H-VO-VID", 111, false, video_with_thumb(b"h-vo-vid", true)),
+        history_entry("H-NORM-IMG", 112, false, image_with_thumb(b"h-ok-img", false)),
+    ];
+    let mut sync = wa::HistorySync::default();
+    sync.conversations = vec![conv];
+    ingest::history(&core, &sync);
+
+    for id in ["L-VO-IMG", "L-VO-VID", "H-VO-IMG", "H-VO-VID"] {
+        let saved = store.get_message(&chat, &MessageId::new(id)).unwrap().unwrap();
+        assert!(saved.view_once, "{id} should be view_once");
+        assert!(saved.kind.media().unwrap().thumbnail_path.is_none(), "{id} must not store thumbnail");
+        assert!(!thumb_path(id).exists(), "{id} thumb file must not exist");
+    }
+    for id in ["L-NORM-IMG", "H-NORM-IMG"] {
+        let saved = store.get_message(&chat, &MessageId::new(id)).unwrap().unwrap();
+        assert!(!saved.view_once, "{id} should not be view_once");
+        assert!(saved.kind.media().unwrap().thumbnail_path.is_some(), "{id} should store thumbnail");
+        assert!(thumb_path(id).exists(), "{id} thumb file should exist");
+    }
+}
+
+#[test]
+fn l2_history_conversation_locked_applies_and_deferred_unlock_wins() {
+    let (store, core, _app, _db) = sqlite_core();
+
+    let locked_chat = ChatId::new(ANA);
+    let mut conv_locked = wa::Conversation::default();
+    conv_locked.id = ANA.into();
+    conv_locked.conversation_timestamp = Some(100);
+    conv_locked.locked = Some(true);
+    let mut sync_locked = wa::HistorySync::default();
+    sync_locked.sync_type = wa::history_sync::HistorySyncType::INITIAL_BOOTSTRAP;
+    sync_locked.conversations = vec![conv_locked];
+    ingest::history(&core, &sync_locked);
+    assert!(store.get_chat(&locked_chat).unwrap().unwrap().locked);
+
+    let older_chat = ChatId::new("15550000003@s.whatsapp.net");
+    let mut existing = core.blank_chat(&older_chat);
+    existing.last_message_ts = 200;
+    store.upsert_chat(&existing).unwrap();
+    let mut conv_older_lock = wa::Conversation::default();
+    conv_older_lock.id = older_chat.0.clone();
+    conv_older_lock.conversation_timestamp = Some(100);
+    conv_older_lock.locked = Some(true);
+    let mut sync_older_lock = wa::HistorySync::default();
+    sync_older_lock.sync_type = wa::history_sync::HistorySyncType::INITIAL_BOOTSTRAP;
+    sync_older_lock.conversations = vec![conv_older_lock];
+    ingest::history(&core, &sync_older_lock);
+    assert!(store.get_chat(&older_chat).unwrap().unwrap().locked);
+
+    let mut conv_older_unlock = wa::Conversation::default();
+    conv_older_unlock.id = older_chat.0.clone();
+    conv_older_unlock.conversation_timestamp = Some(150);
+    conv_older_unlock.locked = Some(false);
+    let mut sync_older_unlock = wa::HistorySync::default();
+    sync_older_unlock.sync_type = wa::history_sync::HistorySyncType::INITIAL_BOOTSTRAP;
+    sync_older_unlock.conversations = vec![conv_older_unlock];
+    ingest::history(&core, &sync_older_unlock);
+    assert!(store.get_chat(&older_chat).unwrap().unwrap().locked);
+
+    let deferred_chat = ChatId::new(BOB);
+    core.set_chat_locked(&deferred_chat, false);
+    let mut conv_deferred = wa::Conversation::default();
+    conv_deferred.id = BOB.into();
+    conv_deferred.conversation_timestamp = Some(300);
+    conv_deferred.locked = Some(true);
+    conv_deferred.messages = vec![history_entry("DL1", 300, false, wa::Message::text("hi"))];
+    let mut sync_deferred = wa::HistorySync::default();
+    sync_deferred.sync_type = wa::history_sync::HistorySyncType::INITIAL_BOOTSTRAP;
+    sync_deferred.conversations = vec![conv_deferred];
+    ingest::history(&core, &sync_deferred);
+    assert!(!store.get_chat(&deferred_chat).unwrap().unwrap().locked);
+}
+
+#[test]
+fn l4_history_group_revoke_and_message_secret_require_auth() {
+    use wa::web_message_info::StubType;
+    let (store, core, _app, _db) = sqlite_core();
+    let group = ChatId::new(GROUP);
+    let carol = "15550000003@s.whatsapp.net";
+    let member = |id: &str, is_admin: bool| GroupParticipant {
+        id: UserId::new(id),
+        name: None,
+        is_admin,
+        is_super_admin: false,
+        wire: None,
+        label: None,
+    };
+    store
+        .upsert_group(&GroupInfo {
+            id: group.clone(),
+            subject: "Team".into(),
+            description: None,
+            owner: None,
+            created_at: None,
+            participants: vec![member(ANA, false), member(BOB, true), member(carol, false)],
+            admins_only: false,
+            ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
+            member_link_mode_all: false,
+            member_share_history_all: false,
+            allow_admin_reports: false,
+            limit_sharing: false,
+            has_group_history: false,
+            participant_label_enabled: false,
+            join_request_pending: false,
+        })
+        .unwrap();
+
+    let ana_secret = [0x33u8; 32];
+    let bob_secret = [0x44u8; 32];
+    let group_jid = jid::parse(GROUP).unwrap();
+    let ana_src = MessageSource {
+        chat: group_jid,
+        sender: jid::parse(ANA).unwrap(),
+        is_group: true,
+        ..MessageSource::default()
+    };
+    receive_live(&core, ana_src.clone(), "T1", 100, wa::Message::text("one"));
+    receive_live(&core, ana_src.clone(), "T2", 101, wa::Message::text("two"));
+    receive_live(&core, ana_src.clone(), "T3", 102, wa::Message::text("three"));
+    receive_live(&core, ana_src, "POLL-L4", 103, poll_message(&ana_secret));
+
+    let mut conv = wa::Conversation::default();
+    conv.id = GROUP.into();
+    conv.messages = vec![
+        group_history_entry("R-NONADMIN", 110, carol, false, group_revoke_msg("T1", ANA), None),
+        group_history_entry(
+            "R-STUB",
+            111,
+            carol,
+            false,
+            group_revoke_msg("T2", ANA),
+            Some(StubType::ADMIN_REVOKE),
+        ),
+        group_history_entry("R-ADMIN", 112, BOB, false, group_revoke_msg("T3", ANA), None),
+        group_history_entry("POLL-L4", 113, BOB, false, poll_message(&bob_secret), None),
+        group_history_entry("POLL-L4B", 114, ANA, false, poll_message(&ana_secret), None),
+        group_history_entry("POLL-L4B", 115, BOB, false, poll_message(&bob_secret), None),
+    ];
+    let mut sync = wa::HistorySync::default();
+    sync.conversations = vec![conv];
+    ingest::history(&core, &sync);
+
+    assert!(!store.get_message(&group, &MessageId::new("T1")).unwrap().unwrap().deleted);
+    assert!(store.get_message(&group, &MessageId::new("T2")).unwrap().unwrap().deleted);
+    assert!(store.get_message(&group, &MessageId::new("T3")).unwrap().unwrap().deleted);
+    assert_eq!(
+        store.get_message_secret(&group, &MessageId::new("POLL-L4")).unwrap(),
+        Some(ana_secret.to_vec())
+    );
+    assert_eq!(
+        store.get_message_secret(&group, &MessageId::new("POLL-L4B")).unwrap(),
+        Some(ana_secret.to_vec())
+    );
+}

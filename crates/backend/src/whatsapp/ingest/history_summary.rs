@@ -354,7 +354,8 @@ pub fn write_history_summary_locked(
         || conversation.mute_end_time.is_some()
         || conversation.unread_count.is_some_and(|u| u > 0)
         || conversation.marked_as_unread == Some(true)
-        || conversation.ephemeral_expiration.is_some_and(|e| e > 0);
+        || conversation.ephemeral_expiration.is_some_and(|e| e > 0)
+        || conversation.locked == Some(true);
     if existing.is_none() && newest.is_none() && !has_state {
         return None;
     }
@@ -410,6 +411,9 @@ pub fn write_history_summary_locked(
         if let Some(expiration) = conversation.ephemeral_expiration {
             summary.ephemeral_expiration = expiration;
         }
+        if let Some(locked) = conversation.locked {
+            summary.locked = locked;
+        }
     } else if existing_is_some && is_initial_bootstrap && existing_last_ts > timestamp {
         if summary.ephemeral_expiration == 0
             && let Some(expiration) = conversation.ephemeral_expiration
@@ -425,6 +429,9 @@ pub fn write_history_summary_locked(
         }
         if summary.muted_until.is_none() && conversation.mute_end_time.is_some() {
             summary.muted_until = convert::history_muted_until(conversation.mute_end_time);
+        }
+        if conversation.locked == Some(true) {
+            summary.locked = true;
         }
         if conversation.marked_as_unread == Some(true) {
             mark_chat_unread = true;
@@ -485,4 +492,50 @@ pub fn write_history_summary_locked(
         let _ = core.checked(core.store.set_marked_unread(chat, true));
     }
     Some(summary)
+}
+
+pub(super) fn history_revoke_targets_other(
+    core: &Core,
+    author: &Author,
+    own: &super::core::Own,
+    key: &wa::MessageKey,
+) -> bool {
+    let participant = key
+        .participant
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .map(|p| core.canonical_str(p));
+    if author.from_me {
+        key.from_me == Some(false) && participant.as_deref().is_none_or(|p| !own.is(p))
+    } else if key.from_me == Some(true) {
+        true
+    } else {
+        participant.is_some_and(|p| p != author.id)
+    }
+}
+
+pub(super) fn is_group_admin(
+    core: &Core,
+    group: &crate::domain::GroupInfo,
+    author: &Author,
+) -> bool {
+    let matches_author = |id: &str| {
+        let canonical = core.canonical_str(id);
+        if author.from_me {
+            core.own().is(&canonical)
+        } else {
+            canonical == author.id
+        }
+    };
+    if group
+        .owner
+        .as_ref()
+        .is_some_and(|owner| matches_author(owner.as_str()))
+    {
+        return true;
+    }
+    group
+        .participants
+        .iter()
+        .any(|p| (p.is_admin || p.is_super_admin) && matches_author(p.id.as_str()))
 }

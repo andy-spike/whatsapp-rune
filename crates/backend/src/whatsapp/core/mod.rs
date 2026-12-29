@@ -1,33 +1,20 @@
 use std::collections::{HashMap, HashSet};
-
 use std::hash::RandomState;
-
 use std::path::{Path, PathBuf};
-
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
 use std::sync::{Arc, Mutex, MutexGuard};
-
 use std::time::{SystemTime, UNIX_EPOCH};
-
 use sha2::{Digest, Sha256};
-
 use whatsapp_rust::Jid;
-
 use whatsapp_rust::types::call::IncomingCall;
-
 use super::jid::{self, LidMap};
-
 use crate::bridge::{BackendEvent, EventSink};
-
 use crate::domain::{
     AccountSwitchPrompt, AppSettings, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel,
     ChatSummary, CommentItem, ContactInfo, Mention, MessageId, MessageItem, PresenceState,
     PrivacySettings, ReceiptState, StickerEntry, UserId,
 };
-
 use crate::media::StickerCatalog;
-
 use crate::storage::{AccountOwner, ChatStore, CommentCatalog, StorageError};
 
 const RECENT_JOIN_LIMIT: usize = 3;
@@ -318,6 +305,18 @@ pub enum PendingAction {
         id: MessageId,
         reaction: crate::domain::Reaction,
     },
+    PinChange {
+        chat: ChatId,
+        previous_pins: Vec<crate::domain::ChatPin>,
+        previous_legacy_id: Option<MessageId>,
+        previous_legacy_until: Option<i64>,
+        label: &'static str,
+    },
+    Keep {
+        chat: ChatId,
+        target: MessageId,
+        previous_kept: bool,
+    },
 }
 
 pub type PendingReadBatches = Vec<(Option<String>, Vec<String>)>;
@@ -342,7 +341,9 @@ impl EphemeralState {
         self.pending_actions.retain(|_, action| match action {
             PendingAction::Edit { chat: c, .. }
             | PendingAction::Revoke { chat: c, .. }
-            | PendingAction::React { chat: c, .. } => c != chat,
+            | PendingAction::React { chat: c, .. }
+            | PendingAction::PinChange { chat: c, .. }
+            | PendingAction::Keep { chat: c, .. } => c != chat,
         });
         self.pending_action_order
             .retain(|id| self.pending_actions.contains_key(id));
@@ -478,6 +479,14 @@ impl Core {
         };
         core.migrate_legacy_comments();
         core
+    }
+
+    pub fn list_statuses_checked(&self, since: i64) -> Option<Vec<crate::domain::StatusItem>> {
+        if self.has_server_clock() {
+            self.checked(self.store.list_active_statuses(since))
+        } else {
+            self.checked(self.store.list_statuses_unpruned(since))
+        }
     }
 
     pub fn take_voip_incoming_call(&self, call_id: &str) -> Option<IncomingCall> {

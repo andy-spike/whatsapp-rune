@@ -184,6 +184,9 @@ pub fn reaction_payload(
     emoji: &str,
     now: i64,
 ) -> Option<NotificationPayload> {
+    if target.deleted || super::expiry::is_expired_at(target, now) {
+        return None;
+    }
     let settings = core.settings();
     let event = if target.outgoing {
         NotificationEvent::ReactionOnMine
@@ -202,7 +205,11 @@ pub fn reaction_payload(
                 reactor_name.trim()
             };
             let body = if preview {
-                let target_preview = render_mentions(core, &target.preview(), &target.mentions);
+                let target_preview = if target.view_once {
+                    target.preview()
+                } else {
+                    render_mentions(core, &target.preview(), &target.mentions)
+                };
                 let target_preview = target_preview
                     .split_whitespace()
                     .collect::<Vec<_>>()

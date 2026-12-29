@@ -138,6 +138,20 @@ pub fn fail_pending_actions_on_disconnect(core: &Core) {
                     "Couldn't confirm reaction before disconnecting. Try again.",
                 );
             }
+            PendingAction::PinChange { chat, label, .. } => {
+                let chat = core.resolve_merged(&chat);
+                core.error(
+                    Some(chat),
+                    format!("Couldn't confirm {label} change before disconnecting. Try again."),
+                );
+            }
+            PendingAction::Keep { chat, .. } => {
+                let chat = core.resolve_merged(&chat);
+                core.error(
+                    Some(chat),
+                    "Couldn't confirm keep change before disconnecting. Try again.",
+                );
+            }
         }
     }
 }
@@ -175,6 +189,55 @@ pub fn rollback_action(core: &Core, action: PendingAction, code: &str) {
                     "Couldn't react. Try again.",
                     &format!("code={code}"),
                 ),
+            );
+        }
+        PendingAction::PinChange {
+            chat,
+            previous_pins,
+            previous_legacy_id,
+            previous_legacy_until,
+            label,
+            ..
+        } => {
+            let chat = core.resolve_merged(&chat);
+            tracing::warn!(code = %code, label, "pin change rejected by server");
+            core.update_chat(&chat, |current| {
+                current.pinned_messages = previous_pins;
+                current.pinned_message_id = previous_legacy_id;
+                current.pinned_until = previous_legacy_until;
+                true
+            });
+            let fallback = if label == "unpin" {
+                "Couldn't unpin the message. Try again."
+            } else {
+                "Couldn't pin the message. Try again."
+            };
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(fallback, &format!("code={code}")),
+            );
+        }
+        PendingAction::Keep {
+            chat,
+            target,
+            previous_kept,
+        } => {
+            let chat = core.resolve_merged(&chat);
+            tracing::warn!(code = %code, previous_kept, "keep change rejected by server");
+            if core.checked(core.store.set_message_kept(&chat, &target, previous_kept))
+                == Some(true)
+            {
+                core.emit_message(&chat, &target);
+                core.wake_expiry();
+            }
+            let fallback = if previous_kept {
+                "Couldn't unkeep the message. Try again."
+            } else {
+                "Couldn't keep the message. Try again."
+            };
+            core.error(
+                Some(chat),
+                errors::friendly_action_error(fallback, &format!("code={code}")),
             );
         }
     }

@@ -253,7 +253,7 @@ pub async fn fetch_status_file(
 
 pub async fn download_status_media(core: Arc<Core>, client: Option<Arc<Client>>, id: MessageId) {
     let since = core.effective_now().saturating_sub(STATUS_TTL_SECS);
-    let Some(items) = core.checked(core.store.list_active_statuses(since)) else {
+    let Some(items) = core.list_statuses_checked(since) else {
         return;
     };
     let Some(item) = items.into_iter().find(|item| item.id == id) else {
@@ -347,7 +347,7 @@ pub async fn mark_status_viewed(
 ) {
     let since = core.effective_now().saturating_sub(STATUS_TTL_SECS);
     let item = core
-        .checked(core.store.list_active_statuses(since))
+        .list_statuses_checked(since)
         .unwrap_or_default()
         .into_iter()
         .find(|item| item.id == id);
@@ -470,7 +470,7 @@ pub async fn react_to_status(
     };
     let since = core.effective_now().saturating_sub(STATUS_TTL_SECS);
     let item = core
-        .checked(core.store.list_active_statuses(since))
+        .list_statuses_checked(since)
         .unwrap_or_default()
         .into_iter()
         .find(|item| item.id == id);
@@ -562,7 +562,7 @@ pub async fn reply_to_status(
     };
     let since = core.effective_now().saturating_sub(STATUS_TTL_SECS);
     let item = core
-        .checked(core.store.list_active_statuses(since))
+        .list_statuses_checked(since)
         .unwrap_or_default()
         .into_iter()
         .find(|item| item.id == id);

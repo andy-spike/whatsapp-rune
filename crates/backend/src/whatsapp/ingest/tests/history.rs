@@ -467,8 +467,10 @@ fn history_sync_ingests_ephemeral_timers_and_pin_keep_actions() {
     conversation.id = ANA.into();
     conversation.ephemeral_expiration = Some(86_400);
     let base = crate::whatsapp::core::now() as u64;
+    let mut h1 = wa::Message::text("first");
+    h1.set_ephemeral_expiration(86_400);
     conversation.messages = vec![
-        entry("H1", base - 100, wa::Message::text("first")),
+        entry("H1", base - 100, h1),
         entry("H2", base - 50, pin_message),
         entry("H3", base - 40, keep_message),
     ];

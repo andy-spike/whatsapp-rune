@@ -16,6 +16,19 @@ pub fn load_comment_counts(core: &Core, chat: ChatId) {
     core.emit(BackendEvent::CommentCountsUpdated { chat, counts });
 }
 
+pub(crate) fn build_comment_message(text: &str, ephemeral: u32) -> wa::Message {
+    let mut extended = wa::message::ExtendedTextMessage::default();
+    extended.text = Some(text.to_owned());
+    if ephemeral > 0 {
+        let mut context = wa::ContextInfo::default();
+        context.expiration = Some(ephemeral);
+        extended.context_info = MessageField::some(context);
+    }
+    let mut body = wa::Message::default();
+    body.extended_text_message = MessageField::some(extended);
+    body
+}
+
 pub async fn send_message_comment(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
@@ -84,8 +97,18 @@ pub async fn send_message_comment(
             return;
         }
     };
+    let ephemeral = core
+        .get_chat(&chat)
+        .map_or(0, |summary| summary.ephemeral_expiration);
     let comments = client.comments();
-    match comments.send_text(&parent_ref, &text).await {
+    let sent = if ephemeral > 0 {
+        comments
+            .send_message(&parent_ref, build_comment_message(&text, ephemeral))
+            .await
+    } else {
+        comments.send_text(&parent_ref, &text).await
+    };
+    match sent {
         Ok(result) => {
             let comment = CommentItem {
                 id: MessageId::new(result.message_id.as_str()),

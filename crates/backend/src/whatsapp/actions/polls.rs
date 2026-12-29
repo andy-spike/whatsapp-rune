@@ -1,5 +1,153 @@
 use super::*;
 
+fn hex_lower(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+#[cfg(unix)]
+fn random_message_secret() -> Result<[u8; 32], String> {
+    use std::io::Read;
+    let mut secret = [0u8; 32];
+    let mut file = std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
+    file.read_exact(&mut secret).map_err(|e| e.to_string())?;
+    Ok(secret)
+}
+
+#[cfg(not(unix))]
+fn random_message_secret() -> Result<[u8; 32], String> {
+    Err("OS CSPRNG unavailable".to_owned())
+}
+
+pub(crate) fn build_ephemeral_poll_message(
+    question: &str,
+    options: &[String],
+    selectable_count: u32,
+    correct_option: Option<usize>,
+    secret: [u8; 32],
+    ephemeral: u32,
+) -> Result<wa::Message, String> {
+    if options.len() < 2 {
+        return Err("poll must have at least 2 options".to_owned());
+    }
+    if options.len() > 12 {
+        return Err("polls can have a maximum of 12 options".to_owned());
+    }
+    if selectable_count < 1 || selectable_count > options.len() as u32 {
+        return Err(format!(
+            "selectable_count must be between 1 and {} (got {selectable_count})",
+            options.len()
+        ));
+    }
+    let mut seen = HashSet::new();
+    for opt in options {
+        if !seen.insert(opt) {
+            return Err(format!("duplicate option name: {opt}"));
+        }
+    }
+    let (poll_type, correct_answer) = match correct_option {
+        Some(idx) => {
+            let correct = options.get(idx).ok_or_else(|| {
+                format!(
+                    "correct_index {idx} out of range (poll has {} options)",
+                    options.len()
+                )
+            })?;
+            let mut answer = wa::message::poll_creation_message::Option::default();
+            answer.option_name = Some(correct.clone());
+            answer.option_hash = Some(hex_lower(&compute_option_hash(correct)));
+            (Some(wa::message::PollType::QUIZ), MessageField::some(answer))
+        }
+        None => (None, MessageField::none()),
+    };
+    let poll_options = options
+        .iter()
+        .map(|name| {
+            let mut proto = wa::message::poll_creation_message::Option::default();
+            proto.option_name = Some(name.clone());
+            proto.option_hash = None;
+            proto
+        })
+        .collect();
+    let mut poll = wa::message::PollCreationMessage::default();
+    poll.enc_key = None;
+    poll.name = Some(question.to_owned());
+    poll.options = poll_options;
+    poll.selectable_options_count = Some(selectable_count);
+    poll.context_info = if ephemeral > 0 {
+        let mut ctx = wa::ContextInfo::default();
+        ctx.expiration = Some(ephemeral);
+        MessageField::some(ctx)
+    } else {
+        MessageField::none()
+    };
+    poll.poll_content_type = Some(wa::message::PollContentType::TEXT);
+    poll.poll_type = poll_type;
+    poll.correct_answer = correct_answer;
+    let mut message = wa::Message::default();
+    if poll.selectable_options_count == Some(1) {
+        message.poll_creation_message_v3 = MessageField::some(poll);
+    } else {
+        message.poll_creation_message = MessageField::some(poll);
+    }
+    let mut msg_ctx = wa::MessageContextInfo::default();
+    msg_ctx.message_secret = Some(secret.to_vec());
+    message.message_context_info = MessageField::some(msg_ctx);
+    Ok(message)
+}
+
+pub(crate) fn build_ephemeral_event_message(
+    params: EventCreationParams,
+    secret: [u8; 32],
+    ephemeral: u32,
+) -> wa::Message {
+    let mut event = wa::message::EventMessage::default();
+    event.name = Some(params.name);
+    event.description = params.description;
+    event.start_time = params.start_time;
+    event.end_time = params.end_time;
+    event.join_link = params.join_link;
+    event.location = params.location.into();
+    event.is_schedule_call = params.is_scheduled_call;
+    event.extra_guests_allowed = params.extra_guests_allowed;
+    if ephemeral > 0 {
+        let mut ctx = wa::ContextInfo::default();
+        ctx.expiration = Some(ephemeral);
+        event.context_info = MessageField::some(ctx);
+    }
+    let mut message = wa::Message::default();
+    message.event_message = MessageField::some(event);
+    let mut msg_ctx = wa::MessageContextInfo::default();
+    msg_ctx.message_secret = Some(secret.to_vec());
+    message.message_context_info = MessageField::some(msg_ctx);
+    message
+}
+
+async fn own_creator_jid(core: &Core, client: &Client, chat_jid: &Jid) -> Result<Jid, String> {
+    let is_lid = if chat_jid.is_group() {
+        client.groups().routing_info(chat_jid).await.is_ok_and(|info| {
+            info.addressing_mode == whatsapp_rust::wacore::types::message::AddressingMode::Lid
+        })
+    } else {
+        chat_jid.server == whatsapp_rust::wacore_binary::Server::Bot
+    };
+    let own_lid = || client.lid().or_else(|| core.own().lid.as_deref().and_then(jid::parse));
+    let own_pn = || client.pn().or_else(|| core.own().pn.as_deref().and_then(jid::parse));
+    let chosen = if is_lid {
+        own_lid().or_else(own_pn)
+    } else {
+        own_pn().or_else(own_lid)
+    };
+    chosen
+        .map(|jid| jid.to_non_ad())
+        .ok_or_else(|| "Missing sender identity".to_owned())
+}
+
 pub fn trimmed_opt(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_owned())
@@ -103,28 +251,82 @@ pub async fn create_poll(
         core.error(Some(chat), "Invalid chat address");
         return;
     };
-    let created = match correct_option {
-        Some(index) => client
-            .polls()
-            .create_quiz(&chat_jid, &question, &options, index)
-            .await
-            .map_err(|error| error.to_string()),
-        None => client
-            .polls()
-            .create(&chat_jid, &question, &options, selectable_count)
-            .await
-            .map_err(|error| error.to_string()),
-    };
-    let created = match created {
-        Ok(created) => created,
-        Err(error) => {
-            tracing::warn!(error = %error, "could not create poll");
-            core.error(
-                Some(chat),
-                errors::friendly_action_error("Couldn't create the poll. Try again.", &error),
-            );
-            return;
+    let ephemeral = core
+        .get_chat(&chat)
+        .map_or(0, |summary| summary.ephemeral_expiration);
+    let (id, raw_message, secret, creator) = if ephemeral > 0 {
+        let effective_selectable = if correct_option.is_some() {
+            1
+        } else {
+            selectable_count
+        };
+        let sent = async {
+            let secret = random_message_secret()?;
+            let message = build_ephemeral_poll_message(
+                &question,
+                &options,
+                effective_selectable,
+                correct_option,
+                secret,
+                ephemeral,
+            )?;
+            let send_options =
+                whatsapp_rust::SendOptions::default().with_ephemeral_expiration(ephemeral);
+            let result = client
+                .send(whatsapp_rust::SendRequest::new(&chat_jid, message).with_options(send_options))
+                .await
+                .map_err(|error| error.to_string())?;
+            let creator = own_creator_jid(&core, &client, &chat_jid).await?;
+            Ok::<_, String>((result, secret.to_vec(), creator))
         }
+        .await;
+        match sent {
+            Ok((result, secret, creator)) => (
+                MessageId::new(result.message_id.as_str()),
+                result.message,
+                secret,
+                creator,
+            ),
+            Err(error) => {
+                tracing::warn!(error = %error, "could not create poll");
+                core.error(
+                    Some(chat),
+                    errors::friendly_action_error("Couldn't create the poll. Try again.", &error),
+                );
+                return;
+            }
+        }
+    } else {
+        let created = match correct_option {
+            Some(index) => client
+                .polls()
+                .create_quiz(&chat_jid, &question, &options, index)
+                .await
+                .map_err(|error| error.to_string()),
+            None => client
+                .polls()
+                .create(&chat_jid, &question, &options, selectable_count)
+                .await
+                .map_err(|error| error.to_string()),
+        };
+        let created = match created {
+            Ok(created) => created,
+            Err(error) => {
+                tracing::warn!(error = %error, "could not create poll");
+                core.error(
+                    Some(chat),
+                    errors::friendly_action_error("Couldn't create the poll. Try again.", &error),
+                );
+                return;
+            }
+        };
+        let send_result = created.send_result();
+        (
+            MessageId::new(send_result.message_id.as_str()),
+            send_result.message.clone(),
+            created.secret().as_bytes().to_vec(),
+            created.creator().clone(),
+        )
     };
     let is_quiz = correct_option.is_some();
     let kind = MessageKind::Poll {
@@ -138,17 +340,15 @@ pub async fn create_poll(
         correct_option: correct_option.and_then(|index| options.get(index).cloned()),
         votes: Vec::new(),
     };
-    let send_result = created.send_result();
-    let id = MessageId::new(send_result.message_id.as_str());
     let chat = core.resolve_merged(&chat);
     record_sent_creation(
         &core,
         &chat,
         id,
         kind,
-        send_result.message.as_ref(),
-        created.secret().as_bytes(),
-        created.creator(),
+        raw_message.as_ref(),
+        &secret,
+        &creator,
     );
 }
 
@@ -290,16 +490,61 @@ pub async fn create_event(
         .maybe_location(location)
         .extra_guests_allowed(extra_guests_allowed)
         .build();
-    let created = match client.events().create(&chat_jid, params).await {
-        Ok(created) => created,
-        Err(error) => {
-            tracing::warn!(error = %error, "could not create event");
-            core.error(
-                Some(chat),
-                errors::friendly_action_error("Couldn't create the event. Try again.", &error.to_string()),
-            );
-            return;
+    let ephemeral = core
+        .get_chat(&chat)
+        .map_or(0, |summary| summary.ephemeral_expiration);
+    let (id, raw_message, secret, creator) = if ephemeral > 0 {
+        let sent = async {
+            let secret = random_message_secret()?;
+            let message = build_ephemeral_event_message(params, secret, ephemeral);
+            let send_options =
+                whatsapp_rust::SendOptions::default().with_ephemeral_expiration(ephemeral);
+            let result = client
+                .send(whatsapp_rust::SendRequest::new(&chat_jid, message).with_options(send_options))
+                .await
+                .map_err(|error| error.to_string())?;
+            let creator = own_creator_jid(&core, &client, &chat_jid).await?;
+            Ok::<_, String>((result, secret.to_vec(), creator))
         }
+        .await;
+        match sent {
+            Ok((result, secret, creator)) => (
+                MessageId::new(result.message_id.as_str()),
+                result.message,
+                secret,
+                creator,
+            ),
+            Err(error) => {
+                tracing::warn!(error = %error, "could not create event");
+                core.error(
+                    Some(chat),
+                    errors::friendly_action_error("Couldn't create the event. Try again.", &error),
+                );
+                return;
+            }
+        }
+    } else {
+        let created = match client.events().create(&chat_jid, params).await {
+            Ok(created) => created,
+            Err(error) => {
+                tracing::warn!(error = %error, "could not create event");
+                core.error(
+                    Some(chat),
+                    errors::friendly_action_error(
+                        "Couldn't create the event. Try again.",
+                        &error.to_string(),
+                    ),
+                );
+                return;
+            }
+        };
+        let send_result = created.send_result();
+        (
+            MessageId::new(send_result.message_id.as_str()),
+            send_result.message.clone(),
+            created.secret().as_bytes().to_vec(),
+            created.creator().clone(),
+        )
     };
     let kind = event_kind(
         name,
@@ -310,17 +555,15 @@ pub async fn create_event(
         join_link,
         extra_guests_allowed,
     );
-    let send_result = created.send_result();
-    let id = MessageId::new(send_result.message_id.as_str());
     let chat = core.resolve_merged(&chat);
     record_sent_creation(
         &core,
         &chat,
         id,
         kind,
-        send_result.message.as_ref(),
-        created.secret().as_bytes(),
-        created.creator(),
+        raw_message.as_ref(),
+        &secret,
+        &creator,
     );
 }
 

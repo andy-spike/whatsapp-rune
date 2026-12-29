@@ -347,6 +347,54 @@ fn restore_chat_pins(core: &Core, chat: &ChatId, previous: Option<ChatSummary>) 
     }
 }
 
+pub(crate) fn track_pin_result(
+    core: &Core,
+    chat: &ChatId,
+    stanza_id: String,
+    previous: Option<ChatSummary>,
+    label: &'static str,
+) {
+    let (previous_pins, previous_legacy_id, previous_legacy_until) = match previous {
+        Some(summary) => (
+            summary.pinned_messages,
+            summary.pinned_message_id,
+            summary.pinned_until,
+        ),
+        None => (Vec::new(), None, None),
+    };
+    let action = PendingAction::PinChange {
+        chat: chat.clone(),
+        previous_pins,
+        previous_legacy_id,
+        previous_legacy_until,
+        label,
+    };
+    if let crate::whatsapp::core::ActionAckState::Nacked(code) =
+        core.take_ack_or_nack_or_register(stanza_id, action.clone())
+    {
+        ingest::rollback_action(core, action, &code);
+    }
+}
+
+pub(crate) fn track_keep_result(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    stanza_id: String,
+    previous_kept: bool,
+) {
+    let action = PendingAction::Keep {
+        chat: chat.clone(),
+        target: target.clone(),
+        previous_kept,
+    };
+    if let crate::whatsapp::core::ActionAckState::Nacked(code) =
+        core.take_ack_or_nack_or_register(stanza_id, action.clone())
+    {
+        ingest::rollback_action(core, action, &code);
+    }
+}
+
 pub async fn pin_message(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
@@ -379,17 +427,20 @@ pub async fn pin_message(
         client
             .pin_message(&reference, duration)
             .await
-            .map(|_| ())
+            .map(|res| res.message_id.to_string())
             .map_err(|e| e.to_string())
     }
     .await;
-    if let Err(error) = sent {
-        restore_chat_pins(&core, &chat, previous);
-        tracing::warn!(error = %error, "could not pin the message");
-        core.error(
-            Some(chat),
-            errors::friendly_action_error("Couldn't pin the message. Try again.", &error),
-        );
+    match sent {
+        Ok(stanza_id) => track_pin_result(&core, &chat, stanza_id, previous, "pin"),
+        Err(error) => {
+            restore_chat_pins(&core, &chat, previous);
+            tracing::warn!(error = %error, "could not pin the message");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error("Couldn't pin the message. Try again.", &error),
+            );
+        }
     }
 }
 
@@ -415,17 +466,20 @@ pub async fn unpin_message(
         client
             .unpin_message(&reference)
             .await
-            .map(|_| ())
+            .map(|res| res.message_id.to_string())
             .map_err(|e| e.to_string())
     }
     .await;
-    if let Err(error) = sent {
-        restore_chat_pins(&core, &chat, previous);
-        tracing::warn!(error = %error, "could not unpin the message");
-        core.error(
-            Some(chat),
-            errors::friendly_action_error("Couldn't unpin the message. Try again.", &error),
-        );
+    match sent {
+        Ok(stanza_id) => track_pin_result(&core, &chat, stanza_id, previous, "unpin"),
+        Err(error) => {
+            restore_chat_pins(&core, &chat, previous);
+            tracing::warn!(error = %error, "could not unpin the message");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error("Couldn't unpin the message. Try again.", &error),
+            );
+        }
     }
 }
 
@@ -544,19 +598,22 @@ pub async fn keep_message(
         client
             .keep_message(&reference, keep)
             .await
-            .map(|_| ())
+            .map(|res| res.message_id.to_string())
             .map_err(|e| e.to_string())
     }
     .await;
-    if let Err(error) = sent {
-        rollback(&core);
-        tracing::warn!(error = %error, keep, "could not update message keep state");
-        let fallback = if keep {
-            "Couldn't keep the message. Try again."
-        } else {
-            "Couldn't unkeep the message. Try again."
-        };
-        core.error(Some(chat), errors::friendly_action_error(fallback, &error));
+    match sent {
+        Ok(stanza_id) => track_keep_result(&core, &chat, &id, stanza_id, previous),
+        Err(error) => {
+            rollback(&core);
+            tracing::warn!(error = %error, keep, "could not update message keep state");
+            let fallback = if keep {
+                "Couldn't keep the message. Try again."
+            } else {
+                "Couldn't unkeep the message. Try again."
+            };
+            core.error(Some(chat), errors::friendly_action_error(fallback, &error));
+        }
     }
 }
 

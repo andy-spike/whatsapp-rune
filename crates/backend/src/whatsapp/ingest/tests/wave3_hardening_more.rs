@@ -360,13 +360,15 @@ fn history_edit_replaces_unavailable_remove_chat_counts_exact_unread_and_own_use
 
     let merged_lid = ChatId::new("999004@lid");
     let merged_pn = ChatId::new(ANA);
-    let m_item = make_text_item(&merged_pn, "MG1", 200, false, "initial");
+    let mg_ts = crate::whatsapp::core::now();
+    let mut m_item = make_text_item(&merged_pn, "MG1", mg_ts, false, "initial");
+    m_item.ephemeral_expiration = 86_400;
     store.upsert_message(&m_item).unwrap();
     core.merge_chats(&merged_lid, &merged_pn);
     let ana_author = ingest::Author { id: ANA.into(), from_me: false };
-    ingest::edit(&core, &merged_lid, &MessageId::new("MG1"), &ana_author, "edited-via-lid", 210);
+    ingest::edit(&core, &merged_lid, &MessageId::new("MG1"), &ana_author, "edited-via-lid", mg_ts + 10);
     assert_eq!(store.get_message(&merged_pn, &MessageId::new("MG1")).unwrap().unwrap().kind, MessageKind::Text("edited-via-lid".into()));
-    ingest::react(&core, &merged_lid, &MessageId::new("MG1"), &ana_author, "👍".into(), 220, false);
+    ingest::react(&core, &merged_lid, &MessageId::new("MG1"), &ana_author, "👍".into(), mg_ts + 20, false);
     assert_eq!(store.get_message(&merged_pn, &MessageId::new("MG1")).unwrap().unwrap().reactions.len(), 1);
     ingest::keep_changed(&core, &merged_lid, &MessageId::new("MG1"), true, false, &ana_author);
     assert!(store.get_message(&merged_pn, &MessageId::new("MG1")).unwrap().unwrap().kept);

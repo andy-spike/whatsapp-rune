@@ -361,7 +361,9 @@ fn group_keep_undo_requires_sender_author_or_admin() {
         msg
     };
 
-    rig.receive(from("K1", GROUP, ANA), wa::Message::text("disappearing"));
+    let mut k1 = wa::Message::text("disappearing");
+    k1.set_ephemeral_expiration(86_400);
+    rig.receive(from("K1", GROUP, ANA), k1);
     rig.receive(from("K1-KEEP", GROUP, carol), keep_msg("K1", wa::KeepType::KeepForAll));
     assert!(rig.stored(GROUP, "K1").unwrap().kept);
 
@@ -389,7 +391,9 @@ fn group_keep_undo_requires_sender_author_or_admin() {
     );
     assert!(!rig.stored(GROUP, "K1").unwrap().kept);
 
-    rig.receive(dm("DK1"), wa::Message::text("direct"));
+    let mut dk1 = wa::Message::text("direct");
+    dk1.set_ephemeral_expiration(86_400);
+    rig.receive(dm("DK1"), dk1);
     rig.receive(dm("DK1-KEEP"), keep_msg("DK1", wa::KeepType::KeepForAll));
     assert!(rig.stored(ANA, "DK1").unwrap().kept);
     rig.receive(

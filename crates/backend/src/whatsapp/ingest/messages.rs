@@ -564,13 +564,13 @@ pub(super) fn message_with_mode_at(
     let (ts, recovered, recent_recovered) = resolve_inbound_timestamp(inbound);
     let effective_live = mode == IngestMode::Live && (!recovered || recent_recovered);
     let wire = source.sender.to_non_ad_string();
+    if core.is_fenced(epoch) {
+        return None;
+    }
     if let Some(target) = inbound.comment_target.as_deref()
         && let Some(parent) = target.id.as_deref().filter(|id| !id.is_empty())
     {
-        ingest_comment(core, inbound, &chat, &author, parent, ts);
-        return None;
-    }
-    if core.is_fenced(epoch) {
+        ingest_comment_at(core, inbound, &chat, &author, parent, ts, epoch);
         return None;
     }
     if let Some(secret) = convert::message_secret(&inbound.message) {
@@ -714,6 +714,7 @@ pub(super) fn message_with_mode_at(
     }
 }
 
+#[cfg(test)]
 pub fn ingest_comment(
     core: &Core,
     inbound: &InboundMessage,
@@ -721,6 +722,18 @@ pub fn ingest_comment(
     author: &Author,
     parent: &str,
     ts: i64,
+) {
+    ingest_comment_at(core, inbound, chat, author, parent, ts, core.wipe_epoch());
+}
+
+pub(super) fn ingest_comment_at(
+    core: &Core,
+    inbound: &InboundMessage,
+    chat: &ChatId,
+    author: &Author,
+    parent: &str,
+    ts: i64,
+    epoch: u64,
 ) {
     let chat = core.resolve_merged(chat);
     let chat = &chat;
@@ -747,7 +760,14 @@ pub fn ingest_comment(
         timestamp: ts,
         text,
     };
-    if core.upsert_comment(comment) {
+    let saved = {
+        let _guard = super::core::lock(&core.writes);
+        if core.is_fenced(epoch) {
+            return;
+        }
+        core.upsert_comment(comment)
+    };
+    if saved {
         apply_pending_mutations(core, chat, &comment_id);
         if core
             .checked(core.store.get_community_comment(chat, &comment_id))

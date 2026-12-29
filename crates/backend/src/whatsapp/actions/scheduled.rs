@@ -187,6 +187,19 @@ fn apply_publish_effects(
     }
 }
 
+pub(crate) fn build_scheduled_message(
+    text: &str,
+    mut context: Option<wa::ContextInfo>,
+    ephemeral: u32,
+) -> wa::Message {
+    if ephemeral > 0 {
+        context
+            .get_or_insert_with(wa::ContextInfo::default)
+            .expiration = Some(ephemeral);
+    }
+    super::outgoing::text_message(text, context)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn schedule_send(
     core: Arc<Core>,
@@ -227,7 +240,10 @@ pub async fn schedule_send(
             .get_or_insert_with(wa::ContextInfo::default)
             .mentioned_jid = wires;
     }
-    let message = super::outgoing::text_message(&text, context);
+    let ephemeral = core
+        .get_chat(&chat)
+        .map_or(0, |summary| summary.ephemeral_expiration);
+    let message = build_scheduled_message(&text, context, ephemeral);
     let mut prepared = match client.scheduled().prepare(&address, message, send_ts) {
         Ok(prepared) => prepared,
         Err(error) => {

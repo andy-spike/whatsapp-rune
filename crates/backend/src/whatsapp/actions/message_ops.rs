@@ -29,20 +29,24 @@ pub(crate) fn commit_confirmed_action(core: &Core, action: PendingAction) {
             }
         }
         PendingAction::Revoke { chat, id } => {
-            let (chat, updated, scrubbed) = {
+            let (chat, updated, scrubbed, redacted_quotes) = {
                 let _guard = lock(&core.writes);
                 let chat = core.resolve_merged(&chat);
                 let updated = core.checked(core.store.mark_deleted(&chat, &id)) == Some(true);
-                let scrubbed =
-                    core.checked(core.store.scrub_deleted_message(&chat, &id)) == Some(true);
+                let (scrubbed, redacted_quotes) = core
+                    .checked(core.store.scrub_deleted_message_collecting_quotes(&chat, &id))
+                    .unwrap_or((false, Vec::new()));
                 let _ = core.checked(core.store.delete_offline_send_for_message(&chat, &id));
-                (chat, updated, scrubbed)
+                (chat, updated, scrubbed, redacted_quotes)
             };
             if scrubbed {
                 super::retry_pending_file_deletes(core);
             }
             if updated || scrubbed {
                 core.emit_message_and_preview(&chat, &id);
+            }
+            for (q_chat, q_id) in redacted_quotes {
+                core.emit_message(&q_chat, &q_id);
             }
         }
         PendingAction::React { chat, id, reaction } => {
@@ -61,6 +65,7 @@ pub(crate) fn commit_confirmed_action(core: &Core, action: PendingAction) {
                 core.emit_message(&chat, &id);
             }
         }
+        PendingAction::PinChange { .. } | PendingAction::Keep { .. } => {}
     }
 }
 
@@ -523,24 +528,31 @@ pub async fn delete_remote(
             if !handed && (uploading || (!in_flight && fresh_pending)) {
                 let updated =
                     core.checked(core.store.mark_deleted(&fresh_chat, &id)) == Some(true);
-                let scrubbed =
-                    core.checked(core.store.scrub_deleted_message(&fresh_chat, &id)) == Some(true);
+                let (scrubbed, redacted_quotes) = core
+                    .checked(
+                        core.store
+                            .scrub_deleted_message_collecting_quotes(&fresh_chat, &id),
+                    )
+                    .unwrap_or((false, Vec::new()));
                 let _ = core.checked(
                     core.store
                         .delete_offline_send_for_message(&fresh_chat, &id),
                 );
                 lock(&core.sending).remove(id.as_str());
-                Some((fresh_chat, updated, scrubbed))
+                Some((fresh_chat, updated, scrubbed, redacted_quotes))
             } else {
                 None
             }
         };
-        if let Some((fresh_chat, updated, scrubbed)) = cancelled_locally {
+        if let Some((fresh_chat, updated, scrubbed, redacted_quotes)) = cancelled_locally {
             if scrubbed {
                 super::retry_pending_file_deletes(&core);
             }
             if updated || scrubbed {
                 core.emit_message_and_preview(&fresh_chat, &id);
+            }
+            for (q_chat, q_id) in redacted_quotes {
+                core.emit_message(&q_chat, &q_id);
             }
             return;
         }

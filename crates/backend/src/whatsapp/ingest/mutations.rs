@@ -98,6 +98,9 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
                 break;
             }
             core.scope_storage_failures(|| match mutation.kind {
+                PendingMutationKind::Edit { body } => edit_inner(
+                    core, chat, target, &author, &body, mutation.timestamp, false, MutationSource::Live,
+                ),
                 PendingMutationKind::Revoke { admin } => revoke_inner(
                     core, chat, target, &author, admin, mutation.timestamp, false, MutationSource::Live,
                 ),
@@ -105,133 +108,62 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
             })
         } else {
             core.scope_storage_failures(|| match mutation.kind {
-            PendingMutationKind::Edit { body } => edit_inner(
-                core,
-                chat,
-                target,
-                &author,
-                &body,
-                mutation.timestamp,
-                false,
-                MutationSource::Live,
-            ),
-            PendingMutationKind::Revoke { admin } => revoke_inner(
-                core,
-                chat,
-                target,
-                &author,
-                admin,
-                mutation.timestamp,
-                false,
-                MutationSource::Live,
-            ),
-            PendingMutationKind::React { emoji } => {
-                react_inner(
-                    core,
-                    chat,
-                    target,
-                    &author,
-                    emoji,
-                    mutation.timestamp,
-                    false,
-                    false,
-                )
-            }
-            PendingMutationKind::PollVote {
-                enc_payload,
-                enc_iv,
-                voter_wire,
-            } => poll_vote_inner(
-                core,
-                chat,
-                target,
-                &author,
-                &voter_wire,
-                &enc_payload,
-                &enc_iv,
-                mutation.timestamp,
-                false,
-            ),
-            PendingMutationKind::EventResponse {
-                enc_payload,
-                enc_iv,
-                responder_wire,
-            } => event_response_inner(
-                core,
-                chat,
-                target,
-                &author,
-                &responder_wire,
-                &enc_payload,
-                &enc_iv,
-                mutation.timestamp,
-                false,
-            ),
-            PendingMutationKind::Receipt { receipt, played } => {
-                let _ = apply_peer_receipt(
-                    core,
-                    chat,
-                    std::slice::from_ref(target),
-                    &UserId::new(author.id.as_str()),
-                    receipt,
-                    played,
-                    mutation.timestamp,
-                    chat.as_str().ends_with("@g.us"),
-                );
-                ReplayOutcome::Applied
-            }
-            PendingMutationKind::ReadSelf => {
-                replay_read_self(core, chat, target);
-                ReplayOutcome::Applied
-            }
-            PendingMutationKind::Star { starred } => {
-                if core.checked(core.store.set_starred(chat, target, starred)) == Some(true) {
-                    core.emit_message(chat, target);
+                PendingMutationKind::Edit { body } => edit_inner(
+                    core, chat, target, &author, &body, mutation.timestamp, false, MutationSource::Live,
+                ),
+                PendingMutationKind::Revoke { admin } => revoke_inner(
+                    core, chat, target, &author, admin, mutation.timestamp, false, MutationSource::Live,
+                ),
+                PendingMutationKind::React { emoji } => react_inner(
+                    core, chat, target, &author, emoji, mutation.timestamp, false, false,
+                ),
+                PendingMutationKind::PollVote { enc_payload, enc_iv, voter_wire } => poll_vote_inner(
+                    core, chat, target, &author, &voter_wire, &enc_payload, &enc_iv, mutation.timestamp, false,
+                ),
+                PendingMutationKind::EventResponse { enc_payload, enc_iv, responder_wire } => event_response_inner(
+                    core, chat, target, &author, &responder_wire, &enc_payload, &enc_iv, mutation.timestamp, false,
+                ),
+                PendingMutationKind::Receipt { receipt, played } => {
+                    let _ = apply_peer_receipt(
+                        core, chat, std::slice::from_ref(target), &UserId::new(author.id.as_str()),
+                        receipt, played, mutation.timestamp, chat.as_str().ends_with("@g.us"),
+                    );
+                    ReplayOutcome::Applied
                 }
-                ReplayOutcome::Applied
-            }
-            PendingMutationKind::DeleteForMe => {
-                remove_message(core, chat, target);
-                ReplayOutcome::Applied
-            }
-            PendingMutationKind::MessageLabel { label_id, labeled } => {
-                if core.checked(core.store.set_message_label(chat, target, &label_id, labeled))
-                    == Some(true)
-                {
-                    core.emit_message(chat, target);
+                PendingMutationKind::ReadSelf => {
+                    replay_read_self(core, chat, target);
+                    ReplayOutcome::Applied
                 }
-                ReplayOutcome::Applied
-            }
-            PendingMutationKind::EventEdit {
-                name,
-                description,
-                start_time,
-                end_time,
-                location_name,
-                location_address,
-                join_link,
-                canceled,
-                extra_guests_allowed,
-            } => event_edit_inner(
-                core,
-                chat,
-                target,
-                &author,
-                MessageKind::Event {
-                    name,
-                    description,
-                    start_time,
-                    end_time,
-                    location_name,
-                    location_address,
-                    join_link,
-                    canceled,
-                    extra_guests_allowed,
-                    responses: Vec::new(),
-                },
-                mutation.timestamp,
-                false,
-            ),
+                PendingMutationKind::Star { starred } => {
+                    if core.checked(core.store.set_starred(chat, target, starred)) == Some(true) {
+                        core.emit_message(chat, target);
+                    }
+                    ReplayOutcome::Applied
+                }
+                PendingMutationKind::DeleteForMe => {
+                    remove_message(core, chat, target);
+                    ReplayOutcome::Applied
+                }
+                PendingMutationKind::MessageLabel { label_id, labeled } => {
+                    if core.checked(core.store.set_message_label(chat, target, &label_id, labeled))
+                        == Some(true)
+                    {
+                        core.emit_message(chat, target);
+                    }
+                    ReplayOutcome::Applied
+                }
+                PendingMutationKind::EventEdit {
+                    name, description, start_time, end_time, location_name,
+                    location_address, join_link, canceled, extra_guests_allowed,
+                } => event_edit_inner(
+                    core, chat, target, &author,
+                    MessageKind::Event {
+                        name, description, start_time, end_time, location_name,
+                        location_address, join_link, canceled, extra_guests_allowed,
+                        responses: Vec::new(),
+                    },
+                    mutation.timestamp, false,
+                ),
             })
         };
         if !had_failure && outcome == ReplayOutcome::Applied {
@@ -301,19 +233,41 @@ fn edit_inner(
     let chat = core.resolve_merged(chat);
     let chat = &chat;
     let Some(original) = core.get_message(chat, target) else {
-        if allow_restage {
-            stage_pending_mutation(
-                core,
-                chat,
-                target,
-                author,
-                ts,
-                PendingMutationKind::Edit {
-                    body: body.to_owned(),
-                },
-            );
+        let updated_parent = {
+            let _guard = super::core::lock(&core.writes);
+            let Some(comment) = core
+                .checked(core.store.get_community_comment(chat, target))
+                .flatten()
+            else {
+                if allow_restage {
+                    stage_pending_mutation(
+                        core, chat, target, author, ts,
+                        PendingMutationKind::Edit { body: body.to_owned() },
+                    );
+                }
+                return ReplayOutcome::Deferred;
+            };
+            if !author.matches_sender(core, comment.outgoing, comment.sender_id.as_str()) {
+                return ReplayOutcome::Applied;
+            }
+            if source == MutationSource::Live
+                && comment.timestamp > 0
+                && ts > 0
+                && ts >= comment.timestamp.saturating_add(EDIT_WINDOW_SECS)
+            {
+                return ReplayOutcome::Applied;
+            }
+            let Some(updated_parent) =
+                core.checked(core.store.update_community_comment_text(chat, target, body))
+            else {
+                return ReplayOutcome::Deferred;
+            };
+            updated_parent
+        };
+        if let Some(parent_id) = updated_parent {
+            emit_comments_updated(core, chat, &parent_id);
         }
-        return ReplayOutcome::Deferred;
+        return ReplayOutcome::Applied;
     };
     if original.kind == MessageKind::Unavailable {
         if allow_restage {
@@ -549,7 +503,7 @@ fn revoke_inner(
     allow_restage: bool,
     source: MutationSource,
 ) -> ReplayOutcome {
-    let (chat, original, marked, scrubbed) = {
+    let (chat, original, marked, scrubbed, redacted_quotes) = {
         let _guard = super::core::lock(&core.writes);
         let chat = core.resolve_merged(chat);
         let Some(original) = core.get_message(&chat, target) else {
@@ -604,12 +558,19 @@ fn revoke_inner(
             }
         }
         let marked = core.checked(core.store.mark_deleted(&chat, target)) == Some(true);
-        let scrubbed =
-            marked && core.checked(core.store.scrub_deleted_message(&chat, target)) == Some(true);
-        (chat, original, marked, scrubbed)
+        let (scrubbed, redacted_quotes) = if marked {
+            core.checked(core.store.scrub_deleted_message_collecting_quotes(&chat, target))
+                .unwrap_or((false, Vec::new()))
+        } else {
+            (false, Vec::new())
+        };
+        (chat, original, marked, scrubbed, redacted_quotes)
     };
     if marked {
         core.emit_message(&chat, target);
+        for (q_chat, q_id) in redacted_quotes {
+            core.emit_message(&q_chat, &q_id);
+        }
         if !original.outgoing && original.receipt != ReceiptState::Read && !original.deleted {
             core.update_chat(&chat, |summary| {
                 let newest = core
@@ -664,6 +625,12 @@ pub fn keep_changed(
         let Some(target_msg) = core.get_message(&chat, target) else {
             return;
         };
+        if target_msg.deleted
+            || target_msg.view_once
+            || (keep && target_msg.ephemeral_expiration == 0)
+        {
+            return;
+        }
         if group && !keep {
             let allowed = author.from_me
                 || author.wrote(core, &target_msg)

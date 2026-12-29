@@ -51,7 +51,9 @@ fn group_ticks_turn_blue_only_when_everyone_read() {
 #[test]
 fn ingests_pins_keeps_ephemeral_view_once_and_link_previews() {
     let rig = Rig::new();
-    rig.receive(dm("M1"), wa::Message::text("hello"));
+    let mut m1 = wa::Message::text("hello");
+    m1.set_ephemeral_expiration(86_400);
+    rig.receive(dm("M1"), m1);
 
     let mut pin = wa::message::PinInChatMessage::default();
     pin.key = key("M1");

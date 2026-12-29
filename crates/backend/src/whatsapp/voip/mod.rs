@@ -343,15 +343,12 @@ impl VoipManager {
             ..
         } = active;
         screen_cancel.cancel();
-        video.stop();
         if let Some(pump) = pump {
             pump.abort();
         }
-        bridge.stop();
         core.emit(BackendEvent::ActiveCallUpdated(None));
-        tokio::spawn(async move {
-            let _ = handle.terminate().await;
-        });
+        spawn_stop_media(video, bridge);
+        spawn_terminate_call(handle);
     }
 
     pub async fn shutdown(&self, core: &Arc<Core>) {
@@ -378,13 +375,15 @@ impl VoipManager {
             ..
         } = active;
         screen_cancel.cancel();
-        video.stop();
         if let Some(pump) = pump {
             pump.abort();
         }
-        bridge.stop();
         core.emit(BackendEvent::ActiveCallUpdated(None));
-        let _ = handle.terminate().await;
+        let stop_media = tokio::task::spawn_blocking(move || {
+            video.stop();
+            bridge.stop();
+        });
+        let _ = tokio::join!(stop_media, handle.terminate());
     }
 
     pub fn set_call_hand_raised(&self, core: &Arc<Core>, raised: bool) {

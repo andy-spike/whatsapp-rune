@@ -637,16 +637,20 @@ fn device_scan_sorts_numeric_nodes_and_keeps_probe_matches() {
     for name in ["video10", "video2", "video0", "video1", "videoX", "other"] {
         std::fs::write(dir.join(name), b"x").expect("temp node");
     }
-    let nodes = scan_camera_nodes(&dir);
+    let nodes = devices::scan_camera_nodes_with(&dir, |path| path.is_file());
     let names: Vec<String> = nodes
         .iter()
         .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
     assert_eq!(names, vec!["video0", "video1", "video2", "video10"]);
-    let cameras = list_cameras_in(&dir, |path| {
-        let name = path.file_name().unwrap().to_string_lossy();
-        name == "video0" || name == "video2" || name == "video10"
-    });
+    let cameras = devices::list_cameras_in_with(
+        &dir,
+        |path| path.is_file(),
+        |path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name == "video0" || name == "video2" || name == "video10"
+        },
+    );
     let paths: Vec<String> = cameras.iter().map(|camera| camera.path.clone()).collect();
     assert_eq!(
         paths,
@@ -657,7 +661,38 @@ fn device_scan_sorts_numeric_nodes_and_keeps_probe_matches() {
         ]
     );
     assert!(cameras.iter().all(|camera| !camera.name.is_empty()));
+    assert!(!devices::is_camera_device_node(&dir.join("video0")));
+    assert!(scan_camera_nodes(&dir).is_empty());
+    assert!(list_cameras_in(&dir, |_| true).is_empty());
     assert!(!camera_path_exists("/tmp/not-a-device"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn camera_device_check_accepts_char_devices_and_rejects_regular_files() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "whatsapp-rune-char-check-{}-{}",
+        std::process::id(),
+        unique
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let regular = dir.join("video0");
+    std::fs::write(&regular, b"x").expect("temp regular file");
+    assert!(devices::is_camera_device_node(std::path::Path::new("/dev/null")));
+    assert!(camera_path_exists("/dev/null"));
+    assert!(!devices::is_camera_device_node(&regular));
+    assert!(!camera_path_exists(regular.to_str().unwrap()));
+    assert!(scan_camera_nodes(&dir).is_empty());
+    let link = dir.join("video1");
+    std::os::unix::fs::symlink("/dev/null", &link).expect("symlink to char device");
+    assert!(devices::is_camera_device_node(&link));
+    assert!(!camera_path_exists(link.to_str().unwrap()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

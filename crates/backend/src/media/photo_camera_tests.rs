@@ -45,6 +45,20 @@ fn camera_choice_rejects_missing_device_without_opening_it() {
     assert_eq!(error.message(), "No camera was found.");
 }
 
+#[cfg(unix)]
+#[test]
+fn camera_choice_accepts_dev_char_device_and_rejects_regular_file() {
+    let dir = TestDir::new();
+    let regular = dir.path().join("video0");
+    std::fs::write(&regular, b"x").expect("regular file");
+    let regular_error = photo_source_for_choice(Some(regular.to_string_lossy().into_owned()))
+        .expect_err("regular file must not be treated as a camera device");
+    assert_eq!(regular_error.message(), "No camera was found.");
+    let source = photo_source_for_choice(Some("/dev/null".into()))
+        .expect("real character device under /dev must pass validation");
+    assert_eq!(source, PhotoSource::Camera("/dev/null".into()));
+}
+
 #[test]
 fn lavfi_camera_publishes_preview_and_saves_private_png() {
     let slot = LatestFrameSlot::new();

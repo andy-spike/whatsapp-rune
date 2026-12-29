@@ -21,19 +21,16 @@ pub(super) async fn start_outgoing_call_task(
     let jid = jid_of(chat.as_str())?;
     let is_group = jid::kind_of(chat.as_str()) == ChatKind::Group;
     let title = chat_title(core, chat);
-    let bridge = audio.open().map_err(|error| {
-        tracing::warn!(%error, "could not start call audio");
-        "Couldn't start call audio. Check your microphone and speakers.".to_owned()
-    })?;
+    let bridge = open_audio_async(audio).await?;
+    let mut media = MediaCleanupGuard::new(bridge);
     let (video_failures, video_failures_rx) =
         whatsapp_rust::async_channel::bounded::<VoipVideoError>(8);
-    let mut video_io: Option<Box<dyn VoipVideoIo>> = None;
     let mut video_state = VideoState::Off;
     let mut is_video_call = false;
     if matches!(kind, OutgoingCallKind::Video) {
         match open_call_video_async(core, &video, Some(video_failures.clone())).await {
             Ok(io) => {
-                video_io = Some(io);
+                media.set_video(io);
                 video_state = VideoState::On(PeerVideo::On);
                 is_video_call = true;
             }
@@ -47,10 +44,10 @@ pub(super) async fn start_outgoing_call_task(
             }
         }
     }
-    let source = bridge.source();
-    let sink = bridge.sink();
+    let source = media.bridge().source();
+    let sink = media.bridge().sink();
     let started_at = now();
-    let started = match (is_group, video_io.as_ref()) {
+    let started = match (is_group, media.video()) {
         (true, Some(io)) => {
             client
                 .voip()
@@ -88,10 +85,11 @@ pub(super) async fn start_outgoing_call_task(
     };
     match started {
         Ok(handle) => {
-            let (_, snapshot_title, participants) = snapshot_meta(core, &handle);
-            let camera_on = video_io.is_some() && matches!(video_state, VideoState::On(_));
+            let handle = guard_call_handle(handle);
+            let (_, snapshot_title, participants) = snapshot_meta(core, handle.get());
+            let camera_on = media.video().is_some() && matches!(video_state, VideoState::On(_));
             let state = ActiveCallState {
-                call_id: handle.call_id().to_owned(),
+                call_id: handle.get().call_id().to_owned(),
                 peer_chat: Some(chat.clone()),
                 title: snapshot_title.unwrap_or(title),
                 is_group,
@@ -102,20 +100,21 @@ pub(super) async fn start_outgoing_call_task(
                 speaker_muted: false,
                 participants,
                 hand_raised: false,
-                waiting_room: waiting_room_from_handle(core, &handle),
+                waiting_room: waiting_room_from_handle(core, handle.get()),
                 call_link_url: None,
                 video: video_state.to_domain(),
                 video_prompt: 0,
                 local_video_state: initial_local_video(camera_on).to_domain(),
                 remote_screen_share: None,
             };
+            let (bridge, video_io) = media.take();
             install_active(
                 core,
                 inner,
                 seq,
                 epoch,
                 state,
-                handle,
+                handle.take(),
                 bridge,
                 video_io,
                 video_state,
@@ -127,10 +126,7 @@ pub(super) async fn start_outgoing_call_task(
             Ok(())
         }
         Err(error) => {
-            if let Some(io) = video_io {
-                stop_io_async(Arc::from(io)).await;
-            }
-            bridge.stop();
+            media.stop().await;
             tracing::warn!(%error, "could not start call");
             Err("Couldn't start the call. Check your connection and try again.".to_owned())
         }
@@ -220,34 +216,36 @@ pub(super) async fn accept_call_task(
     if call_id.is_empty() {
         return Err("That call is no longer available".to_owned());
     }
-    let bridge = audio.open().map_err(|error| {
-        tracing::warn!(%error, "could not start call audio");
-        "Couldn't start call audio. Check your microphone and speakers.".to_owned()
-    })?;
+    let bridge = open_audio_async(audio).await?;
+    let mut media = MediaCleanupGuard::new(bridge);
     let (video_failures, video_failures_rx) =
         whatsapp_rust::async_channel::bounded::<VoipVideoError>(8);
     let (video_io, video_state) =
         open_accept_call_video(core, &video, &video_failures, is_video, is_group, with_video).await;
-    let source = bridge.source();
-    let sink = bridge.sink();
+    if let Some(io) = video_io {
+        media.set_video(io);
+    }
+    let source = media.bridge().source();
+    let sink = media.bridge().sink();
     let started_at = now();
     let started = {
         let voip = client.voip();
         let builder = voip.accept(&incoming).audio_opus(source, sink);
-        match video_io.as_ref() {
+        match media.video() {
             Some(io) => builder.video(io.source(), io.sink()).start().await,
             None => builder.start().await,
         }
     };
     match started {
         Ok(handle) => {
-            let (_, snapshot_title, participants) = snapshot_meta(core, &handle);
-            let camera_on = video_io.is_some() && matches!(video_state, VideoState::On(_));
+            let handle = guard_call_handle(handle);
+            let (_, snapshot_title, participants) = snapshot_meta(core, handle.get());
+            let camera_on = media.video().is_some() && matches!(video_state, VideoState::On(_));
             let state = ActiveCallState {
-                call_id: if handle.call_id().is_empty() {
+                call_id: if handle.get().call_id().is_empty() {
                     call_id
                 } else {
-                    handle.call_id().to_owned()
+                    handle.get().call_id().to_owned()
                 },
                 peer_chat,
                 title: snapshot_title.unwrap_or(title),
@@ -259,20 +257,21 @@ pub(super) async fn accept_call_task(
                 speaker_muted: false,
                 participants,
                 hand_raised: false,
-                waiting_room: waiting_room_from_handle(core, &handle),
+                waiting_room: waiting_room_from_handle(core, handle.get()),
                 call_link_url: None,
                 video: video_state.to_domain(),
                 video_prompt: 0,
                 local_video_state: initial_local_video(camera_on).to_domain(),
                 remote_screen_share: None,
             };
+            let (bridge, video_io) = media.take();
             install_active(
                 core,
                 inner,
                 seq,
                 epoch,
                 state,
-                handle,
+                handle.take(),
                 bridge,
                 video_io,
                 video_state,
@@ -284,10 +283,7 @@ pub(super) async fn accept_call_task(
             Ok(())
         }
         Err(error) => {
-            if let Some(io) = video_io {
-                stop_io_async(Arc::from(io)).await;
-            }
-            bridge.stop();
+            media.stop().await;
             tracing::warn!(%error, "could not answer call");
             Err("Couldn't answer the call.".to_owned())
         }
@@ -308,13 +304,10 @@ pub(super) async fn join_call_link_task(
     is_video: bool,
     waiting_room: bool,
 ) -> Result<(), String> {
-    let bridge = audio.open().map_err(|error| {
-        tracing::warn!(%error, "could not start call audio");
-        "Couldn't start call audio. Check your microphone and speakers.".to_owned()
-    })?;
+    let bridge = open_audio_async(audio).await?;
+    let mut media = MediaCleanupGuard::new(bridge);
     let (video_failures, video_failures_rx) =
         whatsapp_rust::async_channel::bounded::<VoipVideoError>(8);
-    let mut video_io: Option<Box<dyn VoipVideoIo>> = None;
     let mut video_state = VideoState::Off;
     let deferred_camera = waiting_room && is_video;
     if is_video {
@@ -325,41 +318,44 @@ pub(super) async fn join_call_link_task(
         };
         match opened {
             Ok(io) => {
-                video_io = Some(io);
+                media.set_video(io);
                 if !deferred_camera {
                     video_state = VideoState::On(PeerVideo::On);
                 }
             }
             Err(message) => {
-                bridge.stop();
+                media.stop().await;
                 return Err(format!("{message} Couldn't join this video call."));
             }
         }
     }
-    let source = bridge.source();
-    let sink = bridge.sink();
+    let source = media.bridge().source();
+    let sink = media.bridge().sink();
     let started_at = now();
-    let media = if is_video {
+    let media_kind = if is_video {
         CallLinkMedia::Video
     } else {
         CallLinkMedia::Audio
     };
     let started = {
         let voip = client.voip();
-        let builder = voip.call_link(&token, media).audio_opus(source, sink);
-        match video_io.as_ref() {
+        let builder = voip.call_link(&token, media_kind).audio_opus(source, sink);
+        match media.video() {
             Some(io) => builder.video(io.source(), io.sink()).start().await,
             None => builder.start().await,
         }
     };
     match started {
         Ok(handle) => {
+            let handle = guard_call_handle(handle);
             if deferred_camera
-                && let Some(io) = video_io.take()
+                && let Some(io) = media.take_video()
             {
                 let (io, result) =
                     restart_boxed_camera_async(io, core.settings().video_camera).await;
-                video_io = io;
+                if let Some(io) = io {
+                    media.set_video(io);
+                }
                 match result {
                     Ok(()) => video_state = VideoState::On(PeerVideo::On),
                     Err(message) => {
@@ -368,10 +364,10 @@ pub(super) async fn join_call_link_task(
                     }
                 }
             }
-            let (snapshot_chat, snapshot_title, participants) = snapshot_meta(core, &handle);
-            let camera_on = video_io.is_some() && matches!(video_state, VideoState::On(_));
+            let (snapshot_chat, snapshot_title, participants) = snapshot_meta(core, handle.get());
+            let camera_on = media.video().is_some() && matches!(video_state, VideoState::On(_));
             let state = ActiveCallState {
-                call_id: handle.call_id().to_owned(),
+                call_id: handle.get().call_id().to_owned(),
                 peer_chat: snapshot_chat,
                 title: snapshot_title.unwrap_or_else(|| "Call link".to_owned()),
                 is_group: true,
@@ -382,20 +378,21 @@ pub(super) async fn join_call_link_task(
                 speaker_muted: false,
                 participants,
                 hand_raised: false,
-                waiting_room: waiting_room_from_handle(core, &handle),
+                waiting_room: waiting_room_from_handle(core, handle.get()),
                 call_link_url: Some(link_url),
                 video: video_state.to_domain(),
                 video_prompt: 0,
                 local_video_state: initial_local_video(camera_on).to_domain(),
                 remote_screen_share: None,
             };
+            let (bridge, video_io) = media.take();
             install_active(
                 core,
                 inner,
                 seq,
                 epoch,
                 state,
-                handle,
+                handle.take(),
                 bridge,
                 video_io,
                 video_state,
@@ -407,10 +404,7 @@ pub(super) async fn join_call_link_task(
             Ok(())
         }
         Err(error) => {
-            if let Some(io) = video_io {
-                stop_io_async(Arc::from(io)).await;
-            }
-            bridge.stop();
+            media.stop().await;
             tracing::warn!(%error, "could not join call link");
             let ended_during_setup =
                 matches!(error, whatsapp_rust::client::CallError::CallEndedDuringSetup);
@@ -498,14 +492,9 @@ pub(super) fn install_active(
             }
         }
     };
-    if let Some((bridge, mut video_io)) = rejected {
-        if let Some(io) = video_io.take() {
-            io.stop();
-        }
-        bridge.stop();
-        tokio::spawn(async move {
-            let _ = pump_handle.terminate().await;
-        });
+    if let Some((bridge, video_io)) = rejected {
+        spawn_stop_optional_media(video_io, Some(bridge));
+        spawn_terminate_call(pump_handle);
         return;
     }
     core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
@@ -781,8 +770,7 @@ pub(super) fn finish_call(
         ..
     } = active;
     screen_cancel.cancel();
-    video.stop();
-    bridge.stop();
+    spawn_stop_media(video, bridge);
     core.emit(BackendEvent::ActiveCallUpdated(None));
     if let Some(message) = toast_message {
         toast(core, message, false);

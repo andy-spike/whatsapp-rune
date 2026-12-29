@@ -13,14 +13,31 @@ fn sysfs_name(file_name: &str) -> String {
         .unwrap_or_else(|| "Camera".to_owned())
 }
 
-pub fn scan_camera_nodes(dir: &Path) -> Vec<(PathBuf, u32)> {
+pub fn is_camera_device_node(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        fs::metadata(path)
+            .map(|meta| meta.file_type().is_char_device())
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.exists()
+    }
+}
+
+pub(crate) fn scan_camera_nodes_with(
+    dir: &Path,
+    is_device: impl Fn(&Path) -> bool,
+) -> Vec<(PathBuf, u32)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut nodes: Vec<(PathBuf, u32)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        if !is_device(&path) {
             continue;
         }
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -39,6 +56,10 @@ pub fn scan_camera_nodes(dir: &Path) -> Vec<(PathBuf, u32)> {
     }
     nodes.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
     nodes
+}
+
+pub fn scan_camera_nodes(dir: &Path) -> Vec<(PathBuf, u32)> {
+    scan_camera_nodes_with(dir, is_camera_device_node)
 }
 
 pub fn probe_capture(path: &Path) -> bool {
@@ -60,8 +81,12 @@ pub fn probe_capture(path: &Path) -> bool {
         .any(|line| line.contains("Raw :") || line.contains("Compressed:"))
 }
 
-pub fn list_cameras_in(dir: &Path, probe: impl Fn(&Path) -> bool) -> Vec<CallCamera> {
-    scan_camera_nodes(dir)
+pub(crate) fn list_cameras_in_with(
+    dir: &Path,
+    is_device: impl Fn(&Path) -> bool,
+    probe: impl Fn(&Path) -> bool,
+) -> Vec<CallCamera> {
+    scan_camera_nodes_with(dir, is_device)
         .into_iter()
         .filter(|(path, _)| probe(path))
         .map(|(path, _)| {
@@ -77,6 +102,10 @@ pub fn list_cameras_in(dir: &Path, probe: impl Fn(&Path) -> bool) -> Vec<CallCam
         .collect()
 }
 
+pub fn list_cameras_in(dir: &Path, probe: impl Fn(&Path) -> bool) -> Vec<CallCamera> {
+    list_cameras_in_with(dir, is_camera_device_node, probe)
+}
+
 pub fn list_cameras() -> Vec<CallCamera> {
     list_cameras_in(Path::new("/dev"), probe_capture)
 }
@@ -87,5 +116,5 @@ pub fn default_camera() -> Option<CallCamera> {
 
 pub fn camera_path_exists(path: &str) -> bool {
     let path = Path::new(path);
-    path.starts_with("/dev") && path.is_file()
+    path.starts_with("/dev") && is_camera_device_node(path)
 }

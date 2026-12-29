@@ -2,6 +2,165 @@ use super::*;
 
 use crate::domain::{CallOutcome, CallRecord};
 
+pub(super) struct DropAction<T, F: FnOnce(T)> {
+    inner: Option<(T, F)>,
+}
+
+impl<T, F: FnOnce(T)> DropAction<T, F> {
+    pub(super) fn new(value: T, on_drop: F) -> Self {
+        Self {
+            inner: Some((value, on_drop)),
+        }
+    }
+
+    pub(super) fn get(&self) -> &T {
+        &self.inner.as_ref().expect("guard value active").0
+    }
+
+    pub(super) fn take(mut self) -> T {
+        self.inner.take().expect("guard value active").0
+    }
+}
+
+impl<T, F: FnOnce(T)> Drop for DropAction<T, F> {
+    fn drop(&mut self) {
+        if let Some((value, on_drop)) = self.inner.take() {
+            on_drop(value);
+        }
+    }
+}
+
+pub(super) fn spawn_terminate_call(handle: CallHandle) {
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn(async move {
+            let _ = handle.terminate().await;
+        });
+    }
+}
+
+pub(super) type CallHandleGuard = DropAction<CallHandle, fn(CallHandle)>;
+
+pub(super) fn guard_call_handle(handle: CallHandle) -> CallHandleGuard {
+    DropAction::new(handle, spawn_terminate_call)
+}
+
+pub(super) async fn open_audio_async(
+    audio: Arc<dyn VoipAudioOpener>,
+) -> Result<Box<dyn VoipAudioIo>, String> {
+    let result = tokio::task::spawn_blocking(move || audio.open())
+        .await
+        .map_err(|_| "Couldn't start call audio. Check your microphone and speakers.".to_owned())?;
+    result.map_err(|error| {
+        tracing::warn!(%error, "could not start call audio");
+        "Couldn't start call audio. Check your microphone and speakers.".to_owned()
+    })
+}
+
+pub(super) fn stop_optional_media_inline(
+    video: Option<Box<dyn VoipVideoIo>>,
+    bridge: Option<Box<dyn VoipAudioIo>>,
+) {
+    if let Some(io) = video {
+        io.stop();
+    }
+    if let Some(bridge) = bridge {
+        bridge.stop();
+    }
+}
+
+pub(super) fn spawn_stop_optional_media(
+    video: Option<Box<dyn VoipVideoIo>>,
+    bridge: Option<Box<dyn VoipAudioIo>>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if video.is_none() && bridge.is_none() {
+        return None;
+    }
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        Some(rt.spawn_blocking(move || stop_optional_media_inline(video, bridge)))
+    } else {
+        stop_optional_media_inline(video, bridge);
+        None
+    }
+}
+
+pub(super) async fn stop_optional_media_async(
+    video: Option<Box<dyn VoipVideoIo>>,
+    bridge: Option<Box<dyn VoipAudioIo>>,
+) {
+    if video.is_none() && bridge.is_none() {
+        return;
+    }
+    let _ = tokio::task::spawn_blocking(move || stop_optional_media_inline(video, bridge)).await;
+}
+
+pub(super) fn spawn_stop_media(
+    video: ActiveVideo,
+    bridge: Box<dyn VoipAudioIo>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        Some(rt.spawn_blocking(move || {
+            video.stop();
+            bridge.stop();
+        }))
+    } else {
+        video.stop();
+        bridge.stop();
+        None
+    }
+}
+
+pub(super) struct MediaCleanupGuard {
+    bridge: Option<Box<dyn VoipAudioIo>>,
+    video: Option<Box<dyn VoipVideoIo>>,
+}
+
+impl MediaCleanupGuard {
+    pub(super) fn new(bridge: Box<dyn VoipAudioIo>) -> Self {
+        Self {
+            bridge: Some(bridge),
+            video: None,
+        }
+    }
+
+    pub(super) fn set_video(&mut self, video: Box<dyn VoipVideoIo>) {
+        self.video = Some(video);
+    }
+
+    pub(super) fn bridge(&self) -> &dyn VoipAudioIo {
+        self.bridge.as_deref().expect("media bridge active")
+    }
+
+    pub(super) fn video(&self) -> Option<&dyn VoipVideoIo> {
+        self.video.as_deref()
+    }
+
+    pub(super) fn take_video(&mut self) -> Option<Box<dyn VoipVideoIo>> {
+        self.video.take()
+    }
+
+    pub(super) fn take(mut self) -> (Box<dyn VoipAudioIo>, Option<Box<dyn VoipVideoIo>>) {
+        let bridge = self.bridge.take().expect("media bridge active");
+        let video = self.video.take();
+        (bridge, video)
+    }
+
+    pub(super) async fn stop(mut self) {
+        let bridge = self.bridge.take();
+        let video = self.video.take();
+        stop_optional_media_async(video, bridge).await;
+    }
+}
+
+impl Drop for MediaCleanupGuard {
+    fn drop(&mut self) {
+        let bridge = self.bridge.take();
+        let video = self.video.take();
+        if bridge.is_some() || video.is_some() {
+            spawn_stop_optional_media(video, bridge);
+        }
+    }
+}
+
 pub(super) fn spawn_starting_call(
     core: Arc<Core>,
     inner: Arc<Mutex<VoipInner>>,

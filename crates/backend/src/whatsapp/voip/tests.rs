@@ -632,3 +632,164 @@ async fn restart_boxed_camera_async_runs_off_runtime_thread() {
     let err_worker_thread = err_thread.lock().unwrap().expect("restart ran");
     assert_ne!(err_worker_thread, caller_thread);
 }
+
+struct RecordingAudioIo {
+    source: crate::media::VoipAudioSource,
+    sink: crate::media::VoipAudioSink,
+    _keep: (
+        whatsapp_rust::async_channel::Sender<Vec<i16>>,
+        whatsapp_rust::async_channel::Receiver<Vec<i16>>,
+    ),
+    stop_thread: Arc<Mutex<Option<std::thread::ThreadId>>>,
+}
+
+impl RecordingAudioIo {
+    fn new(stop_thread: Arc<Mutex<Option<std::thread::ThreadId>>>) -> Self {
+        let (src_tx, src_rx) = whatsapp_rust::async_channel::bounded(1);
+        let (sink_tx, sink_rx) = whatsapp_rust::async_channel::bounded(1);
+        Self {
+            source: crate::media::VoipAudioSource::new(src_rx),
+            sink: crate::media::VoipAudioSink::new(sink_tx),
+            _keep: (src_tx, sink_rx),
+            stop_thread,
+        }
+    }
+}
+
+impl VoipAudioIo for RecordingAudioIo {
+    fn source(&self) -> crate::media::VoipAudioSource { self.source.clone() }
+    fn sink(&self) -> crate::media::VoipAudioSink { self.sink.clone() }
+    fn set_mic_muted(&self, _muted: bool) {}
+    fn mic_muted(&self) -> bool { false }
+    fn set_speaker_muted(&self, _muted: bool) {}
+    fn speaker_muted(&self) -> bool { false }
+    fn stop(&self) { *self.stop_thread.lock().unwrap() = Some(std::thread::current().id()); }
+}
+
+struct RecordingAudioOpener {
+    open_thread: Arc<Mutex<Option<std::thread::ThreadId>>>,
+    stop_thread: Arc<Mutex<Option<std::thread::ThreadId>>>,
+    fail: bool,
+}
+
+impl VoipAudioOpener for RecordingAudioOpener {
+    fn open(&self) -> std::result::Result<Box<dyn VoipAudioIo>, crate::media::VoipAudioError> {
+        *self.open_thread.lock().unwrap() = Some(std::thread::current().id());
+        if self.fail {
+            return Err(crate::media::VoipAudioError::new("no device"));
+        }
+        Ok(Box::new(RecordingAudioIo::new(self.stop_thread.clone())))
+    }
+}
+
+struct StopTrackingVideoIo(RecordingVideoIo, Arc<Mutex<Option<std::thread::ThreadId>>>);
+
+impl VoipVideoIo for StopTrackingVideoIo {
+    fn source(&self) -> crate::media::VoipVideoSource { self.0.source() }
+    fn sink(&self) -> crate::media::VoipVideoSink { self.0.sink() }
+    fn restart_camera(&self, camera: Option<String>) -> std::result::Result<(), VoipVideoError> {
+        self.0.restart_camera(camera)
+    }
+    fn stop_camera(&self) {}
+    fn stop(&self) { *self.1.lock().unwrap() = Some(std::thread::current().id()); }
+    fn set_keyframe_requester(&self, requester: Arc<dyn Fn() + Send + Sync>) {
+        self.0.set_keyframe_requester(requester);
+    }
+}
+
+fn stop_tracking_video_io(
+    stop_thread: Arc<Mutex<Option<std::thread::ThreadId>>>,
+) -> Box<dyn VoipVideoIo> {
+    Box::new(StopTrackingVideoIo(
+        RecordingVideoIo::new(Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)), None),
+        stop_thread,
+    ))
+}
+
+#[tokio::test]
+async fn open_audio_async_runs_off_runtime_thread() {
+    let caller_thread = std::thread::current().id();
+    let open_thread = Arc::new(Mutex::new(None));
+    let stop_thread = Arc::new(Mutex::new(None));
+    let opener: Arc<dyn VoipAudioOpener> = Arc::new(RecordingAudioOpener {
+        open_thread: open_thread.clone(),
+        stop_thread: stop_thread.clone(),
+        fail: false,
+    });
+    let bridge = open_audio_async(opener).await.expect("audio opens");
+    assert_ne!(open_thread.lock().unwrap().expect("opened"), caller_thread);
+    bridge.stop();
+    let fail_thread = Arc::new(Mutex::new(None));
+    let failing: Arc<dyn VoipAudioOpener> = Arc::new(RecordingAudioOpener {
+        open_thread: fail_thread.clone(),
+        stop_thread,
+        fail: true,
+    });
+    let err = open_audio_async(failing).await.err().expect("audio error");
+    assert_eq!(err, "Couldn't start call audio. Check your microphone and speakers.");
+    assert_ne!(fail_thread.lock().unwrap().expect("attempted"), caller_thread);
+}
+
+#[tokio::test]
+async fn spawn_stop_media_and_cleanup_guard_stop_off_runtime_thread() {
+    let caller_thread = std::thread::current().id();
+    let audio_thread = Arc::new(Mutex::new(None));
+    let video_thread = Arc::new(Mutex::new(None));
+    let (failures, _rx) = whatsapp_rust::async_channel::bounded(1);
+    let video = ActiveVideo::new(
+        VideoState::Off,
+        Some(stop_tracking_video_io(video_thread.clone())),
+        failures,
+    );
+    let bridge: Box<dyn VoipAudioIo> = Box::new(RecordingAudioIo::new(audio_thread.clone()));
+    spawn_stop_media(video, bridge)
+        .expect("spawned on tokio runtime")
+        .await
+        .expect("blocking stop completes");
+    assert_ne!(audio_thread.lock().unwrap().expect("audio stopped"), caller_thread);
+    assert_ne!(video_thread.lock().unwrap().expect("video stopped"), caller_thread);
+
+    let guard_audio = Arc::new(Mutex::new(None));
+    let guard_video = Arc::new(Mutex::new(None));
+    {
+        let mut guard = MediaCleanupGuard::new(Box::new(RecordingAudioIo::new(guard_audio.clone())));
+        guard.set_video(stop_tracking_video_io(guard_video.clone()));
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while (guard_audio.lock().unwrap().is_none() || guard_video.lock().unwrap().is_none())
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_ne!(guard_audio.lock().unwrap().expect("guard audio stopped"), caller_thread);
+    assert_ne!(guard_video.lock().unwrap().expect("guard video stopped"), caller_thread);
+
+    let taken_audio = Arc::new(Mutex::new(None));
+    let taken_video = Arc::new(Mutex::new(None));
+    let (bridge, video) = {
+        let mut guard = MediaCleanupGuard::new(Box::new(RecordingAudioIo::new(taken_audio.clone())));
+        guard.set_video(stop_tracking_video_io(taken_video.clone()));
+        guard.take()
+    };
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(taken_audio.lock().unwrap().is_none());
+    assert!(taken_video.lock().unwrap().is_none());
+    drop((bridge, video));
+}
+
+#[test]
+fn drop_action_runs_on_cancel_and_disarms_on_take() {
+    let dropped = Arc::new(Mutex::new(Vec::new()));
+    {
+        let log = dropped.clone();
+        let guard = DropAction::new(1u32, move |value| log.lock().unwrap().push(value));
+        assert_eq!(*guard.get(), 1);
+    }
+    assert_eq!(*dropped.lock().unwrap(), vec![1]);
+    {
+        let log = dropped.clone();
+        let guard = DropAction::new(2u32, move |value| log.lock().unwrap().push(value));
+        assert_eq!(guard.take(), 2);
+    }
+    assert_eq!(*dropped.lock().unwrap(), vec![1]);
+}

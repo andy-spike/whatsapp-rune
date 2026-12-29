@@ -31,10 +31,18 @@ pub fn remove_message(core: &Core, chat: &ChatId, id: &MessageId) {
             if let Some(remaining) =
                 core.checked(core.store.count_unread_incoming_after(chat, 0))
             {
-                summary.unread_count = summary.unread_count.min(remaining);
+                let marked = core
+                    .checked(core.store.is_marked_unread(chat))
+                    .unwrap_or(false);
+                summary.unread_count = if marked {
+                    summary.unread_count.min(remaining).max(1)
+                } else {
+                    summary.unread_count.min(remaining)
+                };
             }
             true
         });
+        actions::retry_pending_file_deletes(core);
     }
 }
 
@@ -60,6 +68,7 @@ pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_s
         if deleted {
             core.emit(BackendEvent::ChatRemoved(chat.clone()));
         }
+        actions::retry_pending_file_deletes(core);
         return;
     }
     if let Some(newest) = remaining_page.last() {
@@ -88,6 +97,7 @@ pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_s
     if saved {
         core.emit_chat(summary);
     }
+    actions::retry_pending_file_deletes(core);
     let mut messages = remaining_page;
     let has_more = messages.len() > 50;
     if has_more {
@@ -187,6 +197,166 @@ pub fn group_update(core: &Core, update: &GroupUpdate) -> Option<Signal> {
         core.emit(BackendEvent::GroupInfoLoaded(group));
     }
     None
+}
+
+fn write_private_atomic(dir: &Path, dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(dir)?;
+    let name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+    let temp = dir.join(format!("{name}.{}.{seq}.part", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temp)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| std::fs::rename(&temp, dest));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+pub fn status_message(core: &Core, inbound: &InboundMessage) {
+    let info = &inbound.info;
+    let source = &info.source;
+    let (ts, _, _) = resolve_inbound_timestamp(inbound);
+    let ts = if ts > 0 { ts } else { now() };
+    if let Some(alt) = &source.sender_alt {
+        core.learn(&source.sender, alt);
+    }
+    let from_me = source.is_from_me;
+    let author = core.canonical(&source.sender, source.sender_alt.as_ref());
+    match convert::classify(&inbound.message) {
+        Content::Revoke { target } => {
+            if core.checked(core.store.delete_status_for_author(
+                &MessageId::new(target),
+                &UserId::new(author.as_str()),
+                from_me,
+            )) == Some(true)
+            {
+                super::actions::load_statuses(core);
+            }
+            return;
+        }
+        Content::Reaction { target, emoji } => {
+            if from_me {
+                return;
+            }
+            core.update_contact(&author, None, Some(info.push_name.as_str()));
+            let status_id = MessageId::new(target);
+            let viewer = UserId::new(author);
+            if core.checked(core.store.set_status_reaction(&status_id, &viewer, &emoji, ts))
+                == Some(true)
+            {
+                super::actions::emit_status_viewers(core, &status_id);
+            }
+            return;
+        }
+        _ => {}
+    }
+    let Some(mut content) = convert::status_content(&inbound.message) else {
+        return;
+    };
+    let author_name = sender_name(core, &author, from_me, info.push_name.as_str());
+    let id = MessageId::new(info.id.as_str());
+    if let Some(thumbnail) = convert::thumbnail(&inbound.message) {
+        let path = core
+            .status_media_path(&id, "jpg")
+            .with_extension("thumb.jpg");
+        if write_private_atomic(&core.media_dir, &path, thumbnail).is_ok()
+            && let Some(media) = content.media_mut()
+        {
+            media.thumbnail_path = Some(path);
+        }
+    }
+    let raw_bytes = inbound.message.get_base_message().encode_to_vec();
+    let item = StatusItem {
+        id,
+        author: UserId::new(author),
+        author_name,
+        wire_author: Some(source.sender.to_non_ad_string()),
+        outgoing: from_me,
+        timestamp: ts,
+        content,
+        viewed: from_me,
+        raw_proto: None,
+        audience: None,
+    };
+    if core
+        .checked(core.store.upsert_status(&item, Some(&raw_bytes)))
+        .is_some()
+    {
+        super::actions::load_statuses(core);
+    }
+}
+
+pub fn live_location_update(
+    core: &Core,
+    chat: &ChatId,
+    id: &MessageId,
+    author: &Author,
+    latitude: f64,
+    longitude: f64,
+    ts: i64,
+) {
+    let (chat, updated) = {
+        let _guard = super::core::lock(&core.writes);
+        let chat = core.resolve_merged(chat);
+        let Some(existing) = core.get_message(&chat, id) else { return };
+        if !author.wrote(core, &existing) {
+            return;
+        }
+        let mut kind = existing.kind;
+        let MessageKind::Location {
+            live: true,
+            latitude: lat,
+            longitude: lng,
+            live_ended,
+            live_updated_at,
+            ..
+        } = &mut kind
+        else {
+            return;
+        };
+        *lat = latitude;
+        *lng = longitude;
+        *live_ended = false;
+        *live_updated_at = Some(ts);
+        let updated = core.checked(core.store.update_message_kind(&chat, id, &kind)) == Some(true);
+        (chat, updated)
+    };
+    if updated {
+        core.emit_message(&chat, id);
+    }
+}
+
+pub fn live_location_ended(core: &Core, chat: &ChatId, id: &MessageId, author: &Author) {
+    let (chat, updated) = {
+        let _guard = super::core::lock(&core.writes);
+        let chat = core.resolve_merged(chat);
+        let Some(existing) = core.get_message(&chat, id) else { return };
+        if !author.wrote(core, &existing) {
+            return;
+        }
+        let mut kind = existing.kind;
+        let MessageKind::Location { live: true, live_ended, .. } = &mut kind else {
+            return;
+        };
+        *live_ended = true;
+        let updated = core.checked(core.store.update_message_kind(&chat, id, &kind)) == Some(true);
+        (chat, updated)
+    };
+    if updated {
+        core.emit_message(&chat, id);
+    }
 }
 
 #[cfg(test)]

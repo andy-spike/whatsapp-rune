@@ -20,60 +20,85 @@ pub fn stage_pending_mutation(
     }));
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReplayOutcome {
+    Applied,
+    Deferred,
+}
+
 pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
     let chat = core.resolve_merged(chat);
     let chat = &chat;
+    let Some(existing) = core.get_message(chat, target) else {
+        return;
+    };
+    if existing.kind == MessageKind::Unavailable {
+        return;
+    }
     let Some(mutations) = core.checked(core.store.list_pending_mutations(chat, target)) else {
         return;
     };
     let mut succeeded_seqs = Vec::new();
     for (seq, mutation) in mutations {
+        let Some(current) = core.get_message(chat, target) else {
+            break;
+        };
+        if current.kind == MessageKind::Unavailable {
+            break;
+        }
         let author = Author {
             id: core.canonical_str(mutation.author_id.as_str()),
             from_me: mutation.from_me,
         };
-        let (_, had_failure) = core.scope_storage_failures(|| match mutation.kind {
+        let (outcome, had_failure) = core.scope_storage_failures(|| match mutation.kind {
             PendingMutationKind::Edit { body } => {
-                edit(core, chat, target, &author, &body, mutation.timestamp);
+                edit_inner(core, chat, target, &author, &body, mutation.timestamp, false)
             }
             PendingMutationKind::Revoke { admin } => {
-                revoke(core, chat, target, &author, admin, mutation.timestamp);
+                revoke_inner(core, chat, target, &author, admin, mutation.timestamp, false)
             }
             PendingMutationKind::React { emoji } => {
-                react(core, chat, target, &author, emoji, mutation.timestamp, false);
+                react_inner(
+                    core,
+                    chat,
+                    target,
+                    &author,
+                    emoji,
+                    mutation.timestamp,
+                    false,
+                    false,
+                )
             }
             PendingMutationKind::PollVote {
                 enc_payload,
                 enc_iv,
                 voter_wire,
-            } => {
-                poll_vote(
-                    core,
-                    chat,
-                    target,
-                    &author,
-                    &voter_wire,
-                    &enc_payload,
-                    &enc_iv,
-                    mutation.timestamp,
-                );
-            }
+            } => poll_vote_inner(
+                core,
+                chat,
+                target,
+                &author,
+                &voter_wire,
+                &enc_payload,
+                &enc_iv,
+                mutation.timestamp,
+                false,
+            ),
             PendingMutationKind::EventResponse {
                 enc_payload,
                 enc_iv,
                 responder_wire,
-            } => {
-                event_response(
-                    core,
-                    chat,
-                    target,
-                    &author,
-                    &responder_wire,
-                    &enc_payload,
-                    &enc_iv,
-                    mutation.timestamp,
-                );
-            }
+            } => event_response_inner(
+                core,
+                chat,
+                target,
+                &author,
+                &responder_wire,
+                &enc_payload,
+                &enc_iv,
+                mutation.timestamp,
+                false,
+            ),
             PendingMutationKind::Receipt { receipt, played } => {
                 let _ = apply_peer_receipt(
                     core,
@@ -85,15 +110,21 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
                     mutation.timestamp,
                     chat.as_str().ends_with("@g.us"),
                 );
+                ReplayOutcome::Applied
             }
-            PendingMutationKind::ReadSelf => replay_read_self(core, chat, target),
+            PendingMutationKind::ReadSelf => {
+                replay_read_self(core, chat, target);
+                ReplayOutcome::Applied
+            }
             PendingMutationKind::Star { starred } => {
                 if core.checked(core.store.set_starred(chat, target, starred)) == Some(true) {
                     core.emit_message(chat, target);
                 }
+                ReplayOutcome::Applied
             }
             PendingMutationKind::DeleteForMe => {
                 remove_message(core, chat, target);
+                ReplayOutcome::Applied
             }
             PendingMutationKind::MessageLabel { label_id, labeled } => {
                 if core.checked(core.store.set_message_label(chat, target, &label_id, labeled))
@@ -101,9 +132,10 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
                 {
                     core.emit_message(chat, target);
                 }
+                ReplayOutcome::Applied
             }
         });
-        if !had_failure {
+        if !had_failure && outcome == ReplayOutcome::Applied {
             succeeded_seqs.push(seq);
         }
     }
@@ -140,36 +172,52 @@ fn replay_read_self(core: &Core, chat: &ChatId, target: &MessageId) {
 }
 
 pub fn edit(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, body: &str, ts: i64) {
+    let _ = edit_inner(core, chat, target, author, body, ts, true);
+}
+
+fn edit_inner(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    body: &str,
+    ts: i64,
+    allow_restage: bool,
+) -> ReplayOutcome {
     let chat = core.resolve_merged(chat);
     let chat = &chat;
     let Some(original) = core.get_message(chat, target) else {
-        stage_pending_mutation(
-            core,
-            chat,
-            target,
-            author,
-            ts,
-            PendingMutationKind::Edit {
-                body: body.to_owned(),
-            },
-        );
-        return;
+        if allow_restage {
+            stage_pending_mutation(
+                core,
+                chat,
+                target,
+                author,
+                ts,
+                PendingMutationKind::Edit {
+                    body: body.to_owned(),
+                },
+            );
+        }
+        return ReplayOutcome::Deferred;
     };
     if original.kind == MessageKind::Unavailable {
-        stage_pending_mutation(
-            core,
-            chat,
-            target,
-            author,
-            ts,
-            PendingMutationKind::Edit {
-                body: body.to_owned(),
-            },
-        );
-        return;
+        if allow_restage {
+            stage_pending_mutation(
+                core,
+                chat,
+                target,
+                author,
+                ts,
+                PendingMutationKind::Edit {
+                    body: body.to_owned(),
+                },
+            );
+        }
+        return ReplayOutcome::Deferred;
     }
     if original.deleted || !author.wrote(core, &original) {
-        return;
+        return ReplayOutcome::Applied;
     }
     if core.checked(core.store.update_body_at(chat, target, body, ts)) == Some(true) {
         let updated_raw = match &original.kind {
@@ -197,6 +245,7 @@ pub fn edit(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, bod
         }
         core.emit_message_and_preview(chat, target);
     }
+    ReplayOutcome::Applied
 }
 
 pub fn event_edit(
@@ -263,21 +312,38 @@ pub fn revoke(
     admin: bool,
     ts: i64,
 ) {
+    let _ = revoke_inner(core, chat, target, author, admin, ts, true);
+}
+
+fn revoke_inner(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    admin: bool,
+    ts: i64,
+    allow_restage: bool,
+) -> ReplayOutcome {
     let chat = core.resolve_merged(chat);
     let chat = &chat;
     let Some(original) = core.get_message(chat, target) else {
-        stage_pending_mutation(
-            core,
-            chat,
-            target,
-            author,
-            ts,
-            PendingMutationKind::Revoke { admin },
-        );
-        return;
+        if allow_restage {
+            stage_pending_mutation(
+                core,
+                chat,
+                target,
+                author,
+                ts,
+                PendingMutationKind::Revoke { admin },
+            );
+        }
+        return ReplayOutcome::Deferred;
     };
+    if !allow_restage && original.kind == MessageKind::Unavailable {
+        return ReplayOutcome::Deferred;
+    }
     if !admin && !author.wrote(core, &original) {
-        return;
+        return ReplayOutcome::Applied;
     }
     if core.checked(core.store.mark_deleted(chat, target)) == Some(true) {
         let scrubbed = core.checked(core.store.scrub_deleted_message(chat, target)) == Some(true);
@@ -319,6 +385,7 @@ pub fn revoke(
             actions::retry_pending_file_deletes(core);
         }
     }
+    ReplayOutcome::Applied
 }
 
 pub fn keep_changed(core: &Core, chat: &ChatId, target: &MessageId, keep: bool) {
@@ -339,19 +406,38 @@ pub fn react(
     ts: i64,
     live: bool,
 ) {
+    let _ = react_inner(core, chat, target, author, emoji, ts, live, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn react_inner(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    emoji: String,
+    ts: i64,
+    live: bool,
+    allow_restage: bool,
+) -> ReplayOutcome {
     let chat = core.resolve_merged(chat);
     let chat = &chat;
     let Some(original) = core.get_message(chat, target) else {
-        stage_pending_mutation(
-            core,
-            chat,
-            target,
-            author,
-            ts,
-            PendingMutationKind::React { emoji },
-        );
-        return;
+        if allow_restage {
+            stage_pending_mutation(
+                core,
+                chat,
+                target,
+                author,
+                ts,
+                PendingMutationKind::React { emoji },
+            );
+        }
+        return ReplayOutcome::Deferred;
     };
+    if !allow_restage && original.kind == MessageKind::Unavailable {
+        return ReplayOutcome::Deferred;
+    }
     let reactor_name = sender_name(core, &author.id, author.from_me, "");
     let reaction = Reaction {
         emoji: emoji.clone(),
@@ -376,6 +462,7 @@ pub fn react(
             }
         }
     }
+    ReplayOutcome::Applied
 }
 
 pub fn push_unique(list: &mut Vec<String>, value: &str) {

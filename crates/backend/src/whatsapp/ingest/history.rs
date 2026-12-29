@@ -171,6 +171,7 @@ fn history_conversation_for_sync_at(
         media_sha256,
         changes,
         scheduled_changed,
+        any_ephemeral,
     ) = {
         let _guard = super::core::lock(&core.writes);
         if core.is_fenced(epoch) {
@@ -192,6 +193,7 @@ fn history_conversation_for_sync_at(
             existing_reactions,
             secrets,
             scheduled_changed,
+            any_ephemeral,
         } = prepare_history_entries(
             core,
             &chat,
@@ -203,7 +205,11 @@ fn history_conversation_for_sync_at(
             conversation_timestamp,
         )?;
         let added = new_items.len();
-        let new_ids: Vec<MessageId> = new_items.iter().map(|m| m.id.clone()).collect();
+        let new_ids: Vec<MessageId> = new_items
+            .iter()
+            .filter(|m| m.kind != MessageKind::Unavailable)
+            .map(|m| m.id.clone())
+            .collect();
         for msg in &mut new_items {
             msg.chat_id = chat.clone();
         }
@@ -249,10 +255,14 @@ fn history_conversation_for_sync_at(
             media_sha256,
             changes,
             scheduled_changed,
+            any_ephemeral,
         )
     };
     if core.is_fenced(epoch) {
         return None;
+    }
+    if any_ephemeral {
+        core.wake_expiry();
     }
     if let Some(summary) = summary {
         core.emit_chat(summary);
@@ -329,6 +339,7 @@ pub struct PreparedHistory {
     pub existing_reactions: Vec<(MessageId, Reaction, i64)>,
     pub secrets: Vec<(MessageId, Vec<u8>)>,
     pub scheduled_changed: bool,
+    pub any_ephemeral: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -706,28 +717,9 @@ pub fn prepare_history_entries(
     let mark_unread_delivered = is_initial_bootstrap
         || existing_chat.is_none_or(|chat| conversation_timestamp >= chat.last_message_ts);
     if unread_count > 0 && mark_unread_delivered {
-        let existing_unread = entries
-            .iter()
-            .filter_map(|(_, entry)| {
-                entry
-                    .key
-                    .as_option()
-                    .and_then(|key| key.id.as_deref())
-                    .filter(|id| !id.is_empty())
-            })
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .filter(|id| {
-                existing_map
-                    .get(&MessageId::new(*id))
-                    .is_some_and(|existing| {
-                        existing.kind != MessageKind::Unavailable
-                            && !existing.outgoing
-                            && !existing.deleted
-                            && existing.receipt != ReceiptState::Read
-                    })
-            })
-            .count();
+        let existing_unread = core
+            .checked(core.store.count_unread_incoming_after(chat, 0))
+            .unwrap_or(0) as usize;
         let to_mark = unread_count.saturating_sub(existing_unread);
         for item in new
             .iter_mut()
@@ -738,6 +730,12 @@ pub fn prepare_history_entries(
             item.receipt = ReceiptState::Delivered;
         }
     }
+    let any_ephemeral = new.iter().any(|m| m.ephemeral_expiration > 0)
+        || existing_updates.iter().any(|u| {
+            existing_map
+                .get(&u.id)
+                .is_some_and(|m| m.ephemeral_expiration > 0)
+        });
 
     Some(PreparedHistory {
         new,
@@ -749,5 +747,6 @@ pub fn prepare_history_entries(
         existing_reactions,
         secrets,
         scheduled_changed,
+        any_ephemeral,
     })
 }

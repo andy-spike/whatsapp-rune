@@ -29,8 +29,12 @@ pub fn announce_new(
 }
 
 pub fn persist_batch(core: &Core, batch: &[InboundMessage]) {
+    let epoch = core.wipe_epoch();
     for inbound in batch {
-        let _ = message_with_mode(core, inbound, IngestMode::PersistForCommit);
+        if core.is_fenced(epoch) {
+            break;
+        }
+        let _ = message_with_mode_at(core, inbound, IngestMode::PersistForCommit, epoch);
     }
 }
 
@@ -186,8 +190,7 @@ pub fn undecryptable(core: &Core, event: &UndecryptableMessage) {
     let from_me = author.from_me;
     if let Some((saved, _)) =
         core.insert_message_with_chat(placeholder, None, false, |summary, saved| {
-            let already_read = watermarked
-                || (summary.last_message_outgoing && ts > 0 && ts <= summary.last_message_ts);
+            let already_read = watermarked;
             if !from_me && already_read {
                 saved.receipt = ReceiptState::Read;
             }
@@ -206,7 +209,7 @@ pub fn undecryptable(core: &Core, event: &UndecryptableMessage) {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn scheduled_envelope(
+pub(super) fn scheduled_envelope(
     core: &Core,
     inbound: &InboundMessage,
     chat: &ChatId,
@@ -215,8 +218,12 @@ pub fn scheduled_envelope(
     ts: i64,
     reveal_key_id: String,
     mode: IngestMode,
+    epoch: u64,
 ) -> Option<Signal> {
     use whatsapp_rust::wacore::scheduled::{ScheduledMessage, ScheduledRevealKey};
+    if core.is_fenced(epoch) {
+        return None;
+    }
     let chat = core.resolve_merged(chat);
     let maybe_reveal = core.checked(core.store.get_pending_scheduled_reveal(&reveal_key_id))?;
     if let Some(reveal) = maybe_reveal {
@@ -234,9 +241,19 @@ pub fn scheduled_envelope(
         };
         let open_ts = reveal.scheduled_at.filter(|&s| s > 0).unwrap_or(ts);
         let (signal, had_failure) = core.scope_storage_failures(|| {
-            ingest_opened_scheduled(core, inbound, &chat, id, author, opened, open_ts, mode)
+            ingest_opened_scheduled(
+                core,
+                inbound,
+                &chat,
+                id,
+                author,
+                opened,
+                open_ts,
+                mode,
+                epoch,
+            )
         });
-        if !had_failure {
+        if !had_failure && !core.is_fenced(epoch) {
             let _ = core.checked(core.store.delete_pending_scheduled_reveal(&reveal_key_id));
         }
         return signal;
@@ -340,6 +357,7 @@ pub fn scheduled_revealed(
         id: core.canonical_str(env.sender_id.as_str()),
         from_me: env.outgoing,
     };
+    let epoch = core.wipe_epoch();
     let (signal, had_failure) = core.scope_storage_failures(|| {
         ingest_opened_scheduled(
             core,
@@ -350,9 +368,10 @@ pub fn scheduled_revealed(
             (*inbound.message).clone(),
             ts,
             IngestMode::Live,
+            epoch,
         )
     });
-    if !had_failure {
+    if !had_failure && !core.is_fenced(epoch) {
         let _ = core.checked(core.store.delete_incoming_scheduled_envelope(reveal_key_id));
     }
     signal
@@ -368,8 +387,12 @@ fn ingest_opened_scheduled(
     opened: wa::Message,
     ts: i64,
     mode: IngestMode,
+    epoch: u64,
 ) -> Option<Signal> {
     use std::sync::Arc;
+    if core.is_fenced(epoch) {
+        return None;
+    }
     let mut info = (*inbound.info).clone();
     if ts > 0 {
         info.timestamp = whatsapp_rust::time::from_secs_or_now(ts);
@@ -380,7 +403,7 @@ fn ingest_opened_scheduled(
         .maybe_ephemeral_expiration(inbound.ephemeral_expiration)
         .build();
     if let Some(secret) = convert::message_secret(&opened_inbound.message) {
-        let _ = core.checked(core.store.set_message_secret(chat, &id, &secret));
+        save_message_secret_if_allowed(core, chat, &id, author, &secret);
     }
     match convert::classify(&opened_inbound.message) {
         Content::Message { kind, view_once } => ingest_new_message(
@@ -395,6 +418,7 @@ fn ingest_opened_scheduled(
             false,
             false,
             mode,
+            epoch,
         ),
         _ => None,
     }

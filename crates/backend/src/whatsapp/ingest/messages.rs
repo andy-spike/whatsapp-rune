@@ -171,8 +171,29 @@ pub fn resolve_inbound_timestamp(inbound: &InboundMessage) -> (i64, bool, bool) 
     (ts, recovered, recent_recovered)
 }
 
+pub(super) fn save_message_secret_if_allowed(
+    core: &Core,
+    chat: &ChatId,
+    id: &MessageId,
+    author: &Author,
+    secret: &[u8],
+) {
+    let _guard = super::core::lock(&core.writes);
+    let chat = core.resolve_merged(chat);
+    let allow = match core.checked(core.store.get_message(&chat, id)) {
+        Some(None) => true,
+        Some(Some(existing)) => {
+            existing.kind == MessageKind::Unavailable || author.wrote(core, &existing)
+        }
+        None => false,
+    };
+    if allow {
+        let _ = core.checked(core.store.set_message_secret(&chat, id, secret));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn ingest_new_message(
+pub(super) fn ingest_new_message(
     core: &Core,
     inbound: &InboundMessage,
     chat: &ChatId,
@@ -184,7 +205,11 @@ pub fn ingest_new_message(
     recovered: bool,
     recent_recovered: bool,
     mode: IngestMode,
+    epoch: u64,
 ) -> Option<Signal> {
+    if core.is_fenced(epoch) {
+        return None;
+    }
     let info = &inbound.info;
     let source = &info.source;
     let group = source.chat.is_group();
@@ -210,31 +235,48 @@ pub fn ingest_new_message(
             },
         ) = (&existing.kind, &kind)
         {
-            let mut updated = existing.kind.clone();
-            if let MessageKind::Location {
-                latitude: lat,
-                longitude: lng,
-                name: existing_name,
-                address: existing_address,
-                live_ended,
-                live_updated_at,
-                ..
-            } = &mut updated
-            {
-                *lat = *latitude;
-                *lng = *longitude;
-                if name.is_some() {
-                    *existing_name = name.clone();
+            let (updated_chat, updated_ok) = {
+                let _guard = super::core::lock(&core.writes);
+                if core.is_fenced(epoch) {
+                    return None;
                 }
-                if address.is_some() {
-                    *existing_address = address.clone();
+                let chat = core.resolve_merged(&chat);
+                let Some(Some(latest)) = core.checked(core.store.get_message(&chat, &id)) else {
+                    return None;
+                };
+                if latest.kind == MessageKind::Unavailable || !author.wrote(core, &latest) {
+                    return None;
                 }
-                *live_ended = false;
-                *live_updated_at = Some(ts);
-                if core.checked(core.store.update_message_kind(&chat, &id, &updated)) == Some(true)
+                let mut updated = latest.kind;
+                let ok = if let MessageKind::Location {
+                    latitude: lat,
+                    longitude: lng,
+                    name: existing_name,
+                    address: existing_address,
+                    live: true,
+                    live_ended,
+                    live_updated_at,
+                    ..
+                } = &mut updated
                 {
-                    core.emit_message(&chat, &id);
-                }
+                    *lat = *latitude;
+                    *lng = *longitude;
+                    if name.is_some() {
+                        *existing_name = name.clone();
+                    }
+                    if address.is_some() {
+                        *existing_address = address.clone();
+                    }
+                    *live_ended = false;
+                    *live_updated_at = Some(ts);
+                    core.checked(core.store.update_message_kind(&chat, &id, &updated)) == Some(true)
+                } else {
+                    false
+                };
+                (chat, ok)
+            };
+            if updated_ok {
+                core.emit_message(&updated_chat, &id);
             }
         } else {
             let correction_in_range = existing.timestamp <= 0
@@ -244,13 +286,18 @@ pub fn ingest_new_message(
                 && ts > 0
                 && existing.timestamp != ts
                 && correction_in_range
+                && !core.is_fenced(epoch)
                 && core.checked(core.store.set_message_timestamp(&chat, &id, ts)) == Some(true)
             {
                 core.emit_message_and_preview(&chat, &id);
             }
         }
+        if core.is_fenced(epoch) {
+            return None;
+        }
         apply_pending_mutations(core, &chat, &id);
         if !from_me
+            && author.wrote(core, existing)
             && (group
                 || matches!(
                     &existing.kind,
@@ -269,6 +316,9 @@ pub fn ingest_new_message(
     }
 
     let ts = placeholder_ts.map_or(ts, |old| placeholder_timestamp(old, ts));
+    if core.is_fenced(epoch) {
+        return None;
+    }
     if from_me && ts > 0 {
         core.record_read_inclusive(&chat, ts);
         core.checked(core.store.mark_incoming_read_up_to(&chat, ts));
@@ -290,6 +340,12 @@ pub fn ingest_new_message(
         new.ephemeral_expiration = inbound.ephemeral_expiration.unwrap_or(0);
     }
     let raw_bytes = inbound.message.get_base_message().encode_to_vec();
+    {
+        let _guard = super::core::lock(&core.writes);
+        if core.is_fenced(epoch) {
+            return None;
+        }
+    }
     let (new, summary) =
         core.insert_message_with_chat(new, Some(&raw_bytes), false, |summary, saved| {
             if from_me {
@@ -306,8 +362,7 @@ pub fn ingest_new_message(
                     summary.unread_count = summary.unread_count.min(remaining);
                 }
             } else {
-                let already_read = watermarked
-                    || (summary.last_message_outgoing && ts > 0 && ts <= summary.last_message_ts);
+                let already_read = watermarked;
                 if already_read {
                     saved.receipt = ReceiptState::Read;
                 }
@@ -324,6 +379,9 @@ pub fn ingest_new_message(
                 }
             }
         })?;
+    if core.is_fenced(epoch) {
+        return None;
+    }
     if replacing_placeholder {
         core.refresh_preview(&new.chat_id);
     }
@@ -435,82 +493,6 @@ pub fn resolve_origin(core: &Core, info: &MessageInfo) -> Option<(ChatId, Author
     ))
 }
 
-pub fn status_message(core: &Core, inbound: &InboundMessage) {
-    let info = &inbound.info;
-    let source = &info.source;
-    let (ts, _, _) = resolve_inbound_timestamp(inbound);
-    let ts = if ts > 0 { ts } else { now() };
-    if let Some(alt) = &source.sender_alt {
-        core.learn(&source.sender, alt);
-    }
-    let from_me = source.is_from_me;
-    let author = core.canonical(&source.sender, source.sender_alt.as_ref());
-    match convert::classify(&inbound.message) {
-        Content::Revoke { target } => {
-            if core.checked(core.store.delete_status_for_author(
-                &MessageId::new(target),
-                &UserId::new(author.as_str()),
-                from_me,
-            )) == Some(true)
-            {
-                super::actions::load_statuses(core);
-            }
-            return;
-        }
-        Content::Reaction { target, emoji } => {
-            if from_me {
-                return;
-            }
-            core.update_contact(&author, None, Some(info.push_name.as_str()));
-            let status_id = MessageId::new(target);
-            let viewer = UserId::new(author);
-            if core.checked(core.store.set_status_reaction(&status_id, &viewer, &emoji, ts))
-                == Some(true)
-            {
-                super::actions::emit_status_viewers(core, &status_id);
-            }
-            return;
-        }
-        _ => {}
-    }
-    let Some(mut content) = convert::status_content(&inbound.message) else {
-        return;
-    };
-    let author_name = sender_name(core, &author, from_me, info.push_name.as_str());
-    let id = MessageId::new(info.id.as_str());
-    if let Some(thumbnail) = convert::thumbnail(&inbound.message) {
-        let path = core
-            .status_media_path(&id, "jpg")
-            .with_extension("thumb.jpg");
-        if std::fs::create_dir_all(&core.media_dir)
-            .and_then(|()| std::fs::write(&path, thumbnail))
-            .is_ok()
-            && let Some(media) = content.media_mut()
-        {
-            media.thumbnail_path = Some(path);
-        }
-    }
-    let raw_bytes = inbound.message.get_base_message().encode_to_vec();
-    let item = StatusItem {
-        id,
-        author: UserId::new(author),
-        author_name,
-        wire_author: Some(source.sender.to_non_ad_string()),
-        outgoing: from_me,
-        timestamp: ts,
-        content,
-        viewed: from_me,
-        raw_proto: None,
-        audience: None,
-    };
-    if core
-        .checked(core.store.upsert_status(&item, Some(&raw_bytes)))
-        .is_some()
-    {
-        super::actions::load_statuses(core);
-    }
-}
-
 pub fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> {
     let mode = if live {
         IngestMode::Live
@@ -525,6 +507,18 @@ pub fn message_with_mode(
     inbound: &InboundMessage,
     mode: IngestMode,
 ) -> Option<Signal> {
+    message_with_mode_at(core, inbound, mode, core.wipe_epoch())
+}
+
+pub(super) fn message_with_mode_at(
+    core: &Core,
+    inbound: &InboundMessage,
+    mode: IngestMode,
+    epoch: u64,
+) -> Option<Signal> {
+    if core.is_fenced(epoch) {
+        return None;
+    }
     let info = &inbound.info;
     let source = &info.source;
     if source.chat.is_status_broadcast() {
@@ -541,6 +535,7 @@ pub fn message_with_mode(
     let group = source.chat.is_group();
 
     let (chat, author) = resolve_origin(core, info)?;
+    let chat = core.resolve_merged(&chat);
     let id = MessageId::new(info.id.as_str());
     let (ts, recovered, recent_recovered) = resolve_inbound_timestamp(inbound);
     let effective_live = mode == IngestMode::Live && (!recovered || recent_recovered);
@@ -551,8 +546,11 @@ pub fn message_with_mode(
         ingest_comment(core, inbound, &chat, &author, parent, ts);
         return None;
     }
+    if core.is_fenced(epoch) {
+        return None;
+    }
     if let Some(secret) = convert::message_secret(&inbound.message) {
-        let _ = core.checked(core.store.set_message_secret(&chat, &id, &secret));
+        save_message_secret_if_allowed(core, &chat, &id, &author, &secret);
     }
 
     match convert::classify(&inbound.message) {
@@ -568,6 +566,7 @@ pub fn message_with_mode(
             recovered,
             recent_recovered,
             mode,
+            epoch,
         ),
         Content::Edit { target, body, .. } => {
             edit(core, &chat, &MessageId::new(target), &author, &body, ts);
@@ -578,7 +577,7 @@ pub fn message_with_mode(
             None
         }
         Content::ScheduledEnvelope { reveal_key_id } => {
-            scheduled_envelope(core, inbound, &chat, id, &author, ts, reveal_key_id, mode)
+            scheduled_envelope(core, inbound, &chat, id, &author, ts, reveal_key_id, mode, epoch)
         }
         Content::Revoke { target } => {
             let admin = group && info.edit == EditAttribute::AdminRevoke;
@@ -720,66 +719,5 @@ pub fn ingest_comment(
             chat: chat.clone(),
             counts: core.comment_counts(chat),
         });
-    }
-}
-
-pub fn live_location_update(
-    core: &Core,
-    chat: &ChatId,
-    id: &MessageId,
-    author: &Author,
-    latitude: f64,
-    longitude: f64,
-    ts: i64,
-) {
-    let (chat, updated) = {
-        let _guard = super::core::lock(&core.writes);
-        let chat = core.resolve_merged(chat);
-        let Some(existing) = core.get_message(&chat, id) else { return };
-        if !author.wrote(core, &existing) {
-            return;
-        }
-        let mut kind = existing.kind;
-        let MessageKind::Location {
-            live: true,
-            latitude: lat,
-            longitude: lng,
-            live_ended,
-            live_updated_at,
-            ..
-        } = &mut kind
-        else {
-            return;
-        };
-        *lat = latitude;
-        *lng = longitude;
-        *live_ended = false;
-        *live_updated_at = Some(ts);
-        let updated = core.checked(core.store.update_message_kind(&chat, id, &kind)) == Some(true);
-        (chat, updated)
-    };
-    if updated {
-        core.emit_message(&chat, id);
-    }
-}
-
-pub fn live_location_ended(core: &Core, chat: &ChatId, id: &MessageId, author: &Author) {
-    let (chat, updated) = {
-        let _guard = super::core::lock(&core.writes);
-        let chat = core.resolve_merged(chat);
-        let Some(existing) = core.get_message(&chat, id) else { return };
-        if !author.wrote(core, &existing) {
-            return;
-        }
-        let mut kind = existing.kind;
-        let MessageKind::Location { live: true, live_ended, .. } = &mut kind else {
-            return;
-        };
-        *live_ended = true;
-        let updated = core.checked(core.store.update_message_kind(&chat, id, &kind)) == Some(true);
-        (chat, updated)
-    };
-    if updated {
-        core.emit_message(&chat, id);
     }
 }

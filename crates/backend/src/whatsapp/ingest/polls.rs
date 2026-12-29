@@ -74,41 +74,70 @@ pub fn poll_vote(
     enc_iv: &[u8],
     ts: i64,
 ) {
+    let _ = poll_vote_inner(
+        core,
+        chat,
+        target,
+        author,
+        voter_wire,
+        enc_payload,
+        enc_iv,
+        ts,
+        true,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn poll_vote_inner(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    voter_wire: &str,
+    enc_payload: &[u8],
+    enc_iv: &[u8],
+    ts: i64,
+    allow_restage: bool,
+) -> ReplayOutcome {
     let chat = core.resolve_merged(chat);
     let Some(message) = core.get_message(&chat, target) else {
-        stage_poll_vote(
-            core,
-            &chat,
-            target,
-            author,
-            voter_wire,
-            enc_payload,
-            enc_iv,
-            ts,
-        );
-        return;
+        if allow_restage {
+            stage_poll_vote(
+                core,
+                &chat,
+                target,
+                author,
+                voter_wire,
+                enc_payload,
+                enc_iv,
+                ts,
+            );
+        }
+        return ReplayOutcome::Deferred;
     };
     if message.kind == MessageKind::Unavailable {
-        stage_poll_vote(
-            core,
-            &chat,
-            target,
-            author,
-            voter_wire,
-            enc_payload,
-            enc_iv,
-            ts,
-        );
-        return;
+        if allow_restage {
+            stage_poll_vote(
+                core,
+                &chat,
+                target,
+                author,
+                voter_wire,
+                enc_payload,
+                enc_iv,
+                ts,
+            );
+        }
+        return ReplayOutcome::Deferred;
     }
     let MessageKind::Poll { options, .. } = &message.kind else {
-        return;
+        return ReplayOutcome::Applied;
     };
     let Some(secret) = core
         .checked(core.store.get_message_secret(&chat, target))
         .flatten()
     else {
-        return;
+        return ReplayOutcome::Applied;
     };
     let creator_wire = core.wire_sender(&message);
     let creators = identity_candidates(
@@ -127,7 +156,7 @@ pub fn poll_vote(
         &voters,
         options,
     ) else {
-        return;
+        return ReplayOutcome::Applied;
     };
     let voter_name = if author.from_me {
         Some("You".to_owned())
@@ -144,34 +173,38 @@ pub fn poll_vote(
         let _guard = super::core::lock(&core.writes);
         let chat = core.resolve_merged(&chat);
         let Some(latest) = core.get_message(&chat, target) else {
-            stage_poll_vote(
-                core,
-                &chat,
-                target,
-                author,
-                voter_wire,
-                enc_payload,
-                enc_iv,
-                ts,
-            );
-            return;
+            if allow_restage {
+                stage_poll_vote(
+                    core,
+                    &chat,
+                    target,
+                    author,
+                    voter_wire,
+                    enc_payload,
+                    enc_iv,
+                    ts,
+                );
+            }
+            return ReplayOutcome::Deferred;
         };
         if latest.kind == MessageKind::Unavailable {
-            stage_poll_vote(
-                core,
-                &chat,
-                target,
-                author,
-                voter_wire,
-                enc_payload,
-                enc_iv,
-                ts,
-            );
-            return;
+            if allow_restage {
+                stage_poll_vote(
+                    core,
+                    &chat,
+                    target,
+                    author,
+                    voter_wire,
+                    enc_payload,
+                    enc_iv,
+                    ts,
+                );
+            }
+            return ReplayOutcome::Deferred;
         }
         let mut kind = latest.kind;
         if !kind.apply_poll_vote(vote) {
-            return;
+            return ReplayOutcome::Applied;
         }
         let updated =
             core.checked(core.store.update_message_kind(&chat, target, &kind)) == Some(true);
@@ -180,6 +213,7 @@ pub fn poll_vote(
     if updated {
         core.emit_message(&chat, target);
     }
+    ReplayOutcome::Applied
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -244,41 +278,70 @@ pub fn event_response(
     enc_iv: &[u8],
     ts: i64,
 ) {
+    let _ = event_response_inner(
+        core,
+        chat,
+        target,
+        author,
+        responder_wire,
+        enc_payload,
+        enc_iv,
+        ts,
+        true,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn event_response_inner(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    responder_wire: &str,
+    enc_payload: &[u8],
+    enc_iv: &[u8],
+    ts: i64,
+    allow_restage: bool,
+) -> ReplayOutcome {
     let chat = core.resolve_merged(chat);
     let Some(message) = core.get_message(&chat, target) else {
-        stage_event_response(
-            core,
-            &chat,
-            target,
-            author,
-            responder_wire,
-            enc_payload,
-            enc_iv,
-            ts,
-        );
-        return;
+        if allow_restage {
+            stage_event_response(
+                core,
+                &chat,
+                target,
+                author,
+                responder_wire,
+                enc_payload,
+                enc_iv,
+                ts,
+            );
+        }
+        return ReplayOutcome::Deferred;
     };
     if message.kind == MessageKind::Unavailable {
-        stage_event_response(
-            core,
-            &chat,
-            target,
-            author,
-            responder_wire,
-            enc_payload,
-            enc_iv,
-            ts,
-        );
-        return;
+        if allow_restage {
+            stage_event_response(
+                core,
+                &chat,
+                target,
+                author,
+                responder_wire,
+                enc_payload,
+                enc_iv,
+                ts,
+            );
+        }
+        return ReplayOutcome::Deferred;
     }
     if !matches!(message.kind, MessageKind::Event { .. }) {
-        return;
+        return ReplayOutcome::Applied;
     }
     let Some(secret) = core
         .checked(core.store.get_message_secret(&chat, target))
         .flatten()
     else {
-        return;
+        return ReplayOutcome::Applied;
     };
     let creator_wire = core.wire_sender(&message);
     let creators = identity_candidates(
@@ -296,7 +359,7 @@ pub fn event_response(
         &creators,
         &responders,
     ) else {
-        return;
+        return ReplayOutcome::Applied;
     };
     let Some(status) = payload.response.and_then(|response| match response {
         wa::message::event_response_message::EventResponseType::Going => {
@@ -310,7 +373,7 @@ pub fn event_response(
         }
         _ => None,
     }) else {
-        return;
+        return ReplayOutcome::Applied;
     };
     let timestamp = payload
         .timestamp_ms
@@ -332,34 +395,38 @@ pub fn event_response(
         let _guard = super::core::lock(&core.writes);
         let chat = core.resolve_merged(&chat);
         let Some(latest) = core.get_message(&chat, target) else {
-            stage_event_response(
-                core,
-                &chat,
-                target,
-                author,
-                responder_wire,
-                enc_payload,
-                enc_iv,
-                ts,
-            );
-            return;
+            if allow_restage {
+                stage_event_response(
+                    core,
+                    &chat,
+                    target,
+                    author,
+                    responder_wire,
+                    enc_payload,
+                    enc_iv,
+                    ts,
+                );
+            }
+            return ReplayOutcome::Deferred;
         };
         if latest.kind == MessageKind::Unavailable {
-            stage_event_response(
-                core,
-                &chat,
-                target,
-                author,
-                responder_wire,
-                enc_payload,
-                enc_iv,
-                ts,
-            );
-            return;
+            if allow_restage {
+                stage_event_response(
+                    core,
+                    &chat,
+                    target,
+                    author,
+                    responder_wire,
+                    enc_payload,
+                    enc_iv,
+                    ts,
+                );
+            }
+            return ReplayOutcome::Deferred;
         }
         let mut kind = latest.kind;
         if !kind.apply_event_rsvp(rsvp) {
-            return;
+            return ReplayOutcome::Applied;
         }
         let updated =
             core.checked(core.store.update_message_kind(&chat, target, &kind)) == Some(true);
@@ -368,4 +435,5 @@ pub fn event_response(
     if updated {
         core.emit_message(&chat, target);
     }
+    ReplayOutcome::Applied
 }

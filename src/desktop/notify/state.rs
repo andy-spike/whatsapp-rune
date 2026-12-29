@@ -12,6 +12,7 @@ pub enum NotificationState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotificationEvent {
     Posted { id: String },
+    RemovedMessage { message_id: String },
     Cleared,
 }
 
@@ -39,6 +40,30 @@ pub fn transition_notification(
                 effects.push(NotificationEffect::Remove { ids: vec![stale] });
             }
             (NotificationState::Posted { ids }, effects)
+        }
+        (NotificationState::Empty, NotificationEvent::RemovedMessage { .. }) => {
+            (NotificationState::Empty, Vec::new())
+        }
+        (NotificationState::Posted { ids }, NotificationEvent::RemovedMessage { message_id }) => {
+            if message_id.is_empty() {
+                return (NotificationState::Posted { ids }, Vec::new());
+            }
+            let suffix = format!("/{message_id}");
+            let reaction = format!("/reaction-{message_id}-");
+            let (removed, remaining): (Vec<String>, Vec<String>) = ids
+                .into_iter()
+                .partition(|id| id.ends_with(&suffix) || id.contains(&reaction));
+            let effects = if removed.is_empty() {
+                Vec::new()
+            } else {
+                vec![NotificationEffect::Remove { ids: removed }]
+            };
+            let next = if remaining.is_empty() {
+                NotificationState::Empty
+            } else {
+                NotificationState::Posted { ids: remaining }
+            };
+            (next, effects)
         }
         (NotificationState::Empty, NotificationEvent::Cleared) => {
             (NotificationState::Empty, Vec::new())

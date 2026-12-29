@@ -2,8 +2,61 @@ use std::time::Instant;
 
 use super::{AppLockUi, AppUiState, UiCommand};
 use crate::domain::{
-    APP_LOCK_MAX_BACKOFF_SECS, app_lock_lockout_remaining, app_lock_record_failure,
+    APP_LOCK_MAX_BACKOFF_SECS, ActiveCallState, CallLocalVideoState, app_lock_lockout_remaining,
+    app_lock_record_failure,
 };
+use crate::ui::state::CallEvent;
+
+pub(crate) fn locked_call_stop_event(call: &ActiveCallState) -> Option<CallEvent> {
+    if matches!(
+        call.local_video_state,
+        CallLocalVideoState::Screen | CallLocalVideoState::StartingScreen { .. }
+    ) {
+        Some(CallEvent::StopScreenShare)
+    } else if matches!(call.local_video_state, CallLocalVideoState::Camera)
+        || call.video.local_camera_on()
+    {
+        Some(CallEvent::StopCallVideo)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn capture_call_video(
+    state: &AppUiState,
+    event: &crate::bridge::BackendEvent,
+) -> Option<Option<(CallLocalVideoState, bool)>> {
+    matches!(event, crate::bridge::BackendEvent::ActiveCallUpdated(Some(_))).then(|| {
+        state
+            .calls
+            .active
+            .call()
+            .map(|call| (call.local_video_state, call.video.local_camera_on()))
+    })
+}
+
+pub(crate) fn enforce_locked_call_video(
+    state: &mut AppUiState,
+    prev: Option<Option<(CallLocalVideoState, bool)>>,
+) -> bool {
+    let Some(prev) = prev else {
+        return false;
+    };
+    if !state.is_app_lock_locked() {
+        return false;
+    }
+    let Some(call) = state.calls.active.call() else {
+        return false;
+    };
+    let next = (call.local_video_state, call.video.local_camera_on());
+    if prev == Some(next) {
+        return false;
+    }
+    let Some(stop_event) = locked_call_stop_event(call) else {
+        return false;
+    };
+    state.calls_step(stop_event)
+}
 
 impl AppLockUi {
     pub(super) fn record_activity(&mut self) {

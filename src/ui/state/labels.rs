@@ -138,8 +138,10 @@ impl LockAccessPhase {
 
 impl AppUiState {
     pub fn has_chat_lock_passcode(&self) -> bool {
-        self.settings.chat_lock_passcode_hash.is_some()
-            && self.settings.chat_lock_passcode_salt.is_some()
+        self.settings
+            .chat_lock_passcode_hash
+            .as_deref()
+            .is_some_and(|h| !h.is_empty())
     }
 
     pub fn locked_chats_accessible(&self) -> bool {

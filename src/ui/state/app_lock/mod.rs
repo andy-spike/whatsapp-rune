@@ -56,7 +56,7 @@ impl AppLockState {
     }
 }
 
-mod lockout;
+pub(crate) mod lockout;
 mod setup;
 pub use setup::{
     AppLockSetupAction, AppLockSetupEvent, AppLockSetupPhase, AppLockSetupState,
@@ -484,14 +484,13 @@ impl AppUiState {
             changed |= self.audio_step(AudioEvent::ClearPendingPlayback);
             self.lock_chat_access();
             if self.app_lock.state == AppLockState::Locked
-                && self.calls.active.call().is_some_and(|call| {
-                    !call.local_video_state.is_sharing_screen()
-                        && !call.local_video_state.is_transitioning()
-                        && (call.local_video_state == crate::domain::CallLocalVideoState::Camera
-                            || call.video.local_camera_on())
-                })
+                && let Some(event) = self
+                    .calls
+                    .active
+                    .call()
+                    .and_then(lockout::locked_call_stop_event)
             {
-                changed |= self.calls_step(CallEvent::StopCallVideo);
+                changed |= self.calls_step(event);
             }
         }
         if (unlocked_ok || settings_disabled)

@@ -23,10 +23,11 @@ fn quote_color(
     chat_id: &ChatId,
     quote: &QuotedMessage,
 ) -> Color {
-    match s.message(chat_id, &quote.message_id) {
+    let lookup_chat = quote.remote_jid.as_ref().unwrap_or(chat_id);
+    match s.message(lookup_chat, &quote.message_id) {
         Some(original) if original.outgoing => t.accent_ink,
         Some(original) => identity_color(t, original.sender_id.as_str()),
-        None if quote.sender_name == "You" => t.accent_ink,
+        None if quote.from_me => t.accent_ink,
         None => s
             .contacts
             .items
@@ -140,63 +141,96 @@ pub(super) fn quote_card(
     quote: &QuotedMessage,
     scale: f32,
 ) -> El {
-    let bar_color = quote_color(s, t, chat_id, quote);
+    let locked_remote = quote
+        .remote_jid
+        .as_ref()
+        .is_some_and(|c| s.is_chat_locked_hidden(c));
+    let bar_color = if locked_remote {
+        identity_color(t, "Locked chat")
+    } else {
+        quote_color(s, t, chat_id, quote)
+    };
+    let sender_label = if locked_remote {
+        "Locked chat".to_owned()
+    } else if quote.from_me {
+        "You".to_owned()
+    } else {
+        phone_display(&quote.sender_name)
+    };
+    let preview_label = if locked_remote {
+        "Message from a locked chat".to_owned()
+    } else {
+        quote.preview.clone()
+    };
     let chat = chat_id.clone();
     let remote_chat = quote.remote_jid.clone().filter(|remote| remote != chat_id);
     let target = quote.message_id.clone();
-    let thumbnail = quote
-        .thumbnail_path
-        .as_deref()
-        .filter(|path| crate::ui::widgets::path_is_file_cached(path))
-        .and_then(|path| crate::ui::media::load_image_scaled(s, path, 36.0, scale))
-        .filter(|image| image.size().is_some());
+    let thumbnail = if locked_remote {
+        None
+    } else {
+        quote
+            .thumbnail_path
+            .as_deref()
+            .filter(|path| crate::ui::widgets::path_is_file_cached(path))
+            .and_then(|path| crate::ui::media::load_image_scaled(s, path, 36.0, scale))
+            .filter(|image| image.size().is_some())
+    };
     let mut card = row()
         .key(format!("quote/{msg_id}"))
         .w_full()
         .min_w(0.0)
         .corners([CARD_RADIUS; 4])
         .clip_rounded(CARD_RADIUS)
-        .fill(t.text.alpha(0.06))
-        .hover(t.text.alpha(0.09))
-        .press(t.text.alpha(0.12))
-        .role("button")
-        .label("Jump to quoted message")
-        .focusable(true)
-        .press_on_return()
-        .cursor(rune::Cursor::Pointer)
-        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
-            if let Some(remote_chat) = &remote_chat {
-                if s.is_chat_locked_hidden(remote_chat) {
-                    return;
-                }
-                s.select_chat(remote_chat.clone());
-                if s.chat.active_chat.id() != Some(remote_chat) {
-                    return;
-                }
-                let loaded = s
-                    .chat
-                    .messages
-                    .get(remote_chat)
-                    .is_some_and(|list| list.iter().any(|m| m.id == target));
-                s.set_highlighted_message(Some(target.clone()));
-                if loaded
-                    && (s.chat.history_loaded.contains(remote_chat)
-                        || s.runtime.bridge.is_none())
-                {
-                    let _ = s.chat.pending_jump.step(PendingJumpEvent::ClearAround);
-                    s.clear_scroll_bottom();
-                    s.request_reveal(remote_chat.clone(), target.clone());
+        .fill(t.text.alpha(0.06));
+    if locked_remote {
+        card = card.label("Message from a locked chat");
+    } else {
+        card = card
+            .hover(t.text.alpha(0.09))
+            .press(t.text.alpha(0.12))
+            .role("button")
+            .label("Jump to quoted message")
+            .focusable(true)
+            .press_on_return()
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+                if let Some(remote_chat) = &remote_chat {
+                    if s.is_chat_locked_hidden(remote_chat) {
+                        return;
+                    }
+                    s.select_chat(remote_chat.clone());
+                    if s.chat.active_chat.id() != Some(remote_chat) {
+                        return;
+                    }
+                    let loaded = s
+                        .chat
+                        .messages
+                        .get(remote_chat)
+                        .is_some_and(|list| list.iter().any(|m| m.id == target));
+                    s.set_highlighted_message(Some(target.clone()));
+                    if loaded
+                        && (s.chat.history_loaded.contains(remote_chat)
+                            || s.runtime.bridge.is_none())
+                    {
+                        let _ = s.chat.pending_jump.step(PendingJumpEvent::ClearAround);
+                        s.clear_scroll_bottom();
+                        s.request_reveal(remote_chat.clone(), target.clone());
+                    } else {
+                        s.request_messages_around(
+                            remote_chat.clone(),
+                            target.clone(),
+                            DEFAULT_MESSAGE_PAGE_SIZE,
+                        );
+                    }
                 } else {
-                    s.request_messages_around(
-                        remote_chat.clone(),
-                        target.clone(),
-                        DEFAULT_MESSAGE_PAGE_SIZE,
-                    );
+                    if s.is_chat_locked_hidden(&chat) {
+                        return;
+                    }
+                    jump_to_message(s, tx, &chat, &target);
                 }
-            } else {
-                jump_to_message(s, tx, &chat, &target);
-            }
-        })
+            });
+    }
+    card = card
         .child(el().w(3.0).fill(bar_color))
         .child(
             col()
@@ -206,13 +240,13 @@ pub(super) fn quote_card(
                 .py(6.0)
                 .gap(2.0)
                 .child(
-                    text(phone_display(&quote.sender_name))
+                    text(sender_label)
                         .font(SENDER)
                         .color(bar_color)
                         .truncate(),
                 )
                 .child(
-                    text(quote.preview.clone())
+                    text(preview_label)
                         .font(typo::CAPTION)
                         .color(t.text_secondary)
                         .wrap_anywhere()

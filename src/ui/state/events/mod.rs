@@ -25,9 +25,12 @@ impl AppUiState {
             }
             admin::ComposerEventOutcome::Unhandled(event) => event,
         };
+        let prev_call_video = super::app_lock::lockout::capture_call_video(self, &event);
         let event = match calls::handle_call_event(self, event) {
             calls::CallEventOutcome::Handled(changed) => {
-                return changed || pending_changed;
+                let stopped =
+                    super::app_lock::lockout::enforce_locked_call_video(self, prev_call_video);
+                return changed || stopped || pending_changed;
             }
             calls::CallEventOutcome::Unhandled(event) => event,
         };

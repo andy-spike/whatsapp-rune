@@ -11,7 +11,9 @@ use self::state::{
     NotificationState, transition_activation_token, transition_notification,
 };
 use super::APP_ID;
-use crate::domain::{AppSettings, ChatId, NotificationPayload, WakeFn, locked_notification_text};
+use crate::domain::{
+    AppSettings, ChatId, MessageId, NotificationPayload, WakeFn, locked_notification_text,
+};
 
 const CHAT_KEY: &str = "chat";
 const CALL_KEY: &str = "call";
@@ -232,6 +234,30 @@ impl DesktopNotifier {
             remove_notifications(&ids);
         }
         true
+    }
+
+    pub fn clear_message(&self, chat_id: &ChatId, message_id: &MessageId) {
+        let effects = {
+            let mut posted = lock(&self.posted);
+            let current = posted.remove(chat_id).unwrap_or_default();
+            let (state, effects) = transition_notification(
+                current,
+                NotificationEvent::RemovedMessage {
+                    message_id: message_id.as_str().to_owned(),
+                },
+            );
+            if state != NotificationState::Empty {
+                posted.insert(chat_id.clone(), state);
+            }
+            effects
+        };
+        let mut ids = Vec::new();
+        for NotificationEffect::Remove { ids: removed } in effects {
+            ids.extend(removed);
+        }
+        if !ids.is_empty() {
+            remove_notifications(&ids);
+        }
     }
 
     pub fn clear_chat(&self, chat_id: &ChatId) {

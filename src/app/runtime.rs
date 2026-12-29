@@ -168,9 +168,16 @@ impl DesktopRuntime {
                     BackendEvent::ActiveCallUpdated(Some(active)) => {
                         n.clear_call(&active.call_id);
                     }
-                    BackendEvent::ConnectionChanged(
-                        ConnectionState::Disconnected { .. } | ConnectionState::Unlinked,
-                    )
+                    BackendEvent::MessageUpserted(msg) if msg.deleted => {
+                        n.clear_message(&msg.chat_id, &msg.id);
+                    }
+                    BackendEvent::MessageRemoved { chat, message_id } => {
+                        n.clear_message(chat, message_id);
+                    }
+                    BackendEvent::ConnectionChanged(ConnectionState::Disconnected { .. }) => {
+                        n.clear_all_calls();
+                    }
+                    BackendEvent::ConnectionChanged(ConnectionState::Unlinked)
                     | BackendEvent::LoggedOut => {
                         n.clear_all_calls();
                         n.clear_all();

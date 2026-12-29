@@ -1,7 +1,4 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
 
 use rune::{ClipboardContent, FileDialogOptions, Tx};
 
@@ -339,58 +336,29 @@ pub fn send_sticker(s: &mut AppUiState, entry: &StickerEntry) -> bool {
     true
 }
 
-const GIF_SCAN_TTL: Duration = Duration::from_secs(2);
-const GIF_SCAN_CACHE_MAX: usize = 32;
-
-type GifScanEntry = (SystemTime, PathBuf);
-type GifScanCache = RefCell<HashMap<PathBuf, (Vec<GifScanEntry>, Instant)>>;
-
-thread_local! {
-    static GIF_SCAN_CACHE: GifScanCache = RefCell::new(HashMap::new());
-}
-
-fn scan_gif_dir(dir: &Path) -> Vec<(SystemTime, PathBuf)> {
-    GIF_SCAN_CACHE.with(|cache| {
-        let now = Instant::now();
-        if let Some((entries, scanned_at)) = cache.borrow().get(dir)
-            && now.duration_since(*scanned_at) < GIF_SCAN_TTL
-        {
-            return entries.clone();
-        }
-        let mut extra: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter_map(|entry| {
-                        let path = entry.path();
-                        let is_gif = path
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
-                        if !is_gif {
-                            return None;
-                        }
-                        Some((entry.metadata().ok()?.modified().ok()?, path))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        extra.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-        let mut entries = cache.borrow_mut();
-        if entries.len() >= GIF_SCAN_CACHE_MAX {
-            entries.clear();
-        }
-        entries.insert(dir.to_path_buf(), (extra.clone(), now));
-        extra
-    })
-}
-
 pub fn recent_gif_paths(s: &AppUiState) -> Vec<PathBuf> {
+    if s.is_app_lock_locked() {
+        return Vec::new();
+    }
+    let now = crate::ui::format::now_ts();
     let mut found: Vec<(i64, PathBuf)> = Vec::new();
-    for list in s.chat.messages.values() {
+    for (chat_id, list) in &s.chat.messages {
+        if s.is_chat_locked_hidden(chat_id) {
+            continue;
+        }
         for msg in list {
-            if msg.deleted || !msg.kind.is_gif() {
+            if msg.deleted || msg.view_once || !msg.kind.is_gif() {
                 continue;
+            }
+            if msg.ephemeral_expiration > 0 && !msg.kept {
+                let base = if msg.ephemeral_start > 0 {
+                    msg.ephemeral_start
+                } else {
+                    msg.timestamp
+                };
+                if base.saturating_add(i64::from(msg.ephemeral_expiration)) <= now {
+                    continue;
+                }
             }
             let Some(media) = msg.kind.media() else {
                 continue;
@@ -401,27 +369,15 @@ pub fn recent_gif_paths(s: &AppUiState) -> Vec<PathBuf> {
             if !(s.runtime.bridge.is_none() || crate::ui::widgets::path_is_file_cached(&path)) {
                 continue;
             }
-            if found.iter().any(|(_, existing)| existing == &path) {
+            if let Some((ts, _)) = found.iter_mut().find(|(_, existing)| existing == &path) {
+                *ts = (*ts).max(msg.timestamp);
                 continue;
             }
             found.push((msg.timestamp, path));
         }
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let mut paths: Vec<PathBuf> = found.into_iter().take(12).map(|(_, path)| path).collect();
-    if let Some(cache_dir) = &s.media.media_cache_dir {
-        for dir in [cache_dir.clone(), cache_dir.join("wa")] {
-            for (_, path) in scan_gif_dir(&dir) {
-                if paths.len() >= 12 {
-                    break;
-                }
-                if !paths.contains(&path) {
-                    paths.push(path);
-                }
-            }
-        }
-    }
-    paths
+    found.into_iter().take(12).map(|(_, path)| path).collect()
 }
 
 pub(super) fn open_gif_dialog(s: &AppUiState, tx: &mut Tx) {

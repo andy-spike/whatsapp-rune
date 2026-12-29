@@ -256,10 +256,13 @@ impl AppUiState {
             self.apply_effect(effect);
             return;
         }
-        let (Some(hash), Some(salt)) = (
-            self.settings.chat_lock_passcode_hash.clone(),
-            self.settings.chat_lock_passcode_salt.clone(),
-        ) else {
+        let hash = self
+            .settings
+            .chat_lock_passcode_hash
+            .as_deref()
+            .filter(|h| !h.is_empty())
+            .map(str::to_owned);
+        let Some(hash) = hash else {
             passcode.zeroize();
             self.reset_chat_lock_failures();
             let effect = self.labels.lock_access.step(LockAccessEvent::UnlockSuccess);
@@ -267,6 +270,16 @@ impl AppUiState {
             self.push_toast("Locked chats unlocked", false);
             return;
         };
+        let salt = self.settings.chat_lock_passcode_salt.clone();
+        if crate::domain::is_legacy_chat_lock_hash(&hash) && salt.is_none() {
+            passcode.zeroize();
+            clear_secret_text(&mut self.labels.lock_gate_input);
+            let effect = self.labels.lock_access.step(LockAccessEvent::UnlockFailed(
+                "Chat lock passcode data is incomplete. Reset Chat Lock in Settings.".to_owned(),
+            ));
+            self.apply_effect(effect);
+            return;
+        }
         if passcode.is_empty() {
             passcode.zeroize();
             let effect = self
@@ -281,7 +294,7 @@ impl AppUiState {
         self.spawn_chat_lock_crypto(ChatLockCryptoRequest::Unlock {
             passcode,
             hash,
-            salt,
+            salt: salt.unwrap_or_default(),
         });
     }
 

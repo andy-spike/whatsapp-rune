@@ -506,6 +506,54 @@ impl AppUiState {
                 .retain(|m| !locked_ids.contains(&m.chat_id));
             purged |= self.starred.messages.len() != before;
         }
+        let search_hits_len = self.search.search_hits.len();
+        self.search
+            .search_hits
+            .retain(|hit| !locked_ids.contains(&hit.chat_id));
+        purged |= self.search.search_hits.len() != search_hits_len;
+        let media_view_len = self.media_view.messages.len();
+        self.media_view
+            .messages
+            .retain(|m| !locked_ids.contains(&m.chat_id));
+        purged |= self.media_view.messages.len() != media_view_len;
+        let media_selected_len = self.media_view.selected.len();
+        self.media_view
+            .selected
+            .retain(|(id, _)| !locked_ids.contains(id));
+        if self.media_view.selected.len() != media_selected_len {
+            purged = true;
+            if self.media_view.selected.is_empty() && self.media_view.confirm_delete.is_open() {
+                let _ = self.media_view.confirm_delete.step(ConfirmEvent::Cancel);
+            }
+        }
+        if let Some(overview) = self.storage.overview.as_mut() {
+            let chats_len = overview.chats.len();
+            overview.chats.retain(|c| !locked_ids.contains(&c.chat_id));
+            let files_len = overview.large_files.len();
+            overview
+                .large_files
+                .retain(|f| !locked_ids.contains(&f.chat_id));
+            purged |= overview.chats.len() != chats_len || overview.large_files.len() != files_len;
+        }
+        let mut label_messages_changed = false;
+        if let LabelMessagesPhase::Loaded { messages, .. } = &mut self.label_messages {
+            let before = messages.len();
+            messages.retain(|m| !locked_ids.contains(&m.chat_id));
+            label_messages_changed = messages.len() != before;
+        }
+        if label_messages_changed {
+            purged = true;
+            self.bump_chats_version();
+        }
+        if self
+            .communities
+            .comments_dialog
+            .as_ref()
+            .is_some_and(|dialog| locked_ids.contains(&dialog.chat))
+        {
+            self.communities.comments_dialog.close();
+            purged = true;
+        }
         if purged {
             self.chat.timeline_rows_cache.borrow_mut().take();
         }

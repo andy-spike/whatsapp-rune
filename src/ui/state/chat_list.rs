@@ -318,6 +318,7 @@ impl AppUiState {
         self.chat_list.chats.retain(|c| c.id != from);
         self.chat.timeline_rows_cache.borrow_mut().take();
         let into_id = into.id.clone();
+        let into_locked = into.locked;
         upsert_chat_vec(&mut self.chat_list.chats, into);
         self.sort_chats();
         self.bump_chats_version();
@@ -527,6 +528,9 @@ impl AppUiState {
             from: from.clone(),
             into: into_id.clone(),
         });
+        if into_locked && !self.locked_chats_accessible() {
+            self.lock_chat_access();
+        }
     }
 
     pub(crate) fn on_chat_upserted(&mut self, mut chat: ChatSummary) -> bool {

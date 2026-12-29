@@ -144,6 +144,9 @@ fn poster_for_lightbox(
     max_w: f32,
 ) -> Option<rune::Image> {
     let msg = s.message(chat_id, message_id)?;
+    if msg.view_once {
+        return None;
+    }
     let media = msg.kind.media()?;
     if let Some(path) = media.thumbnail_path.as_ref()
         && let Some(image) = load_image_scaled(s, path, max_w, 2.0)
@@ -446,8 +449,7 @@ pub fn video_lightbox_overlay(
         format_duration(elapsed.max(0.0) as u32),
         format_duration(total.max(0.0) as u32)
     );
-    let open_path = lightbox.path.clone();
-    let controls = row()
+    let mut controls = row()
         .key("video-lb-controls")
         .w_full()
         .gap(10.0)
@@ -474,14 +476,18 @@ pub fn video_lightbox_overlay(
             },
             if muted { "Unmute" } else { "Mute" },
             |s: &mut AppUiState| s.toggle_video_mute(),
-        ))
-        .child(save_video_button(&lightbox.path, lightbox.is_gif))
-        .child(glass_text(
-            VIDEO_LB_OPEN_KEY,
-            "Open externally",
-            None,
-            move |s: &mut AppUiState| open_external(s, &open_path),
         ));
+    if !lightbox.view_once {
+        let open_path = lightbox.path.clone();
+        controls = controls
+            .child(save_video_button(&lightbox.path, lightbox.is_gif))
+            .child(glass_text(
+                VIDEO_LB_OPEN_KEY,
+                "Open externally",
+                None,
+                move |s: &mut AppUiState| open_external(s, &open_path),
+            ));
+    }
 
     let mut panel_content = col()
         .key("video-lb-content")

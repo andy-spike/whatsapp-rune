@@ -61,6 +61,7 @@ pub struct VideoLightboxState {
     pub caption: Option<String>,
     pub is_gif: bool,
     pub duration_secs: Option<u32>,
+    pub view_once: bool,
     pub error: Option<String>,
 }
 
@@ -96,6 +97,7 @@ impl VideoLightboxState {
             caption,
             is_gif: msg.kind.is_gif(),
             duration_secs,
+            view_once: msg.view_once,
             error: None,
         }
     }
@@ -360,73 +362,6 @@ impl AppUiState {
             .pending_view_once_open
             .set(chat.clone(), message_id.clone());
         self.request_media_download(chat, message_id);
-    }
-
-    pub fn open_view_once_now(&mut self, chat: &ChatId, message_id: &MessageId) {
-        let Some(msg) = self.message(chat, message_id).cloned() else {
-            return;
-        };
-        if !msg.view_once || msg.outgoing || msg.deleted || msg.view_once_opened {
-            return;
-        }
-        let Some(media) = msg.kind.media() else {
-            return;
-        };
-        let Some(path) = media
-            .local_path
-            .clone()
-            .filter(|path| self.runtime.bridge.is_none() || path.is_file())
-        else {
-            return;
-        };
-        if let Some(target) = self.message_mut(chat, message_id) {
-            target.view_once_opened = true;
-        }
-        self.bump_messages_version(chat);
-        self.dispatch(UiCommand::MarkViewOnceOpened {
-            chat: chat.clone(),
-            message_id: message_id.clone(),
-        });
-        match &msg.kind {
-            MessageKind::Image { caption, .. } => {
-                let mut state = LightboxState::for_message(&msg, path.clone(), caption.clone());
-                if let Some(size) = crate::ui::media::displayed_dimensions(&state.path) {
-                    state.natural = Some(size);
-                }
-                self.open_lightbox(state);
-            }
-            MessageKind::Video { .. } => {
-                crate::ui::widgets::open_external(self, &path);
-                self.finish_view_once_media(chat, message_id);
-            }
-            MessageKind::Audio { .. } => {
-                self.start_playback((chat.clone(), message_id.clone()));
-            }
-            _ => {
-                crate::ui::widgets::open_external(self, &path);
-                self.finish_view_once_media(chat, message_id);
-            }
-        }
-    }
-
-    pub fn finish_view_once_media(&mut self, chat: &ChatId, message_id: &MessageId) {
-        let removed = self.chat.messages.get_mut(chat).and_then(|list| {
-            let msg = list.iter_mut().find(|m| &m.id == message_id)?;
-            if !msg.view_once || !msg.view_once_opened {
-                return None;
-            }
-            let media = msg.kind.media_mut()?;
-            let paths = [media.local_path.take(), media.thumbnail_path.take()];
-            media.status = MediaStatus::NotDownloaded;
-            Some(paths)
-        });
-        let Some(paths) = removed else {
-            return;
-        };
-        for path in paths.into_iter().flatten() {
-            remove_file_async(path);
-        }
-        self.bump_messages_version(chat);
     }
 
     pub fn request_media_download(&mut self, chat: ChatId, message_id: MessageId) -> bool {

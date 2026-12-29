@@ -13,10 +13,120 @@ impl AppUiState {
         }
     }
 
+    pub fn open_view_once_now(&mut self, chat: &ChatId, message_id: &MessageId) {
+        let Some(msg) = self.message(chat, message_id).cloned() else {
+            return;
+        };
+        if !msg.view_once || msg.outgoing || msg.deleted || msg.view_once_opened {
+            return;
+        }
+        let Some(media) = msg.kind.media() else {
+            return;
+        };
+        let Some(path) = media
+            .local_path
+            .clone()
+            .filter(|path| self.runtime.bridge.is_none() || path.is_file())
+        else {
+            return;
+        };
+        if let Some(target) = self.message_mut(chat, message_id) {
+            target.view_once_opened = true;
+        }
+        self.bump_messages_version(chat);
+        self.dispatch(UiCommand::MarkViewOnceOpened {
+            chat: chat.clone(),
+            message_id: message_id.clone(),
+        });
+        match &msg.kind {
+            MessageKind::Image { caption, .. } => {
+                let mut state = LightboxState::for_message(&msg, path.clone(), caption.clone());
+                if let Some(size) = crate::ui::media::displayed_dimensions(&state.path) {
+                    state.natural = Some(size);
+                }
+                self.open_lightbox(state);
+            }
+            MessageKind::Video { .. } => {
+                let state = VideoLightboxState::for_message(&msg, path);
+                self.open_video_lightbox(state);
+            }
+            MessageKind::Audio { .. } => {
+                self.start_playback((chat.clone(), message_id.clone()));
+            }
+            _ => {
+                crate::ui::widgets::open_external(self, &path);
+                self.finish_view_once_media(chat, message_id);
+            }
+        }
+    }
+
+    pub fn finish_view_once_media(&mut self, chat: &ChatId, message_id: &MessageId) {
+        let removed = self.chat.messages.get_mut(chat).and_then(|list| {
+            let msg = list.iter_mut().find(|m| &m.id == message_id)?;
+            if !msg.view_once || !msg.view_once_opened {
+                return None;
+            }
+            let media = msg.kind.media_mut()?;
+            if media.status == MediaStatus::DeletedPermanently
+                && media.local_path.is_none()
+                && media.thumbnail_path.is_none()
+            {
+                return None;
+            }
+            let paths = [media.local_path.take(), media.thumbnail_path.take()];
+            media.status = MediaStatus::DeletedPermanently;
+            Some(paths)
+        });
+        let Some(paths) = removed else {
+            return;
+        };
+        self.media.inline_gif_cache.remove_message(chat, message_id);
+        self.media
+            .inline_gif_attempted
+            .retain(|(c, m, _)| !(c == chat && m == message_id));
+        self.bump_messages_version(chat);
+        if self.runtime.bridge.is_some() {
+            self.dispatch(UiCommand::FinishViewOnceMedia {
+                chat: chat.clone(),
+                message_id: message_id.clone(),
+            });
+        } else {
+            for path in paths.into_iter().flatten() {
+                remove_file_async(path);
+            }
+        }
+    }
+
+    fn finish_known_view_once_media(&mut self, chat: &ChatId, message_id: &MessageId) {
+        let present = self
+            .chat
+            .messages
+            .get(chat)
+            .is_some_and(|list| list.iter().any(|m| &m.id == message_id));
+        if present {
+            self.finish_view_once_media(chat, message_id);
+        } else if self.runtime.bridge.is_some() {
+            self.media.inline_gif_cache.remove_message(chat, message_id);
+            self.media
+                .inline_gif_attempted
+                .retain(|(c, m, _)| !(c == chat && m == message_id));
+            self.dispatch(UiCommand::FinishViewOnceMedia {
+                chat: chat.clone(),
+                message_id: message_id.clone(),
+            });
+        }
+    }
+
     pub fn close_video_lightbox(&mut self) {
+        let previous = self.media.video_lightbox.clone_state();
         let effect = self.media.video_lightbox.step(VideoLightboxEvent::Close);
         self.apply_effect(effect);
         self.stop_video_playback();
+        if let Some(previous) = previous
+            && previous.view_once
+        {
+            self.finish_known_view_once_media(&previous.chat_id, &previous.message_id);
+        }
     }
 
     pub(crate) fn clear_video_error_for(&mut self, chat_id: &ChatId, message_id: &MessageId) {
@@ -48,6 +158,14 @@ impl AppUiState {
     }
 
     pub fn open_video_lightbox(&mut self, state: VideoLightboxState) {
+        let previous = self.media.video_lightbox.clone_state();
+        if let Some(previous) = previous
+            && previous.view_once
+            && (&previous.chat_id, &previous.message_id) != (&state.chat_id, &state.message_id)
+        {
+            self.stop_video_playback();
+            self.finish_known_view_once_media(&previous.chat_id, &previous.message_id);
+        }
         let chat_id = state.chat_id.clone();
         let message_id = state.message_id.clone();
         let path = state.path.clone();

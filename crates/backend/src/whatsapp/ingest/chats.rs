@@ -385,6 +385,11 @@ pub fn live_location_update(
         else {
             return;
         };
+        if live_updated_at.is_some_and(|prev| ts < prev)
+            || (*live_ended && (ts <= 0 || live_updated_at.is_some_and(|prev| ts <= prev)))
+        {
+            return;
+        }
         *lat = latitude;
         *lng = longitude;
         *live_ended = false;
@@ -397,7 +402,18 @@ pub fn live_location_update(
     }
 }
 
+#[cfg(test)]
 pub fn live_location_ended(core: &Core, chat: &ChatId, id: &MessageId, author: &Author) {
+    live_location_ended_at(core, chat, id, author, core.effective_now());
+}
+
+pub(super) fn live_location_ended_at(
+    core: &Core,
+    chat: &ChatId,
+    id: &MessageId,
+    author: &Author,
+    ts: i64,
+) {
     let (chat, updated) = {
         let _guard = super::core::lock(&core.writes);
         let chat = core.resolve_merged(chat);
@@ -406,10 +422,22 @@ pub fn live_location_ended(core: &Core, chat: &ChatId, id: &MessageId, author: &
             return;
         }
         let mut kind = existing.kind;
-        let MessageKind::Location { live: true, live_ended, .. } = &mut kind else {
+        let MessageKind::Location {
+            live: true,
+            live_ended,
+            live_updated_at,
+            ..
+        } = &mut kind
+        else {
             return;
         };
+        if *live_ended && (ts <= 0 || live_updated_at.is_some_and(|prev| ts <= prev)) {
+            return;
+        }
         *live_ended = true;
+        if ts > 0 {
+            *live_updated_at = Some(live_updated_at.unwrap_or(0).max(ts));
+        }
         let updated = core.checked(core.store.update_message_kind(&chat, id, &kind)) == Some(true);
         (chat, updated)
     };

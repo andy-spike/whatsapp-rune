@@ -220,8 +220,14 @@ pub async fn group_info(core: Arc<Core>, client: Option<Arc<Client>>, chat: Chat
                 );
             }
         };
-    let group = group_info_from_metadata(&core, &chat, &meta);
-    core.checked(core.store.upsert_group(&group));
+    let mut group = group_info_from_metadata(&core, &chat, &meta);
+    {
+        let _guard = lock(&core.writes);
+        let cached = core.get_group(&chat);
+        group.invite_link = cached.as_ref().and_then(|g| g.invite_link.clone());
+        group.join_request_pending = cached.is_some_and(|g| g.join_request_pending);
+        core.checked(core.store.upsert_group(&group));
+    }
     core.rename_chat(&chat, &group.subject);
     core.set_chat_ephemeral(&chat, group.ephemeral_expiration);
     core.emit(BackendEvent::GroupInfoLoaded(group));

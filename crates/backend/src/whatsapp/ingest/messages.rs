@@ -200,6 +200,24 @@ pub(super) fn save_message_secret_if_allowed(
     }
 }
 
+pub(super) fn sanitize_synced_outgoing_view_once(item: &mut MessageItem) {
+    if !(item.outgoing && item.view_once) {
+        return;
+    }
+    item.view_once_opened = true;
+    match &mut item.kind {
+        MessageKind::Image { caption, .. }
+        | MessageKind::Video { caption, .. }
+        | MessageKind::Document { caption, .. } => *caption = None,
+        _ => {}
+    }
+    if let Some(media) = item.kind.media_mut() {
+        media.status = crate::domain::MediaStatus::DeletedPermanently;
+        media.local_path = None;
+        media.thumbnail_path = None;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ingest_new_message(
     core: &Core,
@@ -267,17 +285,25 @@ pub(super) fn ingest_new_message(
                     ..
                 } = &mut updated
                 {
-                    *lat = *latitude;
-                    *lng = *longitude;
-                    if name.is_some() {
-                        *existing_name = name.clone();
+                    if live_updated_at.is_some_and(|prev| ts < prev)
+                        || (*live_ended
+                            && (ts <= 0 || live_updated_at.is_some_and(|prev| ts <= prev)))
+                    {
+                        false
+                    } else {
+                        *lat = *latitude;
+                        *lng = *longitude;
+                        if name.is_some() {
+                            *existing_name = name.clone();
+                        }
+                        if address.is_some() {
+                            *existing_address = address.clone();
+                        }
+                        *live_ended = false;
+                        *live_updated_at = Some(ts);
+                        core.checked(core.store.update_message_kind(&chat, &id, &updated))
+                            == Some(true)
                     }
-                    if address.is_some() {
-                        *existing_address = address.clone();
-                    }
-                    *live_ended = false;
-                    *live_updated_at = Some(ts);
-                    core.checked(core.store.update_message_kind(&chat, &id, &updated)) == Some(true)
                 } else {
                     false
                 };
@@ -347,7 +373,9 @@ pub(super) fn ingest_new_message(
     if new.ephemeral_expiration == 0 {
         new.ephemeral_expiration = inbound.ephemeral_expiration.unwrap_or(0);
     }
-    let raw_bytes = inbound.message.get_base_message().encode_to_vec();
+    sanitize_synced_outgoing_view_once(&mut new);
+    let scrubbed_vo = new.outgoing && new.view_once;
+    let raw_bytes = (!scrubbed_vo).then(|| inbound.message.get_base_message().encode_to_vec());
     {
         let _guard = super::core::lock(&core.writes);
         if core.is_fenced(epoch) {
@@ -355,7 +383,7 @@ pub(super) fn ingest_new_message(
         }
     }
     let (new, summary) =
-        core.insert_message_with_chat(new, Some(&raw_bytes), false, |summary, saved| {
+        core.insert_message_with_chat(new, raw_bytes.as_deref(), false, |summary, saved| {
             if from_me {
                 if saved.timestamp >= summary.last_message_ts {
                     set_last(summary, saved);
@@ -393,7 +421,9 @@ pub(super) fn ingest_new_message(
     if replacing_placeholder {
         core.refresh_preview(&new.chat_id);
     }
-    if let Some(hash) = actions::media_file_sha256(&inbound.message) {
+    if !scrubbed_vo
+        && let Some(hash) = actions::media_file_sha256(&inbound.message)
+    {
         let _ = core.checked(core.store.set_media_sha256(&chat, &new.id, hash));
     }
     apply_pending_mutations(core, &new.chat_id, &new.id);
@@ -658,7 +688,16 @@ pub(super) fn message_with_mode_at(
             pin,
             duration_secs,
         } => {
-            apply_pin_event(core, &chat, &MessageId::new(target), pin, duration_secs, ts);
+            apply_pin_event_for(
+                core,
+                &chat,
+                &MessageId::new(target),
+                pin,
+                duration_secs,
+                ts,
+                group,
+                &author,
+            );
             None
         }
         Content::Keep { target, keep } => {
@@ -680,7 +719,7 @@ pub(super) fn message_with_mode_at(
             None
         }
         Content::LiveLocationEnded { target } => {
-            live_location_ended(core, &chat, &MessageId::new(target), &author);
+            live_location_ended_at(core, &chat, &MessageId::new(target), &author, ts);
             None
         }
         Content::Ignore => None,

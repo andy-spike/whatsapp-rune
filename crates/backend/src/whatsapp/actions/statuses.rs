@@ -112,7 +112,12 @@ pub fn load_statuses(core: &Core) {
 
 fn load_archived_statuses(core: &Core, since: i64) -> Vec<ArchivedStatus> {
     if !core.settings().status_archive_enabled {
-        let _ = core.checked(core.store.delete_archived_own_statuses(since));
+        if core
+            .checked(core.store.delete_archived_own_statuses(since))
+            .is_some_and(|removed| removed > 0)
+        {
+            super::retry_pending_file_deletes(core);
+        }
         return Vec::new();
     }
     let items = core
@@ -134,6 +139,7 @@ pub fn clear_archived_statuses(core: &Core) {
     let since = core.effective_now().saturating_sub(STATUS_TTL_SECS);
     match core.checked(core.store.delete_archived_own_statuses(since)) {
         Some(removed) if removed > 0 => {
+            super::retry_pending_file_deletes(core);
             load_statuses(core);
             status_toast(core, "Archived statuses deleted", false);
         }

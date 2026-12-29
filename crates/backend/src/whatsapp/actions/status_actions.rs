@@ -598,6 +598,7 @@ pub async fn delete_own_status(core: Arc<Core>, client: Option<Arc<Client>>, id:
     }
     if item.timestamp < since {
         if core.checked(core.store.delete_status(&id)) == Some(true) {
+            super::retry_pending_file_deletes(&core);
             load_statuses(&core);
             status_toast(&core, "Status deleted", false);
         } else {
@@ -642,6 +643,7 @@ pub async fn delete_own_status(core: Arc<Core>, client: Option<Arc<Client>>, id:
     {
         Ok(Ok(_)) => {
             if core.checked(core.store.delete_status(&id)) == Some(true) {
+                super::retry_pending_file_deletes(&core);
                 load_statuses(&core);
                 status_toast(&core, "Status deleted", false);
             }

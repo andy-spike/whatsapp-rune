@@ -499,6 +499,9 @@ pub(super) fn update_body_at(
         let Some((row_id, kind_json, deleted, view_once, existing_edited_at)) = stored else {
             return Ok(false);
         };
+        if view_once {
+            return Ok(false);
+        }
         if edited_at > 0 && existing_edited_at > edited_at {
             return Ok(false);
         }
@@ -506,18 +509,21 @@ pub(super) fn update_body_at(
         if !apply_body_edit(&mut kind, body) {
             return Ok(true);
         }
-        if edited_at > 0 {
+        let updated = if edited_at > 0 {
             tx.execute(
                 "UPDATE messages SET kind_json = ?2, edited = 1,
                      edited_at = MAX(edited_at, ?3)
-                 WHERE row_id = ?1",
+                 WHERE row_id = ?1 AND view_once = 0",
                 params![row_id, to_json(&kind)?, edited_at],
-            )?;
+            )?
         } else {
             tx.execute(
-                "UPDATE messages SET kind_json = ?2, edited = 1 WHERE row_id = ?1",
+                "UPDATE messages SET kind_json = ?2, edited = 1 WHERE row_id = ?1 AND view_once = 0",
                 params![row_id, to_json(&kind)?],
-            )?;
+            )?
+        };
+        if updated == 0 {
+            return Ok(false);
         }
         reindex(tx, row_id, chat, id, &kind, deleted, view_once)?;
         Ok(true)

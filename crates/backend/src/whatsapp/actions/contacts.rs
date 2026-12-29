@@ -41,40 +41,6 @@ pub async fn contact_pn_jid(
     }
 }
 
-pub fn save_local_contact(core: &Core, contact: &ContactInfo, create_chat: bool) -> bool {
-    let chat_id = ChatId::new(contact.id.0.clone());
-    let summary = {
-        let _guard = lock(&core.writes);
-        if core.checked(core.store.upsert_contact(contact)).is_none() {
-            return false;
-        }
-        match core.checked(core.store.get_chat(&chat_id)).flatten() {
-            Some(mut chat) => {
-                let title = contact.display_name();
-                chat.title = title.clone();
-                chat.initials = jid::initials(&title);
-                if core.checked(core.store.upsert_chat(&chat)).is_none() {
-                    return false;
-                }
-                Some(chat)
-            }
-            None if create_chat => {
-                let chat = core.blank_chat(&chat_id);
-                if core.checked(core.store.upsert_chat(&chat)).is_none() {
-                    return false;
-                }
-                Some(chat)
-            }
-            None => None,
-        }
-    };
-    core.emit(BackendEvent::ContactInfoLoaded(contact.clone()));
-    if let Some(chat) = summary {
-        core.emit_chat(chat);
-    }
-    true
-}
-
 pub async fn start_chat_by_phone(core: Arc<Core>, client: Option<Arc<Client>>, phone: String) {
     let digits = phone_digits(&phone);
     if !(7..=15).contains(&digits.len()) {
@@ -186,21 +152,48 @@ pub async fn save_contact(
         }
     };
     let pn_id = UserId::new(pn.to_non_ad_string());
-    let mut contact = core.contact(pn_id.as_str()).unwrap_or_else(|| ContactInfo {
-        id: pn_id.clone(),
-        name: None,
-        push_name: None,
-        phone: jid::phone_of(pn_id.as_str()),
-        about: None,
-        avatar_path: None,
-    username: None,
-    });
-    contact.name = Some(name);
-    if contact.phone.is_none() {
-        contact.phone = jid::phone_of(pn_id.as_str());
-    }
-    if !save_local_contact(&core, &contact, true) {
-        return;
+    let (contact, summary) = {
+        let _guard = lock(&core.writes);
+        let mut contact = core.contact(pn_id.as_str()).unwrap_or_else(|| ContactInfo {
+            id: pn_id.clone(),
+            name: None,
+            push_name: None,
+            phone: jid::phone_of(pn_id.as_str()),
+            about: None,
+            avatar_path: None,
+            username: None,
+        });
+        contact.name = Some(name);
+        if contact.phone.is_none() {
+            contact.phone = jid::phone_of(pn_id.as_str());
+        }
+        if core.checked(core.store.upsert_contact(&contact)).is_none() {
+            return;
+        }
+        let chat_id = ChatId::new(pn_id.0.clone());
+        let summary = match core.checked(core.store.get_chat(&chat_id)).flatten() {
+            Some(mut chat) => {
+                let title = contact.display_name();
+                chat.title = title.clone();
+                chat.initials = jid::initials(&title);
+                if core.checked(core.store.upsert_chat(&chat)).is_none() {
+                    return;
+                }
+                Some(chat)
+            }
+            None => {
+                let chat = core.blank_chat(&chat_id);
+                if core.checked(core.store.upsert_chat(&chat)).is_none() {
+                    return;
+                }
+                Some(chat)
+            }
+        };
+        (contact, summary)
+    };
+    core.emit(BackendEvent::ContactInfoLoaded(contact));
+    if let Some(chat) = summary {
+        core.emit_chat(chat);
     }
     let chat = ChatId::new(pn_id.0);
     let Some(client) = client else {
@@ -234,42 +227,51 @@ pub async fn remove_contact(core: Arc<Core>, client: Option<Arc<Client>>, user: 
         }
     };
     let pn_id = UserId::new(pn.to_non_ad_string());
-    let fallback = ContactInfo {
-        id: pn_id.clone(),
-        name: None,
-        push_name: None,
-        phone: jid::phone_of(pn_id.as_str()),
-        about: None,
-        avatar_path: None,
-    username: None,
+    let (contact, summary) = {
+        let _guard = lock(&core.writes);
+        let chat_id = ChatId::new(pn_id.0.clone());
+        let (contact, require_chat_write) = match core.contact(pn_id.as_str()) {
+            Some(mut contact) => {
+                contact.name = None;
+                if core.checked(core.store.upsert_contact(&contact)).is_none() {
+                    return;
+                }
+                (contact, true)
+            }
+            None => (
+                ContactInfo {
+                    id: pn_id.clone(),
+                    name: None,
+                    push_name: None,
+                    phone: jid::phone_of(pn_id.as_str()),
+                    about: None,
+                    avatar_path: None,
+                    username: None,
+                },
+                false,
+            ),
+        };
+        let summary = match core.checked(core.store.get_chat(&chat_id)).flatten() {
+            Some(mut chat) => {
+                let title = contact.display_name();
+                chat.title = title.clone();
+                chat.initials = jid::initials(&title);
+                if core.checked(core.store.upsert_chat(&chat)).is_none() {
+                    if require_chat_write {
+                        return;
+                    }
+                    None
+                } else {
+                    Some(chat)
+                }
+            }
+            None => None,
+        };
+        (contact, summary)
     };
-    match core.contact(pn_id.as_str()) {
-        Some(mut contact) => {
-            contact.name = None;
-            if !save_local_contact(&core, &contact, false) {
-                return;
-            }
-        }
-        None => {
-            let chat_id = ChatId::new(pn_id.0.clone());
-            let summary = {
-                let _guard = lock(&core.writes);
-                core.checked(core.store.get_chat(&chat_id))
-                    .flatten()
-                    .and_then(|mut chat| {
-                        let title = fallback.display_name();
-                        chat.title = title.clone();
-                        chat.initials = jid::initials(&title);
-                        core.checked(core.store.upsert_chat(&chat))
-                            .is_some()
-                            .then_some(chat)
-                    })
-            };
-            core.emit(BackendEvent::ContactInfoLoaded(fallback));
-            if let Some(chat) = summary {
-                core.emit_chat(chat);
-            }
-        }
+    core.emit(BackendEvent::ContactInfoLoaded(contact));
+    if let Some(chat) = summary {
+        core.emit_chat(chat);
     }
     let chat = ChatId::new(pn_id.0);
     let Some(client) = client else {

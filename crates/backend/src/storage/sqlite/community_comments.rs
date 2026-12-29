@@ -15,16 +15,14 @@ pub(super) fn upsert_community_comment(
                  (chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT (chat_id, parent_message_id, id) DO UPDATE SET
-                 sender_id = excluded.sender_id,
                  sender_name = excluded.sender_name,
-                 outgoing = excluded.outgoing,
                  timestamp = excluded.timestamp,
                  text = excluded.text
-             WHERE excluded.sender_id != community_comments.sender_id
-                OR excluded.sender_name != community_comments.sender_name
-                OR excluded.outgoing != community_comments.outgoing
-                OR excluded.timestamp != community_comments.timestamp
-                OR excluded.text != community_comments.text",
+             WHERE community_comments.sender_id = excluded.sender_id
+               AND community_comments.outgoing = excluded.outgoing
+               AND (excluded.sender_name != community_comments.sender_name
+                    OR excluded.timestamp != community_comments.timestamp
+                    OR excluded.text != community_comments.text)",
         )?
         .execute(params![
             &comment.chat_id.0,
@@ -142,5 +140,39 @@ mod tests {
         assert_eq!(store.delete_community_comments_for_chat(&chat_id).unwrap(), 3);
         assert!(store.list_community_comments(&chat_id, &p1).unwrap().is_empty());
         assert!(store.count_community_comments(&chat_id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn community_comments_reject_cross_sender_overwrite() {
+        let store = store();
+        let chat_id = ChatId::new("comm@g.us");
+        let parent = MessageId::new("p1");
+        let original = comment("comm@g.us", "p1", "c1", 100, "original");
+        assert!(store.upsert_community_comment(&original).unwrap());
+
+        let mut spoofed_sender = original.clone();
+        spoofed_sender.sender_id = UserId::new("u2");
+        spoofed_sender.sender_name = "Mallory".into();
+        spoofed_sender.timestamp = 200;
+        spoofed_sender.text = "spoofed".into();
+        assert!(!store.upsert_community_comment(&spoofed_sender).unwrap());
+
+        let mut flipped_outgoing = original.clone();
+        flipped_outgoing.outgoing = true;
+        flipped_outgoing.text = "flipped".into();
+        assert!(!store.upsert_community_comment(&flipped_outgoing).unwrap());
+
+        assert_eq!(
+            store.list_community_comments(&chat_id, &parent).unwrap(),
+            vec![original.clone()]
+        );
+
+        let mut edited = original;
+        edited.text = "edited by author".into();
+        assert!(store.upsert_community_comment(&edited).unwrap());
+        assert_eq!(
+            store.list_community_comments(&chat_id, &parent).unwrap(),
+            vec![edited]
+        );
     }
 }

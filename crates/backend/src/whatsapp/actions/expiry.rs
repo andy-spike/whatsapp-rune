@@ -128,6 +128,11 @@ fn cached_files(core: &Core, message: &MessageItem) -> Vec<PendingDeleteFile> {
     {
         raw.push((path.clone(), None));
     }
+    if let crate::domain::MessageKind::Order(order) = &message.kind
+        && let Some(path) = &order.thumbnail_path
+    {
+        raw.push((path.clone(), None));
+    }
     raw.sort();
     raw.dedup();
     let mut files = Vec::new();

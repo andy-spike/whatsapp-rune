@@ -123,6 +123,9 @@ pub fn announce_committed(core: &Core, batch: &[InboundMessage]) -> Vec<Signal> 
     signals
 }
 
+const MAX_PIN_DURATION_SECS: u32 = 30 * 86_400;
+
+#[cfg(test)]
 pub fn apply_pin_event(
     core: &Core,
     chat: &ChatId,
@@ -131,7 +134,55 @@ pub fn apply_pin_event(
     duration_secs: u32,
     ts: i64,
 ) {
+    apply_pin_event_checked(core, chat, target, pin, duration_secs, ts, false, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_pin_event_for(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    pin: bool,
+    duration_secs: u32,
+    ts: i64,
+    group: bool,
+    author: &Author,
+) {
+    apply_pin_event_checked(
+        core,
+        chat,
+        target,
+        pin,
+        duration_secs,
+        ts,
+        group,
+        Some(author),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_pin_event_checked(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    pin: bool,
+    duration_secs: u32,
+    ts: i64,
+    group: bool,
+    author: Option<&Author>,
+) {
+    if group
+        && let Some(author) = author
+        && let Some(info) = core.get_group(chat)
+        && info.locked
+        && !(author.from_me || is_group_admin(core, &info, author))
+    {
+        return;
+    }
     if pin {
+        if duration_secs > MAX_PIN_DURATION_SECS {
+            return;
+        }
         let effective_now = core.effective_now();
         let pin_at = if ts > 0 { ts } else { effective_now };
         if duration_secs > 0 && pin_at.saturating_add(i64::from(duration_secs)) <= effective_now {

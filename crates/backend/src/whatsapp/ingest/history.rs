@@ -310,7 +310,7 @@ fn history_conversation_for_sync_at(
                 event_response(core, &chat, &MessageId::new(target), &author, author.id.as_str(), &enc_payload, &enc_iv, ts);
             }
             Content::Pin { target, pin, duration_secs } => {
-                apply_pin_event(core, &chat, &MessageId::new(target), pin, duration_secs, ts);
+                apply_pin_event_for(core, &chat, &MessageId::new(target), pin, duration_secs, ts, group, &author);
             }
             Content::Keep { target, keep } => keep_changed(core, &chat, &MessageId::new(target), keep, group, &author),
             Content::EphemeralSetting { duration_secs } => {
@@ -325,7 +325,7 @@ fn history_conversation_for_sync_at(
                 live_location_update(core, &chat, &MessageId::new(target), &author, latitude, longitude, ts);
             }
             Content::LiveLocationEnded { target } => {
-                live_location_ended(core, &chat, &MessageId::new(target), &author);
+                live_location_ended_at(core, &chat, &MessageId::new(target), &author, ts);
             }
             Content::Message { .. } | Content::ScheduledEnvelope { .. } | Content::Ignore => {}
         }
@@ -625,7 +625,8 @@ pub fn prepare_history_entries(
                 {
                     wire_senders.push((id.clone(), wire.to_owned()));
                 }
-                if let Some(message) = message {
+                sanitize_synced_outgoing_view_once(&mut new_item);
+                if let Some(message) = message && !(new_item.outgoing && new_item.view_once) {
                     let bytes = message.get_base_message().encode_to_vec();
                     if let Some(hash) = actions::media_file_sha256(message) {
                         media_sha256.push((id.clone(), hash.to_vec()));
@@ -710,7 +711,8 @@ pub fn prepare_history_entries(
                 {
                     wire_senders.push((id.clone(), wire.to_owned()));
                 }
-                if let Some(content_msg) = content_msg {
+                sanitize_synced_outgoing_view_once(&mut new_item);
+                if let Some(content_msg) = content_msg && !(new_item.outgoing && new_item.view_once) {
                     let bytes = content_msg.get_base_message().encode_to_vec();
                     if let Some(hash) = actions::media_file_sha256(content_msg) {
                         media_sha256.push((id.clone(), hash.to_vec()));

@@ -246,7 +246,7 @@ fn edit_inner(
         }
         return ReplayOutcome::Deferred;
     }
-    if original.deleted || !author.wrote(core, &original) {
+    if original.deleted || original.view_once || !author.wrote(core, &original) {
         return ReplayOutcome::Applied;
     }
     if core.checked(core.store.update_body_at(chat, target, body, ts)) == Some(true) {

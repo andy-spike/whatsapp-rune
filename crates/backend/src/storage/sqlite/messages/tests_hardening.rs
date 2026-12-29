@@ -116,7 +116,7 @@ fn view_once_caption_fts_search_and_update_media_guards() {
         .unwrap();
     assert_eq!(vo_fts, 0);
 
-    assert!(store.update_body(&cid, &m("vo1"), "updated confidential").unwrap());
+    assert!(!store.update_body(&cid, &m("vo1"), "updated confidential").unwrap());
     let vo_fts_after_edit: i64 = store
         .conn()
         .query_row(

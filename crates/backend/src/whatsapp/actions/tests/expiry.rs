@@ -408,3 +408,32 @@ async fn pin_message_failure_rolls_back_local_pin() {
         .any(|event| matches!(event, BackendEvent::Error { .. })));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn expire_messages_cleans_up_order_thumbnail() {
+    let (core, store, _app, dir) = sqlite_rig();
+    core.observe_authoritative_server_timestamp(crate::whatsapp::core::now());
+    let chat = ChatId::new("15550001111@s.whatsapp.net");
+    store.upsert_chat(&domain_chat(&chat, 100)).unwrap();
+    let media_dir = core.media_dir.clone();
+    std::fs::create_dir_all(&media_dir).unwrap();
+    let thumb = media_dir.join("order.thumb.jpg");
+    std::fs::write(&thumb, b"order-thumb").unwrap();
+    let old_ts = crate::whatsapp::core::now() - 500;
+    let order = base_message(
+        &chat,
+        "order1",
+        old_ts,
+        MessageKind::Order(OrderCard {
+            order_id: "ord-1".into(),
+            thumbnail_path: Some(thumb.clone()),
+            ..OrderCard::default()
+        }),
+        100,
+    );
+    store.upsert_message(&order).unwrap();
+    assert_eq!(expire_messages(&core), 1);
+    assert_eq!(store.test_message_rows(&chat, &MessageId::new("order1")), 0);
+    assert!(!thumb.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

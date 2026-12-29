@@ -279,11 +279,8 @@ impl Worker {
             if message.deleted || message.receipt != crate::domain::ReceiptState::Pending {
                 continue;
             }
-            if self
-                .core
-                .checked(self.core.store.has_queued_offline_send(&chat, &id))
-                == Some(true)
-            {
+            if self.core.is_uploading(id.as_str()) {
+                lock(&self.core.sending).insert(id.0, chat);
                 continue;
             }
             if matches!(
@@ -304,10 +301,12 @@ impl Worker {
                     )
                     .is_none()
                 {
+                    self.core.finish_interactive_response(&id, false);
                     self.core
                         .receipts(&chat, &[id], crate::domain::ReceiptState::Failed);
                 }
             } else {
+                self.core.finish_interactive_response(&id, false);
                 self.core
                     .receipts(&chat, &[id], crate::domain::ReceiptState::Failed);
             }
@@ -327,6 +326,9 @@ impl Worker {
         let Some(session) = self.session.take() else {
             self.tasks.shutdown().await;
             self.requeue_or_fail_inflight_sends();
+            if !self.core.is_quarantined() {
+                ingest::fail_pending_actions_on_disconnect(&self.core);
+            }
             self.fail_inflight_remote_history();
             return;
         };
@@ -374,6 +376,9 @@ impl Worker {
             outbox_task.abort();
         }
         self.requeue_or_fail_inflight_sends();
+        if !self.core.is_quarantined() {
+            ingest::fail_pending_actions_on_disconnect(&self.core);
+        }
         if tokio::time::timeout(SHUTDOWN_TIMEOUT, handle.shutdown())
             .await
             .is_err()
@@ -467,7 +472,11 @@ impl Worker {
                     clear_drafts(&self.draft_writes);
                     self.wait_for_blocking_db_work_before_wipe().await;
                     wipe_ok = self.core.wipe_with_session(Some(&self.session_db));
-                    self.respawn_background_tasks();
+                    if wipe_ok {
+                        self.respawn_background_tasks();
+                    } else {
+                        self.offline_outbox = spawn_offline_outbox(&mut self.bg_tasks);
+                    }
                     if !wipe_ok {
                         let (failed_phase, failed_effects) =
                             step_worker(self.lifecycle, WorkerEvent::LogoutWipeFailed);

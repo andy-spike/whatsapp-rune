@@ -267,49 +267,53 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         &config.session_db_path,
     );
     let core = Arc::new(Core::new(store, bridge.sink(), config.media_cache_dir));
-    if !wipe_clean {
+    let app_state_sync = if wipe_clean {
+        if let Some(error) = core.settings_load_error() {
+            core.emit(BackendEvent::SettingsLoadFailed {
+                message: errors::friendly_action_error(
+                    "Couldn't load your settings. Try again.",
+                    &error,
+                ),
+            });
+        } else {
+            core.emit(BackendEvent::SettingsLoaded(core.settings()));
+        }
+        let _ = core.checked(core.store.fail_all_pending_outgoing());
+        core.load_chats(ChatFilter::All);
+        actions::load_contacts(&core);
+        core.emit_labels();
+        core.emit_quick_replies();
+        if let Some(drafts) = core.checked(core.store.list_drafts())
+            && !drafts.is_empty()
+        {
+            core.emit(BackendEvent::DraftsLoaded(drafts));
+        }
+        let _ = core
+            .checked(core.store.mark_publishing_scheduled_unconfirmed());
+        if let Some(scheduled) = core.checked(core.store.list_scheduled_messages(None))
+            && !scheduled.is_empty()
+        {
+            core.emit(BackendEvent::ScheduledMessagesLoaded(scheduled));
+        }
+        if let Some(themes) = core.checked(core.store.list_chat_themes())
+            && !themes.is_empty()
+        {
+            core.emit(BackendEvent::ChatThemesLoaded(themes));
+        }
+        if core
+            .checked(core.store.get_app_state_needs_resync())
+            .unwrap_or(false)
+        {
+            AppStateSyncHealth::NeedsResync
+        } else {
+            AppStateSyncHealth::Clean
+        }
+    } else {
         core.set_quarantined(true);
-    }
-    if let Some(error) = core.settings_load_error() {
-        core.emit(BackendEvent::SettingsLoadFailed {
-            message: errors::friendly_action_error(
-                "Couldn't load your settings. Try again.",
-                &error,
-            ),
+        core.emit(BackendEvent::LogoutFailed {
+            message: "Couldn't finish erasing previous account data. Check disk permissions and try again.".to_owned(),
         });
-    } else {
-        core.emit(BackendEvent::SettingsLoaded(core.settings()));
-    }
-    let _ = core.checked(core.store.fail_all_pending_outgoing());
-    core.load_chats(ChatFilter::All);
-    actions::load_contacts(&core);
-    core.emit_labels();
-    core.emit_quick_replies();
-    if let Some(drafts) = core.checked(core.store.list_drafts())
-        && !drafts.is_empty()
-    {
-        core.emit(BackendEvent::DraftsLoaded(drafts));
-    }
-    let _ = core
-        .checked(core.store.mark_publishing_scheduled_unconfirmed());
-    if let Some(scheduled) = core.checked(core.store.list_scheduled_messages(None))
-        && !scheduled.is_empty()
-    {
-        core.emit(BackendEvent::ScheduledMessagesLoaded(scheduled));
-    }
-    if let Some(themes) = core.checked(core.store.list_chat_themes())
-        && !themes.is_empty()
-    {
-        core.emit(BackendEvent::ChatThemesLoaded(themes));
-    }
-
-    let app_state_sync = if core
-        .checked(core.store.get_app_state_needs_resync())
-        .unwrap_or(false)
-    {
         AppStateSyncHealth::NeedsResync
-    } else {
-        AppStateSyncHealth::Clean
     };
     let mut bg_tasks = JoinSet::new();
     let offline_outbox = spawn_offline_outbox(&mut bg_tasks);
@@ -353,43 +357,46 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         ),
         draft_writes: DraftWrites::default(),
     };
-    let (housekeeping_done, housekeeping_rx) = oneshot::channel();
-    let (housekeeping_bg_done, housekeeping_bg_rx) = oneshot::channel();
-    let (reads_done, reads_rx) = oneshot::channel();
-    let housekeeping_core = worker.core.clone();
-    let reads_core = worker.core.clone();
-    worker.spawn_blocking_read(move || {
-        startup_housekeeping(&housekeeping_core);
-        let _ = housekeeping_done.send(());
-        let _ = housekeeping_bg_done.send(());
-        load_secondary_startup_data(&reads_core);
-        let _ = reads_done.send(());
-    });
-    let prune_core = worker.core.clone();
-    worker.bg_tasks.spawn(async move {
-        let _ = housekeeping_bg_rx.await;
-        let _ = tokio::task::spawn_blocking(move || {
-            let Some((epoch, _db_guard)) = prune_core.begin_blocking_db_work() else {
-                return;
-            };
-            if prune_core.is_fenced(epoch) {
-                return;
-            }
-            prune_core.prune_media_cache(core::MEDIA_CACHE_MAX_BYTES);
-        })
-        .await;
-    });
-    worker.startup_housekeeping = Some(housekeeping_rx);
-    worker.startup_reads = Some(reads_rx);
-    worker.spawn_expiry_scheduler();
-    worker.spawn_offline_flush_scheduler();
-    worker.spawn_update_checks(worker.update_policy);
-    let backfill_core = worker.core.clone();
-    worker.bg_tasks.spawn(async move {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let _ = tokio::task::spawn_blocking(move || backfill_media_sha256(&backfill_core)).await;
-    });
-    worker.spawn_routine_backup_task();
+    if wipe_clean {
+        let (housekeeping_done, housekeeping_rx) = oneshot::channel();
+        let (housekeeping_bg_done, housekeeping_bg_rx) = oneshot::channel();
+        let (reads_done, reads_rx) = oneshot::channel();
+        let housekeeping_core = worker.core.clone();
+        let reads_core = worker.core.clone();
+        worker.spawn_blocking_read(move || {
+            startup_housekeeping(&housekeeping_core);
+            let _ = housekeeping_done.send(());
+            let _ = housekeeping_bg_done.send(());
+            load_secondary_startup_data(&reads_core);
+            let _ = reads_done.send(());
+        });
+        let prune_core = worker.core.clone();
+        worker.bg_tasks.spawn(async move {
+            let _ = housekeeping_bg_rx.await;
+            let _ = tokio::task::spawn_blocking(move || {
+                let Some((epoch, _db_guard)) = prune_core.begin_blocking_db_work() else {
+                    return;
+                };
+                if prune_core.is_fenced(epoch) {
+                    return;
+                }
+                prune_core.prune_media_cache(core::MEDIA_CACHE_MAX_BYTES);
+            })
+            .await;
+        });
+        worker.startup_housekeeping = Some(housekeeping_rx);
+        worker.startup_reads = Some(reads_rx);
+        worker.spawn_expiry_scheduler();
+        worker.spawn_offline_flush_scheduler();
+        worker.spawn_update_checks(worker.update_policy);
+        let backfill_core = worker.core.clone();
+        worker.bg_tasks.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let _ =
+                tokio::task::spawn_blocking(move || backfill_media_sha256(&backfill_core)).await;
+        });
+        worker.spawn_routine_backup_task();
+    }
     loop {
         tokio::select! {
             command = bridge.recv_command_with_epoch() => match command {
@@ -528,3 +535,5 @@ mod tests_wave2;
 mod tests_wave3;
 #[cfg(test)]
 mod tests_wave5;
+#[cfg(test)]
+mod tests_wave8;

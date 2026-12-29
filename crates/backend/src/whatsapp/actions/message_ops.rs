@@ -1,6 +1,69 @@
 use super::*;
 use crate::whatsapp::core::ActionAckState;
 
+pub(crate) fn commit_confirmed_action(core: &Core, action: PendingAction) {
+    match action {
+        PendingAction::Edit {
+            chat,
+            id,
+            new_body,
+            new_raw,
+            edited_at,
+        } => {
+            let (chat, updated) = {
+                let _guard = lock(&core.writes);
+                let chat = core.resolve_merged(&chat);
+                let updated = core.checked(core.store.update_body_at(
+                    &chat,
+                    &id,
+                    &new_body,
+                    edited_at,
+                )) == Some(true);
+                if updated {
+                    let _ = core.checked(core.store.set_raw_message(&chat, &id, &new_raw));
+                }
+                (chat, updated)
+            };
+            if updated {
+                core.emit_message_and_preview(&chat, &id);
+            }
+        }
+        PendingAction::Revoke { chat, id } => {
+            let (chat, updated, scrubbed) = {
+                let _guard = lock(&core.writes);
+                let chat = core.resolve_merged(&chat);
+                let updated = core.checked(core.store.mark_deleted(&chat, &id)) == Some(true);
+                let scrubbed =
+                    core.checked(core.store.scrub_deleted_message(&chat, &id)) == Some(true);
+                let _ = core.checked(core.store.delete_offline_send_for_message(&chat, &id));
+                (chat, updated, scrubbed)
+            };
+            if scrubbed {
+                super::retry_pending_file_deletes(core);
+            }
+            if updated || scrubbed {
+                core.emit_message_and_preview(&chat, &id);
+            }
+        }
+        PendingAction::React { chat, id, reaction } => {
+            let (chat, updated) = {
+                let _guard = lock(&core.writes);
+                let chat = core.resolve_merged(&chat);
+                let updated = core.checked(core.store.set_reaction_at(
+                    &chat,
+                    &id,
+                    &reaction,
+                    core.effective_now(),
+                )) == Some(true);
+                (chat, updated)
+            };
+            if updated {
+                core.emit_message(&chat, &id);
+            }
+        }
+    }
+}
+
 pub async fn react(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
@@ -16,11 +79,6 @@ pub async fn react(
         return offline(&core, &chat, "react");
     };
     let own_sender = UserId::new(core.own().id());
-    let previous = message
-        .reactions
-        .iter()
-        .find(|r| r.sender_id == own_sender)
-        .cloned();
     let sent = async {
         let target = Target::of(&core, &message)?;
         client
@@ -46,7 +104,6 @@ pub async fn react(
         &id,
         res.message_id.to_string(),
         emoji,
-        previous,
         own_sender,
     );
 }
@@ -57,37 +114,24 @@ pub(crate) fn apply_react_result(
     id: &MessageId,
     stanza_id: String,
     emoji: String,
-    previous: Option<Reaction>,
     own_sender: UserId,
 ) {
-    let (rejected, updated) = {
+    let (rejected, confirmed) = {
         let _guard = lock(&core.writes);
         let chat = core.resolve_merged(chat);
-        match core.take_ack_or_nack_or_register(
-            stanza_id,
-            PendingAction::React {
-                chat: chat.clone(),
-                id: id.clone(),
-                previous,
-                own_sender: own_sender.clone(),
+        let action = PendingAction::React {
+            chat: chat.clone(),
+            id: id.clone(),
+            reaction: Reaction {
+                emoji,
+                sender_id: own_sender,
+                sender_name: Some("You".to_owned()),
             },
-        ) {
+        };
+        match core.take_ack_or_nack_or_register(stanza_id, action.clone()) {
             ActionAckState::Nacked(code) => (Some((chat, code)), None),
-            ActionAckState::Pending | ActionAckState::Acked => {
-                let reaction = Reaction {
-                    emoji,
-                    sender_id: own_sender,
-                    sender_name: Some("You".to_owned()),
-                };
-                let updated = (core.checked(core.store.set_reaction_at(
-                    &chat,
-                    id,
-                    &reaction,
-                    core.effective_now(),
-                )) == Some(true))
-                    .then_some(chat);
-                (None, updated)
-            }
+            ActionAckState::Pending => (None, None),
+            ActionAckState::Acked => (None, Some(action)),
         }
     };
     if let Some((chat, code)) = rejected {
@@ -97,8 +141,8 @@ pub(crate) fn apply_react_result(
             errors::friendly_action_error("Couldn't react. Try again.", &format!("code={code}")),
         );
     }
-    if let Some(chat) = updated {
-        core.emit_message(&chat, id);
+    if let Some(action) = confirmed {
+        commit_confirmed_action(core, action);
     }
 }
 
@@ -202,7 +246,6 @@ pub(crate) fn edited_message_content(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_edit_result(
     core: &Core,
     chat: &ChatId,
@@ -210,43 +253,21 @@ pub(crate) fn apply_edit_result(
     stanza_id: String,
     text: &str,
     encoded_raw: &[u8],
-    old_body: String,
-    old_raw: Option<Vec<u8>>,
 ) {
-    let (rejected, updated) = {
+    let (rejected, confirmed) = {
         let _guard = lock(&core.writes);
         let chat = core.resolve_merged(chat);
-        let old_edited = core.get_message(&chat, id).is_some_and(|m| m.edited);
-        let old_edited_at = core
-            .checked(core.store.get_message_edited_at(&chat, id))
-            .flatten()
-            .unwrap_or(0);
-        match core.take_ack_or_nack_or_register(
-            stanza_id,
-            PendingAction::Edit {
-                chat: chat.clone(),
-                id: id.clone(),
-                old_body,
-                old_raw,
-                old_edited,
-                old_edited_at,
-            },
-        ) {
+        let action = PendingAction::Edit {
+            chat: chat.clone(),
+            id: id.clone(),
+            new_body: text.to_owned(),
+            new_raw: encoded_raw.to_vec(),
+            edited_at: core.effective_now(),
+        };
+        match core.take_ack_or_nack_or_register(stanza_id, action.clone()) {
             ActionAckState::Nacked(code) => (Some((chat, code)), None),
-            ActionAckState::Pending | ActionAckState::Acked => {
-                if core.checked(core.store.update_body_at(
-                    &chat,
-                    id,
-                    text,
-                    core.effective_now(),
-                )) == Some(true)
-                {
-                    let _ = core.checked(core.store.set_raw_message(&chat, id, encoded_raw));
-                    (None, Some(chat))
-                } else {
-                    (None, None)
-                }
-            }
+            ActionAckState::Pending => (None, None),
+            ActionAckState::Acked => (None, Some(action)),
         }
     };
     if let Some((chat, code)) = rejected {
@@ -259,8 +280,8 @@ pub(crate) fn apply_edit_result(
             ),
         );
     }
-    if let Some(chat) = updated {
-        core.emit_message_and_preview(&chat, id);
+    if let Some(action) = confirmed {
+        commit_confirmed_action(core, action);
     }
 }
 
@@ -283,13 +304,15 @@ pub async fn edit(
     {
         return core.error(Some(chat), "Messages can only be edited within 15 minutes");
     }
-    let old_body = match &message.kind {
-        MessageKind::Text(body) => body.clone(),
-        MessageKind::Image { caption, .. }
-        | MessageKind::Video { caption, .. }
-        | MessageKind::Document { caption, .. } => caption.clone().unwrap_or_default(),
-        _ => return core.error(Some(chat), "This message cannot be edited"),
-    };
+    if !matches!(
+        message.kind,
+        MessageKind::Text(_)
+            | MessageKind::Image { .. }
+            | MessageKind::Video { .. }
+            | MessageKind::Document { .. }
+    ) {
+        return core.error(Some(chat), "This message cannot be edited");
+    }
     let old_raw = core
         .checked(core.store.get_raw_message(&chat, &id))
         .flatten();
@@ -329,8 +352,6 @@ pub async fn edit(
         res.message_id.to_string(),
         &text,
         &encoded_raw,
-        old_body,
-        old_raw,
     );
 }
 
@@ -394,28 +415,18 @@ pub(crate) fn apply_revoke_result(
     chat: &ChatId,
     id: &MessageId,
     stanza_id: String,
-    message: MessageItem,
 ) {
-    let (rejected, updated, scrubbed) = {
+    let (rejected, confirmed) = {
         let _guard = lock(&core.writes);
         let chat = core.resolve_merged(chat);
-        match core.take_ack_or_nack_or_register(
-            stanza_id,
-            PendingAction::Revoke {
-                chat: chat.clone(),
-                id: id.clone(),
-                old_item: Box::new(message),
-            },
-        ) {
-            ActionAckState::Nacked(code) => (Some((chat, code)), None, false),
-            ack_state @ (ActionAckState::Pending | ActionAckState::Acked) => {
-                let _ = core.checked(core.store.delete_offline_send_for_message(&chat, id));
-                let updated = (core.checked(core.store.mark_deleted(&chat, id)) == Some(true))
-                    .then_some(chat.clone());
-                let scrubbed = matches!(ack_state, ActionAckState::Acked)
-                    && core.checked(core.store.scrub_deleted_message(&chat, id)) == Some(true);
-                (None, updated, scrubbed)
-            }
+        let action = PendingAction::Revoke {
+            chat: chat.clone(),
+            id: id.clone(),
+        };
+        match core.take_ack_or_nack_or_register(stanza_id, action.clone()) {
+            ActionAckState::Nacked(code) => (Some((chat, code)), None),
+            ActionAckState::Pending => (None, None),
+            ActionAckState::Acked => (None, Some(action)),
         }
     };
     if let Some((chat, code)) = rejected {
@@ -428,11 +439,8 @@ pub(crate) fn apply_revoke_result(
             ),
         );
     }
-    if scrubbed {
-        super::retry_pending_file_deletes(core);
-    }
-    if let Some(chat) = updated {
-        core.emit_message_and_preview(&chat, id);
+    if let Some(action) = confirmed {
+        commit_confirmed_action(core, action);
     }
 }
 
@@ -479,7 +487,7 @@ pub async fn delete_remote(
                 );
             }
         };
-        apply_revoke_result(&core, &chat, &id, res.message_id.to_string(), message);
+        apply_revoke_result(&core, &chat, &id, res.message_id.to_string());
     } else {
         let wire_sender = (!message.outgoing).then(|| core.wire_sender(&message));
         let kind = crate::storage::OfflineActionKind::DeleteMessageForMe {

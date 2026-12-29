@@ -732,8 +732,20 @@ async fn m1_delete_for_everyone_respects_handed_to_socket() {
     let revoked = outgoing::text(&core, &chat, "revoked".into(), None, Vec::new()).unwrap();
     let revoked_id = revoked.id.clone();
     outgoing::deliver_with(core.clone(), revoked, |_, _, _, _| async { Ok(()) }).await;
-    let item = store.get_message(&chat, &revoked_id).unwrap().unwrap();
-    actions::apply_revoke_result(&core, &chat, &revoked_id, "REV-M1".into(), item);
+    actions::apply_revoke_result(&core, &chat, &revoked_id, "REV-M1".into());
+    assert_eq!(
+        store.queued_offline_send_state(&chat, &revoked_id).unwrap(),
+        Some(true)
+    );
+    assert!(!store.get_message(&chat, &revoked_id).unwrap().unwrap().deleted);
+    ingest::server_ack(
+        &core,
+        &whatsapp_rust::types::events::ServerAck::builder()
+            .id("REV-M1".into())
+            .class("message".into())
+            .build(),
+    );
+    assert!(store.get_message(&chat, &revoked_id).unwrap().unwrap().deleted);
     assert_eq!(
         store.queued_offline_send_state(&chat, &revoked_id).unwrap(),
         None

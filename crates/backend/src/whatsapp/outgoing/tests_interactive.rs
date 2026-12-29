@@ -536,8 +536,7 @@ async fn offline_delivery_queues_interactive_response_as_pending() {
         BackendEvent::Toast { message, is_error: false } if message.contains("queued")
     )));
     assert!(fx.core.get_message(&fx.chat, &sent_id).is_some());
-    let retry = respond(&fx.core, &fx.chat, &fx.original, 0, 0, None).unwrap();
-    assert_ne!(retry.id, sent_id);
+    assert!(respond(&fx.core, &fx.chat, &fx.original, 0, 0, None).is_none());
 }
 
 #[test]

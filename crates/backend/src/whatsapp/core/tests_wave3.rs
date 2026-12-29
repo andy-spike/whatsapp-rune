@@ -27,10 +27,9 @@ fn pending_edit(chat: &ChatId, id: &str) -> PendingAction {
     PendingAction::Edit {
         chat: chat.clone(),
         id: MessageId::new(id),
-        old_body: "old".into(),
-        old_raw: None,
-        old_edited: false,
-        old_edited_at: 0,
+        new_body: "new".into(),
+        new_raw: Vec::new(),
+        edited_at: 1_750_000_100,
     }
 }
 
@@ -438,12 +437,11 @@ fn edit_nack_rollback_restores_exact_edited_flag_and_timestamp() {
         "EDIT-NACK-1".into(),
         "bad edit",
         &raw_v2,
-        "original".into(),
-        None,
     );
-    let edited = store.get_message(&chat, &id).unwrap().unwrap();
-    assert!(edited.edited);
-    assert!(store.get_message_edited_at(&chat, &id).unwrap().unwrap() > 0);
+    let pending_edit_msg = store.get_message(&chat, &id).unwrap().unwrap();
+    assert_eq!(pending_edit_msg.kind, MessageKind::Text("original".into()));
+    assert!(!pending_edit_msg.edited);
+    assert_eq!(store.get_message_edited_at(&chat, &id).unwrap(), Some(0));
     let action = core.record_nack("EDIT-NACK-1", "403").expect("pending edit");
     crate::whatsapp::ingest::rollback_action(&core, action, "403");
     let rolled_back = store.get_message(&chat, &id).unwrap().unwrap();
@@ -463,15 +461,40 @@ fn edit_nack_rollback_restores_exact_edited_flag_and_timestamp() {
         "EDIT-NACK-2".into(),
         "second bad",
         &raw_v3,
-        "first edit".into(),
-        None,
     );
+    let pending_edit_msg2 = store.get_message(&chat, &id).unwrap().unwrap();
+    assert_eq!(pending_edit_msg2.kind, MessageKind::Text("first edit".into()));
+    assert!(pending_edit_msg2.edited);
+    assert_eq!(store.get_message_edited_at(&chat, &id).unwrap(), Some(prior_ts));
     let action = core.record_nack("EDIT-NACK-2", "403").expect("pending edit 2");
     crate::whatsapp::ingest::rollback_action(&core, action, "403");
     let restored = store.get_message(&chat, &id).unwrap().unwrap();
     assert_eq!(restored.kind, MessageKind::Text("first edit".into()));
     assert!(restored.edited);
     assert_eq!(store.get_message_edited_at(&chat, &id).unwrap(), Some(prior_ts));
+    crate::whatsapp::actions::apply_edit_result(
+        &core,
+        &chat,
+        &id,
+        "EDIT-ACK-1".into(),
+        "confirmed edit",
+        &raw_v3,
+    );
+    assert_eq!(
+        store.get_message(&chat, &id).unwrap().unwrap().kind,
+        MessageKind::Text("first edit".into())
+    );
+    crate::whatsapp::ingest::server_ack(
+        &core,
+        &whatsapp_rust::types::events::ServerAck::builder()
+            .id("EDIT-ACK-1".into())
+            .class("message".into())
+            .build(),
+    );
+    let confirmed = store.get_message(&chat, &id).unwrap().unwrap();
+    assert_eq!(confirmed.kind, MessageKind::Text("confirmed edit".into()));
+    assert!(confirmed.edited);
+    assert!(store.get_message_edited_at(&chat, &id).unwrap().unwrap() >= 1_750_000_500 - 5);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

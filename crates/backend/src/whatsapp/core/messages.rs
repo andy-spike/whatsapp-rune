@@ -1,6 +1,29 @@
 use super::*;
 
+pub struct UploadingGuard<'a> {
+    core: &'a Core,
+    id: String,
+}
+
+impl Drop for UploadingGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.core.uploading).remove(&self.id);
+    }
+}
+
 impl Core {
+    pub fn begin_uploading(&self, id: &MessageId) -> UploadingGuard<'_> {
+        lock(&self.uploading).insert(id.0.clone());
+        UploadingGuard {
+            core: self,
+            id: id.0.clone(),
+        }
+    }
+
+    pub fn is_uploading(&self, id: &str) -> bool {
+        lock(&self.uploading).contains(id)
+    }
+
     pub fn resolve_merged(&self, chat: &ChatId) -> ChatId {
         let map = lock(&self.merged_to);
         let mut cur = chat.clone();
@@ -128,6 +151,20 @@ impl Core {
         let action = eph.pending_actions.remove(stanza_id)?;
         eph.pending_action_order.retain(|id| id != stanza_id);
         Some(action)
+    }
+
+    pub fn take_all_pending_actions(&self) -> Vec<PendingAction> {
+        let mut eph = lock(&self.ephemeral);
+        let mut actions = Vec::with_capacity(eph.pending_action_order.len());
+        while let Some(stanza_id) = eph.pending_action_order.pop_front() {
+            if let Some(action) = eph.pending_actions.remove(&stanza_id) {
+                actions.push(action);
+            }
+        }
+        for (_, action) in eph.pending_actions.drain() {
+            actions.push(action);
+        }
+        actions
     }
 
     pub fn insert_message_with_chat(

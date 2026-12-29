@@ -342,6 +342,7 @@ where
                     return PassOutcome::StoppedOther;
                 };
                 let Some(message) = message_opt else {
+                    core.finish_interactive_response(message_id, false);
                     if core
                         .get_chat(&chat)
                         .is_some_and(|summary| summary.ephemeral_expiration > 0)
@@ -354,6 +355,7 @@ where
                 if message.deleted
                     || !matches!(message.receipt, ReceiptState::Pending | ReceiptState::Failed)
                 {
+                    core.finish_interactive_response(message_id, !message.deleted);
                     let _ = core.checked(core.store.delete_offline_action(item.id));
                     continue;
                 }
@@ -427,6 +429,17 @@ where
             }
             _ => None,
         };
+        if let OfflineActionKind::SendMessage {
+            message_id,
+            handed_to_socket: false,
+        } = &item.kind
+        {
+            let upgraded = OfflineActionKind::SendMessage {
+                message_id: message_id.clone(),
+                handed_to_socket: true,
+            };
+            let _ = core.checked(core.store.enqueue_offline_action(&chat, &upgraded, now()));
+        }
         let category = action_category(&item.kind);
         let result = exec(
             chat.clone(),
@@ -442,6 +455,7 @@ where
         let stop = match result {
             OfflineExecResult::Succeeded => {
                 if let OfflineActionKind::SendMessage { message_id, .. } = &item.kind {
+                    core.finish_interactive_response(message_id, true);
                     let still_awaiting = lock(&core.sending).contains_key(message_id.as_str())
                         && core.get_message(&chat, message_id).is_some_and(|m| {
                             !m.deleted

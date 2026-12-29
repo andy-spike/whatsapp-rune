@@ -276,7 +276,7 @@ async fn flush_offline_queue_processes_all_kinds_in_fifo_order() {
         remaining[0].kind,
         OfflineActionKind::SendMessage {
             message_id: send_id.clone(),
-            handed_to_socket: false,
+            handed_to_socket: true,
         }
     );
     assert!(lock(&core.sending).contains_key(send_id.as_str()));

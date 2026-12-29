@@ -61,15 +61,14 @@ fn remote_revoke_and_server_ack_scrub_deleted_messages_and_pop_pending_actions()
     };
     store.upsert_message(&own_item).unwrap();
     store.set_raw_message(&chat, &own_item.id, b"own-raw").unwrap();
-    store.mark_deleted(&chat, &own_item.id).unwrap();
     assert!(core.take_nack_or_register(
         "ACK-REV".into(),
         crate::whatsapp::core::PendingAction::Revoke {
             chat: chat.clone(),
             id: own_item.id.clone(),
-            old_item: Box::new(own_item.clone()),
         },
     ).is_none());
+    assert!(!store.get_message(&chat, &own_item.id).unwrap().unwrap().deleted);
     ingest::server_ack(
         &core,
         &ServerAck::builder()
@@ -80,6 +79,7 @@ fn remote_revoke_and_server_ack_scrub_deleted_messages_and_pop_pending_actions()
     );
     assert!(core.take_pending_action("ACK-REV").is_none());
     let own_scrubbed = store.get_message(&chat, &own_item.id).unwrap().unwrap();
+    assert!(own_scrubbed.deleted);
     assert_eq!(own_scrubbed.kind, MessageKind::Text(String::new()));
     assert!(store.get_raw_message(&chat, &own_item.id).unwrap().is_none());
     assert!(!own_file.exists());
@@ -89,10 +89,9 @@ fn remote_revoke_and_server_ack_scrub_deleted_messages_and_pop_pending_actions()
         crate::whatsapp::core::PendingAction::Edit {
             chat: chat.clone(),
             id: MessageId::new("E1"),
-            old_body: "old".into(),
-            old_raw: None,
-            old_edited: false,
-            old_edited_at: 0,
+            new_body: "new".into(),
+            new_raw: Vec::new(),
+            edited_at: 100,
         },
     ).is_none());
     ingest::server_ack(
@@ -106,13 +105,11 @@ fn remote_revoke_and_server_ack_scrub_deleted_messages_and_pop_pending_actions()
 
     let nack_item = make_text_item(&chat, "NACK1", 300, true, "keep me");
     store.upsert_message(&nack_item).unwrap();
-    store.mark_deleted(&chat, &nack_item.id).unwrap();
     assert!(core.take_nack_or_register(
         "NACK-REV".into(),
         crate::whatsapp::core::PendingAction::Revoke {
             chat: chat.clone(),
             id: nack_item.id.clone(),
-            old_item: Box::new(nack_item.clone()),
         },
     ).is_none());
     ingest::server_ack(

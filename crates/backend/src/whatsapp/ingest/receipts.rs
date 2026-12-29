@@ -12,16 +12,10 @@ pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
         return;
     }
     if ack.error.is_none()
-        && let Some(PendingAction::Revoke { chat, id, .. }) = core.record_ack(&ack.id)
+        && let Some(action) = core.record_ack(&ack.id)
     {
-        let scrubbed = {
-            let _guard = super::core::lock(&core.writes);
-            let chat = core.resolve_merged(&chat);
-            core.checked(core.store.scrub_deleted_message(&chat, &id)) == Some(true)
-        };
-        if scrubbed {
-            actions::retry_pending_file_deletes(core);
-        }
+        actions::commit_confirmed_action(core, action);
+        return;
     }
     let fallback_chat = ack.from.as_ref().map(|from| chat_id(core, from));
     if let Some(code) = &ack.error {
@@ -33,6 +27,7 @@ pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
             let msg_id = MessageId::new(ack.id.as_str());
             let _ = core.checked(core.store.delete_offline_send_for_message(&chat, &msg_id));
             if core.checked(core.store.set_receipt_failed(&chat, &msg_id)) == Some(true) {
+                core.finish_interactive_response(&msg_id, false);
                 tracing::warn!(code = %code, "message rejected by server");
                 core.emit_message_and_preview(&chat, &msg_id);
                 core.error(
@@ -53,6 +48,7 @@ pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
             return;
         };
         let msg_id = MessageId::new(ack.id.as_str());
+        core.finish_interactive_response(&msg_id, true);
         let _ = core.checked(core.store.delete_offline_send_for_message(&chat, &msg_id));
         let ts_updated = ack.timestamp.map(|ts| ts.as_secs()).is_some_and(|secs| {
             secs > 0
@@ -118,36 +114,39 @@ pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
     }
 }
 
+pub fn fail_pending_actions_on_disconnect(core: &Core) {
+    for action in core.take_all_pending_actions() {
+        match action {
+            PendingAction::Revoke { chat, .. } => {
+                let chat = core.resolve_merged(&chat);
+                core.error(
+                    Some(chat),
+                    "Couldn't confirm delete for everyone before disconnecting. Try again.",
+                );
+            }
+            PendingAction::Edit { chat, .. } => {
+                let chat = core.resolve_merged(&chat);
+                core.error(
+                    Some(chat),
+                    "Couldn't confirm message edit before disconnecting. Try again.",
+                );
+            }
+            PendingAction::React { chat, .. } => {
+                let chat = core.resolve_merged(&chat);
+                core.error(
+                    Some(chat),
+                    "Couldn't confirm reaction before disconnecting. Try again.",
+                );
+            }
+        }
+    }
+}
+
 pub fn rollback_action(core: &Core, action: PendingAction, code: &str) {
     match action {
-        PendingAction::Edit {
-            chat,
-            id,
-            old_body,
-            old_raw,
-            old_edited,
-            old_edited_at,
-        } => {
-            let (chat, updated) = {
-                let _guard = super::core::lock(&core.writes);
-                let chat = core.resolve_merged(&chat);
-                let updated = core.get_chat(&chat).is_some()
-                    && core.checked(core.store.restore_message_body(
-                        &chat,
-                        &id,
-                        &old_body,
-                        old_edited,
-                        old_edited_at,
-                    )) == Some(true);
-                if updated && let Some(raw) = old_raw {
-                    let _ = core.checked(core.store.set_raw_message(&chat, &id, &raw));
-                }
-                (chat, updated)
-            };
-            if updated {
-                core.emit_message_and_preview(&chat, &id);
-            }
-            tracing::warn!(code = %code, "message edit rollback after server rejection");
+        PendingAction::Edit { chat, .. } => {
+            let chat = core.resolve_merged(&chat);
+            tracing::warn!(code = %code, "message edit rejected by server");
             core.error(
                 Some(chat),
                 errors::friendly_action_error(
@@ -156,25 +155,9 @@ pub fn rollback_action(core: &Core, action: PendingAction, code: &str) {
                 ),
             );
         }
-        PendingAction::Revoke {
-            chat,
-            id,
-            mut old_item,
-        } => {
-            let (chat, updated) = {
-                let _guard = super::core::lock(&core.writes);
-                let chat = core.resolve_merged(&chat);
-                old_item.chat_id = chat.clone();
-                let updated = core.get_chat(&chat).is_some()
-                    && core
-                        .checked(core.store.replace_message(&old_item))
-                        .is_some();
-                (chat, updated)
-            };
-            if updated {
-                core.emit_message_and_preview(&chat, &id);
-            }
-            tracing::warn!(code = %code, "message delete rollback after server rejection");
+        PendingAction::Revoke { chat, .. } => {
+            let chat = core.resolve_merged(&chat);
+            tracing::warn!(code = %code, "message delete rejected by server");
             core.error(
                 Some(chat),
                 errors::friendly_action_error(
@@ -183,28 +166,9 @@ pub fn rollback_action(core: &Core, action: PendingAction, code: &str) {
                 ),
             );
         }
-        PendingAction::React {
-            chat,
-            id,
-            previous,
-            own_sender,
-        } => {
-            let restore = previous.unwrap_or(Reaction {
-                emoji: String::new(),
-                sender_id: own_sender,
-                sender_name: Some("You".to_owned()),
-            });
-            let (chat, updated) = {
-                let _guard = super::core::lock(&core.writes);
-                let chat = core.resolve_merged(&chat);
-                let updated = core.get_chat(&chat).is_some()
-                    && core.checked(core.store.set_reaction(&chat, &id, &restore)) == Some(true);
-                (chat, updated)
-            };
-            if updated {
-                core.emit_message(&chat, &id);
-            }
-            tracing::warn!(code = %code, "reaction rollback after server rejection");
+        PendingAction::React { chat, .. } => {
+            let chat = core.resolve_merged(&chat);
+            tracing::warn!(code = %code, "reaction rejected by server");
             core.error(
                 Some(chat),
                 errors::friendly_action_error(

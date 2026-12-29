@@ -373,6 +373,7 @@ pub async fn upload_with(
     item: &MessageItem,
 ) -> Option<Delivery> {
     let chat = core.resolve_merged(&item.chat_id);
+    let _uploading = core.begin_uploading(&item.id);
     let mut phase = UploadPhase::Preparing;
     let uploaded = async {
         let media = item.kind.media().ok_or("Nothing to upload")?;

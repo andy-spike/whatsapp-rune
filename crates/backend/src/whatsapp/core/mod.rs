@@ -300,25 +300,23 @@ pub enum ActionAckState {
     Nacked(String),
 }
 
+#[derive(Clone)]
 pub enum PendingAction {
     Edit {
         chat: ChatId,
         id: MessageId,
-        old_body: String,
-        old_raw: Option<Vec<u8>>,
-        old_edited: bool,
-        old_edited_at: i64,
+        new_body: String,
+        new_raw: Vec<u8>,
+        edited_at: i64,
     },
     Revoke {
         chat: ChatId,
         id: MessageId,
-        old_item: Box<MessageItem>,
     },
     React {
         chat: ChatId,
         id: MessageId,
-        previous: Option<crate::domain::Reaction>,
-        own_sender: UserId,
+        reaction: crate::domain::Reaction,
     },
 }
 
@@ -392,6 +390,7 @@ pub struct Core {
     typing: Mutex<HashMap<ChatId, HashMap<UserId, String>>>,
     deferred: Mutex<HashMap<ChatId, ChatFlags>>,
     pub sending: Mutex<HashMap<String, ChatId>>,
+    pub(crate) uploading: Mutex<HashSet<String>>,
     pub pending_reads: Mutex<HashMap<ChatId, PendingReadBatches>>,
     pub pending_unreads: Mutex<HashSet<ChatId>>,
     ephemeral: Mutex<EphemeralState>,
@@ -460,6 +459,7 @@ impl Core {
             typing: Mutex::default(),
             deferred: Mutex::default(),
             sending: Mutex::default(),
+            uploading: Mutex::default(),
             pending_reads: Mutex::default(),
             pending_unreads: Mutex::default(),
             ephemeral: Mutex::default(),
@@ -572,6 +572,7 @@ impl Core {
         lock(&self.typing).clear();
         lock(&self.deferred).clear();
         lock(&self.sending).clear();
+        lock(&self.uploading).clear();
         lock(&self.merged_to).clear();
         lock(&self.deleted_chats).clear();
         lock(&self.pending_reads).clear();
@@ -586,12 +587,15 @@ impl Core {
         lock(&self.incoming_calls).clear();
         lock(&self.interactive_guard).clear();
         self.reset_linking();
-        let mut settings = self.settings();
-        settings.reset_account_scoped();
-        *lock(&self.settings_load_error) = None;
-        self.set_settings(settings);
         let media_ok = media_wipe_ok && self.checked(self.store.clear_wipe_media()).is_some();
-        session_ok && media_ok
+        let all_ok = session_ok && media_ok;
+        if all_ok {
+            let mut settings = self.settings();
+            settings.reset_account_scoped();
+            *lock(&self.settings_load_error) = None;
+            self.set_settings(settings);
+        }
+        all_ok
     }
 
     pub fn begin_offline_flush(&self) -> Option<OfflineFlushGuard<'_>> {
@@ -716,6 +720,8 @@ pub use self::fence::{BlockingDbGuard, HistoryImportGuard, OfflineClaimGuard};
 use self::fence::UPLOAD_MEMORY_LIMIT_MIB;
 pub use self::interactive_guard::*;
 pub use self::linking::*;
+#[allow(unused_imports)]
+pub use self::messages::UploadingGuard;
 pub(crate) use self::paths::{
     clean_pending_wipe_disk, finish_pending_wipe_before_init, remove_session_files_checked,
 };

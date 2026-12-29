@@ -7,6 +7,19 @@ use super::*;
 
 impl Worker {
     pub(super) async fn command(&mut self, command: UiCommand) {
+        if self.core.is_quarantined() {
+            match command {
+                UiCommand::Connect
+                | UiCommand::Logout
+                | UiCommand::ResolveAccountSwitch { .. }
+                | UiCommand::ResetWhatsAppSession
+                | UiCommand::LoadDatabaseHealth
+                | UiCommand::CheckDatabaseIntegrity
+                | UiCommand::CreateDatabaseBackup
+                | UiCommand::Shutdown => {}
+                _ => return,
+            }
+        }
         let core = self.core.clone();
         let client = self.client();
         match command {

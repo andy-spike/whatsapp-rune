@@ -155,6 +155,9 @@ impl Worker {
                 let (next, _) = step_worker(self.lifecycle, WorkerEvent::SocketDisconnected);
                 self.lifecycle = next;
                 self.requeue_or_fail_inflight_sends();
+                if !self.core.is_quarantined() {
+                    ingest::fail_pending_actions_on_disconnect(&self.core);
+                }
             }
             Signal::ServerLoggedOut {
                 reason,

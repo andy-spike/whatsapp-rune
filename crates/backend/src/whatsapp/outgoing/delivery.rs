@@ -31,7 +31,7 @@ where
     if !can_send {
         core.finish_interactive_response(&id, false);
         let (phase, effects) = step_delivery(phase, DeliveryEvent::MessageMissing);
-        apply_delivery_effects(&core, &chat, &id, effects);
+        apply_delivery_effects(&core, &chat, &id, effects, false);
         return phase;
     }
     let (phase, _) = step_delivery(phase, DeliveryEvent::BeginSend);
@@ -46,9 +46,8 @@ where
         };
     }
     let chat = core.resolve_merged(&chat);
-    core.finish_interactive_response(&id, result.is_ok());
-    let event = match result {
-        Ok(()) => DeliveryEvent::SendSucceeded,
+    let (event, handed_to_socket) = match result {
+        Ok(()) => (DeliveryEvent::SendSucceeded, true),
         Err(error) => {
             let can_queue = crate::whatsapp::actions::is_transient_offline_error(&error)
                 && core
@@ -56,14 +55,22 @@ where
                     .flatten()
                     .is_some();
             if can_queue {
-                DeliveryEvent::SendDeferredOffline
+                let handed = error.to_ascii_lowercase().contains("timed out");
+                (DeliveryEvent::SendDeferredOffline, handed)
             } else {
-                DeliveryEvent::SendFailed { error }
+                (DeliveryEvent::SendFailed { error }, false)
             }
         }
     };
+    match &event {
+        DeliveryEvent::SendSucceeded => core.finish_interactive_response(&id, true),
+        DeliveryEvent::SendFailed { .. } => core.finish_interactive_response(&id, false),
+        DeliveryEvent::SendDeferredOffline
+        | DeliveryEvent::MessageMissing
+        | DeliveryEvent::BeginSend => {}
+    }
     let (phase, effects) = step_delivery(phase, event);
-    apply_delivery_effects(&core, &chat, &id, effects);
+    apply_delivery_effects(&core, &chat, &id, effects, handed_to_socket);
     phase
 }
 
@@ -72,6 +79,7 @@ fn apply_delivery_effects(
     chat: &ChatId,
     id: &MessageId,
     effects: Vec<DeliveryEffect>,
+    handed_to_socket: bool,
 ) {
     for effect in effects {
         match effect {
@@ -103,7 +111,7 @@ fn apply_delivery_effects(
             DeliveryEffect::QueueOffline => {
                 let kind = crate::storage::OfflineActionKind::SendMessage {
                     message_id: id.clone(),
-                    handed_to_socket: false,
+                    handed_to_socket,
                 };
                 if core
                     .checked(core.store.enqueue_offline_action(chat, &kind, now()))
@@ -123,6 +131,7 @@ fn apply_delivery_effects(
 }
 pub fn fail(core: &Core, chat: &ChatId, id: &MessageId, error: &str) {
     tracing::warn!(error = %crate::diagnostics::redact(error), "message send failed");
+    core.finish_interactive_response(id, false);
     lock(&core.sending).remove(id.as_str());
     core.receipts(chat, std::slice::from_ref(id), ReceiptState::Failed);
     core.error(Some(chat.clone()), errors::friendly_send_error(error));

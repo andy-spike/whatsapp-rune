@@ -87,8 +87,22 @@ fn document_caption_edit_builds_document_proto_and_updates_sqlite() {
         "EDIT-STANZA-1".into(),
         "new caption",
         &encoded,
-        "old caption".into(),
-        Some(original_bytes),
+    );
+    let unacked = store.get_message(&chat, &id).unwrap().unwrap();
+    match unacked.kind {
+        MessageKind::Document { caption, .. } => {
+            assert_eq!(caption.as_deref(), Some("old caption"));
+        }
+        other => panic!("expected document, got {other:?}"),
+    }
+    assert!(!unacked.edited);
+    assert_eq!(store.get_raw_message(&chat, &id).unwrap().unwrap(), original_bytes);
+    crate::whatsapp::ingest::server_ack(
+        &core,
+        &whatsapp_rust::types::events::ServerAck::builder()
+            .id("EDIT-STANZA-1".into())
+            .class("message".into())
+            .build(),
     );
     let updated = store.get_message(&chat, &id).unwrap().unwrap();
     match updated.kind {
@@ -133,7 +147,6 @@ fn pre_nack_and_write_lock_ordering_prevent_toctou_for_react_edit_and_revoke() {
         &id,
         "R-PRE".into(),
         "👍".into(),
-        None,
         UserId::new("15559999999@s.whatsapp.net"),
     );
     assert!(store.get_message(&chat, &id).unwrap().unwrap().reactions.is_empty());
@@ -148,8 +161,6 @@ fn pre_nack_and_write_lock_ordering_prevent_toctou_for_react_edit_and_revoke() {
         "E-PRE".into(),
         "changed",
         &edited_raw,
-        "original".into(),
-        Some(raw.clone()),
     );
     assert_eq!(
         store.get_message(&chat, &id).unwrap().unwrap().kind,
@@ -157,7 +168,7 @@ fn pre_nack_and_write_lock_ordering_prevent_toctou_for_react_edit_and_revoke() {
     );
 
     assert!(core.record_nack("D-PRE", "403").is_none());
-    apply_revoke_result(&core, &chat, &id, "D-PRE".into(), item.clone());
+    apply_revoke_result(&core, &chat, &id, "D-PRE".into());
     assert!(!store.get_message(&chat, &id).unwrap().unwrap().deleted);
 
     let guard = lock(&core.writes);
@@ -172,8 +183,6 @@ fn pre_nack_and_write_lock_ordering_prevent_toctou_for_react_edit_and_revoke() {
             "E-RACE".into(),
             "changed",
             &edited_raw,
-            "original".into(),
-            Some(raw),
         );
     });
     std::thread::sleep(std::time::Duration::from_millis(25));
@@ -334,8 +343,17 @@ fn apply_edit_and_react_persist_monotonic_timestamps() {
         "EDIT-MONO".into(),
         "v2",
         &raw,
-        "v1".into(),
-        None,
+    );
+    assert_eq!(
+        store.get_message(&chat, &id).unwrap().unwrap().kind,
+        MessageKind::Text("v1".into())
+    );
+    crate::whatsapp::ingest::server_ack(
+        &core,
+        &whatsapp_rust::types::events::ServerAck::builder()
+            .id("EDIT-MONO".into())
+            .class("message".into())
+            .build(),
     );
     let edited_at = store.get_message_edited_at(&chat, &id).unwrap().unwrap();
     assert!(edited_at >= server_now - 5);
@@ -346,7 +364,15 @@ fn apply_edit_and_react_persist_monotonic_timestamps() {
     );
 
     let own = UserId::new("15559999999@s.whatsapp.net");
-    apply_react_result(&core, &chat, &id, "REACT-MONO".into(), "🔥".into(), None, own.clone());
+    apply_react_result(&core, &chat, &id, "REACT-MONO".into(), "🔥".into(), own.clone());
+    assert!(store.get_message(&chat, &id).unwrap().unwrap().reactions.is_empty());
+    crate::whatsapp::ingest::server_ack(
+        &core,
+        &whatsapp_rust::types::events::ServerAck::builder()
+            .id("REACT-MONO".into())
+            .class("message".into())
+            .build(),
+    );
     assert!(
         !store
             .set_reaction_at(
@@ -480,7 +506,7 @@ fn h6_early_ack_scrubs_revoke_and_avoids_stale_pending_actions() {
     store.set_raw_message(&chat, &id, &raw).unwrap();
 
     assert!(core.record_ack("REV-STANZA-EARLY").is_none());
-    apply_revoke_result(&core, &chat, &id, "REV-STANZA-EARLY".into(), item);
+    apply_revoke_result(&core, &chat, &id, "REV-STANZA-EARLY".into());
     let saved = store.get_message(&chat, &id).unwrap().unwrap();
     assert!(saved.deleted);
     assert_eq!(saved.kind, MessageKind::Text(String::new()));
@@ -502,8 +528,6 @@ fn h6_early_ack_scrubs_revoke_and_avoids_stale_pending_actions() {
         "EDIT-STANZA-EARLY".into(),
         "v2",
         &edited_raw,
-        "v1".into(),
-        None,
     );
     assert_eq!(
         store.get_message(&chat, &edit_id).unwrap().unwrap().kind,
@@ -518,7 +542,6 @@ fn h6_early_ack_scrubs_revoke_and_avoids_stale_pending_actions() {
         &edit_id,
         "REACT-STANZA-EARLY".into(),
         "👍".into(),
-        None,
         UserId::new("15559999999@s.whatsapp.net"),
     );
     assert_eq!(

@@ -43,7 +43,7 @@ impl ChatStore for MemStore {
             summary
         }))
     }
-    fn delete_chat(&self, chat: &ChatId) -> Result<bool> { self.data().deleted_tombstones.retain(|(c, _), _| c != chat); self.delete_chat_impl(chat) }
+    fn delete_chat(&self, chat: &ChatId) -> Result<bool> { let mut d = self.data(); d.deleted_tombstones.retain(|(c, _), _| c != chat); d.expired_tombstones.retain(|(c, _), _| c != chat); drop(d); self.delete_chat_impl(chat) }
     fn merge_chat_atomic(&self, from: &ChatId, into: &ChatId) -> Result<Option<(ChatSummary, bool)>> {
         let result = self.merge_chat_atomic_impl(from, into);
         if from != into && result.is_ok() {
@@ -51,6 +51,9 @@ impl ChatStore for MemStore {
             let moved: Vec<(MessageId, i64)> = data.deleted_tombstones.iter().filter(|((c, _), _)| c == from).map(|((_, id), ts)| (id.clone(), *ts)).collect();
             data.deleted_tombstones.retain(|(c, _), _| c != from);
             for (id, ts) in moved { data.deleted_tombstones.entry((into.clone(), id)).and_modify(|cur| *cur = (*cur).max(ts)).or_insert(ts); }
+            let moved_exp: Vec<(MessageId, i64)> = data.expired_tombstones.iter().filter(|((c, _), _)| c == from).map(|((_, id), ts)| (id.clone(), *ts)).collect();
+            data.expired_tombstones.retain(|(c, _), _| c != from);
+            for (id, ts) in moved_exp { data.expired_tombstones.entry((into.clone(), id)).and_modify(|cur| *cur = (*cur).max(ts)).or_insert(ts); }
         }
         result
     }
@@ -474,16 +477,8 @@ impl ChatStore for MemStore {
     fn set_message_kept(&self, chat: &ChatId, id: &MessageId, kept: bool) -> Result<bool> {
         self.message(chat, id, |m| m.kept = kept)
     }
-    fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
-        let key = (chat.clone(), id.clone());
-        let mut data = self.data();
-        let Some(msg) = data.messages.get_mut(&key) else { return Ok(false); };
-        msg.view_once_opened = true; msg.link_preview = None;
-        if let MessageKind::Image { caption, .. } | MessageKind::Video { caption, .. } | MessageKind::Document { caption, .. } | MessageKind::GroupInvite { caption, .. } = &mut msg.kind { *caption = None; }
-        if let Some(media) = msg.kind.media_mut() { media.thumbnail_path = None; }
-        data.raw.remove(&key); data.media_sha256.remove(&key); Ok(true)
-    }
-    fn scrub_view_once_media(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.mark_view_once_opened_impl(chat, id) }
+    fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.mark_view_once_opened_collecting_quotes(chat, id).map(|(c, _)| c) }
+    fn scrub_view_once_media(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.scrub_view_once_media_collecting_quotes(chat, id).map(|(c, _)| c) }
     fn scrub_opened_view_once_messages(&self) -> Result<usize> { self.scrub_opened_view_once_messages_impl() }
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool> {
         let key = (chat.clone(), id.clone());
@@ -740,8 +735,47 @@ impl ChatStore for MemStore {
     fn clear_call_logs(&self) -> Result<()> { self.data().call_logs.clear(); Ok(()) }
     fn set_clock_offset_secs(&self, offset: i64) { self.data().clock_offset_secs = offset; }
     fn effective_now(&self) -> i64 { self.effective_now_impl() }
+    fn next_expiration(&self, now: i64) -> Result<Option<i64>> { Ok(super::store_data::next_expiration_in_mem(&self.data(), now)) }
+    fn is_message_expired(&self, chat: &ChatId, id: &MessageId, now: i64) -> Result<bool> {
+        let data = self.data();
+        let key = (chat.clone(), id.clone());
+        Ok(data.expired_tombstones.contains_key(&key) || data.messages.get(&key).is_some_and(|m| super::store_data::message_is_expired(m, now)))
+    }
+    fn delete_expired_message(&self, chat: &ChatId, id: &MessageId, files: &[PendingDeleteFile], now: i64) -> Result<bool> { self.delete_expired_message_collecting_quotes(chat, id, files, now).map(|(d, _)| d) }
+    fn delete_expired_message_collecting_quotes(&self, chat: &ChatId, id: &MessageId, _files: &[PendingDeleteFile], now: i64) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        let key = (chat.clone(), id.clone());
+        let mut data = self.data();
+        if !data.messages.get(&key).is_some_and(|m| super::store_data::message_is_expired(m, now)) { return Ok((false, Vec::new())); }
+        data.messages.remove(&key); data.raw.remove(&key); data.media_sha256.remove(&key); data.message_secrets.remove(&key);
+        data.community_comments.retain(|(c, p, _), _| !(c == chat && p == id));
+        data.expired_tombstones.entry(key).and_modify(|cur| *cur = (*cur).max(now)).or_insert(now);
+        let cutoff = now.saturating_sub(180 * 86_400);
+        data.expired_tombstones.retain(|_, ts| *ts >= cutoff);
+        Ok((true, super::store_data::redact_replies_in_mem(&mut data, chat, id, "Disappearing message")))
+    }
     fn clear_account_data(&self) -> Result<()> { wipe_mem(self, true) }
     fn clear_account_data_keeping_session(&self) -> Result<()> { wipe_mem(self, false) }
+}
+impl ChatStoreExtras for MemStore {
+    fn delete_expired_community_comments(&self, now: i64) -> Result<Vec<(ChatId, MessageId)>> { Ok(super::store_data::delete_expired_comments_in_mem(&mut self.data(), now)) }
+    fn has_deleted_message_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { Ok(self.data().deleted_tombstones.contains_key(&(chat.clone(), id.clone()))) }
+    fn scrub_view_once_media_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        if !self.mark_view_once_opened_impl(chat, id)? { return Ok((false, Vec::new())); }
+        let mut data = self.data();
+        let stub = data.messages.get(&(chat.clone(), id.clone())).map_or("View once message", |m| super::store_data::view_once_stub(&m.kind));
+        Ok((true, super::store_data::redact_replies_in_mem(&mut data, chat, id, stub)))
+    }
+    fn mark_view_once_opened_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        let key = (chat.clone(), id.clone());
+        let mut data = self.data();
+        let Some(msg) = data.messages.get_mut(&key) else { return Ok((false, Vec::new())); };
+        msg.view_once_opened = true; msg.link_preview = None;
+        if let MessageKind::Image { caption, .. } | MessageKind::Video { caption, .. } | MessageKind::Document { caption, .. } | MessageKind::GroupInvite { caption, .. } = &mut msg.kind { *caption = None; }
+        if let Some(media) = msg.kind.media_mut() { media.thumbnail_path = None; }
+        let stub = super::store_data::view_once_stub(&msg.kind);
+        data.raw.remove(&key); data.media_sha256.remove(&key);
+        Ok((true, super::store_data::redact_replies_in_mem(&mut data, chat, id, stub)))
+    }
 }
 fn wipe_mem(store: &MemStore, wipe_session: bool) -> Result<()> {
     let mut data = store.data(); let mut settings = data.settings.clone(); settings.reset_account_scoped();

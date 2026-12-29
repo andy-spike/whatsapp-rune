@@ -376,6 +376,8 @@ fn comments_migrate_to_sqlite_and_survive_cache_deletion() {
         outgoing: false,
         timestamp: 50,
         text: "legacy".into(),
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
     };
     let mut catalog = CommentCatalog::default();
     catalog.upsert_comment(legacy.clone());
@@ -397,6 +399,8 @@ fn comments_migrate_to_sqlite_and_survive_cache_deletion() {
         outgoing: false,
         timestamp: 60,
         text: "new".into(),
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
     };
     assert!(core.upsert_comment(added.clone()));
     std::fs::remove_dir_all(&cache).unwrap();
@@ -423,6 +427,8 @@ fn comments_migrate_to_sqlite_and_survive_cache_deletion() {
         outgoing: false,
         timestamp: 70,
         text: "fail".into(),
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
     }));
     assert_eq!(reopened.storage_failures(), before + 1);
     let _ = std::fs::remove_dir_all(&dir);

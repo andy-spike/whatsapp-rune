@@ -218,6 +218,10 @@ pub struct CommentItem {
     pub outgoing: bool,
     pub timestamp: i64,
     pub text: String,
+    #[serde(default)]
+    pub ephemeral_expiration: u32,
+    #[serde(default)]
+    pub ephemeral_start: i64,
 }
 
 pub const VIEW_ONCE_RECEIVED_TEXT: &str = "View once message. Open it on your phone.";

@@ -4,6 +4,11 @@ use super::SqliteChatStore;
 use crate::domain::{ChatId, CommentItem, MessageId, UserId};
 use crate::storage::Result;
 
+fn not_expired_comment_sql(now: i64) -> String {
+    let start = "(CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END)";
+    format!("(ephemeral_expiration = 0 OR {start} <= 0 OR ({start} + ephemeral_expiration) > {now})")
+}
+
 pub(super) fn upsert_community_comment(
     store: &SqliteChatStore,
     comment: &CommentItem,
@@ -20,17 +25,31 @@ pub(super) fn upsert_community_comment(
         let changed = tx
             .prepare_cached(
                 "INSERT INTO community_comments
-                     (chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     (chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text, ephemeral_expiration, ephemeral_start)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (chat_id, parent_message_id, id) DO UPDATE SET
                      sender_name = excluded.sender_name,
                      timestamp = excluded.timestamp,
-                     text = excluded.text
+                     text = excluded.text,
+                     ephemeral_expiration = CASE
+                         WHEN community_comments.ephemeral_expiration > 0 THEN community_comments.ephemeral_expiration
+                         ELSE excluded.ephemeral_expiration
+                     END,
+                     ephemeral_start = CASE
+                         WHEN community_comments.ephemeral_start > 0 THEN community_comments.ephemeral_start
+                         WHEN community_comments.ephemeral_expiration = 0 THEN excluded.ephemeral_start
+                         WHEN excluded.ephemeral_start > 0
+                              AND (community_comments.timestamp <= 0 OR excluded.ephemeral_start <= community_comments.timestamp)
+                         THEN excluded.ephemeral_start
+                         ELSE community_comments.ephemeral_start
+                     END
                  WHERE community_comments.sender_id = excluded.sender_id
                    AND community_comments.outgoing = excluded.outgoing
                    AND (excluded.sender_name != community_comments.sender_name
                         OR excluded.timestamp != community_comments.timestamp
-                        OR excluded.text != community_comments.text)",
+                        OR excluded.text != community_comments.text
+                        OR (community_comments.ephemeral_expiration = 0 AND (excluded.ephemeral_expiration > 0 OR (community_comments.ephemeral_start = 0 AND excluded.ephemeral_start > 0)))
+                        OR (community_comments.ephemeral_start = 0 AND excluded.ephemeral_start > 0 AND (community_comments.timestamp <= 0 OR excluded.ephemeral_start <= community_comments.timestamp)))",
             )?
             .execute(params![
                 &comment.chat_id.0,
@@ -41,6 +60,8 @@ pub(super) fn upsert_community_comment(
                 comment.outgoing,
                 comment.timestamp,
                 &comment.text,
+                comment.ephemeral_expiration,
+                comment.ephemeral_start,
             ])?;
         Ok(changed > 0)
     })
@@ -86,13 +107,15 @@ pub(super) fn get_community_comment(
     id: &MessageId,
 ) -> Result<Option<CommentItem>> {
     let conn = store.read_conn();
-    let mut stmt = conn.prepare_cached(
-        "SELECT chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text
+    let filter = not_expired_comment_sql(store.query_now());
+    let sql = format!(
+        "SELECT chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text, ephemeral_expiration, ephemeral_start
          FROM community_comments
-         WHERE chat_id = ?1 AND id = ?2
+         WHERE chat_id = ?1 AND id = ?2 AND {filter}
          ORDER BY timestamp DESC
-         LIMIT 1",
-    )?;
+         LIMIT 1"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
     Ok(stmt
         .query_row([&chat.0, &id.0], |row| {
             Ok(CommentItem {
@@ -104,6 +127,8 @@ pub(super) fn get_community_comment(
                 outgoing: row.get(5)?,
                 timestamp: row.get(6)?,
                 text: row.get(7)?,
+                ephemeral_expiration: row.get(8)?,
+                ephemeral_start: row.get(9)?,
             })
         })
         .optional()?)
@@ -141,12 +166,14 @@ pub(super) fn list_community_comments(
     parent_message_id: &MessageId,
 ) -> Result<Vec<CommentItem>> {
     let conn = store.read_conn();
-    let mut stmt = conn.prepare_cached(
-        "SELECT chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text
+    let filter = not_expired_comment_sql(store.query_now());
+    let sql = format!(
+        "SELECT chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text, ephemeral_expiration, ephemeral_start
          FROM community_comments
-         WHERE chat_id = ?1 AND parent_message_id = ?2
-         ORDER BY timestamp ASC, id ASC",
-    )?;
+         WHERE chat_id = ?1 AND parent_message_id = ?2 AND {filter}
+         ORDER BY timestamp ASC, id ASC"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map([&chat.0, &parent_message_id.0], |row| {
         Ok(CommentItem {
             chat_id: ChatId::new(row.get::<_, String>(0)?),
@@ -157,6 +184,8 @@ pub(super) fn list_community_comments(
             outgoing: row.get(5)?,
             timestamp: row.get(6)?,
             text: row.get(7)?,
+            ephemeral_expiration: row.get(8)?,
+            ephemeral_start: row.get(9)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -167,18 +196,46 @@ pub(super) fn count_community_comments(
     chat: &ChatId,
 ) -> Result<Vec<(MessageId, usize)>> {
     let conn = store.read_conn();
-    let mut stmt = conn.prepare_cached(
+    let filter = not_expired_comment_sql(store.query_now());
+    let sql = format!(
         "SELECT parent_message_id, COUNT(*)
          FROM community_comments
-         WHERE chat_id = ?1
+         WHERE chat_id = ?1 AND {filter}
          GROUP BY parent_message_id
-         ORDER BY parent_message_id ASC",
-    )?;
+         ORDER BY parent_message_id ASC"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map([&chat.0], |row| {
         let count: i64 = row.get(1)?;
         Ok((MessageId::new(row.get::<_, String>(0)?), count.max(0) as usize))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn delete_expired_community_comments(
+    store: &SqliteChatStore,
+    now: i64,
+) -> Result<Vec<(ChatId, MessageId)>> {
+    store.with_tx(|tx| {
+        let mut stmt = tx.prepare_cached(
+            "DELETE FROM community_comments
+             WHERE ephemeral_expiration > 0
+               AND (CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) > 0
+               AND (CASE WHEN ephemeral_start > 0 THEN ephemeral_start ELSE timestamp END) + ephemeral_expiration <= ?1
+             RETURNING chat_id, parent_message_id",
+        )?;
+        let mut parents = std::collections::BTreeSet::new();
+        let rows = stmt.query_map([now], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            parents.insert(row?);
+        }
+        Ok(parents
+            .into_iter()
+            .map(|(chat_id, parent_id)| (ChatId::new(chat_id), MessageId::new(parent_id)))
+            .collect())
+    })
 }
 
 pub(super) fn delete_community_comments_for_chat(
@@ -207,6 +264,8 @@ mod tests {
             outgoing: false,
             timestamp: ts,
             text: text.into(),
+            ephemeral_expiration: 0,
+            ephemeral_start: 0,
         }
     }
 

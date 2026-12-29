@@ -30,6 +30,7 @@ pub(crate) struct Data {
     pub(crate) wipe_session: bool,
     pub(crate) chat_history_cutoffs: HashMap<ChatId, (i64, i64)>,
     pub(crate) deleted_tombstones: HashMap<Key, i64>,
+    pub(crate) expired_tombstones: HashMap<Key, i64>,
     pub(crate) labels: BTreeMap<String, ChatLabel>,
     pub(crate) chat_labels: HashMap<ChatId, Vec<String>>,
     pub(crate) message_labels: std::collections::BTreeSet<(ChatId, MessageId, String)>,
@@ -90,4 +91,118 @@ impl MemStore {
         let key = (chat.clone(), id.clone());
         Ok(self.data().messages.get_mut(&key).map(change).is_some())
     }
+}
+
+pub(super) fn comment_is_expired(c: &CommentItem, now: i64) -> bool {
+    if c.ephemeral_expiration == 0 {
+        return false;
+    }
+    let start = if c.ephemeral_start > 0 { c.ephemeral_start } else { c.timestamp };
+    start > 0 && start.saturating_add(i64::from(c.ephemeral_expiration)) <= now
+}
+
+pub(super) fn message_is_expired(m: &MessageItem, now: i64) -> bool {
+    if m.ephemeral_expiration == 0 || m.kept || matches!(m.kind, MessageKind::System(_) | MessageKind::Call { .. }) {
+        return false;
+    }
+    let start = if m.ephemeral_start > 0 { m.ephemeral_start } else { m.timestamp };
+    start > 0 && start.saturating_add(i64::from(m.ephemeral_expiration)) <= now
+}
+
+pub(super) fn view_once_stub(kind: &MessageKind) -> &'static str {
+    match kind {
+        MessageKind::Image { .. } => "Photo",
+        MessageKind::Video { .. } => "Video",
+        MessageKind::Audio { .. } => "Voice message",
+        _ => "View once message",
+    }
+}
+
+pub(super) fn redact_replies_in_mem(data: &mut Data, chat: &ChatId, id: &MessageId, stub: &str) -> Vec<(ChatId, MessageId)> {
+    let mut redacted = Vec::new();
+    for ((r_chat, r_id), msg) in data.messages.iter_mut() {
+        let Some(quote) = msg.reply_to.as_mut() else { continue; };
+        let target_chat = quote.remote_jid.as_ref().unwrap_or(r_chat);
+        if target_chat == chat && &quote.message_id == id && (quote.preview != stub || quote.thumbnail_path.is_some()) {
+            quote.preview = stub.to_owned();
+            quote.thumbnail_path = None;
+            redacted.push((r_chat.clone(), r_id.clone()));
+        }
+    }
+    redacted
+}
+
+pub(super) fn upsert_comment_in_mem(data: &mut Data, comment: &CommentItem) -> bool {
+    let key = (comment.chat_id.clone(), comment.parent_message_id.clone(), comment.id.clone());
+    if data.deleted_tombstones.contains_key(&(comment.chat_id.clone(), comment.id.clone())) {
+        return false;
+    }
+    if let Some(existing) = data.community_comments.get_mut(&key) {
+        if existing.sender_id != comment.sender_id || existing.outgoing != comment.outgoing {
+            return false;
+        }
+        let next_exp = if existing.ephemeral_expiration > 0 { existing.ephemeral_expiration } else { comment.ephemeral_expiration };
+        let next_start = if existing.ephemeral_start > 0 {
+            existing.ephemeral_start
+        } else if existing.ephemeral_expiration == 0 || (comment.ephemeral_start > 0 && (existing.timestamp <= 0 || comment.ephemeral_start <= existing.timestamp)) {
+            comment.ephemeral_start
+        } else {
+            existing.ephemeral_start
+        };
+        let changed = existing.sender_name != comment.sender_name
+            || existing.timestamp != comment.timestamp
+            || existing.text != comment.text
+            || existing.ephemeral_expiration != next_exp
+            || existing.ephemeral_start != next_start;
+        if changed {
+            existing.sender_name.clone_from(&comment.sender_name);
+            existing.timestamp = comment.timestamp;
+            existing.text.clone_from(&comment.text);
+            existing.ephemeral_expiration = next_exp;
+            existing.ephemeral_start = next_start;
+        }
+        return changed;
+    }
+    data.community_comments.insert(key, comment.clone());
+    true
+}
+
+pub(super) fn next_expiration_in_mem(data: &Data, now: i64) -> Option<i64> {
+    let msg_next = data
+        .messages
+        .values()
+        .filter(|m| m.ephemeral_expiration > 0 && !m.kept && !matches!(m.kind, MessageKind::System(_) | MessageKind::Call { .. }))
+        .filter_map(|m| {
+            let start = if m.ephemeral_start > 0 { m.ephemeral_start } else { m.timestamp };
+            let deadline = start.saturating_add(i64::from(m.ephemeral_expiration));
+            (start > 0 && deadline > now).then_some(deadline)
+        })
+        .min();
+    let comment_next = data
+        .community_comments
+        .values()
+        .filter(|c| c.ephemeral_expiration > 0)
+        .filter_map(|c| {
+            let start = if c.ephemeral_start > 0 { c.ephemeral_start } else { c.timestamp };
+            let deadline = start.saturating_add(i64::from(c.ephemeral_expiration));
+            (start > 0 && deadline > now).then_some(deadline)
+        })
+        .min();
+    match (msg_next, comment_next) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+pub(super) fn delete_expired_comments_in_mem(data: &mut Data, now: i64) -> Vec<(ChatId, MessageId)> {
+    let mut parents = std::collections::BTreeSet::new();
+    data.community_comments.retain(|_, c| {
+        if comment_is_expired(c, now) {
+            parents.insert((c.chat_id.clone(), c.parent_message_id.clone()));
+            false
+        } else {
+            true
+        }
+    });
+    parents.into_iter().collect()
 }

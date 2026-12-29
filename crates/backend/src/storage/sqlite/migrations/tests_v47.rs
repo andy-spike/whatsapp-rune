@@ -223,6 +223,8 @@ fn backup_scrub_cleans_orphaned_community_comments_and_refreshes_pre_v38_preview
                 outgoing: false,
                 timestamp: 35,
                 text: "comment".into(),
+                ephemeral_expiration: 0,
+                ephemeral_start: 0,
             })
             .unwrap();
     }

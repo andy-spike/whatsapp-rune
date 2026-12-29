@@ -115,8 +115,16 @@ pub(super) fn next_expiration(store: &SqliteChatStore, now: i64) -> Result<Optio
          WHERE ephemeral_expiration > 0 AND kept = 0 AND {start} > 0 AND {deadline} > ?1
            AND kind_json NOT LIKE '{system}' AND kind_json NOT LIKE '{call}'"
     );
-    let next: Option<i64> = conn.query_row(&sql, [now], |row| row.get(0))?;
-    Ok(next)
+    let msg_next: Option<i64> = conn.query_row(&sql, [now], |row| row.get(0))?;
+    let comment_sql = format!(
+        "SELECT MIN({deadline}) FROM community_comments
+         WHERE ephemeral_expiration > 0 AND {start} > 0 AND {deadline} > ?1"
+    );
+    let comment_next: Option<i64> = conn.query_row(&comment_sql, [now], |row| row.get(0))?;
+    Ok(match (msg_next, comment_next) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    })
 }
 
 pub(super) fn path_referenced(
@@ -192,6 +200,16 @@ pub(super) fn path_referenced_any(store: &SqliteChatStore, path: &Path) -> Resul
     path_referenced(&store.read_conn(), path, None)
 }
 
+pub(super) fn prune_expired_message_tombstones(
+    tx: &rusqlite::Transaction<'_>,
+    now: i64,
+) -> Result<usize> {
+    let cutoff = now.saturating_sub(180 * 86_400);
+    Ok(tx
+        .prepare_cached("DELETE FROM expired_message_tombstones WHERE expired_at < ?1")?
+        .execute([cutoff])?)
+}
+
 pub(super) fn is_message_expired(
     store: &SqliteChatStore,
     chat: &ChatId,
@@ -201,7 +219,9 @@ pub(super) fn is_message_expired(
     let filter = not_expired_sql("", now);
     let sql = format!(
         "SELECT EXISTS(SELECT 1 FROM messages
-         WHERE chat_id = ?1 AND id = ?2 AND NOT ({filter}))"
+         WHERE chat_id = ?1 AND id = ?2 AND NOT ({filter}))
+         OR EXISTS(SELECT 1 FROM expired_message_tombstones
+         WHERE chat_id = ?1 AND message_id = ?2)"
     );
     let found: bool = store
         .read_conn()

@@ -483,7 +483,7 @@ pub(super) fn reconcile_duplicate_message(
     if final_deleted {
         super::messages::scrub_deleted_in_tx(tx, into, &message.id, now)?;
     } else if final_opened {
-        super::message_state::scrub_view_once_in_tx(tx, into, &message.id, now)?;
+        let _ = super::message_state::scrub_view_once_in_tx(tx, into, &message.id, now)?;
     } else if existing.kind == MessageKind::Unavailable
         && message.kind != MessageKind::Unavailable
     {

@@ -104,6 +104,7 @@ pub enum PendingMutationKind {
         played: bool,
     },
     ReadSelf,
+    PlayedSelf,
     Star {
         starred: bool,
     },
@@ -340,6 +341,10 @@ pub enum OfflineActionKind {
     CancelScheduled {
         message_id: MessageId,
         reveal_key_id: String,
+    },
+    MarkPlayed {
+        message_id: MessageId,
+        sender_jid: Option<String>,
     },
 }
 

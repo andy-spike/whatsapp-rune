@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 50;
+pub(super) const SCHEMA_VERSION: u32 = 51;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -384,18 +384,23 @@ CREATE TABLE pending_unread_marks (
 );
 
 CREATE TABLE community_comments (
-    chat_id           TEXT NOT NULL,
-    parent_message_id TEXT NOT NULL,
-    id                TEXT NOT NULL,
-    sender_id         TEXT NOT NULL,
-    sender_name       TEXT NOT NULL,
-    outgoing          INTEGER NOT NULL DEFAULT 0,
-    timestamp         INTEGER NOT NULL,
-    text              TEXT NOT NULL,
+    chat_id              TEXT NOT NULL,
+    parent_message_id    TEXT NOT NULL,
+    id                   TEXT NOT NULL,
+    sender_id            TEXT NOT NULL,
+    sender_name          TEXT NOT NULL,
+    outgoing             INTEGER NOT NULL DEFAULT 0,
+    timestamp            INTEGER NOT NULL,
+    text                 TEXT NOT NULL,
+    ephemeral_expiration INTEGER NOT NULL DEFAULT 0,
+    ephemeral_start      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (chat_id, parent_message_id, id)
 );
 CREATE INDEX community_comments_thread
     ON community_comments (chat_id, parent_message_id, timestamp, id);
+CREATE INDEX community_comments_expiry
+    ON community_comments (ephemeral_expiration, ephemeral_start, timestamp)
+    WHERE ephemeral_expiration > 0;
 
 CREATE TABLE offline_queue (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -414,6 +419,15 @@ CREATE TABLE deleted_message_tombstones (
     deleted_at INTEGER NOT NULL,
     PRIMARY KEY (chat_id, message_id)
 );
+
+CREATE TABLE expired_message_tombstones (
+    chat_id    TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    expired_at INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+);
+CREATE INDEX expired_message_tombstones_at
+    ON expired_message_tombstones (expired_at);
 ";
 
 pub(super) const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \

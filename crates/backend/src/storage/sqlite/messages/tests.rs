@@ -49,6 +49,7 @@ fn messages_round_trip() {
         preview: "yo".into(),
         thumbnail_path: None,
         remote_jid: None,
+        from_me: false,
     });
     item.reactions = vec![reaction("a", "👍"), reaction("b", "🎉")];
     let media = item.kind.media_mut().unwrap();
@@ -145,6 +146,7 @@ fn get_messages_by_ids_and_commit_history_conversation_are_atomic_and_complete()
         preview: "original".into(),
         thumbnail_path: None,
         remote_jid: None,
+        from_me: false,
     });
     store.upsert_message(&reply).unwrap();
     store

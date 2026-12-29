@@ -1,7 +1,9 @@
 pub mod comments;
+mod extras;
 pub mod sqlite;
 mod types;
 pub use comments::CommentCatalog;
+pub use extras::ChatStoreExtras;
 pub use sqlite::{SqliteChatStore, backup};
 pub use types::*;
 
@@ -17,7 +19,7 @@ use crate::domain::{
     StatusItem, StatusViewerEntry, UserId,
 };
 
-pub trait ChatStore: Send + Sync {
+pub trait ChatStore: ChatStoreExtras + Send + Sync {
     fn upsert_chat(&self, chat: &ChatSummary) -> Result<()>;
     fn list_chats(&self, filter: ChatFilter) -> Result<Vec<ChatSummary>>;
     fn get_chat(&self, chat: &ChatId) -> Result<Option<ChatSummary>>;

@@ -38,6 +38,7 @@ fn quote(id: &str, sender: &str, preview: &str) -> QuotedMessage {
         preview: preview.into(),
         thumbnail_path: None,
         remote_jid: None,
+        from_me: sender == "You",
     }
 }
 

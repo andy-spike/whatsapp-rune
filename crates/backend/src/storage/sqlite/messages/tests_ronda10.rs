@@ -253,6 +253,7 @@ fn neon_m2_backup_scrub_redacts_same_chat_and_cross_chat_quotes() {
         preview: "secret-eph-body".into(),
         thumbnail_path: Some("/thumb/e1.jpg".into()),
         remote_jid: None,
+        from_me: false,
     });
 
     let mut cross_eph = text("r2", 25, "reply cross eph");
@@ -263,6 +264,7 @@ fn neon_m2_backup_scrub_redacts_same_chat_and_cross_chat_quotes() {
         preview: "secret-eph-body".into(),
         thumbnail_path: Some("/thumb/e1b.jpg".into()),
         remote_jid: Some(c1.clone()),
+        from_me: false,
     });
 
     let mut cross_vo = text("r3", 28, "reply cross vo");
@@ -273,6 +275,7 @@ fn neon_m2_backup_scrub_redacts_same_chat_and_cross_chat_quotes() {
         preview: "secret-vo-body".into(),
         thumbnail_path: Some("/thumb/v1.jpg".into()),
         remote_jid: Some(c1.clone()),
+        from_me: false,
     });
 
     store
@@ -335,6 +338,7 @@ fn neon_m2_scrub_opened_view_once_strips_text_and_redacts_replies() {
         preview: "secret-vo-text".into(),
         thumbnail_path: Some("/thumb/vt.jpg".into()),
         remote_jid: None,
+        from_me: false,
     });
 
     store.upsert_messages(&[vo, reply]).unwrap();

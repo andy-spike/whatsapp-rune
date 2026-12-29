@@ -19,6 +19,7 @@ fn history_sync_revoke_immediately_scrubs_row_fts_and_queues_files() {
         preview: "quoted".into(),
         thumbnail_path: None,
         remote_jid: None,
+        from_me: false,
     });
     victim.mentions = vec![Mention {
         token: "15550001111".into(),
@@ -215,6 +216,7 @@ fn merge_upsert_and_set_raw_message_never_repopulate_scrubbed_rows() {
         preview: "quote".into(),
         thumbnail_path: None,
         remote_jid: None,
+        from_me: false,
     });
     item.mentions = vec![Mention {
         token: "ana".into(),
@@ -504,6 +506,7 @@ fn opening_and_scrubbing_view_once_redacts_existing_reply_quotes() {
         preview: "secret open".into(),
         thumbnail_path: Some("/m/vo-open.thumb.jpg".into()),
         remote_jid: None,
+        from_me: false,
     });
     let mut r_scrub = text("r-scrub", 11, "reply");
     r_scrub.reply_to = Some(QuotedMessage {
@@ -512,6 +515,7 @@ fn opening_and_scrubbing_view_once_redacts_existing_reply_quotes() {
         preview: "leaked".into(),
         thumbnail_path: Some("/m/vo-scrub.thumb.jpg".into()),
         remote_jid: None,
+        from_me: false,
     });
     store
         .upsert_messages(&[vo_open, vo_scrub, r_open, r_scrub])
@@ -632,6 +636,8 @@ fn delete_chat_removes_group_and_message_deletes_prune_community_comments() {
         outgoing: false,
         timestamp: 50,
         text: "note".into(),
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
     };
     let mk = |id: &str, ts: i64| {
         let mut msg = text(id, ts, id);

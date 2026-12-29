@@ -232,6 +232,8 @@ mod tests {
             outgoing: false,
             timestamp: ts,
             text: text.into(),
+            ephemeral_expiration: 0,
+            ephemeral_start: 0,
         }
     }
 

@@ -365,6 +365,7 @@ fn response_message() -> MessageItem {
         preview: "Choose your drink".into(),
         thumbnail_path: None,
         remote_jid: None,
+        from_me: false,
     });
     item
 }

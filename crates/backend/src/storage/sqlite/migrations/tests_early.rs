@@ -39,6 +39,7 @@ fn migrate_v1_to_v2_repairs_ghosts_downloads_and_pdo_timestamps() {
             preview: "pdo original".into(),
             thumbnail_path: None,
             remote_jid: None,
+            from_me: false,
         });
         store.upsert_message(&reply).unwrap();
 

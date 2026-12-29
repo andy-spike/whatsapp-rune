@@ -527,6 +527,7 @@ fn merge_replaces_unavailable_placeholder_with_real_message_and_indexes_fts() {
         preview: "quoted".into(),
         thumbnail_path: None,
         remote_jid: None,
+        from_me: false,
     });
     real.mentions = vec![Mention {
         token: "15550009999".into(),
@@ -719,7 +720,7 @@ fn orphan_lid_merge_migrates_aux_tables_contacts_status_and_group_remaps() {
     store.add_pending_unread_mark(&lid, 5).unwrap();
     store.upsert_community_comment(&CommentItem {
         id: m("cm1"), chat_id: lid.clone(), parent_message_id: m("p1"),
-        sender_id: lid_user.clone(), sender_name: "Ana".into(), outgoing: false, timestamp: 1, text: "hi".into(),
+        sender_id: lid_user.clone(), sender_name: "Ana".into(), outgoing: false, timestamp: 1, text: "hi".into(), ephemeral_expiration: 0, ephemeral_start: 0,
     }).unwrap();
     store.set_contact_disappearing_default(&lid_user, 86_400, 300).unwrap();
     store.set_contact_disappearing_default(&pn_user, 3_600, 100).unwrap();

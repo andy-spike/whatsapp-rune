@@ -11,6 +11,7 @@ mod steps_v47;
 pub(super) mod steps_v48;
 pub(super) mod steps_v49;
 pub(super) mod steps_v50;
+pub(super) mod steps_v51;
 
 #[cfg(test)]
 mod tests_early;
@@ -102,6 +103,7 @@ pub(super) enum MigrationStep {
     RepairInvalidKindsAndDraftReplies,
     ScrubQuotedRawProto,
     BindScheduledKeysToChatAndScrubRawQuotes,
+    ExpiredTombstonesAndCommentExpiry,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -154,6 +156,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::RepairInvalidKindsAndDraftReplies,
     MigrationStep::ScrubQuotedRawProto,
     MigrationStep::BindScheduledKeysToChatAndScrubRawQuotes,
+    MigrationStep::ExpiredTombstonesAndCommentExpiry,
 ];
 
 impl MigrationStep {
@@ -208,6 +211,7 @@ impl MigrationStep {
             Self::RepairInvalidKindsAndDraftReplies => 48,
             Self::ScrubQuotedRawProto => 49,
             Self::BindScheduledKeysToChatAndScrubRawQuotes => 50,
+            Self::ExpiredTombstonesAndCommentExpiry => 51,
         }
     }
 
@@ -264,6 +268,7 @@ impl MigrationStep {
             Self::RepairInvalidKindsAndDraftReplies => steps_v48::migrate_v47_to_v48(tx),
             Self::ScrubQuotedRawProto => steps_v49::migrate_v48_to_v49(tx),
             Self::BindScheduledKeysToChatAndScrubRawQuotes => steps_v50::migrate_v49_to_v50(tx),
+            Self::ExpiredTombstonesAndCommentExpiry => steps_v51::migrate_v50_to_v51(tx),
         }
     }
 }

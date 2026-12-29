@@ -77,7 +77,8 @@ pub(in crate::storage::sqlite) fn enqueue_offline_action_with_range(
             }
             OfflineActionKind::DeleteMessageForMe { .. }
             | OfflineActionKind::ClearChat { .. }
-            | OfflineActionKind::CancelScheduled { .. } => {}
+            | OfflineActionKind::CancelScheduled { .. }
+            | OfflineActionKind::MarkPlayed { .. } => {}
         }
         tx.prepare_cached(
             "INSERT INTO offline_queue

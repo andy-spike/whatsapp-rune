@@ -129,6 +129,7 @@ fn quote(target: &str, preview: &str, remote: Option<&str>, thumb: Option<&str>)
         preview: preview.into(),
         thumbnail_path: thumb.map(PathBuf::from),
         remote_jid: remote.map(ChatId::new),
+        from_me: false,
     }
 }
 
@@ -468,6 +469,8 @@ fn update_community_comment_text_updates_and_returns_parent() {
         outgoing: false,
         timestamp: 100,
         text: "original".into(),
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
     };
     assert!(store.upsert_community_comment(&item).unwrap());
     assert_eq!(

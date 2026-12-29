@@ -46,6 +46,7 @@ fn migrate_v45_to_v46_adds_wipe_db_clears_view_once_sha_and_redacts_replies() {
             preview: "secret caption".into(),
             thumbnail_path: Some("/m/vo.thumb.jpg".into()),
             remote_jid: None,
+            from_me: false,
         });
         let mut reply_vo_vid = text("r-vo-vid", 11, "reply to vo vid");
         reply_vo_vid.reply_to = Some(QuotedMessage {
@@ -54,6 +55,7 @@ fn migrate_v45_to_v46_adds_wipe_db_clears_view_once_sha_and_redacts_replies() {
             preview: "secret video".into(),
             thumbnail_path: Some("/m/vo-vid.thumb.jpg".into()),
             remote_jid: None,
+            from_me: false,
         });
         let mut reply_norm = text("r-norm", 12, "reply to norm");
         reply_norm.reply_to = Some(QuotedMessage {
@@ -62,6 +64,7 @@ fn migrate_v45_to_v46_adds_wipe_db_clears_view_once_sha_and_redacts_replies() {
             preview: "public caption".into(),
             thumbnail_path: Some("/m/norm.thumb.jpg".into()),
             remote_jid: None,
+            from_me: false,
         });
         store
             .upsert_messages(&[vo_img, vo_vid, normal_img, reply_vo, reply_vo_vid, reply_norm])

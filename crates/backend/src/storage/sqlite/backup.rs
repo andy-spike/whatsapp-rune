@@ -517,7 +517,11 @@ fn scrub_backup_sensitive_content(partial: &Path, clear_transient: bool) -> Resu
                         }
                     }
                     if table_exists(&tx, "community_comments")? {
-                        tx.execute("DELETE FROM community_comments WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = community_comments.chat_id AND m.id = community_comments.parent_message_id)", []).map_err(map_corrupt_error)?;
+                        let extra = if column_exists(&tx, "community_comments", "ephemeral_expiration")? { " OR ephemeral_expiration > 0" } else { "" };
+                        tx.execute(&format!("DELETE FROM community_comments WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = community_comments.chat_id AND m.id = community_comments.parent_message_id){extra}"), []).map_err(map_corrupt_error)?;
+                    }
+                    if table_exists(&tx, "expired_message_tombstones")? {
+                        tx.execute("DELETE FROM expired_message_tombstones", []).map_err(map_corrupt_error)?;
                     }
                     refresh_scrubbed_chat_previews(&tx, &affected_chats)?;
                 }

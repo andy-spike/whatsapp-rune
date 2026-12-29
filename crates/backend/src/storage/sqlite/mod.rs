@@ -35,6 +35,7 @@ mod store;
 #[cfg(test)]
 mod test_support;
 mod trait_impl;
+mod trait_impl_extras;
 #[cfg(test)]
 mod track_d_tests;
 

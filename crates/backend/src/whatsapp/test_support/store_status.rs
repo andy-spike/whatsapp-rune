@@ -476,7 +476,8 @@ impl MemStore {
             }
             OfflineActionKind::DeleteMessageForMe { .. }
             | OfflineActionKind::ClearChat { .. }
-            | OfflineActionKind::CancelScheduled { .. } => {}
+            | OfflineActionKind::CancelScheduled { .. }
+            | OfflineActionKind::MarkPlayed { .. } => {}
         }
         data.next_offline_queue_id = data.next_offline_queue_id.saturating_add(1);
         let id = data.next_offline_queue_id;
@@ -551,20 +552,7 @@ impl MemStore {
         }))
     }
     pub(crate) fn upsert_community_comment_impl(&self, comment: &CommentItem) -> Result<bool> {
-        let key = (
-            comment.chat_id.clone(),
-            comment.parent_message_id.clone(),
-            comment.id.clone(),
-        );
-        let mut data = self.data();
-        if data.deleted_tombstones.contains_key(&(comment.chat_id.clone(), comment.id.clone())) {
-            return Ok(false);
-        }
-        if data.community_comments.get(&key) == Some(comment) {
-            return Ok(false);
-        }
-        data.community_comments.insert(key, comment.clone());
-        Ok(true)
+        Ok(super::store_data::upsert_comment_in_mem(&mut self.data(), comment))
     }
     pub(crate) fn update_community_comment_text_impl(&self, chat: &ChatId, id: &MessageId, text: &str) -> Result<Option<MessageId>> {
         let mut data = self.data();
@@ -575,7 +563,8 @@ impl MemStore {
         Ok(Some(entry.parent_message_id.clone()))
     }
     pub(crate) fn get_community_comment_impl(&self, chat: &ChatId, id: &MessageId) -> Result<Option<CommentItem>> {
-        Ok(self.data().community_comments.values().filter(|c| &c.chat_id == chat && &c.id == id).max_by_key(|c| c.timestamp).cloned())
+        let now = self.effective_now_impl();
+        Ok(self.data().community_comments.values().filter(|c| &c.chat_id == chat && &c.id == id && !super::store_data::comment_is_expired(c, now)).max_by_key(|c| c.timestamp).cloned())
     }
     pub(crate) fn delete_community_comment_impl(&self, chat: &ChatId, id: &MessageId, deleted_at: i64) -> Result<Option<MessageId>> {
         let mut data = self.data();
@@ -589,11 +578,12 @@ impl MemStore {
         chat: &ChatId,
         parent: &MessageId,
     ) -> Result<Vec<CommentItem>> {
+        let now = self.effective_now_impl();
         let mut items: Vec<_> = self
             .data()
             .community_comments
             .values()
-            .filter(|c| &c.chat_id == chat && &c.parent_message_id == parent)
+            .filter(|c| &c.chat_id == chat && &c.parent_message_id == parent && !super::store_data::comment_is_expired(c, now))
             .cloned()
             .collect();
         items.sort_by(|a, b| a.timestamp.cmp(&b.timestamp).then_with(|| a.id.cmp(&b.id)));
@@ -603,13 +593,14 @@ impl MemStore {
         &self,
         chat: &ChatId,
     ) -> Result<Vec<(MessageId, usize)>> {
+        let now = self.effective_now_impl();
         let mut counts: std::collections::BTreeMap<MessageId, usize> =
             std::collections::BTreeMap::new();
         for comment in self
             .data()
             .community_comments
             .values()
-            .filter(|c| &c.chat_id == chat)
+            .filter(|c| &c.chat_id == chat && !super::store_data::comment_is_expired(c, now))
         {
             *counts.entry(comment.parent_message_id.clone()).or_default() += 1;
         }

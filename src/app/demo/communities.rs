@@ -164,6 +164,8 @@ pub fn comments(s: &mut AppUiState) {
                 outgoing: false,
                 timestamp: now_ts() - 500,
                 text: "So glad to be here!".into(),
+                ephemeral_expiration: 0,
+                ephemeral_start: 0,
             },
             CommentItem {
                 id: MessageId::new("comment-2"),
@@ -174,6 +176,8 @@ pub fn comments(s: &mut AppUiState) {
                 outgoing: false,
                 timestamp: now_ts() - 320,
                 text: "I'll post my portfolio in the reviews group.".into(),
+                ephemeral_expiration: 0,
+                ephemeral_start: 0,
             },
         ];
     }

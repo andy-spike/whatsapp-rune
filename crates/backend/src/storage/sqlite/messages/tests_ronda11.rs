@@ -91,6 +91,7 @@ fn make_draft(text: &str, target: &str, preview: &str, remote: Option<&str>, thu
             preview: preview.into(),
             thumbnail_path: thumb.map(PathBuf::from),
             remote_jid: remote.map(ChatId::new),
+            from_me: false,
         }),
         mentions: Vec::new(),
         updated_at: 50,
@@ -107,6 +108,8 @@ fn comment(chat_id: &str, parent: &str, id: &str, ts: i64, text: &str) -> Commen
         outgoing: false,
         timestamp: ts,
         text: text.into(),
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
     }
 }
 

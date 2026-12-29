@@ -83,6 +83,8 @@ pub struct QuotedMessage {
     pub thumbnail_path: Option<PathBuf>,
     #[serde(default)]
     pub remote_jid: Option<super::ids::ChatId>,
+    #[serde(default)]
+    pub from_me: bool,
 }
 
 impl QuotedMessage {
@@ -93,6 +95,7 @@ impl QuotedMessage {
             preview: msg.preview(),
             thumbnail_path: (!msg.view_once).then(|| msg.kind.quote_thumbnail()).flatten(),
             remote_jid: None,
+            from_me: msg.outgoing,
         }
     }
 }

@@ -147,6 +147,7 @@ pub fn workspace(s: &mut AppUiState) {
         preview: "Latest mockups from the workshop".into(),
         thumbnail_path: None,
         remote_jid: None,
+        from_me: false,
     });
     let mut m4 = msg(Msg {
         id: "m4",

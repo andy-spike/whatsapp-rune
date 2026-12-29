@@ -336,6 +336,8 @@ fn clear_account_data_empties_tables_sanitizes_settings_and_tracks_wipe_session(
         outgoing: false,
         timestamp: 16,
         text: "hi".into(),
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
     })
     .unwrap();
     db.enqueue_offline_action(

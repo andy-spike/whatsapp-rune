@@ -148,6 +148,14 @@ pub(super) fn delete_expired_message_collecting_quotes(
             "DELETE FROM community_comments WHERE chat_id = ?1 AND parent_message_id = ?2",
             [&chat.0, &id.0],
         )?;
+        tx.execute(
+            "INSERT INTO expired_message_tombstones (chat_id, message_id, expired_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT (chat_id, message_id) DO UPDATE SET
+                 expired_at = MAX(expired_message_tombstones.expired_at, excluded.expired_at)",
+            params![&chat.0, &id.0, now],
+        )?;
+        super::expiry::prune_expired_message_tombstones(tx, now)?;
         let redacted = super::messages::wipe_cutoffs::redact_replies_and_drafts_in_tx(
             tx,
             &chat.0,

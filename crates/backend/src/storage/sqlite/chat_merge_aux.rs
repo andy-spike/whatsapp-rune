@@ -39,6 +39,7 @@ pub(super) fn list_unmerged_lid_pairs(store: &SqliteChatStore) -> Result<Vec<(St
              OR EXISTS(SELECT 1 FROM pending_unread_marks WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM chat_history_cutoffs WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM deleted_message_tombstones WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM expired_message_tombstones WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM community_comments WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM contact_disappearing_defaults WHERE user_id = l.lid)
              OR EXISTS(SELECT 1 FROM offline_queue WHERE chat_id = l.lid)
@@ -199,6 +200,17 @@ pub(super) fn merge_cutoffs_and_tombstones(
     )?;
     tx.execute(
         "DELETE FROM deleted_message_tombstones WHERE chat_id = ?1",
+        [&from.0],
+    )?;
+    tx.execute(
+        "INSERT INTO expired_message_tombstones (chat_id, message_id, expired_at)
+         SELECT ?2, message_id, expired_at FROM expired_message_tombstones WHERE chat_id = ?1
+         ON CONFLICT(chat_id, message_id) DO UPDATE SET
+             expired_at = MAX(expired_message_tombstones.expired_at, excluded.expired_at)",
+        params![&from.0, &into.0],
+    )?;
+    tx.execute(
+        "DELETE FROM expired_message_tombstones WHERE chat_id = ?1",
         [&from.0],
     )?;
     let cutoff: i64 = tx
@@ -415,10 +427,10 @@ pub(super) fn merge_aux_tables(
     let _ = merge_cutoffs_and_tombstones(tx, from, into)?;
     tx.execute(
         "INSERT OR IGNORE INTO community_comments
-             (chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text)
+             (chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text, ephemeral_expiration, ephemeral_start)
          SELECT ?2, parent_message_id, id,
                 CASE WHEN sender_id = ?1 THEN ?2 ELSE sender_id END,
-                sender_name, outgoing, timestamp, text
+                sender_name, outgoing, timestamp, text, ephemeral_expiration, ephemeral_start
          FROM community_comments WHERE chat_id = ?1",
         params![&from.0, &into.0],
     )?;

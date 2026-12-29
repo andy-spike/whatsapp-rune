@@ -198,6 +198,7 @@ mod tests {
                 preview: "Hi".into(),
                 thumbnail_path: None,
                 remote_jid: None,
+                from_me: false,
             }),
             mentions: vec![DraftMention {
                 label: "Ada".into(),

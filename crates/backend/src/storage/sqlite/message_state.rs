@@ -123,7 +123,7 @@ pub(super) fn scrub_view_once_in_tx(
     chat: &ChatId,
     id: &MessageId,
     now: i64,
-) -> Result<bool> {
+) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
     let row: Option<ViewOnceRow> = tx
         .prepare_cached(
             "SELECT row_id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
@@ -134,25 +134,18 @@ pub(super) fn scrub_view_once_in_tx(
         })
         .optional()?;
     let Some((row_id, kind_json, local, thumb, link)) = row else {
-        return Ok(false);
+        return Ok((false, Vec::new()));
     };
-    let files = super::pending_files::collect_message_delete_files(
-        &kind_json,
-        local.as_deref(),
-        thumb.as_deref(),
-        link.as_deref(),
-    );
+    let files = super::pending_files::collect_message_delete_files(&kind_json, local.as_deref(), thumb.as_deref(), link.as_deref());
     let stripped = strip_view_once_caption(&kind_json);
-    tx.prepare_cached(SCRUB_VIEW_ONCE_SQL)?
-        .execute(params![row_id, stripped])?;
-    tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
-        .execute([row_id])?;
+    tx.prepare_cached(SCRUB_VIEW_ONCE_SQL)?.execute(params![row_id, stripped])?;
+    tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?.execute([row_id])?;
     let stub = super::messages::wipe_cutoffs::view_once_stub_preview(&kind_json);
-    super::messages::wipe_cutoffs::redact_replies_to_view_once_in_tx(tx, &chat.0, &id.0, stub)?;
+    let redacted = super::messages::wipe_cutoffs::redact_replies_and_drafts_in_tx(tx, &chat.0, &id.0, stub)?;
     if !files.is_empty() {
         super::pending_files::queue_unreferenced_files(tx, &files, now)?;
     }
-    Ok(true)
+    Ok((true, redacted))
 }
 
 const OPEN_VIEW_ONCE_SQL: &str = "UPDATE messages
@@ -164,11 +157,11 @@ const OPEN_VIEW_ONCE_SQL: &str = "UPDATE messages
          link_preview_json = NULL
      WHERE row_id = ?1";
 
-pub(super) fn mark_view_once_opened(
+pub(super) fn mark_view_once_opened_collecting_quotes(
     store: &SqliteChatStore,
     chat: &ChatId,
     id: &MessageId,
-) -> Result<bool> {
+) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
     let now = store.query_now();
     store.with_tx(|tx| {
         let row: Option<(i64, String, Option<String>, Option<String>)> = tx
@@ -181,35 +174,36 @@ pub(super) fn mark_view_once_opened(
             })
             .optional()?;
         let Some((row_id, kind_json, thumb, link)) = row else {
-            return Ok(false);
+            return Ok((false, Vec::new()));
         };
-        let files = super::pending_files::collect_message_delete_files(
-            &kind_json,
-            None,
-            thumb.as_deref(),
-            link.as_deref(),
-        );
+        let files = super::pending_files::collect_message_delete_files(&kind_json, None, thumb.as_deref(), link.as_deref());
         let stripped = strip_view_once_caption(&kind_json);
-        tx.prepare_cached(OPEN_VIEW_ONCE_SQL)?
-            .execute(params![row_id, stripped])?;
-        tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
-            .execute([row_id])?;
+        tx.prepare_cached(OPEN_VIEW_ONCE_SQL)?.execute(params![row_id, stripped])?;
+        tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?.execute([row_id])?;
         let stub = super::messages::wipe_cutoffs::view_once_stub_preview(&kind_json);
-        super::messages::wipe_cutoffs::redact_replies_to_view_once_in_tx(tx, &chat.0, &id.0, stub)?;
+        let redacted = super::messages::wipe_cutoffs::redact_replies_and_drafts_in_tx(tx, &chat.0, &id.0, stub)?;
         if !files.is_empty() {
             super::pending_files::queue_unreferenced_files(tx, &files, now)?;
         }
-        Ok(true)
+        Ok((true, redacted))
     })
 }
 
-pub(super) fn scrub_view_once_media(
+pub(super) fn mark_view_once_opened(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
+    mark_view_once_opened_collecting_quotes(store, chat, id).map(|(changed, _)| changed)
+}
+
+pub(super) fn scrub_view_once_media_collecting_quotes(
     store: &SqliteChatStore,
     chat: &ChatId,
     id: &MessageId,
-) -> Result<bool> {
+) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
     let now = store.query_now();
     store.with_tx(|tx| scrub_view_once_in_tx(tx, chat, id, now))
+}
+
+pub(super) fn scrub_view_once_media(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
+    scrub_view_once_media_collecting_quotes(store, chat, id).map(|(changed, _)| changed)
 }
 
 pub(super) fn scrub_opened_view_once_messages(store: &SqliteChatStore) -> Result<usize> {

@@ -639,6 +639,7 @@ fn export_uses_store_effective_now_with_clock_offset() {
         seen_count_now: std::sync::atomic::AtomicI64,
         seen_stream_now: std::sync::atomic::AtomicI64,
     }
+    impl crate::storage::ChatStoreExtras for ClockSpy<'_> {}
     impl ChatStore for ClockSpy<'_> {
         fn upsert_chat(&self, c: &ChatSummary) -> crate::storage::Result<()> { self.inner.upsert_chat(c) }
         fn list_chats(&self, f: ChatFilter) -> crate::storage::Result<Vec<ChatSummary>> { self.inner.list_chats(f) }

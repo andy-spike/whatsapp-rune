@@ -345,7 +345,7 @@ fn migrate_v49_to_v50_rebuilds_scheduled_tables_and_scrubs_non_pending_raw_quote
 
     let reopened = SqliteChatStore::open(&db).unwrap();
     let version: u32 = reopened.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-    assert_eq!(version, 50);
+    assert_eq!(version, SCHEMA_VERSION);
 
     let preserved_env = reopened.get_incoming_scheduled_envelope_for_chat(&c1, "rk-e").unwrap().unwrap();
     assert_eq!(preserved_env.raw_proto, vec![1, 2]);

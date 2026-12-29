@@ -207,6 +207,7 @@ fn clear_quoted_message(msg: &mut wa::Message, depth: u32) -> bool {
         bot_forwarded_message,
         question_reply_message,
         newsletter_admin_profile_message,
+        newsletter_admin_profile_message_v2,
         spoiler_message,
         newsletter_admin_profile_status_message,
         bot_platform_registration_success_message,

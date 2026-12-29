@@ -9,18 +9,45 @@ pub enum CallEventOutcome {
 
 pub fn handle_call_event(state: &mut AppUiState, event: BackendEvent) -> CallEventOutcome {
     let changed = match event {
-        BackendEvent::CallLogsLoaded(calls) => state.calls_step(CallEvent::RecordsLoaded {
-            calls,
-            in_calls_section: state.chat_list.nav_section == NavSection::Calls,
-        }),
+        BackendEvent::CallLogsLoaded(calls) => {
+            let has_new_missed = state.calls.load.is_loaded()
+                && calls.iter().any(|call| {
+                    call.outcome == CallOutcome::Missed
+                        && !state.is_call_record_locked_hidden(call)
+                        && !state.calls.records.iter().any(|old| {
+                            old.call_id == call.call_id && old.outcome == CallOutcome::Missed
+                        })
+                });
+            state.calls_step(CallEvent::RecordsLoaded {
+                calls,
+                in_calls_section: state.chat_list.nav_section == NavSection::Calls,
+                has_new_missed,
+            })
+        }
         BackendEvent::IncomingCallRinging(alert) => {
             state.calls_step(CallEvent::IncomingRinging(alert))
         }
         BackendEvent::IncomingCallEnded { call_id, reason } => {
+            let mark_missed = if let Some(alert) = state
+                .calls
+                .incoming
+                .alert()
+                .filter(|alert| alert.call_id == call_id)
+            {
+                !state.is_incoming_call_locked_hidden(alert)
+            } else {
+                state
+                    .calls
+                    .records
+                    .iter()
+                    .find(|record| record.call_id == call_id)
+                    .is_some_and(|record| !state.is_call_record_locked_hidden(record))
+            };
             state.calls_step(CallEvent::IncomingEnded {
                 call_id,
                 reason,
                 in_calls_section: state.chat_list.nav_section == NavSection::Calls,
+                mark_missed,
             })
         }
         BackendEvent::ActiveCallUpdated(call) => {

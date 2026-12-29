@@ -163,10 +163,7 @@ impl ActiveCallPhase {
 }
 
 pub enum CallEvent {
-    RecordsLoaded {
-        calls: Vec<CallRecord>,
-        in_calls_section: bool,
-    },
+    RecordsLoaded { calls: Vec<CallRecord>, in_calls_section: bool, has_new_missed: bool },
     Select(String),
     ClearSelectionIf(String),
     SetFilter(CallFilter),
@@ -174,22 +171,13 @@ pub enum CallEvent {
     SetExpanded(bool),
     SetViewMode(CallViewMode),
     ActiveUpdated(Option<ActiveCallState>),
-    ActiveTimer {
-        connected_at: Option<i64>,
-        now: i64,
-    },
+    ActiveTimer { connected_at: Option<i64>, now: i64 },
     IncomingRinging(IncomingCallAlert),
-    IncomingEnded {
-        call_id: String,
-        reason: String,
-        in_calls_section: bool,
-    },
+    IncomingEnded { call_id: String, reason: String, in_calls_section: bool, mark_missed: bool },
     IncomingTimeout,
     ClearIncoming,
     AcceptIncoming,
-    AcceptIncomingVideo {
-        with_video: bool,
-    },
+    AcceptIncomingVideo { with_video: bool },
     SilenceIncoming,
     DeclineIncoming,
     StartCallVideo,
@@ -204,36 +192,18 @@ pub enum CallEvent {
     MarkMissedSeen,
     OpenLinkDialog,
     CloseLinkDialog,
-    CreateCallLink {
-        is_video: bool,
-    },
-    CallLinkCreated {
-        url: String,
-        is_video: bool,
-    },
-    PreviewCallLink {
-        request: String,
-    },
-    CallLinkPreviewFinished {
-        preview: Option<CallLinkPreviewInfo>,
-    },
+    CreateCallLink { is_video: bool },
+    CallLinkCreated { url: String, is_video: bool },
+    PreviewCallLink { request: String },
+    CallLinkPreviewFinished { preview: Option<CallLinkPreviewInfo> },
     JoinPreviewedCallLink,
     CallLinkBack,
     ToggleReactionPicker,
     CloseReactionPicker,
-    SendReaction {
-        emoji: String,
-    },
+    SendReaction { emoji: String },
     ToggleHandRaised,
-    Reaction {
-        call_id: String,
-        participant: UserId,
-        name: String,
-        emoji: Option<String>,
-    },
-    ExpireReactions {
-        now: f64,
-    },
+    Reaction { call_id: String, participant: UserId, name: String, emoji: Option<String> },
+    ExpireReactions { now: f64 },
 }
 
 pub struct CallsState {
@@ -290,22 +260,12 @@ impl CallsState {
             return self.step_link_dialog(event);
         }
         match event {
-            CallEvent::RecordsLoaded {
-                calls,
-                in_calls_section,
-            } => {
+            CallEvent::RecordsLoaded { calls, in_calls_section, has_new_missed } => {
                 let selected_removed = self
                     .selected
                     .selected()
                     .is_some_and(|selected| !calls.iter().any(|call| call.call_id == selected));
-                let new_missed = self.load.is_loaded()
-                    && calls.iter().any(|call| {
-                        call.outcome == CallOutcome::Missed
-                            && !self.records.iter().any(|old| {
-                                old.call_id == call.call_id && old.outcome == CallOutcome::Missed
-                            })
-                    });
-                let mark_unseen = new_missed && !in_calls_section && !self.missed.is_unseen();
+                let mark_unseen = has_new_missed && !in_calls_section && !self.missed.is_unseen();
                 let changed = self.records != calls
                     || !self.load.is_loaded()
                     || selected_removed
@@ -450,11 +410,7 @@ impl CallsState {
                 self.incoming_started_clock = None;
                 Effect::changed(true)
             }
-            CallEvent::IncomingEnded {
-                call_id,
-                reason,
-                in_calls_section,
-            } => {
+            CallEvent::IncomingEnded { call_id, reason, in_calls_section, mark_missed } => {
                 let mut changed = false;
                 if matches!(&self.incoming, IncomingCallPhase::Ringing(alert) if alert.call_id == call_id)
                 {
@@ -462,7 +418,7 @@ impl CallsState {
                     self.incoming_started_clock = None;
                     changed = true;
                 }
-                if reason == "missed" && !in_calls_section && !self.missed.is_unseen() {
+                if reason == "missed" && mark_missed && !in_calls_section && !self.missed.is_unseen() {
                     self.missed = MissedCallsBadge::Unseen;
                     changed = true;
                 }
@@ -687,6 +643,50 @@ impl AppUiState {
         self.apply_effect(effect)
     }
 
+    pub(crate) fn is_call_record_locked_hidden(&self, record: &CallRecord) -> bool {
+        if self.locked_chats_accessible() {
+            return false;
+        }
+        self.is_chat_locked_hidden(&record.chat_target())
+            || (!record.is_group
+                && record.chat_id.is_some()
+                && self.is_chat_locked_hidden(&ChatId::new(record.peer_id.as_str())))
+    }
+
+    pub(crate) fn is_incoming_call_locked_hidden(&self, call: &IncomingCallAlert) -> bool {
+        if self.locked_chats_accessible() {
+            return false;
+        }
+        call.group_jid
+            .as_ref()
+            .is_some_and(|group| self.is_chat_locked_hidden(group))
+            || self.is_chat_locked_hidden(&ChatId::new(call.caller.as_str()))
+    }
+
+    pub(crate) fn is_active_call_locked_hidden(&self, call: &ActiveCallState) -> bool {
+        if self.locked_chats_accessible() {
+            return false;
+        }
+        if call
+            .peer_chat
+            .as_ref()
+            .is_some_and(|chat| self.is_chat_locked_hidden(chat))
+        {
+            return true;
+        }
+        if !call.is_group
+            && call.participants.iter().any(|p| {
+                self.session.own_user_id.as_ref() != Some(&p.user_id)
+                    && self.is_chat_locked_hidden(&ChatId::new(p.user_id.as_str()))
+            })
+        {
+            return true;
+        }
+        self.calls.records.iter().any(|record| {
+            record.call_id == call.call_id && self.is_call_record_locked_hidden(record)
+        })
+    }
+
     pub fn select_call(&mut self, call_id: String) {
         self.calls_step(CallEvent::Select(call_id));
     }
@@ -696,7 +696,7 @@ impl AppUiState {
         self.calls
             .records
             .iter()
-            .find(|call| call.call_id == selected)
+            .find(|call| call.call_id == selected && !self.is_call_record_locked_hidden(call))
     }
 
     pub fn filtered_calls(&self) -> Vec<&CallRecord> {
@@ -704,7 +704,9 @@ impl AppUiState {
             .calls
             .records
             .iter()
-            .filter(|call| self.calls.call_filter.matches(call))
+            .filter(|call| {
+                !self.is_call_record_locked_hidden(call) && self.calls.call_filter.matches(call)
+            })
             .collect();
         calls.sort_by(|a, b| {
             b.started_at

@@ -242,6 +242,14 @@ fn active_call_direct_title(
 }
 
 pub fn active_call_title(s: &AppUiState, call: &ActiveCallState) -> String {
+    if s.is_active_call_locked_hidden(call) {
+        return if call.is_video {
+            "Video call"
+        } else {
+            "Voice call"
+        }
+        .to_owned();
+    }
     let raw_title = call.title.trim();
     let peer_chat = call.peer_chat.as_ref();
     let peer_jid = peer_chat.map_or("", ChatId::as_str);
@@ -279,6 +287,13 @@ pub(super) fn active_call_participant_name(s: &AppUiState, participant: &ActiveC
 pub(super) fn active_call_user_name(s: &AppUiState, user: &UserId, fallback: &str) -> String {
     if s.session.own_user_id.as_ref() == Some(user) {
         return "You".to_owned();
+    }
+    if s.calls
+        .active
+        .call()
+        .is_some_and(|call| s.is_active_call_locked_hidden(call))
+    {
+        return "Participant".to_owned();
     }
     if let Some(saved_name) = s
         .contacts

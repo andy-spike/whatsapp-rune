@@ -554,6 +554,22 @@ impl AppUiState {
             self.communities.comments_dialog.close();
             purged = true;
         }
+        if self.calls.selected.selected().is_some_and(|selected| {
+            self.calls.records.iter().any(|record| {
+                record.call_id == selected && self.is_call_record_locked_hidden(record)
+            })
+        }) {
+            self.calls.selected = CallSelection::None;
+            purged = true;
+        }
+        if self.calls.missed.is_unseen()
+            && !self.calls.records.iter().any(|record| {
+                record.outcome == CallOutcome::Missed && !self.is_call_record_locked_hidden(record)
+            })
+        {
+            self.calls.missed = MissedCallsBadge::Clear;
+            purged = true;
+        }
         if purged {
             self.chat.timeline_rows_cache.borrow_mut().take();
         }

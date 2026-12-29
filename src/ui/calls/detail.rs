@@ -249,7 +249,12 @@ pub(super) fn call_detail(
 
 pub fn call_detail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) -> El {
     let scale = cx.env().scale;
-    let content = if s.calls.records.is_empty() {
+    let has_visible_calls = s
+        .calls
+        .records
+        .iter()
+        .any(|call| !s.is_call_record_locked_hidden(call));
+    let content = if !has_visible_calls {
         if s.calls.load.is_loaded() {
             empty_detail(
                 t,

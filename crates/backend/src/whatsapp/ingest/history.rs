@@ -294,7 +294,9 @@ fn history_conversation_for_sync_at(
                 }
             }
             Content::LiveLocationUpdate { target, latitude, longitude } => {
-                live_location_update(core, &chat, &MessageId::new(target), &author, latitude, longitude, ts);
+                if crate::domain::Coordinates::new(latitude, longitude).is_some() {
+                    live_location_update(core, &chat, &MessageId::new(target), &author, latitude, longitude, ts);
+                }
             }
             Content::LiveLocationEnded { target } => {
                 live_location_ended_at(core, &chat, &MessageId::new(target), &author, ts);
@@ -565,7 +567,8 @@ pub fn prepare_history_entries(
                     if let (Some(lat), Some(lng)) = (
                         final_live.degrees_latitude,
                         final_live.degrees_longitude,
-                    ) {
+                    ) && crate::domain::Coordinates::new(lat, lng).is_some()
+                    {
                         *latitude = lat;
                         *longitude = lng;
                     }

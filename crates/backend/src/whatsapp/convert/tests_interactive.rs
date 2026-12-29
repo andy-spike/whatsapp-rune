@@ -551,10 +551,14 @@ fn received_responses_render_the_chosen_option_text() {
         classify_kind(&buttons_outer),
         MessageKind::Text("Yes please".into())
     );
-    let (id, participant, preview) = quote(&buttons_outer).unwrap();
-    assert_eq!(id, "orig-1");
-    assert_eq!(participant.as_deref(), Some("15550001234@s.whatsapp.net"));
-    assert_eq!(preview, "Choose your drink");
+    let parsed = quote(&buttons_outer).unwrap();
+    assert_eq!(parsed.message_id, "orig-1");
+    assert_eq!(
+        parsed.participant.as_deref(),
+        Some("15550001234@s.whatsapp.net")
+    );
+    assert_eq!(parsed.remote_jid, None);
+    assert_eq!(parsed.preview, "Choose your drink");
 
     let mut list = wa::message::ListResponseMessage::default();
     list.title = Some("Large oat latte".into());

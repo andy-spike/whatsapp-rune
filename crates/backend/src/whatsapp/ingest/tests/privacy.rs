@@ -113,6 +113,8 @@ fn multiple_pins_store_duration_always_and_unpin_only_the_target() {
         .iter()
         .all(|pin| pin.message_id != MessageId::new("M2")));
 
+    rig.receive(dm("M4"), wa::Message::text("four"));
+    rig.receive(dm("M5"), wa::Message::text("five"));
     rig.receive(dm("P5"), pins("M1", Some(86_400)));
     rig.receive(dm("P6"), pins("M4", Some(86_400)));
     rig.receive(dm("P7"), pins("M5", Some(86_400)));

@@ -8,7 +8,9 @@ use whatsapp_rust::waproto::protobuf::MessageField;
 mod interactive;
 mod meta;
 
-pub use meta::{first_https_url, history_muted_until, link_preview, muted_until};
+#[cfg(test)]
+pub use meta::WireQuote;
+pub use meta::{first_https_url, history_muted_until, link_preview, muted_until, quote};
 
 #[derive(Debug, PartialEq)]
 pub enum Content {
@@ -135,10 +137,15 @@ pub fn classify(message: &wa::Message) -> Content {
                 };
                 let edited_base = edited.get_base_message();
                 if let Some(location) = edited_base.live_location_message.as_option() {
+                    let latitude = location.degrees_latitude.unwrap_or(0.0);
+                    let longitude = location.degrees_longitude.unwrap_or(0.0);
+                    if crate::domain::Coordinates::new(latitude, longitude).is_none() {
+                        return Content::Ignore;
+                    }
                     return Content::LiveLocationUpdate {
                         target,
-                        latitude: location.degrees_latitude.unwrap_or(0.0),
-                        longitude: location.degrees_longitude.unwrap_or(0.0),
+                        latitude,
+                        longitude,
                     };
                 }
                 if edited_base.event_message.as_option().is_some()
@@ -447,9 +454,14 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
         return Some(event_invite_kind(m));
     }
     if let Some(m) = base.location_message.as_option() {
+        let latitude = m.degrees_latitude.unwrap_or(0.0);
+        let longitude = m.degrees_longitude.unwrap_or(0.0);
+        if crate::domain::Coordinates::new(latitude, longitude).is_none() {
+            return Some(MessageKind::Unsupported);
+        }
         return Some(MessageKind::Location {
-            latitude: m.degrees_latitude.unwrap_or(0.0),
-            longitude: m.degrees_longitude.unwrap_or(0.0),
+            latitude,
+            longitude,
             name: non_empty(&m.name),
             address: non_empty(&m.address),
             live: m.is_live.unwrap_or(false),
@@ -459,9 +471,14 @@ pub fn kind_of(base: &wa::Message) -> Option<MessageKind> {
         });
     }
     if let Some(m) = base.live_location_message.as_option() {
+        let latitude = m.degrees_latitude.unwrap_or(0.0);
+        let longitude = m.degrees_longitude.unwrap_or(0.0);
+        if crate::domain::Coordinates::new(latitude, longitude).is_none() {
+            return Some(MessageKind::Unsupported);
+        }
         return Some(MessageKind::Location {
-            latitude: m.degrees_latitude.unwrap_or(0.0),
-            longitude: m.degrees_longitude.unwrap_or(0.0),
+            latitude,
+            longitude,
             name: None,
             address: None,
             live: true,
@@ -705,44 +722,6 @@ pub fn thumbnail(message: &wa::Message) -> Option<&[u8]> {
         interactive::thumbnail(base)
     };
     bytes.filter(|b| !b.is_empty())
-}
-pub fn quote(message: &wa::Message) -> Option<(String, Option<String>, String)> {
-    let context = message.context_info()?;
-    let id = context.stanza_id.clone().filter(|id| !id.is_empty())?;
-    let preview = context
-        .quoted_message
-        .as_option()
-        .map(|quoted| {
-            let view_once = is_view_once_quoted(quoted);
-            let kind = kind_of(quoted.get_base_message());
-            if view_once {
-                match kind {
-                    Some(MessageKind::Image { .. }) => "Photo".to_owned(),
-                    Some(MessageKind::Video { .. }) => "Video".to_owned(),
-                    Some(MessageKind::Audio { .. }) => "Voice message".to_owned(),
-                    _ => "View once message".to_owned(),
-                }
-            } else {
-                kind.map(|kind| kind.preview()).unwrap_or_default()
-            }
-        })
-        .unwrap_or_default();
-    Some((id, context.participant.clone(), preview))
-}
-fn is_view_once_quoted(message: &wa::Message) -> bool {
-    let base = message.get_base_message();
-    message.is_view_once()
-        || message.view_once_message.is_set()
-        || message.view_once_message_v2.is_set()
-        || message.view_once_message_v2_extension.is_set()
-        || message
-            .ephemeral_message
-            .as_option()
-            .and_then(|wrapper| wrapper.message.as_option())
-            .is_some_and(is_view_once_quoted)
-        || base.image_message.as_option().and_then(|m| m.view_once) == Some(true)
-        || base.video_message.as_option().and_then(|m| m.view_once) == Some(true)
-        || base.audio_message.as_option().and_then(|m| m.view_once) == Some(true)
 }
 pub fn mentioned(message: &wa::Message) -> (Vec<String>, bool) {
     message

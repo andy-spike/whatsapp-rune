@@ -181,6 +181,12 @@ fn apply_pin_event_checked(
         return;
     }
     if pin {
+        let Some(target_msg) = core.get_message(chat, target) else {
+            return;
+        };
+        if target_msg.deleted || target_msg.view_once {
+            return;
+        }
         if duration_secs > MAX_PIN_DURATION_SECS {
             return;
         }

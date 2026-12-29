@@ -32,6 +32,14 @@ pub(super) fn can_replace_placeholder(
         || author.wrote(core, existing)
 }
 
+fn revoke_window(chat: &ChatId) -> i64 {
+    if jid::parse(chat.as_str()).is_some_and(|j| j.is_newsletter()) {
+        NEWSLETTER_REVOKE_WINDOW_SECS
+    } else {
+        REVOKE_WINDOW_SECS
+    }
+}
+
 pub fn stage_pending_mutation(
     core: &Core,
     chat: &ChatId,
@@ -41,6 +49,9 @@ pub fn stage_pending_mutation(
     kind: PendingMutationKind,
 ) {
     let chat = core.resolve_merged(chat);
+    if core.checked(core.store.is_message_deleted_tombstone(&chat, target)) == Some(true) {
+        return;
+    }
     let _ = core.checked(core.store.save_pending_mutation(&PendingMutation {
         chat_id: chat,
         target_id: target.clone(),
@@ -60,10 +71,13 @@ pub(super) enum ReplayOutcome {
 pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
     let chat = core.resolve_merged(chat);
     let chat = &chat;
-    let Some(existing) = core.get_message(chat, target) else {
+    let existing = core.get_message(chat, target);
+    if existing.as_ref().is_some_and(|m| m.kind == MessageKind::Unavailable) {
         return;
-    };
-    if existing.kind == MessageKind::Unavailable {
+    }
+    let has_comment = existing.is_none()
+        && core.checked(core.store.get_community_comment(chat, target)).flatten().is_some();
+    if existing.is_none() && !has_comment {
         return;
     }
     let Some(mutations) = core.checked(core.store.list_pending_mutations(chat, target)) else {
@@ -71,17 +85,26 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
     };
     let mut succeeded_seqs = Vec::new();
     for (seq, mutation) in mutations {
-        let Some(current) = core.get_message(chat, target) else {
-            break;
-        };
-        if current.kind == MessageKind::Unavailable {
+        let current = core.get_message(chat, target);
+        if current.as_ref().is_some_and(|m| m.kind == MessageKind::Unavailable) {
             break;
         }
         let author = Author {
             id: core.canonical_str(mutation.author_id.as_str()),
             from_me: mutation.from_me,
         };
-        let (outcome, had_failure) = core.scope_storage_failures(|| match mutation.kind {
+        let (outcome, had_failure) = if current.is_none() {
+            if core.checked(core.store.get_community_comment(chat, target)).flatten().is_none() {
+                break;
+            }
+            core.scope_storage_failures(|| match mutation.kind {
+                PendingMutationKind::Revoke { admin } => revoke_inner(
+                    core, chat, target, &author, admin, mutation.timestamp, false, MutationSource::Live,
+                ),
+                _ => ReplayOutcome::Deferred,
+            })
+        } else {
+            core.scope_storage_failures(|| match mutation.kind {
             PendingMutationKind::Edit { body } => edit_inner(
                 core,
                 chat,
@@ -209,7 +232,8 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
                 mutation.timestamp,
                 false,
             ),
-        });
+            })
+        };
         if !had_failure && outcome == ReplayOutcome::Applied {
             succeeded_seqs.push(seq);
         }
@@ -529,6 +553,32 @@ fn revoke_inner(
         let _guard = super::core::lock(&core.writes);
         let chat = core.resolve_merged(chat);
         let Some(original) = core.get_message(&chat, target) else {
+            if let Some(comment) = core
+                .checked(core.store.get_community_comment(&chat, target))
+                .flatten()
+            {
+                if !admin
+                    && !author.matches_sender(core, comment.outgoing, comment.sender_id.as_str())
+                {
+                    return ReplayOutcome::Applied;
+                }
+                if source == MutationSource::Live && !admin {
+                    let window = revoke_window(&chat);
+                    if comment.timestamp > 0 && ts > 0 && ts.saturating_sub(comment.timestamp) > window {
+                        return ReplayOutcome::Applied;
+                    }
+                }
+                let Some(deleted_parent) = core.checked(
+                    core.store.delete_community_comment(&chat, target, ts.max(now())),
+                ) else {
+                    return ReplayOutcome::Deferred;
+                };
+                drop(_guard);
+                if let Some(parent_message_id) = deleted_parent {
+                    emit_comments_updated(core, &chat, &parent_message_id);
+                }
+                return ReplayOutcome::Applied;
+            }
             if allow_restage {
                 stage_pending_mutation(
                     core,
@@ -548,11 +598,7 @@ fn revoke_inner(
             return ReplayOutcome::Applied;
         }
         if source == MutationSource::Live && !admin {
-            let window = if jid::parse(chat.as_str()).is_some_and(|j| j.is_newsletter()) {
-                NEWSLETTER_REVOKE_WINDOW_SECS
-            } else {
-                REVOKE_WINDOW_SECS
-            };
+            let window = revoke_window(&chat);
             if original.timestamp > 0 && ts > 0 && ts.saturating_sub(original.timestamp) > window {
                 return ReplayOutcome::Applied;
             }

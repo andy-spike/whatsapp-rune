@@ -374,6 +374,9 @@ pub fn live_location_update(
     longitude: f64,
     ts: i64,
 ) {
+    if crate::domain::Coordinates::new(latitude, longitude).is_none() {
+        return;
+    }
     let (chat, updated) = {
         let _guard = super::core::lock(&core.writes);
         let chat = core.resolve_merged(chat);

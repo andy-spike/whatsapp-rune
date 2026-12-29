@@ -279,11 +279,12 @@ fn reads_quotes() {
     let reply = wa::Message::text_with_context("reply", context);
     assert_eq!(
         quote(&reply),
-        Some((
-            "ORIG".into(),
-            Some("15551234567@s.whatsapp.net".into()),
-            "the original text".into()
-        ))
+        Some(WireQuote {
+            message_id: "ORIG".into(),
+            participant: Some("15551234567@s.whatsapp.net".into()),
+            remote_jid: None,
+            preview: "the original text".into(),
+        })
     );
     assert_eq!(quote(&wa::Message::text("plain")), None);
 }

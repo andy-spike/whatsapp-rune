@@ -1,7 +1,60 @@
-use crate::domain::{LinkPreview, MUTED_FOREVER};
+use crate::domain::{LinkPreview, MUTED_FOREVER, MessageKind};
 use whatsapp_rust::prelude::{MessageExt, wa};
 
 use super::non_empty;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireQuote {
+    pub message_id: String,
+    pub participant: Option<String>,
+    pub remote_jid: Option<String>,
+    pub preview: String,
+}
+
+pub fn quote(message: &wa::Message) -> Option<WireQuote> {
+    let context = message.context_info()?;
+    let message_id = context.stanza_id.clone().filter(|id| !id.is_empty())?;
+    let preview = context
+        .quoted_message
+        .as_option()
+        .map(|quoted| {
+            let view_once = is_view_once_quoted(quoted);
+            let kind = super::kind_of(quoted.get_base_message());
+            if view_once {
+                match kind {
+                    Some(MessageKind::Image { .. }) => "Photo".to_owned(),
+                    Some(MessageKind::Video { .. }) => "Video".to_owned(),
+                    Some(MessageKind::Audio { .. }) => "Voice message".to_owned(),
+                    _ => "View once message".to_owned(),
+                }
+            } else {
+                kind.map(|kind| kind.preview()).unwrap_or_default()
+            }
+        })
+        .unwrap_or_default();
+    Some(WireQuote {
+        message_id,
+        participant: context.participant.clone(),
+        remote_jid: non_empty(&context.remote_jid),
+        preview,
+    })
+}
+
+fn is_view_once_quoted(message: &wa::Message) -> bool {
+    let base = message.get_base_message();
+    message.is_view_once()
+        || message.view_once_message.is_set()
+        || message.view_once_message_v2.is_set()
+        || message.view_once_message_v2_extension.is_set()
+        || message
+            .ephemeral_message
+            .as_option()
+            .and_then(|wrapper| wrapper.message.as_option())
+            .is_some_and(is_view_once_quoted)
+        || base.image_message.as_option().and_then(|m| m.view_once) == Some(true)
+        || base.video_message.as_option().and_then(|m| m.view_once) == Some(true)
+        || base.audio_message.as_option().and_then(|m| m.view_once) == Some(true)
+}
 
 #[derive(Debug, PartialEq)]
 pub struct ParsedLinkPreview {

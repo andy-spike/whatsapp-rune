@@ -6,53 +6,17 @@ pub struct Author {
 }
 
 impl Author {
-    pub fn wrote(&self, core: &Core, target: &MessageItem) -> bool {
+    pub fn matches_sender(&self, core: &Core, outgoing: bool, sender_id: &str) -> bool {
         if self.from_me {
-            target.outgoing
+            outgoing
         } else {
-            !target.outgoing && core.canonical_str(target.sender_id.as_str()) == self.id
+            !outgoing && core.canonical_str(sender_id) == self.id
         }
     }
-}
 
-pub fn quoted(core: &Core, chat: &ChatId, message: &wa::Message) -> Option<QuotedMessage> {
-    let (id, participant, preview) = convert::quote(message)?;
-    let id = MessageId::new(id);
-    let original = core.get_message(chat, &id);
-    if original.is_none() && core.is_message_expired(chat, &id) {
-        return None;
+    pub fn wrote(&self, core: &Core, target: &MessageItem) -> bool {
+        self.matches_sender(core, target.outgoing, target.sender_id.as_str())
     }
-    let sender_name = match (participant, &original) {
-        (Some(participant), _) => {
-            let participant = core.canonical_str(&participant);
-            if core.own().is(&participant) {
-                "You".to_owned()
-            } else {
-                core.name_of(&participant)
-            }
-        }
-        (None, Some(original)) => original.sender_name.clone(),
-        (None, None) => String::new(),
-    };
-    let (preview, thumbnail_path) = match &original {
-        Some(o) if o.view_once => (o.preview(), None),
-        Some(o) => {
-            let preview = if preview.is_empty() {
-                o.preview()
-            } else {
-                preview
-            };
-            (preview, o.kind.quote_thumbnail())
-        }
-        None => (preview, None),
-    };
-    Some(QuotedMessage {
-        message_id: id,
-        sender_name,
-        preview,
-        thumbnail_path,
-        remote_jid: None,
-    })
 }
 
 pub const EVERYONE_TOKENS: [&str; 2] = ["all", "everyone"];
@@ -281,6 +245,7 @@ pub(super) fn ingest_new_message(
                 ..
             },
         ) = (&existing.kind, &kind)
+            && crate::domain::Coordinates::new(*latitude, *longitude).is_some()
         {
             let (updated_chat, updated_ok) = {
                 let _guard = super::core::lock(&core.writes);
@@ -736,7 +701,9 @@ pub(super) fn message_with_mode_at(
             latitude,
             longitude,
         } => {
-            live_location_update(core, &chat, &MessageId::new(target), &author, latitude, longitude, ts);
+            if crate::domain::Coordinates::new(latitude, longitude).is_some() {
+                live_location_update(core, &chat, &MessageId::new(target), &author, latitude, longitude, ts);
+            }
             None
         }
         Content::LiveLocationEnded { target } => {
@@ -768,9 +735,10 @@ pub fn ingest_comment(
         return;
     }
     let parent_message_id = MessageId::new(parent);
+    let comment_id = MessageId::new(inbound.info.id.as_str());
     let name = sender_name(core, &author.id, author.from_me, inbound.info.push_name.as_str());
     let comment = CommentItem {
-        id: MessageId::new(inbound.info.id.as_str()),
+        id: comment_id.clone(),
         chat_id: chat.clone(),
         parent_message_id: parent_message_id.clone(),
         sender_id: UserId::new(author.id.as_str()),
@@ -780,14 +748,25 @@ pub fn ingest_comment(
         text,
     };
     if core.upsert_comment(comment) {
-        core.emit(BackendEvent::MessageCommentsLoaded {
-            chat: chat.clone(),
-            parent_message_id: parent_message_id.clone(),
-            comments: core.comments(chat, &parent_message_id),
-        });
-        core.emit(BackendEvent::CommentCountsUpdated {
-            chat: chat.clone(),
-            counts: core.comment_counts(chat),
-        });
+        apply_pending_mutations(core, chat, &comment_id);
+        if core
+            .checked(core.store.get_community_comment(chat, &comment_id))
+            .flatten()
+            .is_some()
+        {
+            emit_comments_updated(core, chat, &parent_message_id);
+        }
     }
+}
+
+pub(super) fn emit_comments_updated(core: &Core, chat: &ChatId, parent_message_id: &MessageId) {
+    core.emit(BackendEvent::MessageCommentsLoaded {
+        chat: chat.clone(),
+        parent_message_id: parent_message_id.clone(),
+        comments: core.comments(chat, parent_message_id),
+    });
+    core.emit(BackendEvent::CommentCountsUpdated {
+        chat: chat.clone(),
+        counts: core.comment_counts(chat),
+    });
 }

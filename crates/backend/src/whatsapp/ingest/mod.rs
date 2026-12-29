@@ -226,6 +226,7 @@ mod history_summary;
 mod messages;
 mod mutations;
 mod polls;
+mod quotes;
 mod receipts;
 mod timestamps;
 
@@ -241,6 +242,7 @@ pub use self::history_summary::*;
 pub use self::messages::*;
 pub use self::mutations::*;
 pub use self::polls::*;
+pub use self::quotes::*;
 pub use self::receipts::*;
 pub use self::timestamps::*;
 

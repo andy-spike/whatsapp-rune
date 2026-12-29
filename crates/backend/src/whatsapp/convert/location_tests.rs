@@ -196,3 +196,63 @@ fn converts_ptv_and_album_child_and_keeps_old_video_rows_compatible() {
         } if caption == "album"
     ));
 }
+
+#[test]
+fn rejects_non_finite_and_out_of_range_coordinates() {
+    let bad_pairs = [
+        (f64::NAN, 0.0),
+        (0.0, f64::NAN),
+        (f64::INFINITY, 10.0),
+        (10.0, f64::NEG_INFINITY),
+        (90.1, 0.0),
+        (-90.1, 0.0),
+        (0.0, 180.1),
+        (0.0, -180.1),
+    ];
+
+    for (lat, lon) in bad_pairs {
+        let mut loc = wa::message::LocationMessage::default();
+        loc.degrees_latitude = Some(lat);
+        loc.degrees_longitude = Some(lon);
+        let mut msg = wa::Message::default();
+        msg.location_message = MessageField::some(loc);
+        assert_eq!(
+            classify(&msg),
+            Content::Message {
+                kind: MessageKind::Unsupported,
+                view_once: false,
+            },
+            "expected Unsupported for LocationMessage ({lat}, {lon})"
+        );
+
+        let mut live = wa::message::LiveLocationMessage::default();
+        live.degrees_latitude = Some(lat);
+        live.degrees_longitude = Some(lon);
+        let mut live_msg = wa::Message::default();
+        live_msg.live_location_message = MessageField::some(live.clone());
+        assert_eq!(
+            classify(&live_msg),
+            Content::Message {
+                kind: MessageKind::Unsupported,
+                view_once: false,
+            },
+            "expected Unsupported for LiveLocationMessage ({lat}, {lon})"
+        );
+
+        let mut edited = wa::Message::default();
+        edited.live_location_message = MessageField::some(live);
+        let mut protocol = wa::message::ProtocolMessage::default();
+        protocol.r#type = Some(wa::message::protocol_message::Type::MessageEdit);
+        let mut key = wa::MessageKey::default();
+        key.id = Some("LIVE-BAD".into());
+        protocol.key = MessageField::some(key);
+        protocol.edited_message = MessageField::some(edited);
+        let mut upd = wa::Message::default();
+        upd.protocol_message = MessageField::some(protocol);
+        assert_eq!(
+            classify(&upd),
+            Content::Ignore,
+            "expected Ignore for LiveLocationUpdate ({lat}, {lon})"
+        );
+    }
+}

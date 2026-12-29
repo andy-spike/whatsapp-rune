@@ -97,12 +97,28 @@ impl FfmpegVideoIo {
         self.local_slot.clear();
     }
 
-    pub(super) fn stop_local_capture(&self) {
+    fn stop_local_capture_if(&self, predicate: impl FnOnce(&LocalCapture) -> bool) {
         let _gate = self
             .capture_gate
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        self.stop_local_capture_locked();
+        let should_stop = self
+            .local
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(predicate);
+        if should_stop {
+            self.stop_local_capture_locked();
+        }
+    }
+
+    pub(super) fn stop_camera_capture(&self) {
+        self.stop_local_capture_if(|capture| matches!(capture, LocalCapture::Camera { .. }));
+    }
+
+    pub(super) fn stop_screen_capture(&self) {
+        self.stop_local_capture_if(|capture| matches!(capture, LocalCapture::Screen { .. }));
     }
 
     pub(super) fn start_camera(&self, path: String) -> Result<(), VoipVideoError> {
@@ -254,5 +270,102 @@ impl FfmpegVideoIo {
             local_slot,
             peer_slot,
         }
+    }
+
+    pub(crate) fn install_test_screen(&self, lease: screen::ScreenSourceLease) {
+        let outbound = AuQueue::new(4, None);
+        let preview_feed = AuQueue::new(4, None);
+        let args = vec![
+            "-q".to_string(),
+            "fakesrc".to_string(),
+            "is-live=true".to_string(),
+            "!".to_string(),
+            "fakesink".to_string(),
+        ];
+        let capture = screen::ScreenCapture::spawn_test(
+            &args,
+            Stdio::null(),
+            None,
+            outbound,
+            preview_feed.clone(),
+            Some(lease),
+        )
+        .expect("test screen capture");
+        let preview = DecoderSession::spawn_preview(
+            PREVIEW_VIDEO_WIDTH,
+            PREVIEW_VIDEO_HEIGHT,
+            self.local_slot.clone(),
+            preview_feed,
+        )
+        .expect("test screen preview");
+        *self.local.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(LocalCapture::Screen {
+                capture,
+                preview,
+                bridge: None,
+            });
+    }
+
+    pub(crate) fn install_test_camera(&self) {
+        let outbound = AuQueue::new(4, None);
+        let preview_feed = AuQueue::new(4, None);
+        let encoder = EncoderSession::spawn(
+            EncoderSource::Lavfi {
+                filter: "testsrc=size=64x64:rate=15".to_string(),
+                frames: None,
+            },
+            outbound,
+            preview_feed.clone(),
+            None,
+        )
+        .expect("test camera encoder");
+        let preview = DecoderSession::spawn_preview(
+            PREVIEW_VIDEO_WIDTH,
+            PREVIEW_VIDEO_HEIGHT,
+            self.local_slot.clone(),
+            preview_feed,
+        )
+        .expect("test camera preview");
+        *self.local.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(LocalCapture::Camera {
+                encoder,
+                preview,
+                bridge: None,
+            });
+    }
+
+    pub(crate) fn is_local_screen(&self) -> bool {
+        matches!(
+            self.local
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref(),
+            Some(LocalCapture::Screen { .. })
+        )
+    }
+
+    pub(crate) fn is_local_camera(&self) -> bool {
+        matches!(
+            self.local
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref(),
+            Some(LocalCapture::Camera { .. })
+        )
+    }
+
+    pub(crate) fn is_local_empty(&self) -> bool {
+        self.local
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+    }
+
+    pub(crate) fn publish_test_local_frame(&self) {
+        self.local_slot.publish(2, 2, vec![255; 16]);
+    }
+
+    pub(crate) fn has_local_frame(&self) -> bool {
+        self.local_slot.latest().is_some()
     }
 }

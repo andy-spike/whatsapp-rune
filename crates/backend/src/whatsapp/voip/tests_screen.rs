@@ -401,3 +401,267 @@ fn screen_start_cancel_cancels_on_drop_and_explicit_cancel() {
     assert!(token_explicit.is_cancelled());
     assert!(matches!(guard_explicit, ScreenStartCancel::Idle));
 }
+
+fn sample_active_call_state(
+    video: crate::domain::CallVideoState,
+    local_video_state: CallLocalVideoState,
+) -> ActiveCallState {
+    ActiveCallState {
+        call_id: "call-1".into(),
+        peer_chat: None,
+        title: "Group".into(),
+        is_group: true,
+        is_video: true,
+        phase: CallPhaseUi::Connected,
+        connected_at: Some(100),
+        muted: false,
+        speaker_muted: false,
+        participants: Vec::new(),
+        hand_raised: false,
+        waiting_room: None,
+        call_link_url: None,
+        video,
+        video_prompt: 0,
+        local_video_state,
+        remote_screen_share: None,
+    }
+}
+
+#[test]
+fn stop_camera_leaves_screen_capture_running_and_stops_camera_capture() {
+    let _video_test_lock = crate::media::voip_video::VIDEO_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let io = crate::media::voip_video::local::FfmpegVideoIo::test_io();
+    let cleanup = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (stream, _) = std::os::unix::net::UnixStream::pair().expect("pair");
+    let fd: std::os::fd::OwnedFd = stream.into();
+    let lease = crate::media::ScreenSourceLease::new(
+        crate::media::ScreenSource { fd, node_id: 11 },
+        {
+            let cleanup = cleanup.clone();
+            move || cleanup.store(true, std::sync::atomic::Ordering::SeqCst)
+        },
+    );
+    io.install_test_screen(lease);
+    io.publish_test_local_frame();
+    assert!(io.is_local_screen());
+    assert!(io.has_local_frame());
+    io.stop_camera();
+    assert!(io.is_local_screen());
+    assert!(io.has_local_frame());
+    assert!(!cleanup.load(std::sync::atomic::Ordering::SeqCst));
+
+    io.stop_screen();
+    assert!(io.is_local_empty());
+    assert!(!io.has_local_frame());
+    assert!(cleanup.load(std::sync::atomic::Ordering::SeqCst));
+
+    io.install_test_camera();
+    io.publish_test_local_frame();
+    assert!(io.is_local_camera());
+    io.stop_screen();
+    assert!(io.is_local_camera());
+    assert!(io.has_local_frame());
+
+    io.stop_camera();
+    assert!(io.is_local_empty());
+    assert!(!io.has_local_frame());
+    io.stop();
+}
+
+#[test]
+fn local_video_failure_routes_starting_screen_and_screen_to_recovery() {
+    assert_eq!(
+        classify_local_failure(LocalVideoState::StartingScreen {
+            return_to: ScreenReturnRole::Off,
+        }),
+        LocalFailureRoute::ScreenRecovery
+    );
+    assert_eq!(
+        classify_local_failure(LocalVideoState::StartingScreen {
+            return_to: ScreenReturnRole::Camera,
+        }),
+        LocalFailureRoute::ScreenRecovery
+    );
+    assert_eq!(
+        classify_local_failure(LocalVideoState::Screen {
+            return_to: ScreenReturnRole::Off,
+        }),
+        LocalFailureRoute::ScreenRecovery
+    );
+    assert_eq!(
+        classify_local_failure(LocalVideoState::Screen {
+            return_to: ScreenReturnRole::Camera,
+        }),
+        LocalFailureRoute::ScreenRecovery
+    );
+    assert_eq!(
+        classify_local_failure(LocalVideoState::StoppingScreen {
+            return_to: ScreenReturnRole::Camera,
+        }),
+        LocalFailureRoute::IgnoreTransition
+    );
+    assert_eq!(
+        classify_local_failure(LocalVideoState::Camera),
+        LocalFailureRoute::CameraFailure
+    );
+    assert_eq!(
+        classify_local_failure(LocalVideoState::Off),
+        LocalFailureRoute::CameraFailure
+    );
+}
+
+#[test]
+fn peer_withdrew_during_screen_share_preserves_screen_and_downgrades_return_role() {
+    let mut video = VideoState::On(PeerVideo::On);
+    let mut prompt_seq = 0;
+    let mut local_video = LocalVideoState::Screen {
+        return_to: ScreenReturnRole::Camera,
+    };
+    let mut call_state = sample_active_call_state(video.to_domain(), local_video.to_domain());
+
+    let outcome = apply_video_event_state(
+        &mut video,
+        &mut prompt_seq,
+        &mut local_video,
+        &mut call_state,
+        VideoEvent::PeerWithdrew,
+    );
+    assert!(outcome.publish);
+    assert!(!outcome.stop_camera);
+    assert_eq!(video, VideoState::Off);
+    assert_eq!(
+        local_video,
+        LocalVideoState::Screen {
+            return_to: ScreenReturnRole::Off,
+        }
+    );
+    assert_eq!(call_state.local_video_state, CallLocalVideoState::Screen);
+
+    let mut video = VideoState::On(PeerVideo::On);
+    let mut prompt_seq = 0;
+    let mut local_video = LocalVideoState::StartingScreen {
+        return_to: ScreenReturnRole::Camera,
+    };
+    let mut call_state = sample_active_call_state(video.to_domain(), local_video.to_domain());
+    let outcome = apply_video_event_state(
+        &mut video,
+        &mut prompt_seq,
+        &mut local_video,
+        &mut call_state,
+        VideoEvent::PeerWithdrew,
+    );
+    assert!(outcome.publish);
+    assert!(!outcome.stop_camera);
+    assert_eq!(
+        local_video,
+        LocalVideoState::StartingScreen {
+            return_to: ScreenReturnRole::Off,
+        }
+    );
+    assert_eq!(
+        call_state.local_video_state,
+        CallLocalVideoState::StartingScreen {
+            previous: crate::domain::CallLocalVideoRole::Off,
+        }
+    );
+
+    let mut video = VideoState::On(PeerVideo::On);
+    let mut prompt_seq = 0;
+    let mut local_video = LocalVideoState::StoppingScreen {
+        return_to: ScreenReturnRole::Camera,
+    };
+    let mut call_state = sample_active_call_state(video.to_domain(), local_video.to_domain());
+    let outcome = apply_video_event_state(
+        &mut video,
+        &mut prompt_seq,
+        &mut local_video,
+        &mut call_state,
+        VideoEvent::PeerWithdrew,
+    );
+    assert!(outcome.publish);
+    assert!(!outcome.stop_camera);
+    assert_eq!(
+        local_video,
+        LocalVideoState::StoppingScreen {
+            return_to: ScreenReturnRole::Camera,
+        }
+    );
+
+    let mut video = VideoState::On(PeerVideo::On);
+    let mut prompt_seq = 0;
+    let mut local_video = LocalVideoState::Screen {
+        return_to: ScreenReturnRole::Camera,
+    };
+    let mut call_state = sample_active_call_state(video.to_domain(), local_video.to_domain());
+    let outcome = apply_video_event_state(
+        &mut video,
+        &mut prompt_seq,
+        &mut local_video,
+        &mut call_state,
+        VideoEvent::PeerStopped,
+    );
+    assert!(!outcome.stop_camera);
+    assert_eq!(
+        local_video,
+        LocalVideoState::Screen {
+            return_to: ScreenReturnRole::Camera,
+        }
+    );
+
+    let mut video = VideoState::On(PeerVideo::On);
+    let mut prompt_seq = 0;
+    let mut local_video = LocalVideoState::Camera;
+    let mut call_state = sample_active_call_state(video.to_domain(), local_video.to_domain());
+    let outcome = apply_video_event_state(
+        &mut video,
+        &mut prompt_seq,
+        &mut local_video,
+        &mut call_state,
+        VideoEvent::PeerWithdrew,
+    );
+    assert!(outcome.publish);
+    assert!(outcome.stop_camera);
+    assert_eq!(local_video, LocalVideoState::Off);
+    assert_eq!(call_state.local_video_state, CallLocalVideoState::Off);
+
+    for screen_state in [
+        LocalVideoState::Screen {
+            return_to: ScreenReturnRole::Off,
+        },
+        LocalVideoState::Screen {
+            return_to: ScreenReturnRole::Camera,
+        },
+        LocalVideoState::StartingScreen {
+            return_to: ScreenReturnRole::Off,
+        },
+        LocalVideoState::StartingScreen {
+            return_to: ScreenReturnRole::Camera,
+        },
+        LocalVideoState::StoppingScreen {
+            return_to: ScreenReturnRole::Off,
+        },
+        LocalVideoState::StoppingScreen {
+            return_to: ScreenReturnRole::Camera,
+        },
+    ] {
+        assert!(!can_start_camera(VideoState::Off, screen_state));
+        assert!(!can_start_camera(VideoState::PeerOnly, screen_state));
+        assert!(!can_stop_camera(
+            VideoState::On(PeerVideo::On),
+            screen_state
+        ));
+        assert!(!can_stop_camera(VideoState::Requesting, screen_state));
+    }
+    assert!(can_start_camera(VideoState::Off, LocalVideoState::Off));
+    assert!(!can_start_camera(
+        VideoState::On(PeerVideo::On),
+        LocalVideoState::Camera
+    ));
+    assert!(can_stop_camera(
+        VideoState::On(PeerVideo::On),
+        LocalVideoState::Camera
+    ));
+    assert!(!can_stop_camera(VideoState::Off, LocalVideoState::Off));
+}

@@ -451,8 +451,8 @@ pub(super) async fn stop_screen_after_capture_failure(
 ) {
     let _action = action_lock;
     let (return_to, was_screen) = {
-        let guard = lock_voip(inner);
-        let CallSlot::Active(active) = &guard.slot else {
+        let mut guard = lock_voip(inner);
+        let CallSlot::Active(active) = &mut guard.slot else {
             return;
         };
         if active.seq != seq {
@@ -460,14 +460,17 @@ pub(super) async fn stop_screen_after_capture_failure(
         }
         match active.local_video {
             LocalVideoState::Screen { return_to } => (return_to, true),
-            LocalVideoState::StartingScreen { return_to } => (return_to, false),
+            LocalVideoState::StartingScreen { return_to } => {
+                active.screen_cancel.cancel();
+                (return_to, false)
+            }
             _ => return,
         }
     };
+    if let Some(state) = apply_local_video(core, inner, seq, LocalVideoEvent::CaptureFailed) {
+        core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
+    }
     if was_screen {
-        if let Some(state) = apply_local_video(core, inner, seq, LocalVideoEvent::CaptureFailed) {
-            core.emit(BackendEvent::ActiveCallUpdated(Some(state)));
-        }
         stop_capture_async(io).await;
         if let Err(error) = handle.stop_screen_share().await {
             tracing::warn!(%error, "could not tell peer that screen share stopped");

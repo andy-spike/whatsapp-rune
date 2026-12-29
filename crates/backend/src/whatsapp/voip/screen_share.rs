@@ -137,7 +137,8 @@ pub(super) fn step_local_video(
             }
         }
         (LocalVideoState::Screen { return_to }, LocalVideoEvent::StopScreen)
-        | (LocalVideoState::Screen { return_to }, LocalVideoEvent::CaptureFailed) => {
+        | (LocalVideoState::Screen { return_to }, LocalVideoEvent::CaptureFailed)
+        | (LocalVideoState::StartingScreen { return_to }, LocalVideoEvent::CaptureFailed) => {
             effects.extend([
                 LocalVideoEffect::Publish,
                 LocalVideoEffect::BeginScreenStop,

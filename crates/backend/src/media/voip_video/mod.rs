@@ -411,7 +411,7 @@ impl VoipVideoIo for FfmpegVideoIo {
     }
 
     fn stop_camera(&self) {
-        self.stop_local_capture();
+        self.stop_camera_capture();
     }
 
     fn start_screen(
@@ -422,20 +422,7 @@ impl VoipVideoIo for FfmpegVideoIo {
     }
 
     fn stop_screen(&self) {
-        let _gate = self
-            .capture_gate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let is_screen = matches!(
-            self.local
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_ref(),
-            Some(LocalCapture::Screen { .. })
-        );
-        if is_screen {
-            self.stop_local_capture_locked();
-        }
+        self.stop_screen_capture();
     }
 
     fn stop(&self) {

@@ -84,42 +84,146 @@ pub(super) async fn stop_io_async(io: Arc<dyn VoipVideoIo>) {
     let _ = tokio::task::spawn_blocking(move || io.stop()).await;
 }
 
-pub(super) fn apply_video_event(
-    active: &mut ActiveCall,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LocalFailureRoute {
+    ScreenRecovery,
+    IgnoreTransition,
+    CameraFailure,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct VideoEventOutcome {
+    pub(super) publish: bool,
+    pub(super) stop_camera: bool,
+}
+
+pub(super) fn is_screen_share_state(state: super::screen_share::LocalVideoState) -> bool {
+    matches!(
+        state,
+        super::screen_share::LocalVideoState::Screen { .. }
+            | super::screen_share::LocalVideoState::StartingScreen { .. }
+            | super::screen_share::LocalVideoState::StoppingScreen { .. }
+    )
+}
+
+fn downgrade_screen_return_to_off(
+    state: super::screen_share::LocalVideoState,
+) -> super::screen_share::LocalVideoState {
+    match state {
+        super::screen_share::LocalVideoState::Screen { .. } => {
+            super::screen_share::LocalVideoState::Screen {
+                return_to: super::screen_share::ScreenReturnRole::Off,
+            }
+        }
+        super::screen_share::LocalVideoState::StartingScreen { .. } => {
+            super::screen_share::LocalVideoState::StartingScreen {
+                return_to: super::screen_share::ScreenReturnRole::Off,
+            }
+        }
+        other => other,
+    }
+}
+
+pub(super) fn classify_local_failure(
+    local_video: super::screen_share::LocalVideoState,
+) -> LocalFailureRoute {
+    match local_video {
+        super::screen_share::LocalVideoState::Screen { .. }
+        | super::screen_share::LocalVideoState::StartingScreen { .. } => {
+            LocalFailureRoute::ScreenRecovery
+        }
+        super::screen_share::LocalVideoState::StoppingScreen { .. } => {
+            LocalFailureRoute::IgnoreTransition
+        }
+        super::screen_share::LocalVideoState::Off
+        | super::screen_share::LocalVideoState::Camera => LocalFailureRoute::CameraFailure,
+    }
+}
+
+pub(super) fn can_start_camera(
+    video: VideoState,
+    local_video: super::screen_share::LocalVideoState,
+) -> bool {
+    !video.local_camera_on() && !is_screen_share_state(local_video)
+}
+
+pub(super) fn can_stop_camera(
+    video: VideoState,
+    local_video: super::screen_share::LocalVideoState,
+) -> bool {
+    video.local_camera_on() && !is_screen_share_state(local_video)
+}
+
+pub(super) fn apply_video_event_state(
+    video: &mut VideoState,
+    prompt_seq: &mut u64,
+    local_video: &mut super::screen_share::LocalVideoState,
+    call_state: &mut ActiveCallState,
     event: VideoEvent,
-) -> (Option<ActiveCallState>, Option<Arc<dyn VoipVideoIo>>) {
-    let previous_token = active.video.state.peer_request_token();
-    let (next, effects) = step_video(active.video.state, event);
-    active.video.state = next;
+) -> VideoEventOutcome {
+    let previous_token = video.peer_request_token();
+    let (next, effects) = step_video(*video, event);
+    *video = next;
     let next_token = next.peer_request_token();
     if next_token.is_some() && next_token != previous_token {
-        active.video.prompt_seq = active.video.prompt_seq.wrapping_add(1).max(1);
-        active.state.video_prompt = active.video.prompt_seq;
+        *prompt_seq = prompt_seq.wrapping_add(1).max(1);
+        call_state.video_prompt = *prompt_seq;
     }
-    active.state.video = next.to_domain();
+    call_state.video = next.to_domain();
     if matches!(next, VideoState::On(_) | VideoState::PeerOnly) {
-        active.state.is_video = true;
+        call_state.is_video = true;
     }
     if matches!(
-        active.local_video,
+        *local_video,
         super::screen_share::LocalVideoState::Off | super::screen_share::LocalVideoState::Camera
     ) {
-        let event = if next.local_camera_on() {
+        let local_event = if next.local_camera_on() {
             super::screen_share::LocalVideoEvent::CameraStarted
         } else {
             super::screen_share::LocalVideoEvent::CameraStopped
         };
-        let (next_local, _) = super::screen_share::step_local_video(active.local_video, event);
-        active.local_video = next_local;
-        active.state.local_video_state = next_local.to_domain();
+        let (next_local, _) = super::screen_share::step_local_video(*local_video, local_event);
+        *local_video = next_local;
+        call_state.local_video_state = next_local.to_domain();
     }
-    let publish = effects.contains(&VideoEffect::Publish);
+    let mut publish = effects.contains(&VideoEffect::Publish);
     let stop_camera = if effects.contains(&VideoEffect::StopLocalCamera) {
-        active.video.io.clone()
+        if is_screen_share_state(*local_video) {
+            let next_local = downgrade_screen_return_to_off(*local_video);
+            if next_local != *local_video {
+                *local_video = next_local;
+                call_state.local_video_state = next_local.to_domain();
+                publish = true;
+            }
+            false
+        } else {
+            true
+        }
     } else {
-        None
+        false
     };
-    (publish.then(|| active.state.clone()), stop_camera)
+    VideoEventOutcome {
+        publish,
+        stop_camera,
+    }
+}
+
+pub(super) fn apply_video_event(
+    active: &mut ActiveCall,
+    event: VideoEvent,
+) -> (Option<ActiveCallState>, Option<Arc<dyn VoipVideoIo>>) {
+    let outcome = apply_video_event_state(
+        &mut active.video.state,
+        &mut active.video.prompt_seq,
+        &mut active.local_video,
+        &mut active.state,
+        event,
+    );
+    let stop_camera = outcome
+        .stop_camera
+        .then(|| active.video.io.clone())
+        .flatten();
+    (outcome.publish.then(|| active.state.clone()), stop_camera)
 }
 
 async fn update_video_event(
@@ -206,23 +310,18 @@ pub(super) async fn handle_local_video_failure(
         return;
     };
     let action_guard = action_lock.lock_owned().await;
-    let screen_io = {
+    let failure_route = {
         let guard = lock_voip(inner);
         match &guard.slot {
-            CallSlot::Active(active)
-                if active.seq == seq
-                    && matches!(
-                        active.local_video,
-                        super::screen_share::LocalVideoState::Screen { .. }
-                    ) =>
-            {
-                Some(active.video.io.clone())
-            }
+            CallSlot::Active(active) if active.seq == seq => Some((
+                classify_local_failure(active.local_video),
+                active.video.io.clone(),
+            )),
             _ => None,
         }
     };
-    if let Some(io) = screen_io {
-        if let Some(io) = io {
+    match failure_route {
+        Some((LocalFailureRoute::ScreenRecovery, Some(io))) => {
             stop_screen_after_capture_failure(
                 core,
                 inner,
@@ -233,8 +332,12 @@ pub(super) async fn handle_local_video_failure(
                 message,
             )
             .await;
+            return;
         }
-        return;
+        Some((LocalFailureRoute::ScreenRecovery, None))
+        | Some((LocalFailureRoute::IgnoreTransition, _))
+        | None => return,
+        Some((LocalFailureRoute::CameraFailure, _)) => {}
     }
     let _action_guard = action_guard;
     let (snapshot, io) = {
@@ -363,7 +466,7 @@ async fn start_call_video_task(
         let CallSlot::Active(active) = &guard.slot else {
             return Ok(());
         };
-        if active.video.state.local_camera_on() {
+        if !can_start_camera(active.video.state, active.local_video) {
             return Ok(());
         }
         (active.seq, active.video.lock.clone())
@@ -374,7 +477,7 @@ async fn start_call_video_task(
         let CallSlot::Active(active) = &guard.slot else {
             return Ok(());
         };
-        if active.seq != seq {
+        if active.seq != seq || is_screen_share_state(active.local_video) {
             return Ok(());
         }
         (
@@ -490,7 +593,7 @@ async fn stop_call_video_task(core: &Arc<Core>, inner: &Arc<Mutex<VoipInner>>) {
         let CallSlot::Active(active) = &guard.slot else {
             return;
         };
-        if !active.video.state.local_camera_on() {
+        if !can_stop_camera(active.video.state, active.local_video) {
             return;
         }
         (
@@ -506,7 +609,7 @@ async fn stop_call_video_task(core: &Arc<Core>, inner: &Arc<Mutex<VoipInner>>) {
         let CallSlot::Active(active) = &guard.slot else {
             return;
         };
-        if active.seq != seq || !active.video.state.local_camera_on() {
+        if active.seq != seq || !can_stop_camera(active.video.state, active.local_video) {
             return;
         }
     }

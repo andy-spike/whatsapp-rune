@@ -330,7 +330,7 @@ fn record_sent_creation_inherits_chat_ephemeral_and_effective_now() {
     };
     actions::record_sent_creation(&core, &chat, id.clone(), kind, &raw, &[7u8; 32], &creator);
     let stored = store.get_message(&chat, &id).unwrap().unwrap();
-    assert_eq!(stored.ephemeral_expiration, 604_800);
+    assert_eq!(stored.ephemeral_expiration, 0);
     assert_eq!(stored.ephemeral_start, 0);
     assert!((stored.timestamp - server_now).abs() <= 5);
 }

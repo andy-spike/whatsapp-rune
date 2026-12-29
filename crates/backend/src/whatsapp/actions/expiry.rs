@@ -46,16 +46,19 @@ pub fn expire_messages(core: &Core) -> usize {
             break;
         }
         let mut expired_by_chat: HashMap<ChatId, HashSet<MessageId>> = HashMap::new();
+        let mut redacted_quotes: Vec<(ChatId, MessageId)> = Vec::new();
+        let mut redacted_seen: HashSet<(ChatId, MessageId)> = HashSet::new();
         let mut deleted_any = false;
         for expired in batch {
             let message = expired.message;
             let files = cached_files(core, &message);
-            if core.checked(core.store.delete_expired_message(
-                &message.chat_id,
-                &message.id,
-                &files,
-                current,
-            )) == Some(true)
+            if let Some((true, quotes)) =
+                core.checked(core.store.delete_expired_message_collecting_quotes(
+                    &message.chat_id,
+                    &message.id,
+                    &files,
+                    current,
+                ))
             {
                 deleted_any = true;
                 total += 1;
@@ -63,18 +66,23 @@ pub fn expire_messages(core: &Core) -> usize {
                     .entry(message.chat_id.clone())
                     .or_default()
                     .insert(message.id.clone());
+                for pair in quotes {
+                    if redacted_seen.insert(pair.clone()) {
+                        redacted_quotes.push(pair);
+                    }
+                }
                 core.emit(BackendEvent::MessageRemoved {
                     chat: message.chat_id,
                     message_id: message.id,
                 });
             }
         }
-        for (chat, expired_ids) in expired_by_chat {
-            core.update_chat(&chat, |summary| {
-                for id in &expired_ids {
+        for (chat, expired_ids) in &expired_by_chat {
+            core.update_chat(chat, |summary| {
+                for id in expired_ids {
                     summary.remove_pin(id);
                 }
-                let Some(newest) = core.checked(core.store.list_messages(&chat, None, 1)) else {
+                let Some(newest) = core.checked(core.store.list_messages(chat, None, 1)) else {
                     return false;
                 };
                 match newest.last() {
@@ -90,10 +98,10 @@ pub fn expire_messages(core: &Core) -> usize {
                     }
                 }
                 if let Some(remaining) =
-                    core.checked(core.store.count_unread_incoming_after(&chat, 0))
+                    core.checked(core.store.count_unread_incoming_after(chat, 0))
                 {
                     let marked = core
-                        .checked(core.store.is_marked_unread(&chat))
+                        .checked(core.store.is_marked_unread(chat))
                         .unwrap_or(false);
                     summary.unread_count = if marked {
                         summary.unread_count.min(remaining).max(1)
@@ -103,6 +111,15 @@ pub fn expire_messages(core: &Core) -> usize {
                 }
                 true
             });
+        }
+        for (quote_chat, quote_id) in redacted_quotes {
+            if expired_by_chat
+                .get(&quote_chat)
+                .is_some_and(|ids| ids.contains(&quote_id))
+            {
+                continue;
+            }
+            core.emit_message(&quote_chat, &quote_id);
         }
         retry_pending_file_deletes(core);
         if !deleted_any {

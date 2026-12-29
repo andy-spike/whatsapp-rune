@@ -96,7 +96,7 @@ pub(super) async fn start_session(
         }
     }
     if let Some(parent) = session_db.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        crate::domain::platform_fs::create_private_dir(parent).map_err(|e| e.to_string())?;
     }
     let path = session_db
         .to_str()

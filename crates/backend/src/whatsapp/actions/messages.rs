@@ -358,6 +358,12 @@ pub async fn pin_message(
     let Some(duration) = pin_duration(duration_secs) else {
         return core.error(Some(chat), "Unsupported pin duration");
     };
+    if core
+        .get_message(&chat, &id)
+        .is_some_and(|message| message.view_once)
+    {
+        return core.error(Some(chat), "View-once messages cannot be pinned");
+    }
     let target = match target_for_id(&core, &chat, &id) {
         Ok(target) => target,
         Err(error) => return core.error(Some(chat), errors::sanitize_user_error(&error)),
@@ -504,6 +510,9 @@ pub async fn keep_message(
     let Some(message) = core.get_message(&chat, &id) else {
         return;
     };
+    if keep && message.view_once {
+        return core.error(Some(chat), "View-once messages cannot be kept");
+    }
     let previous = message.kept;
     let changed = previous != keep
         && core.checked(core.store.set_message_kept(&chat, &id, keep)) == Some(true);

@@ -24,9 +24,10 @@ pub fn record_sent_creation(
     secret: &[u8],
     creator: &Jid,
 ) {
-    let ephemeral_expiration = core
-        .get_chat(chat)
-        .map_or(0, |summary| summary.ephemeral_expiration);
+    let ephemeral_expiration = raw
+        .get_ephemeral_expiration()
+        .or_else(|| raw.get_base_message().get_ephemeral_expiration())
+        .unwrap_or(0);
     let item = MessageItem {
         id,
         chat_id: chat.clone(),

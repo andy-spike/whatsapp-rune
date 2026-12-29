@@ -105,6 +105,8 @@ pub async fn lookup_picture(
 
 pub const GROUP_INFO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
+pub const AVATAR_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub const MAX_AVATAR_BYTES: usize = 5 * 1024 * 1024;
 
 pub static AVATAR_PART_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -113,7 +115,7 @@ pub(crate) fn write_file_private_atomic(path: &Path, bytes: &[u8]) -> std::io::R
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "target has no parent")
     })?;
-    std::fs::create_dir_all(parent)?;
+    crate::domain::platform_fs::create_private_dir(parent)?;
     let seq = AVATAR_PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path
         .file_name()
@@ -141,6 +143,62 @@ pub(crate) async fn write_file_private_atomic_async(
     tokio::task::spawn_blocking(move || write_file_private_atomic(&path, &bytes))
         .await
         .map_err(std::io::Error::other)?
+}
+
+async fn download_avatar_bytes(client: Arc<Client>, url: String) -> Option<Vec<u8>> {
+    let fetch = async move {
+        let http = client.http_client().clone();
+        if http.supports_streaming() {
+            let permit = match http.streaming_admission() {
+                Some(fut) => Some(fut.await.map_err(|error| error.to_string())?),
+                None => None,
+            };
+            tokio::task::spawn_blocking(move || -> Result<(u16, Vec<u8>), String> {
+                let _permit = permit;
+                let response = http
+                    .execute_streaming(HttpRequest::get(url))
+                    .map_err(|error| error.to_string())?;
+                let status = response.status_code;
+                if !(200..300).contains(&status) {
+                    return Ok((status, Vec::new()));
+                }
+                let mut body = Vec::new();
+                let mut reader = std::io::Read::take(response.body, (MAX_AVATAR_BYTES as u64) + 1);
+                std::io::Read::read_to_end(&mut reader, &mut body)
+                    .map_err(|error| error.to_string())?;
+                Ok((status, body))
+            })
+            .await
+            .map_err(|error| error.to_string())?
+        } else {
+            let response = http
+                .execute(HttpRequest::get(url))
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok((response.status_code, response.body))
+        }
+    };
+    let (status, body) = match tokio::time::timeout(AVATAR_FETCH_TIMEOUT, fetch).await {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(error)) => {
+            let redacted = crate::diagnostics::redact(&error);
+            tracing::debug!(error = %redacted, "profile picture download failed");
+            return None;
+        }
+        Err(_) => {
+            tracing::debug!("profile picture download timed out");
+            return None;
+        }
+    };
+    if !(200..300).contains(&status) || body.is_empty() || body.len() > MAX_AVATAR_BYTES {
+        tracing::debug!(
+            status,
+            bytes = body.len(),
+            "ignoring unexpected profile picture response"
+        );
+        return None;
+    }
+    Some(body)
 }
 
 pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, full: bool) -> bool {
@@ -186,30 +244,10 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
                 finish(path);
                 return true;
             }
-            let response = match client
-                .http_client()
-                .execute(HttpRequest::get(pic.url))
-                .await
-            {
-                Ok(resp) => resp,
-                Err(error) => {
-                    let redacted = crate::diagnostics::redact(&error.to_string());
-                    tracing::debug!(error = %redacted, "profile picture download failed");
-                    return false;
-                }
-            };
-            if !(200..300).contains(&response.status_code)
-                || response.body.is_empty()
-                || response.body.len() > MAX_AVATAR_BYTES
-            {
-                tracing::debug!(
-                    status = response.status_code,
-                    bytes = response.body.len(),
-                    "ignoring unexpected profile picture response"
-                );
+            let Some(body) = download_avatar_bytes(client.clone(), pic.url).await else {
                 return false;
-            }
-            if let Err(error) = write_file_private_atomic_async(path.clone(), response.body).await {
+            };
+            if let Err(error) = write_file_private_atomic_async(path.clone(), body).await {
                 if path.is_file() {
                     finish(path);
                     return true;

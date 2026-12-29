@@ -28,8 +28,21 @@ impl Worker {
                     mentions,
                 ) {
                     if should_preview {
-                        self.prepare_then_send(async move {
-                            Some(outgoing::attach_link_preview(&core, delivery).await)
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        let preview_core = core.clone();
+                        self.tasks.spawn(async move {
+                            let _ = tx.send(outgoing::attach_link_preview(&preview_core, delivery).await);
+                        });
+                        let active_session = self.active_session.clone();
+                        self.enqueue(async move {
+                            let Ok(delivery) = rx.await else {
+                                return;
+                            };
+                            let live_client = lock(&active_session)
+                                .as_ref()
+                                .map(|(c, _)| c.clone())
+                                .or(client);
+                            outgoing::deliver(core, live_client, delivery).await;
                         });
                     } else {
                         self.enqueue(async move {

@@ -30,11 +30,17 @@ pub(crate) fn clean_temp_cache_dir(cache_dir: &Path) -> bool {
             }
         };
         let name = entry.file_name();
-        if !name.to_string_lossy().starts_with("tmp-") {
-            continue;
-        }
+        let name = name.to_string_lossy();
         let path = entry.path();
         let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
+        let is_temp = name.starts_with("tmp-")
+            || (!is_dir
+                && ((name.starts_with(".sticker-") && name.ends_with(".tmp"))
+                    || name.starts_with(".part-")
+                    || name.ends_with(".part")));
+        if !is_temp {
+            continue;
+        }
         let result = if is_dir {
             std::fs::remove_dir_all(&path)
         } else {

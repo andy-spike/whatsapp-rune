@@ -148,6 +148,7 @@ pub fn fail(core: &Core, chat: &ChatId, id: &MessageId, error: &str) {
     tracing::warn!(error = %crate::diagnostics::redact(error), "message send failed");
     core.finish_interactive_response(id, false);
     lock(&core.sending).remove(id.as_str());
+    let _ = core.checked(core.store.delete_offline_send_for_message(chat, id));
     core.receipts(chat, std::slice::from_ref(id), ReceiptState::Failed);
     core.error(Some(chat.clone()), errors::friendly_send_error(error));
 }

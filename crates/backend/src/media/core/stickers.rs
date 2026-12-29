@@ -81,7 +81,7 @@ fn unique_temp(dir: &Path, label: &str) -> PathBuf {
 }
 
 fn write_private(dir: &Path, dest: &Path, bytes: &[u8]) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
+    crate::domain::platform_fs::create_private_dir(dir)?;
     let temp = unique_temp(dir, "sticker");
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);

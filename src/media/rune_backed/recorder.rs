@@ -255,7 +255,7 @@ impl VoiceRecorder {
     }
 
     fn start_rune(&self, fake: Option<FakeMicrophone>) -> Result<SourceSlot> {
-        fs::create_dir_all(&self.cache_dir)?;
+        crate::domain::platform_fs::create_private_dir(&self.cache_dir)?;
         let mut recorder = Recorder::to_file(unique_path(&self.cache_dir, "m4a"));
         if let Some(microphone) = fake {
             recorder = recorder.fake(microphone);

@@ -25,7 +25,12 @@ pub fn status_group_rank(group: &StatusAuthorGroup) -> u8 {
 
 pub fn load_statuses(core: &Core) {
     let since = core.effective_now().saturating_sub(STATUS_TTL_SECS);
-    let Some(items) = core.checked(core.store.list_active_statuses(since)) else {
+    let items = if core.has_server_clock() {
+        core.checked(core.store.list_active_statuses(since))
+    } else {
+        core.checked(core.store.list_statuses_unpruned(since))
+    };
+    let Some(items) = items else {
         return;
     };
     let muted: HashSet<UserId> = core

@@ -169,6 +169,7 @@ pub async fn load_statuses_groups_orders_prunes_and_resolves_contacts() {
         )
         .unwrap();
     store.set_status_muted(&UserId::new(mia), true).unwrap();
+    core.observe_authoritative_server_timestamp(now);
     load_statuses(&core);
     let mut events = Vec::new();
     app.drain_events(&mut events);

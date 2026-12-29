@@ -10,7 +10,7 @@ pub use super::waveform::{WAVEFORM_BINS, compute_waveform};
 pub use crate::domain::infer_outgoing_kind;
 
 pub fn save_temp_attachment(cache_dir: &Path, bytes: &[u8], extension: &str) -> Result<PathBuf> {
-    fs::create_dir_all(cache_dir)?;
+    crate::domain::platform_fs::create_private_dir(cache_dir)?;
     let path = unique_path(cache_dir, extension);
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);

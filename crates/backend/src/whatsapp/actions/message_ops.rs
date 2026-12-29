@@ -508,6 +508,42 @@ pub async fn delete_remote(
         );
     }
     if for_everyone {
+        let cancelled_locally = {
+            let _guard = lock(&core.writes);
+            let fresh_chat = core.resolve_merged(&chat);
+            let handed = core
+                .checked(core.store.queued_offline_send_state(&fresh_chat, &id))
+                .flatten()
+                == Some(true);
+            let uploading = core.is_uploading(id.as_str());
+            let in_flight = lock(&core.sending).contains_key(id.as_str());
+            let fresh_pending = core
+                .get_message(&fresh_chat, &id)
+                .is_some_and(|m| m.outgoing && !m.deleted && m.receipt == ReceiptState::Pending);
+            if !handed && (uploading || (!in_flight && fresh_pending)) {
+                let updated =
+                    core.checked(core.store.mark_deleted(&fresh_chat, &id)) == Some(true);
+                let scrubbed =
+                    core.checked(core.store.scrub_deleted_message(&fresh_chat, &id)) == Some(true);
+                let _ = core.checked(
+                    core.store
+                        .delete_offline_send_for_message(&fresh_chat, &id),
+                );
+                lock(&core.sending).remove(id.as_str());
+                Some((fresh_chat, updated, scrubbed))
+            } else {
+                None
+            }
+        };
+        if let Some((fresh_chat, updated, scrubbed)) = cancelled_locally {
+            if scrubbed {
+                super::retry_pending_file_deletes(&core);
+            }
+            if updated || scrubbed {
+                core.emit_message_and_preview(&fresh_chat, &id);
+            }
+            return;
+        }
         let Some(client) = client else {
             return offline(&core, &chat, "delete the message");
         };
@@ -596,7 +632,9 @@ pub fn set_starred(
     starred: bool,
 ) -> impl Future<Output = ()> + Send + 'static {
     let chat = core.resolve_merged(&chat);
-    let original = core.get_message(&chat, &id);
+    let original = core
+        .get_message(&chat, &id)
+        .filter(|m| !starred || !m.view_once);
     let previous = original.as_ref().map(|m| m.starred);
     let changed = original
         .as_ref()

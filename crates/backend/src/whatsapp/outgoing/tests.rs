@@ -150,8 +150,9 @@ fn wraps_view_once_media_and_sets_ephemeral_send_options() {
     let mut voice = wa::Message::default();
     voice.audio_message = MessageField::some(audio);
     let wrapped_voice = wrap_view_once(voice, true);
+    assert!(wrapped_voice.view_once_message_v2.is_unset());
     let decoded_voice = wrapped_voice
-        .view_once_message_v2
+        .view_once_message_v2_extension
         .as_option()
         .and_then(|wrapper| wrapper.message.as_option())
         .unwrap();
@@ -354,11 +355,8 @@ fn delivery_pipeline_marks_sent_or_fails_and_dismisses_missing() {
     assert_eq!(phase, DeliveryPhase::Sending);
     assert!(effects.is_empty());
     let (phase, effects) = step_delivery(phase, DeliveryEvent::SendSucceeded);
-    assert_eq!(phase, DeliveryPhase::Sent);
-    assert_eq!(
-        effects,
-        vec![DeliveryEffect::ClearSending, DeliveryEffect::MarkSent]
-    );
+    assert_eq!(phase, DeliveryPhase::AwaitingAck);
+    assert_eq!(effects, vec![DeliveryEffect::AwaitServerAck]);
     let (phase, effects) = step_delivery(
         DeliveryPhase::Sending,
         DeliveryEvent::SendFailed {

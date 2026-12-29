@@ -137,10 +137,12 @@ pub async fn set_channel_avatar(
             match client.newsletter().set_picture(&jid, &bytes).await {
                 Ok(_) => {
                     let cache_path = core.avatar_path(&channel, "channel-picture");
-                    if let Some(parent) = cache_path.parent() {
-                        let _ = tokio::fs::create_dir_all(parent).await;
-                    }
-                    let saved = tokio::fs::write(&cache_path, &bytes).await.is_ok();
+                    let save_path = cache_path.clone();
+                    let saved = tokio::task::spawn_blocking(move || {
+                        crate::domain::platform_fs::write_private_atomic(&save_path, &bytes)
+                    })
+                    .await
+                    .is_ok_and(|res| res.is_ok());
                     update_channel_summary(&core, &channel, |summary| {
                         summary.avatar_path = saved.then(|| cache_path.clone());
                     });

@@ -110,6 +110,7 @@ impl Core {
         ActionAckState::Pending
     }
 
+    #[cfg(test)]
     pub fn take_nack_or_register(
         &self,
         stanza_id: String,

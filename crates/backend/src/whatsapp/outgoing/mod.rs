@@ -14,7 +14,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use whatsapp_rust::download::MediaType;
-use whatsapp_rust::http::{HttpClient, HttpRequest, UreqHttpClient};
+use whatsapp_rust::http::UreqHttpClient;
 use whatsapp_rust::prelude::{Client, MessageBuilderExt, MessageExt, wa};
 use whatsapp_rust::upload::{UploadOptions, UploadResponse};
 use whatsapp_rust::wacore_binary::JidExt;
@@ -58,3 +58,5 @@ mod location_tests;
 mod tests;
 #[cfg(test)]
 mod tests_interactive;
+#[cfg(test)]
+mod tests_wave5;

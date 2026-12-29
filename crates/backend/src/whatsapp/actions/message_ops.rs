@@ -1,4 +1,5 @@
 use super::*;
+use crate::whatsapp::core::ActionAckState;
 
 pub async fn react(
     core: Arc<Core>,
@@ -62,7 +63,7 @@ pub(crate) fn apply_react_result(
     let (rejected, updated) = {
         let _guard = lock(&core.writes);
         let chat = core.resolve_merged(chat);
-        if let Some(code) = core.take_nack_or_register(
+        match core.take_ack_or_nack_or_register(
             stanza_id,
             PendingAction::React {
                 chat: chat.clone(),
@@ -71,21 +72,22 @@ pub(crate) fn apply_react_result(
                 own_sender: own_sender.clone(),
             },
         ) {
-            (Some((chat, code)), None)
-        } else {
-            let reaction = Reaction {
-                emoji,
-                sender_id: own_sender,
-                sender_name: Some("You".to_owned()),
-            };
-            let updated = (core.checked(core.store.set_reaction_at(
-                &chat,
-                id,
-                &reaction,
-                core.effective_now(),
-            )) == Some(true))
-                .then_some(chat);
-            (None, updated)
+            ActionAckState::Nacked(code) => (Some((chat, code)), None),
+            ActionAckState::Pending | ActionAckState::Acked => {
+                let reaction = Reaction {
+                    emoji,
+                    sender_id: own_sender,
+                    sender_name: Some("You".to_owned()),
+                };
+                let updated = (core.checked(core.store.set_reaction_at(
+                    &chat,
+                    id,
+                    &reaction,
+                    core.effective_now(),
+                )) == Some(true))
+                    .then_some(chat);
+                (None, updated)
+            }
         }
     };
     if let Some((chat, code)) = rejected {
@@ -219,7 +221,7 @@ pub(crate) fn apply_edit_result(
             .checked(core.store.get_message_edited_at(&chat, id))
             .flatten()
             .unwrap_or(0);
-        if let Some(code) = core.take_nack_or_register(
+        match core.take_ack_or_nack_or_register(
             stanza_id,
             PendingAction::Edit {
                 chat: chat.clone(),
@@ -230,18 +232,21 @@ pub(crate) fn apply_edit_result(
                 old_edited_at,
             },
         ) {
-            (Some((chat, code)), None)
-        } else if core.checked(core.store.update_body_at(
-            &chat,
-            id,
-            text,
-            core.effective_now(),
-        )) == Some(true)
-        {
-            let _ = core.checked(core.store.set_raw_message(&chat, id, encoded_raw));
-            (None, Some(chat))
-        } else {
-            (None, None)
+            ActionAckState::Nacked(code) => (Some((chat, code)), None),
+            ActionAckState::Pending | ActionAckState::Acked => {
+                if core.checked(core.store.update_body_at(
+                    &chat,
+                    id,
+                    text,
+                    core.effective_now(),
+                )) == Some(true)
+                {
+                    let _ = core.checked(core.store.set_raw_message(&chat, id, encoded_raw));
+                    (None, Some(chat))
+                } else {
+                    (None, None)
+                }
+            }
         }
     };
     if let Some((chat, code)) = rejected {
@@ -369,10 +374,10 @@ pub(crate) fn apply_revoke_result(
     stanza_id: String,
     message: MessageItem,
 ) {
-    let (rejected, updated) = {
+    let (rejected, updated, scrubbed) = {
         let _guard = lock(&core.writes);
         let chat = core.resolve_merged(chat);
-        if let Some(code) = core.take_nack_or_register(
+        match core.take_ack_or_nack_or_register(
             stanza_id,
             PendingAction::Revoke {
                 chat: chat.clone(),
@@ -380,11 +385,14 @@ pub(crate) fn apply_revoke_result(
                 old_item: Box::new(message),
             },
         ) {
-            (Some((chat, code)), None)
-        } else {
-            let updated =
-                (core.checked(core.store.mark_deleted(&chat, id)) == Some(true)).then_some(chat);
-            (None, updated)
+            ActionAckState::Nacked(code) => (Some((chat, code)), None, false),
+            ack_state @ (ActionAckState::Pending | ActionAckState::Acked) => {
+                let updated = (core.checked(core.store.mark_deleted(&chat, id)) == Some(true))
+                    .then_some(chat.clone());
+                let scrubbed = matches!(ack_state, ActionAckState::Acked)
+                    && core.checked(core.store.scrub_deleted_message(&chat, id)) == Some(true);
+                (None, updated, scrubbed)
+            }
         }
     };
     if let Some((chat, code)) = rejected {
@@ -396,6 +404,9 @@ pub(crate) fn apply_revoke_result(
                 &format!("code={code}"),
             ),
         );
+    }
+    if scrubbed {
+        super::retry_pending_file_deletes(core);
     }
     if let Some(chat) = updated {
         core.emit_message_and_preview(&chat, id);

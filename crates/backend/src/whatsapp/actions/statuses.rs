@@ -24,7 +24,7 @@ pub fn status_group_rank(group: &StatusAuthorGroup) -> u8 {
 }
 
 pub fn load_statuses(core: &Core) {
-    let since = now().saturating_sub(STATUS_TTL_SECS);
+    let since = core.effective_now().saturating_sub(STATUS_TTL_SECS);
     let Some(items) = core.checked(core.store.list_active_statuses(since)) else {
         return;
     };
@@ -131,7 +131,7 @@ fn load_archived_statuses(core: &Core, since: i64) -> Vec<ArchivedStatus> {
 }
 
 pub fn clear_archived_statuses(core: &Core) {
-    let since = now().saturating_sub(STATUS_TTL_SECS);
+    let since = core.effective_now().saturating_sub(STATUS_TTL_SECS);
     match core.checked(core.store.delete_archived_own_statuses(since)) {
         Some(removed) if removed > 0 => {
             load_statuses(core);
@@ -317,7 +317,12 @@ async fn write_status_file_private_atomic(path: &Path, bytes: &[u8]) -> std::io:
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "target has no parent")
     })?;
-    tokio::fs::create_dir_all(parent).await?;
+    let parent_owned = parent.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        crate::domain::platform_fs::create_private_dir(&parent_owned)
+    })
+    .await
+    .map_err(std::io::Error::other)??;
     let seq = AVATAR_PART_SEQ.fetch_add(1, Ordering::Relaxed);
     let name = path
         .file_name()

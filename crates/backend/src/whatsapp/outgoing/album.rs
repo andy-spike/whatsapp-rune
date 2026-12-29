@@ -17,6 +17,10 @@ pub trait AlbumTransport: MediaUploader + Send + Sync {
         message: wa::Message,
         ephemeral: u32,
     ) -> Result<(), String>;
+
+    fn is_logged_in(&self) -> bool {
+        false
+    }
 }
 
 struct ClientTransport {
@@ -46,6 +50,10 @@ impl AlbumTransport for ClientTransport {
         ephemeral: u32,
     ) -> Result<(), String> {
         send(self.client.as_deref(), &chat, &id, message, ephemeral).await
+    }
+
+    fn is_logged_in(&self) -> bool {
+        self.client.as_ref().is_some_and(|c| c.is_logged_in())
     }
 }
 
@@ -286,7 +294,9 @@ async fn deliver_transport(
     transport: Arc<dyn AlbumTransport>,
     delivery: Delivery,
 ) {
-    deliver_with(core, delivery, move |chat, id, message, ephemeral| {
+    let retry_core = core.clone();
+    let retry_transport = transport.clone();
+    let phase = deliver_with(core, delivery, move |chat, id, message, ephemeral| {
         let transport = transport.clone();
         async move {
             transport
@@ -295,4 +305,7 @@ async fn deliver_transport(
         }
     })
     .await;
+    if phase == DeliveryPhase::QueuedOffline && retry_transport.is_logged_in() {
+        retry_core.schedule_offline_flush();
+    }
 }

@@ -211,7 +211,13 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
         mime = "image/jpeg";
     }
     let cached = core.media_path(&chat, &item.id, &extension);
-    let copied = tokio::fs::create_dir_all(&core.media_dir).await.is_ok()
+    let media_dir = core.media_dir.clone();
+    let dir_ready = tokio::task::spawn_blocking(move || {
+        crate::domain::platform_fs::create_private_dir(&media_dir)
+    })
+    .await
+    .is_ok_and(|res| res.is_ok());
+    let copied = dir_ready
         && match prepared.as_ref().and_then(|image| image.encoded.as_ref()) {
             Some(bytes) => write_private_file(&cached, bytes).await.is_ok(),
             None => copy_private_file(&path, &cached).await.is_ok(),
@@ -455,6 +461,7 @@ pub fn wrap_view_once(mut inner: wa::Message, view_once: bool) -> wa::Message {
     if !view_once {
         return inner;
     }
+    let is_audio = inner.audio_message.is_set();
     if let Some(image) = inner.image_message.as_option_mut() {
         image.view_once = Some(true);
     } else if let Some(video) = inner.video_message.as_option_mut() {
@@ -465,7 +472,11 @@ pub fn wrap_view_once(mut inner: wa::Message, view_once: bool) -> wa::Message {
     let mut wrapper = wa::message::FutureProofMessage::default();
     wrapper.message = MessageField::some(inner);
     let mut outer = wa::Message::default();
-    outer.view_once_message_v2 = MessageField::some(wrapper);
+    if is_audio {
+        outer.view_once_message_v2_extension = MessageField::some(wrapper);
+    } else {
+        outer.view_once_message_v2 = MessageField::some(wrapper);
+    }
     outer
 }
 pub struct UploadFields {

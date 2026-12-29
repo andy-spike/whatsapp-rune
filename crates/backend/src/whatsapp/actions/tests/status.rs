@@ -504,3 +504,29 @@ pub async fn stage_status_media_cleans_up_on_drop_and_uses_private_permissions()
     let _ = std::fs::remove_file(&cached2);
     let _ = std::fs::remove_file(&thumb2);
 }
+
+#[test]
+pub fn m5_load_statuses_uses_effective_now_not_skewed_local_clock() {
+    let (core, store, app) = status_core();
+    let ana = "15550001111@s.whatsapp.net";
+    let local_now = now();
+    let calibrated_now = local_now - 7_200;
+    core.observe_authoritative_server_timestamp(calibrated_now);
+    let ts = local_now - STATUS_TTL_SECS - 3_600;
+    store
+        .upsert_status(&item("skew-keep", ana, ts, false, false), None)
+        .unwrap();
+    load_statuses(&core);
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    let groups = events
+        .into_iter()
+        .find_map(|event| match event {
+            BackendEvent::StatusesLoaded(groups) => Some(groups),
+            _ => None,
+        })
+        .expect("statuses loaded");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].items[0].id.as_str(), "skew-keep");
+    assert!(store.get_status(&MessageId::new("skew-keep")).unwrap().is_some());
+}

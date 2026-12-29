@@ -5,6 +5,54 @@ use whatsapp_rust::MediaReuploadError;
 
 use crate::storage::MediaShaSibling;
 
+fn remove_if_unreferenced(core: &Core, path: &Path) {
+    if core.checked(core.store.media_path_referenced_any(path)) != Some(false) {
+        return;
+    }
+    if let Ok(canon) = std::fs::canonicalize(path)
+        && canon != path
+        && core.checked(core.store.media_path_referenced_any(&canon)) != Some(false)
+    {
+        return;
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+pub fn finish_media_ready(
+    core: &Core,
+    chat: &ChatId,
+    id: &MessageId,
+    path: &Path,
+    sound_path: Option<&Path>,
+) -> bool {
+    match core.checked(
+        core.store
+            .update_media(chat, id, &MediaStatus::Ready, Some(path), None),
+    ) {
+        Some(true) => {
+            if let Some(media) = core
+                .get_message(chat, id)
+                .and_then(|m| m.kind.media().cloned())
+            {
+                core.emit(BackendEvent::MediaUpdated {
+                    chat: chat.clone(),
+                    message_id: id.clone(),
+                    media,
+                });
+            }
+            true
+        }
+        Some(false) => {
+            remove_if_unreferenced(core, path);
+            if let Some(sound) = sound_path {
+                remove_if_unreferenced(core, sound);
+            }
+            false
+        }
+        None => false,
+    }
+}
+
 pub(super) fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
@@ -62,27 +110,43 @@ pub(super) async fn verified_copy(source: &Path, dest: &Path, expected: &[u8; 32
     if source == dest {
         return true;
     }
-    if let Some(parent) = dest.parent()
-        && let Err(error) = tokio::fs::create_dir_all(parent).await
-    {
-        tracing::warn!(error = %error, "could not create media directory");
-        return false;
+    if let Some(parent) = dest.parent() {
+        let parent = parent.to_path_buf();
+        let dir_res = tokio::task::spawn_blocking(move || {
+            crate::domain::platform_fs::create_private_dir(&parent)
+        })
+        .await;
+        match dir_res {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(error = %error, "could not create media directory");
+                return false;
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "could not create media directory");
+                return false;
+            }
+        }
     }
     if tokio::fs::hard_link(source, dest).await.is_ok() {
         return true;
     }
-    let partial = dest.with_extension("part");
-    if let Err(error) = tokio::fs::write(&partial, &bytes).await {
-        tracing::warn!(error = %error, "could not copy reused media");
-        let _ = tokio::fs::remove_file(&partial).await;
-        return false;
+    let dest_owned = dest.to_path_buf();
+    match tokio::task::spawn_blocking(move || {
+        crate::domain::platform_fs::write_private_atomic(&dest_owned, &bytes)
+    })
+    .await
+    {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) => {
+            tracing::warn!(error = %error, "could not copy reused media");
+            false
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "could not copy reused media");
+            false
+        }
     }
-    if let Err(error) = tokio::fs::rename(&partial, dest).await {
-        tracing::warn!(error = %error, "could not finalize reused media");
-        let _ = tokio::fs::remove_file(&partial).await;
-        return false;
-    }
-    true
 }
 
 pub(super) async fn reuse_local_media(

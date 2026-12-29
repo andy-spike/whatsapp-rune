@@ -453,3 +453,77 @@ fn poll_vote_and_event_rsvp_preserve_concurrent_peer_updates() {
     assert!(events.iter().any(|e| matches!(e, BackendEvent::MessageUpserted(m) if m.id == poll_id)));
     assert!(events.iter().any(|e| matches!(e, BackendEvent::MessageUpserted(m) if m.id == event_id)));
 }
+
+#[test]
+fn h6_early_ack_scrubs_revoke_and_avoids_stale_pending_actions() {
+    let (core, store, _app) = sqlite_core();
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+    std::fs::create_dir_all(&core.media_dir).unwrap();
+    let media_path = core.media_dir.join("early-ack-revoke.jpg");
+    std::fs::write(&media_path, b"secret-bytes").unwrap();
+
+    let id = MessageId::new("REV-EARLY");
+    let mut item = outgoing_text(&chat, "REV-EARLY", "", ReceiptState::Sent);
+    item.kind = MessageKind::Image {
+        media: MediaMeta {
+            mime_type: "image/jpeg".into(),
+            local_path: Some(media_path.clone()),
+            status: MediaStatus::Ready,
+            ..MediaMeta::default()
+        },
+        caption: Some("sensitive".into()),
+    };
+    let raw =
+        whatsapp_rust::waproto::protobuf::Message::encode_to_vec(&wa::Message::text("sensitive"));
+    store.upsert_message(&item).unwrap();
+    store.set_raw_message(&chat, &id, &raw).unwrap();
+
+    assert!(core.record_ack("REV-STANZA-EARLY").is_none());
+    apply_revoke_result(&core, &chat, &id, "REV-STANZA-EARLY".into(), item);
+    let saved = store.get_message(&chat, &id).unwrap().unwrap();
+    assert!(saved.deleted);
+    assert_eq!(saved.kind, MessageKind::Text(String::new()));
+    assert!(store.get_raw_message(&chat, &id).unwrap().is_none());
+    assert!(!media_path.exists());
+    assert!(core.take_pending_action("REV-STANZA-EARLY").is_none());
+
+    let edit_id = MessageId::new("EDIT-EARLY");
+    store
+        .upsert_message(&outgoing_text(&chat, "EDIT-EARLY", "v1", ReceiptState::Sent))
+        .unwrap();
+    let edited_raw =
+        whatsapp_rust::waproto::protobuf::Message::encode_to_vec(&wa::Message::text("v2"));
+    assert!(core.record_ack("EDIT-STANZA-EARLY").is_none());
+    apply_edit_result(
+        &core,
+        &chat,
+        &edit_id,
+        "EDIT-STANZA-EARLY".into(),
+        "v2",
+        &edited_raw,
+        "v1".into(),
+        None,
+    );
+    assert_eq!(
+        store.get_message(&chat, &edit_id).unwrap().unwrap().kind,
+        MessageKind::Text("v2".into())
+    );
+    assert!(core.take_pending_action("EDIT-STANZA-EARLY").is_none());
+
+    assert!(core.record_ack("REACT-STANZA-EARLY").is_none());
+    apply_react_result(
+        &core,
+        &chat,
+        &edit_id,
+        "REACT-STANZA-EARLY".into(),
+        "👍".into(),
+        None,
+        UserId::new("15559999999@s.whatsapp.net"),
+    );
+    assert_eq!(
+        store.get_message(&chat, &edit_id).unwrap().unwrap().reactions[0].emoji,
+        "👍"
+    );
+    assert!(core.take_pending_action("REACT-STANZA-EARLY").is_none());
+}

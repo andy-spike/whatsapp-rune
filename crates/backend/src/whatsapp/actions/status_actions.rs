@@ -238,7 +238,7 @@ pub async fn fetch_status_file(
 }
 
 pub async fn download_status_media(core: Arc<Core>, client: Option<Arc<Client>>, id: MessageId) {
-    let since = now().saturating_sub(STATUS_TTL_SECS);
+    let since = core.effective_now().saturating_sub(STATUS_TTL_SECS);
     let Some(items) = core.checked(core.store.list_active_statuses(since)) else {
         return;
     };
@@ -287,8 +287,15 @@ pub async fn download_status_media(core: Arc<Core>, client: Option<Arc<Client>>,
         status_media_failure(&core, &id, DownloadFailure::Unavailable);
         return;
     }
-    if let Err(error) = tokio::fs::create_dir_all(&core.media_dir).await {
-        status_media_failure(&core, &id, classify_download_error(&error.to_string()));
+    let media_dir = core.media_dir.clone();
+    let dir_result = tokio::task::spawn_blocking(move || {
+        crate::domain::platform_fs::create_private_dir(&media_dir)
+    })
+    .await
+    .map_err(|error| error.to_string())
+    .and_then(|res| res.map_err(|error| error.to_string()));
+    if let Err(error) = dir_result {
+        status_media_failure(&core, &id, classify_download_error(&error));
         return;
     }
     let primary = {
@@ -338,7 +345,7 @@ pub async fn mark_status_viewed(
     id: MessageId,
     author: UserId,
 ) {
-    let since = now().saturating_sub(STATUS_TTL_SECS);
+    let since = core.effective_now().saturating_sub(STATUS_TTL_SECS);
     let item = core
         .checked(core.store.list_active_statuses(since))
         .unwrap_or_default()
@@ -461,7 +468,7 @@ pub async fn react_to_status(
         );
         return;
     };
-    let since = now().saturating_sub(STATUS_TTL_SECS);
+    let since = core.effective_now().saturating_sub(STATUS_TTL_SECS);
     let item = core
         .checked(core.store.list_active_statuses(since))
         .unwrap_or_default()
@@ -553,7 +560,7 @@ pub async fn reply_to_status(
         );
         return;
     };
-    let since = now().saturating_sub(STATUS_TTL_SECS);
+    let since = core.effective_now().saturating_sub(STATUS_TTL_SECS);
     let item = core
         .checked(core.store.list_active_statuses(since))
         .unwrap_or_default()
@@ -579,7 +586,7 @@ pub async fn reply_to_status(
 }
 
 pub async fn delete_own_status(core: Arc<Core>, client: Option<Arc<Client>>, id: MessageId) {
-    let since = now().saturating_sub(STATUS_TTL_SECS);
+    let since = core.effective_now().saturating_sub(STATUS_TTL_SECS);
     let item = core.checked(core.store.get_status(&id)).flatten();
     let Some(item) = item else {
         status_toast(&core, "This status is no longer available", true);

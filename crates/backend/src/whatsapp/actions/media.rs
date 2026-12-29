@@ -3,7 +3,7 @@ use super::*;
 mod nested;
 mod recovery;
 mod state;
-pub use self::recovery::recover_media_once;
+pub use self::recovery::{finish_media_ready, recover_media_once};
 use self::recovery::*;
 pub use self::state::*;
 use nested::*;
@@ -508,12 +508,19 @@ pub async fn download(
             );
             return Err(());
         };
-        if let Err(error) = tokio::fs::create_dir_all(&core.media_dir).await {
+        let media_dir = core.media_dir.clone();
+        let dir_result = tokio::task::spawn_blocking(move || {
+            crate::domain::platform_fs::create_private_dir(&media_dir)
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|res| res.map_err(|error| error.to_string()));
+        if let Err(error) = dir_result {
             tracing::warn!(error = %error, "could not create media directory");
             fail_early(
                 &mut phase,
                 &mut failure_effects,
-                classify_primary_error(&error.to_string()),
+                classify_primary_error(&error),
             );
             return Err(());
         }
@@ -666,12 +673,14 @@ pub async fn download(
             let _ = phase;
             let width = media.width;
             let height = media.height;
+            let mut ready = false;
             for effect in effects {
                 match effect {
                     DownloadEffect::MarkReady => {
-                        media_status(&core, &chat, &id, MediaStatus::Ready, Some(&path));
+                        ready =
+                            finish_media_ready(&core, &chat, &id, &path, sound_path.as_deref());
                     }
-                    DownloadEffect::UpdateStickerCatalog => {
+                    DownloadEffect::UpdateStickerCatalog if ready => {
                         if let Ok(bytes) = tokio::fs::read(&path).await {
                             let hash = crate::media::sticker_filehash(&bytes);
                             core.update_sticker_catalog(|catalog| {

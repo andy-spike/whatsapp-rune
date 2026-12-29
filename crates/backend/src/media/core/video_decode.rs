@@ -364,7 +364,7 @@ pub fn extract_video_poster(path: &Path, out_path: &Path, max_dim: u32) -> Resul
         return Ok(out_path.to_path_buf());
     }
     let parent = out_path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
+    crate::domain::platform_fs::create_private_dir(parent)?;
     let temp = unique_path(parent, "jpg");
     let max_dim = max_dim.clamp(16, 4096);
     let scale = format!(
@@ -439,7 +439,7 @@ fn read_frame(stdout: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {
 }
 
 fn extract_video_audio(input: &Path, cache_dir: &Path, max_secs: f64) -> Option<PathBuf> {
-    if fs::create_dir_all(cache_dir).is_err() {
+    if crate::domain::platform_fs::create_private_dir(cache_dir).is_err() {
         return None;
     }
     let temp = unique_path(cache_dir, "wav");

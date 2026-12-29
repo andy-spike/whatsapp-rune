@@ -292,6 +292,7 @@ fn apply_flush_effect(
 struct SendingGuard<'a> {
     core: &'a Core,
     id: String,
+    armed: bool,
 }
 
 impl<'a> SendingGuard<'a> {
@@ -300,13 +301,20 @@ impl<'a> SendingGuard<'a> {
         Self {
             core,
             id: id.0.clone(),
+            armed: true,
         }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
     }
 }
 
 impl Drop for SendingGuard<'_> {
     fn drop(&mut self) {
-        lock(&self.core.sending).remove(&self.id);
+        if self.armed {
+            lock(&self.core.sending).remove(&self.id);
+        }
     }
 }
 
@@ -376,6 +384,9 @@ where
                     let _ = core.checked(core.store.delete_offline_action(item.id));
                     continue;
                 }
+                if lock(&core.sending).contains_key(message_id.as_str()) {
+                    continue;
+                }
                 if message.ephemeral_expiration > 0 {
                     let current = core.effective_now();
                     let start = if message.ephemeral_start > 0 {
@@ -432,7 +443,7 @@ where
             }
             _ => None,
         };
-        let _sending_guard = match &item.kind {
+        let mut sending_guard = match &item.kind {
             OfflineActionKind::SendMessage { message_id } => {
                 Some(SendingGuard::insert(core, message_id, &chat))
             }
@@ -452,23 +463,29 @@ where
         let chat = core.resolve_merged(&chat);
         let stop = match result {
             OfflineExecResult::Succeeded => {
-                let stop = apply_flush_effect(
-                    core,
-                    &item,
-                    &chat,
-                    step_offline_flush(category, OfflineFlushEvent::Succeeded),
-                    None,
-                );
-                if let OfflineActionKind::SendMessage { message_id } = &item.kind
-                    && core
-                        .get_message(&chat, message_id)
-                        .is_some_and(|m| {
-                            matches!(m.receipt, ReceiptState::Pending | ReceiptState::Failed)
-                        })
-                {
-                    core.receipts(&chat, std::slice::from_ref(message_id), ReceiptState::Sent);
+                if let OfflineActionKind::SendMessage { message_id } = &item.kind {
+                    let still_awaiting = lock(&core.sending).contains_key(message_id.as_str())
+                        && core.get_message(&chat, message_id).is_some_and(|m| {
+                            !m.deleted
+                                && matches!(m.receipt, ReceiptState::Pending | ReceiptState::Failed)
+                        });
+                    if still_awaiting {
+                        if let Some(guard) = sending_guard.as_mut() {
+                            guard.disarm();
+                        }
+                    } else {
+                        let _ = core.checked(core.store.delete_offline_action(item.id));
+                    }
+                    false
+                } else {
+                    apply_flush_effect(
+                        core,
+                        &item,
+                        &chat,
+                        step_offline_flush(category, OfflineFlushEvent::Succeeded),
+                        None,
+                    )
                 }
-                stop
             }
             OfflineExecResult::Rejected(err) => {
                 let effect = step_offline_flush(category, OfflineFlushEvent::TerminalError);
@@ -766,3 +783,5 @@ pub async fn flush_offline_queue(core: Arc<Core>, client: Arc<Client>) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_wave5;

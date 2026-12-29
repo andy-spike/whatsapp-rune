@@ -19,6 +19,17 @@ pub fn record(core: &Core, item: &MessageItem, raw: Option<&wa::Message>) -> Opt
         })?;
     Some(saved.chat_id)
 }
+fn view_once_quote_stub(original: &MessageItem) -> &'static str {
+    match &original.kind {
+        MessageKind::Image { .. } => "Photo",
+        MessageKind::Video { .. } => "Video",
+        MessageKind::Audio { ptt: true, .. } => "Voice message",
+        MessageKind::Audio { .. } => "Audio",
+        _ if original.outgoing => crate::domain::VIEW_ONCE_SENT_TEXT,
+        _ => crate::domain::VIEW_ONCE_RECEIVED_TEXT,
+    }
+}
+
 pub fn quoted_reply(
     core: &Core,
     chat: &ChatId,
@@ -27,8 +38,11 @@ pub fn quoted_reply(
 ) -> Option<QuotedMessage> {
     let source_chat = reply_chat.unwrap_or(chat);
     let original = core.get_message(source_chat, reply_to?)?;
-    let preview = original.preview();
-    let thumbnail_path = original.kind.quote_thumbnail();
+    let (preview, thumbnail_path) = if original.view_once {
+        (view_once_quote_stub(&original).to_owned(), None)
+    } else {
+        (original.preview(), original.kind.quote_thumbnail())
+    };
     Some(QuotedMessage {
         message_id: original.id,
         sender_name: original.sender_name,
@@ -88,9 +102,13 @@ pub fn reply_context(
 ) -> Option<wa::ContextInfo> {
     let source_chat = reply_chat.unwrap_or(chat);
     let original = core.get_message(source_chat, reply_to?)?;
-    let quoted = match raw_message(core, source_chat, &original.id) {
-        Some(raw) => *raw.prepare_for_quote(),
-        None => wa::Message::text(original.preview()),
+    let quoted = if original.view_once {
+        wa::Message::text(view_once_quote_stub(&original))
+    } else {
+        match raw_message(core, source_chat, &original.id) {
+            Some(raw) => *raw.prepare_for_quote(),
+            None => wa::Message::text(original.preview()),
+        }
     };
     let mut context = wa::ContextInfo::default();
     context.stanza_id = Some(original.id.0.clone());

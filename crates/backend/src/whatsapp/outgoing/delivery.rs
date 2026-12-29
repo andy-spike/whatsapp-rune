@@ -73,12 +73,24 @@ fn apply_delivery_effects(
             DeliveryEffect::ClearSending => {
                 lock(&core.sending).remove(id.as_str());
             }
-            DeliveryEffect::MarkSent => {
-                if core
+            DeliveryEffect::AwaitServerAck => {
+                let still_pending = core
                     .get_message(chat, id)
-                    .is_some_and(|m| m.receipt == ReceiptState::Pending)
-                {
-                    core.receipts(chat, std::slice::from_ref(id), ReceiptState::Sent);
+                    .is_some_and(|m| !m.deleted && m.receipt == ReceiptState::Pending);
+                if still_pending {
+                    lock(&core.sending).insert(id.0.clone(), chat.clone());
+                    if core
+                        .checked(core.store.get_raw_message(chat, id))
+                        .flatten()
+                        .is_some()
+                    {
+                        let kind = crate::storage::OfflineActionKind::SendMessage {
+                            message_id: id.clone(),
+                        };
+                        let _ = core.checked(core.store.enqueue_offline_action(chat, &kind, now()));
+                    }
+                } else {
+                    lock(&core.sending).remove(id.as_str());
                 }
             }
             DeliveryEffect::QueueOffline => {

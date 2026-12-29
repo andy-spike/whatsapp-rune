@@ -343,3 +343,70 @@ async fn stage_attachment_writes_private_media_and_thumbnail() {
     assert_eq!(std::fs::metadata(local).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(std::fs::metadata(thumb).unwrap().permissions().mode() & 0o777, 0o600);
 }
+
+#[test]
+fn h8_finish_media_ready_cleans_up_late_download_for_deleted_or_opened_message() {
+    let (_dir, core, store, _app) = sqlite_rig();
+    crate::domain::platform_fs::create_private_dir(&core.media_dir).unwrap();
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+
+    let deleted_file = core.media_dir.join("late-deleted.jpg");
+    let deleted_sound = core.media_dir.join("late-deleted.ogg");
+    std::fs::write(&deleted_file, b"img").unwrap();
+    std::fs::write(&deleted_sound, b"snd").unwrap();
+    let mut del_item = msg(&chat, "DEL-LATE", now(), false, ReceiptState::Delivered);
+    del_item.deleted = true;
+    del_item.kind = MessageKind::Image {
+        media: MediaMeta {
+            mime_type: "image/jpeg".into(),
+            status: MediaStatus::Downloading(0.5),
+            ..MediaMeta::default()
+        },
+        caption: None,
+    };
+    store.upsert_message(&del_item).unwrap();
+    assert!(!actions::finish_media_ready(
+        &core,
+        &chat,
+        &del_item.id,
+        &deleted_file,
+        Some(&deleted_sound),
+    ));
+    assert!(!deleted_file.exists());
+    assert!(!deleted_sound.exists());
+
+    let shared_file = core.media_dir.join("shared-late.jpg");
+    std::fs::write(&shared_file, b"shared").unwrap();
+    let mut opened_item = msg(&chat, "VO-LATE", now(), false, ReceiptState::Delivered);
+    opened_item.view_once = true;
+    opened_item.view_once_opened = true;
+    opened_item.kind = MessageKind::Image {
+        media: MediaMeta {
+            mime_type: "image/jpeg".into(),
+            status: MediaStatus::Downloading(0.5),
+            ..MediaMeta::default()
+        },
+        caption: None,
+    };
+    store.upsert_message(&opened_item).unwrap();
+    let mut other = msg(&chat, "OTHER-REF", now(), false, ReceiptState::Delivered);
+    other.kind = MessageKind::Image {
+        media: MediaMeta {
+            mime_type: "image/jpeg".into(),
+            local_path: Some(shared_file.clone()),
+            status: MediaStatus::Ready,
+            ..MediaMeta::default()
+        },
+        caption: None,
+    };
+    store.upsert_message(&other).unwrap();
+    assert!(!actions::finish_media_ready(
+        &core,
+        &chat,
+        &opened_item.id,
+        &shared_file,
+        None,
+    ));
+    assert!(shared_file.exists());
+}

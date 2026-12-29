@@ -228,7 +228,7 @@ async fn retry_normal(env: &TestEnv, mock: &Arc<MockTransport>, item: &MessageIt
     assert!(delivery.message.associated_child_message.is_unset());
     assert!(delivery.message.message_context_info.message_association.is_unset());
     let transport: Arc<dyn AlbumTransport> = mock.clone();
-    deliver_with(
+    let phase = deliver_with(
         env.core.clone(),
         delivery,
         move |chat, id, message, ephemeral| {
@@ -237,8 +237,31 @@ async fn retry_normal(env: &TestEnv, mock: &Arc<MockTransport>, item: &MessageIt
         },
     )
     .await;
+    assert_eq!(phase, DeliveryPhase::AwaitingAck);
+    let saved = env.store.get_message(&env.chat, &item.id).unwrap().unwrap();
+    assert_eq!(saved.receipt, ReceiptState::Pending);
+    assert!(lock(&env.core.sending).contains_key(item.id.as_str()));
+    assert!(
+        env.store
+            .has_queued_offline_send(&env.chat, &item.id)
+            .unwrap()
+    );
+    crate::whatsapp::ingest::server_ack(
+        &env.core,
+        &whatsapp_rust::types::events::ServerAck::builder()
+            .id(item.id.0.clone())
+            .class("message".into())
+            .from(jid::parse(env.chat.as_str()).unwrap())
+            .build(),
+    );
     let saved = env.store.get_message(&env.chat, &item.id).unwrap().unwrap();
     assert_eq!(saved.receipt, ReceiptState::Sent);
+    assert!(!lock(&env.core.sending).contains_key(item.id.as_str()));
+    assert!(
+        !env.store
+            .has_queued_offline_send(&env.chat, &item.id)
+            .unwrap()
+    );
     let raw = env.store.get_raw_message(&env.chat, &item.id).unwrap().unwrap();
     let decoded = whatsapp_rust::waproto::codec::message_decode(&raw).unwrap();
     assert!(decoded.image_message.is_set());
@@ -276,7 +299,9 @@ async fn album_one_of_two_fails_sends_single_normal_and_keeps_failed_row_for_ret
     assert!(failed.kind.media().unwrap().local_path.as_ref().is_some_and(|p| p.is_file()));
     assert_eq!(env.store.get_raw_message(&env.chat, &failed.id).unwrap(), None);
     let ok = find_by_caption(&env, "ok");
-    assert_eq!(ok.receipt, ReceiptState::Sent);
+    assert_eq!(ok.receipt, ReceiptState::Pending);
+    assert!(lock(&env.core.sending).contains_key(ok.id.as_str()));
+    assert!(env.store.has_queued_offline_send(&env.chat, &ok.id).unwrap());
     assert!(env.store.get_chat(&env.chat).unwrap().unwrap().last_message_ts > 0);
     retry_normal(&env, &mock, &failed).await;
     let _ = std::fs::remove_dir_all(&env.dir);

@@ -1,36 +1,235 @@
 use super::*;
+use std::io::Read;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 
 pub const PREVIEW_TIMEOUT: Duration = Duration::from_millis(2500);
+pub const PREVIEW_DNS_TIMEOUT: Duration = Duration::from_millis(800);
 pub const PREVIEW_MAX_BYTES: u64 = 64 * 1024;
 pub const PREVIEW_TEXT_LIMIT: usize = 300;
+const PREVIEW_MAX_REDIRECTS: usize = 3;
+
 pub struct LinkMetadata {
     pub title: Option<String>,
     pub description: Option<String>,
 }
+
+pub(crate) fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(a == 0
+                || a == 10
+                || (a == 100 && (64..=127).contains(&b))
+                || a == 127
+                || (a == 169 && b == 254)
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 0 && (c == 0 || c == 2))
+                || (a == 192 && b == 168)
+                || (a == 198 && (18..=19).contains(&b))
+                || (a == 198 && b == 51 && c == 100)
+                || (a == 203 && b == 0 && c == 113)
+                || a >= 224)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let segments = v6.segments();
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || segments[..6] == [0; 6]
+                || (segments[0] == 0x2001 && segments[1] == 0x0db8))
+        }
+    }
+}
+
+fn is_disallowed_hostname(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+}
+
+fn parse_https_url(url: &str) -> Option<(String, u16)> {
+    if url.is_empty() || url.chars().any(|ch| ch.is_ascii_control() || ch.is_whitespace()) {
+        return None;
+    }
+    let uri: ureq::http::Uri = url.parse().ok()?;
+    if !uri
+        .scheme_str()
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
+    {
+        return None;
+    }
+    let authority = uri.authority()?;
+    if authority.as_str().contains('@') {
+        return None;
+    }
+    let raw_host = uri.host()?;
+    let host = raw_host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(raw_host);
+    if is_disallowed_hostname(host) {
+        return None;
+    }
+    let port = uri.port_u16().unwrap_or(443);
+    Some((host.to_owned(), port))
+}
+
+async fn validate_preview_url(url: &str) -> Option<Vec<SocketAddr>> {
+    let (host, port) = parse_https_url(url)?;
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return is_public_ip(ip).then(|| vec![SocketAddr::new(ip, port)]);
+    }
+    let lookup_host = host.clone();
+    let addrs = tokio::time::timeout(
+        PREVIEW_DNS_TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            (lookup_host.as_str(), port)
+                .to_socket_addrs()
+                .map(|iter| iter.collect::<Vec<_>>())
+        }),
+    )
+    .await
+    .ok()?
+    .ok()?
+    .ok()?;
+    if addrs.is_empty() || !addrs.iter().all(|addr| is_public_ip(addr.ip())) {
+        return None;
+    }
+    Some(addrs)
+}
+
+fn resolve_redirect_url(base_url: &str, location: &str) -> Option<String> {
+    let location = location.trim();
+    if location.is_empty() || location.chars().any(|ch| ch.is_ascii_control() || ch.is_whitespace()) {
+        return None;
+    }
+    let lower = location.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return Some(location.to_owned());
+    }
+    if location.starts_with("//") {
+        return Some(format!("https:{location}"));
+    }
+    let scheme_end = location.find(':');
+    let first_delim = location.find(['/', '?', '#']).unwrap_or(location.len());
+    if scheme_end.is_some_and(|at| at < first_delim) {
+        return None;
+    }
+    let base: ureq::http::Uri = base_url.parse().ok()?;
+    let authority = base.authority()?;
+    if location.starts_with('/') {
+        return Some(format!("https://{authority}{location}"));
+    }
+    let base_path = base.path();
+    let prefix = match base_path.rfind('/') {
+        Some(idx) => &base_path[..=idx],
+        None => "/",
+    };
+    Some(format!("https://{authority}{prefix}{location}"))
+}
+
+#[derive(Debug)]
+struct PinnedResolver(Vec<SocketAddr>);
+
+impl ureq::unversioned::resolver::Resolver for PinnedResolver {
+    fn resolve(
+        &self,
+        _uri: &ureq::http::Uri,
+        _config: &ureq::config::Config,
+        _timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let mut out = self.empty();
+        for addr in self.0.iter().copied().take(16) {
+            out.push(addr);
+        }
+        Ok(out)
+    }
+}
+
+enum FetchHop {
+    Body(Vec<u8>),
+    Redirect(String),
+    Stop,
+}
+
+async fn fetch_hop(url: String, addrs: Vec<SocketAddr>, timeout: Duration) -> Option<FetchHop> {
+    let task = tokio::task::spawn_blocking(move || {
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .https_only(true)
+            .max_redirects(0)
+            .proxy(None)
+            .timeout_connect(Some(timeout))
+            .timeout_global(Some(timeout))
+            .tls_config(UreqHttpClient::tls_config_builder().build())
+            .build();
+        let agent = ureq::Agent::with_parts(
+            config,
+            ureq::unversioned::transport::DefaultConnector::default(),
+            PinnedResolver(addrs),
+        );
+        let response = agent
+            .get(&url)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (compatible; whatsapp-rune preview)",
+            )
+            .header("Accept", "text/html,application/xhtml+xml")
+            .call()
+            .ok()?;
+        let status = response.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)?;
+            return Some(FetchHop::Redirect(location));
+        }
+        if status != 200 {
+            return Some(FetchHop::Stop);
+        }
+        let mut body = Vec::new();
+        let mut reader = response.into_body().into_reader().take(PREVIEW_MAX_BYTES);
+        reader.read_to_end(&mut body).ok()?;
+        Some(FetchHop::Body(body))
+    });
+    tokio::time::timeout(timeout, task).await.ok()?.ok()?
+}
+
 pub async fn fetch_link_metadata(url: &str) -> Option<LinkMetadata> {
-    if !url.to_ascii_lowercase().starts_with("https://") {
-        return None;
+    let deadline = tokio::time::Instant::now() + PREVIEW_TIMEOUT;
+    let mut current_url = url.to_owned();
+    for _ in 0..=PREVIEW_MAX_REDIRECTS {
+        let addrs = validate_preview_url(&current_url).await?;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        match fetch_hop(current_url.clone(), addrs, remaining).await? {
+            FetchHop::Body(body) => {
+                let html = String::from_utf8_lossy(&body);
+                let (title, description) = parse_open_graph(&html);
+                if title.is_none() && description.is_none() {
+                    return None;
+                }
+                return Some(LinkMetadata { title, description });
+            }
+            FetchHop::Redirect(location) => {
+                current_url = resolve_redirect_url(&current_url, &location)?;
+            }
+            FetchHop::Stop => return None,
+        }
     }
-    let client = UreqHttpClient::new().with_max_body_bytes(PREVIEW_MAX_BYTES);
-    let request = HttpRequest::get(url)
-        .with_header(
-            "User-Agent",
-            "Mozilla/5.0 (compatible; whatsapp-rune preview)",
-        )
-        .with_header("Accept", "text/html,application/xhtml+xml");
-    let response = tokio::time::timeout(PREVIEW_TIMEOUT, client.execute(request))
-        .await
-        .ok()?
-        .ok()?;
-    if response.status_code != 200 {
-        return None;
-    }
-    let html = String::from_utf8_lossy(&response.body);
-    let (title, description) = parse_open_graph(&html);
-    if title.is_none() && description.is_none() {
-        return None;
-    }
-    Some(LinkMetadata { title, description })
+    None
 }
 pub fn clean_preview_text(raw: &str) -> Option<String> {
     let unescaped = unescape_html(raw);

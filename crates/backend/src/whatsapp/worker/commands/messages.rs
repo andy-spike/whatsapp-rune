@@ -16,6 +16,9 @@ impl Worker {
                 reply_chat,
                 mentions,
             } => {
+                let should_preview = client.as_ref().is_some_and(|c| c.is_logged_in())
+                    && !core.settings().disable_link_previews
+                    && crate::whatsapp::convert::first_https_url(&text).is_some();
                 if let Some(delivery) = outgoing::prepare_text(
                     &core,
                     &chat,
@@ -24,10 +27,15 @@ impl Worker {
                     reply_chat.as_ref(),
                     mentions,
                 ) {
-                    self.enqueue(async move {
-                        let delivery = outgoing::attach_link_preview(&core, delivery).await;
-                        outgoing::deliver(core, client, delivery).await;
-                    });
+                    if should_preview {
+                        self.prepare_then_send(async move {
+                            Some(outgoing::attach_link_preview(&core, delivery).await)
+                        });
+                    } else {
+                        self.enqueue(async move {
+                            outgoing::deliver(core, client, delivery).await;
+                        });
+                    }
                 }
             }
             UiCommand::SendMedia {

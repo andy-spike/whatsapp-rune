@@ -215,6 +215,7 @@ async fn flush_offline_queue_processes_all_kinds_in_fifo_order() {
     let chat = ChatId::new(ANA);
     let delivery = outgoing::text(&core, &chat, "hello queued".into(), None, Vec::new()).unwrap();
     let send_id = delivery.id.clone();
+    lock(&core.sending).remove(send_id.as_str());
     store
         .save_scheduled_message(&ScheduledMessageItem {
             id: MessageId::new("SCH-1"),
@@ -268,7 +269,29 @@ async fn flush_offline_queue_processes_all_kinds_in_fifo_order() {
     })
     .await;
     assert_eq!(*lock(&seen), actions);
+    let remaining = store.list_offline_actions().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(
+        remaining[0].kind,
+        OfflineActionKind::SendMessage {
+            message_id: send_id.clone()
+        }
+    );
+    assert!(lock(&core.sending).contains_key(send_id.as_str()));
+    assert_eq!(
+        store.get_message(&chat, &send_id).unwrap().unwrap().receipt,
+        ReceiptState::Pending
+    );
+    crate::whatsapp::ingest::server_ack(
+        &core,
+        &whatsapp_rust::types::events::ServerAck::builder()
+            .id(send_id.0.clone())
+            .class("message".into())
+            .from(jid::parse(chat.as_str()).unwrap())
+            .build(),
+    );
     assert!(store.list_offline_actions().unwrap().is_empty());
+    assert!(!lock(&core.sending).contains_key(send_id.as_str()));
     assert_eq!(
         store.get_message(&chat, &send_id).unwrap().unwrap().receipt,
         ReceiptState::Sent
@@ -287,6 +310,7 @@ async fn flush_stops_on_transient_retries_and_rolls_back_at_limit_or_terminal() 
     let (core, store, app) = sqlite_core();
     let chat = ChatId::new(ANA);
     let send = outgoing::text(&core, &chat, "retry".into(), None, Vec::new()).unwrap();
+    lock(&core.sending).remove(send.id.as_str());
     let star = outgoing::text(&core, &chat, "star".into(), None, Vec::new()).unwrap();
     store.set_starred(&chat, &star.id, true).unwrap();
     store
@@ -667,6 +691,7 @@ async fn flush_reports_expired_disappearing_send_and_refreshes_live_one() {
         )
         .unwrap();
     let expired = outgoing::text(&core, &chat, "too late".into(), None, Vec::new()).unwrap();
+    lock(&core.sending).remove(expired.id.as_str());
     let old_ts = core.effective_now() - 120;
     store
         .set_message_timestamp(&chat, &expired.id, old_ts)
@@ -682,6 +707,7 @@ async fn flush_reports_expired_disappearing_send_and_refreshes_live_one() {
         .unwrap();
 
     let live = outgoing::text(&core, &chat, "still fresh".into(), None, Vec::new()).unwrap();
+    lock(&core.sending).remove(live.id.as_str());
     let fresh_old_ts = core.effective_now() - 20;
     store
         .set_message_timestamp(&chat, &live.id, fresh_old_ts)
@@ -712,10 +738,24 @@ async fn flush_reports_expired_disappearing_send_and_refreshes_live_one() {
             message_id: live.id.clone()
         }]
     );
-    assert!(store.list_offline_actions().unwrap().is_empty());
+    assert_eq!(store.list_offline_actions().unwrap().len(), 1);
     let refreshed = store.get_message(&chat, &live.id).unwrap().unwrap();
     assert!(refreshed.timestamp > fresh_old_ts);
-    assert_eq!(refreshed.receipt, ReceiptState::Sent);
+    assert_eq!(refreshed.receipt, ReceiptState::Pending);
+    assert!(lock(&core.sending).contains_key(live.id.as_str()));
+    crate::whatsapp::ingest::server_ack(
+        &core,
+        &whatsapp_rust::types::events::ServerAck::builder()
+            .id(live.id.0.clone())
+            .class("message".into())
+            .from(jid::parse(chat.as_str()).unwrap())
+            .build(),
+    );
+    assert!(store.list_offline_actions().unwrap().is_empty());
+    assert_eq!(
+        store.get_message(&chat, &live.id).unwrap().unwrap().receipt,
+        ReceiptState::Sent
+    );
     let mut events = Vec::new();
     app.drain_events(&mut events);
     assert_eq!(
@@ -729,58 +769,4 @@ async fn flush_reports_expired_disappearing_send_and_refreshes_live_one() {
             .count(),
         2
     );
-}
-
-#[tokio::test]
-async fn flush_tracks_sending_guards_fence_and_silences_non_ephemeral_missing() {
-    let (core, store, app) = sqlite_core();
-    let chat = ChatId::new(ANA);
-    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
-    store.enqueue_offline_action(&chat, &OfflineActionKind::SendMessage { message_id: MessageId::new("CLEARED-MSG") }, 1).unwrap();
-    let send = outgoing::text(&core, &chat, "track".into(), None, Vec::new()).unwrap();
-    store.enqueue_offline_action(&chat, &OfflineActionKind::SendMessage { message_id: send.id.clone() }, 2).unwrap();
-    let (started, started_rx) = tokio::sync::oneshot::channel::<()>();
-    let started = Arc::new(Mutex::new(Some(started)));
-    let task = tokio::spawn({
-        let (c, id, s) = (core.clone(), send.id.clone(), started.clone());
-        async move {
-            flush_offline_queue_with(c.clone(), || true, move |_, _, _, _| {
-                let (c, id, s) = (c.clone(), id.clone(), s.clone());
-                async move {
-                    assert!(lock(&c.sending).contains_key(id.as_str()));
-                    if let Some(tx) = lock(&s).take() { let _ = tx.send(()); }
-                    std::future::pending::<OfflineExecResult>().await
-                }
-            }).await;
-        }
-    });
-    started_rx.await.unwrap();
-    assert!(lock(&core.sending).contains_key(send.id.as_str()));
-    task.abort();
-    let _ = task.await;
-    assert!(!lock(&core.sending).contains_key(send.id.as_str()));
-    let mut events = Vec::new();
-    app.drain_events(&mut events);
-    assert!(!events.iter().any(|e| matches!(e, BackendEvent::Error { message, .. } if message == EXPIRED_OFFLINE_SEND_ERROR)));
-    let fence_core = core.clone();
-    flush_offline_queue_with(core.clone(), || true, move |_, _, _, _| {
-        let fence_core = fence_core.clone();
-        async move { fence_core.advance_wipe_epoch(); OfflineExecResult::Succeeded }
-    }).await;
-    assert_eq!(store.get_message(&chat, &send.id).unwrap().unwrap().receipt, ReceiptState::Pending);
-    assert_eq!(store.list_offline_actions().unwrap().len(), 1);
-    let deliver_msg = outgoing::text(&core, &chat, "fenced".into(), None, Vec::new()).unwrap();
-    let d_id = deliver_msg.id.clone();
-    lock(&core.sending).insert(d_id.0.clone(), chat.clone());
-    let fence_core = core.clone();
-    let phase = outgoing::deliver_with(core.clone(), deliver_msg, move |_, _, _, _| async move {
-        fence_core.advance_wipe_epoch();
-        Err("connection reset".to_owned())
-    }).await;
-    assert!(matches!(phase, outgoing::DeliveryPhase::Failed { .. }));
-    assert!(!lock(&core.sending).contains_key(d_id.as_str()));
-    assert!(!store.has_queued_offline_send(&chat, &d_id).unwrap());
-    assert_eq!(store.get_message(&chat, &d_id).unwrap().unwrap().receipt, ReceiptState::Pending);
-    app.drain_events(&mut events);
-    assert!(!events.iter().any(|e| matches!(e, BackendEvent::Toast { .. } | BackendEvent::Error { .. })));
 }

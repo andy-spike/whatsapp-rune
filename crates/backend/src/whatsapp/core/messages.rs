@@ -11,6 +11,28 @@ impl Drop for UploadingGuard<'_> {
     }
 }
 
+fn view_once_needs_scrub(message: &MessageItem, has_raw: bool) -> bool {
+    if !message.outgoing || !message.view_once {
+        return false;
+    }
+    if !message.view_once_opened || has_raw {
+        return true;
+    }
+    let has_media_artifact = message.kind.media().is_some_and(|media| {
+        media.local_path.is_some()
+            || media.thumbnail_path.is_some()
+            || media.status != crate::domain::MediaStatus::DeletedPermanently
+    });
+    let has_caption = match &message.kind {
+        crate::domain::MessageKind::Image { caption, .. }
+        | crate::domain::MessageKind::Video { caption, .. }
+        | crate::domain::MessageKind::Document { caption, .. }
+        | crate::domain::MessageKind::GroupInvite { caption, .. } => caption.is_some(),
+        _ => false,
+    };
+    has_media_artifact || has_caption || message.link_preview.is_some()
+}
+
 impl Core {
     pub fn begin_uploading(&self, id: &MessageId) -> UploadingGuard<'_> {
         lock(&self.uploading).insert(id.0.clone());
@@ -338,20 +360,47 @@ impl Core {
 
     pub fn receipts(&self, chat: &ChatId, ids: &[MessageId], receipt: ReceiptState) {
         let mut changed = Vec::new();
+        let mut scrubbed = Vec::new();
         let mut newest = 0;
+        let should_scrub = matches!(
+            receipt,
+            ReceiptState::Sent | ReceiptState::Delivered | ReceiptState::Read
+        );
         for id in ids {
             let Some(message) = self.get_message(chat, id) else {
                 continue;
             };
-            if !message.outgoing || message.receipt.advance(receipt) == message.receipt {
+            if !message.outgoing {
                 continue;
             }
-            if self
-                .checked(self.store.update_receipt(chat, id, receipt))
-                .is_some()
+            if message.receipt.advance(receipt) != message.receipt
+                && self
+                    .checked(self.store.update_receipt(chat, id, receipt))
+                    .is_some()
             {
                 newest = newest.max(message.timestamp);
                 changed.push(id.clone());
+            }
+            if should_scrub && message.view_once {
+                let needs_scrub = !message.view_once_opened
+                    || view_once_needs_scrub(
+                        &message,
+                        self.checked(self.store.get_raw_message(chat, id))
+                            .flatten()
+                            .is_some(),
+                    );
+                if needs_scrub
+                    && self.checked(self.store.scrub_view_once_media(chat, id)) == Some(true)
+                {
+                    scrubbed.push(id.clone());
+                }
+            }
+        }
+        if !scrubbed.is_empty() {
+            crate::whatsapp::actions::retry_pending_file_deletes(self);
+            self.refresh_preview(chat);
+            for id in &scrubbed {
+                self.emit_message(chat, id);
             }
         }
         if changed.is_empty() {

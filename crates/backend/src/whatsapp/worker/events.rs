@@ -249,9 +249,9 @@ impl EventHandler for Forward {
     fn handle_event(&self, event: Arc<Event>) {
         if let Event::PairSuccess(paired) = &*event
             && !self.1.is_quarantined()
-            && !matches!(
+            && matches!(
                 self.1.account_owner_mismatch(Some(&paired.id), Some(&paired.lid)),
-                Ok(None)
+                Ok(Some(_))
             )
         {
             self.1.set_quarantined(true);
@@ -280,6 +280,12 @@ fn observe_event_clock(core: &Core, event: &Event) {
                     continue;
                 }
                 core.observe_live_timestamp(inbound.info.timestamp.as_secs());
+            }
+        }
+        Event::Receipt(receipt) if !receipt.offline => {
+            let ts = receipt.timestamp.as_secs();
+            if ts > 0 {
+                core.observe_live_timestamp(ts);
             }
         }
         _ => {}

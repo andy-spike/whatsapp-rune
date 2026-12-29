@@ -774,7 +774,7 @@ async fn partial_media_wipe_retries_only_media_and_start_session_fails_closed() 
     core.set_quarantined(true);
     let started = start_session(&core, &session_db, 1, sig_tx).await.expect("unlinked start");
     assert!(!core.is_quarantined());
-    if let StartSessionResult::Started(s) = started {
+    if let StartSessionResult::Started { session: s, .. } = started {
         let _ = s.stop.send(false);
         let _ = s.handle.shutdown().await;
         s.pump.abort();

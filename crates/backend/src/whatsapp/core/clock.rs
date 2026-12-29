@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use super::{Core, lock, now};
 
 const MIN_VALID_SERVER_TS: i64 = 1_577_836_800;
@@ -14,6 +16,7 @@ pub(super) struct ServerClockState {
     offset_secs: Option<i64>,
     last_anchored_effective: Option<i64>,
     last_anchored_local: Option<i64>,
+    last_anchored_instant: Option<Instant>,
     pending_samples: Vec<(i64, i64)>,
 }
 
@@ -69,6 +72,7 @@ impl Core {
             state.offset_secs = Some(new_offset);
             state.last_anchored_effective = Some(ts);
             state.last_anchored_local = Some(local);
+            state.last_anchored_instant = Some(Instant::now());
             state.pending_samples.clear();
             (prev_offset != Some(new_offset)).then_some(new_offset)
         };
@@ -86,7 +90,21 @@ impl Core {
         let changed_offset = {
             let mut state = lock(&self.server_clock);
             let current_eff = state.effective_now(local);
-            if state.offset_secs.is_some() && ts < current_eff.saturating_sub(CLOCK_DEADBAND_SECS) {
+            let mono_elapsed = state
+                .last_anchored_instant
+                .map_or(0, |instant| instant.elapsed().as_secs() as i64);
+            let local_ntp_step = state
+                .last_anchored_local
+                .map_or(0, |last| local.saturating_sub(last.saturating_add(mono_elapsed)));
+            let floor_eff = if local_ntp_step > CLOCK_DEADBAND_SECS {
+                state
+                    .last_anchored_effective
+                    .unwrap_or(0)
+                    .saturating_add(mono_elapsed)
+            } else {
+                current_eff
+            };
+            if state.offset_secs.is_some() && ts < floor_eff.saturating_sub(CLOCK_DEADBAND_SECS) {
                 return;
             }
             let candidate_offset = ts.saturating_sub(local);
@@ -116,13 +134,15 @@ impl Core {
             best_cluster.sort_unstable();
             let median_offset = best_cluster[best_cluster.len() / 2];
             let new_offset = normalize_offset(median_offset);
+            let candidate_eff = local.saturating_add(new_offset);
             if let Some(prev_offset) = state.offset_secs
                 && new_offset < prev_offset
+                && (local_ntp_step <= CLOCK_DEADBAND_SECS
+                    || candidate_eff < floor_eff.saturating_sub(CLOCK_DEADBAND_SECS))
             {
                 state.pending_samples.clear();
                 return;
             }
-            let candidate_eff = local.saturating_add(new_offset);
             let prev_offset = state.offset_secs;
             state.offset_secs = Some(new_offset);
             state.last_anchored_effective = Some(
@@ -131,6 +151,7 @@ impl Core {
                     .map_or(candidate_eff, |last| last.max(candidate_eff)),
             );
             state.last_anchored_local = Some(local);
+            state.last_anchored_instant = Some(Instant::now());
             state.pending_samples.clear();
             (prev_offset != Some(new_offset)).then_some(new_offset)
         };
@@ -143,6 +164,21 @@ impl Core {
     #[allow(dead_code)]
     pub fn observe_server_timestamp(&self, ts: i64) {
         self.observe_authoritative_server_timestamp(ts);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_server_clock_for_test(
+        &self,
+        offset_secs: i64,
+        last_anchored_effective: i64,
+        last_anchored_local: i64,
+    ) {
+        let mut state = lock(&self.server_clock);
+        state.offset_secs = Some(offset_secs);
+        state.last_anchored_effective = Some(last_anchored_effective);
+        state.last_anchored_local = Some(last_anchored_local);
+        state.last_anchored_instant = Some(Instant::now());
+        state.pending_samples.clear();
     }
 
     pub fn has_server_clock(&self) -> bool {

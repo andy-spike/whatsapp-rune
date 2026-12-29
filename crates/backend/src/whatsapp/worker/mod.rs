@@ -249,10 +249,6 @@ fn load_secondary_startup_data(core: &Core) {
     if core.is_fenced(epoch) {
         return;
     }
-    core.load_chats(ChatFilter::Locked);
-    if core.is_fenced(epoch) {
-        return;
-    }
     actions::load_statuses(core);
     if core.is_fenced(epoch) {
         return;
@@ -277,28 +273,6 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
             });
         } else {
             core.emit(BackendEvent::SettingsLoaded(core.settings()));
-        }
-        let _ = core.checked(core.store.fail_all_pending_outgoing());
-        core.load_chats(ChatFilter::All);
-        actions::load_contacts(&core);
-        core.emit_labels();
-        core.emit_quick_replies();
-        if let Some(drafts) = core.checked(core.store.list_drafts())
-            && !drafts.is_empty()
-        {
-            core.emit(BackendEvent::DraftsLoaded(drafts));
-        }
-        let _ = core
-            .checked(core.store.mark_publishing_scheduled_unconfirmed());
-        if let Some(scheduled) = core.checked(core.store.list_scheduled_messages(None))
-            && !scheduled.is_empty()
-        {
-            core.emit(BackendEvent::ScheduledMessagesLoaded(scheduled));
-        }
-        if let Some(themes) = core.checked(core.store.list_chat_themes())
-            && !themes.is_empty()
-        {
-            core.emit(BackendEvent::ChatThemesLoaded(themes));
         }
         if core
             .checked(core.store.get_app_state_needs_resync())
@@ -358,44 +332,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         draft_writes: DraftWrites::default(),
     };
     if wipe_clean {
-        let (housekeeping_done, housekeeping_rx) = oneshot::channel();
-        let (housekeeping_bg_done, housekeeping_bg_rx) = oneshot::channel();
-        let (reads_done, reads_rx) = oneshot::channel();
-        let housekeeping_core = worker.core.clone();
-        let reads_core = worker.core.clone();
-        worker.spawn_blocking_read(move || {
-            startup_housekeeping(&housekeeping_core);
-            let _ = housekeeping_done.send(());
-            let _ = housekeeping_bg_done.send(());
-            load_secondary_startup_data(&reads_core);
-            let _ = reads_done.send(());
-        });
-        let prune_core = worker.core.clone();
-        worker.bg_tasks.spawn(async move {
-            let _ = housekeeping_bg_rx.await;
-            let _ = tokio::task::spawn_blocking(move || {
-                let Some((epoch, _db_guard)) = prune_core.begin_blocking_db_work() else {
-                    return;
-                };
-                if prune_core.is_fenced(epoch) {
-                    return;
-                }
-                prune_core.prune_media_cache(core::MEDIA_CACHE_MAX_BYTES);
-            })
-            .await;
-        });
-        worker.startup_housekeeping = Some(housekeeping_rx);
-        worker.startup_reads = Some(reads_rx);
-        worker.spawn_expiry_scheduler();
-        worker.spawn_offline_flush_scheduler();
-        worker.spawn_update_checks(worker.update_policy);
-        let backfill_core = worker.core.clone();
-        worker.bg_tasks.spawn(async move {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            let _ =
-                tokio::task::spawn_blocking(move || backfill_media_sha256(&backfill_core)).await;
-        });
-        worker.spawn_routine_backup_task();
+        worker.run_startup_initialization();
     }
     loop {
         tokio::select! {
@@ -429,6 +366,77 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
 }
 
 impl Worker {
+    pub(super) fn run_startup_initialization(&mut self) {
+        if !self.core.mark_startup_initialized() {
+            return;
+        }
+        let _ = self.core.checked(self.core.store.fail_all_pending_outgoing());
+        self.core.load_chats(ChatFilter::All);
+        self.core.load_chats(ChatFilter::Locked);
+        actions::load_contacts(&self.core);
+        self.core.emit_labels();
+        self.core.emit_quick_replies();
+        if let Some(drafts) = self.core.checked(self.core.store.list_drafts())
+            && !drafts.is_empty()
+        {
+            self.core.emit(BackendEvent::DraftsLoaded(drafts));
+        }
+        let _ = self
+            .core
+            .checked(self.core.store.mark_publishing_scheduled_unconfirmed());
+        if let Some(scheduled) = self
+            .core
+            .checked(self.core.store.list_scheduled_messages(None))
+            && !scheduled.is_empty()
+        {
+            self.core
+                .emit(BackendEvent::ScheduledMessagesLoaded(scheduled));
+        }
+        if let Some(themes) = self.core.checked(self.core.store.list_chat_themes())
+            && !themes.is_empty()
+        {
+            self.core.emit(BackendEvent::ChatThemesLoaded(themes));
+        }
+        let (housekeeping_done, housekeeping_rx) = oneshot::channel();
+        let (housekeeping_bg_done, housekeeping_bg_rx) = oneshot::channel();
+        let (reads_done, reads_rx) = oneshot::channel();
+        let housekeeping_core = self.core.clone();
+        let reads_core = self.core.clone();
+        self.spawn_blocking_read(move || {
+            startup_housekeeping(&housekeeping_core);
+            let _ = housekeeping_done.send(());
+            let _ = housekeeping_bg_done.send(());
+            load_secondary_startup_data(&reads_core);
+            let _ = reads_done.send(());
+        });
+        let prune_core = self.core.clone();
+        self.bg_tasks.spawn(async move {
+            let _ = housekeeping_bg_rx.await;
+            let _ = tokio::task::spawn_blocking(move || {
+                let Some((epoch, _db_guard)) = prune_core.begin_blocking_db_work() else {
+                    return;
+                };
+                if prune_core.is_fenced(epoch) {
+                    return;
+                }
+                prune_core.prune_media_cache(core::MEDIA_CACHE_MAX_BYTES);
+            })
+            .await;
+        });
+        self.startup_housekeeping = Some(housekeeping_rx);
+        self.startup_reads = Some(reads_rx);
+        self.spawn_expiry_scheduler();
+        self.spawn_offline_flush_scheduler();
+        self.spawn_update_checks(self.update_policy);
+        let backfill_core = self.core.clone();
+        self.bg_tasks.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let _ =
+                tokio::task::spawn_blocking(move || backfill_media_sha256(&backfill_core)).await;
+        });
+        self.spawn_routine_backup_task();
+    }
+
     pub(super) fn spawn_offline_flush_scheduler(&mut self) {
         let core = self.core.clone();
         let active_session = self.active_session.clone();
@@ -537,3 +545,5 @@ mod tests_wave3;
 mod tests_wave5;
 #[cfg(test)]
 mod tests_wave8;
+#[cfg(test)]
+mod tests_wave9;

@@ -47,16 +47,16 @@ async fn worker_hydrates_offline_then_shuts_down() {
                 filter: ChatFilter::All,
                 chats: Vec::new()
             },
+            BackendEvent::ChatsLoaded {
+                filter: ChatFilter::Locked,
+                chats: Vec::new()
+            },
             BackendEvent::ContactsLoaded(Vec::new()),
             BackendEvent::LabelsLoaded(Vec::new()),
             BackendEvent::QuickRepliesLoaded(Vec::new()),
             BackendEvent::SettingsLoaded(settings.clone()),
             BackendEvent::ChatsLoaded {
                 filter: ChatFilter::Archived,
-                chats: Vec::new()
-            },
-            BackendEvent::ChatsLoaded {
-                filter: ChatFilter::Locked,
                 chats: Vec::new()
             },
             BackendEvent::StatusesLoaded(Vec::new()),

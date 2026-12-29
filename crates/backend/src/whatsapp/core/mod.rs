@@ -371,6 +371,7 @@ pub struct Core {
     storage_failures: AtomicU64,
     wipe_epoch: AtomicU64,
     quarantined: AtomicBool,
+    startup_initialized: AtomicBool,
     active_blocking_db_work: Arc<(Mutex<usize>, std::sync::Condvar)>,
     offline_flush_requested: AtomicBool,
     offline_flush_wake: tokio::sync::Notify,
@@ -440,6 +441,7 @@ impl Core {
             storage_failures: AtomicU64::new(0),
             wipe_epoch: AtomicU64::new(0),
             quarantined: AtomicBool::new(false),
+            startup_initialized: AtomicBool::new(false),
             active_blocking_db_work: Arc::new((Mutex::new(0), std::sync::Condvar::new())),
             offline_flush_requested: AtomicBool::new(false),
             offline_flush_wake: tokio::sync::Notify::new(),
@@ -528,43 +530,15 @@ impl Core {
         self.wipe_with_session(None)
     }
 
-    pub fn wipe_with_session(&self, session_db: Option<&Path>) -> bool {
-        let wiped = {
-            let _guard = lock(&self.writes);
-            self.advance_wipe_epoch();
-            let result = if session_db.is_some() {
-                self.store.clear_account_data()
-            } else {
-                self.store.clear_account_data_keeping_session()
-            };
-            match result {
-                Ok(()) => {
-                    self.reset_server_clock();
-                    self.store.set_clock_offset_secs(0);
-                    self.offline_flush_requested.store(false, Ordering::Release);
-                    self.clear_integrity_check();
-                    self.clear_offline_claims();
-                    true
-                }
-                Err(error) => {
-                    self.record_storage_failure();
-                    tracing::warn!(%error, "storage operation failed");
-                    self.error(None, "Couldn't erase local data. Try again.");
-                    false
-                }
-            }
-        };
-        if !wiped {
-            return false;
-        }
-        let session_ok = match session_db {
-            Some(session_path) => {
-                remove_session_files_checked(session_path)
-                    && self.checked(self.store.clear_wipe_session()).is_some()
-            }
-            None => true,
-        };
-        let media_wipe_ok = clean_pending_wipe_disk(&self.cache_dir, &self.media_dir, None);
+    pub fn is_startup_initialized(&self) -> bool {
+        self.startup_initialized.load(Ordering::Acquire)
+    }
+
+    pub fn mark_startup_initialized(&self) -> bool {
+        !self.startup_initialized.swap(true, Ordering::AcqRel)
+    }
+
+    pub fn clear_in_memory_account_state(&self) {
         lock(&self.lids).clear();
         *lock(&self.own) = Own::default();
         *lock(&self.own_username) = None;
@@ -587,13 +561,69 @@ impl Core {
         lock(&self.incoming_calls).clear();
         lock(&self.interactive_guard).clear();
         self.reset_linking();
+        self.reset_server_clock();
+        self.store.set_clock_offset_secs(0);
+        self.offline_flush_requested.store(false, Ordering::Release);
+        self.clear_integrity_check();
+        self.clear_offline_claims();
+    }
+
+    pub fn reset_and_emit_sanitized_settings(&self) {
+        let mut settings = self.store.load_settings().unwrap_or_else(|_| self.settings());
+        settings.reset_account_scoped();
+        *lock(&self.settings_load_error) = None;
+        self.set_settings(settings);
+    }
+
+    pub fn try_clear_quarantine(&self) -> bool {
+        match self.store.get_wipe_flags() {
+            Ok(flags) if !flags.any() => {
+                self.set_quarantined(false);
+                true
+            }
+            Ok(_) => false,
+            Err(error) => {
+                tracing::warn!(%error, "could not read wipe flags before clearing quarantine");
+                false
+            }
+        }
+    }
+
+    pub fn wipe_with_session(&self, session_db: Option<&Path>) -> bool {
+        let wiped = {
+            let _guard = lock(&self.writes);
+            self.advance_wipe_epoch();
+            let result = if session_db.is_some() {
+                self.store.clear_account_data()
+            } else {
+                self.store.clear_account_data_keeping_session()
+            };
+            match result {
+                Ok(()) => true,
+                Err(error) => {
+                    self.record_storage_failure();
+                    tracing::warn!(%error, "storage operation failed");
+                    self.error(None, "Couldn't erase local data. Try again.");
+                    false
+                }
+            }
+        };
+        if !wiped {
+            return false;
+        }
+        let session_ok = match session_db {
+            Some(session_path) => {
+                remove_session_files_checked(session_path)
+                    && self.checked(self.store.clear_wipe_session()).is_some()
+            }
+            None => true,
+        };
+        let media_wipe_ok = clean_pending_wipe_disk(&self.cache_dir, &self.media_dir, None);
+        self.clear_in_memory_account_state();
         let media_ok = media_wipe_ok && self.checked(self.store.clear_wipe_media()).is_some();
         let all_ok = session_ok && media_ok;
         if all_ok {
-            let mut settings = self.settings();
-            settings.reset_account_scoped();
-            *lock(&self.settings_load_error) = None;
-            self.set_settings(settings);
+            self.reset_and_emit_sanitized_settings();
         }
         all_ok
     }

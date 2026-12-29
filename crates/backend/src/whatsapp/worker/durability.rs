@@ -153,14 +153,19 @@ impl InboundDurabilityHook for Durable {
         let epoch = self.core.wipe_epoch();
         let pn = client.pn();
         let lid = client.lid();
-        if (pn.is_some() || lid.is_some())
-            && !matches!(
-                self.core.account_owner_mismatch(pn.as_ref(), lid.as_ref()),
-                Ok(None)
-            )
-        {
-            self.core.set_quarantined(true);
-            return Err("account switch or logout in progress; writes paused".into());
+        if pn.is_some() || lid.is_some() {
+            match self.core.account_owner_mismatch(pn.as_ref(), lid.as_ref()) {
+                Ok(None) => {}
+                Ok(Some(_)) => {
+                    self.core.set_quarantined(true);
+                    return Err("account switch or logout in progress; writes paused".into());
+                }
+                Err(()) => {
+                    return Err(
+                        "could not verify local account owner; WhatsApp will resend".into(),
+                    );
+                }
+            }
         }
         learn_batch_identities(&self.core, &client, batch, epoch).await;
         if self.core.is_fenced(epoch) {
@@ -175,18 +180,23 @@ impl InboundDurabilityHook for Durable {
             if db_epoch != epoch || core.is_fenced(epoch) || core.is_fenced(db_epoch) {
                 return Err("account switch or logout in progress; writes paused");
             }
-            if (pn.is_some() || lid.is_some())
-                && !matches!(
-                    core.account_owner_mismatch(pn.as_ref(), lid.as_ref()),
-                    Ok(None)
-                )
-            {
-                core.set_quarantined(true);
+            if pn.is_some() || lid.is_some() {
+                match core.account_owner_mismatch(pn.as_ref(), lid.as_ref()) {
+                    Ok(None) => {}
+                    Ok(Some(_)) => {
+                        core.set_quarantined(true);
+                        return Err("account switch or logout in progress; writes paused");
+                    }
+                    Err(()) => {
+                        return Err("could not verify local account owner; WhatsApp will resend");
+                    }
+                }
+            }
+            let (completed, failed) =
+                core.scope_storage_failures(|| ingest::persist_batch(&core, &owned));
+            if !completed {
                 return Err("account switch or logout in progress; writes paused");
             }
-            let (_, failed) = core.scope_storage_failures(|| {
-                ingest::persist_batch(&core, &owned);
-            });
             if failed {
                 return Err("could not save incoming messages; WhatsApp will resend them");
             }

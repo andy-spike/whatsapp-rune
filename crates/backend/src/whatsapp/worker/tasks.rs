@@ -74,6 +74,15 @@ impl Worker {
         });
     }
 
+    pub(super) fn spawn_blocking_read_unquarantined(
+        &mut self,
+        read: impl FnOnce() + Send + 'static,
+    ) {
+        self.tasks.spawn(async move {
+            let _ = tokio::task::spawn_blocking(read).await;
+        });
+    }
+
     pub(super) fn send(&mut self, delivery: Option<outgoing::Delivery>) {
         if let Some(delivery) = delivery {
             let job = outgoing::deliver(self.core.clone(), self.client(), delivery);

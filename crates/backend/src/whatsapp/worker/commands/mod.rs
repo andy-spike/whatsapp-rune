@@ -11,6 +11,7 @@ impl Worker {
             match command {
                 UiCommand::Connect
                 | UiCommand::Logout
+                | UiCommand::ReloadSettings
                 | UiCommand::ResolveAccountSwitch { .. }
                 | UiCommand::ResetWhatsAppSession
                 | UiCommand::LoadDatabaseHealth
@@ -33,15 +34,46 @@ impl Worker {
                 core.linking_event(LinkingEvent::CancelCode);
             }
             UiCommand::Logout => self.logout().await,
-            UiCommand::LoadDatabaseHealth => self.spawn_blocking_read(move || {
+            UiCommand::ReloadSettings if self.core.is_quarantined() => {
+                match self.core.store.get_wipe_flags() {
+                    Ok(flags) if !flags.any() && self.pending_account_switch.is_some() => {}
+                    Ok(flags) if !flags.any() => {
+                        if let Err(error) = self.core.reload_settings() {
+                            self.core.emit(BackendEvent::SettingsLoadFailed {
+                                message: errors::friendly_action_error(
+                                    "Couldn't load your settings. Try again.",
+                                    &error,
+                                ),
+                            });
+                        }
+                    }
+                    _ => {
+                        let _ = self.retry_pending_wipe_and_finalize(false).await;
+                    }
+                }
+            }
+            UiCommand::LoadDatabaseHealth => self.spawn_blocking_read_unquarantined(move || {
                 actions::load_database_health(&core);
             }),
-            UiCommand::CheckDatabaseIntegrity => self.spawn_blocking_read(move || {
+            UiCommand::CheckDatabaseIntegrity => self.spawn_blocking_read_unquarantined(move || {
                 actions::check_database_integrity(&core);
             }),
-            UiCommand::CreateDatabaseBackup => self.spawn_blocking_read(move || {
-                actions::create_database_backup(&core);
-            }),
+            UiCommand::CreateDatabaseBackup => {
+                if self.core.is_quarantined() {
+                    self.spawn_blocking_read_unquarantined(move || {
+                        actions::load_database_health(&core);
+                        core.emit(BackendEvent::Toast {
+                            message: "Finish erasing the previous account before creating a backup."
+                                .to_owned(),
+                            is_error: true,
+                        });
+                    });
+                } else {
+                    self.spawn_blocking_read(move || {
+                        actions::create_database_backup(&core);
+                    });
+                }
+            }
             UiCommand::ResetWhatsAppSession => self.reset_whatsapp_session().await,
             UiCommand::ResolveAccountSwitch { confirm_replace } => {
                 self.resolve_account_switch(confirm_replace).await;

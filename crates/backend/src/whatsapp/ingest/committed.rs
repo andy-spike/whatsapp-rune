@@ -28,14 +28,15 @@ pub fn announce_new(
         .then(|| Signal::AutoDownload(new.chat_id.clone(), new.id.clone()))
 }
 
-pub fn persist_batch(core: &Core, batch: &[InboundMessage]) {
+pub fn persist_batch(core: &Core, batch: &[InboundMessage]) -> bool {
     let epoch = core.wipe_epoch();
     for inbound in batch {
         if core.is_fenced(epoch) {
-            break;
+            return false;
         }
         let _ = message_with_mode_at(core, inbound, IngestMode::PersistForCommit, epoch);
     }
+    !core.is_fenced(epoch)
 }
 
 pub fn drain_committed(core: &Core, batch: &[InboundMessage]) {

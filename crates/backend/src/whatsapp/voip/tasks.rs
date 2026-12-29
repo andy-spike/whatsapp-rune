@@ -140,6 +140,43 @@ pub(super) enum AcceptVideoOpen {
     None,
 }
 
+pub(super) fn effective_accept_is_video(is_video: bool, is_group: bool, has_video_io: bool) -> bool {
+    has_video_io || (is_group && is_video)
+}
+
+pub(super) fn apply_remote_screen_share_event(
+    core: &Core,
+    state: &mut ActiveCallState,
+    participant: &whatsapp_rust::Jid,
+    started: bool,
+) -> bool {
+    if is_own_jid(core, participant) {
+        return false;
+    }
+    if started {
+        let user_id = canonical_user(core, participant);
+        let name = participant_name(core, &user_id);
+        let sharer = crate::domain::CallScreenSharer {
+            user_id,
+            name,
+            call_jid: Some(participant.to_string()),
+        };
+        let changed = state.remote_screen_share.as_ref() != Some(&sharer);
+        if changed {
+            state.remote_screen_share = Some(sharer);
+        }
+        return changed;
+    }
+    let matches = state
+        .remote_screen_share
+        .as_ref()
+        .is_some_and(|sharer| matches_jid(core, &sharer.user_id, participant));
+    if matches {
+        state.remote_screen_share = None;
+    }
+    matches
+}
+
 pub(super) fn accept_video_open_mode(
     is_video: bool,
     is_group: bool,
@@ -250,7 +287,7 @@ pub(super) async fn accept_call_task(
                 peer_chat,
                 title: snapshot_title.unwrap_or(title),
                 is_group,
-                is_video,
+                is_video: effective_accept_is_video(is_video, is_group, media.video().is_some()),
                 phase: CallPhaseUi::Connecting,
                 connected_at: None,
                 muted: false,
@@ -614,33 +651,12 @@ pub(super) async fn apply_call_event(
             participant,
             screen_share,
         } => {
+            if is_own_jid(core, &participant) {
+                return;
+            }
             let started = screen_share.state == whatsapp_rust::voip::ScreenShareState::Started;
             let state = update_active_state(inner, seq, |state| {
-                if started {
-                    let user_id = canonical_user(core, &participant);
-                    let name = participant_name(core, &user_id);
-                    let sharer = crate::domain::CallScreenSharer {
-                        user_id,
-                        name,
-                        call_jid: Some(participant.to_string()),
-                    };
-                    if state.remote_screen_share.as_ref() == Some(&sharer) {
-                        false
-                    } else {
-                        state.remote_screen_share = Some(sharer);
-                        true
-                    }
-                } else {
-                    let matches = state.remote_screen_share.as_ref().is_some_and(|sharer| {
-                        matches_jid(core, &sharer.user_id, &participant)
-                    });
-                    if matches {
-                        state.remote_screen_share = None;
-                        true
-                    } else {
-                        false
-                    }
-                }
+                apply_remote_screen_share_event(core, state, &participant, started)
             });
             let current_sharer = {
                 let guard = lock_voip(inner);

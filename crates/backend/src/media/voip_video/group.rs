@@ -47,7 +47,14 @@ struct GroupDecoder {
     last_frame: Instant,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GroupRouterPhase {
+    Active,
+    Stopped,
+}
+
 struct GroupState {
+    phase: GroupRouterPhase,
     decoders: HashMap<String, GroupDecoder>,
     screen_sharer: Option<String>,
     active_participants: Option<HashSet<String>>,
@@ -167,6 +174,7 @@ impl GroupPeerVideo {
     fn with_stale(stale: Duration) -> Self {
         let shared = Arc::new(GroupShared {
             state: Mutex::new(GroupState {
+                phase: GroupRouterPhase::Active,
                 decoders: HashMap::new(),
                 screen_sharer: None,
                 active_participants: None,
@@ -204,6 +212,7 @@ impl GroupPeerVideo {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        state.phase = GroupRouterPhase::Active;
         for (_, decoder) in state.decoders.drain() {
             decoder.session.stop();
         }
@@ -220,6 +229,7 @@ impl GroupPeerVideo {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        state.phase = GroupRouterPhase::Stopped;
         for (_, decoder) in state.decoders.drain() {
             decoder.session.stop();
         }
@@ -341,6 +351,9 @@ impl GroupPeerVideo {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if state.phase == GroupRouterPhase::Stopped {
+            return false;
+        }
         if let Some(active) = &state.active_participants
             && !active.contains(&sender)
         {

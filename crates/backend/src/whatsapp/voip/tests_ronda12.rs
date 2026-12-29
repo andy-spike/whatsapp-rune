@@ -133,3 +133,55 @@ fn failed_camera_restore_after_screen_share_clears_local_camera_on() {
     assert!(!video.local_camera_on());
     assert!(!call_state.video.local_camera_on());
 }
+
+#[test]
+fn screen_share_event_ignores_own_lid_pn_and_preserves_remote_sharer() {
+    use std::str::FromStr;
+    use whatsapp_rust::{Jid, Server};
+
+    let rig = crate::whatsapp::test_support::Rig::new();
+    let own_pn = Jid::new("15550000001", Server::Pn);
+    let own_lid = Jid::new("199900000000001", Server::Lid);
+    let own_lid_device = Jid::from_str("199900000000001:4@lid").expect("device lid");
+    let remote_lid = Jid::new("188800000000002", Server::Lid);
+    let remote_pn = Jid::new("15550000002", Server::Pn);
+    rig.core.set_own(Some(&own_pn), Some(&own_lid));
+    rig.core.learn(&remote_lid, &remote_pn);
+
+    let mut state = sample_group_video_call(CallVideoState::Off, CallLocalVideoState::Off);
+
+    assert!(!apply_remote_screen_share_event(&rig.core, &mut state, &own_lid, true));
+    assert!(!apply_remote_screen_share_event(&rig.core, &mut state, &own_pn, true));
+    assert!(!apply_remote_screen_share_event(
+        &rig.core,
+        &mut state,
+        &own_lid_device,
+        true
+    ));
+    assert!(state.remote_screen_share.is_none());
+
+    assert!(apply_remote_screen_share_event(&rig.core, &mut state, &remote_lid, true));
+    let sharer = state.remote_screen_share.clone().expect("remote sharer set");
+    assert_eq!(sharer.user_id.as_str(), remote_pn.to_non_ad_string());
+    assert_eq!(sharer.call_jid.as_deref(), Some("188800000000002@lid"));
+    assert!(!apply_remote_screen_share_event(&rig.core, &mut state, &remote_lid, true));
+
+    assert!(!apply_remote_screen_share_event(&rig.core, &mut state, &own_lid, true));
+    assert!(!apply_remote_screen_share_event(&rig.core, &mut state, &own_lid, false));
+    assert!(!apply_remote_screen_share_event(&rig.core, &mut state, &own_pn, false));
+    assert_eq!(state.remote_screen_share.as_ref(), Some(&sharer));
+
+    assert!(apply_remote_screen_share_event(&rig.core, &mut state, &remote_lid, false));
+    assert!(state.remote_screen_share.is_none());
+    assert!(!apply_remote_screen_share_event(&rig.core, &mut state, &remote_lid, false));
+}
+
+#[test]
+fn effective_accept_is_video_clears_direct_voice_only_and_keeps_group_video() {
+    assert!(!effective_accept_is_video(true, false, false));
+    assert!(effective_accept_is_video(true, false, true));
+    assert!(!effective_accept_is_video(false, false, false));
+    assert!(effective_accept_is_video(true, true, false));
+    assert!(effective_accept_is_video(true, true, true));
+    assert!(!effective_accept_is_video(false, true, false));
+}

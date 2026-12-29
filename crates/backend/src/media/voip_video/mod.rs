@@ -441,9 +441,6 @@ impl VoipVideoIo for FfmpegVideoIo {
             .unwrap_or_else(PoisonError::into_inner);
         self.stop_local_capture_locked();
         self.sink.close();
-        self.group.clear();
-        self.peer_decoder.stop();
-        self.peer_slot.clear();
         if let Some(demux) = self
             .demux
             .lock()
@@ -452,6 +449,9 @@ impl VoipVideoIo for FfmpegVideoIo {
         {
             let _ = demux.join();
         }
+        self.group.clear();
+        self.peer_decoder.stop();
+        self.peer_slot.clear();
         self.keyframe_requester
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -622,3 +622,5 @@ mod tests;
 pub(crate) mod tests_screen;
 #[cfg(test)]
 mod tests_group;
+#[cfg(test)]
+mod tests_ronda13;

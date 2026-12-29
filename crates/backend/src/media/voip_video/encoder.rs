@@ -267,7 +267,7 @@ fn finish_attempt(
     reader: JoinHandle<()>,
     stderr: JoinHandle<String>,
 ) -> String {
-    guard.terminate();
+    guard.kill_blocking();
     let _ = reader.join();
     stderr.join().unwrap_or_default()
 }
@@ -287,7 +287,7 @@ fn run_encoder(
     let mut constrained = is_camera;
     let mut retried = false;
     loop {
-        if stop.load(Ordering::Acquire) {
+        if stop.load(Ordering::SeqCst) {
             break;
         }
         while wake_rx.try_recv().is_ok() {}
@@ -296,6 +296,9 @@ fn run_encoder(
         let process = match spawn_process(&args, &guard) {
             Ok(process) => process,
             Err(error) => {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 if is_camera && !retried {
                     retried = true;
                     constrained = false;
@@ -305,10 +308,14 @@ fn run_encoder(
                 break;
             }
         };
+        if stop.load(Ordering::SeqCst) {
+            guard.kill_blocking();
+            break;
+        }
         let stderr_thread = match spawn_stderr_drain(process.stderr) {
             Ok(handle) => handle,
             Err(_) => {
-                guard.terminate();
+                guard.kill_blocking();
                 send_notice(&notices, "Couldn't start video capture.".into());
                 break;
             }
@@ -322,7 +329,7 @@ fn run_encoder(
         ) {
             Ok(reader) => reader,
             Err(_) => {
-                guard.terminate();
+                guard.kill_blocking();
                 let _ = stderr_thread.join();
                 send_notice(&notices, "Couldn't start video capture.".into());
                 break;
@@ -431,7 +438,7 @@ fn run_encoder(
         }
         break;
     }
-    guard.terminate();
+    guard.kill_blocking();
     outbound.close();
     preview.close();
 }
@@ -485,21 +492,23 @@ impl EncoderSession {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn child_pid(&self) -> Option<u32> {
+        self.guard.pid()
+    }
+
     pub fn stop(&self) {
-        if self.stop.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        self.guard.terminate();
+        self.stop.store(true, Ordering::SeqCst);
         self.outbound.close();
         self.preview.close();
         if let Ok(wake) = self.wake.lock() {
             let _ = wake.send(EncoderSignal::Stop);
         }
-        let _ = self
-            .thread
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        self.guard.kill_blocking();
+        let mut slot = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(thread) = slot.take() {
+            let _ = thread.join();
+        }
     }
 }
 

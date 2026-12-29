@@ -41,6 +41,7 @@ fn downgrade_to_v23(store: &SqliteChatStore) {
              DROP TABLE scheduled_messages;
              DROP TABLE message_seq;
              DROP TABLE account_meta;
+             DROP TABLE chat_history_cutoffs;
              DROP TABLE favorite_chats;
              DROP TABLE deferred_chat_flags;
              DROP TABLE contact_disappearing_defaults;
@@ -472,6 +473,7 @@ fn migrate_v37_to_v38_backfills_seq_reversing_history_runs_and_matches_new_schem
                  DROP INDEX message_receipts_user;
                  DROP TABLE message_seq;
                  DROP TABLE account_meta;
+                 DROP TABLE chat_history_cutoffs;
                  DROP TABLE favorite_chats;
                  DROP TABLE deferred_chat_flags;
                  DROP TABLE contact_disappearing_defaults;

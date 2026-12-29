@@ -663,7 +663,9 @@ impl MemStore {
         } = &mut *data;
         let mut keys = Vec::new();
         for (key, msg) in messages.iter_mut() {
-            if !(msg.view_once && msg.view_once_opened) {
+            let sent_outgoing = msg.outgoing
+                && !matches!(msg.receipt, ReceiptState::Pending | ReceiptState::Failed);
+            if !(msg.view_once && (msg.view_once_opened || sent_outgoing)) {
                 continue;
             }
             let caption_dirty = match &msg.kind {
@@ -674,7 +676,9 @@ impl MemStore {
                 _ => false,
             };
             let media_dirty = msg.kind.media().is_some_and(|media| {
-                media.local_path.is_some() || media.thumbnail_path.is_some()
+                media.local_path.is_some()
+                    || media.thumbnail_path.is_some()
+                    || media.status != MediaStatus::DeletedPermanently
             });
             let dirty = media_dirty
                 || caption_dirty
@@ -682,6 +686,7 @@ impl MemStore {
                 || raw.contains_key(key)
                 || media_sha256.contains_key(key);
             if dirty {
+                msg.view_once_opened = true;
                 msg.link_preview = None;
                 match &mut msg.kind {
                     MessageKind::Image { caption, .. }

@@ -135,10 +135,34 @@ fn view_once_caption_fts_search_and_update_media_guards() {
         panic!("expected image");
     };
     assert!(caption.is_none());
+    assert_eq!(media.local_path.as_deref(), Some(Path::new("/m/vo1.jpg")));
+    assert!(media.thumbnail_path.is_none());
+    assert_eq!(media.status, MediaStatus::Ready);
+    assert!(store.get_raw_message(&cid, &m("vo1")).unwrap().is_none());
+    let queued_after_open: Vec<String> = store
+        .pending_file_deletes()
+        .unwrap()
+        .into_iter()
+        .map(|p| p.path.to_string_lossy().into_owned())
+        .collect();
+    assert!(!queued_after_open.contains(&"/m/vo1.jpg".to_owned()));
+    assert!(queued_after_open.contains(&"/m/vo1.thumb.jpg".to_owned()));
+
+    assert!(store.scrub_view_once_media(&cid, &m("vo1")).unwrap());
+    let scrubbed = store.get_message(&cid, &m("vo1")).unwrap().unwrap();
+    let MessageKind::Image { media, .. } = scrubbed.kind else {
+        panic!("expected image");
+    };
     assert!(media.local_path.is_none());
     assert!(media.thumbnail_path.is_none());
     assert_eq!(media.status, MediaStatus::DeletedPermanently);
-    assert!(store.get_raw_message(&cid, &m("vo1")).unwrap().is_none());
+    let queued_after_scrub: Vec<String> = store
+        .pending_file_deletes()
+        .unwrap()
+        .into_iter()
+        .map(|p| p.path.to_string_lossy().into_owned())
+        .collect();
+    assert!(queued_after_scrub.contains(&"/m/vo1.jpg".to_owned()));
 
     assert!(
         !store
@@ -243,10 +267,188 @@ fn merge_upsert_and_set_raw_message_never_repopulate_scrubbed_rows() {
         panic!("expected image");
     };
     assert!(caption.is_none());
-    assert!(media.local_path.is_none());
-    assert_eq!(media.status, MediaStatus::DeletedPermanently);
+    assert_eq!(media.local_path.as_deref(), Some(Path::new("/m/vo.jpg")));
+    assert_eq!(media.status, MediaStatus::Ready);
     assert!(vo_after.link_preview.is_none());
     assert!(store.get_raw_message(&cid, &m("m-vo")).unwrap().is_none());
+    assert!(store.scrub_view_once_media(&cid, &m("m-vo")).unwrap());
+    let vo_scrubbed = store.get_message(&cid, &m("m-vo")).unwrap().unwrap();
+    let MessageKind::Image { media, .. } = vo_scrubbed.kind else {
+        panic!("expected image");
+    };
+    assert!(media.local_path.is_none());
+    assert_eq!(media.status, MediaStatus::DeletedPermanently);
+}
+
+#[test]
+fn stores_chat_and_message_meta_and_preserves_opened_and_kept() {
+    let store = store();
+    let mut summary = chat("c", 10);
+    summary.ephemeral_expiration = 86_400;
+    summary.pinned_message_id = Some(m("pin"));
+    summary.pinned_until = Some(900);
+    store.upsert_chat(&summary).unwrap();
+    assert_eq!(store.get_chat(&c()).unwrap(), Some(summary));
+
+    let mut item = text("m1", 10, "secret");
+    item.view_once = true;
+    item.ephemeral_expiration = 604_800;
+    item.kept = true;
+    item.link_preview = Some(LinkPreview {
+        url: "https://example.com".into(),
+        title: Some("Example".into()),
+        description: Some("Desc".into()),
+        canonical_url: Some("https://example.com".into()),
+        thumbnail_path: Some("/tmp/link.jpg".into()),
+    });
+    store.upsert_message(&item).unwrap();
+    let loaded = store.get_message(&c(), &m("m1")).unwrap().unwrap();
+    assert!(loaded.view_once);
+    assert_eq!(loaded.ephemeral_expiration, 604_800);
+    assert!(loaded.kept);
+    assert_eq!(loaded.link_preview, item.link_preview);
+    assert!(store.mark_view_once_opened(&c(), &m("m1")).unwrap());
+
+    let mut resent = item.clone();
+    resent.kept = false;
+    resent.ephemeral_expiration = 0;
+    resent.link_preview = None;
+    store.upsert_message(&resent).unwrap();
+    let merged = store.get_message(&c(), &m("m1")).unwrap().unwrap();
+    assert!(merged.view_once_opened);
+    assert!(merged.kept);
+    assert_eq!(merged.ephemeral_expiration, 604_800);
+    assert!(merged.link_preview.is_none());
+
+    let mut plain = text("m2", 11, "plain link");
+    plain.link_preview = item.link_preview.clone();
+    store.upsert_message(&plain).unwrap();
+    let mut plain_resent = plain;
+    plain_resent.link_preview = None;
+    store.upsert_message(&plain_resent).unwrap();
+    assert!(
+        store
+            .get_message(&c(), &m("m2"))
+            .unwrap()
+            .unwrap()
+            .link_preview
+            .is_some()
+    );
+}
+
+#[test]
+fn scrub_opened_view_once_sweeps_sent_outgoing_and_preserves_pending_or_failed() {
+    let store = store();
+    let cid = c();
+    store.upsert_chat(&chat("c", 100)).unwrap();
+
+    let mut sent = image("vo-sent", "sent secret");
+    sent.view_once = true;
+    sent.outgoing = true;
+    sent.receipt = ReceiptState::Sent;
+    sent.kind.media_mut().unwrap().local_path = Some("/m/vo-sent.jpg".into());
+    sent.kind.media_mut().unwrap().thumbnail_path = Some("/m/vo-sent.thumb.jpg".into());
+    sent.kind.media_mut().unwrap().status = MediaStatus::Ready;
+
+    let mut pending = image("vo-pending", "pending secret");
+    pending.view_once = true;
+    pending.outgoing = true;
+    pending.receipt = ReceiptState::Pending;
+    pending.kind.media_mut().unwrap().local_path = Some("/m/vo-pending.jpg".into());
+    pending.kind.media_mut().unwrap().status = MediaStatus::Ready;
+
+    let mut failed = image("vo-failed", "failed secret");
+    failed.view_once = true;
+    failed.outgoing = true;
+    failed.receipt = ReceiptState::Failed;
+    failed.kind.media_mut().unwrap().local_path = Some("/m/vo-failed.jpg".into());
+    failed.kind.media_mut().unwrap().status = MediaStatus::Ready;
+
+    store.upsert_messages(&[sent, pending, failed]).unwrap();
+    store.set_raw_message(&cid, &m("vo-sent"), b"raw").unwrap();
+    store.set_media_sha256(&cid, &m("vo-sent"), &[1u8; 32]).unwrap();
+
+    assert_eq!(store.scrub_opened_view_once_messages().unwrap(), 1);
+    assert_eq!(store.scrub_opened_view_once_messages().unwrap(), 0);
+    let sent_after = store.get_message(&cid, &m("vo-sent")).unwrap().unwrap();
+    assert!(sent_after.view_once_opened);
+    let MessageKind::Image { caption, media } = sent_after.kind else {
+        panic!("expected image");
+    };
+    assert!(caption.is_none());
+    assert!(media.local_path.is_none());
+    assert_eq!(media.status, MediaStatus::DeletedPermanently);
+    assert!(store.get_raw_message(&cid, &m("vo-sent")).unwrap().is_none());
+
+    for kept_id in ["vo-pending", "vo-failed"] {
+        let kept = store.get_message(&cid, &m(kept_id)).unwrap().unwrap();
+        assert!(!kept.view_once_opened);
+        assert!(kept.kind.media().unwrap().local_path.is_some());
+    }
+    let queued: Vec<String> = store
+        .pending_file_deletes()
+        .unwrap()
+        .into_iter()
+        .map(|p| p.path.to_string_lossy().into_owned())
+        .collect();
+    assert!(queued.contains(&"/m/vo-sent.jpg".to_owned()));
+    assert!(queued.contains(&"/m/vo-sent.thumb.jpg".to_owned()));
+    assert!(!queued.contains(&"/m/vo-pending.jpg".to_owned()));
+    assert!(!queued.contains(&"/m/vo-failed.jpg".to_owned()));
+}
+
+#[test]
+fn view_once_preview_never_leaks_captions_or_filenames() {
+    let mut img = image("p1", "secret photo caption");
+    img.view_once = true;
+    assert_eq!(img.preview(), "Photo");
+
+    let mut vid = message(
+        "v1",
+        1,
+        MessageKind::Video {
+            media: MediaMeta::default(),
+            caption: Some("secret video caption".into()),
+            duration_secs: Some(3),
+            gif_playback: false,
+            ptv: false,
+        },
+    );
+    vid.view_once = true;
+    assert_eq!(vid.preview(), "Video");
+
+    let mut aud = message(
+        "a1",
+        1,
+        MessageKind::Audio {
+            media: MediaMeta::default(),
+            duration_secs: Some(5),
+            ptt: false,
+            waveform: Vec::new(),
+        },
+    );
+    aud.view_once = true;
+    assert_eq!(aud.preview(), "Voice message");
+
+    let mut doc = message(
+        "d1",
+        1,
+        MessageKind::Document {
+            media: MediaMeta::default(),
+            file_name: "confidential.pdf".into(),
+            caption: Some("secret doc".into()),
+        },
+    );
+    doc.view_once = true;
+    assert_eq!(doc.preview(), "View once message");
+
+    let mut placeholder_in = message("ph1", 1, MessageKind::Unavailable);
+    placeholder_in.view_once = true;
+    placeholder_in.outgoing = false;
+    assert_eq!(placeholder_in.preview(), VIEW_ONCE_RECEIVED_TEXT);
+    let mut placeholder_out = placeholder_in;
+    placeholder_out.outgoing = true;
+    assert_eq!(placeholder_out.preview(), VIEW_ONCE_SENT_TEXT);
 }
 
 #[test]

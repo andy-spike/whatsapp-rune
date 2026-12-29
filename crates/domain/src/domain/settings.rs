@@ -359,6 +359,21 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    pub fn reset_account_scoped(&mut self) {
+        self.app_lock_hash = None;
+        self.app_lock_timeout = AppLockTimeout::default();
+        self.app_lock_failed_attempts = 0;
+        self.app_lock_lockout_until = 0;
+        self.chat_lock_passcode_hash = None;
+        self.chat_lock_passcode_salt = None;
+        self.chat_lock_failed_attempts = 0;
+        self.chat_lock_lockout_until = 0;
+        self.channel_notifications.clear();
+        self.call_favorite_contacts.clear();
+        self.keep_chats_archived = true;
+        self.disable_link_previews = false;
+    }
+
     pub fn notifications_paused(&self, now: i64) -> bool {
         self.notifications_paused_until
             .is_some_and(|until| until > now)

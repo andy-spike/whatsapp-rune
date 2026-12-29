@@ -602,6 +602,8 @@ pub(super) fn set_message_timestamp(
     store.with_tx(|tx| update_message_timestamp_in_tx(tx, chat, id, timestamp))
 }
 
+pub(super) mod wipe_cutoffs;
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

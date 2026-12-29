@@ -26,6 +26,8 @@ pub(crate) struct Data {
     pub(crate) settings: AppSettings,
     pub(crate) account_owner: Option<AccountOwner>,
     pub(crate) wipe_pending: bool,
+    pub(crate) wipe_session: bool,
+    pub(crate) chat_history_cutoffs: HashMap<ChatId, (i64, i64)>,
     pub(crate) labels: BTreeMap<String, ChatLabel>,
     pub(crate) chat_labels: HashMap<ChatId, Vec<String>>,
     pub(crate) message_labels: std::collections::BTreeSet<(ChatId, MessageId, String)>,

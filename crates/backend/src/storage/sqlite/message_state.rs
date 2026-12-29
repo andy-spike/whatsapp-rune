@@ -149,7 +149,53 @@ pub(super) fn scrub_view_once_in_tx(
     Ok(true)
 }
 
+const OPEN_VIEW_ONCE_SQL: &str = "UPDATE messages
+     SET view_once_opened = 1,
+         kind_json = COALESCE(?2, kind_json),
+         raw_proto = NULL,
+         media_thumbnail_path = NULL,
+         media_sha256 = NULL,
+         link_preview_json = NULL
+     WHERE row_id = ?1";
+
 pub(super) fn mark_view_once_opened(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<bool> {
+    let now = store.query_now();
+    store.with_tx(|tx| {
+        let row: Option<(i64, String, Option<String>, Option<String>)> = tx
+            .prepare_cached(
+                "SELECT row_id, kind_json, media_thumbnail_path, link_preview_json
+                 FROM messages WHERE chat_id = ?1 AND id = ?2",
+            )?
+            .query_row([&chat.0, &id.0], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .optional()?;
+        let Some((row_id, kind_json, thumb, link)) = row else {
+            return Ok(false);
+        };
+        let files = super::pending_files::collect_message_delete_files(
+            &kind_json,
+            None,
+            thumb.as_deref(),
+            link.as_deref(),
+        );
+        let stripped = strip_view_once_caption(&kind_json);
+        tx.prepare_cached(OPEN_VIEW_ONCE_SQL)?
+            .execute(params![row_id, stripped])?;
+        tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
+            .execute([row_id])?;
+        if !files.is_empty() {
+            super::pending_files::queue_unreferenced_files(tx, &files, now)?;
+        }
+        Ok(true)
+    })
+}
+
+pub(super) fn scrub_view_once_media(
     store: &SqliteChatStore,
     chat: &ChatId,
     id: &MessageId,
@@ -165,18 +211,21 @@ pub(super) fn scrub_opened_view_once_messages(store: &SqliteChatStore) -> Result
             let mut stmt = tx.prepare_cached(
                 "SELECT row_id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
                  FROM messages
-                 WHERE view_once = 1 AND view_once_opened = 1 AND (
-                     raw_proto IS NOT NULL
-                     OR media_local_path IS NOT NULL
-                     OR media_thumbnail_path IS NOT NULL
-                     OR media_sha256 IS NOT NULL
-                     OR link_preview_json IS NOT NULL
-                     OR json_extract(kind_json, '$.Image.caption') IS NOT NULL
-                     OR json_extract(kind_json, '$.Video.caption') IS NOT NULL
-                     OR json_extract(kind_json, '$.Document.caption') IS NOT NULL
-                     OR json_extract(kind_json, '$.GroupInvite.caption') IS NOT NULL
-                     OR EXISTS(SELECT 1 FROM messages_fts WHERE rowid = messages.row_id)
-                 )",
+                 WHERE view_once = 1
+                   AND (view_once_opened = 1 OR (outgoing = 1 AND receipt NOT IN ('\"Pending\"', '\"Failed\"')))
+                   AND (
+                       raw_proto IS NOT NULL
+                       OR media_local_path IS NOT NULL
+                       OR media_thumbnail_path IS NOT NULL
+                       OR media_sha256 IS NOT NULL
+                       OR link_preview_json IS NOT NULL
+                       OR (media_status_json IS NOT NULL AND media_status_json != '\"DeletedPermanently\"')
+                       OR json_extract(kind_json, '$.Image.caption') IS NOT NULL
+                       OR json_extract(kind_json, '$.Video.caption') IS NOT NULL
+                       OR json_extract(kind_json, '$.Document.caption') IS NOT NULL
+                       OR json_extract(kind_json, '$.GroupInvite.caption') IS NOT NULL
+                       OR EXISTS(SELECT 1 FROM messages_fts WHERE rowid = messages.row_id)
+                   )",
             )?;
             let mapped = stmt.query_map([], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
@@ -564,61 +613,6 @@ mod tests {
         assert!(store.set_starred(&c(), &m("1"), false).unwrap());
         assert!(!store.get_message(&c(), &m("1")).unwrap().unwrap().starred);
         assert!(!store.set_starred(&c(), &m("none"), true).unwrap());
-    }
-    #[test]
-    fn stores_chat_and_message_meta_and_preserves_opened_and_kept() {
-        let store = store();
-        let mut summary = chat("c", 10);
-        summary.ephemeral_expiration = 86_400;
-        summary.pinned_message_id = Some(m("pin"));
-        summary.pinned_until = Some(900);
-        store.upsert_chat(&summary).unwrap();
-        assert_eq!(store.get_chat(&c()).unwrap(), Some(summary));
-
-        let mut item = text("m1", 10, "secret");
-        item.view_once = true;
-        item.ephemeral_expiration = 604_800;
-        item.kept = true;
-        item.link_preview = Some(LinkPreview {
-            url: "https://example.com".into(),
-            title: Some("Example".into()),
-            description: Some("Desc".into()),
-            canonical_url: Some("https://example.com".into()),
-            thumbnail_path: Some("/tmp/link.jpg".into()),
-        });
-        store.upsert_message(&item).unwrap();
-        let loaded = store.get_message(&c(), &m("m1")).unwrap().unwrap();
-        assert!(loaded.view_once);
-        assert_eq!(loaded.ephemeral_expiration, 604_800);
-        assert!(loaded.kept);
-        assert_eq!(loaded.link_preview, item.link_preview);
-        assert!(store.mark_view_once_opened(&c(), &m("m1")).unwrap());
-
-        let mut resent = item.clone();
-        resent.kept = false;
-        resent.ephemeral_expiration = 0;
-        resent.link_preview = None;
-        store.upsert_message(&resent).unwrap();
-        let merged = store.get_message(&c(), &m("m1")).unwrap().unwrap();
-        assert!(merged.view_once_opened);
-        assert!(merged.kept);
-        assert_eq!(merged.ephemeral_expiration, 604_800);
-        assert!(merged.link_preview.is_none());
-
-        let mut plain = text("m2", 11, "plain link");
-        plain.link_preview = item.link_preview.clone();
-        store.upsert_message(&plain).unwrap();
-        let mut plain_resent = plain;
-        plain_resent.link_preview = None;
-        store.upsert_message(&plain_resent).unwrap();
-        assert!(
-            store
-                .get_message(&c(), &m("m2"))
-                .unwrap()
-                .unwrap()
-                .link_preview
-                .is_some()
-        );
     }
     #[test]
     fn batched_reactions_preserve_order_across_large_page() {

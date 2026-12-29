@@ -398,6 +398,10 @@ pub trait ChatStore: Send + Sync {
     fn set_starred(&self, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool>;
     fn set_message_kept(&self, chat: &ChatId, id: &MessageId, kept: bool) -> Result<bool>;
     fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
+    fn scrub_view_once_media(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        let _ = (chat, id);
+        Ok(false)
+    }
     fn scrub_opened_view_once_messages(&self) -> Result<usize> { Ok(0) }
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool>;
     fn get_raw_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<Vec<u8>>>;
@@ -679,8 +683,23 @@ pub trait ChatStore: Send + Sync {
     fn get_wipe_pending(&self) -> Result<bool> {
         Ok(false)
     }
+    fn get_wipe_state(&self) -> Result<(bool, bool)> {
+        Ok((self.get_wipe_pending()?, false))
+    }
     fn set_wipe_pending(&self, pending: bool) -> Result<()> {
         let _ = pending;
+        Ok(())
+    }
+    fn get_chat_history_cutoff(&self, chat: &ChatId) -> Result<Option<(i64, i64)>> {
+        let _ = chat;
+        Ok(None)
+    }
+    fn set_chat_cleared_before(&self, chat: &ChatId, ts: i64) -> Result<()> {
+        let _ = (chat, ts);
+        Ok(())
+    }
+    fn set_chat_deleted_at(&self, chat: &ChatId, ts: i64) -> Result<()> {
+        let _ = (chat, ts);
         Ok(())
     }
 
@@ -748,4 +767,7 @@ pub trait ChatStore: Send + Sync {
     }
 
     fn clear_account_data(&self) -> Result<()>;
+    fn clear_account_data_keeping_session(&self) -> Result<()> {
+        self.clear_account_data()
+    }
 }

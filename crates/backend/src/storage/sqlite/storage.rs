@@ -275,9 +275,9 @@ mod tests {
         assert!(opened.view_once_opened);
         assert!(opened.link_preview.is_none());
         let opened_media = opened.kind.media().unwrap();
-        assert_eq!(opened_media.local_path, None);
+        assert_eq!(opened_media.local_path, Some("/m/vo1.jpg".into()));
         assert_eq!(opened_media.thumbnail_path, None);
-        assert_eq!(opened_media.status, MediaStatus::DeletedPermanently);
+        assert_eq!(opened_media.status, MediaStatus::Ready);
         assert!(store.get_raw_message(&c(), &m("vo1")).unwrap().is_none());
         let vo1_sha: Option<Vec<u8>> = store
             .conn()
@@ -289,7 +289,15 @@ mod tests {
             .unwrap();
         assert!(vo1_sha.is_none());
 
+        assert!(store.scrub_view_once_media(&c(), &m("vo1")).unwrap());
+        let scrubbed = store.get_message(&c(), &m("vo1")).unwrap().unwrap();
+        let scrubbed_media = scrubbed.kind.media().unwrap();
+        assert_eq!(scrubbed_media.local_path, None);
+        assert_eq!(scrubbed_media.thumbnail_path, None);
+        assert_eq!(scrubbed_media.status, MediaStatus::DeletedPermanently);
+
         assert!(store.mark_view_once_opened(&c(), &m("vo-shared")).unwrap());
+        assert!(store.scrub_view_once_media(&c(), &m("vo-shared")).unwrap());
         assert_eq!(store.scrub_opened_view_once_messages().unwrap(), 1);
         assert_eq!(store.scrub_opened_view_once_messages().unwrap(), 0);
         assert!(store.get_raw_message(&c(), &m("vo-legacy")).unwrap().is_none());

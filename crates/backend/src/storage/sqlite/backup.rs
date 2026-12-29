@@ -127,6 +127,16 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
+pub fn remove_partials(db: &Path) -> io::Result<()> {
+    for path in existing_with_marker(db, PARTIAL_SUFFIX)? {
+        remove(&path)?;
+        for suffix in ["-wal", "-shm", "-journal"] {
+            remove(&with_suffix(&path, suffix))?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn remove_all(db: &Path) -> io::Result<()> {
     existing_with_marker(db, BACKUP_MARKER)?
         .iter()
@@ -134,9 +144,7 @@ pub(super) fn remove_all(db: &Path) -> io::Result<()> {
     existing_with_marker(db, CORRUPT_MARKER)?
         .iter()
         .try_for_each(|path| remove(path))?;
-    existing_with_marker(db, PARTIAL_SUFFIX)?
-        .iter()
-        .try_for_each(|path| remove(path))?;
+    remove_partials(db)?;
     remove(&with_suffix(db, RESTORE_PARTIAL_SUFFIX))
 }
 
@@ -345,7 +353,11 @@ fn prune_kind(db: &Path, kind: DatabaseBackupKind, keep_target: &Path) -> io::Re
     Ok(())
 }
 
-fn should_scrub(kind: DatabaseBackupKind) -> bool {
+fn should_scrub(_kind: DatabaseBackupKind) -> bool {
+    true
+}
+
+fn should_clear_transient(kind: DatabaseBackupKind) -> bool {
     matches!(
         kind,
         DatabaseBackupKind::Automatic | DatabaseBackupKind::Manual
@@ -378,7 +390,7 @@ fn refresh_scrubbed_chat_previews(tx: &Connection, chat_ids: &[String]) -> Resul
             if has_extra {
                 let mentions = (!msg.deleted && !msg.mentions.is_empty()).then(|| serde_json::to_string(&msg.mentions).ok()).flatten();
                 let sender = crate::domain::last_sender_of(&msg);
-                let media = crate::domain::MediaPreview::of(&msg).and_then(|m| serde_json::to_string(&m).ok());
+                let media = crate::domain::MediaPreview::of(&msg).map(crate::domain::MediaPreview::as_str);
                 tx.execute(
                     "UPDATE chats SET last_message_preview = ?2, last_message_ts = ?3, last_message_outgoing = ?4, last_receipt = ?5, last_mentions_json = ?6, last_sender = ?7, last_media = ?8 WHERE id = ?1",
                     rusqlite::params![chat_id, preview, msg.timestamp, msg.outgoing, receipt, mentions, sender, media],
@@ -404,7 +416,7 @@ fn refresh_scrubbed_chat_previews(tx: &Connection, chat_ids: &[String]) -> Resul
     Ok(())
 }
 
-fn scrub_backup_sensitive_content(partial: &Path) -> Result<()> {
+fn scrub_backup_sensitive_content(partial: &Path, clear_transient: bool) -> Result<()> {
     {
         let mut conn = Connection::open(partial).map_err(map_corrupt_error)?;
         conn.busy_timeout(Duration::from_millis(2000))
@@ -469,6 +481,24 @@ fn scrub_backup_sensitive_content(partial: &Path) -> Result<()> {
                 tx.commit().map_err(map_corrupt_error)?;
             }
         }
+        if clear_transient {
+            let tx = conn.transaction().map_err(map_corrupt_error)?;
+            for table in [
+                "status_items",
+                "status_mutes",
+                "status_viewers",
+                "history_sync_staging",
+                "incoming_scheduled_envelopes",
+                "pending_scheduled_reveals",
+                "pending_mutations",
+            ] {
+                if table_exists(&tx, table)? {
+                    tx.execute(&format!("DELETE FROM {table}"), [])
+                        .map_err(map_corrupt_error)?;
+                }
+            }
+            tx.commit().map_err(map_corrupt_error)?;
+        }
         conn.execute_batch("PRAGMA secure_delete = ON; PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
             .map_err(map_corrupt_error)?;
     }
@@ -498,10 +528,16 @@ fn finish_backup_info(target: PathBuf, kind: DatabaseBackupKind, now: i64) -> Da
     }
 }
 
-fn write_verified(conn: &Connection, partial: &Path, target: &Path, scrub: bool) -> Result<()> {
+fn write_verified(
+    conn: &Connection,
+    partial: &Path,
+    target: &Path,
+    scrub: bool,
+    clear_transient: bool,
+) -> Result<()> {
     let copied = write_copy(conn, partial).and_then(|()| {
         if scrub {
-            scrub_backup_sensitive_content(partial)?;
+            scrub_backup_sensitive_content(partial, clear_transient)?;
         }
         verify_backup_file(partial)?;
         fs::rename(partial, target)?;
@@ -522,7 +558,13 @@ pub fn create_kind(
 ) -> Result<DatabaseBackupInfo> {
     let partial = unique_partial_path(db);
     let target = kind_path(db, conn, kind, now)?;
-    write_verified(conn, &partial, &target, should_scrub(kind))?;
+    write_verified(
+        conn,
+        &partial,
+        &target,
+        should_scrub(kind),
+        should_clear_transient(kind),
+    )?;
     if let Err(error) = prune_kind(db, kind, &target) {
         tracing::warn!(%error, "could not prune old database backups");
     }
@@ -542,7 +584,7 @@ pub(super) fn create_kind_checked(
     let target = kind_path(db, conn, kind, now)?;
     let copied = write_copy(conn, &partial).and_then(|()| {
         if should_scrub(kind) {
-            scrub_backup_sensitive_content(&partial)?;
+            scrub_backup_sensitive_content(&partial, should_clear_transient(kind))?;
         }
         Ok(())
     });
@@ -611,7 +653,7 @@ pub(super) fn create_routine_if_due_checked(
 pub(super) fn create(conn: &Connection, db: &Path, version: u32) -> Result<PathBuf> {
     let partial = unique_partial_path(db);
     let target = backup_path(db, version);
-    write_verified(conn, &partial, &target, false)?;
+    write_verified(conn, &partial, &target, true, false)?;
     if let Err(error) = prune_kind(db, DatabaseBackupKind::Migration, &target) {
         tracing::warn!(%error, "could not prune old migration backups");
     }

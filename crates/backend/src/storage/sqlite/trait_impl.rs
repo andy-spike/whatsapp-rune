@@ -420,6 +420,9 @@ impl ChatStore for SqliteChatStore {
     fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         super::message_state::mark_view_once_opened(self, chat, id)
     }
+    fn scrub_view_once_media(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        super::message_state::scrub_view_once_media(self, chat, id)
+    }
     fn scrub_opened_view_once_messages(&self) -> Result<usize> {
         super::message_state::scrub_opened_view_once_messages(self)
     }
@@ -696,7 +699,11 @@ impl ChatStore for SqliteChatStore {
         super::store::set_account_owner(self, owner)
     }
     fn get_wipe_pending(&self) -> Result<bool> { super::pending_queues::get_wipe_pending(self) }
-    fn set_wipe_pending(&self, pending: bool) -> Result<()> { super::pending_queues::set_wipe_pending(self, pending) }
+    fn get_wipe_state(&self) -> Result<(bool, bool)> { super::messages::wipe_cutoffs::get_wipe_state(self) }
+    fn set_wipe_pending(&self, pending: bool) -> Result<()> { super::messages::wipe_cutoffs::set_wipe_pending(self, pending) }
+    fn get_chat_history_cutoff(&self, chat: &ChatId) -> Result<Option<(i64, i64)>> { super::messages::wipe_cutoffs::get_chat_history_cutoff(self, chat) }
+    fn set_chat_cleared_before(&self, chat: &ChatId, ts: i64) -> Result<()> { super::messages::wipe_cutoffs::set_chat_cleared_before(self, chat, ts) }
+    fn set_chat_deleted_at(&self, chat: &ChatId, ts: i64) -> Result<()> { super::messages::wipe_cutoffs::set_chat_deleted_at(self, chat, ts) }
     fn upsert_call_log(&self, record: &CallRecord) -> Result<()> {
         super::calls::upsert_call_log(self, record)
     }
@@ -763,5 +770,8 @@ impl ChatStore for SqliteChatStore {
     }
     fn clear_account_data(&self) -> Result<()> {
         super::store::clear_account_data(self)
+    }
+    fn clear_account_data_keeping_session(&self) -> Result<()> {
+        super::store::clear_account_data_keeping_session(self)
     }
 }

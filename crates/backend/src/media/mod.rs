@@ -29,7 +29,7 @@ pub use core::video_decode::{
     VIDEO_PREVIEW_FPS, VIDEO_PREVIEW_MAX_DIM, VIDEO_PREVIEW_MAX_FPS, VIDEO_PREVIEW_MAX_FRAMES,
     VIDEO_PREVIEW_MAX_SECS, VideoDecodeJob, VideoDecodeOutcome, VideoProbeInfo, decode_gif_frames,
     decode_video_preview, extract_video_poster, normalize_gif_delay_ms, probe_video,
-    scaled_dimensions, spawn_video_decode, video_poster_cache_path,
+    remove_video_posters_for, scaled_dimensions, spawn_video_decode, video_poster_cache_path,
 };
 pub use core::waveform::{WAVEFORM_BINS, compute_waveform};
 pub use voip_audio::{

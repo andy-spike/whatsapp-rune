@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 44;
+pub(super) const SCHEMA_VERSION: u32 = 45;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -220,7 +220,13 @@ CREATE TABLE account_meta (
     pn                     TEXT,
     lid                    TEXT,
     app_state_needs_resync INTEGER NOT NULL DEFAULT 0,
-    wipe_pending           INTEGER NOT NULL DEFAULT 0
+    wipe_pending           INTEGER NOT NULL DEFAULT 0,
+    wipe_session           INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE chat_history_cutoffs (
+    chat_id        TEXT PRIMARY KEY NOT NULL,
+    cleared_before INTEGER NOT NULL DEFAULT 0,
+    deleted_at     INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE lid_pn_map (
     lid TEXT PRIMARY KEY NOT NULL,

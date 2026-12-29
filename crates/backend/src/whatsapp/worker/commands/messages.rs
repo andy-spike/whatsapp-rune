@@ -365,6 +365,9 @@ impl Worker {
             UiCommand::MarkViewOnceOpened { chat, message_id } => {
                 self.enqueue(actions::mark_view_once_opened(core, chat, message_id));
             }
+            UiCommand::FinishViewOnceMedia { chat, message_id } => {
+                let _ = (chat, message_id);
+            }
 
             UiCommand::MarkRead { chat } => {
                 self.enqueue(actions::mark_read(core, client, chat));

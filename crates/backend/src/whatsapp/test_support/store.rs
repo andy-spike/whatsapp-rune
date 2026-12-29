@@ -421,7 +421,16 @@ impl ChatStore for MemStore {
     fn set_message_kept(&self, chat: &ChatId, id: &MessageId, kept: bool) -> Result<bool> {
         self.message(chat, id, |m| m.kept = kept)
     }
-    fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.mark_view_once_opened_impl(chat, id) }
+    fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        let key = (chat.clone(), id.clone());
+        let mut data = self.data();
+        let Some(msg) = data.messages.get_mut(&key) else { return Ok(false); };
+        msg.view_once_opened = true; msg.link_preview = None;
+        if let MessageKind::Image { caption, .. } | MessageKind::Video { caption, .. } | MessageKind::Document { caption, .. } | MessageKind::GroupInvite { caption, .. } = &mut msg.kind { *caption = None; }
+        if let Some(media) = msg.kind.media_mut() { media.thumbnail_path = None; }
+        data.raw.remove(&key); data.media_sha256.remove(&key); Ok(true)
+    }
+    fn scrub_view_once_media(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.mark_view_once_opened_impl(chat, id) }
     fn scrub_opened_view_once_messages(&self) -> Result<usize> { self.scrub_opened_view_once_messages_impl() }
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool> {
         let key = (chat.clone(), id.clone());
@@ -731,7 +740,11 @@ impl ChatStore for MemStore {
     fn get_account_owner(&self) -> Result<Option<AccountOwner>> { Ok(self.data().account_owner.clone()) }
     fn set_account_owner(&self, owner: &AccountOwner) -> Result<()> { self.data().account_owner = Some(owner.clone()); Ok(()) }
     fn get_wipe_pending(&self) -> Result<bool> { Ok(self.data().wipe_pending) }
-    fn set_wipe_pending(&self, pending: bool) -> Result<()> { self.data().wipe_pending = pending; Ok(()) }
+    fn get_wipe_state(&self) -> Result<(bool, bool)> { let d = self.data(); Ok((d.wipe_pending, d.wipe_session)) }
+    fn set_wipe_pending(&self, pending: bool) -> Result<()> { let mut d = self.data(); d.wipe_pending = pending; if !pending { d.wipe_session = false; } Ok(()) }
+    fn get_chat_history_cutoff(&self, chat: &ChatId) -> Result<Option<(i64, i64)>> { Ok(self.data().chat_history_cutoffs.get(chat).copied()) }
+    fn set_chat_cleared_before(&self, chat: &ChatId, ts: i64) -> Result<()> { let mut d = self.data(); let e = d.chat_history_cutoffs.entry(chat.clone()).or_default(); e.0 = e.0.max(ts); Ok(()) }
+    fn set_chat_deleted_at(&self, chat: &ChatId, ts: i64) -> Result<()> { let mut d = self.data(); let e = d.chat_history_cutoffs.entry(chat.clone()).or_default(); e.1 = e.1.max(ts); Ok(()) }
     fn upsert_call_log(&self, record: &CallRecord) -> Result<()> {
         self.data()
             .call_logs
@@ -772,13 +785,10 @@ impl ChatStore for MemStore {
     }
     fn set_clock_offset_secs(&self, offset: i64) { self.data().clock_offset_secs = offset; }
     fn effective_now(&self) -> i64 { self.effective_now_impl() }
-    fn clear_account_data(&self) -> Result<()> {
-        let mut data = self.data();
-        *data = Data {
-            settings: data.settings.clone(),
-            wipe_pending: true,
-            ..Data::default()
-        };
-        Ok(())
-    }
+    fn clear_account_data(&self) -> Result<()> { wipe_mem(self, true) }
+    fn clear_account_data_keeping_session(&self) -> Result<()> { wipe_mem(self, false) }
+}
+fn wipe_mem(store: &MemStore, wipe_session: bool) -> Result<()> {
+    let mut data = store.data(); let mut settings = data.settings.clone(); settings.reset_account_scoped();
+    *data = Data { settings, wipe_pending: true, wipe_session, ..Data::default() }; Ok(())
 }

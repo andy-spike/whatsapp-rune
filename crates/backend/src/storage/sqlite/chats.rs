@@ -138,6 +138,10 @@ pub(super) fn delete_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<bool
             [&chat.0],
         )?;
         tx.execute(
+            "DELETE FROM pending_scheduled_reveals WHERE chat_id = ?1",
+            [&chat.0],
+        )?;
+        tx.execute(
             "DELETE FROM pending_read_receipts WHERE chat_id = ?1",
             [&chat.0],
         )?;

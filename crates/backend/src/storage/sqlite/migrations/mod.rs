@@ -5,6 +5,7 @@ mod steps_v41;
 mod steps_v42;
 mod steps_v43;
 mod steps_v44;
+mod steps_v45;
 
 #[cfg(test)]
 mod tests_early;
@@ -22,6 +23,8 @@ mod tests_v42;
 mod tests_v43;
 #[cfg(test)]
 mod tests_v44;
+#[cfg(test)]
+mod tests_v45;
 
 use rusqlite::{Connection, Transaction};
 
@@ -84,6 +87,7 @@ pub(super) enum MigrationStep {
     OfflineQueue,
     HardeningIndexesAndFts,
     ViewOnceFtsAndWipePending,
+    WipeSessionAndHistoryCutoffs,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -130,6 +134,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::OfflineQueue,
     MigrationStep::HardeningIndexesAndFts,
     MigrationStep::ViewOnceFtsAndWipePending,
+    MigrationStep::WipeSessionAndHistoryCutoffs,
 ];
 
 impl MigrationStep {
@@ -178,6 +183,7 @@ impl MigrationStep {
             Self::OfflineQueue => 42,
             Self::HardeningIndexesAndFts => 43,
             Self::ViewOnceFtsAndWipePending => 44,
+            Self::WipeSessionAndHistoryCutoffs => 45,
         }
     }
 
@@ -228,6 +234,7 @@ impl MigrationStep {
             Self::OfflineQueue => steps_v42::migrate_v41_to_v42(tx),
             Self::HardeningIndexesAndFts => steps_v43::migrate_v42_to_v43(tx),
             Self::ViewOnceFtsAndWipePending => steps_v44::migrate_v43_to_v44(tx),
+            Self::WipeSessionAndHistoryCutoffs => steps_v45::migrate_v44_to_v45(tx),
         }
     }
 }

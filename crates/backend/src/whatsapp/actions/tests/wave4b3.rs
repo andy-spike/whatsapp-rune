@@ -183,9 +183,13 @@ async fn mark_view_once_opened_immediately_unlinks_media_and_thumbnail() {
     };
     store.upsert_message(&item).unwrap();
 
-    actions::mark_view_once_opened(core, chat, item.id).await;
-    assert!(!media_path.exists());
+    actions::mark_view_once_opened(core.clone(), chat.clone(), item.id.clone()).await;
+    assert!(media_path.exists());
     assert!(!thumb_path.exists());
+
+    assert!(store.scrub_view_once_media(&chat, &item.id).unwrap());
+    actions::retry_pending_file_deletes(&core);
+    assert!(!media_path.exists());
 }
 
 #[tokio::test]

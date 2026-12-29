@@ -107,8 +107,10 @@ fn erasing_account_data_removes_backups_corrupt_and_partial_files() {
     fs::write(&restore_partial, b"partial restore").unwrap();
     let store = SqliteChatStore::open(&db).unwrap();
     assert_eq!(list_backups(&db).len(), 1);
-    assert!(backup_partial.exists());
-    assert!(unique_partial.exists());
+    assert!(!backup_partial.exists());
+    assert!(!unique_partial.exists());
+    fs::write(&backup_partial, b"partial backup").unwrap();
+    fs::write(&unique_partial, b"unique partial backup").unwrap();
     store.clear_account_data().unwrap();
     assert!(existing(&db).unwrap().is_empty());
     assert!(!corrupt.exists());
@@ -703,4 +705,54 @@ fn future_dated_backup_does_not_block_routine_backup() {
     assert_eq!(routine.kind, DatabaseBackupKind::Automatic);
     assert_eq!(routine.created_at, now);
     assert!(store.create_routine_backup_if_due(now + 3_600).unwrap().is_none());
+}
+
+#[test]
+fn open_removes_partials_migration_scrubs_and_auto_clears_transient_with_plain_last_media() {
+    use crate::domain::{MediaPreview, StatusContent, UserId};
+    use crate::storage::{IncomingScheduledEnvelope, PendingMutation, PendingMutationKind, StagedHistoryKey, StagedHistoryMeta};
+    use crate::storage::sqlite::test_support::{image, status_item, text};
+    let dir = TempDir::new("mig-scrub-partials");
+    let db = dir.db();
+    let store = SqliteChatStore::open(&db).unwrap();
+    let c1 = ChatId::new("c1");
+    store.upsert_chat(&chat("c1", 30)).unwrap();
+    let (mut img, mut vo, mut eph, mut kept) = (image("img1", "photo"), text("vo1", 30, "mig-secret-vo"), text("ep1", 25, "mig-secret-eph"), text("kp1", 10, "mig-keep-eph"));
+    img.chat_id = c1.clone(); img.timestamp = 15; vo.chat_id = c1.clone(); vo.view_once = true;
+    eph.chat_id = c1.clone(); eph.ephemeral_expiration = 3600; kept.chat_id = c1.clone(); kept.ephemeral_expiration = 3600; kept.kept = true;
+    store.upsert_messages(&[kept, img, eph, vo]).unwrap();
+    store.upsert_status(&status_item("st1", "u@s.whatsapp.net", 10, StatusContent::Text { text: "st".into(), background_argb: 1, font: 0 }), None).unwrap();
+    store.stage_history_chunk(&StagedHistoryKey { chat: "c1".into(), sender: "u".into(), id: "ch1".into() }, &StagedHistoryMeta::default(), b"x", 10).unwrap();
+    store.save_incoming_scheduled_envelope(&IncomingScheduledEnvelope { reveal_key_id: "rk".into(), chat_id: c1.clone(), message_id: crate::domain::MessageId::new("sm1"), sender_id: UserId::new("u"), sender_name: "Ana".into(), wire_sender: None, outgoing: false, timestamp: 10, scheduled_at: 20, raw_proto: vec![1], created_at: 10 }).unwrap();
+    store.save_pending_mutation(&PendingMutation { chat_id: c1.clone(), target_id: crate::domain::MessageId::new("img1"), author_id: UserId::new("u"), from_me: false, timestamp: 10, kind: PendingMutationKind::ReadSelf }).unwrap();
+    drop(store);
+    let legacy_partial = with_suffix(&db, PARTIAL_SUFFIX);
+    let numbered_partial = with_suffix(&db, &format!("{PARTIAL_SUFFIX}-999-0"));
+    let wal_partial = with_suffix(&numbered_partial, "-wal");
+    for p in [&legacy_partial, &numbered_partial, &wal_partial] { fs::write(p, b"p").unwrap(); }
+    Connection::open(&db).unwrap().pragma_update(None, "user_version", SCHEMA_VERSION - 1).unwrap();
+
+    let reopened = SqliteChatStore::open(&db).unwrap();
+    for p in [&legacy_partial, &numbered_partial, &wal_partial] { assert!(!p.exists()); }
+    let mig_copy = Connection::open(backup_path(&db, SCHEMA_VERSION - 1)).unwrap();
+    let msgs: Vec<String> = mig_copy.prepare("SELECT id FROM messages ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    assert_eq!(msgs, vec!["img1".to_owned(), "kp1".to_owned()]);
+    let transient = ["status_items", "history_sync_staging", "incoming_scheduled_envelopes", "pending_mutations"];
+    for t in transient {
+        assert_eq!(mig_copy.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap(), 1, "mig cleared {t}");
+    }
+    let last_media: Option<String> = mig_copy.query_row("SELECT last_media FROM chats WHERE id = 'c1'", [], |r| r.get(0)).unwrap();
+    assert_eq!(last_media.as_deref(), Some("photo"));
+    assert_eq!(last_media.as_deref().and_then(MediaPreview::parse), Some(MediaPreview::Photo));
+
+    for (kind, ts) in [(DatabaseBackupKind::Automatic, 500), (DatabaseBackupKind::Manual, 600)] {
+        let copy = Connection::open(reopened.create_backup(kind, ts).unwrap().unwrap().path).unwrap();
+        for t in transient {
+            assert_eq!(copy.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap(), 0, "{kind:?} kept {t}");
+        }
+        let media: Option<String> = copy.query_row("SELECT last_media FROM chats WHERE id = 'c1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(media.as_deref(), Some("photo"));
+        assert_eq!(media.as_deref().and_then(MediaPreview::parse), Some(MediaPreview::Photo));
+    }
+    let _ = reopened.get_chat(&c1).unwrap();
 }

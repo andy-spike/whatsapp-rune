@@ -37,6 +37,7 @@ pub(super) fn list_unmerged_lid_pairs(store: &SqliteChatStore) -> Result<Vec<(St
              OR EXISTS(SELECT 1 FROM pending_scheduled_reveals WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM pending_read_receipts WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM pending_unread_marks WHERE chat_id = l.lid)
+             OR EXISTS(SELECT 1 FROM chat_history_cutoffs WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM community_comments WHERE chat_id = l.lid)
              OR EXISTS(SELECT 1 FROM contact_disappearing_defaults WHERE user_id = l.lid)
              OR EXISTS(SELECT 1 FROM offline_queue WHERE chat_id = l.lid)
@@ -303,6 +304,19 @@ pub(super) fn merge_aux_tables(
     )?;
     tx.execute(
         "DELETE FROM pending_unread_marks WHERE chat_id = ?1",
+        [&from.0],
+    )?;
+    tx.execute(
+        "INSERT INTO chat_history_cutoffs (chat_id, cleared_before, deleted_at)
+         SELECT ?2, cleared_before, deleted_at
+         FROM chat_history_cutoffs WHERE chat_id = ?1
+         ON CONFLICT (chat_id) DO UPDATE SET
+             cleared_before = MAX(chat_history_cutoffs.cleared_before, excluded.cleared_before),
+             deleted_at = MAX(chat_history_cutoffs.deleted_at, excluded.deleted_at)",
+        params![&from.0, &into.0],
+    )?;
+    tx.execute(
+        "DELETE FROM chat_history_cutoffs WHERE chat_id = ?1",
         [&from.0],
     )?;
     tx.execute(

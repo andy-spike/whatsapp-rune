@@ -402,10 +402,26 @@ pub fn extract_video_poster(path: &Path, out_path: &Path, max_dim: u32) -> Resul
     Ok(out_path.to_path_buf())
 }
 
-pub fn video_poster_cache_path(cache_dir: &Path, source: &Path) -> PathBuf {
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn video_poster_path_prefix(source: &Path) -> String {
     let mut hasher = Sha256::new();
     hasher.update(source.as_os_str().as_encoded_bytes());
-    hasher.update([0]);
+    let digest: [u8; 32] = hasher.finalize().into();
+    encode_hex(&digest[..16])
+}
+
+pub fn video_poster_cache_path(cache_dir: &Path, source: &Path) -> PathBuf {
+    let path_prefix = video_poster_path_prefix(source);
+    let mut hasher = Sha256::new();
     if let Ok(metadata) = fs::metadata(source) {
         hasher.update(metadata.len().to_le_bytes());
         if let Ok(modified) = metadata.modified()
@@ -416,13 +432,36 @@ pub fn video_poster_cache_path(cache_dir: &Path, source: &Path) -> PathBuf {
         }
     }
     let digest: [u8; 32] = hasher.finalize().into();
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut name = String::with_capacity(64);
-    for &byte in &digest {
-        name.push(HEX[(byte >> 4) as usize] as char);
-        name.push(HEX[(byte & 0x0f) as usize] as char);
+    let meta_hash = encode_hex(&digest[..8]);
+    cache_dir
+        .join(VIDEO_POSTER_DIR)
+        .join(format!("{path_prefix}-{meta_hash}.jpg"))
+}
+
+pub fn remove_video_posters_for(cache_dir: &Path, source: &Path) -> usize {
+    let dir = cache_dir.join(VIDEO_POSTER_DIR);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(_) => return 0,
+    };
+    let prefix = format!("{}-", video_poster_path_prefix(source));
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(&prefix) || !name.ends_with(".jpg") {
+            continue;
+        }
+        let path = entry.path();
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file())
+            && fs::remove_file(&path).is_ok()
+        {
+            removed += 1;
+        }
     }
-    cache_dir.join(VIDEO_POSTER_DIR).join(format!("{name}.jpg"))
+    removed
 }
 
 fn read_frame(stdout: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {
@@ -595,4 +634,56 @@ pub fn decode_video_preview(
         has_audio: probe.has_audio,
         audio_path,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::test_dir::TestDir;
+
+    #[test]
+    fn remove_video_posters_for_cleans_source_posters_after_source_deletion() {
+        let dir = TestDir::new();
+        let cache = dir.path().join("cache");
+        let posters = cache.join(VIDEO_POSTER_DIR);
+        let source_a = dir.path().join("a.mp4");
+        let source_b = dir.path().join("b.mp4");
+        assert_eq!(remove_video_posters_for(&cache, &source_a), 0);
+
+        fs::write(&source_a, b"video-a").unwrap();
+        fs::write(&source_b, b"video-b").unwrap();
+        fs::create_dir_all(&posters).unwrap();
+        let poster_a1 = video_poster_cache_path(&cache, &source_a);
+        fs::write(&source_a, b"video-a-updated-contents").unwrap();
+        let poster_a2 = video_poster_cache_path(&cache, &source_a);
+        assert_ne!(poster_a1, poster_a2);
+        let poster_b = video_poster_cache_path(&cache, &source_b);
+        let prefix_a = video_poster_path_prefix(&source_a);
+        assert_eq!(prefix_a.len(), 32);
+        assert!(
+            poster_a1
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with(&format!("{prefix_a}-"))
+        );
+        let non_jpg = posters.join(format!("{prefix_a}-0123456789abcdef.png"));
+        let subdir = posters.join(format!("{prefix_a}-fedcba9876543210.jpg"));
+        fs::write(&poster_a1, b"jpg1").unwrap();
+        fs::write(&poster_a2, b"jpg2").unwrap();
+        fs::write(&poster_b, b"jpgb").unwrap();
+        fs::write(&non_jpg, b"png").unwrap();
+        fs::create_dir_all(&subdir).unwrap();
+
+        fs::remove_file(&source_a).unwrap();
+        assert!(!source_a.exists());
+        assert_eq!(remove_video_posters_for(&cache, &source_a), 2);
+        assert!(!poster_a1.exists());
+        assert!(!poster_a2.exists());
+        assert!(poster_b.exists());
+        assert!(non_jpg.exists());
+        assert!(subdir.exists());
+        assert_eq!(remove_video_posters_for(&cache, &source_a), 0);
+    }
 }

@@ -341,6 +341,10 @@ pub enum UiCommand {
         chat: ChatId,
         message_id: MessageId,
     },
+    FinishViewOnceMedia {
+        chat: ChatId,
+        message_id: MessageId,
+    },
 
     MarkRead {
         chat: ChatId,

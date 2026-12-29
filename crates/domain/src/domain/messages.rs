@@ -56,10 +56,21 @@ impl MessageItem {
     }
 
     pub fn preview(&self) -> String {
-        match (self.is_view_once_placeholder(), self.outgoing) {
-            (true, true) => VIEW_ONCE_SENT_TEXT.into(),
-            (true, false) => VIEW_ONCE_RECEIVED_TEXT.into(),
-            (false, _) => self.kind.preview(),
+        if !self.view_once {
+            return self.kind.preview();
+        }
+        if self.is_view_once_placeholder() {
+            return if self.outgoing {
+                VIEW_ONCE_SENT_TEXT.into()
+            } else {
+                VIEW_ONCE_RECEIVED_TEXT.into()
+            };
+        }
+        match &self.kind {
+            MessageKind::Image { .. } => "Photo".into(),
+            MessageKind::Video { .. } => "Video".into(),
+            MessageKind::Audio { .. } => "Voice message".into(),
+            _ => "View once message".into(),
         }
     }
 

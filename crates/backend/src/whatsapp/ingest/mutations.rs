@@ -134,7 +134,36 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
                 }
                 ReplayOutcome::Applied
             }
-            PendingMutationKind::EventEdit { .. } => ReplayOutcome::Applied,
+            PendingMutationKind::EventEdit {
+                name,
+                description,
+                start_time,
+                end_time,
+                location_name,
+                location_address,
+                join_link,
+                canceled,
+                extra_guests_allowed,
+            } => event_edit_inner(
+                core,
+                chat,
+                target,
+                &author,
+                MessageKind::Event {
+                    name,
+                    description,
+                    start_time,
+                    end_time,
+                    location_name,
+                    location_address,
+                    join_link,
+                    canceled,
+                    extra_guests_allowed,
+                    responses: Vec::new(),
+                },
+                mutation.timestamp,
+                false,
+            ),
         });
         if !had_failure && outcome == ReplayOutcome::Applied {
             succeeded_seqs.push(seq);
@@ -255,35 +284,100 @@ pub fn event_edit(
     target: &MessageId,
     author: &Author,
     kind: MessageKind,
-    _ts: i64,
+    ts: i64,
 ) {
+    let _ = event_edit_inner(core, chat, target, author, kind, ts, true);
+}
+
+fn event_edit_inner(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    kind: MessageKind,
+    ts: i64,
+    allow_restage: bool,
+) -> ReplayOutcome {
+    let MessageKind::Event {
+        name,
+        description,
+        start_time,
+        end_time,
+        location_name,
+        location_address,
+        join_link,
+        canceled,
+        extra_guests_allowed,
+        ..
+    } = kind
+    else {
+        return ReplayOutcome::Applied;
+    };
     let (chat, updated) = {
         let _guard = super::core::lock(&core.writes);
         let chat = core.resolve_merged(chat);
         let Some(original) = core.get_message(&chat, target) else {
-            return;
+            if allow_restage {
+                stage_pending_mutation(
+                    core,
+                    &chat,
+                    target,
+                    author,
+                    ts,
+                    PendingMutationKind::EventEdit {
+                        name,
+                        description,
+                        start_time,
+                        end_time,
+                        location_name,
+                        location_address,
+                        join_link,
+                        canceled,
+                        extra_guests_allowed,
+                    },
+                );
+            }
+            return ReplayOutcome::Deferred;
         };
+        if original.kind == MessageKind::Unavailable {
+            if allow_restage {
+                stage_pending_mutation(
+                    core,
+                    &chat,
+                    target,
+                    author,
+                    ts,
+                    PendingMutationKind::EventEdit {
+                        name,
+                        description,
+                        start_time,
+                        end_time,
+                        location_name,
+                        location_address,
+                        join_link,
+                        canceled,
+                        extra_guests_allowed,
+                    },
+                );
+            }
+            return ReplayOutcome::Deferred;
+        }
         if original.deleted || !author.wrote(core, &original) {
-            return;
+            return ReplayOutcome::Applied;
         }
         let MessageKind::Event { responses, .. } = original.kind else {
-            return;
+            return ReplayOutcome::Applied;
         };
-        let MessageKind::Event {
-            name,
-            description,
-            start_time,
-            end_time,
-            location_name,
-            location_address,
-            join_link,
-            canceled,
-            extra_guests_allowed,
-            ..
-        } = kind
-        else {
-            return;
-        };
+        if ts > 0 {
+            let Some(existing_edited_at) =
+                core.checked(core.store.get_message_edited_at(&chat, target))
+            else {
+                return ReplayOutcome::Deferred;
+            };
+            if existing_edited_at.is_some_and(|existing| existing > ts) {
+                return ReplayOutcome::Applied;
+            }
+        }
         let next = MessageKind::Event {
             name,
             description,
@@ -298,11 +392,15 @@ pub fn event_edit(
         };
         let updated =
             core.checked(core.store.update_message_kind(&chat, target, &next)) == Some(true);
+        if updated && ts > 0 {
+            let _ = core.checked(core.store.set_message_edited_at(&chat, target, ts));
+        }
         (chat, updated)
     };
     if updated {
         core.emit_message_and_preview(&chat, target);
     }
+    ReplayOutcome::Applied
 }
 
 pub fn revoke(
@@ -389,11 +487,35 @@ fn revoke_inner(
     ReplayOutcome::Applied
 }
 
-pub fn keep_changed(core: &Core, chat: &ChatId, target: &MessageId, keep: bool) {
-    let chat = core.resolve_merged(chat);
-    let chat = &chat;
-    if core.checked(core.store.set_message_kept(chat, target, keep)) == Some(true) {
-        core.emit_message(chat, target);
+pub fn keep_changed(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    keep: bool,
+    group: bool,
+    author: &Author,
+) {
+    let (chat, changed) = {
+        let _guard = super::core::lock(&core.writes);
+        let chat = core.resolve_merged(chat);
+        let Some(target_msg) = core.get_message(&chat, target) else {
+            return;
+        };
+        if group && !keep {
+            let allowed = author.from_me
+                || author.wrote(core, &target_msg)
+                || core
+                    .get_group(&chat)
+                    .is_some_and(|info| is_group_admin(core, &info, author));
+            if !allowed {
+                return;
+            }
+        }
+        let changed = core.checked(core.store.set_message_kept(&chat, target, keep)) == Some(true);
+        (chat, changed)
+    };
+    if changed {
+        core.emit_message(&chat, target);
         core.wake_expiry();
     }
 }

@@ -712,10 +712,37 @@ pub fn quote(message: &wa::Message) -> Option<(String, Option<String>, String)> 
     let preview = context
         .quoted_message
         .as_option()
-        .and_then(|quoted| kind_of(quoted.get_base_message()))
-        .map(|kind| kind.preview())
+        .map(|quoted| {
+            let view_once = is_view_once_quoted(quoted);
+            let kind = kind_of(quoted.get_base_message());
+            if view_once {
+                match kind {
+                    Some(MessageKind::Image { .. }) => "Photo".to_owned(),
+                    Some(MessageKind::Video { .. }) => "Video".to_owned(),
+                    Some(MessageKind::Audio { .. }) => "Voice message".to_owned(),
+                    _ => "View once message".to_owned(),
+                }
+            } else {
+                kind.map(|kind| kind.preview()).unwrap_or_default()
+            }
+        })
         .unwrap_or_default();
     Some((id, context.participant.clone(), preview))
+}
+fn is_view_once_quoted(message: &wa::Message) -> bool {
+    let base = message.get_base_message();
+    message.is_view_once()
+        || message.view_once_message.is_set()
+        || message.view_once_message_v2.is_set()
+        || message.view_once_message_v2_extension.is_set()
+        || message
+            .ephemeral_message
+            .as_option()
+            .and_then(|wrapper| wrapper.message.as_option())
+            .is_some_and(is_view_once_quoted)
+        || base.image_message.as_option().and_then(|m| m.view_once) == Some(true)
+        || base.video_message.as_option().and_then(|m| m.view_once) == Some(true)
+        || base.audio_message.as_option().and_then(|m| m.view_once) == Some(true)
 }
 pub fn mentioned(message: &wa::Message) -> (Vec<String>, bool) {
     message

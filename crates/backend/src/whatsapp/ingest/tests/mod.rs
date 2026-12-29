@@ -7,6 +7,7 @@ mod messages;
 mod notifications;
 mod ordering;
 mod privacy;
+mod privacy_ronda7;
 mod receipts;
 mod statuses;
 mod wave22;

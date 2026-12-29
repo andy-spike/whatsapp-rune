@@ -34,15 +34,18 @@ pub fn quoted(core: &Core, chat: &ChatId, message: &wa::Message) -> Option<Quote
         (None, Some(original)) => original.sender_name.clone(),
         (None, None) => String::new(),
     };
-    let preview = if preview.is_empty() {
-        original
-            .as_ref()
-            .map(|o| o.kind.preview())
-            .unwrap_or_default()
-    } else {
-        preview
+    let (preview, thumbnail_path) = match &original {
+        Some(o) if o.view_once => (o.preview(), None),
+        Some(o) => {
+            let preview = if preview.is_empty() {
+                o.preview()
+            } else {
+                preview
+            };
+            (preview, o.kind.quote_thumbnail())
+        }
+        None => (preview, None),
     };
-    let thumbnail_path = original.and_then(|o| o.kind.quote_thumbnail());
     Some(QuotedMessage {
         message_id: id,
         sender_name,
@@ -659,11 +662,13 @@ pub(super) fn message_with_mode_at(
             None
         }
         Content::Keep { target, keep } => {
-            keep_changed(core, &chat, &MessageId::new(target), keep);
+            keep_changed(core, &chat, &MessageId::new(target), keep, group, &author);
             None
         }
         Content::EphemeralSetting { duration_secs } => {
-            core.set_chat_ephemeral(&chat, duration_secs);
+            if !group && matches!(duration_secs, 0 | 86_400 | 604_800 | 7_776_000) {
+                core.set_chat_ephemeral(&chat, duration_secs);
+            }
             None
         }
         Content::LiveLocationUpdate {

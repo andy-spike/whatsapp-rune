@@ -371,7 +371,7 @@ fn history_edit_replaces_unavailable_remove_chat_counts_exact_unread_and_own_use
     assert_eq!(store.get_message(&merged_pn, &MessageId::new("MG1")).unwrap().unwrap().kind, MessageKind::Text("edited-via-lid".into()));
     ingest::react(&core, &merged_lid, &MessageId::new("MG1"), &ana_author, "👍".into(), 220, false);
     assert_eq!(store.get_message(&merged_pn, &MessageId::new("MG1")).unwrap().unwrap().reactions.len(), 1);
-    ingest::keep_changed(&core, &merged_lid, &MessageId::new("MG1"), true);
+    ingest::keep_changed(&core, &merged_lid, &MessageId::new("MG1"), true, false, &ana_author);
     assert!(store.get_message(&merged_pn, &MessageId::new("MG1")).unwrap().unwrap().kept);
     let comment_in = InboundMessage::builder()
         .message(Arc::new(wa::Message::text("nice")))

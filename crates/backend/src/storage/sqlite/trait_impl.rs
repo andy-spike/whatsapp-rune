@@ -347,6 +347,9 @@ impl ChatStore for SqliteChatStore {
     fn get_message_edited_at(&self, chat: &ChatId, id: &MessageId) -> Result<Option<i64>> {
         super::messages::get_message_edited_at(self, chat, id)
     }
+    fn set_message_edited_at(&self, chat: &ChatId, id: &MessageId, edited_at: i64) -> Result<bool> {
+        self.update_message_column("edited_at", chat, id, edited_at)
+    }
     fn update_message_kind(
         &self,
         chat: &ChatId,

@@ -329,6 +329,10 @@ pub trait ChatStore: Send + Sync {
         let _ = (chat, id);
         Ok(None)
     }
+    fn set_message_edited_at(&self, chat: &ChatId, id: &MessageId, edited_at: i64) -> Result<bool> {
+        let _ = (chat, id, edited_at);
+        Ok(false)
+    }
     fn update_message_kind(
         &self,
         chat: &ChatId,

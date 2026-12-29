@@ -115,6 +115,11 @@ impl ChatStore for MemStore {
     fn update_body_at(&self, c: &ChatId, id: &MessageId, b: &str, at: i64) -> Result<bool> { self.update_body_at_impl(c, id, b, at) }
     fn restore_message_body(&self, c: &ChatId, id: &MessageId, b: &str, e: bool, at: i64) -> Result<bool> { self.restore_message_body_impl(c, id, b, e, at) }
     fn get_message_edited_at(&self, c: &ChatId, id: &MessageId) -> Result<Option<i64>> { self.get_message_edited_at_impl(c, id) }
+    fn set_message_edited_at(&self, c: &ChatId, id: &MessageId, at: i64) -> Result<bool> {
+        let mut d = self.data();
+        let k = (c.clone(), id.clone());
+        if d.messages.contains_key(&k) { d.edited_at.insert(k, at); Ok(true) } else { Ok(false) }
+    }
     fn set_reaction_at(&self, c: &ChatId, id: &MessageId, r: &Reaction, ts: i64) -> Result<bool> { self.set_reaction_at_impl(c, id, r, ts) }
     fn clear_media_path_returning(&self, p: &Path) -> Result<Vec<(ChatId, MessageId)>> { self.clear_media_path_returning_impl(p) }
     fn list_pending_mutation_targets_for_existing_messages(&self) -> Result<Vec<(ChatId, MessageId)>> { self.list_pending_mutation_targets_for_existing_messages_impl() }

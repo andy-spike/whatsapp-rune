@@ -312,12 +312,14 @@ fn history_conversation_for_sync_at(
             Content::Pin { target, pin, duration_secs } => {
                 apply_pin_event(core, &chat, &MessageId::new(target), pin, duration_secs, ts);
             }
-            Content::Keep { target, keep } => keep_changed(core, &chat, &MessageId::new(target), keep),
+            Content::Keep { target, keep } => keep_changed(core, &chat, &MessageId::new(target), keep, group, &author),
             Content::EphemeralSetting { duration_secs } => {
                 if existing_chat_existed && !is_initial_bootstrap {
                     continue;
                 }
-                core.set_chat_ephemeral(&chat, duration_secs);
+                if !group && matches!(duration_secs, 0 | 86_400 | 604_800 | 7_776_000) {
+                    core.set_chat_ephemeral(&chat, duration_secs);
+                }
             }
             Content::LiveLocationUpdate { target, latitude, longitude } => {
                 live_location_update(core, &chat, &MessageId::new(target), &author, latitude, longitude, ts);

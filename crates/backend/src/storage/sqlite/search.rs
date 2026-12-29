@@ -27,7 +27,8 @@ pub(super) fn search_messages(
          JOIN messages m ON m.row_id = messages_fts.rowid
          LEFT JOIN chats c ON c.id = m.chat_id
          WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2)
-           AND (?2 IS NOT NULL OR COALESCE(c.is_locked, 0) = 0) AND {filter}
+           AND (?2 IS NOT NULL OR COALESCE(c.is_locked, 0) = 0)
+           AND m.view_once = 0 AND {filter}
          ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC
          LIMIT ?3"
     );
@@ -64,7 +65,7 @@ pub(super) fn search_messages_filtered(
                         m.kind_json, m.link_preview_json
                  FROM messages m
                  LEFT JOIN chats c ON c.id = m.chat_id
-                 WHERE m.chat_id = ?1 AND m.deleted = 0 AND {predicate} AND {expiry}
+                 WHERE m.chat_id = ?1 AND m.deleted = 0 AND m.view_once = 0 AND {predicate} AND {expiry}
                  ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC"
             )
         } else {
@@ -73,7 +74,7 @@ pub(super) fn search_messages_filtered(
                         m.kind_json, m.link_preview_json
                  FROM messages m
                  LEFT JOIN chats c ON c.id = m.chat_id
-                 WHERE m.deleted = 0 AND COALESCE(c.is_locked, 0) = 0
+                 WHERE m.deleted = 0 AND m.view_once = 0 AND COALESCE(c.is_locked, 0) = 0
                    AND {predicate} AND {expiry}
                  ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC"
             )
@@ -118,7 +119,7 @@ pub(super) fn search_messages_filtered(
          LEFT JOIN chats c ON c.id = m.chat_id
          WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2)
            AND (?2 IS NOT NULL OR COALESCE(c.is_locked, 0) = 0) AND m.deleted = 0
-           AND {predicate} AND {expiry}
+           AND m.view_once = 0 AND {predicate} AND {expiry}
          ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC"
     );
     let mut stmt = conn.prepare_cached(&sql)?;

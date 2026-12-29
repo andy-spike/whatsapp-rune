@@ -426,7 +426,7 @@ impl ChatStore for MemStore {
     fn set_raw_message(&self, chat: &ChatId, id: &MessageId, raw: &[u8]) -> Result<bool> {
         let key = (chat.clone(), id.clone());
         let mut data = self.data();
-        if !data.messages.contains_key(&key) {
+        if !data.messages.get(&key).is_some_and(|m| !m.deleted && !m.view_once_opened) {
             return Ok(false);
         }
         Self::assign_row_id(&mut data, &key);
@@ -563,14 +563,18 @@ impl ChatStore for MemStore {
         local_path: Option<&Path>,
         _: Option<&Path>,
     ) -> Result<bool> {
-        self.message(chat, id, |m| {
-            if let Some(media) = m.kind.media_mut() {
-                media.status = status.clone();
-                if let Some(path) = local_path {
-                    media.local_path = Some(path.into());
-                }
+        let key = (chat.clone(), id.clone());
+        let mut data = self.data();
+        let Some(m) = data.messages.get_mut(&key).filter(|m| !m.deleted && !m.view_once_opened) else {
+            return Ok(false);
+        };
+        if let Some(media) = m.kind.media_mut() {
+            media.status = status.clone();
+            if let Some(path) = local_path {
+                media.local_path = Some(path.into());
             }
-        })
+        }
+        Ok(true)
     }
     fn set_media_sha256(&self, chat: &ChatId, id: &MessageId, sha256: &[u8]) -> Result<bool> {
         let key = (chat.clone(), id.clone());
@@ -726,6 +730,8 @@ impl ChatStore for MemStore {
     }
     fn get_account_owner(&self) -> Result<Option<AccountOwner>> { Ok(self.data().account_owner.clone()) }
     fn set_account_owner(&self, owner: &AccountOwner) -> Result<()> { self.data().account_owner = Some(owner.clone()); Ok(()) }
+    fn get_wipe_pending(&self) -> Result<bool> { Ok(self.data().wipe_pending) }
+    fn set_wipe_pending(&self, pending: bool) -> Result<()> { self.data().wipe_pending = pending; Ok(()) }
     fn upsert_call_log(&self, record: &CallRecord) -> Result<()> {
         self.data()
             .call_logs
@@ -770,6 +776,7 @@ impl ChatStore for MemStore {
         let mut data = self.data();
         *data = Data {
             settings: data.settings.clone(),
+            wipe_pending: true,
             ..Data::default()
         };
         Ok(())

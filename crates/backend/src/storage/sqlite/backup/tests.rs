@@ -89,7 +89,7 @@ fn a_failed_backup_stops_the_migration_and_leaves_the_database_untouched() {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION - 1);
-    assert!(!with_suffix(&db, PARTIAL_SUFFIX).exists());
+    assert!(existing_with_marker(&db, PARTIAL_SUFFIX).unwrap().is_empty());
 }
 
 #[test]
@@ -99,16 +99,21 @@ fn erasing_account_data_removes_backups_corrupt_and_partial_files() {
     store_at_previous_version(&db);
     let corrupt = with_suffix(&db, ".corrupt-123");
     let backup_partial = with_suffix(&db, PARTIAL_SUFFIX);
+    let unique_partial = unique_partial_path(&db);
     let restore_partial = with_suffix(&db, RESTORE_PARTIAL_SUFFIX);
     fs::write(&corrupt, b"old corrupt").unwrap();
     fs::write(&backup_partial, b"partial backup").unwrap();
+    fs::write(&unique_partial, b"unique partial backup").unwrap();
     fs::write(&restore_partial, b"partial restore").unwrap();
     let store = SqliteChatStore::open(&db).unwrap();
-    assert_eq!(existing(&db).unwrap().len(), 1);
+    assert_eq!(list_backups(&db).len(), 1);
+    assert!(backup_partial.exists());
+    assert!(unique_partial.exists());
     store.clear_account_data().unwrap();
     assert!(existing(&db).unwrap().is_empty());
     assert!(!corrupt.exists());
     assert!(!backup_partial.exists());
+    assert!(!unique_partial.exists());
     assert!(!restore_partial.exists());
 }
 
@@ -477,7 +482,7 @@ fn wipe_gen_mismatch_cancels_in_flight_backup_and_leaves_no_files() {
     .unwrap();
     assert!(res.is_none());
     assert!(existing(&db).unwrap().is_empty());
-    assert!(!with_suffix(&db, PARTIAL_SUFFIX).exists());
+    assert!(existing_with_marker(&db, PARTIAL_SUFFIX).unwrap().is_empty());
 
     store.upsert_chat(&chat("c2", 20)).unwrap();
     std::thread::scope(|scope| {
@@ -496,7 +501,7 @@ fn wipe_gen_mismatch_cancels_in_flight_backup_and_leaves_no_files() {
     });
     store.clear_account_data().unwrap();
     assert!(existing(&db).unwrap().is_empty());
-    assert!(!with_suffix(&db, PARTIAL_SUFFIX).exists());
+    assert!(existing_with_marker(&db, PARTIAL_SUFFIX).unwrap().is_empty());
 }
 
 #[test]
@@ -659,4 +664,43 @@ fn corrupt_database_with_zeroed_user_version_returns_corrupt() {
         SqliteChatStore::open(&db),
         Err(StorageError::Corrupt(_))
     ));
+}
+
+#[test]
+fn unique_partial_paths_are_distinct_and_removed_by_remove_all() {
+    let dir = TempDir::new("unique-partials");
+    let db = dir.db();
+    let first = unique_partial_path(&db);
+    let second = unique_partial_path(&db);
+    assert_ne!(first, second);
+    let prefix = format!("app.db{PARTIAL_SUFFIX}-");
+    assert!(first.file_name().unwrap().to_str().unwrap().starts_with(&prefix));
+    assert!(second.file_name().unwrap().to_str().unwrap().starts_with(&prefix));
+    fs::write(&first, b"p1").unwrap();
+    fs::write(&second, b"p2").unwrap();
+    let legacy = with_suffix(&db, PARTIAL_SUFFIX);
+    fs::write(&legacy, b"legacy").unwrap();
+    remove_all(&db).unwrap();
+    assert!(existing_with_marker(&db, PARTIAL_SUFFIX).unwrap().is_empty());
+}
+
+#[test]
+fn future_dated_backup_does_not_block_routine_backup() {
+    let dir = TempDir::new("future-backup");
+    let db = dir.db();
+    let store = SqliteChatStore::open(&db).unwrap();
+    store.upsert_chat(&chat("c1", 10)).unwrap();
+    let now = 10_000_i64;
+    let future = store
+        .create_backup(DatabaseBackupKind::Manual, now + 86_400)
+        .unwrap()
+        .unwrap();
+    assert_eq!(future.created_at, now + 86_400);
+    let routine = store
+        .create_routine_backup_if_due(now)
+        .unwrap()
+        .unwrap();
+    assert_eq!(routine.kind, DatabaseBackupKind::Automatic);
+    assert_eq!(routine.created_at, now);
+    assert!(store.create_routine_backup_if_due(now + 3_600).unwrap().is_none());
 }

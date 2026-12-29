@@ -695,6 +695,8 @@ impl ChatStore for SqliteChatStore {
     fn set_account_owner(&self, owner: &AccountOwner) -> Result<()> {
         super::store::set_account_owner(self, owner)
     }
+    fn get_wipe_pending(&self) -> Result<bool> { super::pending_queues::get_wipe_pending(self) }
+    fn set_wipe_pending(&self, pending: bool) -> Result<()> { super::pending_queues::set_wipe_pending(self, pending) }
     fn upsert_call_log(&self, record: &CallRecord) -> Result<()> {
         super::calls::upsert_call_log(self, record)
     }

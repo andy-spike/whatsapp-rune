@@ -1,7 +1,7 @@
 use super::SqliteChatStore;
 use std::collections::HashMap;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::chats::write_chat;
 use super::expiry::not_expired_sql;
@@ -29,7 +29,8 @@ pub(super) fn upsert_messages_with_raw(
         }
         if let Some(chat) = messages.first().map(|m| &m.chat_id) {
             let mut stmt = tx.prepare_cached(
-                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+                "UPDATE messages SET raw_proto = ?3
+                 WHERE chat_id = ?1 AND id = ?2 AND deleted = 0 AND view_once_opened = 0",
             )?;
             for (id, bytes) in raw {
                 stmt.execute(params![chat.0, id.0, bytes])?;
@@ -48,8 +49,11 @@ pub(super) fn save_message_with_chat(
     store.with_tx(|tx| {
         write_message(tx, message)?;
         if let Some(raw) = raw {
-            tx.prepare_cached("UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2")?
-                .execute(params![message.chat_id.0, message.id.0, raw])?;
+            tx.prepare_cached(
+                "UPDATE messages SET raw_proto = ?3
+                 WHERE chat_id = ?1 AND id = ?2 AND deleted = 0 AND view_once_opened = 0",
+            )?
+            .execute(params![message.chat_id.0, message.id.0, raw])?;
         }
         write_chat(tx, chat)
     })
@@ -199,6 +203,7 @@ pub(super) fn commit_history_conversation_with_secrets(
     wire_senders: &[(MessageId, String)],
     secrets: &[(MessageId, Vec<u8>)],
 ) -> Result<Vec<MessageId>> {
+    let now = store.query_now();
     store.with_tx(|tx| {
         let mut changed = Vec::new();
         {
@@ -210,7 +215,7 @@ pub(super) fn commit_history_conversation_with_secrets(
                     did_change |= update_message_timestamp_in_tx(tx, chat, &update.id, timestamp)?;
                 }
                 if update.mark_deleted {
-                    did_change |= mark_deleted_in_tx(tx, chat, &update.id)?;
+                    did_change |= scrub_deleted_in_tx(tx, chat, &update.id, now)?;
                 }
                 if update.mark_starred {
                     did_change |= star_stmt.execute(params![&chat.0, &update.id.0])? > 0;
@@ -228,7 +233,8 @@ pub(super) fn commit_history_conversation_with_secrets(
         }
         if !raw.is_empty() {
             let mut stmt = tx.prepare_cached(
-                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+                "UPDATE messages SET raw_proto = ?3
+                 WHERE chat_id = ?1 AND id = ?2 AND deleted = 0 AND view_once_opened = 0",
             )?;
             for (id, bytes) in raw {
                 stmt.execute(params![chat.0, id.0, bytes])?;
@@ -314,7 +320,8 @@ pub(super) fn mark_deleted(store: &SqliteChatStore, chat: &ChatId, id: &MessageI
 }
 
 const SCRUB_SQL: &str = "UPDATE messages
-     SET kind_json = '{\"Text\":\"\"}',
+     SET deleted = 1,
+         kind_json = '{\"Text\":\"\"}',
          raw_proto = NULL,
          reply_json = NULL,
          mentions_json = NULL,
@@ -327,6 +334,45 @@ const SCRUB_SQL: &str = "UPDATE messages
 
 type ScrubRow = (i64, String, Option<String>, Option<String>, Option<String>);
 
+pub(super) fn scrub_deleted_in_tx(
+    tx: &Transaction<'_>,
+    chat: &ChatId,
+    id: &MessageId,
+    now: i64,
+) -> Result<bool> {
+    let row: Option<ScrubRow> = tx
+        .prepare_cached(
+            "SELECT row_id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
+             FROM messages WHERE chat_id = ?1 AND id = ?2",
+        )?
+        .query_row([&chat.0, &id.0], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })
+        .optional()?;
+    let Some((row_id, kind_json, local, thumb, link)) = row else {
+        return Ok(false);
+    };
+    let files = super::pending_files::collect_message_delete_files(
+        &kind_json,
+        local.as_deref(),
+        thumb.as_deref(),
+        link.as_deref(),
+    );
+    tx.prepare_cached(SCRUB_SQL)?.execute([row_id])?;
+    tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
+        .execute([row_id])?;
+    if !files.is_empty() {
+        super::pending_files::queue_unreferenced_files(tx, &files, now)?;
+    }
+    Ok(true)
+}
+
 pub(super) fn scrub_deleted_message(
     store: &SqliteChatStore,
     chat: &ChatId,
@@ -334,37 +380,15 @@ pub(super) fn scrub_deleted_message(
 ) -> Result<bool> {
     let now = store.query_now();
     store.with_tx(|tx| {
-        let row: Option<ScrubRow> = tx
-            .prepare_cached(
-                "SELECT row_id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
-                 FROM messages WHERE chat_id = ?1 AND id = ?2 AND deleted = 1",
-            )?
-            .query_row([&chat.0, &id.0], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            })
-            .optional()?;
-        let Some((row_id, kind_json, local, thumb, link)) = row else {
+        let is_deleted: bool = tx
+            .prepare_cached("SELECT deleted FROM messages WHERE chat_id = ?1 AND id = ?2")?
+            .query_row([&chat.0, &id.0], |row| row.get(0))
+            .optional()?
+            .unwrap_or(false);
+        if !is_deleted {
             return Ok(false);
-        };
-        let files = super::pending_files::collect_message_delete_files(
-            &kind_json,
-            local.as_deref(),
-            thumb.as_deref(),
-            link.as_deref(),
-        );
-        tx.prepare_cached(SCRUB_SQL)?.execute([row_id])?;
-        tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
-            .execute([row_id])?;
-        if !files.is_empty() {
-            super::pending_files::queue_unreferenced_files(tx, &files, now)?;
         }
-        Ok(true)
+        scrub_deleted_in_tx(tx, chat, id, now)
     })
 }
 
@@ -440,16 +464,22 @@ pub(super) fn update_body_at(
     edited_at: i64,
 ) -> Result<bool> {
     store.with_tx(|tx| {
-        let stored: Option<(i64, String, bool, i64)> = tx
+        let stored: Option<(i64, String, bool, bool, i64)> = tx
             .prepare_cached(
-                "SELECT row_id, kind_json, deleted, edited_at
+                "SELECT row_id, kind_json, deleted, view_once, edited_at
                  FROM messages WHERE chat_id = ?1 AND id = ?2",
             )?
             .query_row([&chat.0, &id.0], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
             })
             .optional()?;
-        let Some((row_id, kind_json, deleted, existing_edited_at)) = stored else {
+        let Some((row_id, kind_json, deleted, view_once, existing_edited_at)) = stored else {
             return Ok(false);
         };
         if edited_at > 0 && existing_edited_at > edited_at {
@@ -472,7 +502,7 @@ pub(super) fn update_body_at(
                 params![row_id, to_json(&kind)?],
             )?;
         }
-        reindex(tx, row_id, chat, id, &kind, deleted)?;
+        reindex(tx, row_id, chat, id, &kind, deleted, view_once)?;
         Ok(true)
     })
 }
@@ -486,15 +516,16 @@ pub(super) fn restore_message_body(
     edited_at: i64,
 ) -> Result<bool> {
     store.with_tx(|tx| {
-        let stored: Option<(i64, String, bool)> = tx
+        let stored: Option<(i64, String, bool, bool)> = tx
             .prepare_cached(
-                "SELECT row_id, kind_json, deleted FROM messages WHERE chat_id = ?1 AND id = ?2",
+                "SELECT row_id, kind_json, deleted, view_once
+                 FROM messages WHERE chat_id = ?1 AND id = ?2",
             )?
             .query_row([&chat.0, &id.0], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })
             .optional()?;
-        let Some((row_id, kind_json, deleted)) = stored else {
+        let Some((row_id, kind_json, deleted, view_once)) = stored else {
             return Ok(false);
         };
         let mut kind: MessageKind = serde_json::from_str(&kind_json)?;
@@ -506,7 +537,7 @@ pub(super) fn restore_message_body(
              WHERE row_id = ?1",
             params![row_id, to_json(&kind)?, edited, edited_at],
         )?;
-        reindex(tx, row_id, chat, id, &kind, deleted)?;
+        reindex(tx, row_id, chat, id, &kind, deleted, view_once)?;
         Ok(true)
     })
 }
@@ -530,11 +561,15 @@ pub(super) fn update_message_kind(
     kind: &MessageKind,
 ) -> Result<bool> {
     store.with_tx(|tx| {
-        let stored: Option<(i64, bool)> = tx
-            .prepare_cached("SELECT row_id, deleted FROM messages WHERE chat_id = ?1 AND id = ?2")?
-            .query_row([&chat.0, &id.0], |row| Ok((row.get(0)?, row.get(1)?)))
+        let stored: Option<(i64, bool, bool)> = tx
+            .prepare_cached(
+                "SELECT row_id, deleted, view_once FROM messages WHERE chat_id = ?1 AND id = ?2",
+            )?
+            .query_row([&chat.0, &id.0], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
             .optional()?;
-        let Some((row_id, deleted)) = stored else {
+        let Some((row_id, deleted, view_once)) = stored else {
             return Ok(false);
         };
         let mut kind = kind.clone();
@@ -553,7 +588,7 @@ pub(super) fn update_message_kind(
                 media.status.as_ref().map(to_json).transpose()?,
             ],
         )?;
-        reindex(tx, row_id, chat, id, &kind, deleted)?;
+        reindex(tx, row_id, chat, id, &kind, deleted, view_once)?;
         Ok(true)
     })
 }
@@ -569,3 +604,5 @@ pub(super) fn set_message_timestamp(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_hardening;

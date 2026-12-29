@@ -225,7 +225,8 @@ pub(super) fn get_account_owner(store: &SqliteChatStore) -> Result<Option<Accoun
                 lid: row.get(1)?,
             })
         })
-        .optional()?)
+        .optional()?
+        .filter(|owner| owner.pn.is_some() || owner.lid.is_some()))
 }
 
 pub(super) fn set_account_owner(store: &SqliteChatStore, owner: &AccountOwner) -> Result<()> {
@@ -284,6 +285,7 @@ pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
              DELETE FROM quick_replies;
              DELETE FROM call_logs;
              DELETE FROM account_meta;
+             INSERT INTO account_meta (id, wipe_pending) VALUES (1, 1);
              DROP TRIGGER IF EXISTS messages_fts_delete;
              DROP TABLE IF EXISTS messages_fts;
              CREATE VIRTUAL TABLE messages_fts USING fts5 (
@@ -729,12 +731,21 @@ mod tests {
             if surviving.contains(&table.as_str()) {
                 continue;
             }
+            if table == "account_meta" {
+                assert_eq!(count, 1);
+                continue;
+            }
             assert_eq!(count, 0, "table {table} still has {count} rows after wipe");
         }
         let settings: i64 = conn
             .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
             .unwrap();
         assert_eq!(settings, 1);
+        drop(conn);
+        assert_eq!(db.get_account_owner().unwrap(), None);
+        assert!(db.get_wipe_pending().unwrap());
+        db.set_wipe_pending(false).unwrap();
+        assert!(!db.get_wipe_pending().unwrap());
     }
     #[test]
     fn read_connection_reads_while_write_transaction_is_open() {

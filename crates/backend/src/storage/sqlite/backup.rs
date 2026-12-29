@@ -22,6 +22,12 @@ const MANUAL_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const ROUTINE_INTERVAL_SECS: i64 = 24 * 60 * 60;
 const KEEP_AUTOMATIC: usize = 3;
 const KEEP_MANUAL: usize = 3;
+static PARTIAL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_partial_path(db: &Path) -> PathBuf {
+    let seq = PARTIAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    with_suffix(db, &format!("{PARTIAL_SUFFIX}-{}-{seq}", std::process::id()))
+}
 
 fn with_suffix(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.as_os_str().to_owned();
@@ -128,7 +134,9 @@ pub(super) fn remove_all(db: &Path) -> io::Result<()> {
     existing_with_marker(db, CORRUPT_MARKER)?
         .iter()
         .try_for_each(|path| remove(path))?;
-    remove(&with_suffix(db, PARTIAL_SUFFIX))?;
+    existing_with_marker(db, PARTIAL_SUFFIX)?
+        .iter()
+        .try_for_each(|path| remove(path))?;
     remove(&with_suffix(db, RESTORE_PARTIAL_SUFFIX))
 }
 
@@ -512,7 +520,7 @@ pub fn create_kind(
     kind: DatabaseBackupKind,
     now: i64,
 ) -> Result<DatabaseBackupInfo> {
-    let partial = with_suffix(db, PARTIAL_SUFFIX);
+    let partial = unique_partial_path(db);
     let target = kind_path(db, conn, kind, now)?;
     write_verified(conn, &partial, &target, should_scrub(kind))?;
     if let Err(error) = prune_kind(db, kind, &target) {
@@ -530,7 +538,7 @@ pub(super) fn create_kind_checked(
     wipe_gen: &AtomicU64,
     expected_gen: u64,
 ) -> Result<Option<DatabaseBackupInfo>> {
-    let partial = with_suffix(db, PARTIAL_SUFFIX);
+    let partial = unique_partial_path(db);
     let target = kind_path(db, conn, kind, now)?;
     let copied = write_copy(conn, &partial).and_then(|()| {
         if should_scrub(kind) {
@@ -562,7 +570,8 @@ fn has_recent_backup(db: &Path, now: i64) -> bool {
         matches!(
             info.kind,
             DatabaseBackupKind::Automatic | DatabaseBackupKind::Manual
-        ) && now.saturating_sub(info.created_at) < ROUTINE_INTERVAL_SECS
+        ) && info.created_at <= now
+            && (now - info.created_at) < ROUTINE_INTERVAL_SECS
     })
 }
 
@@ -600,7 +609,7 @@ pub(super) fn create_routine_if_due_checked(
 }
 
 pub(super) fn create(conn: &Connection, db: &Path, version: u32) -> Result<PathBuf> {
-    let partial = with_suffix(db, PARTIAL_SUFFIX);
+    let partial = unique_partial_path(db);
     let target = backup_path(db, version);
     write_verified(conn, &partial, &target, false)?;
     if let Err(error) = prune_kind(db, DatabaseBackupKind::Migration, &target) {

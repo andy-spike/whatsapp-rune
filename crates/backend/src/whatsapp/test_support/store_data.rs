@@ -25,6 +25,7 @@ pub(crate) struct Data {
     pub(crate) next_pending_mutation_seq: i64,
     pub(crate) settings: AppSettings,
     pub(crate) account_owner: Option<AccountOwner>,
+    pub(crate) wipe_pending: bool,
     pub(crate) labels: BTreeMap<String, ChatLabel>,
     pub(crate) chat_labels: HashMap<ChatId, Vec<String>>,
     pub(crate) message_labels: std::collections::BTreeSet<(ChatId, MessageId, String)>,

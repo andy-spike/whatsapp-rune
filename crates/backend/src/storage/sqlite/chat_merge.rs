@@ -21,6 +21,7 @@ pub(super) fn merge_chat_atomic(
     if from == into {
         return Ok(None);
     }
+    let now = store.query_now();
     store.with_tx(|tx| {
         let chat_sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE id = ?1");
         let old_opt = tx
@@ -38,7 +39,7 @@ pub(super) fn merge_chat_atomic(
                 .prepare_cached("SELECT EXISTS(SELECT 1 FROM messages WHERE chat_id = ?1)")?
                 .query_row([&from.0], |row| row.get(0))?;
             let (moved_any, _dup_unread) = if has_orphan_msgs {
-                migrate_messages_and_metadata(tx, from, into)?
+                migrate_messages_and_metadata(tx, from, into, now)?
             } else {
                 (false, 0)
             };
@@ -80,7 +81,7 @@ pub(super) fn merge_chat_atomic(
                 target.favorite = true;
             }
             if has_orphan_msgs {
-                let filter = super::expiry::not_expired_sql("", store.query_now());
+                let filter = super::expiry::not_expired_sql("", now);
                 let latest_sql = format!(
                     "SELECT {MESSAGE_COLUMNS} FROM messages
                      WHERE chat_id = ?1 AND {filter}
@@ -108,7 +109,7 @@ pub(super) fn merge_chat_atomic(
         if let Some(chat) = existing_target.as_mut() {
             chat.label_ids = label_ids_for_chat(tx, &into.0)?;
         }
-        let (moved_any, dup_unread) = migrate_messages_and_metadata(tx, from, into)?;
+        let (moved_any, dup_unread) = migrate_messages_and_metadata(tx, from, into, now)?;
         let outcome = super::chat_merge_aux::merge_aux_tables(tx, from, into, true)?;
         let mut merged = merge_chat_summaries(old, existing_target, into, dup_unread);
         let deferred_into: Option<crate::storage::StoredChatFlags> = tx
@@ -167,6 +168,7 @@ fn migrate_messages_and_metadata(
     tx: &Transaction<'_>,
     from: &ChatId,
     into: &ChatId,
+    now: i64,
 ) -> Result<(bool, u32)> {
     let msgs_sql = format!(
         "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 ORDER BY timestamp, seq, id"
@@ -204,9 +206,12 @@ fn migrate_messages_and_metadata(
                 into,
                 &message,
                 &existing,
-                raw.as_deref(),
-                wire.as_deref(),
-                edited_at,
+                DuplicateSource {
+                    raw: raw.as_deref(),
+                    wire: wire.as_deref(),
+                    edited_at,
+                    now,
+                },
             )?;
             backfill_media_from(tx, from, into, &message.id)?;
             continue;
@@ -222,7 +227,8 @@ fn migrate_messages_and_metadata(
         moved_any = true;
         if let Some(raw) = raw {
             tx.execute(
-                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+                "UPDATE messages SET raw_proto = ?3
+                 WHERE chat_id = ?1 AND id = ?2 AND deleted = 0 AND view_once_opened = 0",
                 params![&into.0, &message.id.0, raw],
             )?;
         }
@@ -309,15 +315,29 @@ fn cleanup_merged_source_messages(tx: &Transaction<'_>, from: &ChatId) -> Result
     Ok(())
 }
 
+pub(super) struct DuplicateSource<'a> {
+    raw: Option<&'a [u8]>,
+    wire: Option<&'a str>,
+    edited_at: i64,
+    now: i64,
+}
+
 pub(super) fn reconcile_duplicate_message(
     tx: &Transaction<'_>,
     into: &ChatId,
     message: &MessageItem,
     existing: &MessageItem,
-    raw: Option<&[u8]>,
-    wire: Option<&str>,
-    source_edited_at: i64,
+    source: DuplicateSource<'_>,
 ) -> Result<()> {
+    let DuplicateSource {
+        raw,
+        wire,
+        edited_at: source_edited_at,
+        now,
+    } = source;
+    let final_deleted = existing.deleted || message.deleted;
+    let final_opened = existing.view_once_opened || message.view_once_opened;
+    let final_view_once = existing.view_once || message.view_once;
     if message.starred && !existing.starred {
         tx.execute(
             "UPDATE messages SET starred = 1 WHERE chat_id = ?1 AND id = ?2",
@@ -360,7 +380,11 @@ pub(super) fn reconcile_duplicate_message(
             params![&into.0, &message.id.0, message.ephemeral_start],
         )?;
     }
-    if existing.link_preview.is_none() && message.link_preview.is_some() {
+    if !final_deleted
+        && !final_opened
+        && existing.link_preview.is_none()
+        && message.link_preview.is_some()
+    {
         tx.execute(
             "UPDATE messages SET link_preview_json = ?3 WHERE chat_id = ?1 AND id = ?2",
             params![
@@ -375,17 +399,12 @@ pub(super) fn reconcile_duplicate_message(
         .query_row([&into.0, &message.id.0], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     let (row_id, existing_edited_at) = meta.map_or((None, 0), |(r, e)| (Some(r), e));
-    if message.deleted && !existing.deleted {
-        tx.execute(
-            "UPDATE messages SET deleted = 1 WHERE chat_id = ?1 AND id = ?2",
-            [&into.0, &message.id.0],
-        )?;
-        if let Some(row_id) = row_id {
-            tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
-        }
+    if final_deleted {
+        super::messages::scrub_deleted_in_tx(tx, into, &message.id, now)?;
+    } else if final_opened {
+        super::message_state::scrub_view_once_in_tx(tx, into, &message.id, now)?;
     } else if existing.kind == MessageKind::Unavailable
         && message.kind != MessageKind::Unavailable
-        && !existing.deleted
     {
         let mut kind = message.kind.clone();
         let media = take_media_columns(&mut kind);
@@ -428,7 +447,8 @@ pub(super) fn reconcile_duplicate_message(
         )?;
         if let Some(raw) = raw {
             tx.execute(
-                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+                "UPDATE messages SET raw_proto = ?3
+                 WHERE chat_id = ?1 AND id = ?2 AND deleted = 0 AND view_once_opened = 0",
                 params![&into.0, &message.id.0, raw],
             )?;
         }
@@ -440,12 +460,17 @@ pub(super) fn reconcile_duplicate_message(
             )?;
         }
         if let Some(row_id) = row_id {
-            reindex(tx, row_id, into, &message.id, &message.kind, message.deleted)?;
+            reindex(
+                tx,
+                row_id,
+                into,
+                &message.id,
+                &message.kind,
+                false,
+                final_view_once,
+            )?;
         }
-    } else if message.edited
-        && !existing.deleted
-        && (!existing.edited || source_edited_at > existing_edited_at)
-    {
+    } else if message.edited && (!existing.edited || source_edited_at > existing_edited_at) {
         tx.execute(
             "UPDATE messages SET kind_json = ?3, edited = 1, edited_at = MAX(edited_at, ?4)
              WHERE chat_id = ?1 AND id = ?2",
@@ -458,12 +483,21 @@ pub(super) fn reconcile_duplicate_message(
         )?;
         if let Some(raw) = raw {
             tx.execute(
-                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+                "UPDATE messages SET raw_proto = ?3
+                 WHERE chat_id = ?1 AND id = ?2 AND deleted = 0 AND view_once_opened = 0",
                 params![&into.0, &message.id.0, raw],
             )?;
         }
         if let Some(row_id) = row_id {
-            reindex(tx, row_id, into, &message.id, &message.kind, false)?;
+            reindex(
+                tx,
+                row_id,
+                into,
+                &message.id,
+                &message.kind,
+                false,
+                final_view_once,
+            )?;
         }
     }
     let next_receipt = existing.receipt.advance(message.receipt);
@@ -499,7 +533,7 @@ pub(super) fn backfill_media_from(
                  (SELECT media_thumbnail_path FROM messages WHERE chat_id = ?1 AND id = ?3)),
              media_sha256 = COALESCE(media_sha256,
                  (SELECT media_sha256 FROM messages WHERE chat_id = ?1 AND id = ?3))
-         WHERE chat_id = ?2 AND id = ?3",
+         WHERE chat_id = ?2 AND id = ?3 AND deleted = 0 AND view_once_opened = 0",
         params![&from.0, &into.0, &id.0],
     )?;
     Ok(())

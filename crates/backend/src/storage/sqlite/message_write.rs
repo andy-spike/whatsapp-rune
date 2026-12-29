@@ -99,29 +99,41 @@ const MERGE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender
          sender_name = excluded.sender_name,
          outgoing = excluded.outgoing,
          kind_json = CASE
-             WHEN messages.deleted = 1 THEN messages.kind_json
+             WHEN messages.deleted = 1 OR messages.view_once_opened = 1 THEN messages.kind_json
              WHEN excluded.kind_json = '\"Unavailable\"' THEN messages.kind_json
              WHEN messages.edited = 1 AND excluded.edited = 0 THEN messages.kind_json
              ELSE excluded.kind_json END,
-         reply_json = COALESCE(excluded.reply_json, messages.reply_json),
+         reply_json = CASE
+             WHEN messages.deleted = 1 OR messages.view_once_opened = 1 THEN messages.reply_json
+             ELSE COALESCE(excluded.reply_json, messages.reply_json) END,
          receipt = excluded.receipt,
          edited = MAX(messages.edited, excluded.edited),
          deleted = MAX(messages.deleted, excluded.deleted),
          starred = MAX(messages.starred, excluded.starred),
-         media_local_path = COALESCE(excluded.media_local_path, media_local_path),
-         media_thumbnail_path = COALESCE(excluded.media_thumbnail_path, media_thumbnail_path),
-         media_status_json = COALESCE(excluded.media_status_json, messages.media_status_json),
+         media_local_path = CASE
+             WHEN messages.deleted = 1 OR messages.view_once_opened = 1 THEN messages.media_local_path
+             ELSE COALESCE(excluded.media_local_path, messages.media_local_path) END,
+         media_thumbnail_path = CASE
+             WHEN messages.deleted = 1 OR messages.view_once_opened = 1 THEN messages.media_thumbnail_path
+             ELSE COALESCE(excluded.media_thumbnail_path, messages.media_thumbnail_path) END,
+         media_status_json = CASE
+             WHEN messages.deleted = 1 OR messages.view_once_opened = 1 THEN messages.media_status_json
+             ELSE COALESCE(excluded.media_status_json, messages.media_status_json) END,
          forwarded = MAX(forwarded, excluded.forwarded),
-         mentions_json = COALESCE(excluded.mentions_json, messages.mentions_json),
+         mentions_json = CASE
+             WHEN messages.deleted = 1 OR messages.view_once_opened = 1 THEN messages.mentions_json
+             ELSE COALESCE(excluded.mentions_json, messages.mentions_json) END,
          view_once = MAX(messages.view_once, excluded.view_once),
          view_once_opened = MAX(messages.view_once_opened, excluded.view_once_opened),
          kept = MAX(messages.kept, excluded.kept),
          ephemeral_expiration = MAX(messages.ephemeral_expiration, excluded.ephemeral_expiration),
-         link_preview_json = COALESCE(excluded.link_preview_json, messages.link_preview_json),
+         link_preview_json = CASE
+             WHEN messages.deleted = 1 OR messages.view_once_opened = 1 THEN messages.link_preview_json
+             ELSE COALESCE(excluded.link_preview_json, messages.link_preview_json) END,
          ephemeral_start = CASE
              WHEN excluded.ephemeral_start > 0 THEN excluded.ephemeral_start
              ELSE messages.ephemeral_start END
-     RETURNING row_id, kind_json, deleted";
+     RETURNING row_id, kind_json, deleted, view_once";
 
 const REPLACE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name,
          outgoing, kind_json, reply_json, receipt, edited, deleted, starred, media_local_path,
@@ -150,7 +162,7 @@ const REPLACE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, send
          ephemeral_expiration = excluded.ephemeral_expiration,
          link_preview_json = excluded.link_preview_json,
          ephemeral_start = excluded.ephemeral_start
-     RETURNING row_id, kind_json, deleted";
+     RETURNING row_id, kind_json, deleted, view_once";
 
 pub(super) fn write_message(conn: &Connection, message: &MessageItem) -> Result<()> {
     write_message_as(conn, message, WriteMode::Merge)
@@ -174,7 +186,7 @@ pub(super) fn write_message_as(
     };
 
     let kind_json = to_json(&kind)?;
-    let (row_id, stored_kind, stored_deleted): (i64, String, bool) =
+    let (row_id, stored_kind, stored_deleted, stored_view_once): (i64, String, bool, bool) =
         conn.prepare_cached(sql)?.query_row(
             params![
                 message.chat_id.0,
@@ -204,7 +216,7 @@ pub(super) fn write_message_as(
                 message.ephemeral_start,
                 seq,
             ],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
 
     if mode == WriteMode::Replace {
@@ -233,6 +245,7 @@ pub(super) fn write_message_as(
             &message.id,
             &kind,
             stored_deleted,
+            stored_view_once,
         )
     } else {
         let indexed_kind: MessageKind = serde_json::from_str(&stored_kind)?;
@@ -243,6 +256,7 @@ pub(super) fn write_message_as(
             &message.id,
             &indexed_kind,
             stored_deleted,
+            stored_view_once,
         )
     }
 }
@@ -294,10 +308,11 @@ pub(super) fn reindex(
     id: &MessageId,
     kind: &MessageKind,
     deleted: bool,
+    view_once: bool,
 ) -> Result<()> {
     conn.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
         .execute([row_id])?;
-    if let Some(text) = kind.searchable_text().filter(|_| !deleted) {
+    if let Some(text) = kind.searchable_text().filter(|_| !deleted && !view_once) {
         conn.prepare_cached(
             "INSERT INTO messages_fts (rowid, chat_id, message_id, body) VALUES (?1, ?2, ?3, ?4)",
         )?

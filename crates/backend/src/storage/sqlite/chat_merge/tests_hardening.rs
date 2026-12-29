@@ -249,3 +249,114 @@ fn merge_migrates_orphaned_lid_messages_remaps_dm_sender_and_detects_call_peer()
     assert_eq!(left_fts, 0);
     assert!(store.get_message(&lid, &m("orph1")).unwrap().is_none());
 }
+
+#[test]
+fn merge_never_resurrects_scrubbed_rows_and_scrubs_when_propagating_erasure() {
+    let store = store();
+    let lid = ChatId::new("701@lid");
+    let pn = ChatId::new("15550000701@s.whatsapp.net");
+    store.upsert_chat(&chat(&lid.0, 50)).unwrap();
+    store.upsert_chat(&chat(&pn.0, 50)).unwrap();
+
+    let mut del_target = image("d-target", "old target");
+    del_target.chat_id = pn.clone();
+    del_target.kind.media_mut().unwrap().local_path = Some("/m/dt.jpg".into());
+    del_target.kind.media_mut().unwrap().status = MediaStatus::Ready;
+    let mut del_source = image("d-target", "source full");
+    del_source.chat_id = lid.clone();
+    del_source.kind.media_mut().unwrap().local_path = Some("/m/ds.jpg".into());
+    del_source.kind.media_mut().unwrap().thumbnail_path = Some("/m/ds.thumb.jpg".into());
+    del_source.kind.media_mut().unwrap().status = MediaStatus::Ready;
+    del_source.link_preview = Some(LinkPreview {
+        url: "https://example.com/del".into(),
+        title: Some("Del".into()),
+        description: None,
+        canonical_url: None,
+        thumbnail_path: None,
+    });
+    store.upsert_messages(&[del_target, del_source]).unwrap();
+    store.set_raw_message(&lid, &m("d-target"), b"ds-raw").unwrap();
+    store.set_media_sha256(&lid, &m("d-target"), &[0x11; 32]).unwrap();
+    assert!(store.mark_deleted(&pn, &m("d-target")).unwrap());
+    assert!(store.scrub_deleted_message(&pn, &m("d-target")).unwrap());
+
+    let mut vo_target = image("v-target", "vo target");
+    vo_target.chat_id = pn.clone();
+    vo_target.view_once = true;
+    vo_target.kind.media_mut().unwrap().local_path = Some("/m/vt.jpg".into());
+    vo_target.kind.media_mut().unwrap().status = MediaStatus::Ready;
+    let mut vo_source = image("v-target", "vo source");
+    vo_source.chat_id = lid.clone();
+    vo_source.view_once = true;
+    vo_source.kind.media_mut().unwrap().local_path = Some("/m/vs.jpg".into());
+    vo_source.kind.media_mut().unwrap().thumbnail_path = Some("/m/vs.thumb.jpg".into());
+    vo_source.kind.media_mut().unwrap().status = MediaStatus::Ready;
+    vo_source.link_preview = Some(LinkPreview {
+        url: "https://example.com/vo".into(),
+        title: Some("VO".into()),
+        description: None,
+        canonical_url: None,
+        thumbnail_path: None,
+    });
+    store.upsert_messages(&[vo_target, vo_source]).unwrap();
+    store.set_raw_message(&lid, &m("v-target"), b"vs-raw").unwrap();
+    assert!(store.mark_view_once_opened(&pn, &m("v-target")).unwrap());
+
+    let mut prop_del_target = image("pd", "should be scrubbed");
+    prop_del_target.chat_id = pn.clone();
+    prop_del_target.kind.media_mut().unwrap().local_path = Some("/m/pd.jpg".into());
+    prop_del_target.kind.media_mut().unwrap().status = MediaStatus::Ready;
+    let mut prop_del_source = text("pd", 50, "");
+    prop_del_source.chat_id = lid.clone();
+    prop_del_source.deleted = true;
+    store.upsert_messages(&[prop_del_target, prop_del_source]).unwrap();
+    store.set_raw_message(&pn, &m("pd"), b"pd-raw").unwrap();
+
+    let mut prop_vo_target = image("pv", "vo caption to scrub");
+    prop_vo_target.chat_id = pn.clone();
+    prop_vo_target.view_once = true;
+    prop_vo_target.kind.media_mut().unwrap().local_path = Some("/m/pv.jpg".into());
+    prop_vo_target.kind.media_mut().unwrap().status = MediaStatus::Ready;
+    let mut prop_vo_source = image("pv", "");
+    prop_vo_source.chat_id = lid.clone();
+    prop_vo_source.view_once = true;
+    prop_vo_source.view_once_opened = true;
+    store.upsert_messages(&[prop_vo_target, prop_vo_source]).unwrap();
+    store.set_raw_message(&pn, &m("pv"), b"pv-raw").unwrap();
+
+    store.merge_chat_atomic(&lid, &pn).unwrap().unwrap();
+
+    let dt = store.get_message(&pn, &m("d-target")).unwrap().unwrap();
+    assert!(dt.deleted);
+    assert_eq!(dt.kind, MessageKind::Text(String::new()));
+    assert!(dt.link_preview.is_none());
+    assert!(store.get_raw_message(&pn, &m("d-target")).unwrap().is_none());
+
+    let vt = store.get_message(&pn, &m("v-target")).unwrap().unwrap();
+    assert!(vt.view_once_opened);
+    let MessageKind::Image { caption, media } = vt.kind else {
+        panic!("expected image");
+    };
+    assert!(caption.is_none());
+    assert!(media.local_path.is_none());
+    assert!(media.thumbnail_path.is_none());
+    assert_eq!(media.status, MediaStatus::DeletedPermanently);
+    assert!(vt.link_preview.is_none());
+    assert!(store.get_raw_message(&pn, &m("v-target")).unwrap().is_none());
+
+    let pd = store.get_message(&pn, &m("pd")).unwrap().unwrap();
+    assert!(pd.deleted);
+    assert_eq!(pd.kind, MessageKind::Text(String::new()));
+    assert!(store.get_raw_message(&pn, &m("pd")).unwrap().is_none());
+    assert!(hits(&store, "scrubbed").is_empty());
+
+    let pv = store.get_message(&pn, &m("pv")).unwrap().unwrap();
+    assert!(pv.view_once_opened);
+    let MessageKind::Image { caption, media } = pv.kind else {
+        panic!("expected image");
+    };
+    assert!(caption.is_none());
+    assert!(media.local_path.is_none());
+    assert_eq!(media.status, MediaStatus::DeletedPermanently);
+    assert!(store.get_raw_message(&pn, &m("pv")).unwrap().is_none());
+}

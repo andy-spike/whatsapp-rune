@@ -8,6 +8,7 @@ use super::app_lock::{
     app_lock_record_failure, hash_app_lock_password, verify_app_lock_password,
 };
 
+pub const CHAT_LOCK_MIN_PASSCODE_LEN: usize = 4;
 pub const CHAT_LOCK_LOCKOUT_THRESHOLD: u32 = APP_LOCK_LOCKOUT_THRESHOLD;
 pub const CHAT_LOCK_BASE_BACKOFF_SECS: i64 = APP_LOCK_BASE_BACKOFF_SECS;
 pub const CHAT_LOCK_MAX_BACKOFF_SECS: i64 = APP_LOCK_MAX_BACKOFF_SECS;
@@ -58,12 +59,29 @@ pub fn make_chat_lock_passcode_checked(
     Ok((hash, String::new()))
 }
 
+pub fn validate_new_chat_lock_passcode(
+    passcode: &str,
+    confirm: &str,
+) -> Result<(), AppLockPasswordError> {
+    if passcode.chars().count() < CHAT_LOCK_MIN_PASSCODE_LEN {
+        return Err(AppLockPasswordError::TooShort);
+    }
+    if passcode != confirm {
+        return Err(AppLockPasswordError::Mismatch);
+    }
+    Ok(())
+}
+
+pub fn chat_lock_passcode_error_message(error: AppLockPasswordError) -> &'static str {
+    match error {
+        AppLockPasswordError::TooShort => "Use at least 4 characters",
+        AppLockPasswordError::Mismatch => "Passcodes do not match",
+        AppLockPasswordError::HashFailed => "Couldn't save the passcode. Try again.",
+    }
+}
+
 pub fn make_chat_lock_passcode(passcode: &str) -> (String, String) {
-    make_chat_lock_passcode_checked(passcode).unwrap_or_else(|_| {
-        let salt = new_chat_lock_salt();
-        let hash = hash_chat_lock_passcode(passcode, &salt);
-        (hash, salt)
-    })
+    make_chat_lock_passcode_checked(passcode).expect("argon2id hashing failed")
 }
 
 pub fn verify_chat_lock_passcode(passcode: &str, hash: &str, salt: &str) -> bool {

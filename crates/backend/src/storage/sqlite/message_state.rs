@@ -1,5 +1,5 @@
 use super::SqliteChatStore;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::media::message_in_gallery;
 use super::expiry::not_expired_sql;
@@ -91,8 +91,21 @@ pub(super) fn set_message_kept(
 
 type ViewOnceRow = (i64, String, Option<String>, Option<String>, Option<String>);
 
+pub(super) fn strip_view_once_caption(kind_json: &str) -> Option<String> {
+    let mut kind: crate::domain::MessageKind = serde_json::from_str(kind_json).ok()?;
+    let changed = match &mut kind {
+        crate::domain::MessageKind::Image { caption, .. }
+        | crate::domain::MessageKind::Video { caption, .. }
+        | crate::domain::MessageKind::Document { caption, .. }
+        | crate::domain::MessageKind::GroupInvite { caption, .. } => caption.take().is_some(),
+        _ => false,
+    };
+    changed.then(|| serde_json::to_string(&kind).ok()).flatten()
+}
+
 const SCRUB_VIEW_ONCE_SQL: &str = "UPDATE messages
      SET view_once_opened = 1,
+         kind_json = COALESCE(?2, kind_json),
          raw_proto = NULL,
          media_local_path = NULL,
          media_thumbnail_path = NULL,
@@ -101,43 +114,48 @@ const SCRUB_VIEW_ONCE_SQL: &str = "UPDATE messages
          link_preview_json = NULL
      WHERE row_id = ?1";
 
+pub(super) fn scrub_view_once_in_tx(
+    tx: &Transaction<'_>,
+    chat: &ChatId,
+    id: &MessageId,
+    now: i64,
+) -> Result<bool> {
+    let row: Option<ViewOnceRow> = tx
+        .prepare_cached(
+            "SELECT row_id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
+             FROM messages WHERE chat_id = ?1 AND id = ?2",
+        )?
+        .query_row([&chat.0, &id.0], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+        })
+        .optional()?;
+    let Some((row_id, kind_json, local, thumb, link)) = row else {
+        return Ok(false);
+    };
+    let files = super::pending_files::collect_message_delete_files(
+        &kind_json,
+        local.as_deref(),
+        thumb.as_deref(),
+        link.as_deref(),
+    );
+    let stripped = strip_view_once_caption(&kind_json);
+    tx.prepare_cached(SCRUB_VIEW_ONCE_SQL)?
+        .execute(params![row_id, stripped])?;
+    tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
+        .execute([row_id])?;
+    if !files.is_empty() {
+        super::pending_files::queue_unreferenced_files(tx, &files, now)?;
+    }
+    Ok(true)
+}
+
 pub(super) fn mark_view_once_opened(
     store: &SqliteChatStore,
     chat: &ChatId,
     id: &MessageId,
 ) -> Result<bool> {
     let now = store.query_now();
-    store.with_tx(|tx| {
-        let row: Option<ViewOnceRow> = tx
-            .prepare_cached(
-                "SELECT row_id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
-                 FROM messages WHERE chat_id = ?1 AND id = ?2",
-            )?
-            .query_row([&chat.0, &id.0], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            })
-            .optional()?;
-        let Some((row_id, kind_json, local, thumb, link)) = row else {
-            return Ok(false);
-        };
-        let files = super::pending_files::collect_message_delete_files(
-            &kind_json,
-            local.as_deref(),
-            thumb.as_deref(),
-            link.as_deref(),
-        );
-        tx.prepare_cached(SCRUB_VIEW_ONCE_SQL)?.execute([row_id])?;
-        if !files.is_empty() {
-            super::pending_files::queue_unreferenced_files(tx, &files, now)?;
-        }
-        Ok(true)
-    })
+    store.with_tx(|tx| scrub_view_once_in_tx(tx, chat, id, now))
 }
 
 pub(super) fn scrub_opened_view_once_messages(store: &SqliteChatStore) -> Result<usize> {
@@ -153,16 +171,15 @@ pub(super) fn scrub_opened_view_once_messages(store: &SqliteChatStore) -> Result
                      OR media_thumbnail_path IS NOT NULL
                      OR media_sha256 IS NOT NULL
                      OR link_preview_json IS NOT NULL
+                     OR json_extract(kind_json, '$.Image.caption') IS NOT NULL
+                     OR json_extract(kind_json, '$.Video.caption') IS NOT NULL
+                     OR json_extract(kind_json, '$.Document.caption') IS NOT NULL
+                     OR json_extract(kind_json, '$.GroupInvite.caption') IS NOT NULL
+                     OR EXISTS(SELECT 1 FROM messages_fts WHERE rowid = messages.row_id)
                  )",
             )?;
             let mapped = stmt.query_map([], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
             })?;
             mapped.collect::<rusqlite::Result<_>>()?
         };
@@ -171,6 +188,7 @@ pub(super) fn scrub_opened_view_once_messages(store: &SqliteChatStore) -> Result
         }
         let mut files = Vec::new();
         let mut scrub = tx.prepare_cached(SCRUB_VIEW_ONCE_SQL)?;
+        let mut del_fts = tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?;
         for (row_id, kind_json, local, thumb, link) in &rows {
             files.extend(super::pending_files::collect_message_delete_files(
                 kind_json,
@@ -178,9 +196,12 @@ pub(super) fn scrub_opened_view_once_messages(store: &SqliteChatStore) -> Result
                 thumb.as_deref(),
                 link.as_deref(),
             ));
-            scrub.execute([row_id])?;
+            let stripped = strip_view_once_caption(kind_json);
+            scrub.execute(params![row_id, stripped])?;
+            del_fts.execute([row_id])?;
         }
         drop(scrub);
+        drop(del_fts);
         if !files.is_empty() {
             super::pending_files::queue_unreferenced_files(tx, &files, now)?;
         }
@@ -194,7 +215,14 @@ pub(super) fn set_raw_message(
     id: &MessageId,
     raw: &[u8],
 ) -> Result<bool> {
-    store.update_message_column("raw_proto", chat, id, raw)
+    let changed = store
+        .conn()
+        .prepare_cached(
+            "UPDATE messages SET raw_proto = ?3
+             WHERE chat_id = ?1 AND id = ?2 AND deleted = 0 AND view_once_opened = 0",
+        )?
+        .execute(params![chat.0, id.0, raw])?;
+    Ok(changed > 0)
 }
 
 pub(super) fn get_raw_message(

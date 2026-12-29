@@ -320,7 +320,7 @@ impl MemStore {
         let mut list: Vec<MessageItem> = data
             .messages
             .values()
-            .filter(|m| !m.deleted)
+            .filter(|m| !m.deleted && !m.view_once)
             .filter(|m| match chat {
                 Some(c) => &m.chat_id == c,
                 None => data.chats.get(&m.chat_id).is_none_or(|c| !c.locked),
@@ -635,6 +635,15 @@ impl MemStore {
         };
         msg.view_once_opened = true;
         msg.link_preview = None;
+        match &mut msg.kind {
+            MessageKind::Image { caption, .. }
+            | MessageKind::Video { caption, .. }
+            | MessageKind::Document { caption, .. }
+            | MessageKind::GroupInvite { caption, .. } => {
+                *caption = None;
+            }
+            _ => {}
+        }
         if let Some(media) = msg.kind.media_mut() {
             media.local_path = None;
             media.thumbnail_path = None;
@@ -657,15 +666,32 @@ impl MemStore {
             if !(msg.view_once && msg.view_once_opened) {
                 continue;
             }
+            let caption_dirty = match &msg.kind {
+                MessageKind::Image { caption, .. }
+                | MessageKind::Video { caption, .. }
+                | MessageKind::Document { caption, .. }
+                | MessageKind::GroupInvite { caption, .. } => caption.is_some(),
+                _ => false,
+            };
             let media_dirty = msg.kind.media().is_some_and(|media| {
                 media.local_path.is_some() || media.thumbnail_path.is_some()
             });
             let dirty = media_dirty
+                || caption_dirty
                 || msg.link_preview.is_some()
                 || raw.contains_key(key)
                 || media_sha256.contains_key(key);
             if dirty {
                 msg.link_preview = None;
+                match &mut msg.kind {
+                    MessageKind::Image { caption, .. }
+                    | MessageKind::Video { caption, .. }
+                    | MessageKind::Document { caption, .. }
+                    | MessageKind::GroupInvite { caption, .. } => {
+                        *caption = None;
+                    }
+                    _ => {}
+                }
                 if let Some(media) = msg.kind.media_mut() {
                     media.local_path = None;
                     media.thumbnail_path = None;

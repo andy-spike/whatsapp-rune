@@ -46,7 +46,7 @@ fn migrate_v42_to_v43_adds_indexes_range_columns_and_fts_secure_delete() {
         let version: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 43);
+        assert_eq!(version, SCHEMA_VERSION);
         for index in [
             "message_receipts_user",
             "message_reactions_sender",

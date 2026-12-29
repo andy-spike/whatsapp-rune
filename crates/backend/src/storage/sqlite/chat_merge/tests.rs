@@ -623,7 +623,7 @@ fn merge_replaces_unavailable_placeholder_with_real_message_and_indexes_fts() {
 
     let stayed_deleted = store.get_message(&pn, &m("u3")).unwrap().unwrap();
     assert!(stayed_deleted.deleted);
-    assert_eq!(stayed_deleted.kind, MessageKind::Unavailable);
+    assert_eq!(stayed_deleted.kind, MessageKind::Text(String::new()));
     assert!(
         store
             .search_messages("resurrect", Some(&pn), 10)

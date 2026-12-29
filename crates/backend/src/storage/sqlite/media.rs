@@ -19,7 +19,7 @@ pub(super) fn update_media(
         "UPDATE messages SET media_status_json = ?3,
              media_local_path = COALESCE(?4, media_local_path),
              media_thumbnail_path = COALESCE(?5, media_thumbnail_path)
-         WHERE chat_id = ?1 AND id = ?2",
+         WHERE chat_id = ?1 AND id = ?2 AND deleted = 0 AND view_once_opened = 0",
         params![
             chat.0,
             id.0,

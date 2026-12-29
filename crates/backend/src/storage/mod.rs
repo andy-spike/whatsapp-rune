@@ -676,6 +676,13 @@ pub trait ChatStore: Send + Sync {
         let _ = owner;
         Ok(())
     }
+    fn get_wipe_pending(&self) -> Result<bool> {
+        Ok(false)
+    }
+    fn set_wipe_pending(&self, pending: bool) -> Result<()> {
+        let _ = pending;
+        Ok(())
+    }
 
     fn upsert_call_log(&self, record: &CallRecord) -> Result<()>;
     fn list_call_logs(&self, limit: usize) -> Result<Vec<CallRecord>>;

@@ -29,6 +29,19 @@ pub(super) fn set_app_state_needs_resync(store: &SqliteChatStore, needs: bool) -
     Ok(())
 }
 
+pub(super) fn get_wipe_pending(store: &SqliteChatStore) -> Result<bool> {
+    Ok(store.read_conn().query_row("SELECT wipe_pending FROM account_meta WHERE id = 1", [], |row| row.get::<_, bool>(0)).optional()?.unwrap_or(false))
+}
+
+pub(super) fn set_wipe_pending(store: &SqliteChatStore, pending: bool) -> Result<()> {
+    store.conn().execute(
+        "INSERT INTO account_meta (id, wipe_pending) VALUES (1, ?1)
+         ON CONFLICT (id) DO UPDATE SET wipe_pending = excluded.wipe_pending",
+        params![pending],
+    )?;
+    Ok(())
+}
+
 pub(super) fn set_contact_disappearing_default(
     store: &SqliteChatStore,
     user: &UserId,

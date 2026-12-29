@@ -273,6 +273,10 @@ pub struct AppSettings {
     pub chat_lock_passcode_hash: Option<String>,
     #[serde(default)]
     pub chat_lock_passcode_salt: Option<String>,
+    #[serde(default)]
+    pub chat_lock_failed_attempts: u32,
+    #[serde(default)]
+    pub chat_lock_lockout_until: i64,
     #[serde(default = "default_true")]
     pub notification_messages: bool,
     #[serde(default = "default_true")]
@@ -330,6 +334,8 @@ impl Default for AppSettings {
             keep_chats_archived: true,
             chat_lock_passcode_hash: None,
             chat_lock_passcode_salt: None,
+            chat_lock_failed_attempts: 0,
+            chat_lock_lockout_until: 0,
             notification_messages: true,
             notification_reactions: true,
             notification_calls: true,

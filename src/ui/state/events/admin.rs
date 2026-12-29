@@ -136,6 +136,7 @@ pub fn handle_composer_event(state: &mut AppUiState, event: BackendEvent) -> Com
             label_id,
             messages,
         } => {
+            let messages = state.filter_labeled_messages(messages);
             let list_changed = state.label_messages_step(LabelMessagesEvent::Loaded {
                 label_id: label_id.clone(),
                 messages: messages.clone(),

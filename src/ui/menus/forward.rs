@@ -21,10 +21,23 @@ pub fn open_forward_dialog_sources(
     s: &mut AppUiState,
     sources: Vec<(ChatId, Vec<MessageId>)>,
 ) {
+    let filtered: Vec<(ChatId, Vec<MessageId>)> = sources
+        .into_iter()
+        .filter_map(|(chat, ids)| {
+            let ids: Vec<MessageId> = ids
+                .into_iter()
+                .filter(|id| s.message(&chat, id).is_none_or(|m| !m.view_once && !m.deleted))
+                .collect();
+            (!ids.is_empty()).then_some((chat, ids))
+        })
+        .collect();
+    if filtered.is_empty() {
+        return;
+    }
     let mut query = TextEdit::default();
     query.focused = true;
     s.dialogs.forward_dialog.open(ForwardDialogState {
-        sources,
+        sources: filtered,
         query,
         selected: Default::default(),
     });

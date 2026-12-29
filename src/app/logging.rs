@@ -20,6 +20,7 @@ fn open_log_file() -> io::Result<RedactedLog> {
 }
 
 fn record_crashes() {
+    #[cfg(debug_assertions)]
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
@@ -31,7 +32,15 @@ fn record_crashes() {
             thread = thread.name().unwrap_or("unnamed"),
             "the app crashed"
         );
+        #[cfg(debug_assertions)]
         previous(info);
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = io::Write::write_all(
+                &mut io::stderr(),
+                b"whatsapp-rune crashed; see log file for details\n",
+            );
+        }
     }));
 }
 

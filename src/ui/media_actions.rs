@@ -61,7 +61,10 @@ fn clear_selection(s: &mut AppUiState) {
 }
 
 fn forward_selected(s: &mut AppUiState) {
-    let messages = selected_messages(s);
+    let messages: Vec<MessageItem> = selected_messages(s)
+        .into_iter()
+        .filter(|message| !message.view_once && !message.deleted)
+        .collect();
     if messages.is_empty() {
         return;
     }
@@ -324,13 +327,16 @@ pub fn selection_checkbox(
 }
 
 pub fn selection_toolbar(s: &AppUiState, t: &WhatsAppTheme) -> Option<El> {
-    let count = selected_messages(s).len();
+    let selected = selected_messages(s);
+    let count = selected.len();
     if count == 0 {
         return None;
     }
+    let can_forward = selected.iter().any(|m| !m.view_once && !m.deleted);
     let forward = el().key("media-selection-forward").child(
         Button::new("Forward")
             .variant(ButtonVariant::Ghost)
+            .disabled(!can_forward)
             .on_press(forward_selected)
             .build(&t.kit),
     );

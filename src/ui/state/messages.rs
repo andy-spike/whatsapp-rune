@@ -398,7 +398,16 @@ impl AppUiState {
         self.note_response_message(&msg);
         let restore_needed = msg.reply_to.is_some()
             || matches!(msg.kind, MessageKind::Interactive { .. });
-        let starred_changed = self.starred_step(StarredEvent::MessageUpserted(msg.clone()));
+        let chat_locked = self.chat_by_id(&chat_id).is_some_and(|c| c.locked);
+        let locked_accessible = self.locked_chats_accessible();
+        let starred_changed = self.starred_step(StarredEvent::MessageUpserted {
+            message: msg.clone(),
+            chat_locked,
+            locked_accessible,
+        });
+        if chat_locked && !locked_accessible {
+            return starred_changed;
+        }
         let in_around = self.chat.viewing_around.contains(&chat_id);
         let history_loaded = self.chat.history_loaded.contains(&chat_id);
         let entry = self.chat.messages.entry(chat_id.clone()).or_default();

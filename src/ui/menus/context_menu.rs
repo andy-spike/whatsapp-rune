@@ -328,13 +328,15 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
     }
 
     if let Some(m) = msg.filter(|m| !m.deleted) {
-        let (c, i) = (chat.clone(), id.clone());
-        items.push(Some(
-            menu_action("Forward", "ctx-forward", move |s| {
-                open_forward_dialog(s, c.clone(), vec![i.clone()]);
-            })
-            .icon(&FORWARD_ICON),
-        ));
+        if !m.view_once {
+            let (c, i) = (chat.clone(), id.clone());
+            items.push(Some(
+                menu_action("Forward", "ctx-forward", move |s| {
+                    open_forward_dialog(s, c.clone(), vec![i.clone()]);
+                })
+                .icon(&FORWARD_ICON),
+            ));
+        }
 
         let starred = m.starred;
         let (c, i) = (chat.clone(), id.clone());

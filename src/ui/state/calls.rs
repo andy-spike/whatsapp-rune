@@ -720,7 +720,7 @@ impl AppUiState {
             self.chat_list.filter,
             ChatFilter::Archived | ChatFilter::Locked
         ) {
-            let _ = self.labels.lock_access.step(LockAccessEvent::Lock);
+            self.lock_chat_access();
             self.chat_list.filter = ChatFilter::All;
             self.dispatch(UiCommand::LoadChats {
                 filter: ChatFilter::All,

@@ -475,9 +475,18 @@ impl AppUiState {
     }
 
     pub fn mark_active_chat_read(&mut self) -> bool {
+        if self.is_app_lock_locked() {
+            return false;
+        }
         let Some(chat_id) = self.chat.active_chat.id_cloned() else {
             return false;
         };
+        if self
+            .chat_by_id(&chat_id)
+            .is_some_and(|c| c.locked && !self.locked_chats_accessible())
+        {
+            return false;
+        }
         if !self.chat.timeline.is_at_bottom()
             || self.chat.viewing_around.contains(&chat_id)
             || self.chat_list.manually_marked_unread.contains(&chat_id)
@@ -497,6 +506,20 @@ impl AppUiState {
     }
 
     pub fn select_chat(&mut self, chat_id: ChatId) {
+        if self
+            .chat_list
+            .chats
+            .iter()
+            .any(|c| c.id == chat_id && c.locked)
+            && !self.locked_chats_accessible()
+        {
+            if self.media_view.is_open() {
+                self.close_global_media();
+            }
+            self.chat_list.nav_section = NavSection::Chats;
+            self.set_chat_filter(ChatFilter::Locked);
+            return;
+        }
         self.chat_list.manually_marked_unread.remove(&chat_id);
         if self.chat.active_chat.id() == Some(&chat_id) {
             self.mark_active_chat_read();

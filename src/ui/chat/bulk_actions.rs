@@ -12,11 +12,16 @@ pub(super) fn bulk_action_bar(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatI
     let should_star = s.selected_should_star(chat_id);
     let can_delete_everyone = s.selected_can_delete_for_everyone(chat_id);
     let forward_chat = chat_id.clone();
-    let forward_ids = ids.clone();
+    let forward_ids: Vec<_> = ids
+        .iter()
+        .filter(|id| s.message(chat_id, id).is_some_and(|m| !m.view_once && !m.deleted))
+        .cloned()
+        .collect();
+    let forward_disabled = forward_ids.is_empty();
     let forward = el().key("bulk-forward").child(
         Button::new("Forward")
             .variant(ButtonVariant::Ghost)
-            .disabled(count == 0)
+            .disabled(forward_disabled)
             .on_press(move |s: &mut AppUiState| {
                 if forward_ids.is_empty() {
                     return;

@@ -84,6 +84,9 @@ pub fn chat_pane_view(
     let Some(chat_id) = s.chat.active_chat.id_cloned() else {
         return empty_state(s, t);
     };
+    if s.active_chat_summary().is_some_and(|c| c.locked) && !s.locked_chats_accessible() {
+        return empty_state(s, t);
+    }
     let scale = cx.env().scale;
     let (win_w, _) = cx.window_size();
     let drawer_take =

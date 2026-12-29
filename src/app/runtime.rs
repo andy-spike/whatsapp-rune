@@ -144,10 +144,16 @@ impl DesktopRuntime {
                             s.is_app_lock_locked(),
                         );
                     }
-                    BackendEvent::ChatUpserted(chat)
-                        if chat.unread_count == 0 || chat.locked =>
-                    {
-                        n.clear_chat(&chat.id);
+                    BackendEvent::ChatUpserted(chat) => {
+                        let became_locked = chat.locked
+                            && !s
+                                .chat_list
+                                .chats
+                                .iter()
+                                .any(|existing| existing.id == chat.id && existing.locked);
+                        if chat.unread_count == 0 || became_locked {
+                            n.clear_chat(&chat.id);
+                        }
                     }
                     BackendEvent::ChatRemoved(chat) => {
                         n.clear_chat(chat);

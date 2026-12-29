@@ -63,7 +63,9 @@ pub(super) fn init_worker_and_cache(wake: &rune::Waker) -> StartupInitResult {
         }
         Err(error) => {
             tracing::error!(%error, "could not open the app database");
-            let available_backup = crate::storage::backup::latest_valid_backup(&paths.app_db);
+            let available_backup = matches!(error, crate::storage::StorageError::Corrupt(_))
+                .then(|| crate::storage::backup::latest_valid_backup(&paths.app_db))
+                .flatten();
             let startup_error =
                 db_open_error_message(&paths.data_dir, available_backup.as_ref(), &error);
             StartupInitResult {
@@ -80,17 +82,28 @@ pub(super) fn init_worker_and_cache(wake: &rune::Waker) -> StartupInitResult {
 fn db_open_error_message(
     data_dir: &std::path::Path,
     available_backup: Option<&crate::domain::DatabaseBackupInfo>,
-    error: &dyn std::fmt::Display,
+    error: &crate::storage::StorageError,
 ) -> String {
-    if let Some(latest) = available_backup {
-        format!(
-            "Couldn't open the message database ({error}). A verified backup ({}) is available in {}. Check disk space and permissions, or restore the backup and retry.",
-            latest.file_name,
-            data_dir.display(),
-        )
-    } else {
-        format!(
+    match error {
+        crate::storage::StorageError::UnsupportedSchema { found, supported } => format!(
+            "Couldn't open the message database because it uses a newer schema version ({found}; this app supports up to {supported}). Update whatsapp-rune and retry."
+        ),
+        crate::storage::StorageError::Corrupt(_) => {
+            if let Some(latest) = available_backup {
+                format!(
+                    "The message database appears to be corrupt ({error}). A verified backup ({}) is available in {}. You can restore the backup and retry.",
+                    latest.file_name,
+                    data_dir.display(),
+                )
+            } else {
+                format!(
+                    "The message database appears to be corrupt ({error}). No verified backup is available in {}.",
+                    data_dir.display(),
+                )
+            }
+        }
+        _ => format!(
             "Couldn't open the message database ({error}). Check disk space and file permissions, then retry.",
-        )
+        ),
     }
 }

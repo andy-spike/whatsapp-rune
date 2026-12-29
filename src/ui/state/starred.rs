@@ -73,7 +73,11 @@ pub enum StarredEvent {
         label_id: String,
         messages: Vec<MessageItem>,
     },
-    MessageUpserted(MessageItem),
+    MessageUpserted {
+        message: MessageItem,
+        chat_locked: bool,
+        locked_accessible: bool,
+    },
     MessageRemoved {
         chat: ChatId,
         message_id: MessageId,
@@ -162,9 +166,21 @@ impl StarredState {
                 }
                 _ => Effect::none(),
             },
-            StarredEvent::MessageUpserted(msg) => {
+            StarredEvent::MessageUpserted {
+                message: msg,
+                chat_locked,
+                locked_accessible,
+            } => {
                 if !self.phase.is_open() {
                     return Effect::none();
+                }
+                let viewing_unlocked_chat =
+                    self.phase.chat() == Some(&msg.chat_id) && locked_accessible;
+                if chat_locked && !viewing_unlocked_chat {
+                    let before = self.messages.len();
+                    self.messages
+                        .retain(|m| !(m.chat_id == msg.chat_id && m.id == msg.id));
+                    return Effect::changed(self.messages.len() != before);
                 }
                 if let Some(label_id) = self.phase.label().map(str::to_owned) {
                     let carries = !msg.deleted && msg.label_ids.iter().any(|id| id == &label_id);
@@ -271,6 +287,35 @@ impl AppUiState {
 
     pub fn close_starred(&mut self) {
         self.starred_step(StarredEvent::Close);
+    }
+
+    pub(crate) fn filter_starred_messages(
+        &self,
+        chat: &Option<ChatId>,
+        messages: Vec<MessageItem>,
+    ) -> Vec<MessageItem> {
+        match chat {
+            None => messages
+                .into_iter()
+                .filter(|m| self.chat_by_id(&m.chat_id).is_none_or(|c| !c.locked))
+                .collect(),
+            Some(chat_id) => {
+                if self.chat_by_id(chat_id).is_some_and(|c| c.locked)
+                    && !self.locked_chats_accessible()
+                {
+                    Vec::new()
+                } else {
+                    messages
+                }
+            }
+        }
+    }
+
+    pub(crate) fn filter_labeled_messages(&self, messages: Vec<MessageItem>) -> Vec<MessageItem> {
+        messages
+            .into_iter()
+            .filter(|m| self.chat_by_id(&m.chat_id).is_none_or(|c| !c.locked))
+            .collect()
     }
 }
 

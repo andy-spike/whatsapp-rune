@@ -1,13 +1,15 @@
 use rune::{Color, Cursor, El, TextEdit, col, el, icon, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, TextInput, glyphs};
+use zeroize::Zeroize;
 
 use crate::bridge::UiCommand;
-use crate::domain::{ChatId, MessageId, make_chat_lock_passcode, verify_chat_lock_passcode};
+use crate::domain::{ChatId, MessageId, make_chat_lock_passcode};
 use crate::theme::WhatsAppTheme;
 use crate::ui::settings;
 use crate::ui::state::{
     AppUiState, ChatLabelsDialogState, LabelEditorTarget, LockAccessEvent, ManageLabelsEvent,
-    MessageLabelsDialogState, PasscodeDialogMode, PasscodeDialogState, secret_text_edit,
+    MessageLabelsDialogState, PasscodeDialogMode, PasscodeDialogState, clear_secret_text,
+    secret_text_edit,
 };
 use crate::ui::typo;
 
@@ -107,8 +109,10 @@ pub fn close_passcode_dialog(s: &mut AppUiState) {
 }
 
 pub fn unlock_locked_chats(s: &mut AppUiState) {
-    let passcode = s.labels.lock_gate_input.text.clone();
-    if s.try_unlock_locked_chats(&passcode) {
+    let mut passcode = s.labels.lock_gate_input.text.clone();
+    let unlocked = s.try_unlock_locked_chats(&passcode);
+    passcode.zeroize();
+    if unlocked {
         s.push_toast("Locked chats unlocked", false);
     }
 }
@@ -124,49 +128,60 @@ fn save_passcode_dialog(s: &mut AppUiState) {
         return;
     };
     let mode = dialog.mode;
-    let current = dialog.current.text.clone();
-    let next = dialog.next.text.clone();
-    let confirm = dialog.confirm.text.clone();
-    if mode != PasscodeDialogMode::Set {
-        let valid = match (
-            s.settings.chat_lock_passcode_hash.as_deref(),
-            s.settings.chat_lock_passcode_salt.as_deref(),
-        ) {
-            (Some(hash), Some(salt)) => verify_chat_lock_passcode(&current, hash, salt),
-            _ => true,
-        };
-        if !valid {
-            set_passcode_error(s, "Incorrect passcode");
-            return;
-        }
+    let mut current = dialog.current.text.clone();
+    let mut next = dialog.next.text.clone();
+    let mut confirm = dialog.confirm.text.clone();
+    if mode != PasscodeDialogMode::Set
+        && let Err(error) = s.verify_chat_lock_passcode_checked(&current, false)
+    {
+        current.zeroize();
+        next.zeroize();
+        confirm.zeroize();
+        set_passcode_error(s, &error);
+        return;
     }
     match mode {
         PasscodeDialogMode::Set | PasscodeDialogMode::Change => {
             if next.is_empty() {
+                current.zeroize();
+                next.zeroize();
+                confirm.zeroize();
                 set_passcode_error(s, "Enter a passcode");
                 return;
             }
             if next != confirm {
+                current.zeroize();
+                next.zeroize();
+                confirm.zeroize();
                 set_passcode_error(s, "Passcodes do not match");
                 return;
             }
             let (hash, salt) = make_chat_lock_passcode(&next);
+            current.zeroize();
+            next.zeroize();
+            confirm.zeroize();
             settings::update_settings(s, |st| {
                 st.chat_lock_passcode_hash = Some(hash);
                 st.chat_lock_passcode_salt = Some(salt);
             });
+            s.labels.lock_failed_attempts = 0;
+            s.labels.lock_lockout_until = 0;
+            clear_secret_text(&mut s.labels.lock_gate_input);
             let _ = s.labels.lock_access.step(LockAccessEvent::UnlockSuccess);
             s.labels.passcode_dialog.close();
             s.push_toast("Passcode saved", false);
         }
         PasscodeDialogMode::Remove => {
+            current.zeroize();
+            next.zeroize();
+            confirm.zeroize();
             settings::update_settings(s, |st| {
                 st.chat_lock_passcode_hash = None;
                 st.chat_lock_passcode_salt = None;
             });
-            let _ = s.labels.lock_access.step(LockAccessEvent::Lock);
-            s.labels.lock_gate_input = TextEdit::default();
-            let _ = s.labels.lock_access.step(LockAccessEvent::Lock);
+            s.labels.lock_failed_attempts = 0;
+            s.labels.lock_lockout_until = 0;
+            s.lock_chat_access();
             s.labels.passcode_dialog.close();
             s.push_toast("Passcode removed", false);
         }
@@ -452,7 +467,7 @@ fn chat_labels_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
         .on_edit(
             |s: &mut AppUiState| match s.labels.chat_labels_dialog.as_mut() {
                 Some(dialog) => &mut dialog.new_name,
-                None => &mut s.labels.lock_gate_input,
+                None => &mut s.labels.label_name_input,
             },
         )
         .on_submit(|s: &mut AppUiState, _tx| create_label_from_chat_dialog(s))

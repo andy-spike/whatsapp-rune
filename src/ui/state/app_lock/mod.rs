@@ -207,7 +207,9 @@ impl AppLockUi {
         self.forgot_confirm = ConfirmPhase::Closed;
         self.setup.step(AppLockSetupEvent::Close);
         self.state = AppLockState::Locked;
-        Effect::changed(true).with_side(SideEffect::ClearNotifications)
+        Effect::changed(true)
+            .with_side(SideEffect::ClearNotifications)
+            .command(UiCommand::SetOnline(false))
     }
 
     fn disable(&mut self) -> bool {
@@ -240,7 +242,7 @@ impl AppLockUi {
                 if matches!(self.state, AppLockState::Unknown | AppLockState::Disabled) {
                     self.error = None;
                     self.state = AppLockState::Locked;
-                    return Effect::changed(true);
+                    return Effect::changed(true).command(UiCommand::SetOnline(false));
                 }
                 Effect::changed(error_cleared)
             }
@@ -349,8 +351,9 @@ impl AppLockUi {
             AppLockEvent::LoggedOut { has_password } => {
                 if has_password {
                     let changed = self.state != AppLockState::Locked;
-                    self.lock();
-                    Effect::changed(changed)
+                    let mut effect = self.lock();
+                    effect.changed = changed;
+                    effect
                 } else {
                     Effect::changed(self.disable())
                 }
@@ -373,8 +376,31 @@ impl AppUiState {
     }
 
     pub fn app_lock_step(&mut self, event: AppLockEvent) -> bool {
+        let was_locked = self.app_lock.is_locked();
+        let was_state = self.app_lock.state;
+        let unlocked_ok = matches!(event, AppLockEvent::UnlockFinished { ok: true, .. });
+        let settings_disabled = matches!(
+            event,
+            AppLockEvent::SettingsLoaded {
+                has_password: false
+            }
+        );
         let effect = self.app_lock.step(event);
         let changed = self.apply_effect(effect);
+        let now_locked = self.app_lock.is_locked();
+        if !matches!(was_state, AppLockState::Locked | AppLockState::Unlocking)
+            && self.app_lock.state == AppLockState::Locked
+        {
+            self.lock_chat_access();
+        }
+        if (unlocked_ok || settings_disabled)
+            && was_locked
+            && !now_locked
+            && self.runtime.window.is_focused()
+        {
+            self.dispatch(UiCommand::SetOnline(true));
+            self.mark_active_chat_read();
+        }
         changed || self.close_camera_if_locked()
     }
 

@@ -375,7 +375,7 @@ impl AppUiState {
                 true
             }
             BackendEvent::StarredMessagesLoaded { chat, messages } => {
-                self.starred_step(StarredEvent::Loaded { chat, messages })
+                self.starred_step(StarredEvent::Loaded { messages: self.filter_starred_messages(&chat, messages), chat })
             }
             BackendEvent::StickersLoaded(stickers) => {
                 self.composer.stickers_load = LoadState::Loaded;

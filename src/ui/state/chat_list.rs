@@ -57,7 +57,7 @@ impl AppUiState {
             self.chat_list.filter,
             ChatFilter::Archived | ChatFilter::Locked
         ) {
-            let _ = self.labels.lock_access.step(LockAccessEvent::Lock);
+            self.lock_chat_access();
             self.chat_list.filter = ChatFilter::All;
             if self
                 .chat_list
@@ -104,7 +104,7 @@ impl AppUiState {
 
     pub fn toggle_archived_chats(&mut self) {
         self.chat_list.nav_section = NavSection::Chats;
-        let _ = self.labels.lock_access.step(LockAccessEvent::Lock);
+        self.lock_chat_access();
         let filter = if self.chat_list.filter == ChatFilter::Archived {
             ChatFilter::All
         } else {
@@ -236,6 +236,9 @@ impl AppUiState {
             chat: chat.clone(),
             locked,
         });
+        if locked && !self.locked_chats_accessible() {
+            self.lock_chat_access();
+        }
     }
 
     pub fn mark_chat_read(&mut self, id: &ChatId) {
@@ -536,6 +539,8 @@ impl AppUiState {
             && self.runtime.window.is_visible()
             && self.chat.timeline.is_at_bottom()
             && chat.unread_count > 0
+            && !self.is_app_lock_locked()
+            && (!chat.locked || self.locked_chats_accessible())
             && !self.chat_list.manually_marked_unread.contains(&chat.id)
             && !self.chat.viewing_around.contains(&chat.id)
         {

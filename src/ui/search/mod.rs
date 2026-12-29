@@ -24,7 +24,7 @@ const SWITCHER_LIMIT: usize = 50;
 const CHAT_MATCH_LIMIT: usize = 8;
 const AVATAR_SCALE: f32 = 2.0;
 
-type SwitcherRankCache = (u64, usize, String, Rc<Vec<usize>>);
+type SwitcherRankCache = (u64, usize, bool, String, Rc<Vec<usize>>);
 
 thread_local! {
     static SWITCHER_RANK_CACHE: RefCell<Option<SwitcherRankCache>> =
@@ -34,12 +34,16 @@ thread_local! {
 fn cached_switcher_indices(s: &AppUiState, query: &str) -> Rc<Vec<usize>> {
     let version = s.chat_list.chats_version;
     let len = s.chat_list.chats.len();
+    let show_locked = s.locked_chats_accessible();
     let cached = SWITCHER_RANK_CACHE.with(|cache| {
         cache
             .borrow()
             .as_ref()
-            .and_then(|(cached_version, cached_len, cached_query, indices)| {
-                (*cached_version == version && *cached_len == len && cached_query == query)
+            .and_then(|(cached_version, cached_len, cached_locked, cached_query, indices)| {
+                (*cached_version == version
+                    && *cached_len == len
+                    && *cached_locked == show_locked
+                    && cached_query == query)
                     .then(|| Rc::clone(indices))
             })
     });
@@ -48,7 +52,13 @@ fn cached_switcher_indices(s: &AppUiState, query: &str) -> Rc<Vec<usize>> {
     }
     let indices = Rc::new(rank_switcher_indices(s, query));
     SWITCHER_RANK_CACHE.with(|cache| {
-        *cache.borrow_mut() = Some((version, len, query.to_owned(), Rc::clone(&indices)));
+        *cache.borrow_mut() = Some((
+            version,
+            len,
+            show_locked,
+            query.to_owned(),
+            Rc::clone(&indices),
+        ));
     });
     indices
 }
@@ -70,12 +80,17 @@ fn switcher_preview<'a>(s: &AppUiState, chat: &'a ChatSummary) -> Cow<'a, str> {
 }
 
 fn rank_switcher_indices(s: &AppUiState, query: &str) -> Vec<usize> {
+    let show_locked = s.locked_chats_accessible();
     let chats = &s.chat_list.chats;
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        let mut out: Vec<usize> = (0..chats.len()).filter(|&i| !chats[i].archived).collect();
+        let mut out: Vec<usize> = (0..chats.len())
+            .filter(|&i| !chats[i].archived && (show_locked || !chats[i].locked))
+            .collect();
         let split = out.len();
-        out.extend((0..chats.len()).filter(|&i| chats[i].archived));
+        out.extend(
+            (0..chats.len()).filter(|&i| chats[i].archived && (show_locked || !chats[i].locked)),
+        );
         if !out[..split].is_sorted_by(|&a, &b| chats[a].sort_key() <= chats[b].sort_key())
             || !out[split..].is_sorted_by(|&a, &b| chats[a].sort_key() <= chats[b].sort_key())
         {
@@ -95,6 +110,9 @@ fn rank_switcher_indices(s: &AppUiState, query: &str) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter_map(|(index, chat)| {
+            if chat.locked && !show_locked {
+                return None;
+            }
             let rank = if ascii_q {
                 if let Some(rank) = title_rank_ascii(chat, &q) {
                     rank
@@ -220,15 +238,23 @@ impl SearchEntry {
     }
 }
 
+fn visible_search_hits(s: &AppUiState) -> Vec<&SearchHit> {
+    let show_locked = s.locked_chats_accessible();
+    s.search
+        .search_hits
+        .iter()
+        .filter(|hit| show_locked || s.chat_by_id(&hit.chat_id).is_none_or(|c| !c.locked))
+        .collect()
+}
+
 fn search_entries(s: &AppUiState) -> Vec<SearchEntry> {
     let query = s.search.search_input.text.trim().to_owned();
     chat_matches(s, &query)
         .into_iter()
         .map(|c| SearchEntry::Chat(c.id.clone()))
         .chain(
-            s.search
-                .search_hits
-                .iter()
+            visible_search_hits(s)
+                .into_iter()
                 .map(|h| SearchEntry::Hit(h.chat_id.clone(), h.message_id.clone())),
         )
         .collect()
@@ -265,10 +291,11 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let query = s.search.search_input.text.trim().to_owned();
     let now = now_ts();
     let chats = chat_matches(s, &query);
+    let hits = visible_search_hits(s);
     let cursor = s
         .search
         .search_cursor
-        .min((chats.len() + s.search.search_hits.len()).saturating_sub(1));
+        .min((chats.len() + hits.len()).saturating_sub(1));
 
     let mut list = col().key("search-results").w_full().py(4.0);
 
@@ -281,7 +308,7 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
 
     list = list.child(section_label("Messages", t));
     let active_filter = s.search.search_filter.value();
-    if s.search.search_hits.is_empty() {
+    if hits.is_empty() {
         let detail = if query.is_empty() {
             match active_filter {
                 Some(filter) => format!(
@@ -328,7 +355,7 @@ pub fn search_results_list(s: &AppUiState, t: &WhatsAppTheme) -> El {
         list = list.child(empty);
     } else {
         let offset = chats.len();
-        for (i, hit) in s.search.search_hits.iter().enumerate() {
+        for (i, hit) in hits.iter().enumerate() {
             list = list.child(hit_row(hit, t, now, offset + i == cursor));
         }
     }
@@ -599,6 +626,10 @@ fn open_chat_from_search(s: &mut AppUiState, chat: ChatId) {
 pub fn open_search_hit(s: &mut AppUiState, chat: ChatId, message_id: MessageId) {
     clear_search(s);
     s.search.search_input.focused = false;
+    if s.chat_by_id(&chat).is_some_and(|c| c.locked) && !s.locked_chats_accessible() {
+        s.select_chat(chat);
+        return;
+    }
     s.select_chat(chat.clone());
     s.set_highlighted_message(Some(message_id.clone()));
     s.request_messages_around(chat, message_id, 50);

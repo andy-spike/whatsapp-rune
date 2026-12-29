@@ -165,7 +165,9 @@ fn install_bridge_and_bootstrap(s: &mut AppUiState, app_bridge: AppBridge) {
     s.dispatch(UiCommand::Connect);
     s.dispatch(UiCommand::LoadStickers);
     s.dispatch(UiCommand::LoadOwnProfile);
-    s.dispatch(UiCommand::SetOnline(s.runtime.window.is_focused()));
+    s.dispatch(UiCommand::SetOnline(
+        s.runtime.window.is_focused() && !s.is_app_lock_locked(),
+    ));
     if s.chat_list.filter != ChatFilter::All {
         s.dispatch(UiCommand::LoadChats {
             filter: s.chat_list.filter.clone(),
@@ -350,11 +352,16 @@ pub fn on_focus(s: &mut AppUiState, focused: bool, _tx: &mut Tx) {
         return;
     }
     let _ = s.window_step(WindowEvent::Focus(focused));
+    if focused && s.is_app_lock_locked() {
+        return;
+    }
     if focused {
         s.mark_active_chat_read();
         if let Some(chat) = s.chat.active_chat.id_cloned()
             && s.chat.timeline.is_at_bottom()
             && !s.chat.viewing_around.contains(&chat)
+            && s.chat_by_id(&chat)
+                .is_none_or(|c| !c.locked || s.locked_chats_accessible())
         {
             with_runtime(|rt| {
                 if let Some(n) = &rt.notifier {

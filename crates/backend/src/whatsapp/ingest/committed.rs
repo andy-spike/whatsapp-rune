@@ -132,8 +132,9 @@ pub fn apply_pin_event(
     ts: i64,
 ) {
     if pin {
-        let pin_at = if ts > 0 { ts } else { now() };
-        if duration_secs > 0 && pin_at.saturating_add(i64::from(duration_secs)) <= now() {
+        let effective_now = core.effective_now();
+        let pin_at = if ts > 0 { ts } else { effective_now };
+        if duration_secs > 0 && pin_at.saturating_add(i64::from(duration_secs)) <= effective_now {
             return;
         }
         core.pin_chat_message(chat, target, duration_secs, pin_at);

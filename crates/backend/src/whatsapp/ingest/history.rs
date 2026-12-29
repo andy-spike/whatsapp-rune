@@ -183,6 +183,9 @@ fn history_conversation_for_sync_at(
         }
         let existing_chat = core.checked(core.store.get_chat(&chat))?;
         let existing_chat_existed = existing_chat.is_some();
+        let (history_cutoff, filtered_entries) = filter_history_entries_by_cutoff(
+            core, &chat, existing_chat_existed, conversation_timestamp, &entries,
+        )?;
         let PreparedHistory {
             new: mut new_items,
             raw,
@@ -195,15 +198,14 @@ fn history_conversation_for_sync_at(
             scheduled_changed,
             any_ephemeral,
         } = prepare_history_entries(
-            core,
-            &chat,
-            group,
-            &entries,
-            unread_count,
-            is_initial_bootstrap,
-            existing_chat.as_ref(),
-            conversation_timestamp,
+            core, &chat, group, filtered_entries.as_deref().unwrap_or(&entries),
+            unread_count, is_initial_bootstrap, existing_chat.as_ref(), conversation_timestamp,
         )?;
+        if history_cutoff > 0 && new_items.is_empty() && !existing_chat_existed
+            && conversation_timestamp <= history_cutoff
+        {
+            return None;
+        }
         let added = new_items.len();
         let new_ids: Vec<MessageId> = new_items
             .iter()

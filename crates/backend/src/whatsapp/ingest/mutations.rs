@@ -455,7 +455,7 @@ fn react_inner(
                     &updated,
                     &reactor_name,
                     &emoji,
-                    now(),
+                    core.effective_now(),
                 )
             {
                 core.emit(BackendEvent::Notify(payload));

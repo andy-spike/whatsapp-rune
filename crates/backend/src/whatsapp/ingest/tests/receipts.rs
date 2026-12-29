@@ -244,3 +244,120 @@ fn read_elsewhere_for_unknown_old_message_keeps_newer_unread() {
     assert_ne!(rig.stored(ANA, "NEW").unwrap().receipt, ReceiptState::Read);
     assert_eq!(rig.chat(ANA).unread_count, 1);
 }
+
+#[test]
+fn positive_server_ack_scrubs_outgoing_view_once_media_and_updates_preview() {
+    use crate::bridge;
+    use crate::storage::{OfflineActionKind, SqliteChatStore};
+    use crate::whatsapp::core::{Core, lock};
+    use std::sync::Arc;
+    use whatsapp_rust::types::events::ServerAck;
+
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, worker) = bridge::channel(None);
+    let root = std::env::temp_dir().join(format!(
+        "wr-vo-ack-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let core = Core::new(store.clone(), worker.sink(), root.clone());
+    std::fs::create_dir_all(&core.media_dir).unwrap();
+    let local_path = core.media_dir.join("vo.jpg");
+    let thumb_path = core.media_dir.join("vo.thumb.jpg");
+    std::fs::write(&local_path, b"secret-image").unwrap();
+    std::fs::write(&thumb_path, b"secret-thumb").unwrap();
+    let chat = ChatId::new(ANA);
+    let id = MessageId::new("VO-ACK-1");
+    let mut summary = core.blank_chat(&chat);
+    summary.last_message_ts = 100;
+    summary.last_message_preview = "secret caption".into();
+    summary.last_message_outgoing = true;
+    summary.last_receipt = Some(ReceiptState::Pending);
+    store.upsert_chat(&summary).unwrap();
+
+    let item = MessageItem {
+        id: id.clone(),
+        chat_id: chat.clone(),
+        sender_id: UserId::new("15559990000@s.whatsapp.net"),
+        sender_name: "You".into(),
+        outgoing: true,
+        timestamp: 100,
+        seq: 0,
+        kind: MessageKind::Image {
+            media: MediaMeta {
+                mime_type: "image/jpeg".into(),
+                size_bytes: Some(12),
+                width: Some(10),
+                height: Some(10),
+                local_path: Some(local_path.clone()),
+                thumbnail_path: Some(thumb_path.clone()),
+                status: MediaStatus::Ready,
+                remote_ref: None,
+            },
+            caption: Some("secret caption".into()),
+        },
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Pending,
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: true,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
+        link_preview: None,
+        label_ids: Vec::new(),
+    };
+    store.upsert_message(&item).unwrap();
+    store.set_raw_message(&chat, &id, b"raw-vo-proto").unwrap();
+    store
+        .enqueue_offline_action(
+            &chat,
+            &OfflineActionKind::SendMessage {
+                message_id: id.clone(),
+            },
+            100,
+        )
+        .unwrap();
+    lock(&core.sending).insert(id.0.clone(), chat.clone());
+
+    ingest::server_ack(
+        &core,
+        &ServerAck::builder()
+            .id(id.0.clone())
+            .class("message".into())
+            .from(jid::parse(ANA).unwrap())
+            .timestamp(whatsapp_rust::time::from_secs_or_now(200))
+            .build(),
+    );
+
+    assert!(!lock(&core.sending).contains_key(id.as_str()));
+    assert!(!store.has_queued_offline_send(&chat, &id).unwrap());
+    let stored = store.get_message(&chat, &id).unwrap().unwrap();
+    assert_eq!(stored.receipt, ReceiptState::Sent);
+    assert!(stored.view_once_opened);
+    assert!(store.get_raw_message(&chat, &id).unwrap().is_none());
+    match &stored.kind {
+        MessageKind::Image { media, caption } => {
+            assert_eq!(*caption, None);
+            assert_eq!(media.local_path, None);
+            assert_eq!(media.thumbnail_path, None);
+            assert_eq!(media.status, MediaStatus::DeletedPermanently);
+        }
+        other => panic!("expected image message, got {other:?}"),
+    }
+    assert!(!local_path.exists());
+    assert!(!thumb_path.exists());
+    let updated_chat = store.get_chat(&chat).unwrap().unwrap();
+    assert!(!updated_chat.last_message_preview.contains("secret caption"));
+    assert_eq!(updated_chat.last_receipt, Some(ReceiptState::Sent));
+
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -23,13 +23,14 @@ pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
             actions::retry_pending_file_deletes(core);
         }
     }
-    let chat = super::core::lock(&core.sending)
-        .remove(&ack.id)
-        .or_else(|| ack.from.as_ref().map(|from| chat_id(core, from)))
-        .map(|c| core.resolve_merged(&c));
-    if let Some(chat) = chat {
-        let msg_id = MessageId::new(ack.id.as_str());
-        if let Some(code) = &ack.error {
+    let fallback_chat = ack.from.as_ref().map(|from| chat_id(core, from));
+    if let Some(code) = &ack.error {
+        let chat = super::core::lock(&core.sending)
+            .remove(&ack.id)
+            .or(fallback_chat)
+            .map(|c| core.resolve_merged(&c));
+        if let Some(chat) = chat {
+            let msg_id = MessageId::new(ack.id.as_str());
             let _ = core.checked(core.store.delete_offline_send_for_message(&chat, &msg_id));
             if core.checked(core.store.set_receipt_failed(&chat, &msg_id)) == Some(true) {
                 tracing::warn!(code = %code, "message rejected by server");
@@ -39,19 +40,81 @@ pub fn server_ack(core: &Core, ack: &whatsapp_rust::types::events::ServerAck) {
                     errors::friendly_send_error(&format!("code={code}")),
                 );
             }
-            return;
         }
+        return;
+    }
+    let (chat, msg_id, ts_updated, receipt_updated, receipt_newest, view_once_scrubbed) = {
+        let _guard = super::core::lock(&core.writes);
+        let chat = super::core::lock(&core.sending)
+            .remove(&ack.id)
+            .or(fallback_chat)
+            .map(|c| core.resolve_merged(&c));
+        let Some(chat) = chat else {
+            return;
+        };
+        let msg_id = MessageId::new(ack.id.as_str());
         let _ = core.checked(core.store.delete_offline_send_for_message(&chat, &msg_id));
-        if let Some(ts) = ack.timestamp {
-            let secs = ts.as_secs();
-            if secs > 0
+        let ts_updated = ack.timestamp.map(|ts| ts.as_secs()).is_some_and(|secs| {
+            secs > 0
                 && core.checked(core.store.set_message_timestamp(&chat, &msg_id, secs))
                     == Some(true)
+        });
+        let mut receipt_updated = false;
+        let mut receipt_newest = 0;
+        let mut view_once_scrubbed = false;
+        if let Some(message) = core.get_message(&chat, &msg_id) {
+            if message.outgoing
+                && message.receipt.advance(ReceiptState::Sent) != message.receipt
+                && core
+                    .checked(core.store.update_receipt(&chat, &msg_id, ReceiptState::Sent))
+                    .is_some()
             {
-                core.emit_message_and_preview(&chat, &msg_id);
+                receipt_updated = true;
+                receipt_newest = message.timestamp;
+            }
+            if message.outgoing && message.view_once {
+                view_once_scrubbed =
+                    core.checked(core.store.scrub_view_once_media(&chat, &msg_id)) == Some(true);
             }
         }
-        core.receipts(&chat, &[msg_id], ReceiptState::Sent);
+        (
+            chat,
+            msg_id,
+            ts_updated,
+            receipt_updated,
+            receipt_newest,
+            view_once_scrubbed,
+        )
+    };
+    if view_once_scrubbed {
+        actions::retry_pending_file_deletes(core);
+        core.refresh_preview(&chat);
+        core.emit_message(&chat, &msg_id);
+    } else if ts_updated {
+        core.emit_message_and_preview(&chat, &msg_id);
+    }
+    if receipt_updated {
+        core.emit(BackendEvent::ReceiptChanged {
+            chat: chat.clone(),
+            message_ids: vec![msg_id],
+            receipt: ReceiptState::Sent,
+        });
+        if !view_once_scrubbed
+            && !ts_updated
+            && receipt_newest >= core.get_chat(&chat).map_or(0, |c| c.last_message_ts)
+        {
+            core.update_chat(&chat, |summary| {
+                let latest = core
+                    .checked(core.store.list_messages(&chat, None, 1))
+                    .and_then(|mut page| page.pop());
+                let Some(latest) = latest.filter(|m| m.outgoing) else {
+                    return false;
+                };
+                let changed = summary.last_receipt != Some(latest.receipt);
+                summary.last_receipt = Some(latest.receipt);
+                changed
+            });
+        }
     }
 }
 

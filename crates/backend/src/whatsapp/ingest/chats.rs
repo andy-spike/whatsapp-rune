@@ -46,11 +46,57 @@ pub fn remove_message(core: &Core, chat: &ChatId, id: &MessageId) {
     }
 }
 
+fn record_history_cutoff(core: &Core, chat: &ChatId, at: i64, keep_row: bool) {
+    if at <= 0 {
+        return;
+    }
+    if keep_row {
+        let _ = core.checked(core.store.set_chat_cleared_before(chat, at));
+    } else {
+        let _ = core.checked(core.store.set_chat_deleted_at(chat, at));
+    }
+}
+
+pub(super) type HistoryEntry<'a> = (&'a wa::HistorySyncMsg, &'a wa::WebMessageInfo);
+pub(super) type CutoffHistory<'a> = (i64, Option<Vec<HistoryEntry<'a>>>);
+
+pub(super) fn filter_history_entries_by_cutoff<'a>(
+    core: &Core,
+    chat: &ChatId,
+    existing_chat_existed: bool,
+    conversation_timestamp: i64,
+    entries: &[HistoryEntry<'a>],
+) -> Option<CutoffHistory<'a>> {
+    let (cleared_before, deleted_at) = core
+        .checked(core.store.get_chat_history_cutoff(chat))
+        .flatten()
+        .unwrap_or((0, 0));
+    let history_cutoff = cleared_before.max(deleted_at);
+    let entry_ts =
+        |info: &wa::WebMessageInfo| info.message_timestamp.and_then(normalize_secs).unwrap_or(0);
+    if deleted_at > 0
+        && !existing_chat_existed
+        && conversation_timestamp <= deleted_at
+        && !entries.iter().any(|(_, info)| entry_ts(info) > deleted_at)
+    {
+        return None;
+    }
+    let filtered = (history_cutoff > 0).then(|| {
+        entries
+            .iter()
+            .copied()
+            .filter(|(_, info)| entry_ts(info) > history_cutoff)
+            .collect()
+    });
+    Some((history_cutoff, filtered))
+}
+
 pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_starred: bool) {
     let guard = super::core::lock(&core.writes);
     let chat = core.resolve_merged(chat);
     let chat = &chat;
     let Some(mut summary) = core.get_chat(chat) else {
+        record_history_cutoff(core, chat, at, keep_row);
         return;
     };
     if core
@@ -59,6 +105,7 @@ pub fn remove_chat(core: &Core, chat: &ChatId, at: i64, keep_row: bool, delete_s
     {
         return;
     }
+    record_history_cutoff(core, chat, at, keep_row);
     let Some(remaining_page) = core.checked(core.store.list_messages(chat, None, 51)) else {
         return;
     };
@@ -133,67 +180,79 @@ pub fn group_update(core: &Core, update: &GroupUpdate) -> Option<Signal> {
     }
     if let Action::Ephemeral { expiration, .. } = &*update.action {
         core.set_chat_ephemeral(&chat, *expiration);
-        if let Some(mut group) = core.get_group(&chat)
-            && group.ephemeral_expiration != *expiration
-        {
-            group.ephemeral_expiration = *expiration;
-            if core.checked(core.store.upsert_group(&group)).is_some() {
-                core.emit(BackendEvent::GroupInfoLoaded(group));
+        let updated = {
+            let _guard = super::core::lock(&core.writes);
+            if let Some(mut group) = core.get_group(&chat)
+                && group.ephemeral_expiration != *expiration
+            {
+                group.ephemeral_expiration = *expiration;
+                core.checked(core.store.upsert_group(&group))
+                    .map(|()| group)
+            } else {
+                None
             }
+        };
+        if let Some(group) = updated {
+            core.emit(BackendEvent::GroupInfoLoaded(group));
         }
         return None;
     }
-    let mut group = core.get_group(&chat)?;
-    let ids =
-        |list: &[whatsapp_rust::wacore::stanza::groups::GroupParticipantInfo]| -> Vec<UserId> {
-            list.iter()
-                .map(|p| UserId::new(core.canonical(&p.jid, p.phone_number.as_ref())))
-                .collect()
-        };
-    let set_admin = |group: &mut crate::domain::GroupInfo, who: Vec<UserId>, admin: bool| {
-        for participant in &mut group.participants {
-            if who.contains(&participant.id) {
-                participant.is_admin = admin;
-                participant.is_super_admin &= admin;
-            }
-        }
-    };
-    match &*update.action {
-        Action::Subject { subject, .. } => group.subject = subject.clone(),
-        Action::Description { description, .. } => group.description = description.clone(),
-        Action::Announce => group.admins_only = true,
-        Action::NotAnnounce => group.admins_only = false,
-        Action::Locked { .. } => group.locked = true,
-        Action::Unlocked => group.locked = false,
-        Action::MembershipApprovalMode { enabled, .. } => {
-            group.membership_approval = *enabled;
-        }
-        Action::MemberAddMode { mode, .. } => {
-            group.member_add_mode_all = mode == "all_member_add";
-        }
-        Action::Add { participants, .. } => {
-            for id in ids(participants) {
-                if !group.participants.iter().any(|p| p.id == id) {
-                    group.participants.push(GroupParticipant {
-                        name: Some(core.name_of(id.as_str())),
-                        id,
-                        is_admin: false,
-                        is_super_admin: false,
-                        wire: None,
-                        label: None,
-                    });
+    let updated = {
+        let _guard = super::core::lock(&core.writes);
+        let mut group = core.get_group(&chat)?;
+        let ids =
+            |list: &[whatsapp_rust::wacore::stanza::groups::GroupParticipantInfo]| -> Vec<UserId> {
+                list.iter()
+                    .map(|p| UserId::new(core.canonical(&p.jid, p.phone_number.as_ref())))
+                    .collect()
+            };
+        let set_admin = |group: &mut crate::domain::GroupInfo, who: Vec<UserId>, admin: bool| {
+            for participant in &mut group.participants {
+                if who.contains(&participant.id) {
+                    participant.is_admin = admin;
+                    participant.is_super_admin &= admin;
                 }
             }
+        };
+        match &*update.action {
+            Action::Subject { subject, .. } => group.subject = subject.clone(),
+            Action::Description { description, .. } => group.description = description.clone(),
+            Action::Announce => group.admins_only = true,
+            Action::NotAnnounce => group.admins_only = false,
+            Action::Locked { .. } => group.locked = true,
+            Action::Unlocked => group.locked = false,
+            Action::MembershipApprovalMode { enabled, .. } => {
+                group.membership_approval = *enabled;
+            }
+            Action::MemberAddMode { mode, .. } => {
+                group.member_add_mode_all = mode == "all_member_add";
+            }
+            Action::Add { participants, .. } => {
+                for id in ids(participants) {
+                    if !group.participants.iter().any(|p| p.id == id) {
+                        group.participants.push(GroupParticipant {
+                            name: Some(core.name_of(id.as_str())),
+                            id,
+                            is_admin: false,
+                            is_super_admin: false,
+                            wire: None,
+                            label: None,
+                        });
+                    }
+                }
+            }
+            Action::Remove { participants, .. } => {
+                let gone = ids(participants);
+                group.participants.retain(|p| !gone.contains(&p.id));
+            }
+            Action::Promote { participants, .. } => set_admin(&mut group, ids(participants), true),
+            Action::Demote { participants, .. } => set_admin(&mut group, ids(participants), false),
+            _ => return None,
         }
-        Action::Remove { participants, .. } => {
-            let gone = ids(participants);
-            group.participants.retain(|p| !gone.contains(&p.id));
-        }
-        Action::Promote { participants, .. } => set_admin(&mut group, ids(participants), true),
-        Action::Demote { participants, .. } => set_admin(&mut group, ids(participants), false),
-        _ => return None,
-    }
-    if core.checked(core.store.upsert_group(&group)).is_some() {
+        core.checked(core.store.upsert_group(&group))
+            .map(|()| group)
+    };
+    if let Some(group) = updated {
         core.emit(BackendEvent::GroupInfoLoaded(group));
     }
     None

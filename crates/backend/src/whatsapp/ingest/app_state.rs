@@ -588,29 +588,33 @@ pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
         Event::UsernameSet(update) => {
             let user = core.canonical(&update.lid, None);
             let username = update.username.trim();
-            if !username.is_empty() {
-                let mut contact = core.contact(&user).unwrap_or_else(|| blank_contact(&user));
-                contact.username = Some(username.to_owned());
-                if core.checked(core.store.upsert_contact(&contact)).is_some() {
-                    core.emit(BackendEvent::ContactInfoLoaded(contact));
-                }
+            if !username.is_empty()
+                && let Some(contact) = update_contact_locked(core, &user, |old| {
+                    let mut contact = old.unwrap_or_else(|| blank_contact(&user));
+                    contact.username = Some(username.to_owned());
+                    Some(contact)
+                })
+            {
+                core.emit(BackendEvent::ContactInfoLoaded(contact));
             }
         }
         Event::UsernameDelete(update) => {
             let user = core.canonical(&update.lid, None);
             let display_name = update.display_name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
-            let old = core.contact(&user);
-            if old.is_some() || display_name.is_some() {
+            if let Some(contact) = update_contact_locked(core, &user, |old| {
+                if old.is_none() && display_name.is_none() {
+                    return None;
+                }
                 let mut contact = old.unwrap_or_else(|| blank_contact(&user));
                 contact.username = None;
                 if contact.push_name.is_none() {
                     contact.push_name = display_name;
                 }
-                if core.checked(core.store.upsert_contact(&contact)).is_some() {
-                    let title = contact.display_name();
-                    core.emit(BackendEvent::ContactInfoLoaded(contact));
-                    core.rename_chat(&ChatId::new(user), &title);
-                }
+                Some(contact)
+            }) {
+                let title = contact.display_name();
+                core.emit(BackendEvent::ContactInfoLoaded(contact));
+                core.rename_chat(&ChatId::new(user), &title);
             }
         }
         Event::OwnUsernameUpdate(update) => handle_own_username_update(core, update),
@@ -657,12 +661,24 @@ fn handle_own_username_update(
         return;
     }
     core.set_own_username(next_username.clone());
-    let mut contact = core.contact(&user).unwrap_or_else(|| blank_contact(&user));
-    contact.username = next_username;
-    if core.checked(core.store.upsert_contact(&contact)).is_some() {
+    if let Some(contact) = update_contact_locked(core, &user, |old| {
+        let mut contact = old.unwrap_or_else(|| blank_contact(&user));
+        contact.username = next_username;
+        Some(contact)
+    }) {
         core.emit(BackendEvent::ContactInfoLoaded(contact));
     }
     super::actions::emit_own_profile(core, None);
+}
+
+fn update_contact_locked(
+    core: &Core,
+    user: &str,
+    change: impl FnOnce(Option<crate::domain::ContactInfo>) -> Option<crate::domain::ContactInfo>,
+) -> Option<crate::domain::ContactInfo> {
+    let _guard = super::core::lock(&core.writes);
+    let contact = change(core.contact(user))?;
+    core.checked(core.store.upsert_contact(&contact)).map(|()| contact)
 }
 
 fn blank_contact(user: &str) -> crate::domain::ContactInfo {

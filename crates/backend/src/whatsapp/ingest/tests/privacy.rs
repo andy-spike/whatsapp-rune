@@ -356,3 +356,148 @@ fn view_once_placeholder_points_to_the_phone_and_is_replaced_when_content_arrive
     assert_eq!(replaced.kind, MessageKind::Text("arrived later".into()));
     assert!(!replaced.is_view_once_placeholder());
 }
+
+fn history_entry(id: &str, ts: i64, text: &str) -> wa::HistorySyncMsg {
+    let mut msg_key = wa::MessageKey::default();
+    msg_key.id = Some(id.into());
+    msg_key.from_me = Some(false);
+    let mut info = wa::WebMessageInfo::default();
+    info.key = MessageField::some(msg_key);
+    info.message = MessageField::some(wa::Message::text(text));
+    info.message_timestamp = Some(ts.max(0) as u64);
+    let mut entry = wa::HistorySyncMsg::default();
+    entry.message = MessageField::some(info);
+    entry
+}
+
+fn history_sync_for(chat: &str, conv_ts: i64, msgs: Vec<wa::HistorySyncMsg>) -> wa::HistorySync {
+    let mut conv = wa::Conversation::default();
+    conv.id = chat.into();
+    conv.conversation_timestamp = Some(conv_ts.max(0) as u64);
+    conv.messages = msgs;
+    let mut sync = wa::HistorySync::default();
+    sync.sync_type = wa::history_sync::HistorySyncType::ON_DEMAND;
+    sync.conversations = vec![conv];
+    sync
+}
+
+#[test]
+fn persistent_deleted_at_and_cleared_before_cutoffs_survive_restart() {
+    use crate::bridge;
+    use crate::storage::{ChatStore, SqliteChatStore};
+    use crate::whatsapp::core::Core;
+
+    let root = std::env::temp_dir().join(format!(
+        "wr-cutoff-restart-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let db_path = root.join("store.db");
+    let media_dir = root.join("media");
+    let del_chat = ChatId::new(ANA);
+    let clr_chat = ChatId::new(BOB);
+
+    {
+        let store = Arc::new(SqliteChatStore::open(&db_path).unwrap());
+        let (_app, worker) = bridge::channel(None);
+        let core = Core::new(store.clone(), worker.sink(), media_dir.clone());
+        let mut s_del = core.blank_chat(&del_chat);
+        s_del.last_message_ts = 200;
+        store.upsert_chat(&s_del).unwrap();
+        let mut s_clr = core.blank_chat(&clr_chat);
+        s_clr.last_message_ts = 200;
+        store.upsert_chat(&s_clr).unwrap();
+        ingest::history(
+            &core,
+            &history_sync_for(ANA, 200, vec![history_entry("D1", 100, "old"), history_entry("D2", 200, "at-cutoff")]),
+        );
+        ingest::history(
+            &core,
+            &history_sync_for(BOB, 200, vec![history_entry("C1", 100, "old"), history_entry("C2", 200, "at-cutoff")]),
+        );
+        ingest::remove_chat(&core, &del_chat, 500, false, true);
+        ingest::remove_chat(&core, &clr_chat, 500, true, true);
+        assert!(store.get_chat(&del_chat).unwrap().is_none());
+        assert_eq!(store.get_chat_history_cutoff(&del_chat).unwrap(), Some((0, 500)));
+        assert_eq!(store.get_chat_history_cutoff(&clr_chat).unwrap(), Some((500, 0)));
+    }
+
+    let store = Arc::new(SqliteChatStore::open(&db_path).unwrap());
+    let (_app, worker) = bridge::channel(None);
+    let restarted = Core::new(store.clone(), worker.sink(), media_dir);
+
+    ingest::history(
+        &restarted,
+        &history_sync_for(
+            ANA,
+            400,
+            vec![history_entry("D-OLD", 300, "stale"), history_entry("D-EQ", 500, "eq")],
+        ),
+    );
+    assert!(store.get_chat(&del_chat).unwrap().is_none());
+
+    ingest::history(
+        &restarted,
+        &history_sync_for(
+            BOB,
+            400,
+            vec![history_entry("C-OLD", 300, "stale"), history_entry("C-EQ", 500, "eq")],
+        ),
+    );
+    assert!(store.get_message(&clr_chat, &MessageId::new("C-OLD")).unwrap().is_none());
+    assert!(store.get_message(&clr_chat, &MessageId::new("C-EQ")).unwrap().is_none());
+
+    ingest::history(
+        &restarted,
+        &history_sync_for(
+            ANA,
+            600,
+            vec![history_entry("D-OLD2", 450, "stale"), history_entry("D-NEW", 600, "fresh")],
+        ),
+    );
+    assert!(store.get_chat(&del_chat).unwrap().is_some());
+    assert!(store.get_message(&del_chat, &MessageId::new("D-OLD2")).unwrap().is_none());
+    assert!(store.get_message(&del_chat, &MessageId::new("D-NEW")).unwrap().is_some());
+
+    ingest::history(
+        &restarted,
+        &history_sync_for(
+            BOB,
+            600,
+            vec![history_entry("C-OLD2", 450, "stale"), history_entry("C-NEW", 600, "fresh")],
+        ),
+    );
+    assert!(store.get_message(&clr_chat, &MessageId::new("C-OLD2")).unwrap().is_none());
+    assert!(store.get_message(&clr_chat, &MessageId::new("C-NEW")).unwrap().is_some());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn apply_pin_event_uses_effective_now_under_clock_skew() {
+    let rig = Rig::new();
+    let server_now = now() - 2 * 86_400;
+    rig.core.observe_authoritative_server_timestamp(server_now);
+    let chat = ChatId::new(ANA);
+    rig.receive_at(dm("PIN-M1"), server_now - 60, wa::Message::text("pin me"));
+    ingest::apply_pin_event(&rig.core, &chat, &MessageId::new("PIN-M1"), true, 86_400, server_now);
+    let summary = rig.chat(ANA);
+    assert_eq!(summary.pinned_messages.len(), 1);
+    assert_eq!(summary.pinned_messages[0].message_id, MessageId::new("PIN-M1"));
+    assert_eq!(summary.pinned_messages[0].pinned_at, server_now);
+    assert_eq!(summary.pinned_messages[0].pinned_until, Some(server_now + 86_400));
+
+    ingest::apply_pin_event(
+        &rig.core,
+        &chat,
+        &MessageId::new("PIN-M2"),
+        true,
+        3_600,
+        server_now - 7_200,
+    );
+    assert_eq!(rig.chat(ANA).pinned_messages.len(), 1);
+}

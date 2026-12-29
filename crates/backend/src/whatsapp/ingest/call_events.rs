@@ -88,7 +88,7 @@ fn ring_incoming_call(core: &Core, incoming: &IncomingCall, call_id: &str) -> Ve
         meta.caller_avatar.clone(),
         notification_policy::NotificationEvent::CallRinging,
         format!("call-ringing-{call_id}"),
-        now(),
+        core.effective_now(),
     ) {
         core.emit(BackendEvent::Notify(payload));
     }
@@ -241,7 +241,7 @@ pub fn missed_call_event(core: &Core, missed: &MissedCall) -> Vec<Signal> {
         record_avatar_path(core, &record),
         notification_policy::NotificationEvent::MissedCall,
         format!("call-missed-{}", missed.call_id),
-        now(),
+        core.effective_now(),
     ) {
         core.emit(BackendEvent::Notify(payload));
     }

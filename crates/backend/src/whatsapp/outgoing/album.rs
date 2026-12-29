@@ -127,6 +127,11 @@ pub async fn album_with(
         }
         return;
     }
+    let epoch = core.wipe_epoch();
+    let _upload_guards: Vec<_> = staged
+        .iter()
+        .map(|item| core.begin_uploading(&item.id))
+        .collect();
     let semaphore = Arc::new(tokio::sync::Semaphore::new(2));
     let mut jobs = tokio::task::JoinSet::new();
     for (position, item) in staged.iter().enumerate() {
@@ -173,6 +178,9 @@ pub async fn album_with(
             results[position] = Some(result);
         }
     }
+    if core.is_fenced(epoch) {
+        return;
+    }
     let mut successes: Vec<(MessageItem, wa::Message)> = Vec::new();
     for (position, item) in staged.into_iter().enumerate() {
         let result = results[position]
@@ -186,6 +194,7 @@ pub async fn album_with(
             Err(error) => fail(&core, &chat, &item.id, &error),
         }
     }
+    successes.retain(|(item, _)| child_sendable(&core, &chat, &item.id));
     if successes.is_empty() {
         return;
     }
@@ -197,10 +206,14 @@ pub async fn album_with(
         {
             set_single_context(&mut inner, context);
         }
+        if core.is_fenced(epoch) || !child_sendable(&core, &chat, &item.id) {
+            return;
+        }
         let _ = core.checked(
             core.store
                 .set_raw_message(&chat, &item.id, &inner.encode_to_vec()),
         );
+        drop(_upload_guards);
         deliver_transport(
             core.clone(),
             transport.clone(),
@@ -211,6 +224,9 @@ pub async fn album_with(
             },
         )
         .await;
+        return;
+    }
+    if core.is_fenced(epoch) {
         return;
     }
     let images = successes
@@ -244,24 +260,36 @@ pub async fn album_with(
         }
         return;
     }
+    if core.is_fenced(epoch) {
+        return;
+    }
+    let mut deliveries: Vec<Delivery> = Vec::with_capacity(successes.len());
     for (item, inner) in successes {
+        if !child_sendable(&core, &chat, &item.id) {
+            continue;
+        }
         let wrapped =
             whatsapp_rust::wacore::proto_helpers::wrap_as_album_child(inner, parent_key.clone());
         let _ = core.checked(
             core.store
                 .set_raw_message(&chat, &item.id, &wrapped.encode_to_vec()),
         );
-        deliver_transport(
-            core.clone(),
-            transport.clone(),
-            Delivery {
-                chat: chat.clone(),
-                id: item.id,
-                message: wrapped,
-            },
-        )
-        .await;
+        deliveries.push(Delivery {
+            chat: chat.clone(),
+            id: item.id,
+            message: wrapped,
+        });
     }
+    drop(_upload_guards);
+    for delivery in deliveries {
+        deliver_transport(core.clone(), transport.clone(), delivery).await;
+    }
+}
+
+fn child_sendable(core: &Core, chat: &ChatId, id: &MessageId) -> bool {
+    core.checked(core.store.get_message(chat, id))
+        .flatten()
+        .is_some_and(|m| !m.deleted && m.receipt == ReceiptState::Pending)
 }
 
 fn apply_reply_to_item(

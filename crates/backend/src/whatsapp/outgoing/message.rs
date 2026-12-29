@@ -216,6 +216,7 @@ pub fn prepare_text(
     build_text(core, chat, body, reply_to, reply_chat, mentions, None)
 }
 pub async fn attach_link_preview(core: &Core, mut delivery: Delivery) -> Delivery {
+    let _preparing = core.begin_uploading(&delivery.id);
     if core.settings().disable_link_previews {
         return delivery;
     }

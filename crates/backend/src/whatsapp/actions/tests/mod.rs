@@ -14,6 +14,7 @@ mod interactive;
 mod message_ops;
 mod moderation;
 mod privacy;
+mod ronda9;
 mod status;
 mod storage;
 mod stickers;

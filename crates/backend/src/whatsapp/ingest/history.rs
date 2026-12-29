@@ -162,16 +162,8 @@ fn history_conversation_for_sync_at(
     let is_initial_bootstrap = is_initial_bootstrap_sync(sync_type);
 
     let (
-        chat,
-        summary,
-        updated_ids,
-        added,
-        new_ids,
-        existing_chat_existed,
-        media_sha256,
-        changes,
-        scheduled_changed,
-        any_ephemeral,
+        chat, summary, updated_ids, added, new_ids, existing_chat_existed,
+        media_sha256, changes, scheduled_changed, any_ephemeral, scrubbed_vo,
     ) = {
         let _guard = super::core::lock(&core.writes);
         if core.is_fenced(epoch) {
@@ -187,16 +179,9 @@ fn history_conversation_for_sync_at(
             core, &chat, existing_chat_existed, conversation_timestamp, &entries,
         )?;
         let PreparedHistory {
-            new: mut new_items,
-            raw,
-            media_sha256,
-            wire_senders,
-            changes,
-            existing_updates,
-            existing_reactions,
-            secrets,
-            scheduled_changed,
-            any_ephemeral,
+            new: mut new_items, raw, media_sha256, wire_senders, changes,
+            existing_updates, existing_reactions, secrets, scrub_view_once,
+            scheduled_changed, any_ephemeral,
         } = prepare_history_entries(
             core, &chat, group, filtered_entries.as_deref().unwrap_or(&entries),
             unread_count, is_initial_bootstrap, existing_chat.as_ref(), conversation_timestamp,
@@ -219,13 +204,9 @@ fn history_conversation_for_sync_at(
             return None;
         }
         let mut updated_ids = core.checked(core.store.commit_history_conversation_with_secrets(
-            &chat,
-            &existing_updates,
-            &new_items,
-            &raw,
-            &wire_senders,
-            &secrets,
+            &chat, &existing_updates, &new_items, &raw, &wire_senders, &secrets,
         ))?;
+        let scrubbed_vo = scrub_history_view_once_ids(core, &chat, &scrub_view_once);
         for (id, reaction, ts) in existing_reactions {
             if core.is_fenced(epoch) {
                 return None;
@@ -240,24 +221,11 @@ fn history_conversation_for_sync_at(
             return None;
         }
         let summary = write_history_summary_locked(
-            core,
-            &chat,
-            group,
-            conversation,
-            is_initial_bootstrap,
-            existing_chat,
+            core, &chat, group, conversation, is_initial_bootstrap, existing_chat,
         );
         (
-            chat,
-            summary,
-            updated_ids,
-            added,
-            new_ids,
-            existing_chat_existed,
-            media_sha256,
-            changes,
-            scheduled_changed,
-            any_ephemeral,
+            chat, summary, updated_ids, added, new_ids, existing_chat_existed,
+            media_sha256, changes, scheduled_changed, any_ephemeral, scrubbed_vo,
         )
     };
     if core.is_fenced(epoch) {
@@ -265,6 +233,10 @@ fn history_conversation_for_sync_at(
     }
     if any_ephemeral {
         core.wake_expiry();
+    }
+    if scrubbed_vo {
+        actions::retry_pending_file_deletes(core);
+        core.refresh_preview(&chat);
     }
     if let Some(summary) = summary {
         core.emit_chat(summary);
@@ -342,6 +314,7 @@ pub struct PreparedHistory {
     pub existing_updates: Vec<HistoryExistingUpdate>,
     pub existing_reactions: Vec<(MessageId, Reaction, i64)>,
     pub secrets: Vec<(MessageId, Vec<u8>)>,
+    pub scrub_view_once: Vec<MessageId>,
     pub scheduled_changed: bool,
     pub any_ephemeral: bool,
 }
@@ -388,7 +361,7 @@ pub fn prepare_history_entries(
         ids
     };
     let existing_map = core.checked(core.store.get_messages_by_ids(chat, &candidate_ids))?;
-
+    let deleted_tombstones = core.checked(core.store.list_deleted_tombstones(chat)).unwrap_or_default();
     let mut new: Vec<MessageItem> = Vec::new();
     let mut raw: Vec<(MessageId, Vec<u8>)> = Vec::new();
     let mut media_sha256: Vec<(MessageId, Vec<u8>)> = Vec::new();
@@ -397,17 +370,17 @@ pub fn prepare_history_entries(
     let mut existing_updates: Vec<HistoryExistingUpdate> = Vec::new();
     let mut existing_reactions: Vec<(MessageId, Reaction, i64)> = Vec::new();
     let mut secrets: Vec<(MessageId, Vec<u8>)> = Vec::new();
+    let mut scrub_view_once: Vec<MessageId> = Vec::new();
     let mut batch_authors: std::collections::HashMap<MessageId, Author> =
         std::collections::HashMap::new();
     let mut scheduled_changed = false;
     for (_, entry) in entries {
-        let Some(key) = entry.key.as_option() else {
-            continue;
-        };
-        let Some(id) = key.id.as_deref().filter(|id| !id.is_empty()) else {
-            continue;
-        };
+        let Some(key) = entry.key.as_option() else { continue };
+        let Some(id) = key.id.as_deref().filter(|id| !id.is_empty()) else { continue };
         let id = MessageId::new(id);
+        if deleted_tombstones.contains(&id) {
+            continue;
+        }
         let from_me = key.from_me.unwrap_or(false);
         let author = author_of(
             from_me,
@@ -535,6 +508,13 @@ pub fn prepare_history_entries(
                     } else {
                         None
                     };
+                    if existing.view_once
+                        && receipt.is_some_and(|next| {
+                            !matches!(next, ReceiptState::Pending | ReceiptState::Failed)
+                        })
+                    {
+                        scrub_view_once.push(id.clone());
+                    }
                     if timestamp.is_some() || mark_deleted || mark_starred || receipt.is_some() {
                         existing_updates.push(HistoryExistingUpdate {
                             id: id.clone(),
@@ -778,6 +758,7 @@ pub fn prepare_history_entries(
         existing_updates,
         existing_reactions,
         secrets,
+        scrub_view_once,
         scheduled_changed,
         any_ephemeral,
     })

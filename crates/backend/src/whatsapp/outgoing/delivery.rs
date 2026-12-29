@@ -23,11 +23,21 @@ where
     let Delivery { chat, id, message } = delivery;
     let chat = core.resolve_merged(&chat);
     let phase = DeliveryPhase::Queued;
-    let can_send = match core.checked(core.store.get_message(&chat, &id)) {
-        Some(Some(msg)) => !msg.deleted && msg.receipt == ReceiptState::Pending,
-        Some(None) => false,
-        None => true,
+    let (can_send, already_handed) = {
+        let _guard = lock(&core.writes);
+        let msg_sendable = matches!(
+            core.checked(core.store.get_message(&chat, &id)),
+            Some(Some(msg)) if !msg.deleted && msg.receipt == ReceiptState::Pending
+        );
+        let handed = core
+            .checked(core.store.queued_offline_send_state(&chat, &id))
+            .flatten()
+            == Some(true);
+        (msg_sendable && !handed, handed)
     };
+    if already_handed {
+        return DeliveryPhase::AwaitingAck;
+    }
     if !can_send {
         core.finish_interactive_response(&id, false);
         let (phase, effects) = step_delivery(phase, DeliveryEvent::MessageMissing);

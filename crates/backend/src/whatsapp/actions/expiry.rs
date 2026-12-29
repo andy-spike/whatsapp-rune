@@ -1,9 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::bridge::BackendEvent;
-use crate::domain::{ChatId, MessageItem};
+use crate::domain::{ChatId, MessageId, MessageItem};
 use crate::storage::PendingDeleteFile;
 use crate::whatsapp::core::Core;
 
@@ -45,7 +45,7 @@ pub fn expire_messages(core: &Core) -> usize {
         if batch.is_empty() {
             break;
         }
-        let mut chats: HashSet<ChatId> = HashSet::new();
+        let mut expired_by_chat: HashMap<ChatId, HashSet<MessageId>> = HashMap::new();
         let mut deleted_any = false;
         for expired in batch {
             let message = expired.message;
@@ -59,15 +59,21 @@ pub fn expire_messages(core: &Core) -> usize {
             {
                 deleted_any = true;
                 total += 1;
-                chats.insert(message.chat_id.clone());
+                expired_by_chat
+                    .entry(message.chat_id.clone())
+                    .or_default()
+                    .insert(message.id.clone());
                 core.emit(BackendEvent::MessageRemoved {
                     chat: message.chat_id,
                     message_id: message.id,
                 });
             }
         }
-        for chat in chats {
+        for (chat, expired_ids) in expired_by_chat {
             core.update_chat(&chat, |summary| {
+                for id in &expired_ids {
+                    summary.remove_pin(id);
+                }
                 let Some(newest) = core.checked(core.store.list_messages(&chat, None, 1)) else {
                     return false;
                 };

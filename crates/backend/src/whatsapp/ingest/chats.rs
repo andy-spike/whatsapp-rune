@@ -326,33 +326,41 @@ pub fn status_message(core: &Core, inbound: &InboundMessage) {
     };
     let author_name = sender_name(core, &author, from_me, info.push_name.as_str());
     let id = MessageId::new(info.id.as_str());
-    if let Some(thumbnail) = convert::thumbnail(&inbound.message) {
-        let path = core
-            .status_media_path(&id, "jpg")
-            .with_extension("thumb.jpg");
-        if write_private_atomic(&core.media_dir, &path, thumbnail).is_ok()
-            && let Some(media) = content.media_mut()
-        {
-            media.thumbnail_path = Some(path);
+    let saved = {
+        let _guard = super::core::lock(&core.writes);
+        let Some(existing) = core.checked(core.store.get_status(&id)) else {
+            return;
+        };
+        if existing.is_some_and(|s| s.author.0 != author || s.outgoing != from_me) {
+            return;
         }
-    }
-    let raw_bytes = inbound.message.get_base_message().encode_to_vec();
-    let item = StatusItem {
-        id,
-        author: UserId::new(author),
-        author_name,
-        wire_author: Some(source.sender.to_non_ad_string()),
-        outgoing: from_me,
-        timestamp: ts,
-        content,
-        viewed: from_me,
-        raw_proto: None,
-        audience: None,
+        if let Some(thumbnail) = convert::thumbnail(&inbound.message) {
+            let path = core
+                .status_media_path(&id, "jpg")
+                .with_extension("thumb.jpg");
+            if write_private_atomic(&core.media_dir, &path, thumbnail).is_ok()
+                && let Some(media) = content.media_mut()
+            {
+                media.thumbnail_path = Some(path);
+            }
+        }
+        let raw_bytes = inbound.message.get_base_message().encode_to_vec();
+        let item = StatusItem {
+            id,
+            author: UserId::new(author),
+            author_name,
+            wire_author: Some(source.sender.to_non_ad_string()),
+            outgoing: from_me,
+            timestamp: ts,
+            content,
+            viewed: from_me,
+            raw_proto: None,
+            audience: None,
+        };
+        core.checked(core.store.upsert_status(&item, Some(&raw_bytes)))
+            .is_some()
     };
-    if core
-        .checked(core.store.upsert_status(&item, Some(&raw_bytes)))
-        .is_some()
-    {
+    if saved {
         super::actions::load_statuses(core);
     }
 }

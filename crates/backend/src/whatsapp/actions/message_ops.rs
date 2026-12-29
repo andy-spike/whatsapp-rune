@@ -326,12 +326,53 @@ pub async fn edit(
     let Some(client) = client else {
         return offline(&core, &chat, "edit the message");
     };
+    let is_announcement = core
+        .get_group(&chat)
+        .is_some_and(|group| group.is_announcement_group);
+    let stored_secret = if jid::parse(chat.as_str()).is_some_and(|j| j.is_group()) {
+        core.checked(core.store.get_message_secret(&chat, &id))
+            .flatten()
+            .and_then(|bytes| whatsapp_rust::MessageSecret::try_from(bytes).ok())
+    } else {
+        None
+    };
+    let creator = stored_secret
+        .as_ref()
+        .and_then(|_| message_creator_jid(&core, &message).ok());
     let sent = async {
         let target = Target::of(&core, &message)?;
-        client
+        if is_announcement
+            && let (Some(creator), Some(secret)) = (creator.as_ref(), stored_secret.as_ref())
+        {
+            return client
+                .edit_message(
+                    EditRequest::new(target.as_ref()?, content).with_secret(creator, secret),
+                )
+                .await
+                .map_err(|e| e.to_string());
+        }
+        let fallback_content =
+            (target.chat.is_group() && creator.is_some() && stored_secret.is_some())
+                .then(|| content.clone());
+        match client
             .edit_message(EditRequest::new(target.as_ref()?, content))
             .await
-            .map_err(|e| e.to_string())
+        {
+            Ok(res) => Ok(res),
+            Err(err)
+                if err.to_string().contains("with_secret")
+                    && let (Some(fallback), Some(creator), Some(secret)) =
+                        (fallback_content, creator.as_ref(), stored_secret.as_ref()) =>
+            {
+                client
+                    .edit_message(
+                        EditRequest::new(target.as_ref()?, fallback).with_secret(creator, secret),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+            Err(err) => Err(err.to_string()),
+        }
     }
     .await;
     let chat = core.resolve_merged(&chat);

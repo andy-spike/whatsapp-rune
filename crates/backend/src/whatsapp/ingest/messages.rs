@@ -218,6 +218,16 @@ pub(super) fn sanitize_synced_outgoing_view_once(item: &mut MessageItem) {
     }
 }
 
+pub(super) fn scrub_history_view_once_ids(core: &Core, chat: &ChatId, ids: &[MessageId]) -> bool {
+    let mut scrubbed = false;
+    for id in ids {
+        if core.checked(core.store.scrub_view_once_media(chat, id)) == Some(true) {
+            scrubbed = true;
+        }
+    }
+    scrubbed
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ingest_new_message(
     core: &Core,
@@ -241,7 +251,9 @@ pub(super) fn ingest_new_message(
     let group = source.chat.is_group();
     let from_me = author.from_me;
     let chat = core.resolve_merged(chat);
-
+    if core.checked(core.store.is_message_deleted_tombstone(&chat, &id)) == Some(true) {
+        return None;
+    }
     let existing = core.checked(core.store.get_message(&chat, &id))?;
     let placeholder_ts = existing
         .as_ref()

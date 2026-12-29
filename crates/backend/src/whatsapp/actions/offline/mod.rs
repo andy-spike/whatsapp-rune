@@ -456,17 +456,21 @@ where
             OfflineExecResult::Succeeded => {
                 if let OfflineActionKind::SendMessage { message_id, .. } = &item.kind {
                     core.finish_interactive_response(message_id, true);
-                    let still_awaiting = lock(&core.sending).contains_key(message_id.as_str())
-                        && core.get_message(&chat, message_id).is_some_and(|m| {
+                    let still_awaiting = {
+                        let _guard = lock(&core.writes);
+                        let awaiting = core.get_message(&chat, message_id).is_some_and(|m| {
                             !m.deleted
                                 && matches!(m.receipt, ReceiptState::Pending | ReceiptState::Failed)
                         });
-                    if still_awaiting {
-                        if let Some(guard) = sending_guard.as_mut() {
-                            guard.disarm();
+                        if awaiting {
+                            lock(&core.sending).insert(message_id.0.clone(), chat.clone());
+                        } else {
+                            let _ = core.checked(core.store.delete_offline_action(item.id));
                         }
-                    } else {
-                        let _ = core.checked(core.store.delete_offline_action(item.id));
+                        awaiting
+                    };
+                    if still_awaiting && let Some(guard) = sending_guard.as_mut() {
+                        guard.disarm();
                     }
                     false
                 } else {

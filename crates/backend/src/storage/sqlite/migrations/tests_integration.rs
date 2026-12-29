@@ -51,6 +51,7 @@ fn downgrade_to_v23(store: &SqliteChatStore) {
              DROP TABLE pending_unread_marks;
              DROP TABLE community_comments;
              DROP TABLE offline_queue;
+             DROP TABLE deleted_message_tombstones;
              ALTER TABLE chats DROP COLUMN notify_for_json;
              ALTER TABLE chats DROP COLUMN pinned_messages_json;
              ALTER TABLE chats DROP COLUMN marked_unread;
@@ -483,6 +484,7 @@ fn migrate_v37_to_v38_backfills_seq_reversing_history_runs_and_matches_new_schem
                  DROP TABLE pending_unread_marks;
                  DROP TABLE community_comments;
                  DROP TABLE offline_queue;
+                 DROP TABLE deleted_message_tombstones;
                  ALTER TABLE chats DROP COLUMN marked_unread;
                  ALTER TABLE messages DROP COLUMN seq;
                  ALTER TABLE messages DROP COLUMN edited_at;

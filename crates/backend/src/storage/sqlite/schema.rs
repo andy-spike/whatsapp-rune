@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 46;
+pub(super) const SCHEMA_VERSION: u32 = 47;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -401,6 +401,13 @@ CREATE TABLE offline_queue (
     message_range_json TEXT
 );
 CREATE INDEX offline_queue_chat ON offline_queue (chat_id, id);
+
+CREATE TABLE deleted_message_tombstones (
+    chat_id    TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    deleted_at INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+);
 ";
 
 pub(super) const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \

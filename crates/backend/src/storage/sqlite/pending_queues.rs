@@ -80,10 +80,21 @@ pub(super) fn save_incoming_scheduled_envelope(
     store
         .conn()
         .prepare_cached(
-            "INSERT OR REPLACE INTO incoming_scheduled_envelopes
-                 (reveal_key_id, chat_id, message_id, sender_id, sender_name, wire_sender,
-                  outgoing, timestamp, scheduled_at, raw_proto, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO incoming_scheduled_envelopes (
+                 reveal_key_id, chat_id, message_id, sender_id, sender_name,
+                 wire_sender, outgoing, timestamp, scheduled_at, raw_proto, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT (reveal_key_id) DO UPDATE SET
+                 sender_name = excluded.sender_name,
+                 wire_sender = excluded.wire_sender,
+                 timestamp = excluded.timestamp,
+                 scheduled_at = excluded.scheduled_at,
+                 raw_proto = excluded.raw_proto,
+                 created_at = excluded.created_at
+             WHERE incoming_scheduled_envelopes.chat_id = excluded.chat_id
+               AND incoming_scheduled_envelopes.sender_id = excluded.sender_id
+               AND incoming_scheduled_envelopes.message_id = excluded.message_id
+               AND incoming_scheduled_envelopes.outgoing = excluded.outgoing",
         )?
         .execute(params![
             &env.reveal_key_id,
@@ -494,5 +505,70 @@ mod tests {
         let q2 = store.enqueue_offline_action_with_range(&c1, &OfflineActionKind::DeleteChat, Some(&r2), 52).unwrap();
         assert_eq!(q1, q2);
         assert_eq!(store.list_offline_actions().unwrap()[0].message_range, Some(r2));
+    }
+
+    #[test]
+    fn incoming_scheduled_envelope_rejects_cross_sender_and_cross_chat_overwrite() {
+        let store = store();
+        let c1 = ChatId::new("c1");
+        let c2 = ChatId::new("c2");
+        let ana = IncomingScheduledEnvelope {
+            reveal_key_id: "shared-rk".into(),
+            chat_id: c1.clone(),
+            message_id: MessageId::new("m-ana"),
+            sender_id: UserId::new("ana@s.whatsapp.net"),
+            sender_name: "Ana".into(),
+            wire_sender: Some("10@lid".into()),
+            outgoing: false,
+            timestamp: 100,
+            scheduled_at: 200,
+            raw_proto: vec![1, 1],
+            created_at: 101,
+        };
+        store.save_incoming_scheduled_envelope(&ana).unwrap();
+
+        let bob = IncomingScheduledEnvelope {
+            sender_id: UserId::new("bob@s.whatsapp.net"),
+            sender_name: "Bob".into(),
+            raw_proto: vec![2, 2],
+            ..ana.clone()
+        };
+        let other_chat = IncomingScheduledEnvelope {
+            chat_id: c2,
+            raw_proto: vec![3, 3],
+            ..ana.clone()
+        };
+        let other_msg = IncomingScheduledEnvelope {
+            message_id: MessageId::new("m-other"),
+            raw_proto: vec![4, 4],
+            ..ana.clone()
+        };
+        let other_dir = IncomingScheduledEnvelope {
+            outgoing: true,
+            raw_proto: vec![5, 5],
+            ..ana.clone()
+        };
+        for spoof in [bob, other_chat, other_msg, other_dir] {
+            store.save_incoming_scheduled_envelope(&spoof).unwrap();
+            assert_eq!(
+                store.get_incoming_scheduled_envelope("shared-rk").unwrap(),
+                Some(ana.clone())
+            );
+        }
+
+        let ana_update = IncomingScheduledEnvelope {
+            sender_name: "Ana Updated".into(),
+            wire_sender: Some("11@lid".into()),
+            timestamp: 105,
+            scheduled_at: 250,
+            raw_proto: vec![9, 9],
+            created_at: 106,
+            ..ana
+        };
+        store.save_incoming_scheduled_envelope(&ana_update).unwrap();
+        assert_eq!(
+            store.get_incoming_scheduled_envelope("shared-rk").unwrap(),
+            Some(ana_update)
+        );
     }
 }

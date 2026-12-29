@@ -10,7 +10,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use super::migrations;
-use crate::domain::{DatabaseBackupInfo, DatabaseBackupKind, platform_fs};
+use crate::domain::{
+    ChatId, DatabaseBackupInfo, DatabaseBackupKind, MediaPreview, Mention, MessageId, MessageItem,
+    MessageKind, ReceiptState, UserId, last_sender_of, platform_fs,
+};
 use crate::storage::{Result, StorageError};
 
 const BACKUP_MARKER: &str = ".backup-";
@@ -67,17 +70,12 @@ fn parse_backup_suffix(suffix: &str) -> Option<(DatabaseBackupKind, Option<i64>)
     if let Some(rest) = suffix.strip_prefix('v') {
         return is_all_digits(rest).then_some((DatabaseBackupKind::Migration, None));
     }
-    if let Some(rest) = suffix.strip_prefix("auto-") {
-        return is_all_digits(rest)
-            .then(|| rest.parse::<i64>().ok().map(|ts| (DatabaseBackupKind::Automatic, Some(ts))))
-            .flatten();
-    }
-    if let Some(rest) = suffix.strip_prefix("manual-") {
-        return is_all_digits(rest)
-            .then(|| rest.parse::<i64>().ok().map(|ts| (DatabaseBackupKind::Manual, Some(ts))))
-            .flatten();
-    }
-    None
+    let (kind, rest) = if let Some(rest) = suffix.strip_prefix("auto-") {
+        (DatabaseBackupKind::Automatic, rest)
+    } else {
+        (DatabaseBackupKind::Manual, suffix.strip_prefix("manual-")?)
+    };
+    is_all_digits(rest).then(|| rest.parse::<i64>().ok().map(|ts| (kind, Some(ts)))).flatten()
 }
 
 fn modified_unix_secs(meta: &fs::Metadata) -> i64 {
@@ -353,67 +351,54 @@ fn prune_kind(db: &Path, kind: DatabaseBackupKind, keep_target: &Path) -> io::Re
     Ok(())
 }
 
-fn should_scrub(_kind: DatabaseBackupKind) -> bool {
-    true
-}
-
-fn should_clear_transient(kind: DatabaseBackupKind) -> bool {
-    matches!(
-        kind,
-        DatabaseBackupKind::Automatic | DatabaseBackupKind::Manual
-    )
-}
+fn should_scrub(_kind: DatabaseBackupKind) -> bool { true }
+fn should_clear_transient(kind: DatabaseBackupKind) -> bool { matches!(kind, DatabaseBackupKind::Automatic | DatabaseBackupKind::Manual) }
 
 fn refresh_scrubbed_chat_previews(tx: &Connection, chat_ids: &[String]) -> Result<()> {
-    if chat_ids.is_empty() || !table_exists(tx, "chats")? {
-        return Ok(());
-    }
+    if chat_ids.is_empty() || !table_exists(tx, "chats")? { return Ok(()); }
     let has_seq = column_exists(tx, "messages", "seq")?;
+    let mentions_col = if column_exists(tx, "messages", "mentions_json")? { "mentions_json" } else { "NULL" };
     let has_extra = column_exists(tx, "chats", "last_mentions_json")?
         && column_exists(tx, "chats", "last_sender")?
         && column_exists(tx, "chats", "last_media")?;
-    let latest_sql = if has_seq {
-        format!(
-            "SELECT {} FROM messages WHERE chat_id = ?1 ORDER BY timestamp DESC, seq DESC, id DESC LIMIT 1",
-            super::schema::MESSAGE_COLUMNS
-        )
-    } else {
-        let cols = super::schema::MESSAGE_COLUMNS
-            .strip_suffix(", seq")
-            .unwrap_or(super::schema::MESSAGE_COLUMNS);
-        format!("SELECT {cols}, 0 FROM messages WHERE chat_id = ?1 ORDER BY timestamp DESC, id DESC LIMIT 1")
-    };
+    let order = if has_seq { "timestamp DESC, seq DESC, id DESC" } else { "timestamp DESC, id DESC" };
+    let latest_sql = format!("SELECT timestamp, outgoing, kind_json, receipt, deleted, sender_id, sender_name, {mentions_col} FROM messages WHERE chat_id = ?1 ORDER BY {order} LIMIT 1");
+    let mut stmt = tx.prepare(&latest_sql).map_err(map_corrupt_error)?;
     for chat_id in chat_ids {
-        let latest = super::message_query::query_messages(tx, &latest_sql, [chat_id])
-            .ok()
-            .and_then(|mut v| v.pop());
+        let row = stmt.query_row([chat_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, bool>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, Option<String>>(7)?))
+        });
+        let latest = match row {
+            Ok((timestamp, outgoing, kind_json, receipt_json, deleted, sender_id, sender_name, mentions_json)) => {
+                let kind: Option<MessageKind> = serde_json::from_str(&kind_json).ok();
+                let receipt = serde_json::from_str::<ReceiptState>(&receipt_json).unwrap_or(ReceiptState::Sent);
+                let mentions: Vec<Mention> = mentions_json.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+                kind.map(|kind| MessageItem {
+                    chat_id: ChatId::new(chat_id.as_str()), id: MessageId::new(""), timestamp, seq: 0,
+                    sender_id: UserId::new(sender_id), sender_name, outgoing, kind, reply_to: None,
+                    reactions: Vec::new(), receipt, edited: false, deleted, starred: false,
+                    forwarded: false, mentions, view_once: false, view_once_opened: false,
+                    kept: false, ephemeral_expiration: 0, link_preview: None, label_ids: Vec::new(),
+                    ephemeral_start: 0,
+                })
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(err) => return Err(map_corrupt_error(err)),
+        };
         if let Some(msg) = latest {
             let preview = if msg.deleted { "This message was deleted".to_owned() } else { msg.preview() };
             let receipt = msg.outgoing.then_some(msg.receipt).and_then(|r| serde_json::to_string(&r).ok());
             if has_extra {
                 let mentions = (!msg.deleted && !msg.mentions.is_empty()).then(|| serde_json::to_string(&msg.mentions).ok()).flatten();
-                let sender = crate::domain::last_sender_of(&msg);
-                let media = crate::domain::MediaPreview::of(&msg).map(crate::domain::MediaPreview::as_str);
-                tx.execute(
-                    "UPDATE chats SET last_message_preview = ?2, last_message_ts = ?3, last_message_outgoing = ?4, last_receipt = ?5, last_mentions_json = ?6, last_sender = ?7, last_media = ?8 WHERE id = ?1",
-                    rusqlite::params![chat_id, preview, msg.timestamp, msg.outgoing, receipt, mentions, sender, media],
-                ).map_err(map_corrupt_error)?;
+                let (sender, media) = (last_sender_of(&msg), MediaPreview::of(&msg).map(MediaPreview::as_str));
+                tx.execute("UPDATE chats SET last_message_preview = ?2, last_message_ts = ?3, last_message_outgoing = ?4, last_receipt = ?5, last_mentions_json = ?6, last_sender = ?7, last_media = ?8 WHERE id = ?1", rusqlite::params![chat_id, preview, msg.timestamp, msg.outgoing, receipt, mentions, sender, media]).map_err(map_corrupt_error)?;
             } else {
-                tx.execute(
-                    "UPDATE chats SET last_message_preview = ?2, last_message_ts = ?3, last_message_outgoing = ?4, last_receipt = ?5 WHERE id = ?1",
-                    rusqlite::params![chat_id, preview, msg.timestamp, msg.outgoing, receipt],
-                ).map_err(map_corrupt_error)?;
+                tx.execute("UPDATE chats SET last_message_preview = ?2, last_message_ts = ?3, last_message_outgoing = ?4, last_receipt = ?5 WHERE id = ?1", rusqlite::params![chat_id, preview, msg.timestamp, msg.outgoing, receipt]).map_err(map_corrupt_error)?;
             }
         } else if has_extra {
-            tx.execute(
-                "UPDATE chats SET last_message_preview = '', last_message_ts = 0, last_message_outgoing = 0, last_receipt = NULL, last_mentions_json = NULL, last_sender = NULL, last_media = NULL WHERE id = ?1",
-                [chat_id],
-            ).map_err(map_corrupt_error)?;
+            tx.execute("UPDATE chats SET last_message_preview = '', last_message_ts = 0, last_message_outgoing = 0, last_receipt = NULL, last_mentions_json = NULL, last_sender = NULL, last_media = NULL WHERE id = ?1", [chat_id]).map_err(map_corrupt_error)?;
         } else {
-            tx.execute(
-                "UPDATE chats SET last_message_preview = '', last_message_ts = 0, last_message_outgoing = 0, last_receipt = NULL WHERE id = ?1",
-                [chat_id],
-            ).map_err(map_corrupt_error)?;
+            tx.execute("UPDATE chats SET last_message_preview = '', last_message_ts = 0, last_message_outgoing = 0, last_receipt = NULL WHERE id = ?1", [chat_id]).map_err(map_corrupt_error)?;
         }
     }
     Ok(())
@@ -480,6 +465,12 @@ fn scrub_backup_sensitive_content(partial: &Path, clear_transient: bool) -> Resu
                         ).map_err(map_corrupt_error)?;
                     }
                 }
+                if table_exists(&tx, "community_comments")? {
+                    tx.execute(
+                        "DELETE FROM community_comments WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = community_comments.chat_id AND m.id = community_comments.parent_message_id)",
+                        [],
+                    ).map_err(map_corrupt_error)?;
+                }
                 refresh_scrubbed_chat_previews(&tx, &affected_chats)?;
                 tx.commit().map_err(map_corrupt_error)?;
             }
@@ -514,21 +505,9 @@ fn scrub_backup_sensitive_content(partial: &Path, clear_transient: bool) -> Resu
 
 fn finish_backup_info(target: PathBuf, kind: DatabaseBackupKind, now: i64) -> DatabaseBackupInfo {
     let size_bytes = fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);
-    let file_name = target
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let created_at = match kind {
-        DatabaseBackupKind::Migration => now,
-        DatabaseBackupKind::Automatic | DatabaseBackupKind::Manual => now.max(0),
-    };
-    DatabaseBackupInfo {
-        file_name,
-        path: target,
-        created_at,
-        size_bytes,
-        kind,
-    }
+    let file_name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let created_at = match kind { DatabaseBackupKind::Migration => now, _ => now.max(0) };
+    DatabaseBackupInfo { file_name, path: target, created_at, size_bytes, kind }
 }
 
 fn write_verified(
@@ -553,24 +532,11 @@ fn write_verified(
     Ok(())
 }
 
-pub fn create_kind(
-    conn: &Connection,
-    db: &Path,
-    kind: DatabaseBackupKind,
-    now: i64,
-) -> Result<DatabaseBackupInfo> {
+pub fn create_kind(conn: &Connection, db: &Path, kind: DatabaseBackupKind, now: i64) -> Result<DatabaseBackupInfo> {
     let partial = unique_partial_path(db);
     let target = kind_path(db, conn, kind, now)?;
-    write_verified(
-        conn,
-        &partial,
-        &target,
-        should_scrub(kind),
-        should_clear_transient(kind),
-    )?;
-    if let Err(error) = prune_kind(db, kind, &target) {
-        tracing::warn!(%error, "could not prune old database backups");
-    }
+    write_verified(conn, &partial, &target, should_scrub(kind), should_clear_transient(kind))?;
+    if let Err(error) = prune_kind(db, kind, &target) { tracing::warn!(%error, "could not prune old database backups"); }
     Ok(finish_backup_info(target, kind, now))
 }
 
@@ -631,26 +597,9 @@ pub fn create_routine_if_due(
     create_kind(conn, db, DatabaseBackupKind::Automatic, now).map(Some)
 }
 
-pub(super) fn create_routine_if_due_checked(
-    conn: &Connection,
-    db: &Path,
-    now: i64,
-    backup_lock: &Mutex<()>,
-    wipe_gen: &AtomicU64,
-    expected_gen: u64,
-) -> Result<Option<DatabaseBackupInfo>> {
-    if has_recent_backup(db, now) {
-        return Ok(None);
-    }
-    create_kind_checked(
-        conn,
-        db,
-        DatabaseBackupKind::Automatic,
-        now,
-        backup_lock,
-        wipe_gen,
-        expected_gen,
-    )
+pub(super) fn create_routine_if_due_checked(conn: &Connection, db: &Path, now: i64, backup_lock: &Mutex<()>, wipe_gen: &AtomicU64, expected_gen: u64) -> Result<Option<DatabaseBackupInfo>> {
+    if has_recent_backup(db, now) { return Ok(None); }
+    create_kind_checked(conn, db, DatabaseBackupKind::Automatic, now, backup_lock, wipe_gen, expected_gen)
 }
 
 pub(super) fn create(conn: &Connection, db: &Path, version: u32) -> Result<PathBuf> {
@@ -692,22 +641,11 @@ fn copy_to_staging(backup_path: &Path, staging: &Path) -> Result<()> {
 }
 
 fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
-    let exists: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-            [name],
-            |row| row.get(0),
-        )
-        .map_err(map_corrupt_error)?;
-    Ok(exists)
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)", [name], |row| row.get(0)).map_err(map_corrupt_error)
 }
 
 fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
-    let sql = format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1)");
-    let exists: bool = conn
-        .query_row(&sql, [column], |row| row.get(0))
-        .map_err(map_corrupt_error)?;
-    Ok(exists)
+    conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1)"), [column], |row| row.get(0)).map_err(map_corrupt_error)
 }
 
 fn cleanup_staging(staging: &Path) {

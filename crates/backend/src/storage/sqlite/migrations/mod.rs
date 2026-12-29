@@ -7,6 +7,7 @@ mod steps_v43;
 mod steps_v44;
 mod steps_v45;
 mod steps_v46;
+mod steps_v47;
 
 #[cfg(test)]
 mod tests_early;
@@ -28,6 +29,8 @@ mod tests_v44;
 mod tests_v45;
 #[cfg(test)]
 mod tests_v46;
+#[cfg(test)]
+mod tests_v47;
 
 use rusqlite::{Connection, Transaction};
 
@@ -92,6 +95,7 @@ pub(super) enum MigrationStep {
     ViewOnceFtsAndWipePending,
     WipeSessionAndHistoryCutoffs,
     WipeDbAndViewOncePrivacy,
+    DeletedMessageTombstones,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -140,6 +144,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::ViewOnceFtsAndWipePending,
     MigrationStep::WipeSessionAndHistoryCutoffs,
     MigrationStep::WipeDbAndViewOncePrivacy,
+    MigrationStep::DeletedMessageTombstones,
 ];
 
 impl MigrationStep {
@@ -190,6 +195,7 @@ impl MigrationStep {
             Self::ViewOnceFtsAndWipePending => 44,
             Self::WipeSessionAndHistoryCutoffs => 45,
             Self::WipeDbAndViewOncePrivacy => 46,
+            Self::DeletedMessageTombstones => 47,
         }
     }
 
@@ -242,6 +248,7 @@ impl MigrationStep {
             Self::ViewOnceFtsAndWipePending => steps_v44::migrate_v43_to_v44(tx),
             Self::WipeSessionAndHistoryCutoffs => steps_v45::migrate_v44_to_v45(tx),
             Self::WipeDbAndViewOncePrivacy => steps_v46::migrate_v45_to_v46(tx),
+            Self::DeletedMessageTombstones => steps_v47::migrate_v46_to_v47(tx),
         }
     }
 }

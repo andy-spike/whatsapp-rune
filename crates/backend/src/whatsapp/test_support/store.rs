@@ -43,13 +43,16 @@ impl ChatStore for MemStore {
             summary
         }))
     }
-    fn delete_chat(&self, chat: &ChatId) -> Result<bool> { self.delete_chat_impl(chat) }
-    fn merge_chat_atomic(
-        &self,
-        from: &ChatId,
-        into: &ChatId,
-    ) -> Result<Option<(ChatSummary, bool)>> {
-        self.merge_chat_atomic_impl(from, into)
+    fn delete_chat(&self, chat: &ChatId) -> Result<bool> { self.data().deleted_tombstones.retain(|(c, _), _| c != chat); self.delete_chat_impl(chat) }
+    fn merge_chat_atomic(&self, from: &ChatId, into: &ChatId) -> Result<Option<(ChatSummary, bool)>> {
+        let result = self.merge_chat_atomic_impl(from, into);
+        if from != into && result.is_ok() {
+            let mut data = self.data();
+            let moved: Vec<(MessageId, i64)> = data.deleted_tombstones.iter().filter(|((c, _), _)| c == from).map(|((_, id), ts)| (id.clone(), *ts)).collect();
+            data.deleted_tombstones.retain(|(c, _), _| c != from);
+            for (id, ts) in moved { data.deleted_tombstones.entry((into.clone(), id)).and_modify(|cur| *cur = (*cur).max(ts)).or_insert(ts); }
+        }
+        result
     }
     fn clear_messages_before(
         &self,
@@ -59,15 +62,9 @@ impl ChatStore for MemStore {
     ) -> Result<usize> {
         self.clear_messages_before_impl(chat, up_to_ts, delete_starred)
     }
-    fn set_pinned(&self, chat: &ChatId, pinned: bool) -> Result<bool> {
-        self.chat(chat, |c| c.pinned = pinned)
-    }
-    fn set_muted_until(&self, chat: &ChatId, until: Option<i64>) -> Result<bool> {
-        self.chat(chat, |c| c.muted_until = until)
-    }
-    fn set_archived(&self, chat: &ChatId, archived: bool) -> Result<bool> {
-        self.chat(chat, |c| c.archived = archived)
-    }
+    fn set_pinned(&self, chat: &ChatId, pinned: bool) -> Result<bool> { self.chat(chat, |c| c.pinned = pinned) }
+    fn set_muted_until(&self, chat: &ChatId, until: Option<i64>) -> Result<bool> { self.chat(chat, |c| c.muted_until = until) }
+    fn set_archived(&self, chat: &ChatId, archived: bool) -> Result<bool> { self.chat(chat, |c| c.archived = archived) }
     fn set_chat_favorite(&self, chat: &ChatId, favorite: bool) -> Result<bool> { self.set_chat_favorite_impl(chat, favorite) }
     fn replace_favorite_chats(&self, chats: &[ChatId]) -> Result<()> { self.replace_favorite_chats_impl(chats) }
     fn list_favorite_chat_ids(&self) -> Result<Vec<ChatId>> { self.list_favorite_chat_ids_impl() }
@@ -83,7 +80,30 @@ impl ChatStore for MemStore {
     fn set_app_state_needs_resync(&self, needs: bool) -> Result<()> { self.set_app_state_needs_resync_impl(needs) }
     fn set_contact_disappearing_default(&self, u: &UserId, d: u32, ts: i64) -> Result<bool> { self.set_contact_disappearing_default_impl(u, d, ts) }
     fn get_contact_disappearing_default(&self, u: &UserId) -> Result<Option<(u32, i64)>> { self.get_contact_disappearing_default_impl(u) }
-    fn save_incoming_scheduled_envelope(&self, env: &IncomingScheduledEnvelope) -> Result<()> { self.save_incoming_scheduled_envelope_impl(env) }
+    fn save_incoming_scheduled_envelope(&self, env: &IncomingScheduledEnvelope) -> Result<()> {
+        let mut data = self.data();
+        match data.incoming_scheduled_envelopes.get_mut(&env.reveal_key_id) {
+            Some(cur)
+                if cur.chat_id == env.chat_id
+                    && cur.sender_id == env.sender_id
+                    && cur.message_id == env.message_id
+                    && cur.outgoing == env.outgoing =>
+            {
+                cur.sender_name.clone_from(&env.sender_name);
+                cur.wire_sender.clone_from(&env.wire_sender);
+                cur.timestamp = env.timestamp;
+                cur.scheduled_at = env.scheduled_at;
+                cur.raw_proto.clone_from(&env.raw_proto);
+                cur.created_at = env.created_at;
+            }
+            Some(_) => {}
+            None => {
+                data.incoming_scheduled_envelopes
+                    .insert(env.reveal_key_id.clone(), env.clone());
+            }
+        }
+        Ok(())
+    }
     fn get_incoming_scheduled_envelope(&self, k: &str) -> Result<Option<IncomingScheduledEnvelope>> { self.get_incoming_scheduled_envelope_impl(k) }
     fn delete_incoming_scheduled_envelope(&self, k: &str) -> Result<bool> { self.delete_incoming_scheduled_envelope_impl(k) }
     fn take_incoming_scheduled_envelope(&self, k: &str) -> Result<Option<IncomingScheduledEnvelope>> { self.take_incoming_scheduled_envelope_impl(k) }
@@ -112,7 +132,12 @@ impl ChatStore for MemStore {
     fn list_community_comments(&self, c: &ChatId, p: &MessageId) -> Result<Vec<CommentItem>> { self.list_community_comments_impl(c, p) }
     fn count_community_comments(&self, c: &ChatId) -> Result<Vec<(MessageId, usize)>> { self.count_community_comments_impl(c) }
     fn delete_community_comments_for_chat(&self, c: &ChatId) -> Result<usize> { self.delete_community_comments_for_chat_impl(c) }
-    fn update_body_at(&self, c: &ChatId, id: &MessageId, b: &str, at: i64) -> Result<bool> { self.update_body_at_impl(c, id, b, at) }
+    fn update_body_at(&self, c: &ChatId, id: &MessageId, b: &str, at: i64) -> Result<bool> {
+        if !self.data().messages.get(&(c.clone(), id.clone())).is_some_and(|m| !m.deleted && !m.view_once) {
+            return Ok(false);
+        }
+        self.update_body_at_impl(c, id, b, at)
+    }
     fn restore_message_body(&self, c: &ChatId, id: &MessageId, b: &str, e: bool, at: i64) -> Result<bool> { self.restore_message_body_impl(c, id, b, e, at) }
     fn get_message_edited_at(&self, c: &ChatId, id: &MessageId) -> Result<Option<i64>> { self.get_message_edited_at_impl(c, id) }
     fn set_message_edited_at(&self, c: &ChatId, id: &MessageId, at: i64) -> Result<bool> {
@@ -191,18 +216,11 @@ impl ChatStore for MemStore {
         let mut data = self.data();
         Self::assign_row_id(&mut data, &key);
         let mut stored = message.clone();
-        if let Some(existing) = data.messages.get(&key) {
-            stored.seq = existing.seq;
-        } else {
-            data.next_seq = data.next_seq.saturating_add(1);
-            stored.seq = data.next_seq;
-        }
+        if let Some(existing) = data.messages.get(&key) { stored.seq = existing.seq; } else { data.next_seq = data.next_seq.saturating_add(1); stored.seq = data.next_seq; }
         data.messages.insert(key, stored);
         Ok(())
     }
-    fn upsert_messages(&self, messages: &[MessageItem]) -> Result<()> {
-        messages.iter().try_for_each(|m| self.upsert_message(m))
-    }
+    fn upsert_messages(&self, messages: &[MessageItem]) -> Result<()> { messages.iter().try_for_each(|m| self.upsert_message(m)) }
     fn list_messages(
         &self,
         chat: &ChatId,
@@ -265,13 +283,27 @@ impl ChatStore for MemStore {
     }
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         let key = (chat.clone(), id.clone());
+        let now = self.effective_now_impl();
         let mut data = self.data();
         data.receipts.retain(|(c, m, _), _| !(c == chat && m == id));
         data.raw.remove(&key);
         data.media_sha256.remove(&key);
         data.row_ids.remove(&key);
         data.message_labels.retain(|(c, m, _)| !(c == chat && m == id));
-        Ok(data.messages.remove(&key).is_some())
+        let removed = data.messages.remove(&key).is_some();
+        if removed {
+            data.deleted_tombstones
+                .entry(key)
+                .and_modify(|cur| *cur = (*cur).max(now))
+                .or_insert(now);
+        }
+        Ok(removed)
+    }
+    fn is_message_deleted_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
+        Ok(self.data().deleted_tombstones.contains_key(&(chat.clone(), id.clone())))
+    }
+    fn list_deleted_tombstones(&self, chat: &ChatId) -> Result<std::collections::HashSet<MessageId>> {
+        Ok(self.data().deleted_tombstones.keys().filter(|(c, _)| c == chat).map(|(_, id)| id.clone()).collect())
     }
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.message(chat, id, |m| m.deleted = true) }
     fn scrub_deleted_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.scrub_deleted_message_impl(chat, id) }
@@ -647,44 +679,18 @@ impl ChatStore for MemStore {
         rows.truncate(limit);
         Ok(rows)
     }
-    fn upsert_status(&self, item: &StatusItem, raw_proto: Option<&[u8]>) -> Result<()> {
-        self.upsert_status_impl(item, raw_proto)
-    }
+    fn upsert_status(&self, item: &StatusItem, raw_proto: Option<&[u8]>) -> Result<()> { self.upsert_status_impl(item, raw_proto) }
     fn delete_status(&self, id: &MessageId) -> Result<bool> { self.delete_status_impl(id) }
     fn delete_status_for_author(&self, id: &MessageId, author: &UserId, outgoing: bool) -> Result<bool> { self.delete_status_for_author_impl(id, author, outgoing) }
-    fn list_active_statuses(&self, since_ts: i64) -> Result<Vec<StatusItem>> {
-        self.list_active_statuses_impl(since_ts)
-    }
-    fn mark_status_viewed(&self, id: &MessageId) -> Result<bool> {
-        self.mark_status_viewed_impl(id)
-    }
-    fn set_status_muted(&self, user: &UserId, muted: bool) -> Result<()> {
-        self.set_status_muted_impl(user, muted)
-    }
-    fn list_muted_status_users(&self) -> Result<Vec<UserId>> {
-        self.list_muted_status_users_impl()
-    }
-    fn get_status_raw_proto(&self, id: &MessageId) -> Result<Option<Vec<u8>>> {
-        self.get_status_raw_proto_impl(id)
-    }
-    fn update_status_media(
-        &self,
-        id: &MessageId,
-        status: MediaStatus,
-        local_path: Option<&Path>,
-    ) -> Result<bool> {
-        self.update_status_media_trait_impl(id, status, local_path)
-    }
-    fn clear_media_path(&self, path: &Path) -> Result<usize> {
-        self.clear_media_path_impl(path)
-    }
-    fn load_settings(&self) -> Result<AppSettings> {
-        Ok(self.data().settings.clone())
-    }
-    fn save_settings(&self, settings: &AppSettings) -> Result<()> {
-        self.data().settings = settings.clone();
-        Ok(())
-    }
+    fn list_active_statuses(&self, since_ts: i64) -> Result<Vec<StatusItem>> { self.list_active_statuses_impl(since_ts) }
+    fn mark_status_viewed(&self, id: &MessageId) -> Result<bool> { self.mark_status_viewed_impl(id) }
+    fn set_status_muted(&self, user: &UserId, muted: bool) -> Result<()> { self.set_status_muted_impl(user, muted) }
+    fn list_muted_status_users(&self) -> Result<Vec<UserId>> { self.list_muted_status_users_impl() }
+    fn get_status_raw_proto(&self, id: &MessageId) -> Result<Option<Vec<u8>>> { self.get_status_raw_proto_impl(id) }
+    fn update_status_media(&self, id: &MessageId, status: MediaStatus, local_path: Option<&Path>) -> Result<bool> { self.update_status_media_trait_impl(id, status, local_path) }
+    fn clear_media_path(&self, path: &Path) -> Result<usize> { self.clear_media_path_impl(path) }
+    fn load_settings(&self) -> Result<AppSettings> { Ok(self.data().settings.clone()) }
+    fn save_settings(&self, settings: &AppSettings) -> Result<()> { self.data().settings = settings.clone(); Ok(()) }
     fn get_account_owner(&self) -> Result<Option<AccountOwner>> { Ok(self.data().account_owner.clone()) }
     fn set_account_owner(&self, owner: &AccountOwner) -> Result<()> { self.data().account_owner = Some(owner.clone()); Ok(()) }
     fn get_wipe_pending(&self) -> Result<bool> { Ok(self.data().wipe_pending) }
@@ -697,44 +703,25 @@ impl ChatStore for MemStore {
     fn get_chat_history_cutoff(&self, chat: &ChatId) -> Result<Option<(i64, i64)>> { Ok(self.data().chat_history_cutoffs.get(chat).copied()) }
     fn set_chat_cleared_before(&self, chat: &ChatId, ts: i64) -> Result<()> { let mut d = self.data(); let e = d.chat_history_cutoffs.entry(chat.clone()).or_default(); e.0 = e.0.max(ts); Ok(()) }
     fn set_chat_deleted_at(&self, chat: &ChatId, ts: i64) -> Result<()> { let mut d = self.data(); let e = d.chat_history_cutoffs.entry(chat.clone()).or_default(); e.1 = e.1.max(ts); Ok(()) }
-    fn upsert_call_log(&self, record: &CallRecord) -> Result<()> {
-        self.data()
-            .call_logs
-            .insert(record.call_id.clone(), record.clone());
-        Ok(())
-    }
+    fn upsert_call_log(&self, record: &CallRecord) -> Result<()> { self.data().call_logs.insert(record.call_id.clone(), record.clone()); Ok(()) }
     fn list_call_logs(&self, limit: usize) -> Result<Vec<CallRecord>> {
         let data = self.data();
         let mut list: Vec<CallRecord> = data.call_logs.values().cloned().collect();
-        list.sort_by(|a, b| {
-            b.started_at
-                .cmp(&a.started_at)
-                .then_with(|| a.call_id.cmp(&b.call_id))
-        });
+        list.sort_by(|a, b| b.started_at.cmp(&a.started_at).then_with(|| a.call_id.cmp(&b.call_id)));
         list.truncate(limit);
         Ok(list)
     }
-    fn get_call_log(&self, call_id: &str) -> Result<Option<CallRecord>> {
-        Ok(self.data().call_logs.get(call_id).cloned())
-    }
+    fn get_call_log(&self, call_id: &str) -> Result<Option<CallRecord>> { Ok(self.data().call_logs.get(call_id).cloned()) }
     fn expire_stale_ongoing_calls(&self, older_than_ts: i64) -> Result<usize> {
         let mut data = self.data();
         let mut expired = 0;
         for record in data.call_logs.values_mut() {
-            if record.outcome == CallOutcome::Ongoing && record.started_at < older_than_ts {
-                record.outcome = CallOutcome::Missed;
-                expired += 1;
-            }
+            if record.outcome == CallOutcome::Ongoing && record.started_at < older_than_ts { record.outcome = CallOutcome::Missed; expired += 1; }
         }
         Ok(expired)
     }
-    fn delete_call_log(&self, call_id: &str) -> Result<bool> {
-        Ok(self.data().call_logs.remove(call_id).is_some())
-    }
-    fn clear_call_logs(&self) -> Result<()> {
-        self.data().call_logs.clear();
-        Ok(())
-    }
+    fn delete_call_log(&self, call_id: &str) -> Result<bool> { Ok(self.data().call_logs.remove(call_id).is_some()) }
+    fn clear_call_logs(&self) -> Result<()> { self.data().call_logs.clear(); Ok(()) }
     fn set_clock_offset_secs(&self, offset: i64) { self.data().clock_offset_secs = offset; }
     fn effective_now(&self) -> i64 { self.effective_now_impl() }
     fn clear_account_data(&self) -> Result<()> { wipe_mem(self, true) }

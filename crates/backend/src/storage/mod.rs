@@ -300,6 +300,8 @@ pub trait ChatStore: Send + Sync {
         Ok(changed)
     }
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
+    fn is_message_deleted_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { let _ = (chat, id); Ok(false) }
+    fn list_deleted_tombstones(&self, chat: &ChatId) -> Result<std::collections::HashSet<MessageId>> { let _ = chat; Ok(std::collections::HashSet::new()) }
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn scrub_deleted_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { let _ = (chat, id); Ok(false) }
     fn scrub_all_deleted_messages(&self) -> Result<usize> { Ok(0) }

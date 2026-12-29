@@ -2,7 +2,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::super::SqliteChatStore;
 use super::super::sql::to_json;
-use crate::domain::{AppSettings, ChatId, MessageKind, QuotedMessage};
+use crate::domain::{AppSettings, ChatId, MessageId, MessageKind, QuotedMessage};
 use crate::storage::{Result, WipeFlags};
 
 pub(in crate::storage::sqlite) fn get_wipe_state(store: &SqliteChatStore) -> Result<(bool, bool)> {
@@ -179,4 +179,29 @@ pub(in crate::storage::sqlite) fn set_chat_deleted_at(
         )?
         .execute(params![&chat.0, ts])?;
     Ok(())
+}
+
+pub(in crate::storage::sqlite) fn is_message_deleted_tombstone(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<bool> {
+    Ok(store
+        .read_conn()
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM deleted_message_tombstones WHERE chat_id = ?1 AND message_id = ?2)",
+        )?
+        .query_row([&chat.0, &id.0], |row| row.get(0))?)
+}
+
+pub(in crate::storage::sqlite) fn list_deleted_tombstones(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+) -> Result<std::collections::HashSet<MessageId>> {
+    let conn = store.read_conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT message_id FROM deleted_message_tombstones WHERE chat_id = ?1",
+    )?;
+    let rows = stmt.query_map([&chat.0], |row| Ok(MessageId(row.get(0)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

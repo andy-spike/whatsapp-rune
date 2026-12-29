@@ -312,8 +312,17 @@ pub(super) fn delete_message(
             "DELETE FROM messages WHERE chat_id = ?1 AND id = ?2",
             [&chat.0, &id.0],
         )?;
-        if changed > 0 && !files.is_empty() {
-            super::pending_files::queue_unreferenced_files(tx, &files, now)?;
+        if changed > 0 {
+            tx.execute(
+                "INSERT INTO deleted_message_tombstones (chat_id, message_id, deleted_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(chat_id, message_id) DO UPDATE SET
+                     deleted_at = MAX(deleted_message_tombstones.deleted_at, excluded.deleted_at)",
+                params![&chat.0, &id.0, now],
+            )?;
+            if !files.is_empty() {
+                super::pending_files::queue_unreferenced_files(tx, &files, now)?;
+            }
         }
         Ok(changed > 0)
     })
@@ -499,7 +508,7 @@ pub(super) fn update_body_at(
         let Some((row_id, kind_json, deleted, view_once, existing_edited_at)) = stored else {
             return Ok(false);
         };
-        if view_once {
+        if deleted || view_once {
             return Ok(false);
         }
         if edited_at > 0 && existing_edited_at > edited_at {
@@ -513,12 +522,13 @@ pub(super) fn update_body_at(
             tx.execute(
                 "UPDATE messages SET kind_json = ?2, edited = 1,
                      edited_at = MAX(edited_at, ?3)
-                 WHERE row_id = ?1 AND view_once = 0",
+                 WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
                 params![row_id, to_json(&kind)?, edited_at],
             )?
         } else {
             tx.execute(
-                "UPDATE messages SET kind_json = ?2, edited = 1 WHERE row_id = ?1 AND view_once = 0",
+                "UPDATE messages SET kind_json = ?2, edited = 1
+                 WHERE row_id = ?1 AND deleted = 0 AND view_once = 0",
                 params![row_id, to_json(&kind)?],
             )?
         };

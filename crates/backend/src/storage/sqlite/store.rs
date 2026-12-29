@@ -281,6 +281,7 @@ fn clear_account_data_inner(store: &SqliteChatStore, wipe_session: bool) -> Resu
              DELETE FROM pending_read_receipts;
              DELETE FROM pending_unread_marks;
              DELETE FROM chat_history_cutoffs;
+             DELETE FROM deleted_message_tombstones;
              DELETE FROM community_comments;
              DELETE FROM offline_queue;
              DELETE FROM chats;

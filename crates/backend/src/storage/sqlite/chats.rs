@@ -154,6 +154,10 @@ pub(super) fn delete_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<bool
             [&chat.0],
         )?;
         tx.execute("DELETE FROM offline_queue WHERE chat_id = ?1", [&chat.0])?;
+        tx.execute(
+            "DELETE FROM deleted_message_tombstones WHERE chat_id = ?1",
+            [&chat.0],
+        )?;
         tx.execute("DELETE FROM chat_themes WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM message_labels WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM groups WHERE id = ?1", [&chat.0])?;

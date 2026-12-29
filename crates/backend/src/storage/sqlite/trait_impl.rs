@@ -332,6 +332,8 @@ impl ChatStore for SqliteChatStore {
         super::messages::commit_history_conversation_with_secrets(self, chat, existing_updates, messages, raw, wire_senders, secrets)
     }
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { super::messages::delete_message(self, chat, id) }
+    fn is_message_deleted_tombstone(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { super::messages::wipe_cutoffs::is_message_deleted_tombstone(self, chat, id) }
+    fn list_deleted_tombstones(&self, chat: &ChatId) -> Result<std::collections::HashSet<MessageId>> { super::messages::wipe_cutoffs::list_deleted_tombstones(self, chat) }
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { super::messages::mark_deleted(self, chat, id) }
     fn scrub_deleted_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { super::messages::scrub_deleted_message(self, chat, id) }
     fn scrub_all_deleted_messages(&self) -> Result<usize> { super::messages::scrub_all_deleted_messages(self) }

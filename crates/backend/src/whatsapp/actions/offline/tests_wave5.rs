@@ -33,6 +33,7 @@ async fn flush_tracks_sending_guards_fence_and_silences_non_ephemeral_missing() 
             &chat,
             &OfflineActionKind::SendMessage {
                 message_id: MessageId::new("CLEARED-MSG"),
+                handed_to_socket: false,
             },
             1,
         )
@@ -44,6 +45,7 @@ async fn flush_tracks_sending_guards_fence_and_silences_non_ephemeral_missing() 
             &chat,
             &OfflineActionKind::SendMessage {
                 message_id: send.id.clone(),
+                handed_to_socket: false,
             },
             2,
         )
@@ -127,6 +129,7 @@ async fn h1_flush_skips_inflight_and_keeps_pending_until_server_ack() {
             &chat,
             &OfflineActionKind::SendMessage {
                 message_id: inflight.id.clone(),
+                handed_to_socket: false,
             },
             1,
         )
@@ -138,6 +141,7 @@ async fn h1_flush_skips_inflight_and_keeps_pending_until_server_ack() {
             &chat,
             &OfflineActionKind::SendMessage {
                 message_id: queued.id.clone(),
+                handed_to_socket: false,
             },
             2,
         )
@@ -156,7 +160,8 @@ async fn h1_flush_skips_inflight_and_keeps_pending_until_server_ack() {
     assert_eq!(
         *lock(&flushed),
         vec![OfflineActionKind::SendMessage {
-            message_id: queued.id.clone()
+            message_id: queued.id.clone(),
+            handed_to_socket: false,
         }]
     );
     assert!(lock(&core.sending).contains_key(inflight.id.as_str()));

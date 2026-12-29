@@ -191,6 +191,7 @@ async fn server_ack_clears_offline_send_and_disconnect_requeues_only_raw_pending
             &chat,
             &OfflineActionKind::SendMessage {
                 message_id: m_ack.id.clone(),
+                handed_to_socket: false,
             },
             100,
         )
@@ -218,6 +219,7 @@ async fn server_ack_clears_offline_send_and_disconnect_requeues_only_raw_pending
             &chat,
             &OfflineActionKind::SendMessage {
                 message_id: m_err.id.clone(),
+                handed_to_socket: false,
             },
             100,
         )

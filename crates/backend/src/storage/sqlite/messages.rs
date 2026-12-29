@@ -304,6 +304,10 @@ pub(super) fn delete_message(
             "DELETE FROM message_labels WHERE chat_id = ?1 AND message_id = ?2",
             [&chat.0, &id.0],
         )?;
+        tx.execute(
+            "DELETE FROM community_comments WHERE chat_id = ?1 AND parent_message_id = ?2",
+            [&chat.0, &id.0],
+        )?;
         let changed = tx.execute(
             "DELETE FROM messages WHERE chat_id = ?1 AND id = ?2",
             [&chat.0, &id.0],
@@ -316,7 +320,16 @@ pub(super) fn delete_message(
 }
 
 pub(super) fn mark_deleted(store: &SqliteChatStore, chat: &ChatId, id: &MessageId) -> Result<bool> {
-    store.with_tx(|tx| mark_deleted_in_tx(tx, chat, id))
+    store.with_tx(|tx| {
+        let changed = mark_deleted_in_tx(tx, chat, id)?;
+        if changed {
+            tx.execute(
+                "DELETE FROM community_comments WHERE chat_id = ?1 AND parent_message_id = ?2",
+                [&chat.0, &id.0],
+            )?;
+        }
+        Ok(changed)
+    })
 }
 
 const SCRUB_SQL: &str = "UPDATE messages
@@ -367,6 +380,10 @@ pub(super) fn scrub_deleted_in_tx(
     tx.prepare_cached(SCRUB_SQL)?.execute([row_id])?;
     tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
         .execute([row_id])?;
+    tx.execute(
+        "DELETE FROM community_comments WHERE chat_id = ?1 AND parent_message_id = ?2",
+        [&chat.0, &id.0],
+    )?;
     if !files.is_empty() {
         super::pending_files::queue_unreferenced_files(tx, &files, now)?;
     }
@@ -602,6 +619,7 @@ pub(super) fn set_message_timestamp(
     store.with_tx(|tx| update_message_timestamp_in_tx(tx, chat, id, timestamp))
 }
 
+pub(super) mod offline_queue;
 pub(super) mod wipe_cutoffs;
 
 #[cfg(test)]

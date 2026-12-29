@@ -271,6 +271,7 @@ impl Worker {
             ) {
                 let kind = crate::storage::OfflineActionKind::SendMessage {
                     message_id: id.clone(),
+                    handed_to_socket: false,
                 };
                 if self
                     .core

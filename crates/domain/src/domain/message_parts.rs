@@ -91,7 +91,7 @@ impl QuotedMessage {
             message_id: msg.id.clone(),
             sender_name: sender_name.into(),
             preview: msg.preview(),
-            thumbnail_path: msg.kind.quote_thumbnail(),
+            thumbnail_path: (!msg.view_once).then(|| msg.kind.quote_thumbnail()).flatten(),
             remote_jid: None,
         }
     }

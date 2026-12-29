@@ -230,7 +230,7 @@ fn apply_flush_effect(
         }
         OfflineFlushEffect::KeepAndStopFlush => true,
         OfflineFlushEffect::FailMessageAndRemove => {
-            if let OfflineActionKind::SendMessage { message_id } = &item.kind {
+            if let OfflineActionKind::SendMessage { message_id, .. } = &item.kind {
                 let err = error.unwrap_or("Message could not be sent");
                 outgoing::fail(core, chat, message_id, err);
             }
@@ -336,7 +336,7 @@ where
         }
         let chat = core.resolve_merged(&item.chat_id);
         let payload = match &item.kind {
-            OfflineActionKind::SendMessage { message_id } => {
+            OfflineActionKind::SendMessage { message_id, .. } => {
                 let Some(message_opt) = core.checked(core.store.get_message(&chat, message_id))
                 else {
                     return PassOutcome::StoppedOther;
@@ -417,7 +417,7 @@ where
             _ => None,
         };
         let mut sending_guard = match &item.kind {
-            OfflineActionKind::SendMessage { message_id } => {
+            OfflineActionKind::SendMessage { message_id, .. } => {
                 Some(SendingGuard::insert(core, message_id, &chat))
             }
             _ => None,
@@ -436,7 +436,7 @@ where
         let chat = core.resolve_merged(&chat);
         let stop = match result {
             OfflineExecResult::Succeeded => {
-                if let OfflineActionKind::SendMessage { message_id } = &item.kind {
+                if let OfflineActionKind::SendMessage { message_id, .. } = &item.kind {
                     let still_awaiting = lock(&core.sending).contains_key(message_id.as_str())
                         && core.get_message(&chat, message_id).is_some_and(|m| {
                             !m.deleted
@@ -609,7 +609,7 @@ async fn execute_offline_action(
     message_range: Option<OfflineMessageRange>,
 ) -> OfflineExecResult {
     match kind {
-        OfflineActionKind::SendMessage { message_id } => {
+        OfflineActionKind::SendMessage { message_id, .. } => {
             let Some((proto, ephemeral)) = payload else {
                 return OfflineExecResult::Failed("Message data is unavailable".to_owned());
             };

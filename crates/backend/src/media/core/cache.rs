@@ -88,6 +88,12 @@ fn never_prune(path: &Path) -> bool {
             .any(|c| c.as_os_str() == "avatars" || c.as_os_str() == super::stickers::STICKERS_DIR)
 }
 
+fn is_stale_temp_file(name: &str) -> bool {
+    name.ends_with(".part")
+        || name.contains(".part-")
+        || (name.starts_with("tmp-") && name.ends_with(".wav"))
+}
+
 pub fn remove_stale_part_files(
     cache_dir: &Path,
     max_age: std::time::Duration,
@@ -117,7 +123,7 @@ pub fn remove_stale_part_files(
             let is_part = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with(".part"));
+                .is_some_and(is_stale_temp_file);
             if !is_part {
                 continue;
             }
@@ -368,5 +374,44 @@ mod tests {
             1
         );
         assert!(!nested_part.exists());
+    }
+
+    #[test]
+    fn remove_stale_part_files_cleans_atomic_part_and_temp_wav_files() {
+        let dir = TestDir::new();
+        let now = SystemTime::now();
+        let old = now - std::time::Duration::from_secs(1200);
+        let atomic_part = dir.path().join("settings.json.part-1234-7");
+        let temp_wav = dir.path().join("tmp-1700000000-1234-0.wav");
+        let fresh_wav = dir.path().join("tmp-1700000001-1234-1.wav");
+        let real_wav = dir.path().join("voice.wav");
+        let other_tmp = dir.path().join("tmp-1700000002-1234-2.jpg");
+        for file in [&atomic_part, &temp_wav, &fresh_wav, &real_wav, &other_tmp] {
+            fs::write(file, b"bytes").unwrap();
+        }
+        for file in [&atomic_part, &temp_wav, &real_wav, &other_tmp] {
+            File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        assert_eq!(
+            remove_stale_part_files(dir.path(), std::time::Duration::from_secs(600)).unwrap(),
+            2
+        );
+        assert!(!atomic_part.exists());
+        assert!(!temp_wav.exists());
+        assert!(fresh_wav.exists());
+        assert!(real_wav.exists());
+        assert!(other_tmp.exists());
+        assert_eq!(
+            remove_stale_part_files(dir.path(), std::time::Duration::ZERO).unwrap(),
+            1
+        );
+        assert!(!fresh_wav.exists());
+        assert!(real_wav.exists());
+        assert!(other_tmp.exists());
     }
 }

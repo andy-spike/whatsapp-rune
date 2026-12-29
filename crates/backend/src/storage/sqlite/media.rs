@@ -72,7 +72,7 @@ pub(super) fn set_media_sha256(
     sha256: &[u8],
 ) -> Result<bool> {
     let changed = store.conn().execute(
-        "UPDATE messages SET media_sha256 = ?3 WHERE chat_id = ?1 AND id = ?2",
+        "UPDATE messages SET media_sha256 = ?3 WHERE chat_id = ?1 AND id = ?2 AND view_once = 0",
         params![chat.0, id.0, sha256],
     )?;
     Ok(changed > 0)
@@ -88,7 +88,7 @@ pub(super) fn set_media_sha256_batch(
     store.with_tx(|tx| {
         let mut updated = 0usize;
         let mut stmt = tx.prepare_cached(
-            "UPDATE messages SET media_sha256 = ?3 WHERE chat_id = ?1 AND id = ?2",
+            "UPDATE messages SET media_sha256 = ?3 WHERE chat_id = ?1 AND id = ?2 AND view_once = 0",
         )?;
         for (chat, id, sha256) in entries {
             updated += stmt.execute(params![chat.0, id.0, sha256])?;
@@ -107,15 +107,24 @@ pub(super) fn find_media_by_sha256(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let conn = store.read_conn();
-    let mut stmt = conn.prepare_cached(
+    let now = store.query_now();
+    let not_expired = super::expiry::not_expired_sql("", now);
+    let sql = format!(
         "SELECT chat_id, id, media_local_path, raw_proto, timestamp FROM messages
          WHERE media_sha256 = ?1
            AND NOT (chat_id = ?2 AND id = ?3)
+           AND view_once = 0
+           AND deleted = 0
+           AND ({not_expired})
            AND (media_local_path IS NOT NULL OR raw_proto IS NOT NULL)
+           AND (chat_id = ?2 OR NOT EXISTS (
+               SELECT 1 FROM chats c WHERE c.id = messages.chat_id AND c.is_locked = 1
+           ))
          ORDER BY (media_local_path IS NOT NULL) DESC, timestamp DESC, seq DESC, id DESC
-         LIMIT ?4",
-    )?;
+         LIMIT ?4"
+    );
+    let conn = store.read_conn();
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(
         params![sha256, exclude_chat.0, exclude_id.0, sql_limit(limit)],
         |row| {
@@ -145,6 +154,7 @@ pub(super) fn list_unindexed_media_raw(
          WHERE raw_proto IS NOT NULL
            AND media_status_json IS NOT NULL
            AND media_sha256 IS NULL
+           AND view_once = 0
          ORDER BY timestamp DESC, seq DESC, id DESC
          LIMIT ?1",
     )?;
@@ -173,6 +183,7 @@ pub(super) fn list_unindexed_media_raw_after(
            AND raw_proto IS NOT NULL
            AND media_status_json IS NOT NULL
            AND media_sha256 IS NULL
+           AND view_once = 0
          ORDER BY row_id ASC
          LIMIT ?2",
     )?;

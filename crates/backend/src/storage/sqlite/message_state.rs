@@ -143,6 +143,8 @@ pub(super) fn scrub_view_once_in_tx(
         .execute(params![row_id, stripped])?;
     tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
         .execute([row_id])?;
+    let stub = super::messages::wipe_cutoffs::view_once_stub_preview(&kind_json);
+    super::messages::wipe_cutoffs::redact_replies_to_view_once_in_tx(tx, &chat.0, &id.0, stub)?;
     if !files.is_empty() {
         super::pending_files::queue_unreferenced_files(tx, &files, now)?;
     }
@@ -188,6 +190,8 @@ pub(super) fn mark_view_once_opened(
             .execute(params![row_id, stripped])?;
         tx.prepare_cached("DELETE FROM messages_fts WHERE rowid = ?1")?
             .execute([row_id])?;
+        let stub = super::messages::wipe_cutoffs::view_once_stub_preview(&kind_json);
+        super::messages::wipe_cutoffs::redact_replies_to_view_once_in_tx(tx, &chat.0, &id.0, stub)?;
         if !files.is_empty() {
             super::pending_files::queue_unreferenced_files(tx, &files, now)?;
         }

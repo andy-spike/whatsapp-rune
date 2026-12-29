@@ -372,18 +372,21 @@ fn refresh_scrubbed_chat_previews(tx: &Connection, chat_ids: &[String]) -> Resul
     let has_extra = column_exists(tx, "chats", "last_mentions_json")?
         && column_exists(tx, "chats", "last_sender")?
         && column_exists(tx, "chats", "last_media")?;
-    let latest_sql = format!(
-        "SELECT {} FROM messages WHERE chat_id = ?1 ORDER BY timestamp DESC, seq DESC, id DESC LIMIT 1",
-        super::schema::MESSAGE_COLUMNS
-    );
+    let latest_sql = if has_seq {
+        format!(
+            "SELECT {} FROM messages WHERE chat_id = ?1 ORDER BY timestamp DESC, seq DESC, id DESC LIMIT 1",
+            super::schema::MESSAGE_COLUMNS
+        )
+    } else {
+        let cols = super::schema::MESSAGE_COLUMNS
+            .strip_suffix(", seq")
+            .unwrap_or(super::schema::MESSAGE_COLUMNS);
+        format!("SELECT {cols}, 0 FROM messages WHERE chat_id = ?1 ORDER BY timestamp DESC, id DESC LIMIT 1")
+    };
     for chat_id in chat_ids {
-        let latest = if has_seq {
-            super::message_query::query_messages(tx, &latest_sql, [chat_id])
-                .ok()
-                .and_then(|mut v| v.pop())
-        } else {
-            None
-        };
+        let latest = super::message_query::query_messages(tx, &latest_sql, [chat_id])
+            .ok()
+            .and_then(|mut v| v.pop());
         if let Some(msg) = latest {
             let preview = if msg.deleted { "This message was deleted".to_owned() } else { msg.preview() };
             let receipt = msg.outgoing.then_some(msg.receipt).and_then(|r| serde_json::to_string(&r).ok());

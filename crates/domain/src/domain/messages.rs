@@ -278,6 +278,14 @@ impl MessageKind {
         let Self::Poll { votes, .. } = self else {
             return false;
         };
+        if votes.iter().any(|existing| {
+            existing.voter_id == vote.voter_id
+                && existing.timestamp > 0
+                && vote.timestamp > 0
+                && existing.timestamp > vote.timestamp
+        }) {
+            return false;
+        }
         votes.retain(|existing| existing.voter_id != vote.voter_id);
         if !vote.selected.is_empty() {
             votes.push(vote);
@@ -289,6 +297,14 @@ impl MessageKind {
         let Self::Event { responses, .. } = self else {
             return false;
         };
+        if responses.iter().any(|existing| {
+            existing.user_id == rsvp.user_id
+                && existing.timestamp > 0
+                && rsvp.timestamp > 0
+                && existing.timestamp > rsvp.timestamp
+        }) {
+            return false;
+        }
         responses.retain(|existing| existing.user_id != rsvp.user_id);
         responses.push(rsvp);
         true

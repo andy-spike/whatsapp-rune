@@ -132,13 +132,14 @@ impl ChatStore for SqliteChatStore {
     fn add_pending_unread_mark(&self, chat: &ChatId, created_at: i64) -> Result<()> { super::pending_queues::add_pending_unread_mark(self, chat, created_at) }
     fn list_pending_unread_marks(&self) -> Result<Vec<ChatId>> { super::pending_queues::list_pending_unread_marks(self) }
     fn delete_pending_unread_mark(&self, chat: &ChatId) -> Result<()> { super::pending_queues::delete_pending_unread_mark(self, chat) }
-    fn enqueue_offline_action(&self, chat: &ChatId, kind: &OfflineActionKind, created_at: i64) -> Result<i64> { super::pending_queues::enqueue_offline_action(self, chat, kind, created_at) }
-    fn enqueue_offline_action_with_range(&self, chat: &ChatId, kind: &OfflineActionKind, range: Option<&OfflineMessageRange>, created_at: i64) -> Result<i64> { super::pending_queues::enqueue_offline_action_with_range(self, chat, kind, range, created_at) }
-    fn list_offline_actions(&self) -> Result<Vec<OfflineQueueItem>> { super::pending_queues::list_offline_actions(self) }
-    fn delete_offline_action(&self, id: i64) -> Result<bool> { super::pending_queues::delete_offline_action(self, id) }
-    fn record_offline_action_attempt(&self, id: i64, error: &str) -> Result<u32> { super::pending_queues::record_offline_action_attempt(self, id, error) }
-    fn delete_offline_send_for_message(&self, chat: &ChatId, message_id: &MessageId) -> Result<usize> { super::pending_queues::delete_offline_send_for_message(self, chat, message_id) }
-    fn has_queued_offline_send(&self, chat: &ChatId, message_id: &MessageId) -> Result<bool> { super::pending_queues::has_queued_offline_send(self, chat, message_id) }
+    fn enqueue_offline_action(&self, chat: &ChatId, kind: &OfflineActionKind, created_at: i64) -> Result<i64> { super::messages::offline_queue::enqueue_offline_action(self, chat, kind, created_at) }
+    fn enqueue_offline_action_with_range(&self, chat: &ChatId, kind: &OfflineActionKind, range: Option<&OfflineMessageRange>, created_at: i64) -> Result<i64> { super::messages::offline_queue::enqueue_offline_action_with_range(self, chat, kind, range, created_at) }
+    fn list_offline_actions(&self) -> Result<Vec<OfflineQueueItem>> { super::messages::offline_queue::list_offline_actions(self) }
+    fn delete_offline_action(&self, id: i64) -> Result<bool> { super::messages::offline_queue::delete_offline_action(self, id) }
+    fn record_offline_action_attempt(&self, id: i64, error: &str) -> Result<u32> { super::messages::offline_queue::record_offline_action_attempt(self, id, error) }
+    fn delete_offline_send_for_message(&self, chat: &ChatId, message_id: &MessageId) -> Result<usize> { super::messages::offline_queue::delete_offline_send_for_message(self, chat, message_id) }
+    fn has_queued_offline_send(&self, chat: &ChatId, message_id: &MessageId) -> Result<bool> { super::messages::offline_queue::has_queued_offline_send(self, chat, message_id) }
+    fn queued_offline_send_state(&self, chat: &ChatId, message_id: &MessageId) -> Result<Option<bool>> { super::messages::offline_queue::queued_offline_send_state(self, chat, message_id) }
     fn check_integrity(&self) -> Result<()> { super::store::check_integrity(self) }
     fn create_backup(&self, kind: DatabaseBackupKind, now: i64) -> Result<Option<DatabaseBackupInfo>> { super::store::create_backup(self, kind, now) }
     fn create_routine_backup_if_due(&self, now: i64) -> Result<Option<DatabaseBackupInfo>> { super::store::create_routine_backup_if_due(self, now) }
@@ -700,6 +701,10 @@ impl ChatStore for SqliteChatStore {
     }
     fn get_wipe_pending(&self) -> Result<bool> { super::pending_queues::get_wipe_pending(self) }
     fn get_wipe_state(&self) -> Result<(bool, bool)> { super::messages::wipe_cutoffs::get_wipe_state(self) }
+    fn begin_logout_wipe(&self) -> Result<()> { super::messages::wipe_cutoffs::begin_logout_wipe(self) }
+    fn get_wipe_flags(&self) -> Result<crate::storage::WipeFlags> { super::messages::wipe_cutoffs::get_wipe_flags(self) }
+    fn clear_wipe_session(&self) -> Result<()> { super::messages::wipe_cutoffs::clear_wipe_session(self) }
+    fn clear_wipe_media(&self) -> Result<()> { super::messages::wipe_cutoffs::clear_wipe_media(self) }
     fn set_wipe_pending(&self, pending: bool) -> Result<()> { super::messages::wipe_cutoffs::set_wipe_pending(self, pending) }
     fn get_chat_history_cutoff(&self, chat: &ChatId) -> Result<Option<(i64, i64)>> { super::messages::wipe_cutoffs::get_chat_history_cutoff(self, chat) }
     fn set_chat_cleared_before(&self, chat: &ChatId, ts: i64) -> Result<()> { super::messages::wipe_cutoffs::set_chat_cleared_before(self, chat, ts) }

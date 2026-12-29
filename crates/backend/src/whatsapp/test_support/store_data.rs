@@ -25,6 +25,7 @@ pub(crate) struct Data {
     pub(crate) next_pending_mutation_seq: i64,
     pub(crate) settings: AppSettings,
     pub(crate) account_owner: Option<AccountOwner>,
+    pub(crate) wipe_db: bool,
     pub(crate) wipe_pending: bool,
     pub(crate) wipe_session: bool,
     pub(crate) chat_history_cutoffs: HashMap<ChatId, (i64, i64)>,

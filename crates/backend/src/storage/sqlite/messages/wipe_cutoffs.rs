@@ -2,19 +2,57 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::super::SqliteChatStore;
 use super::super::sql::to_json;
-use crate::domain::{AppSettings, ChatId};
-use crate::storage::Result;
+use crate::domain::{AppSettings, ChatId, MessageKind, QuotedMessage};
+use crate::storage::{Result, WipeFlags};
 
 pub(in crate::storage::sqlite) fn get_wipe_state(store: &SqliteChatStore) -> Result<(bool, bool)> {
+    let flags = get_wipe_flags(store)?;
+    Ok((flags.wipe_media, flags.wipe_session))
+}
+
+pub(in crate::storage::sqlite) fn begin_logout_wipe(store: &SqliteChatStore) -> Result<()> {
+    store.conn().execute(
+        "INSERT INTO account_meta (id, wipe_db, wipe_session, wipe_pending) VALUES (1, 1, 1, 1)
+         ON CONFLICT (id) DO UPDATE SET wipe_db = 1, wipe_session = 1, wipe_pending = 1",
+        [],
+    )?;
+    Ok(())
+}
+
+pub(in crate::storage::sqlite) fn get_wipe_flags(store: &SqliteChatStore) -> Result<WipeFlags> {
     Ok(store
         .read_conn()
         .query_row(
-            "SELECT wipe_pending, wipe_session FROM account_meta WHERE id = 1",
+            "SELECT wipe_db, wipe_session, wipe_pending FROM account_meta WHERE id = 1",
             [],
-            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+            |row| {
+                Ok(WipeFlags {
+                    wipe_db: row.get::<_, bool>(0)?,
+                    wipe_session: row.get::<_, bool>(1)?,
+                    wipe_media: row.get::<_, bool>(2)?,
+                })
+            },
         )
         .optional()?
-        .unwrap_or((false, false)))
+        .unwrap_or_default())
+}
+
+pub(in crate::storage::sqlite) fn clear_wipe_session(store: &SqliteChatStore) -> Result<()> {
+    store.conn().execute(
+        "INSERT INTO account_meta (id, wipe_session) VALUES (1, 0)
+         ON CONFLICT (id) DO UPDATE SET wipe_session = 0",
+        [],
+    )?;
+    Ok(())
+}
+
+pub(in crate::storage::sqlite) fn clear_wipe_media(store: &SqliteChatStore) -> Result<()> {
+    store.conn().execute(
+        "INSERT INTO account_meta (id, wipe_pending) VALUES (1, 0)
+         ON CONFLICT (id) DO UPDATE SET wipe_pending = 0",
+        [],
+    )?;
+    Ok(())
 }
 
 pub(in crate::storage::sqlite) fn set_wipe_pending(
@@ -25,12 +63,59 @@ pub(in crate::storage::sqlite) fn set_wipe_pending(
         super::super::pending_queues::set_wipe_pending(store, true)?;
     } else {
         store.conn().execute(
-            "INSERT INTO account_meta (id, wipe_pending, wipe_session) VALUES (1, 0, 0)
-             ON CONFLICT (id) DO UPDATE SET wipe_pending = 0, wipe_session = 0",
+            "INSERT INTO account_meta (id, wipe_db, wipe_session, wipe_pending) VALUES (1, 0, 0, 0)
+             ON CONFLICT (id) DO UPDATE SET wipe_db = 0, wipe_session = 0, wipe_pending = 0",
             [],
         )?;
     }
     Ok(())
+}
+
+pub(in crate::storage::sqlite) fn view_once_stub_preview(kind_json: &str) -> &'static str {
+    match serde_json::from_str::<MessageKind>(kind_json) {
+        Ok(MessageKind::Image { .. }) => "Photo",
+        Ok(MessageKind::Video { .. }) => "Video",
+        Ok(MessageKind::Audio { .. }) => "Voice message",
+        _ => "View once message",
+    }
+}
+
+pub(in crate::storage::sqlite) fn redact_replies_to_view_once_in_tx(
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    target_id: &str,
+    stub_preview: &str,
+) -> Result<usize> {
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT row_id, reply_json FROM messages
+             WHERE chat_id = ?1
+               AND reply_json IS NOT NULL
+               AND json_extract(reply_json, '$.message_id') = ?2",
+        )?;
+        let mapped = stmt.query_map([chat_id, target_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let mut updated = 0usize;
+    let mut stmt = tx.prepare_cached("UPDATE messages SET reply_json = ?2 WHERE row_id = ?1")?;
+    for (row_id, reply_json) in rows {
+        let Ok(mut quote) = serde_json::from_str::<QuotedMessage>(&reply_json) else {
+            continue;
+        };
+        if quote.preview == stub_preview && quote.thumbnail_path.is_none() {
+            continue;
+        }
+        quote.preview = stub_preview.to_owned();
+        quote.thumbnail_path = None;
+        stmt.execute(params![row_id, serde_json::to_string(&quote)?])?;
+        updated += 1;
+    }
+    Ok(updated)
 }
 
 pub(in crate::storage::sqlite) fn sanitize_settings_in_tx(tx: &Transaction<'_>) -> Result<()> {

@@ -40,6 +40,19 @@ pub enum StorageError {
 
 pub type Result<T> = std::result::Result<T, StorageError>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WipeFlags {
+    pub wipe_db: bool,
+    pub wipe_session: bool,
+    pub wipe_media: bool,
+}
+
+impl WipeFlags {
+    pub fn any(self) -> bool {
+        self.wipe_db || self.wipe_session || self.wipe_media
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AccountOwner {
     pub pn: Option<String>,
@@ -98,6 +111,17 @@ pub enum PendingMutationKind {
     MessageLabel {
         label_id: String,
         labeled: bool,
+    },
+    EventEdit {
+        name: String,
+        description: Option<String>,
+        start_time: i64,
+        end_time: Option<i64>,
+        location_name: Option<String>,
+        location_address: Option<String>,
+        join_link: Option<String>,
+        canceled: bool,
+        extra_guests_allowed: bool,
     },
 }
 
@@ -290,6 +314,8 @@ pub struct PendingReadReceiptRow {
 pub enum OfflineActionKind {
     SendMessage {
         message_id: MessageId,
+        #[serde(default)]
+        handed_to_socket: bool,
     },
     DeleteMessageForMe {
         message_id: MessageId,

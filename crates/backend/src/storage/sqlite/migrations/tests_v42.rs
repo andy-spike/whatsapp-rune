@@ -48,6 +48,7 @@ fn migrate_v41_to_v42_creates_offline_queue_and_is_idempotent() {
             &c(),
             &OfflineActionKind::SendMessage {
                 message_id: m("m1"),
+                handed_to_socket: false,
             },
             42,
         )

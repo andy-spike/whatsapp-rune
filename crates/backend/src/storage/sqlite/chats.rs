@@ -156,6 +156,7 @@ pub(super) fn delete_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<bool
         tx.execute("DELETE FROM offline_queue WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM chat_themes WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM message_labels WHERE chat_id = ?1", [&chat.0])?;
+        tx.execute("DELETE FROM groups WHERE id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&chat.0])?;
         if !files.is_empty() {
             super::pending_files::queue_unreferenced_files(tx, &files, now)?;
@@ -219,6 +220,18 @@ pub(super) fn clear_messages_before(
             )?;
             tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
             tx.execute("DELETE FROM messages WHERE row_id = ?1", [row_id])?;
+        }
+        if !victims.is_empty() {
+            tx.execute(
+                "DELETE FROM community_comments
+                 WHERE chat_id = ?1
+                   AND NOT EXISTS (
+                       SELECT 1 FROM messages m
+                       WHERE m.chat_id = community_comments.chat_id
+                         AND m.id = community_comments.parent_message_id
+                   )",
+                [&chat.0],
+            )?;
         }
         if !files.is_empty() {
             super::pending_files::queue_unreferenced_files(tx, &files, now)?;
@@ -680,6 +693,7 @@ mod tests {
                 &cid,
                 &crate::storage::OfflineActionKind::SendMessage {
                     message_id: m("del-m"),
+                    handed_to_socket: false,
                 },
                 1,
             )

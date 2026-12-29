@@ -756,3 +756,38 @@ fn open_removes_partials_migration_scrubs_and_auto_clears_transient_with_plain_l
     }
     let _ = reopened.get_chat(&c1).unwrap();
 }
+
+#[test]
+fn scrub_backup_preserves_chat_preview_on_pre_v38_schema_without_seq() {
+    use crate::storage::sqlite::test_support::text;
+    let dir = TempDir::new("pre-v38-preview");
+    let db = dir.db();
+    let store = SqliteChatStore::open(&db).unwrap();
+    let c1 = ChatId::new("c1");
+    store.upsert_chat(&chat("c1", 20)).unwrap();
+    let mut keep = text("k1", 10, "kept message");
+    keep.chat_id = c1.clone();
+    let mut vo = text("v1", 20, "secret vo");
+    vo.chat_id = c1.clone();
+    vo.view_once = true;
+    store.upsert_messages(&[keep, vo]).unwrap();
+    drop(store);
+
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "DROP INDEX messages_page;
+         DROP INDEX messages_active_ts;
+         DROP INDEX messages_starred;
+         DROP INDEX messages_global_media_ts;
+         DROP INDEX messages_global_media_size;
+         ALTER TABLE messages DROP COLUMN seq;
+         PRAGMA user_version = 37;",
+    )
+    .unwrap();
+    let info = create_kind(&conn, &db, DatabaseBackupKind::Manual, 500).unwrap();
+    let copy = Connection::open(&info.path).unwrap();
+    let preview: String = copy
+        .query_row("SELECT last_message_preview FROM chats WHERE id = 'c1'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(preview, "kept message");
+}

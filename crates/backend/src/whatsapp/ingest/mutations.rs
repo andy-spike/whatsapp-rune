@@ -134,6 +134,7 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
                 }
                 ReplayOutcome::Applied
             }
+            PendingMutationKind::EventEdit { .. } => ReplayOutcome::Applied,
         });
         if !had_failure && outcome == ReplayOutcome::Applied {
             succeeded_seqs.push(seq);

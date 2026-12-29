@@ -311,7 +311,7 @@ fn clear_account_data_inner(store: &SqliteChatStore, wipe_session: bool) -> Resu
              INSERT INTO messages_fts(messages_fts, rank) VALUES('secure-delete', 1);",
         )?;
         tx.execute(
-            "INSERT INTO account_meta (id, wipe_pending, wipe_session) VALUES (1, 1, ?1)",
+            "INSERT INTO account_meta (id, wipe_db, wipe_session, wipe_pending) VALUES (1, 0, ?1, 1)",
             [i64::from(wipe_session)],
         )?;
         super::messages::wipe_cutoffs::sanitize_settings_in_tx(tx)?;

@@ -82,6 +82,7 @@ pub trait ChatStore: Send + Sync {
     fn record_offline_action_attempt(&self, id: i64, error: &str) -> Result<u32> { let _ = (id, error); Ok(0) }
     fn delete_offline_send_for_message(&self, chat: &ChatId, message_id: &MessageId) -> Result<usize> { let _ = (chat, message_id); Ok(0) }
     fn has_queued_offline_send(&self, chat: &ChatId, message_id: &MessageId) -> Result<bool> { let _ = (chat, message_id); Ok(false) }
+    fn queued_offline_send_state(&self, chat: &ChatId, message_id: &MessageId) -> Result<Option<bool>> { let _ = (chat, message_id); Ok(None) }
     fn check_integrity(&self) -> Result<()> { Ok(()) }
     fn create_backup(&self, kind: DatabaseBackupKind, now: i64) -> Result<Option<DatabaseBackupInfo>> { let _ = (kind, now); Ok(None) }
     fn create_routine_backup_if_due(&self, now: i64) -> Result<Option<DatabaseBackupInfo>> { let _ = now; Ok(None) }
@@ -686,6 +687,13 @@ pub trait ChatStore: Send + Sync {
     fn get_wipe_state(&self) -> Result<(bool, bool)> {
         Ok((self.get_wipe_pending()?, false))
     }
+    fn begin_logout_wipe(&self) -> Result<()> { Ok(()) }
+    fn get_wipe_flags(&self) -> Result<WipeFlags> {
+        let (wipe_media, wipe_session) = self.get_wipe_state()?;
+        Ok(WipeFlags { wipe_db: false, wipe_session, wipe_media })
+    }
+    fn clear_wipe_session(&self) -> Result<()> { Ok(()) }
+    fn clear_wipe_media(&self) -> Result<()> { Ok(()) }
     fn set_wipe_pending(&self, pending: bool) -> Result<()> {
         let _ = pending;
         Ok(())

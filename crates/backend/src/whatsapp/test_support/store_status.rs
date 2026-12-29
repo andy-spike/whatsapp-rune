@@ -389,7 +389,7 @@ impl MemStore {
             .offline_queue
             .iter()
             .filter_map(|item| match &item.kind {
-                OfflineActionKind::SendMessage { message_id } => {
+                OfflineActionKind::SendMessage { message_id, .. } => {
                     Some((item.chat_id.clone(), message_id.clone()))
                 }
                 _ => None,
@@ -445,11 +445,22 @@ impl MemStore {
     ) -> Result<i64> {
         let mut data = self.data();
         match kind {
-            OfflineActionKind::SendMessage { message_id } => {
-                if let Some(existing) = data.offline_queue.iter().find(|item| {
+            OfflineActionKind::SendMessage {
+                message_id,
+                handed_to_socket,
+            } => {
+                if let Some(existing) = data.offline_queue.iter_mut().find(|item| {
                     &item.chat_id == chat
-                        && matches!(&item.kind, OfflineActionKind::SendMessage { message_id: id } if id == message_id)
+                        && matches!(&item.kind, OfflineActionKind::SendMessage { message_id: id, .. } if id == message_id)
                 }) {
+                    if *handed_to_socket
+                        && let OfflineActionKind::SendMessage {
+                            handed_to_socket: slot,
+                            ..
+                        } = &mut existing.kind
+                    {
+                        *slot = true;
+                    }
                     return Ok(existing.id);
                 }
             }
@@ -519,7 +530,7 @@ impl MemStore {
         let before = data.offline_queue.len();
         data.offline_queue.retain(|item| {
             !(&item.chat_id == chat
-                && matches!(&item.kind, OfflineActionKind::SendMessage { message_id: id } if id == message_id))
+                && matches!(&item.kind, OfflineActionKind::SendMessage { message_id: id, .. } if id == message_id))
         });
         Ok(before - data.offline_queue.len())
     }
@@ -530,7 +541,19 @@ impl MemStore {
     ) -> Result<bool> {
         Ok(self.data().offline_queue.iter().any(|item| {
             &item.chat_id == chat
-                && matches!(&item.kind, OfflineActionKind::SendMessage { message_id: id } if id == message_id)
+                && matches!(&item.kind, OfflineActionKind::SendMessage { message_id: id, .. } if id == message_id)
+        }))
+    }
+    pub(crate) fn queued_offline_send_state_impl(
+        &self,
+        chat: &ChatId,
+        message_id: &MessageId,
+    ) -> Result<Option<bool>> {
+        Ok(self.data().offline_queue.iter().find_map(|item| {
+            (&item.chat_id == chat).then_some(&item.kind).and_then(|kind| match kind {
+                OfflineActionKind::SendMessage { message_id: id, handed_to_socket } if id == message_id => Some(*handed_to_socket),
+                _ => None,
+            })
         }))
     }
     pub(crate) fn upsert_community_comment_impl(&self, comment: &CommentItem) -> Result<bool> {

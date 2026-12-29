@@ -27,7 +27,8 @@ fn migrate_v44_to_v45_adds_wipe_session_and_chat_history_cutoffs_idempotently() 
         store
             .conn()
             .execute_batch(
-                "ALTER TABLE account_meta DROP COLUMN wipe_session;
+                "ALTER TABLE account_meta DROP COLUMN wipe_db;
+                 ALTER TABLE account_meta DROP COLUMN wipe_session;
                  DROP TABLE chat_history_cutoffs;
                  PRAGMA user_version = 44;",
             )
@@ -341,6 +342,7 @@ fn clear_account_data_empties_tables_sanitizes_settings_and_tracks_wipe_session(
         &chat_id,
         &crate::storage::OfflineActionKind::SendMessage {
             message_id: message_id.clone(),
+            handed_to_socket: false,
         },
         17,
     )
@@ -465,7 +467,8 @@ fn v45_schema_matches_migrated_v44_snapshot() {
         let old = SqliteChatStore::open(&old_path).unwrap();
         old.conn()
             .execute_batch(
-                "ALTER TABLE account_meta DROP COLUMN wipe_session;
+                "ALTER TABLE account_meta DROP COLUMN wipe_db;
+                 ALTER TABLE account_meta DROP COLUMN wipe_session;
                  DROP TABLE chat_history_cutoffs;
                  PRAGMA user_version = 44;",
             )

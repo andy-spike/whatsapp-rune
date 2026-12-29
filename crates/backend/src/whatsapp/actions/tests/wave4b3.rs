@@ -267,6 +267,7 @@ async fn clear_chat_removes_queued_offline_sends_only_for_that_chat() {
             &ana,
             &OfflineActionKind::SendMessage {
                 message_id: send_ana.id.clone(),
+                handed_to_socket: false,
             },
             1,
         )
@@ -288,6 +289,7 @@ async fn clear_chat_removes_queued_offline_sends_only_for_that_chat() {
             &bob,
             &OfflineActionKind::SendMessage {
                 message_id: send_bob.id.clone(),
+                handed_to_socket: false,
             },
             3,
         )

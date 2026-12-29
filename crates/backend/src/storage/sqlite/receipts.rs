@@ -341,6 +341,7 @@ mod tests {
                 &queued_chat,
                 &OfflineActionKind::SendMessage {
                     message_id: m("q1"),
+                    handed_to_socket: false,
                 },
                 20,
             )

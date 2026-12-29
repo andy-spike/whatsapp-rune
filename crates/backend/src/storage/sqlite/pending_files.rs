@@ -133,6 +133,10 @@ pub(super) fn delete_expired_message(
             "DELETE FROM message_labels WHERE chat_id = ?1 AND message_id = ?2",
             [&chat.0, &id.0],
         )?;
+        tx.execute(
+            "DELETE FROM community_comments WHERE chat_id = ?1 AND parent_message_id = ?2",
+            [&chat.0, &id.0],
+        )?;
         queue_unreferenced_files(tx, files, now)?;
         Ok(true)
     })

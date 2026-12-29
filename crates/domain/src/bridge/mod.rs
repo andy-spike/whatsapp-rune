@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 
 use tokio::sync::mpsc as tokio_mpsc;
@@ -16,6 +17,7 @@ pub fn channel(wake: Option<WakeFn>) -> (AppBridge, WorkerBridge) {
         AppBridge {
             commands: command_tx,
             events: event_rx,
+            account_epoch: AtomicU64::new(0),
         },
         WorkerBridge {
             commands: command_rx,
@@ -29,18 +31,25 @@ pub fn channel(wake: Option<WakeFn>) -> (AppBridge, WorkerBridge) {
 
 #[derive(Debug)]
 pub struct AppBridge {
-    commands: tokio_mpsc::UnboundedSender<UiCommand>,
+    commands: tokio_mpsc::UnboundedSender<(u64, UiCommand)>,
     events: std_mpsc::Receiver<BackendEvent>,
+    account_epoch: AtomicU64,
 }
 
 impl AppBridge {
     pub fn send(&self, command: UiCommand) -> bool {
-        self.commands.send(command).is_ok()
+        let epoch = self.account_epoch.load(Ordering::Acquire);
+        self.commands.send((epoch, command)).is_ok()
     }
 
     pub fn drain_events(&self, out: &mut Vec<BackendEvent>) -> bool {
         let before = out.len();
-        out.extend(self.events.try_iter());
+        for event in self.events.try_iter() {
+            if matches!(event, BackendEvent::LoggedOut) {
+                self.account_epoch.fetch_add(1, Ordering::AcqRel);
+            }
+            out.push(event);
+        }
         out.len() > before
     }
 }
@@ -62,13 +71,17 @@ impl EventSink {
 }
 
 pub struct WorkerBridge {
-    commands: tokio_mpsc::UnboundedReceiver<UiCommand>,
+    commands: tokio_mpsc::UnboundedReceiver<(u64, UiCommand)>,
     events: EventSink,
 }
 
 impl WorkerBridge {
-    pub async fn recv_command(&mut self) -> Option<UiCommand> {
+    pub async fn recv_command_with_epoch(&mut self) -> Option<(u64, UiCommand)> {
         self.commands.recv().await
+    }
+
+    pub async fn recv_command(&mut self) -> Option<UiCommand> {
+        self.recv_command_with_epoch().await.map(|(_, cmd)| cmd)
     }
 
     pub fn emit(&self, event: BackendEvent) -> bool {

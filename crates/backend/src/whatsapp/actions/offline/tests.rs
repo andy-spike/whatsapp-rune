@@ -231,6 +231,7 @@ async fn flush_offline_queue_processes_all_kinds_in_fifo_order() {
     let actions = vec![
         OfflineActionKind::SendMessage {
             message_id: send_id.clone(),
+            handed_to_socket: false,
         },
         OfflineActionKind::DeleteMessageForMe {
             message_id: MessageId::new("DEL-1"),
@@ -274,7 +275,8 @@ async fn flush_offline_queue_processes_all_kinds_in_fifo_order() {
     assert_eq!(
         remaining[0].kind,
         OfflineActionKind::SendMessage {
-            message_id: send_id.clone()
+            message_id: send_id.clone(),
+            handed_to_socket: false,
         }
     );
     assert!(lock(&core.sending).contains_key(send_id.as_str()));
@@ -318,6 +320,7 @@ async fn flush_stops_on_transient_retries_and_rolls_back_at_limit_or_terminal() 
             &chat,
             &OfflineActionKind::SendMessage {
                 message_id: send.id.clone(),
+                handed_to_socket: false,
             },
             10,
         )
@@ -401,6 +404,7 @@ async fn flush_skips_sent_or_missing_and_stops_when_disconnected() {
             &chat,
             &OfflineActionKind::SendMessage {
                 message_id: sent.id.clone(),
+                handed_to_socket: false,
             },
             1,
         )
@@ -410,6 +414,7 @@ async fn flush_skips_sent_or_missing_and_stops_when_disconnected() {
             &chat,
             &OfflineActionKind::SendMessage {
                 message_id: MessageId::new("GONE"),
+                handed_to_socket: false,
             },
             2,
         )
@@ -686,6 +691,7 @@ async fn flush_reports_expired_disappearing_send_and_refreshes_live_one() {
             &chat,
             &OfflineActionKind::SendMessage {
                 message_id: MessageId::new("PURGED-EXP"),
+                handed_to_socket: false,
             },
             1,
         )
@@ -701,6 +707,7 @@ async fn flush_reports_expired_disappearing_send_and_refreshes_live_one() {
             &chat,
             &OfflineActionKind::SendMessage {
                 message_id: expired.id.clone(),
+                handed_to_socket: false,
             },
             2,
         )
@@ -717,6 +724,7 @@ async fn flush_reports_expired_disappearing_send_and_refreshes_live_one() {
             &chat,
             &OfflineActionKind::SendMessage {
                 message_id: live.id.clone(),
+                handed_to_socket: false,
             },
             3,
         )
@@ -735,7 +743,8 @@ async fn flush_reports_expired_disappearing_send_and_refreshes_live_one() {
     assert_eq!(
         *lock(&sent),
         vec![OfflineActionKind::SendMessage {
-            message_id: live.id.clone()
+            message_id: live.id.clone(),
+            handed_to_socket: false,
         }]
     );
     assert_eq!(store.list_offline_actions().unwrap().len(), 1);

@@ -477,3 +477,184 @@ fn wipe_pending_survives_reopen_and_keeps_account_owner_none() {
     drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn opening_and_scrubbing_view_once_redacts_existing_reply_quotes() {
+    let store = store();
+    let cid = c();
+    store.upsert_chat(&chat("c", 100)).unwrap();
+    let mut vo_open = image("vo-open", "secret open");
+    vo_open.view_once = true;
+    vo_open.kind.media_mut().unwrap().thumbnail_path = Some("/m/vo-open.thumb.jpg".into());
+    let mut vo_scrub = message(
+        "vo-scrub",
+        2,
+        MessageKind::Audio {
+            media: MediaMeta::default(),
+            duration_secs: Some(3),
+            ptt: true,
+            waveform: Vec::new(),
+        },
+    );
+    vo_scrub.view_once = true;
+    let mut r_open = text("r-open", 10, "reply");
+    r_open.reply_to = Some(QuotedMessage {
+        message_id: m("vo-open"),
+        sender_name: "Ana".into(),
+        preview: "secret open".into(),
+        thumbnail_path: Some("/m/vo-open.thumb.jpg".into()),
+        remote_jid: None,
+    });
+    let mut r_scrub = text("r-scrub", 11, "reply");
+    r_scrub.reply_to = Some(QuotedMessage {
+        message_id: m("vo-scrub"),
+        sender_name: "Ana".into(),
+        preview: "leaked".into(),
+        thumbnail_path: Some("/m/vo-scrub.thumb.jpg".into()),
+        remote_jid: None,
+    });
+    store
+        .upsert_messages(&[vo_open, vo_scrub, r_open, r_scrub])
+        .unwrap();
+
+    assert!(store.mark_view_once_opened(&cid, &m("vo-open")).unwrap());
+    let quote_open = store.get_message(&cid, &m("r-open")).unwrap().unwrap().reply_to.unwrap();
+    assert_eq!(quote_open.preview, "Photo");
+    assert!(quote_open.thumbnail_path.is_none());
+
+    assert!(store.scrub_view_once_media(&cid, &m("vo-scrub")).unwrap());
+    let quote_scrub = store.get_message(&cid, &m("r-scrub")).unwrap().unwrap().reply_to.unwrap();
+    assert_eq!(quote_scrub.preview, "Voice message");
+    assert!(quote_scrub.thumbnail_path.is_none());
+}
+
+#[test]
+fn sha256_dedupe_isolates_view_once_deleted_expired_and_locked_chats() {
+    let store = store();
+    let open = ChatId::new("open");
+    let locked = ChatId::new("locked");
+    store.upsert_chat(&chat("open", 100)).unwrap();
+    let mut locked_chat = chat("locked", 100);
+    locked_chat.locked = true;
+    store.upsert_chat(&locked_chat).unwrap();
+    let digest = vec![0xCC; 32];
+
+    let mut vo = image("vo", "secret");
+    vo.chat_id = open.clone();
+    vo.view_once = true;
+    vo.kind.media_mut().unwrap().local_path = Some("/m/vo.jpg".into());
+    let mut del = image("del", "deleted");
+    del.chat_id = open.clone();
+    del.deleted = true;
+    del.kind.media_mut().unwrap().local_path = Some("/m/del.jpg".into());
+    let mut exp = image("exp", "expired");
+    exp.chat_id = open.clone();
+    exp.timestamp = 10;
+    exp.ephemeral_expiration = 50;
+    exp.kind.media_mut().unwrap().local_path = Some("/m/exp.jpg".into());
+    let mut lck = image("lck", "locked");
+    lck.chat_id = locked.clone();
+    lck.kind.media_mut().unwrap().local_path = Some("/m/lck.jpg".into());
+    let mut target = image("target", "target");
+    target.chat_id = open.clone();
+    let mut lck_target = image("lck-target", "lck-target");
+    lck_target.chat_id = locked.clone();
+    store
+        .upsert_messages(&[vo, del, exp, lck, target, lck_target])
+        .unwrap();
+    store.set_raw_message(&open, &m("vo"), b"vo-raw").unwrap();
+    assert!(!store.set_media_sha256(&open, &m("vo"), &digest).unwrap());
+    assert_eq!(
+        store
+            .set_media_sha256_batch(&[
+                (open.clone(), m("vo"), digest.clone()),
+                (open.clone(), m("del"), digest.clone()),
+                (open.clone(), m("exp"), digest.clone()),
+                (locked.clone(), m("lck"), digest.clone()),
+            ])
+            .unwrap(),
+        3
+    );
+    assert!(store.list_unindexed_media_raw(10).unwrap().is_empty());
+    assert!(store.list_unindexed_media_raw_after(0, 10).unwrap().is_empty());
+
+    store.set_test_now(100);
+    assert!(
+        store
+            .find_media_by_sha256(&digest, &open, &m("target"), 10)
+            .unwrap()
+            .is_empty()
+    );
+    let same_locked = store
+        .find_media_by_sha256(&digest, &locked, &m("lck-target"), 10)
+        .unwrap();
+    assert_eq!(same_locked.len(), 1);
+    assert_eq!(same_locked[0].message_id, m("lck"));
+}
+
+#[test]
+fn delete_chat_removes_group_and_message_deletes_prune_community_comments() {
+    let store = store();
+    let gid = ChatId::new("g@g.us");
+    store.upsert_chat(&chat("g@g.us", 100)).unwrap();
+    store
+        .upsert_group(&GroupInfo {
+            id: gid.clone(),
+            subject: "Team".into(),
+            description: None,
+            owner: None,
+            created_at: None,
+            participants: Vec::new(),
+            admins_only: false,
+            ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
+            member_link_mode_all: false,
+            member_share_history_all: false,
+            allow_admin_reports: false,
+            limit_sharing: false,
+            has_group_history: false,
+            participant_label_enabled: false,
+            join_request_pending: false,
+        })
+        .unwrap();
+    let comment = |parent: &str, id: &str| CommentItem {
+        id: m(id),
+        chat_id: gid.clone(),
+        parent_message_id: m(parent),
+        sender_id: UserId::new("u"),
+        sender_name: "Ana".into(),
+        outgoing: false,
+        timestamp: 50,
+        text: "note".into(),
+    };
+    let mk = |id: &str, ts: i64| {
+        let mut msg = text(id, ts, id);
+        msg.chat_id = gid.clone();
+        msg
+    };
+    let mut exp = mk("p-exp", 50);
+    exp.ephemeral_expiration = 50;
+    store
+        .upsert_messages(&[mk("p-del", 10), mk("p-mark", 20), mk("p-clear", 30), exp, mk("p-keep", 100)])
+        .unwrap();
+    for p in ["p-del", "p-mark", "p-clear", "p-exp", "p-keep"] {
+        store.upsert_community_comment(&comment(p, &format!("c-{p}"))).unwrap();
+    }
+    assert!(store.delete_message(&gid, &m("p-del")).unwrap());
+    assert!(store.list_community_comments(&gid, &m("p-del")).unwrap().is_empty());
+    assert!(store.mark_deleted(&gid, &m("p-mark")).unwrap());
+    assert!(store.list_community_comments(&gid, &m("p-mark")).unwrap().is_empty());
+    assert_eq!(store.clear_messages_before(&gid, 35, true).unwrap(), 2);
+    assert!(store.list_community_comments(&gid, &m("p-clear")).unwrap().is_empty());
+    assert!(store.delete_expired_message(&gid, &m("p-exp"), &[], 100).unwrap());
+    assert!(store.list_community_comments(&gid, &m("p-exp")).unwrap().is_empty());
+    assert_eq!(store.list_community_comments(&gid, &m("p-keep")).unwrap().len(), 1);
+    assert!(store.delete_chat(&gid).unwrap());
+    assert!(store.get_group(&gid).unwrap().is_none());
+}

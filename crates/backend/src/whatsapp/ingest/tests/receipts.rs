@@ -322,6 +322,7 @@ fn positive_server_ack_scrubs_outgoing_view_once_media_and_updates_preview() {
             &chat,
             &OfflineActionKind::SendMessage {
                 message_id: id.clone(),
+                handed_to_socket: false,
             },
             100,
         )

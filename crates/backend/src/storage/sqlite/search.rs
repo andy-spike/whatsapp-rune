@@ -176,7 +176,7 @@ pub(super) fn list_starred_messages(
         &store.read_conn(),
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE starred = 1 AND deleted = 0 AND (?1 IS NULL OR chat_id = ?1)
+             WHERE starred = 1 AND deleted = 0 AND view_once = 0 AND (?1 IS NULL OR chat_id = ?1)
                AND (?1 IS NOT NULL OR NOT EXISTS (
                    SELECT 1 FROM chats lc WHERE lc.id = messages.chat_id AND lc.is_locked = 1
                )) AND {filter}
@@ -199,7 +199,7 @@ pub(super) fn list_labeled_messages(
         &store.read_conn(),
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE deleted = 0 AND {filter}
+             WHERE deleted = 0 AND view_once = 0 AND {filter}
                AND NOT EXISTS (
                    SELECT 1 FROM chats lc WHERE lc.id = messages.chat_id AND lc.is_locked = 1
                )
@@ -749,5 +749,25 @@ mod tests {
             ["s1"]
         );
         assert_eq!(ids(&store.list_labeled_messages("vip", 10).unwrap()), ["p1"]);
+    }
+
+    #[test]
+    fn view_once_messages_are_excluded_from_starred_and_labeled_queries() {
+        let store = store();
+        let open = ChatId::new("open");
+        store.upsert_chat(&chat("open", 100)).unwrap();
+        let mut vo = image("vo-star", "secret");
+        vo.chat_id = open.clone();
+        vo.view_once = true;
+        vo.starred = true;
+        let mut normal = image("ok-star", "public");
+        normal.chat_id = open.clone();
+        normal.starred = true;
+        store.upsert_messages(&[vo, normal]).unwrap();
+        store.set_message_label(&open, &m("vo-star"), "vip", true).unwrap();
+        store.set_message_label(&open, &m("ok-star"), "vip", true).unwrap();
+        assert_eq!(ids(&store.list_starred_messages(None, 10).unwrap()), ["ok-star"]);
+        assert_eq!(ids(&store.list_starred_messages(Some(&open), 10).unwrap()), ["ok-star"]);
+        assert_eq!(ids(&store.list_labeled_messages("vip", 10).unwrap()), ["ok-star"]);
     }
 }

@@ -107,6 +107,7 @@ impl ChatStore for MemStore {
     fn record_offline_action_attempt(&self, id: i64, e: &str) -> Result<u32> { self.record_offline_action_attempt_impl(id, e) }
     fn delete_offline_send_for_message(&self, c: &ChatId, m: &MessageId) -> Result<usize> { self.delete_offline_send_for_message_impl(c, m) }
     fn has_queued_offline_send(&self, c: &ChatId, m: &MessageId) -> Result<bool> { self.has_queued_offline_send_impl(c, m) }
+    fn queued_offline_send_state(&self, c: &ChatId, m: &MessageId) -> Result<Option<bool>> { self.queued_offline_send_state_impl(c, m) }
     fn upsert_community_comment(&self, cm: &CommentItem) -> Result<bool> { self.upsert_community_comment_impl(cm) }
     fn list_community_comments(&self, c: &ChatId, p: &MessageId) -> Result<Vec<CommentItem>> { self.list_community_comments_impl(c, p) }
     fn count_community_comments(&self, c: &ChatId) -> Result<Vec<(MessageId, usize)>> { self.count_community_comments_impl(c) }
@@ -588,9 +589,7 @@ impl ChatStore for MemStore {
     fn set_media_sha256(&self, chat: &ChatId, id: &MessageId, sha256: &[u8]) -> Result<bool> {
         let key = (chat.clone(), id.clone());
         let mut data = self.data();
-        if !data.messages.contains_key(&key) {
-            return Ok(false);
-        }
+        if !data.messages.get(&key).is_some_and(|m| !m.view_once) { return Ok(false); }
         data.media_sha256.insert(key, sha256.to_vec());
         Ok(true)
     }
@@ -599,102 +598,46 @@ impl ChatStore for MemStore {
         let mut updated = 0usize;
         for (chat, id, sha256) in entries {
             let key = (chat.clone(), id.clone());
-            if data.messages.contains_key(&key) {
+            if data.messages.get(&key).is_some_and(|m| !m.view_once) {
                 data.media_sha256.insert(key, sha256.clone());
                 updated += 1;
             }
         }
         Ok(updated)
     }
-    fn find_media_by_sha256(
-        &self,
-        sha256: &[u8],
-        exclude_chat: &ChatId,
-        exclude_id: &MessageId,
-        limit: usize,
-    ) -> Result<Vec<MediaShaSibling>> {
+    fn find_media_by_sha256(&self, sha256: &[u8], exclude_chat: &ChatId, exclude_id: &MessageId, limit: usize) -> Result<Vec<MediaShaSibling>> {
         let data = self.data();
-        let mut siblings: Vec<MediaShaSibling> = data
-            .messages
-            .iter()
-            .filter(|((chat, id), _)| {
-                !(chat == exclude_chat && id == exclude_id)
-                    && data
-                        .media_sha256
-                        .get(&(chat.clone(), id.clone()))
-                        .is_some_and(|stored| stored.as_slice() == sha256)
-            })
-            .filter_map(|(key, message)| {
-                let local_path = message.kind.media().and_then(|m| m.local_path.clone());
-                let raw_proto = data.raw.get(key).cloned();
-                (local_path.is_some() || raw_proto.is_some()).then(|| MediaShaSibling {
-                    chat_id: key.0.clone(),
-                    message_id: key.1.clone(),
-                    local_path,
-                    raw_proto,
-                    timestamp: message.timestamp,
-                })
-            })
-            .collect();
-        siblings.sort_by(|a, b| {
-            (b.local_path.is_some(), b.timestamp).cmp(&(a.local_path.is_some(), a.timestamp))
-        });
+        let mut siblings: Vec<MediaShaSibling> = data.messages.iter().filter(|((chat, id), message)| {
+            !(chat == exclude_chat && id == exclude_id)
+                && !message.view_once
+                && !message.deleted
+                && (chat == exclude_chat || !data.chats.get(chat).is_some_and(|c| c.locked))
+                && data.media_sha256.get(&(chat.clone(), id.clone())).is_some_and(|stored| stored.as_slice() == sha256)
+        }).filter_map(|(key, message)| {
+            let local_path = message.kind.media().and_then(|m| m.local_path.clone());
+            let raw_proto = data.raw.get(key).cloned();
+            (local_path.is_some() || raw_proto.is_some()).then(|| MediaShaSibling { chat_id: key.0.clone(), message_id: key.1.clone(), local_path, raw_proto, timestamp: message.timestamp })
+        }).collect();
+        siblings.sort_by_key(|a| std::cmp::Reverse((a.local_path.is_some(), a.timestamp)));
         siblings.truncate(limit);
         Ok(siblings)
     }
     fn list_unindexed_media_raw(&self, limit: usize) -> Result<Vec<(ChatId, MessageId, Vec<u8>)>> {
         let data = self.data();
-        let mut rows: Vec<(i64, ChatId, MessageId, Vec<u8>)> = data
-            .messages
-            .iter()
-            .filter(|(key, message)| {
-                message.kind.media().is_some()
-                    && !data.media_sha256.contains_key(*key)
-                    && data.raw.contains_key(*key)
-            })
-            .map(|(key, _)| {
-                let row_id = data.row_ids.get(key).copied().unwrap_or(0);
-                (
-                    row_id,
-                    key.0.clone(),
-                    key.1.clone(),
-                    data.raw.get(key).cloned().unwrap_or_default(),
-                )
-            })
-            .collect();
+        let mut rows: Vec<(i64, ChatId, MessageId, Vec<u8>)> = data.messages.iter().filter(|(key, message)| {
+            message.kind.media().is_some() && !message.view_once && !data.media_sha256.contains_key(*key) && data.raw.contains_key(*key)
+        }).map(|(key, _)| (data.row_ids.get(key).copied().unwrap_or(0), key.0.clone(), key.1.clone(), data.raw.get(key).cloned().unwrap_or_default())).collect();
         rows.sort_by_key(|row| std::cmp::Reverse(row.0));
-        Ok(rows
-            .into_iter()
-            .take(limit)
-            .map(|(_, chat, id, raw)| (chat, id, raw))
-            .collect())
+        Ok(rows.into_iter().take(limit).map(|(_, chat, id, raw)| (chat, id, raw)).collect())
     }
-    fn list_unindexed_media_raw_after(
-        &self,
-        after_row_id: i64,
-        limit: usize,
-    ) -> Result<Vec<UnindexedMediaRawRow>> {
+    fn list_unindexed_media_raw_after(&self, after_row_id: i64, limit: usize) -> Result<Vec<UnindexedMediaRawRow>> {
         let data = self.data();
-        let mut rows: Vec<(i64, ChatId, MessageId, Vec<u8>)> = data
-            .messages
-            .iter()
-            .filter(|(key, message)| {
-                message.kind.media().is_some()
-                    && !data.media_sha256.contains_key(*key)
-                    && data.raw.contains_key(*key)
-            })
-            .filter_map(|(key, _)| {
-                let row_id = data.row_ids.get(key).copied()?;
-                (row_id > after_row_id).then(|| {
-                    (
-                        row_id,
-                        key.0.clone(),
-                        key.1.clone(),
-                        data.raw.get(key).cloned().unwrap_or_default(),
-                    )
-                })
-            })
-            .collect();
+        let mut rows: Vec<(i64, ChatId, MessageId, Vec<u8>)> = data.messages.iter().filter(|(key, message)| {
+            message.kind.media().is_some() && !message.view_once && !data.media_sha256.contains_key(*key) && data.raw.contains_key(*key)
+        }).filter_map(|(key, _)| {
+            let row_id = data.row_ids.get(key).copied()?;
+            (row_id > after_row_id).then(|| (row_id, key.0.clone(), key.1.clone(), data.raw.get(key).cloned().unwrap_or_default()))
+        }).collect();
         rows.sort_by_key(|row| row.0);
         rows.truncate(limit);
         Ok(rows)
@@ -741,7 +684,11 @@ impl ChatStore for MemStore {
     fn set_account_owner(&self, owner: &AccountOwner) -> Result<()> { self.data().account_owner = Some(owner.clone()); Ok(()) }
     fn get_wipe_pending(&self) -> Result<bool> { Ok(self.data().wipe_pending) }
     fn get_wipe_state(&self) -> Result<(bool, bool)> { let d = self.data(); Ok((d.wipe_pending, d.wipe_session)) }
-    fn set_wipe_pending(&self, pending: bool) -> Result<()> { let mut d = self.data(); d.wipe_pending = pending; if !pending { d.wipe_session = false; } Ok(()) }
+    fn begin_logout_wipe(&self) -> Result<()> { let mut d = self.data(); d.wipe_db = true; d.wipe_session = true; d.wipe_pending = true; Ok(()) }
+    fn get_wipe_flags(&self) -> Result<WipeFlags> { let d = self.data(); Ok(WipeFlags { wipe_db: d.wipe_db, wipe_session: d.wipe_session, wipe_media: d.wipe_pending }) }
+    fn clear_wipe_session(&self) -> Result<()> { self.data().wipe_session = false; Ok(()) }
+    fn clear_wipe_media(&self) -> Result<()> { self.data().wipe_pending = false; Ok(()) }
+    fn set_wipe_pending(&self, pending: bool) -> Result<()> { let mut d = self.data(); d.wipe_pending = pending; if !pending { d.wipe_db = false; d.wipe_session = false; } Ok(()) }
     fn get_chat_history_cutoff(&self, chat: &ChatId) -> Result<Option<(i64, i64)>> { Ok(self.data().chat_history_cutoffs.get(chat).copied()) }
     fn set_chat_cleared_before(&self, chat: &ChatId, ts: i64) -> Result<()> { let mut d = self.data(); let e = d.chat_history_cutoffs.entry(chat.clone()).or_default(); e.0 = e.0.max(ts); Ok(()) }
     fn set_chat_deleted_at(&self, chat: &ChatId, ts: i64) -> Result<()> { let mut d = self.data(); let e = d.chat_history_cutoffs.entry(chat.clone()).or_default(); e.1 = e.1.max(ts); Ok(()) }
@@ -790,5 +737,5 @@ impl ChatStore for MemStore {
 }
 fn wipe_mem(store: &MemStore, wipe_session: bool) -> Result<()> {
     let mut data = store.data(); let mut settings = data.settings.clone(); settings.reset_account_scoped();
-    *data = Data { settings, wipe_pending: true, wipe_session, ..Data::default() }; Ok(())
+    *data = Data { settings, wipe_db: false, wipe_pending: true, wipe_session, ..Data::default() }; Ok(())
 }

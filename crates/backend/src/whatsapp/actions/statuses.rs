@@ -3,7 +3,7 @@ use super::*;
 pub fn status_toast(core: &Core, message: impl Into<String>, is_error: bool) {
     let message = message.into();
     let message = if is_error && errors::looks_technical(&message) {
-        tracing::warn!(raw = %message, "sanitized technical error before emitting toast");
+        tracing::warn!(raw = %crate::diagnostics::redact(&message), "sanitized technical error before emitting toast");
         errors::sanitize_user_error(&message)
     } else {
         message
@@ -598,8 +598,9 @@ pub async fn post_media_status(
             .filter(|ext| !ext.is_empty())
             .unwrap_or_else(|| "mp4".to_owned());
         let thumb_path = path.clone();
+        let cache_dir = core.cache_dir.clone();
         let thumbnail = tokio::task::spawn_blocking(move || {
-            super::outgoing::generate_jpeg_thumbnail(&thumb_path, super::outgoing::THUMBNAIL_MAX_SIDE)
+            super::extract_video_thumbnail_bytes(&cache_dir, &thumb_path)
         })
         .await
         .ok()

@@ -464,9 +464,15 @@ pub async fn upload_with(
         item.reply_to.as_ref().map(|q| &q.message_id),
         item.reply_to.as_ref().and_then(|q| q.remote_jid.as_ref()),
     );
+    let ephemeral = core
+        .get_chat(&chat)
+        .map_or(0, |s| s.ephemeral_expiration);
     let built = media_message_fields_with_view_once(&item.kind, uploaded, context, item.view_once)
         .ok_or_else(|| "Nothing to upload".to_owned())
-        .map(|inner| wrap_view_once(inner, item.view_once));
+        .map(|mut inner| {
+            apply_ephemeral_expiration_recursive(&mut inner, ephemeral);
+            wrap_view_once(inner, item.view_once)
+        });
     match built {
         Ok(message) => {
             let (_, effects) = step_upload(phase, UploadEvent::Built);

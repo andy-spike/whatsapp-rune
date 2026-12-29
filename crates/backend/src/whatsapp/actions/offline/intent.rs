@@ -78,6 +78,108 @@ pub(crate) fn persist_scheduled_cancels(
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CancelScheduledOutcome {
+    Accepted,
+    Rejected,
+    Indeterminate,
+}
+
+pub(crate) fn classify_scheduled_ack(ack: &ScheduledAcknowledgement) -> CancelScheduledOutcome {
+    match ack {
+        ScheduledAcknowledgement::Accepted => CancelScheduledOutcome::Accepted,
+        ScheduledAcknowledgement::Rejected { .. } => CancelScheduledOutcome::Rejected,
+        ScheduledAcknowledgement::Indeterminate | _ => CancelScheduledOutcome::Indeterminate,
+    }
+}
+
+pub(crate) struct ScheduledCancelStep {
+    pub pending_cancels: usize,
+    pub failed_scheduled: usize,
+    pub cancel_queue_failed: bool,
+    pub changed: bool,
+}
+
+pub(crate) fn apply_scheduled_cancel_outcome(
+    core: &Core,
+    item: &ScheduledMessageItem,
+    cancel_id: Option<i64>,
+    outcome: Result<CancelScheduledOutcome, String>,
+) -> ScheduledCancelStep {
+    match outcome {
+        Ok(CancelScheduledOutcome::Accepted) => {
+            if let Some(id) = cancel_id {
+                let _ = core.checked(core.store.delete_offline_action(id));
+            }
+            let _ = core.checked(core.store.delete_scheduled_message(&item.id));
+            ScheduledCancelStep {
+                pending_cancels: 0,
+                failed_scheduled: 0,
+                cancel_queue_failed: false,
+                changed: true,
+            }
+        }
+        Ok(CancelScheduledOutcome::Rejected) => {
+            if let Some(id) = cancel_id {
+                let _ = core.checked(core.store.delete_offline_action(id));
+            }
+            ScheduledCancelStep {
+                pending_cancels: 0,
+                failed_scheduled: 1,
+                cancel_queue_failed: false,
+                changed: false,
+            }
+        }
+        Ok(CancelScheduledOutcome::Indeterminate) => {
+            tracing::warn!("server did not confirm scheduled cancel during chat delete");
+            if cancel_id.is_some() {
+                ScheduledCancelStep {
+                    pending_cancels: 1,
+                    failed_scheduled: 0,
+                    cancel_queue_failed: false,
+                    changed: false,
+                }
+            } else {
+                ScheduledCancelStep {
+                    pending_cancels: 0,
+                    failed_scheduled: 1,
+                    cancel_queue_failed: true,
+                    changed: false,
+                }
+            }
+        }
+        Err(err) if is_transient_offline_error(&err) => {
+            if cancel_id.is_some() {
+                ScheduledCancelStep {
+                    pending_cancels: 1,
+                    failed_scheduled: 0,
+                    cancel_queue_failed: false,
+                    changed: false,
+                }
+            } else {
+                ScheduledCancelStep {
+                    pending_cancels: 0,
+                    failed_scheduled: 1,
+                    cancel_queue_failed: true,
+                    changed: false,
+                }
+            }
+        }
+        Err(err) => {
+            if let Some(id) = cancel_id {
+                let _ = core.checked(core.store.delete_offline_action(id));
+            }
+            tracing::warn!(%err, "could not cancel scheduled message during chat delete");
+            ScheduledCancelStep {
+                pending_cancels: 0,
+                failed_scheduled: 1,
+                cancel_queue_failed: false,
+                changed: false,
+            }
+        }
+    }
+}
+
 pub(crate) async fn resolve_scheduled_cancels(
     core: &Core,
     client: &Client,
@@ -96,36 +198,12 @@ pub(crate) async fn resolve_scheduled_cancels(
             failed_scheduled += 1;
             continue;
         };
-        match cancel_scheduled_for_delete(client, address, &item).await {
-            Ok(true) => {
-                if let Some(id) = cancel_id {
-                    let _ = core.checked(core.store.delete_offline_action(id));
-                }
-                let _ = core.checked(core.store.delete_scheduled_message(&item.id));
-                changed = true;
-            }
-            Ok(false) => {
-                if let Some(id) = cancel_id {
-                    let _ = core.checked(core.store.delete_offline_action(id));
-                }
-                failed_scheduled += 1;
-            }
-            Err(err) if is_transient_offline_error(&err) => {
-                if cancel_id.is_some() {
-                    pending_cancels += 1;
-                } else {
-                    cancel_queue_failed = true;
-                    failed_scheduled += 1;
-                }
-            }
-            Err(err) => {
-                if let Some(id) = cancel_id {
-                    let _ = core.checked(core.store.delete_offline_action(id));
-                }
-                tracing::warn!(%err, "could not cancel scheduled message during chat delete");
-                failed_scheduled += 1;
-            }
-        }
+        let outcome = cancel_scheduled_for_delete(client, address, &item).await;
+        let step = apply_scheduled_cancel_outcome(core, &item, cancel_id, outcome);
+        pending_cancels += step.pending_cancels;
+        failed_scheduled += step.failed_scheduled;
+        cancel_queue_failed |= step.cancel_queue_failed;
+        changed |= step.changed;
     }
     if changed {
         emit_scheduled(core, None);

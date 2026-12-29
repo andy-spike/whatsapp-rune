@@ -160,14 +160,14 @@ pub(crate) async fn cancel_scheduled_for_delete(
     client: &Client,
     address: &Jid,
     item: &ScheduledMessageItem,
-) -> Result<bool, String> {
+) -> Result<CancelScheduledOutcome, String> {
     let wire_id = whatsapp_rust::MessageId::new(item.id.as_str()).map_err(|e| e.to_string())?;
     let target = MessageRef::new(address, wire_id, None, true).map_err(|e| e.to_string())?;
     client
         .scheduled()
         .unschedule(&target, &item.reveal_key_id)
         .await
-        .map(|result| matches!(result.acknowledgement, ScheduledAcknowledgement::Accepted))
+        .map(|result| classify_scheduled_ack(&result.acknowledgement))
         .map_err(|e| e.to_string())
 }
 

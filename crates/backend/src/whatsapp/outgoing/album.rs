@@ -214,6 +214,8 @@ pub async fn album_with(
         {
             set_single_context(&mut inner, context);
         }
+        let ephemeral = core.get_chat(&chat).map_or(0, |s| s.ephemeral_expiration);
+        apply_ephemeral_expiration_recursive(&mut inner, ephemeral);
         if core.is_fenced(epoch) || !child_sendable(&core, &chat, &item.id) {
             return;
         }
@@ -279,11 +281,13 @@ pub async fn album_with(
         return;
     }
     let chat = core.resolve_merged(&chat);
+    let ephemeral = core.get_chat(&chat).map_or(0, |s| s.ephemeral_expiration);
     let mut deliveries: Vec<Delivery> = Vec::with_capacity(successes.len());
-    for (item, inner) in successes {
+    for (item, mut inner) in successes {
         if !child_sendable(&core, &chat, &item.id) {
             continue;
         }
+        apply_ephemeral_expiration_recursive(&mut inner, ephemeral);
         let wrapped =
             whatsapp_rust::wacore::proto_helpers::wrap_as_album_child(inner, parent_key.clone());
         let _ = core.checked(

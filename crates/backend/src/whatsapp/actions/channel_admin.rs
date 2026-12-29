@@ -1,7 +1,7 @@
 use super::*;
 use super::outgoing::{
-    MAX_UPLOAD_BYTES, THUMBNAIL_MAX_SIDE, generate_jpeg_thumbnail, mime_for,
-    process_outgoing_image, upload_bytes_media, upload_file_media,
+    MAX_UPLOAD_BYTES, THUMBNAIL_MAX_SIDE, mime_for, process_outgoing_image, upload_bytes_media,
+    upload_file_media,
 };
 use whatsapp_rust::media::{self, ImageOptions, VideoOptions};
 
@@ -500,6 +500,18 @@ pub async fn edit_channel_post(
     });
 }
 
+pub(crate) fn extract_video_thumbnail_bytes(cache_dir: &Path, video_path: &Path) -> Option<Vec<u8>> {
+    let seq = AVATAR_PART_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = cache_dir.join(format!("tmp-poster-{}-{seq}.jpg", std::process::id()));
+    let extracted =
+        crate::media::extract_video_poster(video_path, &temp, THUMBNAIL_MAX_SIDE).ok()?;
+    let bytes = std::fs::read(&extracted)
+        .ok()
+        .filter(|bytes| !bytes.is_empty());
+    let _ = std::fs::remove_file(&temp);
+    bytes
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelMediaKind {
     Image,
@@ -585,8 +597,9 @@ pub async fn send_channel_media(
         }
         ChannelMediaKind::Video => {
             let thumb_source = path.clone();
+            let cache_dir = core.cache_dir.clone();
             let thumbnail = tokio::task::spawn_blocking(move || {
-                generate_jpeg_thumbnail(&thumb_source, THUMBNAIL_MAX_SIDE)
+                extract_video_thumbnail_bytes(&cache_dir, &thumb_source)
             })
             .await
             .ok()

@@ -160,16 +160,52 @@ pub fn send_options(id: whatsapp_rust::MessageId, ephemeral_expiration: u32) -> 
         options
     }
 }
+pub(crate) fn apply_ephemeral_expiration_recursive(message: &mut wa::Message, expiration: u32) {
+    if expiration == 0 {
+        return;
+    }
+    apply_ephemeral_expiration_bounded(message, expiration, 0);
+}
+
+fn apply_ephemeral_expiration_bounded(message: &mut wa::Message, expiration: u32, depth: usize) {
+    if depth >= 32 {
+        return;
+    }
+    if message.set_ephemeral_expiration(expiration) {
+        return;
+    }
+    macro_rules! try_wrapper {
+        ($field:ident) => {
+            if let Some(wrapper) = message.$field.as_option_mut()
+                && let Some(inner) = wrapper.message.as_option_mut()
+            {
+                apply_ephemeral_expiration_bounded(inner, expiration, depth + 1);
+                return;
+            }
+        };
+    }
+    try_wrapper!(associated_child_message);
+    try_wrapper!(view_once_message);
+    try_wrapper!(view_once_message_v2);
+    try_wrapper!(view_once_message_v2_extension);
+    try_wrapper!(document_with_caption_message);
+    try_wrapper!(ephemeral_message);
+    try_wrapper!(group_mentioned_message);
+    try_wrapper!(edited_message);
+    try_wrapper!(lottie_sticker_message);
+}
+
 pub async fn send(
     client: Option<&Client>,
     chat: &ChatId,
     id: &MessageId,
-    message: wa::Message,
+    mut message: wa::Message,
     ephemeral_expiration: u32,
 ) -> Result<(), String> {
     let client = client.ok_or(NOT_CONNECTED)?;
     let to = jid_of(chat.as_str())?;
     let id = whatsapp_rust::MessageId::new(id.as_str()).map_err(|e| e.to_string())?;
+    apply_ephemeral_expiration_recursive(&mut message, ephemeral_expiration);
     let options = send_options(id, ephemeral_expiration);
     let request = SendRequest::new(&to, message).with_options(options);
     tokio::time::timeout(SEND_TIMEOUT, client.send(request))

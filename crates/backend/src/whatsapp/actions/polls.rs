@@ -433,7 +433,7 @@ pub(crate) fn apply_local_poll_vote(
             voter_id: UserId::new(core.own().id()),
             voter_name: Some("You".to_owned()),
             selected,
-            timestamp: now(),
+            timestamp: core.effective_now(),
         }) && core.checked(core.store.update_message_kind(&chat, message_id, &kind)) == Some(true)
         {
             Some(chat)
@@ -710,7 +710,7 @@ pub(crate) fn apply_local_event_rsvp(
             user_name: Some("You".to_owned()),
             status,
             extra_guests,
-            timestamp: now(),
+            timestamp: core.effective_now(),
         }) && core.checked(core.store.update_message_kind(&chat, message_id, &kind)) == Some(true)
         {
             Some(chat)

@@ -145,7 +145,85 @@ pub(crate) async fn write_file_private_atomic_async(
         .map_err(std::io::Error::other)?
 }
 
+fn parse_avatar_host_port(url: &str) -> Result<(String, u16), String> {
+    if url.is_empty() || url.chars().any(|ch| ch.is_ascii_control() || ch.is_whitespace()) {
+        return Err("avatar url is empty or contains invalid characters".to_owned());
+    }
+    let uri: ureq::http::Uri = url
+        .parse()
+        .map_err(|_| "avatar url could not be parsed".to_owned())?;
+    if !uri
+        .scheme_str()
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
+    {
+        return Err("avatar url must use https".to_owned());
+    }
+    let authority = uri
+        .authority()
+        .ok_or_else(|| "avatar url is missing host".to_owned())?;
+    if authority.as_str().contains('@') {
+        return Err("avatar url must not contain userinfo".to_owned());
+    }
+    let raw_host = uri
+        .host()
+        .ok_or_else(|| "avatar url is missing host".to_owned())?;
+    let host = raw_host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(raw_host);
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty()
+        || lower.contains('%')
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return Err("avatar url host is disallowed".to_owned());
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>()
+        && !outgoing::is_public_ip(ip)
+    {
+        return Err("avatar url ip is not public".to_owned());
+    }
+    let port = uri.port_u16().unwrap_or(443);
+    Ok((host.to_owned(), port))
+}
+
+#[cfg(test)]
+pub(crate) fn validate_avatar_url(url: &str) -> Result<(), String> {
+    parse_avatar_host_port(url).map(|_| ())
+}
+
+async fn validate_avatar_host_dns(url: &str) -> Result<(), String> {
+    let (host, port) = parse_avatar_host_port(url)?;
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return Ok(());
+    }
+    use std::net::ToSocketAddrs;
+    let addrs = tokio::time::timeout(
+        outgoing::PREVIEW_DNS_TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            (host.as_str(), port)
+                .to_socket_addrs()
+                .map(|iter| iter.collect::<Vec<_>>())
+        }),
+    )
+    .await
+    .map_err(|_| "avatar url dns lookup timed out".to_owned())?
+    .map_err(|_| "avatar url dns lookup task failed".to_owned())?
+    .map_err(|_| "avatar url dns lookup failed".to_owned())?;
+    if addrs.is_empty() || !addrs.iter().all(|addr| outgoing::is_public_ip(addr.ip())) {
+        return Err("avatar url resolved to a non-public ip".to_owned());
+    }
+    Ok(())
+}
+
 async fn download_avatar_bytes(client: Arc<Client>, url: String) -> Option<Vec<u8>> {
+    if let Err(error) = validate_avatar_host_dns(&url).await {
+        tracing::debug!(error = %error, "ignoring disallowed profile picture url");
+        return None;
+    }
     let fetch = async move {
         let http = client.http_client().clone();
         if http.supports_streaming() {

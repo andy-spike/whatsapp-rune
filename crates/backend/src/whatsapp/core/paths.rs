@@ -22,6 +22,34 @@ pub fn jid_of(chat: &str) -> Result<Jid, String> {
     jid::parse(chat).ok_or_else(|| "Invalid chat address".to_owned())
 }
 
+fn write_private_atomic(
+    dir: &std::path::Path,
+    dest: &std::path::Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    use std::io::Write;
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(dir)?;
+    let name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+    let temp = dir.join(format!("{name}.{}.{seq}.part", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temp)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| std::fs::rename(&temp, dest));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
 impl Core {
     pub fn media_path(&self, chat: &ChatId, id: &MessageId, extension: &str) -> PathBuf {
         let stem = cache_hash("media", chat.as_str(), id.as_str());
@@ -122,10 +150,7 @@ impl Core {
         let path = self
             .media_path(&item.chat_id, &item.id, "jpg")
             .with_extension("thumb.jpg");
-        if std::fs::create_dir_all(&self.media_dir)
-            .and_then(|()| std::fs::write(&path, bytes))
-            .is_ok()
-        {
+        if write_private_atomic(&self.media_dir, &path, bytes).is_ok() {
             if let Some(media) = item.kind.media_mut() {
                 media.thumbnail_path = Some(path);
             } else if let crate::domain::MessageKind::Order(card) = &mut item.kind {
@@ -138,9 +163,7 @@ impl Core {
         let path = self
             .media_path(&item.chat_id, &item.id, "jpg")
             .with_extension("link.jpg");
-        if std::fs::create_dir_all(&self.media_dir)
-            .and_then(|()| std::fs::write(&path, bytes))
-            .is_ok()
+        if write_private_atomic(&self.media_dir, &path, bytes).is_ok()
             && let Some(preview) = item.link_preview.as_mut()
         {
             preview.thumbnail_path = Some(path);

@@ -4,6 +4,7 @@ use crate::domain::ConnectionState;
 use crate::whatsapp::errors;
 
 pub const SESSION_REPLAY_COOLDOWN: Duration = Duration::from_secs(60);
+pub const LOGOUT_WIPE_FAILED_MESSAGE: &str = "Couldn't erase local data. Try again.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkerPhase {
@@ -24,6 +25,7 @@ pub enum WorkerEvent {
     SocketDisconnected,
     SessionEnded,
     UserLogout,
+    LogoutWipeFailed,
     ServerLoggedOut {
         reason: String,
         remove_session: bool,
@@ -37,6 +39,7 @@ pub enum WorkerEffect {
     EmitConnection(ConnectionState),
     EmitAuthNone,
     EmitLoggedOut,
+    EmitLogoutFailed(String),
     EmitError(String),
     RemoveSessionFiles,
     WipeCore,
@@ -96,6 +99,15 @@ pub fn step_worker(phase: WorkerPhase, event: WorkerEvent) -> (WorkerPhase, Vec<
                 WorkerEffect::EmitLoggedOut,
                 WorkerEffect::EmitAuthNone,
                 WorkerEffect::EmitConnection(ConnectionState::Unlinked),
+            ],
+        ),
+        WorkerEvent::LogoutWipeFailed => (
+            WorkerPhase::Idle,
+            vec![
+                WorkerEffect::EmitLogoutFailed(LOGOUT_WIPE_FAILED_MESSAGE.to_owned()),
+                WorkerEffect::EmitConnection(ConnectionState::Disconnected {
+                    reason: LOGOUT_WIPE_FAILED_MESSAGE.to_owned(),
+                }),
             ],
         ),
         WorkerEvent::ServerLoggedOut {

@@ -457,3 +457,277 @@ async fn user_logout_clears_quarantine_and_respawns_offline_outbox() {
     worker.bg_tasks.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn forward_pair_success_mismatch_quarantines_synchronously_and_pump_forwards_prompt() {
+    let dir = temp_dir("wr-w4-forward-quarantine");
+    let app_db = dir.join("app.db");
+    let store = Arc::new(SqliteChatStore::open(&app_db).unwrap());
+    let (_app, bridge_worker) = bridge::channel(None);
+    let core = Arc::new(Core::new(store, bridge_worker.sink(), dir.join("cache")));
+    let pn_a = jid::parse("15550001111@s.whatsapp.net").unwrap();
+    let lid_a = jid::parse("100000000000001@lid").unwrap();
+    let pn_b = jid::parse("15550002222@s.whatsapp.net").unwrap();
+    let lid_b = jid::parse("100000000000002@lid").unwrap();
+    core.ensure_account_owner(Some(&pn_a), Some(&lid_a));
+    assert!(!core.is_quarantined());
+
+    let (event_tx, event_rx) = mpsc::unbounded_channel();
+    let forward = Forward(event_tx, core.clone());
+    let pair_b = Arc::new(Event::PairSuccess(
+        whatsapp_rust::types::events::PairSuccess::builder()
+            .id(pn_b)
+            .lid(lid_b)
+            .business_name(String::new())
+            .platform(String::new())
+            .build(),
+    ));
+    forward.handle_event(pair_b);
+    assert!(core.is_quarantined());
+    assert!(core.begin_blocking_db_work().is_none());
+
+    let wa_db = dir.join("wa.db");
+    let backend = SqliteStore::open(wa_db.to_str().unwrap()).await.unwrap();
+    let client = Bot::builder()
+        .with_backend(backend)
+        .build()
+        .await
+        .unwrap()
+        .client();
+    let (_stop_tx, stop_rx) = oneshot::channel();
+    let (sig_tx, mut sig_rx) = mpsc::unbounded_channel();
+    let session_epoch = core.wipe_epoch();
+    pump(core.clone(), client, event_rx, stop_rx, 1, session_epoch, sig_tx).await;
+    let (_, signal) = sig_rx.recv().await.expect("AccountSwitchConfirmRequired signal");
+    assert!(matches!(
+        signal,
+        Signal::AccountSwitchConfirmRequired { prompt, .. }
+            if prompt.previous_label == "+•••1111" && prompt.new_label == "+•••2222"
+    ));
+    assert!(core.is_quarantined());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn durable_on_messages_participates_in_blocking_db_barrier() {
+    let dir = temp_dir("wr-w4-durable-barrier");
+    let app_db = dir.join("app.db");
+    let store = Arc::new(SqliteChatStore::open(&app_db).unwrap());
+    let (_app, bridge_worker) = bridge::channel(None);
+    let core = Arc::new(Core::new(store.clone(), bridge_worker.sink(), dir.join("cache")));
+    let wa_db = dir.join("wa.db");
+    let backend = SqliteStore::open(wa_db.to_str().unwrap()).await.unwrap();
+    let client = Bot::builder()
+        .with_backend(backend)
+        .build()
+        .await
+        .unwrap()
+        .client();
+    let durable = Durable { core: core.clone() };
+    let msg = match batch(
+        wa::Message::text("barrier test"),
+        MessageInfo {
+            source: MessageSource {
+                chat: jid::parse(ANA).unwrap(),
+                sender: jid::parse(ANA).unwrap(),
+                ..Default::default()
+            },
+            id: "BARRIER-1".into(),
+            ..Default::default()
+        },
+    ) {
+        Event::Messages(b) => b.iter().cloned().collect::<Vec<_>>(),
+        _ => unreachable!(),
+    };
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let lock_core = core.clone();
+    let holder = std::thread::spawn(move || {
+        let _guard = lock(&lock_core.writes);
+        let _ = locked_tx.send(());
+        let _ = release_rx.recv();
+    });
+    locked_rx.recv().unwrap();
+    let hook_task = tokio::spawn(async move { durable.on_messages(client, &msg).await });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut observed_active = false;
+    while Instant::now() < deadline {
+        let check_core = core.clone();
+        let drained = tokio::task::spawn_blocking(move || {
+            check_core.wait_for_blocking_db_work(Duration::from_millis(20))
+        })
+        .await
+        .unwrap();
+        if !drained {
+            observed_active = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(observed_active, "expected Durable::on_messages to hold blocking DB guard");
+    let _ = release_tx.send(());
+    holder.join().unwrap();
+    let wait_core = core.clone();
+    assert!(
+        tokio::task::spawn_blocking(move || {
+            wait_core.wait_for_blocking_db_work(Duration::from_secs(5))
+        })
+        .await
+        .unwrap()
+    );
+    hook_task.await.unwrap().unwrap();
+    assert!(
+        store
+            .get_message(&ChatId::new(ANA), &MessageId::new("BARRIER-1"))
+            .unwrap()
+            .is_some()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn user_logout_wipe_failure_emits_logout_failed_and_keeps_quarantine_and_session() {
+    let dir = temp_dir("wr-w4-logout-failed");
+    let app_db = dir.join("app.db");
+    let session_db = dir.join("whatsapp.db");
+    let store = Arc::new(SqliteChatStore::open(&app_db).unwrap());
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&sample_chat(&chat, "keep me")).unwrap();
+    std::fs::write(&session_db, b"session-bytes").unwrap();
+    let conn = rusqlite::Connection::open(&app_db).unwrap();
+    conn.execute(
+        "CREATE TRIGGER fail_logout_wipe BEFORE DELETE ON chats
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let (app, bridge_worker) = bridge::channel(None);
+    let core = Arc::new(Core::new(store.clone(), bridge_worker.sink(), dir.join("cache")));
+    let mut worker = test_worker(core.clone(), session_db.clone());
+    worker.open_chat = Some(chat.clone());
+
+    assert!(!worker.user_logout().await);
+    assert!(core.is_quarantined());
+    assert!(session_db.exists());
+    assert!(store.get_chat(&chat).unwrap().is_some());
+    assert_eq!(worker.lifecycle, WorkerPhase::Idle);
+    assert_eq!(worker.open_chat, Some(chat));
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        BackendEvent::LogoutFailed { message } if message == LOGOUT_WIPE_FAILED_MESSAGE
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        BackendEvent::ConnectionChanged(ConnectionState::Disconnected { reason })
+            if reason == LOGOUT_WIPE_FAILED_MESSAGE
+    )));
+    assert!(!events.iter().any(|e| matches!(e, BackendEvent::LoggedOut)));
+    assert!(!events.iter().any(|e| matches!(e, BackendEvent::Auth(AuthPrompt::None))));
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        BackendEvent::ConnectionChanged(ConnectionState::Unlinked)
+    )));
+    assert!(!worker.bg_tasks.is_empty());
+
+    worker.bg_tasks.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn startup_housekeeping_scrubs_opened_view_once_and_removes_part_files() {
+    let dir = temp_dir("wr-w4-startup-vo-part");
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, bridge_worker) = bridge::channel(None);
+    let core = Core::new(store.clone(), bridge_worker.sink(), dir.join("cache"));
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&sample_chat(&chat, "vo")).unwrap();
+    let media_file = core.media_dir.join("vo-secret.jpg");
+    let part_root = core.media_dir.join("download.part");
+    let nested_dir = core.media_dir.join("nested");
+    let part_nested = nested_dir.join("chunk.part");
+    let keep_file = core.media_dir.join("keep.jpg");
+    std::fs::create_dir_all(&nested_dir).unwrap();
+    std::fs::write(&media_file, b"secret-vo").unwrap();
+    std::fs::write(&part_root, b"partial").unwrap();
+    std::fs::write(&part_nested, b"partial").unwrap();
+    std::fs::write(&keep_file, b"keep").unwrap();
+
+    let id = MessageId::new("VO-OPENED");
+    let item = MessageItem {
+        id: id.clone(),
+        chat_id: chat.clone(),
+        sender_id: UserId::new(ANA),
+        sender_name: "Ana".into(),
+        outgoing: false,
+        timestamp: 100,
+        seq: 0,
+        kind: MessageKind::Image {
+            media: MediaMeta {
+                mime_type: "image/jpeg".into(),
+                local_path: Some(media_file.clone()),
+                status: MediaStatus::Ready,
+                ..MediaMeta::default()
+            },
+            caption: Some("secret caption".into()),
+        },
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Delivered,
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: true,
+        view_once_opened: true,
+        kept: false,
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
+        link_preview: None,
+        label_ids: Vec::new(),
+    };
+    store.upsert_message(&item).unwrap();
+    store.set_raw_message(&chat, &id, b"raw-vo-secret").unwrap();
+
+    startup_housekeeping(&core);
+
+    let scrubbed = store.get_message(&chat, &id).unwrap().unwrap();
+    assert!(scrubbed.view_once);
+    assert!(scrubbed.view_once_opened);
+    assert!(store.get_raw_message(&chat, &id).unwrap().is_none());
+    assert!(!media_file.exists());
+    assert!(!part_root.exists());
+    assert!(!part_nested.exists());
+    assert!(keep_file.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn respawn_background_tasks_restores_update_checker_and_offline_flush_scheduler() {
+    let dir = temp_dir("wr-w4-respawn-bg");
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, bridge_worker) = bridge::channel(None);
+    let core = Arc::new(Core::new(store, bridge_worker.sink(), dir.join("cache")));
+    let mut worker = test_worker(core, dir.join("session.db"));
+
+    worker.bg_tasks.shutdown().await;
+    worker.update_policy = crate::updates::UpdatePolicy::Never;
+    worker.respawn_background_tasks();
+    assert_eq!(worker.bg_tasks.len(), 4);
+
+    worker.bg_tasks.shutdown().await;
+    worker.update_policy = crate::updates::UpdatePolicy::Check {
+        repository: "https://example.invalid/repo",
+        version: "0.1.0",
+    };
+    worker.respawn_background_tasks();
+    assert_eq!(worker.bg_tasks.len(), 5);
+
+    worker.bg_tasks.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

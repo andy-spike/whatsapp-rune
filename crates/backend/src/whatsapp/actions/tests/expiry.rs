@@ -85,6 +85,7 @@ fn drain(app: &bridge::AppBridge) -> Vec<BackendEvent> {
 #[test]
 fn cleanup_deletes_rows_fts_relations_secrets_and_only_owned_cached_media() {
     let (core, store, app, dir) = sqlite_rig();
+    core.observe_authoritative_server_timestamp(crate::whatsapp::core::now());
     let chat = ChatId::new("15550001111@s.whatsapp.net");
     let mut summary = domain_chat(&chat, 100);
     summary.ephemeral_expiration = 86_400;
@@ -163,6 +164,7 @@ fn cleanup_deletes_rows_fts_relations_secrets_and_only_owned_cached_media() {
 #[test]
 fn shared_cached_media_survives_until_last_referencing_message_expires() {
     let (core, store, _app, dir) = sqlite_rig();
+    core.observe_authoritative_server_timestamp(crate::whatsapp::core::now());
     let chat = ChatId::new("15550001111@s.whatsapp.net");
     store.upsert_chat(&domain_chat(&chat, 100)).unwrap();
     let media_dir = core.media_dir.clone();
@@ -195,6 +197,7 @@ fn shared_cached_media_survives_until_last_referencing_message_expires() {
 #[test]
 fn failed_file_deletion_still_removes_the_expired_row() {
     let (core, store, _app, dir) = sqlite_rig();
+    core.observe_authoritative_server_timestamp(crate::whatsapp::core::now());
     let chat = ChatId::new("15550001111@s.whatsapp.net");
     store.upsert_chat(&domain_chat(&chat, 100)).unwrap();
     let media_dir = core.media_dir.clone();
@@ -239,6 +242,7 @@ fn expiry_cleanup_runs_after_restart_and_clock_rollback_keeps_expired_hidden() {
     let store = Arc::new(SqliteChatStore::open(&db).unwrap());
     let (_app, worker) = bridge::channel(None);
     let core = Arc::new(Core::new(store.clone(), worker.sink(), dir.join("cache")));
+    core.observe_authoritative_server_timestamp(crate::whatsapp::core::now());
     assert_eq!(expire_messages(&core), 1);
     assert_eq!(store.test_message_rows(&chat, &MessageId::new("old")), 0);
     assert_eq!(store.test_message_rows(&chat, &MessageId::new("fresh")), 1);
@@ -270,13 +274,14 @@ fn clock_behind_newest_message_skips_purge_and_deletes_nothing() {
     assert_eq!(expire_messages(&core), 0);
     assert_eq!(store.test_message_rows(&chat, &MessageId::new("old")), 1);
     assert_eq!(store.test_message_rows(&chat, &MessageId::new("future")), 1);
-    assert!(next_wake(&core).is_some());
+    assert!(next_wake(&core).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn pending_deletes_retry_respect_cache_folder_still_referenced_and_missing() {
     let (core, store, _app, dir) = sqlite_rig();
+    core.observe_authoritative_server_timestamp(crate::whatsapp::core::now());
     let chat = ChatId::new("15550001111@s.whatsapp.net");
     store.upsert_chat(&domain_chat(&chat, 100)).unwrap();
     let media_dir = core.media_dir.clone();
@@ -360,6 +365,7 @@ fn domain_chat(id: &ChatId, ts: i64) -> ChatSummary {
 #[tokio::test]
 async fn disappearing_timer_change_rolls_back_on_failure() {
     let (core, store, app, dir) = sqlite_rig();
+    core.observe_authoritative_server_timestamp(crate::whatsapp::core::now());
     let chat = ChatId::new("15550001111@s.whatsapp.net");
     let mut summary = domain_chat(&chat, 100);
     summary.ephemeral_expiration = 86_400;

@@ -24,11 +24,20 @@ pub fn clock_behind(core: &Core) -> bool {
 }
 
 pub fn expire_messages(core: &Core) -> usize {
-    if clock_behind(core) {
+    if !core.has_server_clock() || clock_behind(core) {
+        return 0;
+    }
+    let Some((epoch, _db_guard)) = core.begin_blocking_db_work() else {
+        return 0;
+    };
+    if core.is_fenced(epoch) {
         return 0;
     }
     let mut total = 0;
     loop {
+        if core.is_fenced(epoch) {
+            break;
+        }
         let current = core.effective_now();
         let Some(batch) = core.checked(core.store.expired_messages(current, BATCH_LIMIT)) else {
             break;
@@ -187,6 +196,9 @@ pub fn retry_pending_file_deletes(core: &Core) -> usize {
 }
 
 pub fn next_wake(core: &Core) -> Option<Duration> {
+    if !core.has_server_clock() {
+        return None;
+    }
     if clock_behind(core) {
         return Some(CLOCK_SKEW_RETRY);
     }
@@ -214,6 +226,7 @@ mod tests {
         let (_app, worker) = bridge::channel(None);
         let dir = std::env::temp_dir().join(format!("wr-expiry-unread-{}", std::process::id()));
         let core = Core::new(store.clone(), worker.sink(), dir);
+        core.observe_authoritative_server_timestamp(now());
         let chat = ChatId::new("15550001111@s.whatsapp.net");
         let ts = now() - 120;
         store
@@ -369,6 +382,7 @@ mod tests {
         let (_app, worker) = bridge::channel(None);
         let dir = std::env::temp_dir().join(format!("wr-expiry-marked-{}", std::process::id()));
         let core = Core::new(store.clone(), worker.sink(), dir);
+        core.observe_authoritative_server_timestamp(now());
         let chat = ChatId::new("15550003333@s.whatsapp.net");
         let ts = now() - 120;
         store
@@ -432,5 +446,89 @@ mod tests {
         assert_eq!(expire_messages(&core), 1);
         let updated = store.get_chat(&chat).unwrap().unwrap();
         assert_eq!(updated.unread_count, 1);
+    }
+
+    #[test]
+    fn expire_messages_waits_for_server_clock_before_deleting() {
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let (_app, worker) = bridge::channel(None);
+        let dir = std::env::temp_dir().join(format!("wr-expiry-no-clock-{}", std::process::id()));
+        let core = Core::new(store.clone(), worker.sink(), dir);
+        assert!(!core.has_server_clock());
+
+        let chat = ChatId::new("15550004444@s.whatsapp.net");
+        let local_now = now();
+        let true_server_now = local_now.saturating_sub(86_400);
+        store
+            .upsert_chat(&ChatSummary {
+                id: chat.clone(),
+                kind: ChatKind::Direct,
+                title: "Dana".into(),
+                avatar_path: None,
+                initials: "D".into(),
+                last_message_preview: "temp".into(),
+                last_mentions: Vec::new(),
+                last_sender: None,
+                last_media: None,
+                last_message_ts: local_now - 120,
+                last_message_outgoing: false,
+                last_receipt: None,
+                unread_count: 2,
+                pinned: false,
+                muted_until: None,
+                archived: false,
+                typing_users: Vec::new(),
+                ephemeral_expiration: 60,
+                pinned_message_id: None,
+                pinned_until: None,
+                favorite: false,
+                locked: false,
+                label_ids: Vec::new(),
+                notify_for: Default::default(),
+                pinned_messages: Vec::new(),
+            })
+            .unwrap();
+        let make = |id: &str, ts: i64| MessageItem {
+            id: MessageId::new(id),
+            chat_id: chat.clone(),
+            sender_id: UserId::new("15550004444@s.whatsapp.net"),
+            sender_name: "Dana".into(),
+            outgoing: false,
+            timestamp: ts,
+            seq: 0,
+            kind: MessageKind::Text(id.into()),
+            reply_to: None,
+            reactions: Vec::new(),
+            receipt: ReceiptState::Delivered,
+            edited: false,
+            deleted: false,
+            starred: false,
+            forwarded: false,
+            mentions: Vec::new(),
+            view_once: false,
+            view_once_opened: false,
+            kept: false,
+            ephemeral_expiration: 60,
+            ephemeral_start: ts,
+            link_preview: None,
+            label_ids: Vec::new(),
+        };
+        store
+            .upsert_message(&make("TRULY-EXP", true_server_now - 120))
+            .unwrap();
+        store
+            .upsert_message(&make("ONLY-LOCAL-EXP", local_now - 120))
+            .unwrap();
+
+        assert_eq!(expire_messages(&core), 0);
+        assert!(next_wake(&core).is_none());
+        assert_eq!(store.test_message_rows(&chat, &MessageId::new("TRULY-EXP")), 1);
+        assert_eq!(store.test_message_rows(&chat, &MessageId::new("ONLY-LOCAL-EXP")), 1);
+
+        core.observe_authoritative_server_timestamp(true_server_now);
+        assert!(core.has_server_clock());
+        assert_eq!(expire_messages(&core), 1);
+        assert_eq!(store.test_message_rows(&chat, &MessageId::new("TRULY-EXP")), 0);
+        assert_eq!(store.test_message_rows(&chat, &MessageId::new("ONLY-LOCAL-EXP")), 1);
     }
 }

@@ -43,7 +43,16 @@ pub fn check_database_integrity(core: &Core) {
 }
 
 pub fn create_database_backup(core: &Core) {
+    let Some((epoch, _db_guard)) = core.begin_blocking_db_work() else {
+        return;
+    };
+    if core.is_fenced(epoch) {
+        return;
+    }
     let result = core.store.create_backup(DatabaseBackupKind::Manual, now());
+    if core.is_fenced(epoch) {
+        return;
+    }
     let backups = core.checked(core.store.list_backups()).unwrap_or_default();
     core.emit(BackendEvent::DatabaseHealthLoaded(DatabaseHealth {
         integrity_ok: true,

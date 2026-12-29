@@ -95,6 +95,9 @@ mod tests {
                 label_ids: Vec::new(),
             })
             .unwrap();
+        worker
+            .core
+            .observe_authoritative_server_timestamp(super::super::core::now());
         worker.core.wake_expiry();
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {

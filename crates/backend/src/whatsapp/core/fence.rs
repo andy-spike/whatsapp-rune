@@ -24,11 +24,13 @@ impl Drop for StorageFailureScopeGuard {
     }
 }
 
-pub struct HistoryImportGuard {
+pub struct BlockingDbGuard {
     tracker: Arc<(Mutex<usize>, Condvar)>,
 }
 
-impl Drop for HistoryImportGuard {
+pub type HistoryImportGuard = BlockingDbGuard;
+
+impl Drop for BlockingDbGuard {
     fn drop(&mut self) {
         let (count_lock, cvar) = &*self.tracker;
         let mut count = lock(count_lock);
@@ -49,8 +51,14 @@ impl Core {
     }
 
     pub fn set_quarantined(&self, value: bool) {
-        let _count = lock(&self.active_history_imports.0);
+        let _count = lock(&self.active_blocking_db_work.0);
         self.quarantined.store(value, Ordering::Release);
+    }
+
+    pub fn fence_for_wipe(&self) -> u64 {
+        let _count = lock(&self.active_blocking_db_work.0);
+        self.quarantined.store(true, Ordering::Release);
+        self.advance_wipe_epoch()
     }
 
     pub fn is_fenced(&self, epoch: u64) -> bool {
@@ -63,8 +71,8 @@ impl Core {
             .wrapping_add(1)
     }
 
-    pub fn begin_history_import(&self) -> Option<(u64, HistoryImportGuard)> {
-        let mut count = lock(&self.active_history_imports.0);
+    pub fn begin_blocking_db_work(&self) -> Option<(u64, BlockingDbGuard)> {
+        let mut count = lock(&self.active_blocking_db_work.0);
         if self.is_quarantined() {
             return None;
         }
@@ -72,14 +80,14 @@ impl Core {
         *count = count.saturating_add(1);
         Some((
             epoch,
-            HistoryImportGuard {
-                tracker: self.active_history_imports.clone(),
+            BlockingDbGuard {
+                tracker: self.active_blocking_db_work.clone(),
             },
         ))
     }
 
-    pub fn wait_for_history_imports(&self, timeout: Duration) -> bool {
-        let (count_lock, cvar) = &*self.active_history_imports;
+    pub fn wait_for_blocking_db_work(&self, timeout: Duration) -> bool {
+        let (count_lock, cvar) = &*self.active_blocking_db_work;
         let deadline = Instant::now() + timeout;
         let mut count = lock(count_lock);
         while *count > 0 {
@@ -101,8 +109,32 @@ impl Core {
     }
 
     #[allow(dead_code)]
+    pub fn begin_history_import(&self) -> Option<(u64, HistoryImportGuard)> {
+        self.begin_blocking_db_work()
+    }
+
+    #[allow(dead_code)]
+    pub fn wait_for_history_imports(&self, timeout: Duration) -> bool {
+        self.wait_for_blocking_db_work(timeout)
+    }
+
+    #[allow(dead_code)]
     pub fn request_offline_flush(&self) {
         self.offline_flush_requested.store(true, Ordering::Release);
+    }
+
+    #[allow(dead_code)]
+    pub fn schedule_offline_flush(&self) {
+        self.offline_flush_requested.store(true, Ordering::Release);
+        self.offline_flush_wake.notify_one();
+    }
+
+    pub fn offline_flush_requested(&self) -> bool {
+        self.offline_flush_requested.load(Ordering::Acquire)
+    }
+
+    pub fn offline_flush_notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.offline_flush_wake.notified()
     }
 
     #[allow(dead_code)]

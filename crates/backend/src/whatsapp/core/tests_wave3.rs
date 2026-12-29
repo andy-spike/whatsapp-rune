@@ -29,6 +29,8 @@ fn pending_edit(chat: &ChatId, id: &str) -> PendingAction {
         id: MessageId::new(id),
         old_body: "old".into(),
         old_raw: None,
+        old_edited: false,
+        old_edited_at: 0,
     }
 }
 
@@ -389,4 +391,178 @@ fn pending_actions_and_nacks_evict_fifo_and_take_removes_on_ack() {
             .as_deref(),
         Some("403")
     );
+}
+
+#[test]
+fn edit_nack_rollback_restores_exact_edited_flag_and_timestamp() {
+    let dir = temp_dir("wr-core-w4-edit-nack");
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, worker) = bridge::channel(None);
+    let core = Arc::new(Core::new(store.clone(), worker.sink(), dir.clone()));
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+    let id = MessageId::new("EDIT-L4");
+    let original_item = MessageItem {
+        id: id.clone(),
+        chat_id: chat.clone(),
+        sender_id: UserId::new("me"),
+        sender_name: "You".into(),
+        outgoing: true,
+        timestamp: 1_750_000_000,
+        seq: 0,
+        kind: MessageKind::Text("original".into()),
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Sent,
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
+        link_preview: None,
+        label_ids: Vec::new(),
+    };
+    store.upsert_message(&original_item).unwrap();
+    let raw_v2 =
+        whatsapp_rust::waproto::protobuf::Message::encode_to_vec(&wa::Message::text("bad edit"));
+    core.observe_authoritative_server_timestamp(1_750_000_100);
+    crate::whatsapp::actions::apply_edit_result(
+        &core,
+        &chat,
+        &id,
+        "EDIT-NACK-1".into(),
+        "bad edit",
+        &raw_v2,
+        "original".into(),
+        None,
+    );
+    let edited = store.get_message(&chat, &id).unwrap().unwrap();
+    assert!(edited.edited);
+    assert!(store.get_message_edited_at(&chat, &id).unwrap().unwrap() > 0);
+    let action = core.record_nack("EDIT-NACK-1", "403").expect("pending edit");
+    crate::whatsapp::ingest::rollback_action(&core, action, "403");
+    let rolled_back = store.get_message(&chat, &id).unwrap().unwrap();
+    assert_eq!(rolled_back.kind, MessageKind::Text("original".into()));
+    assert!(!rolled_back.edited);
+    assert_eq!(store.get_message_edited_at(&chat, &id).unwrap(), Some(0));
+
+    let prior_ts = 1_750_000_123;
+    assert!(store.update_body_at(&chat, &id, "first edit", prior_ts).unwrap());
+    let raw_v3 =
+        whatsapp_rust::waproto::protobuf::Message::encode_to_vec(&wa::Message::text("second bad"));
+    core.observe_authoritative_server_timestamp(1_750_000_500);
+    crate::whatsapp::actions::apply_edit_result(
+        &core,
+        &chat,
+        &id,
+        "EDIT-NACK-2".into(),
+        "second bad",
+        &raw_v3,
+        "first edit".into(),
+        None,
+    );
+    let action = core.record_nack("EDIT-NACK-2", "403").expect("pending edit 2");
+    crate::whatsapp::ingest::rollback_action(&core, action, "403");
+    let restored = store.get_message(&chat, &id).unwrap().unwrap();
+    assert_eq!(restored.kind, MessageKind::Text("first edit".into()));
+    assert!(restored.edited);
+    assert_eq!(store.get_message_edited_at(&chat, &id).unwrap(), Some(prior_ts));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_thumbnails_write_private_mode_atomically_without_part_files() {
+    use crate::domain::LinkPreview;
+
+    let dir = temp_dir("wr-core-w4-private-thumbs");
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, worker) = bridge::channel(None);
+    let core = Core::new(store, worker.sink(), dir.join("cache"));
+    let mut item = MessageItem {
+        id: MessageId::new("THUMB-1"),
+        chat_id: ChatId::new(ANA),
+        sender_id: UserId::new(ANA),
+        sender_name: "Ana".into(),
+        outgoing: false,
+        timestamp: 100,
+        seq: 0,
+        kind: MessageKind::Image {
+            media: MediaMeta {
+                mime_type: "image/jpeg".into(),
+                ..MediaMeta::default()
+            },
+            caption: None,
+        },
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Delivered,
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
+        link_preview: Some(LinkPreview {
+            url: "https://example.invalid".into(),
+            title: Some("Example".into()),
+            description: None,
+            canonical_url: None,
+            thumbnail_path: None,
+        }),
+        label_ids: Vec::new(),
+    };
+    core.save_thumbnail(&mut item, b"thumb-bytes");
+    core.save_link_preview_thumbnail(&mut item, b"link-bytes");
+    let thumb_path = item.kind.media().unwrap().thumbnail_path.clone().unwrap();
+    let link_path = item.link_preview.unwrap().thumbnail_path.unwrap();
+    assert_eq!(std::fs::read(&thumb_path).unwrap(), b"thumb-bytes");
+    assert_eq!(std::fs::read(&link_path).unwrap(), b"link-bytes");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&thumb_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&link_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let has_part = std::fs::read_dir(&core.media_dir)
+        .unwrap()
+        .flatten()
+        .any(|entry| entry.file_name().to_string_lossy().ends_with(".part"));
+    assert!(!has_part);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn schedule_offline_flush_sets_flag_and_wakes_waiter() {
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, worker) = bridge::channel(None);
+    let core = Arc::new(Core::new(
+        store,
+        worker.sink(),
+        temp_dir("wr-core-w4-flush-wake"),
+    ));
+    let notified = core.offline_flush_notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+    core.schedule_offline_flush();
+    assert!(core.offline_flush_requested());
+    tokio::time::timeout(Duration::from_secs(1), notified)
+        .await
+        .expect("offline flush waiter should wake");
+    assert!(core.take_offline_flush_requested());
+    assert!(!core.offline_flush_requested());
 }

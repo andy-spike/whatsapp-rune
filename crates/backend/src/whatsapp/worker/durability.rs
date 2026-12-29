@@ -43,10 +43,10 @@ impl HistorySyncDurabilityHook for HistoryDurable {
         let owned = notification.to_vec();
         let created_at = super::core::now();
         tokio::task::spawn_blocking(move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-            let Some((import_epoch, _guard)) = core.begin_history_import() else {
+            let Some((db_epoch, _db_guard)) = core.begin_blocking_db_work() else {
                 return Err("account switch or logout in progress; writes paused".into());
             };
-            if core.is_fenced(epoch) || core.is_fenced(import_epoch) {
+            if db_epoch != epoch || core.is_fenced(epoch) || core.is_fenced(db_epoch) {
                 return Err("account switch or logout in progress; writes paused".into());
             }
             core.store
@@ -73,10 +73,10 @@ impl HistorySyncDurabilityHook for HistoryDurable {
         let owned = compressed.to_vec();
         let created_at = super::core::now();
         tokio::task::spawn_blocking(move || -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-            let Some((import_epoch, _guard)) = core.begin_history_import() else {
+            let Some((db_epoch, _db_guard)) = core.begin_blocking_db_work() else {
                 return Err("account switch or logout in progress; writes paused".into());
             };
-            if core.is_fenced(epoch) || core.is_fenced(import_epoch) {
+            if db_epoch != epoch || core.is_fenced(epoch) || core.is_fenced(db_epoch) {
                 return Err("account switch or logout in progress; writes paused".into());
             }
             core.store
@@ -89,12 +89,13 @@ impl HistorySyncDurabilityHook for HistoryDurable {
 }
 
 pub(crate) fn recover_staged_chunks(core: &Core) {
-    let Some((epoch, _guard)) = core.begin_history_import() else {
+    let Some((epoch, _db_guard)) = core.begin_blocking_db_work() else {
         return;
     };
     let Some(chunks) = core.checked(core.store.list_pending_staged_history_chunks()) else {
         return;
     };
+    let mut recovered_any = false;
     for chunk in chunks {
         if core.is_fenced(epoch) {
             break;
@@ -111,6 +112,7 @@ pub(crate) fn recover_staged_chunks(core: &Core) {
         }
         match result {
             Ok(_) => {
+                recovered_any = true;
                 if !had_failure {
                     let _ =
                         core.checked(core.store.mark_staged_history_ingested_by_key(&chunk.key));
@@ -133,6 +135,9 @@ pub(crate) fn recover_staged_chunks(core: &Core) {
             }
         }
     }
+    if recovered_any && !core.is_fenced(epoch) {
+        core.wake_expiry();
+    }
 }
 
 #[async_trait::async_trait]
@@ -146,6 +151,17 @@ impl InboundDurabilityHook for Durable {
             return Err("account switch or logout in progress; writes paused".into());
         }
         let epoch = self.core.wipe_epoch();
+        let pn = client.pn();
+        let lid = client.lid();
+        if (pn.is_some() || lid.is_some())
+            && !matches!(
+                self.core.account_owner_mismatch(pn.as_ref(), lid.as_ref()),
+                Ok(None)
+            )
+        {
+            self.core.set_quarantined(true);
+            return Err("account switch or logout in progress; writes paused".into());
+        }
         learn_batch_identities(&self.core, &client, batch).await;
         if self.core.is_fenced(epoch) {
             return Err("account switch or logout in progress; writes paused".into());
@@ -153,7 +169,19 @@ impl InboundDurabilityHook for Durable {
         let core = self.core.clone();
         let owned = batch.to_vec();
         let outcome = tokio::task::spawn_blocking(move || {
-            if core.is_fenced(epoch) {
+            let Some((db_epoch, _db_guard)) = core.begin_blocking_db_work() else {
+                return Err("account switch or logout in progress; writes paused");
+            };
+            if db_epoch != epoch || core.is_fenced(epoch) || core.is_fenced(db_epoch) {
+                return Err("account switch or logout in progress; writes paused");
+            }
+            if (pn.is_some() || lid.is_some())
+                && !matches!(
+                    core.account_owner_mismatch(pn.as_ref(), lid.as_ref()),
+                    Ok(None)
+                )
+            {
+                core.set_quarantined(true);
                 return Err("account switch or logout in progress; writes paused");
             }
             let (_, failed) = core.scope_storage_failures(|| {

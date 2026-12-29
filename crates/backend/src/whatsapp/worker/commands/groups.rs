@@ -79,9 +79,19 @@ impl Worker {
                 let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 lock(&self.export_cancels).insert(export_id, cancel.clone());
                 let cancels = self.export_cancels.clone();
-                self.tasks.spawn(async move {
-                    actions::export_chat(core, export_id, chat, include_media, path, cancel).await;
+                let handle = tokio::spawn(async move {
+                    let Some((epoch, _db_guard)) = core.begin_blocking_db_work() else {
+                        lock(&cancels).remove(&export_id);
+                        return;
+                    };
+                    if !core.is_fenced(epoch) {
+                        actions::export_chat(core, export_id, chat, include_media, path, cancel)
+                            .await;
+                    }
                     lock(&cancels).remove(&export_id);
+                });
+                self.tasks.spawn(async move {
+                    let _ = handle.await;
                 });
             }
             UiCommand::CancelExport { export_id } => {

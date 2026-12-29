@@ -90,7 +90,7 @@ pub(super) async fn start_session(
     let bot = Bot::builder()
         .with_backend(store)
         .with_device_props(device_props())
-        .with_event_handler(Forward(event_tx))
+        .with_event_handler(Forward(event_tx, core.clone()))
         .with_inbound_durability_hook(Durable { core: core.clone() })
         .with_history_sync_durability_hook(HistoryDurable { core: core.clone() })
         .build()
@@ -138,12 +138,14 @@ pub(super) async fn start_session(
     core.reset_linking();
 
     let (stop, stop_rx) = oneshot::channel();
+    let session_epoch = core.wipe_epoch();
     let pump = tokio::spawn(pump(
         core.clone(),
         client.clone(),
         event_rx,
         stop_rx,
         generation,
+        session_epoch,
         signals,
     ));
     let (outbox, mut jobs) = mpsc::unbounded_channel::<Job>();
@@ -365,21 +367,30 @@ impl Worker {
         }
     }
 
-    async fn wait_for_history_imports_before_wipe(&self) {
+    async fn wait_for_blocking_db_work_before_wipe(&mut self) {
+        if let Some(done) = self.startup_housekeeping.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(5), done).await;
+        }
+        if let Some(done) = self.startup_reads.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(5), done).await;
+        }
+        self.bg_tasks.shutdown().await;
         let core = self.core.clone();
         let drained = tokio::task::spawn_blocking(move || {
-            core.wait_for_history_imports(Duration::from_secs(5))
+            core.wait_for_blocking_db_work(Duration::from_secs(5))
         })
         .await
         .unwrap_or(false);
         if !drained {
-            tracing::warn!("timed out waiting for active history imports before wipe");
+            tracing::warn!("timed out waiting for active blocking DB work before wipe");
         }
     }
 
-    fn respawn_background_tasks(&mut self) {
+    pub(super) fn respawn_background_tasks(&mut self) {
         self.offline_outbox = spawn_offline_outbox(&mut self.bg_tasks);
         self.spawn_expiry_scheduler();
+        self.spawn_offline_flush_scheduler();
+        self.spawn_update_checks(self.update_policy);
         self.spawn_routine_backup_task();
     }
 
@@ -391,9 +402,8 @@ impl Worker {
         cancels.clear();
     }
 
-    pub(super) async fn user_logout(&mut self) {
-        self.core.set_quarantined(true);
-        self.core.advance_wipe_epoch();
+    pub(super) async fn user_logout(&mut self) -> bool {
+        self.core.fence_for_wipe();
         self.cancel_exports();
         let (next, effects) = step_worker(self.lifecycle, WorkerEvent::UserLogout);
         self.lifecycle = next;
@@ -403,13 +413,27 @@ impl Worker {
                 WorkerEffect::StopSession { drain } => self.end_session(drain).await,
                 WorkerEffect::WipeCore => {
                     clear_drafts(&self.draft_writes);
-                    self.bg_tasks.shutdown().await;
-                    self.wait_for_history_imports_before_wipe().await;
+                    self.wait_for_blocking_db_work_before_wipe().await;
                     wipe_ok = self.core.wipe();
                     self.respawn_background_tasks();
-                    if wipe_ok {
-                        self.core.set_quarantined(false);
+                    if !wipe_ok {
+                        let (failed_phase, failed_effects) =
+                            step_worker(self.lifecycle, WorkerEvent::LogoutWipeFailed);
+                        self.lifecycle = failed_phase;
+                        for failed_effect in failed_effects {
+                            match failed_effect {
+                                WorkerEffect::EmitLogoutFailed(message) => {
+                                    self.core.emit(BackendEvent::LogoutFailed { message });
+                                }
+                                WorkerEffect::EmitConnection(state) => {
+                                    self.core.emit(BackendEvent::ConnectionChanged(state));
+                                }
+                                _ => {}
+                            }
+                        }
+                        return false;
                     }
+                    self.core.set_quarantined(false);
                 }
                 WorkerEffect::RemoveSessionFiles => {
                     if wipe_ok {
@@ -432,6 +456,7 @@ impl Worker {
                 _ => {}
             }
         }
+        wipe_ok
     }
 
     pub(super) async fn server_logged_out(&mut self, reason: String, remove_session: bool) {
@@ -472,8 +497,8 @@ impl Worker {
                 }),
             None => false,
         };
-        self.user_logout().await;
-        if !removed {
+        let wiped = self.user_logout().await;
+        if wiped && !removed {
             self.core.error(
                 None,
                 "Logged out here. Also remove this device under Linked devices on your phone.",
@@ -530,13 +555,11 @@ impl Worker {
             });
             return false;
         }
-        self.core.set_quarantined(true);
-        self.core.advance_wipe_epoch();
+        self.core.fence_for_wipe();
         self.cancel_exports();
         self.end_session(false).await;
         clear_drafts(&self.draft_writes);
-        self.bg_tasks.shutdown().await;
-        self.wait_for_history_imports_before_wipe().await;
+        self.wait_for_blocking_db_work_before_wipe().await;
         let wipe_ok = self.core.wipe();
         self.respawn_background_tasks();
         if !wipe_ok {

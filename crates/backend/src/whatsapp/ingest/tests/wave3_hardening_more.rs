@@ -91,6 +91,8 @@ fn remote_revoke_and_server_ack_scrub_deleted_messages_and_pop_pending_actions()
             id: MessageId::new("E1"),
             old_body: "old".into(),
             old_raw: None,
+            old_edited: false,
+            old_edited_at: 0,
         },
     ).is_none());
     ingest::server_ack(

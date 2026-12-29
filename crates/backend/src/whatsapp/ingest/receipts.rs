@@ -60,12 +60,20 @@ pub fn rollback_action(core: &Core, action: PendingAction, code: &str) {
             id,
             old_body,
             old_raw,
+            old_edited,
+            old_edited_at,
         } => {
             let (chat, updated) = {
                 let _guard = super::core::lock(&core.writes);
                 let chat = core.resolve_merged(&chat);
                 let updated = core.get_chat(&chat).is_some()
-                    && core.checked(core.store.update_body(&chat, &id, &old_body)) == Some(true);
+                    && core.checked(core.store.restore_message_body(
+                        &chat,
+                        &id,
+                        &old_body,
+                        old_edited,
+                        old_edited_at,
+                    )) == Some(true);
                 if updated && let Some(raw) = old_raw {
                     let _ = core.checked(core.store.set_raw_message(&chat, &id, &raw));
                 }

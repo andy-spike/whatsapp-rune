@@ -214,6 +214,11 @@ pub(crate) fn apply_edit_result(
     let (rejected, updated) = {
         let _guard = lock(&core.writes);
         let chat = core.resolve_merged(chat);
+        let old_edited = core.get_message(&chat, id).is_some_and(|m| m.edited);
+        let old_edited_at = core
+            .checked(core.store.get_message_edited_at(&chat, id))
+            .flatten()
+            .unwrap_or(0);
         if let Some(code) = core.take_nack_or_register(
             stanza_id,
             PendingAction::Edit {
@@ -221,6 +226,8 @@ pub(crate) fn apply_edit_result(
                 id: id.clone(),
                 old_body,
                 old_raw,
+                old_edited,
+                old_edited_at,
             },
         ) {
             (Some((chat, code)), None)

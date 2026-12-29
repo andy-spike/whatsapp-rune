@@ -170,12 +170,19 @@ struct Worker {
     pending_account_switch: Option<(Option<String>, Option<String>)>,
     startup_housekeeping: Option<oneshot::Receiver<()>>,
     startup_reads: Option<oneshot::Receiver<()>>,
+    update_policy: crate::updates::UpdatePolicy,
     voip: VoipManager,
     draft_writes: DraftWrites,
 }
 
 fn startup_housekeeping(core: &Core) {
+    let Some((epoch, _db_guard)) = core.begin_blocking_db_work() else {
+        return;
+    };
     core.reconcile_unmerged_lid_chats();
+    if core.is_fenced(epoch) {
+        return;
+    }
     let _ = core.checked(
         core.store
             .expire_stale_ongoing_calls(super::core::now().saturating_sub(120)),
@@ -184,22 +191,52 @@ fn startup_housekeeping(core: &Core) {
         core.store
             .prune_pending_mutations_before(super::core::now().saturating_sub(30 * 86_400)),
     );
+    if core.is_fenced(epoch) {
+        return;
+    }
     recover_staged_chunks(core);
+    if core.is_fenced(epoch) {
+        return;
+    }
+    core.wake_expiry();
     if let Some(targets) =
         core.checked(core.store.list_pending_mutation_targets_for_existing_messages())
     {
         for (chat, id) in targets {
+            if core.is_fenced(epoch) {
+                return;
+            }
             ingest::apply_pending_mutations(core, &chat, &id);
         }
     }
+    if core.is_fenced(epoch) {
+        return;
+    }
     let _ = core.checked(core.store.scrub_all_deleted_messages());
+    let _ = core.checked(core.store.scrub_opened_view_once_messages());
+    if core.is_fenced(epoch) {
+        return;
+    }
+    let _ = crate::media::core::cache::remove_stale_part_files(&core.media_dir, Duration::ZERO);
     actions::retry_pending_file_deletes(core);
 }
 
 fn load_secondary_startup_data(core: &Core) {
+    let Some((epoch, _db_guard)) = core.begin_blocking_db_work() else {
+        return;
+    };
     core.load_chats(ChatFilter::Archived);
+    if core.is_fenced(epoch) {
+        return;
+    }
     core.load_chats(ChatFilter::Locked);
+    if core.is_fenced(epoch) {
+        return;
+    }
     actions::load_statuses(core);
+    if core.is_fenced(epoch) {
+        return;
+    }
     actions::load_call_logs(core);
 }
 
@@ -279,6 +316,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         pending_account_switch: None,
         startup_housekeeping: None,
         startup_reads: None,
+        update_policy: config.updates,
         voip: VoipManager::with_media_and_screen(
             config.voip_audio,
             config.voip_video,
@@ -302,6 +340,12 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     worker.bg_tasks.spawn(async move {
         let _ = housekeeping_bg_rx.await;
         let _ = tokio::task::spawn_blocking(move || {
+            let Some((epoch, _db_guard)) = prune_core.begin_blocking_db_work() else {
+                return;
+            };
+            if prune_core.is_fenced(epoch) {
+                return;
+            }
             prune_core.prune_media_cache(core::MEDIA_CACHE_MAX_BYTES);
         })
         .await;
@@ -309,7 +353,8 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     worker.startup_housekeeping = Some(housekeeping_rx);
     worker.startup_reads = Some(reads_rx);
     worker.spawn_expiry_scheduler();
-    worker.spawn_update_checks(config.updates);
+    worker.spawn_offline_flush_scheduler();
+    worker.spawn_update_checks(worker.update_policy);
     let backfill_core = worker.core.clone();
     worker.bg_tasks.spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -343,6 +388,33 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
 }
 
 impl Worker {
+    pub(super) fn spawn_offline_flush_scheduler(&mut self) {
+        let core = self.core.clone();
+        let active_session = self.active_session.clone();
+        self.bg_tasks.spawn(async move {
+            loop {
+                let notified = core.offline_flush_notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !core.offline_flush_requested() {
+                    notified.await;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let epoch = core.wipe_epoch();
+                if core.is_fenced(epoch) {
+                    let _ = core.take_offline_flush_requested();
+                    continue;
+                }
+                let client = lock(&active_session).as_ref().map(|(c, _)| c.clone());
+                let Some(client) = client.filter(|c| c.is_logged_in()) else {
+                    let _ = core.take_offline_flush_requested();
+                    continue;
+                };
+                actions::flush_offline_queue(core.clone(), client).await;
+            }
+        });
+    }
+
     pub(super) fn spawn_routine_backup_task(&mut self) {
         let backup_core = self.core.clone();
         self.bg_tasks.spawn(async move {
@@ -350,6 +422,12 @@ impl Worker {
             loop {
                 let step_core = backup_core.clone();
                 let result = tokio::task::spawn_blocking(move || {
+                    let Some((epoch, _db_guard)) = step_core.begin_blocking_db_work() else {
+                        return Ok(None);
+                    };
+                    if step_core.is_fenced(epoch) {
+                        return Ok(None);
+                    }
                     step_core.store.create_routine_backup_if_due(core::now())
                 })
                 .await;
@@ -368,8 +446,14 @@ impl Worker {
 }
 
 pub(crate) fn backfill_media_sha256(core: &Core) {
+    let Some((epoch, _db_guard)) = core.begin_blocking_db_work() else {
+        return;
+    };
     let mut after_row_id = 0i64;
     loop {
+        if core.is_fenced(epoch) {
+            return;
+        }
         let batch = match core.store.list_unindexed_media_raw_after(after_row_id, 500) {
             Ok(batch) => batch,
             Err(error) => {
@@ -389,6 +473,9 @@ pub(crate) fn backfill_media_sha256(core: &Core) {
             if let Some(hash) = actions::media_file_sha256(&message) {
                 entries.push((chat_id, message_id, hash.to_vec()));
             }
+        }
+        if core.is_fenced(epoch) {
+            return;
         }
         if !entries.is_empty()
             && let Err(error) = core.store.set_media_sha256_batch(&entries)

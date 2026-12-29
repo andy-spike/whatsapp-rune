@@ -374,6 +374,7 @@ pub(super) fn test_worker(core: Arc<Core>, session_db: PathBuf) -> Worker {
         pending_account_switch: None,
         startup_housekeeping: None,
         startup_reads: None,
+        update_policy: crate::updates::UpdatePolicy::Never,
         voip: VoipManager::with_media_and_screen(
             crate::media::unavailable_voip_audio(),
             crate::media::unavailable_voip_video(),

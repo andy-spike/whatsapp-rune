@@ -299,6 +299,8 @@ pub enum PendingAction {
         id: MessageId,
         old_body: String,
         old_raw: Option<Vec<u8>>,
+        old_edited: bool,
+        old_edited_at: i64,
     },
     Revoke {
         chat: ChatId,
@@ -360,8 +362,9 @@ pub struct Core {
     storage_failures: AtomicU64,
     wipe_epoch: AtomicU64,
     quarantined: AtomicBool,
-    active_history_imports: Arc<(Mutex<usize>, std::sync::Condvar)>,
+    active_blocking_db_work: Arc<(Mutex<usize>, std::sync::Condvar)>,
     offline_flush_requested: AtomicBool,
+    offline_flush_wake: tokio::sync::Notify,
     upload_memory_permits: Arc<tokio::sync::Semaphore>,
     server_clock: Mutex<ServerClockState>,
     settings: Mutex<AppSettings>,
@@ -425,8 +428,9 @@ impl Core {
             storage_failures: AtomicU64::new(0),
             wipe_epoch: AtomicU64::new(0),
             quarantined: AtomicBool::new(false),
-            active_history_imports: Arc::new((Mutex::new(0), std::sync::Condvar::new())),
+            active_blocking_db_work: Arc::new((Mutex::new(0), std::sync::Condvar::new())),
             offline_flush_requested: AtomicBool::new(false),
+            offline_flush_wake: tokio::sync::Notify::new(),
             upload_memory_permits: Arc::new(tokio::sync::Semaphore::new(UPLOAD_MEMORY_LIMIT_MIB)),
             server_clock: Mutex::new(ServerClockState::default()),
             settings: Mutex::new(settings),
@@ -689,7 +693,7 @@ mod quick_replies;
 use self::clock::ServerClockState;
 pub use self::assets::MEDIA_CACHE_MAX_BYTES;
 #[allow(unused_imports)]
-pub use self::fence::HistoryImportGuard;
+pub use self::fence::{BlockingDbGuard, HistoryImportGuard};
 use self::fence::UPLOAD_MEMORY_LIMIT_MIB;
 pub use self::interactive_guard::*;
 pub use self::linking::*;

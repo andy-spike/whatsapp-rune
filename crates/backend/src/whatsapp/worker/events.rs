@@ -1,6 +1,19 @@
 use super::*;
 
-pub(super) struct Forward(pub(super) mpsc::UnboundedSender<Arc<Event>>);
+pub(super) struct Forward(pub(super) mpsc::UnboundedSender<Arc<Event>>, pub(super) Arc<Core>);
+
+fn is_quarantined_pair_to_forward(core: &Core, event: &Event, session_epoch: u64) -> bool {
+    if core.wipe_epoch() != session_epoch {
+        return false;
+    }
+    let Event::PairSuccess(paired) = event else {
+        return false;
+    };
+    !matches!(
+        core.account_owner_mismatch(Some(&paired.id), Some(&paired.lid)),
+        Ok(None)
+    )
+}
 
 pub(super) async fn pump(
     core: Arc<Core>,
@@ -8,6 +21,7 @@ pub(super) async fn pump(
     mut events: mpsc::UnboundedReceiver<Arc<Event>>,
     mut stop: oneshot::Receiver<bool>,
     generation: u64,
+    session_epoch: u64,
     signals: mpsc::UnboundedSender<(u64, Signal)>,
 ) {
     let mut sync_phase = SyncPhase::Idle;
@@ -57,16 +71,21 @@ pub(super) async fn pump(
             }
         };
         let Some(event) = event else { break };
-        if core.is_quarantined() {
-            break;
-        }
-        if !matches!(&*event, Event::PairSuccess(_)) {
-            learn_identities(&core, &client, &event).await;
-        }
-        if core.is_quarantined() {
-            break;
-        }
-        let results = process_event(&core, event).await;
+        let results = if core.is_quarantined() {
+            if is_quarantined_pair_to_forward(&core, &event, session_epoch) {
+                ingest::handle(&core, &event)
+            } else {
+                break;
+            }
+        } else {
+            if !matches!(&*event, Event::PairSuccess(_)) {
+                learn_identities(&core, &client, &event).await;
+            }
+            if core.is_quarantined() {
+                break;
+            }
+            process_event(&core, event).await
+        };
         for signal in results {
             match signal {
                 Signal::AccountSwitchConfirmRequired { .. } => {
@@ -198,6 +217,15 @@ fn run_sync_effect(
 
 impl EventHandler for Forward {
     fn handle_event(&self, event: Arc<Event>) {
+        if let Event::PairSuccess(paired) = &*event
+            && !self.1.is_quarantined()
+            && !matches!(
+                self.1.account_owner_mismatch(Some(&paired.id), Some(&paired.lid)),
+                Ok(None)
+            )
+        {
+            self.1.set_quarantined(true);
+        }
         if self.0.send(event).is_err() {
             tracing::warn!("dropped a WhatsApp event because the event pump has stopped");
         }
@@ -236,7 +264,7 @@ pub(super) async fn process_event(core: &Arc<Core>, event: Arc<Event>) -> Vec<Si
     if matches!(&*event, Event::HistorySync(_)) {
         let core = core.clone();
         tokio::task::spawn_blocking(move || {
-            let Some((epoch, _guard)) = core.begin_history_import() else {
+            let Some((epoch, _db_guard)) = core.begin_blocking_db_work() else {
                 return Vec::new();
             };
             if core.is_fenced(epoch) {

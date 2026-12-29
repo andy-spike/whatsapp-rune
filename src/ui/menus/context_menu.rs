@@ -354,47 +354,47 @@ fn message_items(s: &AppUiState, chat: &ChatId, id: &MessageId) -> Vec<Option<Me
                     &glyphs::STAR
                 }),
             ));
-        }
 
-        let pinned_here = s.chat_by_id(chat).is_some_and(|summary| {
-            summary
-                .active_pins(now_ts())
-                .iter()
-                .any(|pin| &pin.message_id == id)
-                || (summary.pinned_messages.is_empty()
-                    && summary.pinned_message_id.as_ref() == Some(id)
-                    && summary.pinned_until.is_none_or(|until| until > now_ts()))
-        });
-        let (c, i) = (chat.clone(), id.clone());
-        if pinned_here {
-            items.push(Some(
-                menu_action("Unpin message", "ctx-unpin-message", move |s| {
-                    unpin_message(s, &c, &i);
-                })
-                .icon(&PIN),
-            ));
-        } else {
-            items.push(Some(
-                menu_action("Pin message", "ctx-pin-message", move |s| {
-                    s.dialogs.pin_picker_for.open((c.clone(), i.clone()));
-                })
-                .icon(&PIN),
-            ));
-        }
-
-        if m.ephemeral_expiration > 0 {
-            let kept = m.kept;
+            let pinned_here = s.chat_by_id(chat).is_some_and(|summary| {
+                summary
+                    .active_pins(now_ts())
+                    .iter()
+                    .any(|pin| &pin.message_id == id)
+                    || (summary.pinned_messages.is_empty()
+                        && summary.pinned_message_id.as_ref() == Some(id)
+                        && summary.pinned_until.is_none_or(|until| until > now_ts()))
+            });
             let (c, i) = (chat.clone(), id.clone());
-            items.push(Some(
-                menu_action(
-                    if kept { "Unkeep" } else { "Keep" },
-                    if kept { "ctx-unkeep" } else { "ctx-keep" },
-                    move |s| {
-                        s.set_message_kept(&c, &i, !kept);
-                    },
-                )
-                .icon(&glyphs::CLOCK),
-            ));
+            if pinned_here {
+                items.push(Some(
+                    menu_action("Unpin message", "ctx-unpin-message", move |s| {
+                        unpin_message(s, &c, &i);
+                    })
+                    .icon(&PIN),
+                ));
+            } else {
+                items.push(Some(
+                    menu_action("Pin message", "ctx-pin-message", move |s| {
+                        s.dialogs.pin_picker_for.open((c.clone(), i.clone()));
+                    })
+                    .icon(&PIN),
+                ));
+            }
+
+            if m.ephemeral_expiration > 0 {
+                let kept = m.kept;
+                let (c, i) = (chat.clone(), id.clone());
+                items.push(Some(
+                    menu_action(
+                        if kept { "Unkeep" } else { "Keep" },
+                        if kept { "ctx-unkeep" } else { "ctx-keep" },
+                        move |s| {
+                            s.set_message_kept(&c, &i, !kept);
+                        },
+                    )
+                    .icon(&glyphs::CLOCK),
+                ));
+            }
         }
 
         if matches!(m.kind, MessageKind::Sticker { .. }) {

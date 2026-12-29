@@ -125,7 +125,10 @@ impl AppUiState {
             });
             self.sort_chats();
         }
-        self.select_chat(target_chat);
+        self.select_chat(target_chat.clone());
+        if self.chat.active_chat.id() != Some(&target_chat) {
+            return false;
+        }
         self.composer.set_reply(quote);
         self.sync_active_draft();
         self.request_focus_composer();

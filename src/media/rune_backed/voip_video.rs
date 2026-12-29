@@ -3,6 +3,12 @@ use std::collections::{HashMap, HashSet};
 use crate::media::{FfmpegVoipVideo, LatestFrameSlot};
 use crate::ui::state::{AppUiState, CallVideoTile};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalPreviewOrientation {
+    Mirrored,
+    Normal,
+}
+
 pub struct CallVideoDisplay {
     local_seq: u64,
     peer_seq: u64,
@@ -24,18 +30,25 @@ impl CallVideoDisplay {
         }
     }
 
-    pub fn poll(&mut self, s: &mut AppUiState) -> bool {
+    pub fn poll(
+        &mut self,
+        s: &mut AppUiState,
+        local_orientation: LocalPreviewOrientation,
+    ) -> bool {
         let mut changed = false;
         let local_seq = self.local_slot.seq();
         if local_seq != self.local_seq {
             self.local_seq = local_seq;
             let image = self.local_slot.latest().and_then(|frame| {
                 s.runtime.image_cache.as_ref().map(|cache| {
-                    let rgba = crate::media::flip_rgba_horizontal(
-                        &frame.rgba,
-                        frame.width,
-                        frame.height,
-                    );
+                    let rgba = match local_orientation {
+                        LocalPreviewOrientation::Mirrored => crate::media::flip_rgba_horizontal(
+                            &frame.rgba,
+                            frame.width,
+                            frame.height,
+                        ),
+                        LocalPreviewOrientation::Normal => frame.rgba.clone(),
+                    };
                     cache.rgba(frame.width, frame.height, rgba)
                 })
             });

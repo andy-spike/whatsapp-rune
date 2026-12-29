@@ -52,7 +52,17 @@ impl DesktopRuntime {
         changed |= self.drain_notifications(s);
         changed |= self.drain_tray(s, tx);
         if let Some(display) = &mut self.video_display {
-            changed |= display.poll(s);
+            let local_orientation = if s
+                .calls
+                .active
+                .call()
+                .is_some_and(|call| call.local_video_state.is_sharing_screen())
+            {
+                crate::media::voip_video::LocalPreviewOrientation::Normal
+            } else {
+                crate::media::voip_video::LocalPreviewOrientation::Mirrored
+            };
+            changed |= display.poll(s, local_orientation);
         }
         changed |= self.sync_playback(s, tx);
         changed |= self.sync_video_audio(s, tx);

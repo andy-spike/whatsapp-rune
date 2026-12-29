@@ -101,6 +101,10 @@ impl AppUiState {
         let search_request_id = old.search.search_request_id;
         let mut media = MediaState::default();
         media.media_cache_dir = old.media.media_cache_dir;
+        media.video_waker = old.media.video_waker;
+        if let Some(waker) = media.video_waker.clone() {
+            media.video_playback.set_waker(waker);
+        }
         let waker = old.runtime.waker;
         let image_cache = old.runtime.image_cache.map(|_| {
             ImageCache::new(

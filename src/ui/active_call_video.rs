@@ -6,7 +6,9 @@ use crate::domain::{
     CallVideoState,
 };
 use crate::theme::WhatsAppTheme;
-use crate::ui::active_call::{VIDEO_CALL_ICON, active_call_participant_name, active_call_user_name};
+use crate::ui::active_call::{
+    VIDEO_CALL_ICON, active_call_participant_name, active_call_title, active_call_user_name,
+};
 use crate::ui::active_call_view::{PARTICIPANT_MUTED_ICON, RAISED_HAND_ICON};
 use crate::ui::state::{AppUiState, CallEvent, CallVideoTile};
 use crate::ui::typo;
@@ -391,7 +393,12 @@ fn group_grid(
             .radius(10.0)
             .center()
             .fill(Color::BLACK);
-        stage = stage.child(peer_avatar(t, &call.title, "Waiting for participants…", fullscreen));
+        stage = stage.child(peer_avatar(
+            t,
+            &active_call_title(s, call),
+            "Waiting for participants…",
+            fullscreen,
+        ));
         container = container.child(stage);
         if own_visible {
             container = container.child(self_preview(s, call, fullscreen));

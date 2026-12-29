@@ -472,6 +472,16 @@ impl AppUiState {
             self.media.pending_view_once_open.clear();
             changed |= self.audio_step(AudioEvent::ClearPendingPlayback);
             self.lock_chat_access();
+            if self.app_lock.state == AppLockState::Locked
+                && self.calls.active.call().is_some_and(|call| {
+                    !call.local_video_state.is_sharing_screen()
+                        && !call.local_video_state.is_transitioning()
+                        && (call.local_video_state == crate::domain::CallLocalVideoState::Camera
+                            || call.video.local_camera_on())
+                })
+            {
+                changed |= self.calls_step(CallEvent::StopCallVideo);
+            }
         }
         if (unlocked_ok || settings_disabled)
             && was_locked
@@ -712,12 +722,15 @@ impl AppUiState {
             {
                 self.app_lock.last_activity_at = Some(scroll_at);
             }
+            let call_visible = self.runtime.window.is_focused()
+                && self.runtime.window.is_visible()
+                && self.calls.active.call().is_some();
             let media_playing = self.runtime.window.is_focused()
                 && self.runtime.window.is_visible()
                 && ((self.audio.playing_target().is_some() && !self.audio.is_paused())
                     || self.media.video_playback.is_playing());
             let recording_active = self.audio.recording.is_active();
-            if media_playing || recording_active {
+            if call_visible || media_playing || recording_active {
                 self.app_lock.last_activity_at = Some(Instant::now());
             }
             let timeout_secs = self.settings.app_lock_timeout.secs();

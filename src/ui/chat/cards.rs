@@ -8,7 +8,7 @@ use crate::domain::{
 use crate::theme::WhatsAppTheme;
 use crate::ui::active_call::{VIDEO_CALL_ICON, VOICE_CALL_ICON};
 use crate::ui::format::{open_link, phone_display};
-use crate::ui::state::AppUiState;
+use crate::ui::state::{AppUiState, DEFAULT_MESSAGE_PAGE_SIZE, PendingJumpEvent};
 use crate::ui::typo;
 use crate::ui::widgets::identity_color;
 
@@ -142,6 +142,7 @@ pub(super) fn quote_card(
 ) -> El {
     let bar_color = quote_color(s, t, chat_id, quote);
     let chat = chat_id.clone();
+    let remote_chat = quote.remote_jid.clone().filter(|remote| remote != chat_id);
     let target = quote.message_id.clone();
     let thumbnail = quote
         .thumbnail_path
@@ -163,7 +164,39 @@ pub(super) fn quote_card(
         .focusable(true)
         .press_on_return()
         .cursor(rune::Cursor::Pointer)
-        .on_press(move |s: &mut AppUiState, tx: &mut Tx| jump_to_message(s, tx, &chat, &target))
+        .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+            if let Some(remote_chat) = &remote_chat {
+                if s.is_chat_locked_hidden(remote_chat) {
+                    return;
+                }
+                s.select_chat(remote_chat.clone());
+                if s.chat.active_chat.id() != Some(remote_chat) {
+                    return;
+                }
+                let loaded = s
+                    .chat
+                    .messages
+                    .get(remote_chat)
+                    .is_some_and(|list| list.iter().any(|m| m.id == target));
+                s.set_highlighted_message(Some(target.clone()));
+                if loaded
+                    && (s.chat.history_loaded.contains(remote_chat)
+                        || s.runtime.bridge.is_none())
+                {
+                    let _ = s.chat.pending_jump.step(PendingJumpEvent::ClearAround);
+                    s.clear_scroll_bottom();
+                    s.request_reveal(remote_chat.clone(), target.clone());
+                } else {
+                    s.request_messages_around(
+                        remote_chat.clone(),
+                        target.clone(),
+                        DEFAULT_MESSAGE_PAGE_SIZE,
+                    );
+                }
+            } else {
+                jump_to_message(s, tx, &chat, &target);
+            }
+        })
         .child(el().w(3.0).fill(bar_color))
         .child(
             col()

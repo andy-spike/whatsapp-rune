@@ -246,8 +246,15 @@ impl AppUiState {
         ids
     }
 
+    fn selected_starrable_ids(&self, chat: &ChatId) -> Vec<MessageId> {
+        self.selected_message_ids_in_order(chat)
+            .into_iter()
+            .filter(|id| self.message(chat, id).is_some_and(|msg| !msg.view_once))
+            .collect()
+    }
+
     pub fn selected_should_star(&self, chat: &ChatId) -> bool {
-        let ids = self.selected_message_ids_in_order(chat);
+        let ids = self.selected_starrable_ids(chat);
         if ids.is_empty() {
             return true;
         }
@@ -256,7 +263,7 @@ impl AppUiState {
     }
 
     pub fn toggle_selected_stars(&mut self, chat: &ChatId) -> bool {
-        let ids = self.selected_message_ids_in_order(chat);
+        let ids = self.selected_starrable_ids(chat);
         if ids.is_empty() {
             return false;
         }

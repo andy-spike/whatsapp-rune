@@ -2,7 +2,7 @@ use rune::{El, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
-use crate::domain::DatabaseBackupInfo;
+use crate::domain::{CallLocalVideoState, DatabaseBackupInfo};
 use crate::theme::WhatsAppTheme;
 use crate::ui::active_call::{HANGUP_ICON, VOICE_CALL_ICON};
 use crate::ui::format::{format_duration, format_file_size};
@@ -526,6 +526,33 @@ fn lock_call_card(s: &AppUiState, t: &WhatsAppTheme) -> El {
                         })
                         .build(k)
                         .key("app-lock-stop-sharing"),
+                ),
+        );
+    } else if !call.local_video_state.is_transitioning()
+        && (call.local_video_state == CallLocalVideoState::Camera || call.video.local_camera_on())
+    {
+        card = card.child(
+            row()
+                .key("app-lock-camera-on")
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text("Your camera is on")
+                        .font(typo::BODY_STRONG)
+                        .color(t.text)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .child(
+                    Button::new("Turn off camera")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(|s: &mut AppUiState| {
+                            s.calls_step(CallEvent::StopCallVideo);
+                        })
+                        .build(k)
+                        .key("app-lock-stop-camera"),
                 ),
         );
     }

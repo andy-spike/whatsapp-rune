@@ -366,6 +366,7 @@ fn l1_inbound_revoke_reemits_redacted_quoting_messages() {
         preview: "sensitive".into(),
         thumbnail_path: Some(PathBuf::from("/tmp/in.jpg")),
         remote_jid: None,
+        from_me: false,
     });
     store.upsert_message(&same_q).unwrap();
 
@@ -376,6 +377,7 @@ fn l1_inbound_revoke_reemits_redacted_quoting_messages() {
         preview: "sensitive cross".into(),
         thumbnail_path: Some(PathBuf::from("/tmp/in-cross.jpg")),
         remote_jid: Some(chat.clone()),
+        from_me: false,
     });
     store.upsert_message(&cross_q).unwrap();
     drain(&app);

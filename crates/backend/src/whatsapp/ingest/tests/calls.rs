@@ -669,7 +669,7 @@ fn offer_with_caller_username_falls_back_to_at_handle() {
 }
 
 #[test]
-fn group_offer_from_group_jid_learns_creator_lid_and_resolves_caller() {
+fn group_offer_from_group_jid_does_not_bind_creator_lid_to_caller_pn() {
     use whatsapp_rust::types::call::{CallAction, IncomingCall};
     const LID: &str = "123456789012345@lid";
     let rig = Rig::new();
@@ -698,7 +698,7 @@ fn group_offer_from_group_jid_learns_creator_lid_and_resolves_caller() {
         })
         .build();
     ingest::handle(&rig.core, &Event::IncomingCall(Box::new(incoming)));
-    assert_eq!(rig.core.canonical_str(LID), ANA);
+    assert_eq!(rig.core.canonical_str(LID), LID);
     let events = rig.events();
     let alert = events
         .iter()
@@ -707,12 +707,12 @@ fn group_offer_from_group_jid_learns_creator_lid_and_resolves_caller() {
             _ => None,
         })
         .expect("ringing alert");
-    assert_eq!(alert.caller, UserId::new(ANA));
-    assert_eq!(alert.caller_name, "Ana Lovelace");
+    assert_eq!(alert.caller, UserId::new(LID));
+    assert_eq!(alert.caller_name, "Unknown caller");
     assert!(alert.is_group);
     assert_eq!(alert.group_jid, Some(ChatId::new(GROUP)));
     let stored = rig.store.get_call_log("group-offer").unwrap().unwrap();
-    assert_eq!(stored.peer_id, UserId::new(ANA));
+    assert_eq!(stored.peer_id, UserId::new(LID));
     assert_eq!(stored.chat_id, Some(ChatId::new(GROUP)));
     assert!(stored.is_group);
 }

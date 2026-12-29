@@ -131,7 +131,11 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
                     ReplayOutcome::Applied
                 }
                 PendingMutationKind::ReadSelf => {
-                    replay_read_self(core, chat, target);
+                    replay_read_self(core, chat, target, false);
+                    ReplayOutcome::Applied
+                }
+                PendingMutationKind::PlayedSelf => {
+                    replay_read_self(core, chat, target, true);
                     ReplayOutcome::Applied
                 }
                 PendingMutationKind::Star { starred } => {
@@ -176,33 +180,6 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
     if !succeeded_seqs.is_empty() {
         let _ = core.checked(core.store.delete_pending_mutations_by_seq(&succeeded_seqs));
     }
-}
-
-fn replay_read_self(core: &Core, chat: &ChatId, target: &MessageId) {
-    let message = core.get_message(chat, target);
-    core.checked(core.store.update_receipt(chat, target, ReceiptState::Read));
-    let Some(message) = message else {
-        return;
-    };
-    if message.timestamp <= 0 {
-        return;
-    }
-    core.record_read_inclusive(chat, message.timestamp);
-    core.checked(core.store.mark_incoming_read_up_to(chat, message.timestamp));
-    let remaining = core
-        .checked(
-            core.store
-                .count_unread_incoming_after(chat, message.timestamp),
-        )
-        .unwrap_or(0);
-    core.update_chat(chat, |summary| {
-        if remaining < summary.unread_count {
-            summary.unread_count = remaining;
-            true
-        } else {
-            false
-        }
-    });
 }
 
 #[cfg(test)]

@@ -10,6 +10,78 @@ pub(super) fn entry_is_kept(entry: &wa::WebMessageInfo) -> bool {
     entry.keep_in_chat.as_option().and_then(|k| k.keep_type) == Some(wa::KeepType::KeepForAll)
 }
 
+pub(super) fn entry_view_once_opened(entry: &wa::WebMessageInfo) -> bool {
+    entry.status == Some(wa::web_message_info::Status::PLAYED) || entry.clear_media == Some(true)
+}
+
+pub(super) fn sanitize_opened_view_once(item: &mut MessageItem) {
+    item.view_once_opened = true;
+    item.link_preview = None;
+    match &mut item.kind {
+        MessageKind::Text(text) => text.clear(),
+        MessageKind::Image { caption, .. }
+        | MessageKind::Video { caption, .. }
+        | MessageKind::Document { caption, .. }
+        | MessageKind::GroupInvite { caption, .. } => *caption = None,
+        _ => {}
+    }
+    if let Some(media) = item.kind.media_mut() {
+        media.status = crate::domain::MediaStatus::DeletedPermanently;
+        media.local_path = None;
+        media.thumbnail_path = None;
+    }
+}
+
+pub(super) fn scrub_history_view_once_ids(
+    core: &Core,
+    chat: &ChatId,
+    ids: &[MessageId],
+) -> (Vec<MessageId>, Vec<(ChatId, MessageId)>) {
+    let mut scrubbed_ids = Vec::new();
+    let mut redacted_quotes = Vec::new();
+    for id in ids {
+        if scrubbed_ids.contains(id) {
+            continue;
+        }
+        if let Some((scrubbed, quotes)) =
+            core.checked(core.store.scrub_view_once_media_collecting_quotes(chat, id))
+            && scrubbed
+        {
+            scrubbed_ids.push(id.clone());
+            redacted_quotes.extend(quotes);
+        }
+    }
+    (scrubbed_ids, redacted_quotes)
+}
+
+pub(super) fn emit_scrubbed_view_once(
+    core: &Core,
+    chat: &ChatId,
+    scrubbed_ids: &[MessageId],
+    redacted_quotes: Vec<(ChatId, MessageId)>,
+    skip_ids: &[MessageId],
+) {
+    if scrubbed_ids.is_empty() {
+        return;
+    }
+    actions::retry_pending_file_deletes(core);
+    core.refresh_preview(chat);
+    for id in scrubbed_ids {
+        if !skip_ids.contains(id) {
+            core.emit_message(chat, id);
+        }
+    }
+    let mut seen = HashSet::new();
+    for (q_chat, q_id) in redacted_quotes {
+        if q_chat == *chat && (scrubbed_ids.contains(&q_id) || skip_ids.contains(&q_id)) {
+            continue;
+        }
+        if seen.insert((q_chat.clone(), q_id.clone())) {
+            core.emit_message(&q_chat, &q_id);
+        }
+    }
+}
+
 pub(super) fn entry_message_secret(
     entry: &wa::WebMessageInfo,
     message: Option<&wa::Message>,

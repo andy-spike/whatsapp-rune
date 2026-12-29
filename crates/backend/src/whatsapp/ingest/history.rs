@@ -163,7 +163,8 @@ fn history_conversation_for_sync_at(
 
     let (
         chat, summary, updated_ids, added, new_ids, secret_ids, existing_chat_existed,
-        media_sha256, changes, scheduled_changed, any_ephemeral, scrubbed_vo,
+        media_sha256, changes, scheduled_changed, any_ephemeral, scrubbed_vo_ids,
+        redacted_vo_quotes,
     ) = {
         let _guard = super::core::lock(&core.writes);
         if core.is_fenced(epoch) {
@@ -207,7 +208,8 @@ fn history_conversation_for_sync_at(
         let mut updated_ids = core.checked(core.store.commit_history_conversation_with_secrets(
             &chat, &existing_updates, &new_items, &raw, &wire_senders, &secrets,
         ))?;
-        let scrubbed_vo = scrub_history_view_once_ids(core, &chat, &scrub_view_once);
+        let (scrubbed_vo_ids, redacted_vo_quotes) =
+            scrub_history_view_once_ids(core, &chat, &scrub_view_once);
         apply_existing_history_kept_and_addons(
             core,
             &chat,
@@ -234,7 +236,8 @@ fn history_conversation_for_sync_at(
         );
         (
             chat, summary, updated_ids, added, new_ids, secret_ids, existing_chat_existed,
-            media_sha256, changes, scheduled_changed, any_ephemeral, scrubbed_vo,
+            media_sha256, changes, scheduled_changed, any_ephemeral, scrubbed_vo_ids,
+            redacted_vo_quotes,
         )
     };
     if core.is_fenced(epoch) {
@@ -243,10 +246,7 @@ fn history_conversation_for_sync_at(
     if any_ephemeral {
         core.wake_expiry();
     }
-    if scrubbed_vo {
-        actions::retry_pending_file_deletes(core);
-        core.refresh_preview(&chat);
-    }
+    emit_scrubbed_view_once(core, &chat, &scrubbed_vo_ids, redacted_vo_quotes, &updated_ids);
     if let Some(summary) = summary {
         core.emit_chat(summary);
     }
@@ -396,6 +396,15 @@ pub fn prepare_history_entries(
         let id = MessageId::new(id);
         if deleted_tombstones.contains(&id) {
             continue;
+        }
+        if let Some(existing) = existing_map.get(&id)
+            && existing.kind != MessageKind::Unavailable
+            && !existing.outgoing
+            && existing.view_once
+            && !existing.view_once_opened
+            && entry_view_once_opened(entry)
+        {
+            scrub_view_once.push(id.clone());
         }
         let from_me = key.from_me.unwrap_or(false);
         let author = author_of(
@@ -592,8 +601,14 @@ pub fn prepare_history_entries(
                 {
                     wire_senders.push((id.clone(), wire.to_owned()));
                 }
-                sanitize_synced_outgoing_view_once(&mut new_item);
-                if let Some(message) = message && !(new_item.outgoing && new_item.view_once) {
+                if !new_item.outgoing && new_item.view_once && entry_view_once_opened(entry) {
+                    sanitize_opened_view_once(&mut new_item);
+                } else {
+                    sanitize_synced_outgoing_view_once(&mut new_item);
+                }
+                let omit_raw = (new_item.outgoing && new_item.view_once)
+                    || (new_item.view_once && new_item.view_once_opened);
+                if let Some(message) = message && !omit_raw {
                     let bytes = sanitize_raw_proto_for_ingest(message.get_base_message().encode_to_vec());
                     if let Some(hash) = actions::media_file_sha256(message) {
                         media_sha256.push((id.clone(), hash.to_vec()));
@@ -681,8 +696,14 @@ pub fn prepare_history_entries(
                 {
                     wire_senders.push((id.clone(), wire.to_owned()));
                 }
-                sanitize_synced_outgoing_view_once(&mut new_item);
-                if let Some(content_msg) = content_msg && !(new_item.outgoing && new_item.view_once) {
+                if !new_item.outgoing && new_item.view_once && entry_view_once_opened(entry) {
+                    sanitize_opened_view_once(&mut new_item);
+                } else {
+                    sanitize_synced_outgoing_view_once(&mut new_item);
+                }
+                let omit_raw = (new_item.outgoing && new_item.view_once)
+                    || (new_item.view_once && new_item.view_once_opened);
+                if let Some(content_msg) = content_msg && !omit_raw {
                     let bytes = sanitize_raw_proto_for_ingest(content_msg.get_base_message().encode_to_vec());
                     if let Some(hash) = actions::media_file_sha256(content_msg) {
                         media_sha256.push((id.clone(), hash.to_vec()));

@@ -7,16 +7,9 @@ pub fn incoming_call_event(core: &Core, incoming: &IncomingCall) -> Vec<Signal> 
         return Vec::new();
     }
     match &incoming.action {
-        CallAction::Offer {
-            caller_pn,
-            call_creator,
-            ..
-        } => {
+        CallAction::Offer { caller_pn, .. } => {
             if let Some(pn) = caller_pn {
                 core.learn(&incoming.from, pn);
-                if call_creator.is_lid() && call_creator != &incoming.from {
-                    core.learn(call_creator, pn);
-                }
             }
             ring_incoming_call(core, incoming, &call_id)
         }
@@ -37,11 +30,12 @@ pub fn incoming_call_event(core: &Core, incoming: &IncomingCall) -> Vec<Signal> 
 
 fn ring_incoming_call(core: &Core, incoming: &IncomingCall, call_id: &str) -> Vec<Signal> {
     let meta = incoming_meta(core, incoming);
-    if let Some(notify) = incoming
-        .notify
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
+    if !incoming.from.is_group()
+        && let Some(notify) = incoming
+            .notify
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
         && !meta.caller.as_str().is_empty()
         && !is_raw_lid_text(&incoming.from.to_non_ad_string(), notify)
         && !is_raw_lid_text(meta.caller.as_str(), notify)

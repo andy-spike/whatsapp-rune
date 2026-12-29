@@ -165,33 +165,9 @@ pub(super) fn save_message_secret_if_allowed(
 }
 
 pub(super) fn sanitize_synced_outgoing_view_once(item: &mut MessageItem) {
-    if !(item.outgoing && item.view_once) {
-        return;
+    if item.outgoing && item.view_once {
+        sanitize_opened_view_once(item);
     }
-    item.view_once_opened = true;
-    item.link_preview = None;
-    match &mut item.kind {
-        MessageKind::Text(text) => text.clear(),
-        MessageKind::Image { caption, .. }
-        | MessageKind::Video { caption, .. }
-        | MessageKind::Document { caption, .. } => *caption = None,
-        _ => {}
-    }
-    if let Some(media) = item.kind.media_mut() {
-        media.status = crate::domain::MediaStatus::DeletedPermanently;
-        media.local_path = None;
-        media.thumbnail_path = None;
-    }
-}
-
-pub(super) fn scrub_history_view_once_ids(core: &Core, chat: &ChatId, ids: &[MessageId]) -> bool {
-    let mut scrubbed = false;
-    for id in ids {
-        if core.checked(core.store.scrub_view_once_media(chat, id)) == Some(true) {
-            scrubbed = true;
-        }
-    }
-    scrubbed
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -750,6 +726,7 @@ pub(super) fn ingest_comment_at(
     let parent_message_id = MessageId::new(parent);
     let comment_id = MessageId::new(inbound.info.id.as_str());
     let name = sender_name(core, &author.id, author.from_me, inbound.info.push_name.as_str());
+    let ephemeral_expiration = ephemeral_expiration_of(&inbound.message);
     let comment = CommentItem {
         id: comment_id.clone(),
         chat_id: chat.clone(),
@@ -759,6 +736,8 @@ pub(super) fn ingest_comment_at(
         outgoing: author.from_me,
         timestamp: ts,
         text,
+        ephemeral_expiration,
+        ephemeral_start: if ephemeral_expiration > 0 { ts } else { 0 },
     };
     let saved = {
         let _guard = super::core::lock(&core.writes);
@@ -768,6 +747,9 @@ pub(super) fn ingest_comment_at(
         core.upsert_comment(comment)
     };
     if saved {
+        if ephemeral_expiration > 0 {
+            core.wake_expiry();
+        }
         apply_pending_mutations(core, chat, &comment_id);
         if core
             .checked(core.store.get_community_comment(chat, &comment_id))

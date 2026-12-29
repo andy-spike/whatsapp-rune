@@ -33,7 +33,12 @@ pub fn incoming_meta(core: &Core, incoming: &IncomingCall) -> IncomingMeta {
     } else {
         &incoming.from
     };
-    let caller = UserId::new(core.canonical(caller_jid, caller_alt.as_ref()));
+    let caller_alt_for_jid = if !incoming.from.is_group() && caller_jid == &incoming.from {
+        caller_alt.as_ref()
+    } else {
+        None
+    };
+    let caller = UserId::new(core.canonical(caller_jid, caller_alt_for_jid));
     let group_jid = action_group
         .or_else(|| {
             incoming

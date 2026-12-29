@@ -84,14 +84,10 @@ pub(super) async fn learn_identities(core: &Core, client: &Client, event: &Event
     if let Event::IncomingCall(call) = event
         && let whatsapp_rust::types::call::CallAction::Offer {
             caller_pn: Some(pn),
-            call_creator,
             ..
         } = &call.action
     {
         learn_fenced(core, &call.from, pn, epoch);
-        if call_creator.is_lid() && call_creator != &call.from {
-            learn_fenced(core, call_creator, pn, epoch);
-        }
     }
     if let Event::FavoritesUpdate(update) = event {
         for favorite in &update.action.favorites {

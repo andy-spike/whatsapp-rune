@@ -46,7 +46,7 @@ pub fn message_event(core: &Core, message: &MessageItem) -> NotificationEvent {
     let reply_to_me = message
         .reply_to
         .as_ref()
-        .is_some_and(|quote| quote.sender_name == "You");
+        .is_some_and(|quote| quote.from_me);
     if reply_to_me {
         return NotificationEvent::ReplyToMe;
     }

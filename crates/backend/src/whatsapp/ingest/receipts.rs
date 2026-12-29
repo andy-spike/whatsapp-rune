@@ -282,8 +282,12 @@ pub fn receipt(core: &Core, update: &Receipt) -> Option<Signal> {
     let actor = || UserId::new(core.canonical(&source.sender, source.sender_alt.as_ref()));
     let is_group = source.chat.is_group();
     match update.r#type {
-        ReceiptType::ReadSelf | ReceiptType::PlayedSelf => read_elsewhere(core, &chat, &ids, at),
-        ReceiptType::Read | ReceiptType::Played if source.is_from_me => {
+        ReceiptType::ReadSelf => read_elsewhere(core, &chat, &ids, at),
+        ReceiptType::PlayedSelf => played_elsewhere(core, &chat, &ids, at),
+        ReceiptType::Played if source.is_from_me => {
+            played_elsewhere(core, &chat, &ids, at);
+        }
+        ReceiptType::Read if source.is_from_me => {
             read_elsewhere(core, &chat, &ids, at);
         }
         ReceiptType::Delivered if !source.is_from_me => {
@@ -419,28 +423,51 @@ pub fn record_receipts(
 }
 
 pub fn read_elsewhere(core: &Core, chat: &ChatId, ids: &[MessageId], at: i64) {
-    let updated = {
+    receipt_elsewhere(core, chat, ids, at, false);
+}
+
+pub fn played_elsewhere(core: &Core, chat: &ChatId, ids: &[MessageId], at: i64) {
+    receipt_elsewhere(core, chat, ids, at, true);
+}
+
+fn receipt_elsewhere(
+    core: &Core,
+    chat: &ChatId,
+    ids: &[MessageId],
+    at: i64,
+    scrub_view_once: bool,
+) {
+    let (updated, scrubbed_ids, redacted_quotes) = {
         let _guard = super::core::lock(&core.writes);
         let self_author = Author {
             id: core.own().id(),
             from_me: true,
         };
         let mut max_matched_ts = 0i64;
+        let mut scrubbed_ids = Vec::new();
+        let mut redacted_quotes = Vec::new();
         for id in ids {
             match core.get_message(chat, id) {
                 Some(message) => {
                     max_matched_ts = max_matched_ts.max(message.timestamp);
                     core.checked(core.store.update_receipt(chat, id, ReceiptState::Read));
+                    if scrub_view_once
+                        && message.view_once
+                        && let Some((scrubbed, quotes)) =
+                            core.checked(core.store.scrub_view_once_media_collecting_quotes(chat, id))
+                        && scrubbed
+                    {
+                        scrubbed_ids.push(id.clone());
+                        redacted_quotes.extend(quotes);
+                    }
                 }
                 None => {
-                    stage_pending_mutation(
-                        core,
-                        chat,
-                        id,
-                        &self_author,
-                        at,
-                        PendingMutationKind::ReadSelf,
-                    );
+                    let kind = if scrub_view_once {
+                        PendingMutationKind::PlayedSelf
+                    } else {
+                        PendingMutationKind::ReadSelf
+                    };
+                    stage_pending_mutation(core, chat, id, &self_author, at, kind);
                 }
             }
         }
@@ -450,39 +477,87 @@ pub fn read_elsewhere(core: &Core, chat: &ChatId, ids: &[MessageId], at: i64) {
         if at > 0 {
             core.record_read_strict_before(chat, at);
         }
-        let Some(mut summary) = core.get_chat(chat) else {
-            return;
-        };
-        let next = if max_matched_ts > 0 {
-            if max_matched_ts < summary.last_message_ts {
-                core.checked(core.store.mark_incoming_read_up_to(chat, max_matched_ts));
-                core.checked(core.store.count_unread_incoming_after(chat, max_matched_ts))
-                    .unwrap_or(summary.unread_count)
+        let updated = core.get_chat(chat).and_then(|mut summary| {
+            let next = if max_matched_ts > 0 {
+                if max_matched_ts < summary.last_message_ts {
+                    core.checked(core.store.mark_incoming_read_up_to(chat, max_matched_ts));
+                    core.checked(core.store.count_unread_incoming_after(chat, max_matched_ts))
+                        .unwrap_or(summary.unread_count)
+                } else {
+                    core.checked(core.store.mark_incoming_read(chat));
+                    0
+                }
+            } else if at > 0 {
+                let cutoff = at.saturating_sub(1);
+                core.checked(core.store.mark_incoming_read_up_to(chat, cutoff));
+                let remaining = core
+                    .checked(core.store.count_unread_incoming_after(chat, cutoff))
+                    .unwrap_or(summary.unread_count);
+                summary.unread_count.min(remaining)
             } else {
-                core.checked(core.store.mark_incoming_read(chat));
-                0
+                summary.unread_count
+            };
+            if next == 0 {
+                let _ = core.checked(core.store.set_marked_unread(chat, false));
             }
-        } else if at > 0 {
-            let cutoff = at.saturating_sub(1);
-            core.checked(core.store.mark_incoming_read_up_to(chat, cutoff));
-            let remaining = core
-                .checked(core.store.count_unread_incoming_after(chat, cutoff))
-                .unwrap_or(summary.unread_count);
-            summary.unread_count.min(remaining)
-        } else {
-            summary.unread_count
-        };
-        if next == 0 {
-            let _ = core.checked(core.store.set_marked_unread(chat, false));
-        }
-        if summary.unread_count != next {
-            summary.unread_count = next;
-            core.checked(core.store.upsert_chat(&summary))
-                .map(|()| summary)
-        } else {
-            None
-        }
+            if summary.unread_count != next {
+                summary.unread_count = next;
+                core.checked(core.store.upsert_chat(&summary))
+                    .map(|()| summary)
+            } else {
+                None
+            }
+        });
+        (updated, scrubbed_ids, redacted_quotes)
     };
+    emit_scrubbed_view_once(core, chat, &scrubbed_ids, redacted_quotes, &[]);
+    if let Some(summary) = updated {
+        core.emit_chat(summary);
+    }
+}
+
+pub(super) fn replay_read_self(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    scrub_view_once: bool,
+) {
+    let (updated, scrubbed_ids, redacted_quotes) = {
+        let _guard = super::core::lock(&core.writes);
+        let message = core.get_message(chat, target);
+        core.checked(core.store.update_receipt(chat, target, ReceiptState::Read));
+        let mut scrubbed_ids = Vec::new();
+        let mut redacted_quotes = Vec::new();
+        if scrub_view_once
+            && message.as_ref().is_some_and(|m| m.view_once)
+            && let Some((scrubbed, quotes)) =
+                core.checked(core.store.scrub_view_once_media_collecting_quotes(chat, target))
+            && scrubbed
+        {
+            scrubbed_ids.push(target.clone());
+            redacted_quotes.extend(quotes);
+        }
+        let updated = message.filter(|m| m.timestamp > 0).and_then(|message| {
+            core.record_read_inclusive(chat, message.timestamp);
+            core.checked(core.store.mark_incoming_read_up_to(chat, message.timestamp));
+            let remaining = core
+                .checked(
+                    core.store
+                        .count_unread_incoming_after(chat, message.timestamp),
+                )
+                .unwrap_or(0);
+            let mut summary = core.get_chat(chat)?;
+            if remaining < summary.unread_count {
+                summary.unread_count = remaining;
+                core.checked(core.store.upsert_chat(&summary))
+                    .map(|()| summary)
+            } else {
+                None
+            }
+        });
+        (updated, scrubbed_ids, redacted_quotes)
+    };
+    emit_scrubbed_view_once(core, chat, &scrubbed_ids, redacted_quotes, &[]);
     if let Some(summary) = updated {
         core.emit_chat(summary);
     }

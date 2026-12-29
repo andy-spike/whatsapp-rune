@@ -8,17 +8,9 @@ pub async fn deliver(core: Arc<Core>, client: Option<Arc<Client>>, delivery: Del
     })
     .await;
     if phase == DeliveryPhase::QueuedOffline
-        && let Some(logged_in_client) = retry_client.filter(|c| c.is_logged_in())
+        && retry_client.is_some_and(|c| c.is_logged_in())
     {
-        retry_core.request_offline_flush();
-        let epoch = retry_core.wipe_epoch();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            if retry_core.is_fenced(epoch) || !logged_in_client.is_logged_in() {
-                return;
-            }
-            crate::whatsapp::actions::flush_offline_queue(retry_core, logged_in_client).await;
-        });
+        retry_core.schedule_offline_flush();
     }
 }
 
@@ -27,6 +19,7 @@ where
     F: FnOnce(ChatId, MessageId, wa::Message, u32) -> Fut,
     Fut: Future<Output = Result<(), String>>,
 {
+    let epoch = core.wipe_epoch();
     let Delivery { chat, id, message } = delivery;
     let chat = core.resolve_merged(&chat);
     let phase = DeliveryPhase::Queued;
@@ -41,6 +34,12 @@ where
         .get_chat(&chat)
         .map_or(0, |summary| summary.ephemeral_expiration);
     let result = sender(chat.clone(), id.clone(), message, ephemeral_expiration).await;
+    if core.is_fenced(epoch) {
+        lock(&core.sending).remove(id.as_str());
+        return DeliveryPhase::Failed {
+            error: NOT_CONNECTED.to_owned(),
+        };
+    }
     let chat = core.resolve_merged(&chat);
     core.finish_interactive_response(&id, result.is_ok());
     let event = match result {

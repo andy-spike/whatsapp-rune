@@ -289,6 +289,41 @@ fn apply_flush_effect(
     }
 }
 
+struct SendingGuard<'a> {
+    core: &'a Core,
+    id: String,
+}
+
+impl<'a> SendingGuard<'a> {
+    fn insert(core: &'a Core, id: &MessageId, chat: &ChatId) -> Self {
+        lock(&core.sending).insert(id.0.clone(), chat.clone());
+        Self {
+            core,
+            id: id.0.clone(),
+        }
+    }
+}
+
+impl Drop for SendingGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.core.sending).remove(&self.id);
+    }
+}
+
+pub(crate) fn clear_queued_offline_sends(core: &Core, chat: &ChatId) {
+    let resolved = core.resolve_merged(chat);
+    let Some(items) = core.checked(core.store.list_offline_actions()) else {
+        return;
+    };
+    for item in items {
+        if matches!(item.kind, OfflineActionKind::SendMessage { .. })
+            && core.resolve_merged(&item.chat_id) == resolved
+        {
+            let _ = core.checked(core.store.delete_offline_action(item.id));
+        }
+    }
+}
+
 enum PassOutcome {
     Complete,
     StoppedTransient,
@@ -326,7 +361,12 @@ where
                     return PassOutcome::StoppedOther;
                 };
                 let Some(message) = message_opt else {
-                    core.error(Some(chat.clone()), EXPIRED_OFFLINE_SEND_ERROR);
+                    if core
+                        .get_chat(&chat)
+                        .is_some_and(|summary| summary.ephemeral_expiration > 0)
+                    {
+                        core.error(Some(chat.clone()), EXPIRED_OFFLINE_SEND_ERROR);
+                    }
                     let _ = core.checked(core.store.delete_offline_action(item.id));
                     continue;
                 };
@@ -392,6 +432,12 @@ where
             }
             _ => None,
         };
+        let _sending_guard = match &item.kind {
+            OfflineActionKind::SendMessage { message_id } => {
+                Some(SendingGuard::insert(core, message_id, &chat))
+            }
+            _ => None,
+        };
         let category = action_category(&item.kind);
         let result = exec(
             chat.clone(),
@@ -400,6 +446,9 @@ where
             item.message_range.clone(),
         )
         .await;
+        if core.is_fenced(epoch) {
+            return PassOutcome::StoppedOther;
+        }
         let chat = core.resolve_merged(&chat);
         let stop = match result {
             OfflineExecResult::Succeeded => {

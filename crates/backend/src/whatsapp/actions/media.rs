@@ -104,6 +104,29 @@ pub struct ProgressWriter {
     last_emitted_pct: f32,
 }
 
+pub(crate) struct PartFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl PartFileGuard {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PartFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 impl ProgressWriter {
     fn new(
         core: &Arc<Core>,
@@ -112,8 +135,13 @@ impl ProgressWriter {
         media: &MediaMeta,
         path: &std::path::Path,
     ) -> Result<Self, String> {
-        let inner =
-            std::fs::File::create(path.with_extension("part")).map_err(|e| e.to_string())?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let inner = options
+            .open(path.with_extension("part"))
+            .map_err(|e| e.to_string())?;
         let mut downloading = media.clone();
         downloading.status = MediaStatus::Downloading(0.0);
         Ok(Self {
@@ -691,6 +719,7 @@ pub async fn fetch_to(
     timeout: Duration,
 ) -> Result<(), String> {
     let partial = path.with_extension("part");
+    let mut part_guard = PartFileGuard::new(partial.clone());
     let download = tokio::time::timeout(
         timeout,
         client.download_to_writer(source, writer, DownloadLimits::new(cap + 64 * 1024, cap)),
@@ -700,26 +729,23 @@ pub async fn fetch_to(
         Ok(Ok(writer)) => writer.into_inner(),
         Ok(Err(error)) => {
             tracing::warn!(error = %error, "media download failed");
-            let _ = tokio::fs::remove_file(&partial).await;
             return Err(error.to_string());
         }
         Err(_) => {
             tracing::warn!("media download timed out");
-            let _ = tokio::fs::remove_file(&partial).await;
             return Err("Download timed out".to_owned());
         }
     };
     if let Err(error) = file.sync_all() {
         tracing::warn!(error = %error, "could not sync downloaded media");
-        let _ = tokio::fs::remove_file(&partial).await;
         return Err(error.to_string());
     }
     drop(file);
     if let Err(error) = tokio::fs::rename(&partial, path).await {
         tracing::warn!(error = %error, "could not finalize downloaded media");
-        let _ = tokio::fs::remove_file(&partial).await;
         return Err(error.to_string());
     }
+    part_guard.disarm();
     Ok(())
 }
 

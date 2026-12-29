@@ -756,3 +756,41 @@ fn upload_memory_permits_round_up_and_clamp() {
     assert_eq!(upload_memory_permits_for(512 * 1_048_576), 512);
     assert_eq!(upload_memory_permits_for(1024 * 1_048_576), 512);
 }
+
+#[test]
+fn forward_poll_and_event_generate_distinct_message_secrets_per_destination() {
+    let fx = fixture(Vec::new());
+    let dest_a = ChatId::new("15550008888@s.whatsapp.net");
+    let dest_b = ChatId::new("15550009999@s.whatsapp.net");
+    fx.store.upsert_chat(&fx.core.blank_chat(&dest_a)).unwrap();
+    fx.store.upsert_chat(&fx.core.blank_chat(&dest_b)).unwrap();
+    let raw = wa::Message::text("orig").encode_to_vec();
+    let mut poll = fx.store.get_message(&fx.chat, &fx.original).unwrap().unwrap();
+    poll.id = MessageId::new("POLL-SEC");
+    poll.kind = MessageKind::Poll {
+        question: "Q".into(),
+        options: vec![crate::domain::PollOption { name: "A".into() }],
+        selectable_count: 1, is_quiz: false, correct_option: None, votes: Vec::new(),
+    };
+    let mut evt = poll.clone();
+    evt.id = MessageId::new("EVT-SEC");
+    evt.kind = MessageKind::Event {
+        name: "E".into(), description: None, start_time: 100, end_time: None,
+        location_name: None, location_address: None, join_link: None,
+        canceled: false, extra_guests_allowed: false, responses: Vec::new(),
+    };
+    for m in [&poll, &evt] {
+        fx.store.upsert_message(m).unwrap();
+        fx.store.set_raw_message(&fx.chat, &m.id, &raw).unwrap();
+    }
+    let out = forward(&fx.core, &fx.chat, &[poll.id, evt.id], &[dest_a, dest_b]);
+    assert_eq!(out.len(), 4);
+    let mut secrets = std::collections::HashSet::new();
+    for d in &out {
+        let wire = d.message.message_context_info.as_option().and_then(|c| c.message_secret.as_deref()).unwrap();
+        let saved = fx.store.get_message_secret(&d.chat, &d.id).unwrap().unwrap();
+        assert_eq!(wire.len(), 32);
+        assert_eq!(saved.as_slice(), wire);
+        assert!(secrets.insert(saved));
+    }
+}

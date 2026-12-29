@@ -16,7 +16,6 @@ pub fn record(core: &Core, item: &MessageItem, raw: Option<&wa::Message>) -> Opt
             if saved.timestamp >= chat.last_message_ts {
                 set_last(chat, saved);
             }
-            chat.unread_count = 0;
         })?;
     Some(saved.chat_id)
 }
@@ -53,7 +52,7 @@ pub fn pending(
         sender_id: UserId::new(core.own().id()),
         sender_name: "You".to_owned(),
         outgoing: true,
-        timestamp: now(),
+        timestamp: core.effective_now(),
         seq: 0,
         kind,
         reply_to,

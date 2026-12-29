@@ -24,14 +24,13 @@ pub fn record_sent_creation(
     secret: &[u8],
     creator: &Jid,
 ) {
-    let ephemeral_expiration = core.get_chat(chat).map_or(0, |c| c.ephemeral_expiration);
     let item = MessageItem {
         id,
         chat_id: chat.clone(),
         sender_id: UserId::new(core.own().id()),
         sender_name: "You".to_owned(),
         outgoing: true,
-        timestamp: now(),
+        timestamp: core.effective_now(),
         seq: 0,
         kind,
         reply_to: None,
@@ -45,7 +44,7 @@ pub fn record_sent_creation(
         view_once: false,
         view_once_opened: false,
         kept: false,
-        ephemeral_expiration,
+        ephemeral_expiration: 0,
         ephemeral_start: 0,
         link_preview: None,
         label_ids: Vec::new(),

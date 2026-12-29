@@ -312,17 +312,43 @@ impl Drop for StagedStatusCleanup {
     }
 }
 
-pub(crate) async fn stage_status_media(
+async fn write_status_file_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "target has no parent")
+    })?;
+    tokio::fs::create_dir_all(parent).await?;
+    let seq = AVATAR_PART_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| std::borrow::Cow::Borrowed("file"));
+    let temp = parent.join(format!(".{name}.{}.{seq}.part", std::process::id()));
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temp).await?;
+    let mut part_guard = PartFileGuard::new(temp.clone());
+    file.write_all(bytes).await?;
+    file.sync_all().await?;
+    drop(file);
+    tokio::fs::rename(&temp, path).await?;
+    part_guard.disarm();
+    Ok(())
+}
+
+pub(crate) async fn stage_status_media_bytes(
     core: &Core,
     local_id: &MessageId,
     extension: &str,
-    bytes: Vec<u8>,
+    bytes: &[u8],
     thumbnail: Option<&[u8]>,
 ) -> (Option<PathBuf>, Option<PathBuf>, StagedStatusCleanup) {
     let mut cleanup = StagedStatusCleanup::new();
     let media_path = core.status_media_path(local_id, extension);
     cleanup.track(media_path.clone());
-    let cached = if write_file_private_atomic_async(media_path.clone(), bytes)
+    let cached = if write_status_file_private_atomic(&media_path, bytes)
         .await
         .is_ok()
     {
@@ -336,7 +362,7 @@ pub(crate) async fn stage_status_media(
     {
         let thumb_path = cached.with_extension("thumb.jpg");
         cleanup.track(thumb_path.clone());
-        if write_file_private_atomic_async(thumb_path.clone(), thumb_bytes.to_vec())
+        if write_status_file_private_atomic(&thumb_path, thumb_bytes)
             .await
             .is_ok()
         {
@@ -344,6 +370,17 @@ pub(crate) async fn stage_status_media(
         }
     }
     (cached, thumbnail_path, cleanup)
+}
+
+#[cfg(test)]
+pub(crate) async fn stage_status_media(
+    core: &Core,
+    local_id: &MessageId,
+    extension: &str,
+    bytes: Vec<u8>,
+    thumbnail: Option<&[u8]>,
+) -> (Option<PathBuf>, Option<PathBuf>, StagedStatusCleanup) {
+    stage_status_media_bytes(core, local_id, extension, &bytes, thumbnail).await
 }
 
 pub async fn post_media_status(
@@ -401,6 +438,14 @@ pub async fn post_media_status(
         status_toast(&core, "Choose at least one contact for this status", true);
         return;
     }
+    let permits = crate::whatsapp::outgoing::upload_memory_permits_for(metadata.len());
+    let budget = match core.upload_memory_permits().acquire_many(permits).await {
+        Ok(guard) => guard,
+        Err(_) => {
+            status_toast(&core, "Couldn't upload status media. Try again.", true);
+            return;
+        }
+    };
     let local_id = super::core::new_message_id();
     let is_image = kind == OutgoingMediaKind::Image;
     let (bytes, mime, width, height, thumbnail, extension) = if is_image {
@@ -408,12 +453,8 @@ pub async fn post_media_status(
             status_toast(&core, "Could not read that photo", true);
             return;
         };
-        let (bytes, mime, extension) = if prepared.encoded.is_some() {
-            (
-                prepared.encoded.clone().unwrap_or_default(),
-                "image/jpeg".to_owned(),
-                "jpg".to_owned(),
-            )
+        let (bytes, mime, extension) = if let Some(encoded) = prepared.encoded {
+            (encoded, "image/jpeg".to_owned(), "jpg".to_owned())
         } else {
             let bytes = match tokio::fs::read(&path).await {
                 Ok(bytes) => bytes,
@@ -467,14 +508,15 @@ pub async fn post_media_status(
             extension,
         )
     };
-    let (cached, thumbnail_path, mut cleanup) = stage_status_media(
+    let (cached, thumbnail_path, mut cleanup) = stage_status_media_bytes(
         &core,
         &local_id,
         &extension,
-        bytes.clone(),
+        &bytes,
         thumbnail.as_deref(),
     )
     .await;
+    let byte_len = bytes.len() as u64;
     let upload_type = if is_image {
         MediaType::Image
     } else {
@@ -482,9 +524,10 @@ pub async fn post_media_status(
     };
     let uploaded = tokio::time::timeout(
         Duration::from_secs(180),
-        client.upload(bytes.clone(), upload_type, UploadOptions::new()),
+        client.upload(bytes, upload_type, UploadOptions::new()),
     )
     .await;
+    drop(budget);
     let upload = match uploaded {
         Ok(Ok(upload)) => upload,
         Ok(Err(error)) => {
@@ -530,7 +573,7 @@ pub async fn post_media_status(
     let options = StatusSendOptions::default()
         .with_privacy(privacy)
         .with_message_id(wa_id);
-    let thumb_bytes = thumbnail.clone().unwrap_or_default();
+    let thumb_bytes = thumbnail.unwrap_or_default();
     let sent = if is_image {
         tokio::time::timeout(
             Duration::from_secs(90),
@@ -588,7 +631,7 @@ pub async fn post_media_status(
     };
     let media = MediaMeta {
         mime_type: mime,
-        size_bytes: Some(bytes.len() as u64),
+        size_bytes: Some(byte_len),
         width,
         height,
         local_path: cached,

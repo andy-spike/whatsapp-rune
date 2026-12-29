@@ -115,6 +115,45 @@ pub fn build_attachment_kind(
     }
 }
 
+async fn open_private_file(path: &Path) -> std::io::Result<tokio::fs::File> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path).await
+}
+
+async fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut file = open_private_file(path).await?;
+    let result = file.write_all(bytes).await;
+    if result.is_ok() {
+        return file.flush().await;
+    }
+    drop(file);
+    let _ = tokio::fs::remove_file(path).await;
+    result
+}
+
+async fn copy_private_file(src: &Path, dst: &Path) -> std::io::Result<u64> {
+    let mut reader = tokio::fs::File::open(src).await?;
+    let mut writer = open_private_file(dst).await?;
+    let result = tokio::io::copy(&mut reader, &mut writer).await;
+    if result.is_ok() {
+        return match tokio::io::AsyncWriteExt::flush(&mut writer).await {
+            Ok(()) => result,
+            Err(error) => {
+                drop(writer);
+                let _ = tokio::fs::remove_file(dst).await;
+                Err(error)
+            }
+        };
+    }
+    drop(writer);
+    let _ = tokio::fs::remove_file(dst).await;
+    result
+}
+
 pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<MessageItem> {
     let Attachment {
         chat,
@@ -174,8 +213,8 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
     let cached = core.media_path(&chat, &item.id, &extension);
     let copied = tokio::fs::create_dir_all(&core.media_dir).await.is_ok()
         && match prepared.as_ref().and_then(|image| image.encoded.as_ref()) {
-            Some(bytes) => tokio::fs::write(&cached, bytes).await.is_ok(),
-            None => tokio::fs::copy(&path, &cached).await.is_ok(),
+            Some(bytes) => write_private_file(&cached, bytes).await.is_ok(),
+            None => copy_private_file(&path, &cached).await.is_ok(),
         };
     if let Some(prepared) = &prepared
         && prepared.encoded.is_some()
@@ -195,7 +234,7 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
     let mut thumbnail_path = None;
     if copied && let Some(thumbnail) = prepared.as_ref().map(|image| image.thumbnail.as_slice()) {
         let thumb_path = cached.with_extension("thumb.jpg");
-        if tokio::fs::write(&thumb_path, thumbnail).await.is_ok() {
+        if write_private_file(&thumb_path, thumbnail).await.is_ok() {
             thumbnail_path = Some(thumb_path);
         }
     }

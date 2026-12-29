@@ -199,7 +199,17 @@ pub async fn fetch_status_file(
     path: &Path,
 ) -> Result<(), String> {
     let partial = path.with_extension("part");
-    let file = std::fs::File::create(&partial).map_err(|e| e.to_string())?;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let file = options
+        .open(&partial)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_std()
+        .await;
+    let mut part_guard = PartFileGuard::new(partial.clone());
     let writer = StatusFileWriter { inner: file };
     let cap = STATUS_DOWNLOAD_MAX_BYTES;
     let download = tokio::time::timeout(
@@ -210,22 +220,21 @@ pub async fn fetch_status_file(
     let file = match download {
         Ok(Ok(writer)) => writer.inner,
         Ok(Err(error)) => {
-            let _ = tokio::fs::remove_file(&partial).await;
             return Err(error.to_string());
         }
         Err(_) => {
-            let _ = tokio::fs::remove_file(&partial).await;
             return Err("Download timed out".to_owned());
         }
     };
     if let Err(error) = file.sync_all() {
-        let _ = tokio::fs::remove_file(&partial).await;
         return Err(error.to_string());
     }
     drop(file);
     tokio::fs::rename(&partial, path)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    part_guard.disarm();
+    Ok(())
 }
 
 pub async fn download_status_media(core: Arc<Core>, client: Option<Arc<Client>>, id: MessageId) {

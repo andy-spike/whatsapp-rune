@@ -730,3 +730,57 @@ async fn flush_reports_expired_disappearing_send_and_refreshes_live_one() {
         2
     );
 }
+
+#[tokio::test]
+async fn flush_tracks_sending_guards_fence_and_silences_non_ephemeral_missing() {
+    let (core, store, app) = sqlite_core();
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+    store.enqueue_offline_action(&chat, &OfflineActionKind::SendMessage { message_id: MessageId::new("CLEARED-MSG") }, 1).unwrap();
+    let send = outgoing::text(&core, &chat, "track".into(), None, Vec::new()).unwrap();
+    store.enqueue_offline_action(&chat, &OfflineActionKind::SendMessage { message_id: send.id.clone() }, 2).unwrap();
+    let (started, started_rx) = tokio::sync::oneshot::channel::<()>();
+    let started = Arc::new(Mutex::new(Some(started)));
+    let task = tokio::spawn({
+        let (c, id, s) = (core.clone(), send.id.clone(), started.clone());
+        async move {
+            flush_offline_queue_with(c.clone(), || true, move |_, _, _, _| {
+                let (c, id, s) = (c.clone(), id.clone(), s.clone());
+                async move {
+                    assert!(lock(&c.sending).contains_key(id.as_str()));
+                    if let Some(tx) = lock(&s).take() { let _ = tx.send(()); }
+                    std::future::pending::<OfflineExecResult>().await
+                }
+            }).await;
+        }
+    });
+    started_rx.await.unwrap();
+    assert!(lock(&core.sending).contains_key(send.id.as_str()));
+    task.abort();
+    let _ = task.await;
+    assert!(!lock(&core.sending).contains_key(send.id.as_str()));
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    assert!(!events.iter().any(|e| matches!(e, BackendEvent::Error { message, .. } if message == EXPIRED_OFFLINE_SEND_ERROR)));
+    let fence_core = core.clone();
+    flush_offline_queue_with(core.clone(), || true, move |_, _, _, _| {
+        let fence_core = fence_core.clone();
+        async move { fence_core.advance_wipe_epoch(); OfflineExecResult::Succeeded }
+    }).await;
+    assert_eq!(store.get_message(&chat, &send.id).unwrap().unwrap().receipt, ReceiptState::Pending);
+    assert_eq!(store.list_offline_actions().unwrap().len(), 1);
+    let deliver_msg = outgoing::text(&core, &chat, "fenced".into(), None, Vec::new()).unwrap();
+    let d_id = deliver_msg.id.clone();
+    lock(&core.sending).insert(d_id.0.clone(), chat.clone());
+    let fence_core = core.clone();
+    let phase = outgoing::deliver_with(core.clone(), deliver_msg, move |_, _, _, _| async move {
+        fence_core.advance_wipe_epoch();
+        Err("connection reset".to_owned())
+    }).await;
+    assert!(matches!(phase, outgoing::DeliveryPhase::Failed { .. }));
+    assert!(!lock(&core.sending).contains_key(d_id.as_str()));
+    assert!(!store.has_queued_offline_send(&chat, &d_id).unwrap());
+    assert_eq!(store.get_message(&chat, &d_id).unwrap().unwrap().receipt, ReceiptState::Pending);
+    app.drain_events(&mut events);
+    assert!(!events.iter().any(|e| matches!(e, BackendEvent::Toast { .. } | BackendEvent::Error { .. })));
+}

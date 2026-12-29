@@ -127,7 +127,7 @@ pub fn load_storage_overview(core: &Core) {
         .or_else(|| root.as_ref().map(|root| scan_cache_bytes(root)))
         .unwrap_or(0);
     let refs = core
-        .checked(core.store.media_references(None, now()))
+        .checked(core.store.media_references(None, core.effective_now()))
         .unwrap_or_default();
     let entries = match root.as_ref() {
         Some(root) => build_entries(core, refs, root),
@@ -172,7 +172,7 @@ pub fn load_storage_chat(core: &Core, chat: ChatId) {
     let chat = core.resolve_merged(&chat);
     let root = cache_root(core);
     let refs = core
-        .checked(core.store.media_references(Some(&chat), now()))
+        .checked(core.store.media_references(Some(&chat), core.effective_now()))
         .unwrap_or_default();
     let files = match root.as_ref() {
         Some(root) => build_entries(core, refs, root),
@@ -245,7 +245,7 @@ fn thumbnails_by_path(
 ) -> BTreeMap<PathBuf, Vec<PathBuf>> {
     let mut out: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     let refs = core
-        .checked(core.store.media_references(Some(chat), now()))
+        .checked(core.store.media_references(Some(chat), core.effective_now()))
         .unwrap_or_default();
     for reference in refs {
         let Some(local) = reference.local_path else {
@@ -307,7 +307,11 @@ fn queue_sticker_sidecars(
     if sidecars.is_empty() {
         return;
     }
-    if let Some(cleared) = core.checked(core.store.clear_media_for_paths(chat, &sidecars, now())) {
+    if let Some(cleared) = core.checked(core.store.clear_media_for_paths(
+        chat,
+        &sidecars,
+        core.effective_now(),
+    )) {
         queued.extend(cleared.queued_paths);
     }
 }
@@ -350,7 +354,11 @@ pub fn delete_storage_media(core: &Core, items: Vec<StorageMediaRef>) {
         }
         paths.sort();
         paths.dedup();
-        let cleared = match core.checked(core.store.clear_media_for_paths(&chat, &paths, now())) {
+        let cleared = match core.checked(core.store.clear_media_for_paths(
+            &chat,
+            &paths,
+            core.effective_now(),
+        )) {
             Some(cleared) => cleared,
             None => {
                 skipped = skipped.saturating_add(wanted.len() as u32);
@@ -389,7 +397,7 @@ pub fn clear_chat_media(core: &Core, chat: ChatId) {
         return;
     };
     let refs = core
-        .checked(core.store.media_references(Some(&chat), now()))
+        .checked(core.store.media_references(Some(&chat), core.effective_now()))
         .unwrap_or_default();
     let mut paths: HashSet<PathBuf> = HashSet::new();
     for reference in refs {
@@ -413,7 +421,11 @@ pub fn clear_chat_media(core: &Core, chat: ChatId) {
     }
     let mut paths: Vec<PathBuf> = paths.into_iter().collect();
     paths.sort();
-    let Some(cleared) = core.checked(core.store.clear_media_for_paths(&chat, &paths, now())) else {
+    let Some(cleared) = core.checked(core.store.clear_media_for_paths(
+        &chat,
+        &paths,
+        core.effective_now(),
+    )) else {
         return;
     };
     let mut queued = cleared.queued_paths;

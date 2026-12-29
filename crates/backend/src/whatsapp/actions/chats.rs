@@ -8,7 +8,8 @@ pub async fn clear_chat(
 ) {
     let chat = core.resolve_merged(&chat);
     let range = capture_chat_message_range(&core, &chat);
-    super::ingest::remove_chat(&core, &chat, now(), true, delete_starred);
+    clear_queued_offline_sends(&core, &chat);
+    super::ingest::remove_chat(&core, &chat, core.effective_now(), true, delete_starred);
     let chat = core.resolve_merged(&chat);
     let kind = crate::storage::OfflineActionKind::ClearChat { delete_starred };
     let toast = "Chat cleared locally — will sync when connected";
@@ -73,15 +74,27 @@ fn persist_pending_reads(
 
 pub fn mark_read_locally(core: &Core, chat: &ChatId) -> Option<PendingReadBatches> {
     let _guard = lock(&core.writes);
-    let mut summary = core.get_chat(chat).filter(|c| c.unread_count > 0)?;
+    let mut summary = core.get_chat(chat)?;
+    let marked_unread = core
+        .checked(core.store.is_marked_unread(chat))
+        .unwrap_or(false);
     let recent = core
         .checked(core.store.list_messages(chat, None, 200))
         .unwrap_or_default();
-    let mut by_sender: PendingReadBatches = Vec::new();
-    for message in recent
+    let unread_messages: Vec<&MessageItem> = recent
         .iter()
         .filter(|m| !m.outgoing && m.receipt != ReceiptState::Read)
-    {
+        .collect();
+    let has_unread = !unread_messages.is_empty()
+        || core
+            .checked(core.store.count_unread_incoming_after(chat, 0))
+            .unwrap_or(0)
+            > 0;
+    if summary.unread_count == 0 && !marked_unread && !has_unread {
+        return None;
+    }
+    let mut by_sender: PendingReadBatches = Vec::new();
+    for message in unread_messages {
         core.checked(
             core.store
                 .update_receipt(chat, &message.id, ReceiptState::Read),
@@ -671,6 +684,7 @@ pub fn delete_chat(
         if !core.delete_chat(&chat) {
             return;
         }
+        super::retry_pending_file_deletes(&core);
         core.emit(BackendEvent::ChatRemoved(chat.clone()));
         let had_scheduled = !pending_cancels.is_empty() || !failed_scheduled.is_empty();
         for item in pending_cancels.iter().chain(failed_scheduled.iter()) {

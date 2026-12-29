@@ -554,6 +554,7 @@ pub async fn keep_message(
 pub async fn mark_view_once_opened(core: Arc<Core>, chat: ChatId, id: MessageId) {
     let chat = core.resolve_merged(&chat);
     if core.checked(core.store.mark_view_once_opened(&chat, &id)) == Some(true) {
+        super::retry_pending_file_deletes(&core);
         core.emit_message(&chat, &id);
     }
 }

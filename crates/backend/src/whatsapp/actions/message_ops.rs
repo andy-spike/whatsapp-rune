@@ -273,7 +273,9 @@ pub async fn edit(
     else {
         return;
     };
-    if message.timestamp > 0 && now().saturating_sub(message.timestamp) > EDIT_WINDOW_SECS {
+    if message.timestamp > 0
+        && core.effective_now().saturating_sub(message.timestamp) > EDIT_WINDOW_SECS
+    {
         return core.error(Some(chat), "Messages can only be edited within 15 minutes");
     }
     let old_body = match &message.kind {
@@ -412,7 +414,7 @@ pub async fn delete_remote(
     if for_everyone
         && message.outgoing
         && message.timestamp > 0
-        && now().saturating_sub(message.timestamp) > REVOKE_WINDOW_SECS
+        && core.effective_now().saturating_sub(message.timestamp) > REVOKE_WINDOW_SECS
     {
         return core.error(
             Some(chat),

@@ -67,6 +67,23 @@ fn sanitize_forwarded_kind(mut kind: MessageKind) -> MessageKind {
     kind
 }
 
+#[cfg(unix)]
+fn random_message_secret() -> std::io::Result<[u8; 32]> {
+    use std::io::Read;
+    let mut secret = [0u8; 32];
+    let mut file = std::fs::File::open("/dev/urandom")?;
+    file.read_exact(&mut secret)?;
+    Ok(secret)
+}
+
+#[cfg(not(unix))]
+fn random_message_secret() -> std::io::Result<[u8; 32]> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "OS CSPRNG unavailable",
+    ))
+}
+
 pub fn forward(
     core: &Core,
     from: &ChatId,
@@ -93,14 +110,39 @@ pub fn forward(
         }
         let message = raw.get_base_message().prepare_for_forward();
         let kind = sanitize_forwarded_kind(original.kind.clone());
+        let needs_secret = matches!(kind, MessageKind::Poll { .. } | MessageKind::Event { .. });
         for chat in to {
             let mut item = pending(core, chat, kind.clone(), None, None);
             item.forwarded = true;
-            if let Some(saved_chat) = record(core, &item, Some(&message)) {
+            let (outgoing_message, secret) = if needs_secret {
+                let secret = match random_message_secret() {
+                    Ok(secret) => secret,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not generate message secret for forward");
+                        core.error(Some(from.clone()), "That message cannot be forwarded");
+                        continue;
+                    }
+                };
+                let mut msg = message.clone();
+                msg.message_context_info
+                    .get_or_insert_default()
+                    .message_secret = Some(secret.to_vec());
+                (msg, Some(secret))
+            } else {
+                (message.clone(), None)
+            };
+            if let Some(saved_chat) = record(core, &item, Some(&outgoing_message)) {
+                if let Some(secret) = secret {
+                    let _ = core.checked(core.store.set_message_secret(
+                        &saved_chat,
+                        &item.id,
+                        &secret,
+                    ));
+                }
                 deliveries.push(Delivery {
                     chat: saved_chat,
                     id: item.id,
-                    message: message.clone(),
+                    message: outgoing_message,
                 });
             }
         }

@@ -10,12 +10,20 @@ pub(super) fn ready_path(msg: &MessageItem) -> Option<std::path::PathBuf> {
 
 pub(super) fn common_groups(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId) -> Option<El> {
     let user = UserId::new(chat_id.as_str());
-    let groups = s.contacts.common_groups.get(&user)?;
+    let groups: Vec<_> = s
+        .contacts
+        .common_groups
+        .get(&user)?
+        .iter()
+        .filter(|group| !s.is_chat_locked_hidden(&group.id))
+        .collect();
     let version = version_of(|h| {
         hash_theme(t, h);
         chat_id.hash(h);
         s.runtime.image_cache.is_some().hash(h);
-        for group in groups {
+        s.locked_chats_accessible().hash(h);
+        groups.len().hash(h);
+        for group in &groups {
             group.id.hash(h);
             group.subject.hash(h);
             if let Some(summary) = s.chat_by_id(&group.id) {
@@ -53,7 +61,7 @@ pub(super) fn common_groups(s: &AppUiState, t: &WhatsAppTheme, chat_id: &ChatId)
                     .color(t.text_secondary),
             );
         }
-        for group in groups {
+        for group in &groups {
             let summary = s.chat_by_id(&group.id);
             let title = summary
                 .map(|chat| chat.title.clone())
@@ -170,6 +178,7 @@ pub(super) fn shared_media(
         .rev()
         .filter(|m| {
             !m.deleted
+                && !m.view_once
                 && matches!(
                     m.kind,
                     MessageKind::Image { .. } | MessageKind::Video { .. }
@@ -179,7 +188,7 @@ pub(super) fn shared_media(
     let docs: Vec<&MessageItem> = messages
         .iter()
         .rev()
-        .filter(|m| !m.deleted && matches!(m.kind, MessageKind::Document { .. }))
+        .filter(|m| !m.deleted && !m.view_once && matches!(m.kind, MessageKind::Document { .. }))
         .collect();
     let total = visual.len() + docs.len();
     if total == 0 && !s.media.gallery_cache.contains_key(chat_id) {

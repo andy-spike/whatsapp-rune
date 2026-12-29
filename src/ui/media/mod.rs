@@ -116,11 +116,7 @@ pub(crate) fn rich_media_body_scaled(
     }
     if msg.view_once && !msg.deleted {
         let card = view_once_card(msg, t, card_w);
-        let caption = match &msg.kind {
-            MessageKind::Image { caption, .. } | MessageKind::Video { caption, .. } => caption,
-            _ => &None,
-        };
-        return with_caption(t, card, caption, &mention_labels(s, msg), card_w, 0.0, footer(FooterTone::Bubble));
+        return with_caption(t, card, &None, &[], card_w, 0.0, footer(FooterTone::Bubble));
     }
     match &msg.kind {
         MessageKind::Image { media, caption } => {

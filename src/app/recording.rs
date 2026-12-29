@@ -27,7 +27,9 @@ impl DesktopRuntime {
             (true, false) => self.start_recording(s, tx),
             (true, true) => {
                 let mut changed = self.sync_recording_pause(s);
-                changed |= self.poll_recording(s, tx);
+                if !s.audio.recording.is_paused() {
+                    changed |= self.poll_recording(s, tx);
+                }
                 if s.audio.recording.is_active() && self.recorder.is_recording() {
                     changed |= self.sync_recording_preview(s, tx);
                 }
@@ -212,8 +214,15 @@ impl DesktopRuntime {
                 changed = true;
             }
             if let RecordingPhase::Interrupted(reason) = status.phase {
+                let _ = self.recorder.pause();
+                self.clear_recording_preview(s);
+                if let Some(chat) = self.recording_chat.clone() {
+                    s.dispatch(UiCommand::SetTyping {
+                        chat,
+                        state: PresenceState::Available,
+                    });
+                }
                 s.audio_step(AudioEvent::RecordingInterrupted { reason });
-                self.finish_recording(s);
                 return true;
             }
         }

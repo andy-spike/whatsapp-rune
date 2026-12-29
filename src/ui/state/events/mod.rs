@@ -274,36 +274,24 @@ impl AppUiState {
                 if status == MediaStatus::Ready && self.chat.active_chat.id() == Some(&chat) {
                     let _ = self.schedule_gif_prefetch();
                 }
-                let target = (chat.clone(), message_id.clone());
-                if status == MediaStatus::Ready
-                    && self
-                        .media
-                        .pending_view_once_open
-                        .matches(&chat, &message_id)
+                let blocked = self.is_app_lock_locked() || self.is_chat_locked_hidden(&chat);
+                let terminal = matches!(status, MediaStatus::Failed(_) | MediaStatus::Unavailable);
+                if self.media.pending_view_once_open.matches(&chat, &message_id)
+                    && (status == MediaStatus::Ready || terminal || blocked)
                 {
                     self.media.pending_view_once_open.clear();
-                    self.open_view_once_now(&chat, &message_id);
-                    updated = true;
+                    if status == MediaStatus::Ready && !blocked {
+                        self.open_view_once_now(&chat, &message_id);
+                        updated = true;
+                    }
                 }
-                if matches!(status, MediaStatus::Failed(_) | MediaStatus::Unavailable)
-                    && self
-                        .media
-                        .pending_view_once_open
-                        .matches(&chat, &message_id)
+                if self.audio.pending.matches(&chat, &message_id)
+                    && (status == MediaStatus::Ready || terminal || blocked)
                 {
-                    self.media.pending_view_once_open.clear();
-                }
-                if self.audio.pending.matches(&chat, &message_id) {
-                    match status {
-                        MediaStatus::Ready => {
-                            self.audio_step(AudioEvent::ClearPendingPlayback);
-                            self.start_playback(target);
-                            updated = true;
-                        }
-                        MediaStatus::Failed(_) | MediaStatus::Unavailable => {
-                            self.audio_step(AudioEvent::ClearPendingPlayback);
-                        }
-                        _ => {}
+                    self.audio_step(AudioEvent::ClearPendingPlayback);
+                    if status == MediaStatus::Ready && !blocked {
+                        self.start_playback((chat.clone(), message_id.clone()));
+                        updated = true;
                     }
                 }
                 let mut gallery_changed = false;

@@ -121,8 +121,13 @@ pub fn lock_screen_view(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .center()
             .child(card);
     }
-    if matches!(s.app_lock.state, AppLockState::LoggingOut) {
-        let title = if s.app_lock_configured() {
+    if matches!(
+        s.app_lock.state,
+        AppLockState::LoggingOut | AppLockState::LoggingOutFromLocked
+    ) {
+        let title = if matches!(s.app_lock.state, AppLockState::LoggingOutFromLocked)
+            || s.app_lock_configured()
+        {
             "App locked"
         } else {
             "WhatsApp"

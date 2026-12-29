@@ -34,7 +34,11 @@ pub(super) fn docs_list(
 ) -> El {
     let docs: Vec<&MessageItem> = messages
         .iter()
-        .filter(|message| !message.deleted && matches!(message.kind, MessageKind::Document { .. }))
+        .filter(|message| {
+            !message.deleted
+                && !message.view_once
+                && matches!(message.kind, MessageKind::Document { .. })
+        })
         .collect();
     if docs.is_empty() {
         return empty_panel(

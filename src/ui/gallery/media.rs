@@ -33,6 +33,7 @@ pub(super) fn media_grid(s: &AppUiState, t: &WhatsAppTheme, messages: &[MessageI
         .iter()
         .filter(|message| {
             !message.deleted
+                && !message.view_once
                 && matches!(
                     message.kind,
                     MessageKind::Image { .. } | MessageKind::Video { .. }

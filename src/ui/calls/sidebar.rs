@@ -8,13 +8,22 @@ use rune::{GrowthSpec, memo};
 use super::*;
 use crate::ui::widgets::status_badge;
 
+fn is_call_locked_hidden(s: &AppUiState, call: &CallRecord) -> bool {
+    if s.is_chat_locked_hidden(&call.chat_target()) {
+        return true;
+    }
+    !call.is_group
+        && call.chat_id.is_some()
+        && s.is_chat_locked_hidden(&ChatId::new(call.peer_id.as_str()))
+}
+
 fn filtered_call_indices(s: &AppUiState) -> Vec<usize> {
     let mut indices: Vec<usize> = s
         .calls
         .records
         .iter()
         .enumerate()
-        .filter(|(_, call)| s.calls.call_filter.matches(call))
+        .filter(|(_, call)| !is_call_locked_hidden(s, call) && s.calls.call_filter.matches(call))
         .map(|(index, _)| index)
         .collect();
     indices.sort_by(|&a, &b| {
@@ -258,7 +267,12 @@ pub fn calls_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiSt
             .build(k)
             .key("calls-new-link"),
     );
-    if !s.calls.records.is_empty() {
+    let has_visible_calls = s
+        .calls
+        .records
+        .iter()
+        .any(|call| !is_call_locked_hidden(s, call));
+    if has_visible_calls {
         header = header.child(
             Button::new("Clear")
                 .variant(ButtonVariant::Ghost)
@@ -286,7 +300,7 @@ pub fn calls_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiSt
         ))
         .child(el().grow(1.0))
         .child(status_badge(t, "Experimental"));
-    let body = if s.calls.records.is_empty() {
+    let body = if !has_visible_calls {
         if s.calls.load.is_loaded() {
             empty_sidebar(
                 t,

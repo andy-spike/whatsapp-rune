@@ -20,6 +20,13 @@ impl AppUiState {
         if !msg.view_once || msg.outgoing || msg.deleted || msg.view_once_opened {
             return;
         }
+        if !matches!(
+            msg.kind,
+            MessageKind::Image { .. } | MessageKind::Video { .. } | MessageKind::Audio { .. }
+        ) {
+            self.push_toast("Open this view-once message on your phone", false);
+            return;
+        }
         let Some(media) = msg.kind.media() else {
             return;
         };
@@ -53,10 +60,7 @@ impl AppUiState {
             MessageKind::Audio { .. } => {
                 self.start_playback((chat.clone(), message_id.clone()));
             }
-            _ => {
-                crate::ui::widgets::open_external(self, &path);
-                self.finish_view_once_media(chat, message_id);
-            }
+            _ => {}
         }
     }
 

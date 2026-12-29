@@ -381,6 +381,7 @@ pub fn toggle_info_drawer(s: &mut AppUiState, is_group: bool) {
     }
     let _ = s.info_drawer_step(InfoDrawerEvent::Open);
     if let Some(chat) = s.chat.active_chat.id_cloned() {
+        s.request_gallery_preview(&chat);
         if is_group {
             s.dispatch(UiCommand::FetchGroupInfo { chat });
         } else {

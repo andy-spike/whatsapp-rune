@@ -31,6 +31,7 @@ pub enum AppLockState {
     Locked,
     Unlocking,
     LoggingOut,
+    LoggingOutFromLocked,
     Unlocked,
 }
 
@@ -38,7 +39,11 @@ impl AppLockState {
     pub fn is_locked(self) -> bool {
         matches!(
             self,
-            Self::Unknown | Self::Locked | Self::Unlocking | Self::LoggingOut
+            Self::Unknown
+                | Self::Locked
+                | Self::Unlocking
+                | Self::LoggingOut
+                | Self::LoggingOutFromLocked
         )
     }
 
@@ -356,16 +361,20 @@ impl AppLockUi {
                 }
             }
             AppLockEvent::StartLogout => {
-                if matches!(
-                    self.state,
-                    AppLockState::Disabled | AppLockState::Unlocked | AppLockState::Locked
-                ) {
+                let next = match self.state {
+                    AppLockState::Locked => Some(AppLockState::LoggingOutFromLocked),
+                    AppLockState::Disabled | AppLockState::Unlocked => {
+                        Some(AppLockState::LoggingOut)
+                    }
+                    _ => None,
+                };
+                if let Some(next_state) = next {
                     clear_secret_text(&mut self.input);
                     self.error = None;
                     self.forgot_confirm = ConfirmPhase::Closed;
                     self.setup.step(AppLockSetupEvent::Close);
                     self.last_activity_at = None;
-                    self.state = AppLockState::LoggingOut;
+                    self.state = next_state;
                     Effect::changed(true)
                         .with_side(SideEffect::ClearNotifications)
                         .command(UiCommand::SetOnline(false))
@@ -386,8 +395,15 @@ impl AppLockUi {
             AppLockEvent::LogoutFailed {
                 message,
                 has_password,
-            } => {
-                if matches!(self.state, AppLockState::LoggingOut) {
+            } => match self.state {
+                AppLockState::LoggingOutFromLocked => {
+                    clear_secret_text(&mut self.input);
+                    self.forgot_confirm = ConfirmPhase::Closed;
+                    self.error = Some(message);
+                    self.state = AppLockState::Locked;
+                    Effect::changed(true)
+                }
+                AppLockState::LoggingOut => {
                     clear_secret_text(&mut self.input);
                     self.forgot_confirm = ConfirmPhase::Closed;
                     if has_password {
@@ -399,10 +415,16 @@ impl AppLockUi {
                         self.state = AppLockState::Disabled;
                         Effect::changed(true).toast(message, true)
                     }
-                } else {
-                    Effect::changed(true).toast(message, true)
                 }
-            }
+                AppLockState::Unknown => {
+                    clear_secret_text(&mut self.input);
+                    self.forgot_confirm = ConfirmPhase::Closed;
+                    self.error = Some(message.clone());
+                    self.settings_error = Some(message);
+                    Effect::changed(true)
+                }
+                _ => Effect::changed(true).toast(message, true),
+            },
         }
     }
 
@@ -435,15 +457,20 @@ impl AppUiState {
         let now_locked = self.app_lock.is_locked();
         if !matches!(
             was_state,
-            AppLockState::Locked | AppLockState::Unlocking | AppLockState::LoggingOut
+            AppLockState::Locked
+                | AppLockState::Unlocking
+                | AppLockState::LoggingOut
+                | AppLockState::LoggingOutFromLocked
         ) && matches!(
             self.app_lock.state,
-            AppLockState::Locked | AppLockState::LoggingOut
+            AppLockState::Locked | AppLockState::LoggingOut | AppLockState::LoggingOutFromLocked
         ) {
             changed |= self.cancel_voice_recording(false);
             self.stop_audio_playback();
             self.close_lightbox();
             self.close_video_lightbox();
+            self.media.pending_view_once_open.clear();
+            changed |= self.audio_step(AudioEvent::ClearPendingPlayback);
             self.lock_chat_access();
         }
         if (unlocked_ok || settings_disabled)

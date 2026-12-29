@@ -544,11 +544,15 @@ impl AudioState {
                 Effect::changed(changed)
             }
             AudioEvent::RecordingInterrupted { reason } => {
-                if !self.recording.phase.is_active() {
+                if self.recording.phase != RecordingPhase::Recording {
                     return Effect::none();
                 }
-                self.recording.phase = RecordingPhase::Idle;
-                self.recording.action = VoiceRecordingAction::Send;
+                self.recording.phase = RecordingPhase::Paused;
+                self.recording.action = VoiceRecordingAction::None;
+                self.recording.level.set(0.0);
+                self.recording.preview = PreviewPhase::Stopped;
+                self.recording.preview_position_secs = 0.0;
+                self.recording.preview_progress = 0.0;
                 Effect::changed(true).toast(format!("Recording stopped: {reason}"), true)
             }
         }

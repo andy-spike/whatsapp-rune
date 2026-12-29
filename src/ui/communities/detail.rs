@@ -2,7 +2,7 @@ use super::*;
 
 pub fn community_detail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>) -> El {
     let scale = cx.env().scale;
-    let Some(selected) = s.communities.selected_community.as_ref() else {
+    let Some(community) = s.selected_community() else {
         return community_empty_state(
             t,
             "community-empty",
@@ -10,20 +10,10 @@ pub fn community_detail_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppU
             "Communities gather your announcement channel and related groups in one place.",
         );
     };
-    let Some(community) = s
-        .communities
-        .items
-        .iter()
-        .find(|summary| &summary.id == selected)
-    else {
-        return community_empty_state(
-            t,
-            "community-empty",
-            "Select a community or create a new one",
-            "Communities gather your announcement channel and related groups in one place.",
-        );
-    };
-    let subgroups = community_subgroups(s, community);
+    let subgroups: Vec<CommunitySubgroup> = community_subgroups(s, community)
+        .into_iter()
+        .filter(|subgroup| !s.is_chat_locked_hidden(&subgroup.id))
+        .collect();
     let member_groups: Vec<&CommunitySubgroup> = subgroups
         .iter()
         .filter(|subgroup| subgroup.is_member)

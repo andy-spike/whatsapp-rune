@@ -27,7 +27,15 @@ pub fn overlays(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     deactivate_community_overlay(s, t, layer);
     create_subgroup_overlay(s, t, layer);
     link_subgroup_overlay(s, t, layer);
-    comments_dialog_overlay(s, t, layer);
+    if s.communities.comments_dialog.as_ref().is_some_and(|dialog| {
+        !s.is_community_id_locked_hidden(&dialog.chat)
+            && !s.communities.items.iter().any(|summary| {
+                summary.announcement_chat_id.as_ref() == Some(&dialog.chat)
+                    && s.is_community_locked_hidden(summary)
+            })
+    }) {
+        comments_dialog_overlay(s, t, layer);
+    }
     super::members::members_overlay(s, t, layer);
     super::members::confirm_remove_member_overlay(s, t, layer);
 }
@@ -127,6 +135,9 @@ pub(super) fn deactivate_community_overlay(s: &AppUiState, t: &WhatsAppTheme, la
     let Some(community) = s.communities.confirm_deactivate_community.as_ref() else {
         return;
     };
+    if s.is_community_id_locked_hidden(community) {
+        return;
+    }
     let k = &t.kit;
     let name = s
         .communities
@@ -177,6 +188,9 @@ pub(super) fn create_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
     let Some(dialog) = s.communities.create_subgroup_dialog.as_ref() else {
         return;
     };
+    if s.is_community_id_locked_hidden(&dialog.community) {
+        return;
+    }
     let k = &t.kit;
     let name_input = TextInput::new(&dialog.name)
         .placeholder("Group name")
@@ -354,6 +368,9 @@ pub(super) fn link_subgroup_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &m
     let Some(dialog) = s.communities.link_subgroup_dialog.as_ref() else {
         return;
     };
+    if s.is_community_id_locked_hidden(&dialog.community) {
+        return;
+    }
     let k = &t.kit;
     let candidates = link_candidates(s, &dialog.community);
     let mut list = col()

@@ -210,6 +210,7 @@ fn lightbox_key_nav(s: &mut AppUiState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
 
 fn lightbox_footer(
     t: &WhatsAppTheme,
+    chat_id: &ChatId,
     path: &Path,
     copy_image: Option<Image>,
     position: Option<(usize, usize)>,
@@ -268,6 +269,7 @@ fn lightbox_footer(
                 });
             })
             .build(&t.kit);
+        let save_chat_id = chat_id.clone();
         let save_source = path.to_path_buf();
         let save_name = path
             .file_name()
@@ -277,6 +279,7 @@ fn lightbox_footer(
         let save_button = Button::new("Save as…")
             .variant(ButtonVariant::Ghost)
             .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
+                let chat_id = save_chat_id.clone();
                 let source = save_source.clone();
                 let options = FileDialogOptions {
                     title: "Save image".into(),
@@ -285,9 +288,11 @@ fn lightbox_footer(
                     ..FileDialogOptions::default()
                 }
                 .filter("Images", &["png", "jpg", "jpeg", "webp", "gif"]);
-                tx.save_file(
-                    options,
-                    move |s: &mut AppUiState, result, _tx| match result {
+                tx.save_file(options, move |s: &mut AppUiState, result, _tx| {
+                    if s.is_app_lock_locked() || s.is_chat_locked_hidden(&chat_id) {
+                        return;
+                    }
+                    match result {
                         Ok(Some(dest)) => {
                             if dest == source {
                                 s.push_toast("Choose a different file name or folder", true);
@@ -298,8 +303,8 @@ fn lightbox_footer(
                         }
                         Ok(None) => {}
                         Err(error) => s.push_toast(format!("Couldn't save image: {error}"), true),
-                    },
-                );
+                    }
+                });
             })
             .build(&t.kit);
         let open_button = Button::new("Open in app")
@@ -393,6 +398,7 @@ pub fn lightbox_overlay(s: &AppUiState, t: &WhatsAppTheme, window: [f32; 2], lay
         )
         .footer(lightbox_footer(
             t,
+            &lb.chat_id,
             shown_path,
             copy_image,
             position,

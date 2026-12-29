@@ -681,7 +681,10 @@ enum CameraAction {
 }
 
 fn camera_action(call: &ActiveCallState) -> Option<CameraAction> {
-    if call.is_group {
+    if call.is_group && !call.is_video {
+        return None;
+    }
+    if call.local_video_state.is_sharing_screen() || call.local_video_state.is_transitioning() {
         return None;
     }
     match call.video {

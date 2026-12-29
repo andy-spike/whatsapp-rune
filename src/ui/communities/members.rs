@@ -17,6 +17,9 @@ pub(super) fn members_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec
     let Some(dialog) = s.communities.members_dialog.as_ref() else {
         return;
     };
+    if s.is_community_id_locked_hidden(&dialog.community) {
+        return;
+    }
     let k = &t.kit;
     let query_input = TextInput::new(&dialog.query)
         .placeholder("Search members")
@@ -189,6 +192,9 @@ pub(super) fn confirm_remove_member_overlay(
     let Some((community, user, name)) = s.communities.confirm_remove_member.as_ref() else {
         return;
     };
+    if s.is_community_id_locked_hidden(community) {
+        return;
+    }
     let k = &t.kit;
     let pending = s.is_destructive_pending(&DestructiveAction::RemoveCommunityMember(
         community.clone(),

@@ -44,19 +44,28 @@ fn open_save_dialog(s: &AppUiState, chat: ChatId, include_media: bool, tx: &mut 
         ..FileDialogOptions::new()
     }
     .filter("ZIP archive", &["zip"]);
-    tx.save_file(options, move |s: &mut AppUiState, result, _tx| match result {
-        Ok(Some(mut path)) => {
-            let has_zip_extension = path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
-            if !has_zip_extension {
-                path.set_extension("zip");
-            }
-            s.start_chat_export(chat.clone(), include_media, path);
+    tx.save_file(options, move |s: &mut AppUiState, result, _tx| {
+        if s.is_app_lock_locked()
+            || !s.export.is_open()
+            || s.export.phase.chat() != Some(&chat)
+            || s.is_chat_locked_hidden(&chat)
+        {
+            return;
         }
-        Ok(None) => {}
-        Err(error) => s.push_toast(format!("Couldn't choose where to save: {error}"), true),
+        match result {
+            Ok(Some(mut path)) => {
+                let has_zip_extension = path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"));
+                if !has_zip_extension {
+                    path.set_extension("zip");
+                }
+                s.start_chat_export(chat.clone(), include_media, path);
+            }
+            Ok(None) => {}
+            Err(error) => s.push_toast(format!("Couldn't choose where to save: {error}"), true),
+        }
     });
 }
 

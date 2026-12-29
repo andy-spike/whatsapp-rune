@@ -263,7 +263,13 @@ pub fn extension_badge(file_name: &str, mime: &str) -> String {
         .unwrap_or_else(|| "FILE".into())
 }
 
-fn save_document_file(source: PathBuf, file_name: String, s: &mut AppUiState, tx: &mut Tx) {
+fn save_document_file(
+    chat_id: ChatId,
+    source: PathBuf,
+    file_name: String,
+    s: &mut AppUiState,
+    tx: &mut Tx,
+) {
     let save_name = Path::new(&file_name)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -281,9 +287,11 @@ fn save_document_file(source: PathBuf, file_name: String, s: &mut AppUiState, tx
         file_name: Some(save_name),
         ..FileDialogOptions::default()
     };
-    tx.save_file(
-        options,
-        move |s: &mut AppUiState, result, _tx| match result {
+    tx.save_file(options, move |s: &mut AppUiState, result, _tx| {
+        if s.is_app_lock_locked() || s.is_chat_locked_hidden(&chat_id) {
+            return;
+        }
+        match result {
             Ok(Some(dest)) => {
                 if dest == source {
                     s.push_toast("Choose a different file name or folder", true);
@@ -294,8 +302,8 @@ fn save_document_file(source: PathBuf, file_name: String, s: &mut AppUiState, tx
             }
             Ok(None) => {}
             Err(error) => s.push_toast(format!("Couldn't save file: {error}"), true),
-        },
-    );
+        }
+    });
 }
 
 pub(super) fn document_card(
@@ -344,6 +352,7 @@ pub(super) fn document_card(
         _ if ready.is_some() => {
             let path = ready.clone().unwrap_or_default();
             let open_path = path.clone();
+            let save_chat_id = msg.chat_id.clone();
             let save_path = path;
             let save_name = file_name.to_owned();
             let open_btn = row()
@@ -381,7 +390,13 @@ pub(super) fn document_card(
                 .hover(t.tok.hover)
                 .press(t.tok.press)
                 .on_press(move |s: &mut AppUiState, tx: &mut Tx| {
-                    save_document_file(save_path.clone(), save_name.clone(), s, tx);
+                    save_document_file(
+                        save_chat_id.clone(),
+                        save_path.clone(),
+                        save_name.clone(),
+                        s,
+                        tx,
+                    );
                 })
                 .child(icon(&DOWNLOAD_ICON, 14.0).color(t.text_secondary))
                 .child(

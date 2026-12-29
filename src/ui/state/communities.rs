@@ -53,7 +53,38 @@ impl CommentsDialogState {
 }
 
 impl AppUiState {
+    pub fn is_community_locked_hidden(&self, community: &CommunitySummary) -> bool {
+        self.is_chat_locked_hidden(&community.id)
+            || community
+                .announcement_chat_id
+                .as_ref()
+                .is_some_and(|chat| self.is_chat_locked_hidden(chat))
+    }
+
+    pub fn is_community_id_locked_hidden(&self, community: &ChatId) -> bool {
+        if self.is_chat_locked_hidden(community) {
+            return true;
+        }
+        self.communities
+            .items
+            .iter()
+            .find(|summary| &summary.id == community)
+            .is_some_and(|summary| self.is_community_locked_hidden(summary))
+    }
+
+    pub fn selected_community(&self) -> Option<&CommunitySummary> {
+        let selected = self.communities.selected_community.as_ref()?;
+        self.communities
+            .items
+            .iter()
+            .find(|summary| &summary.id == selected)
+            .filter(|summary| !self.is_community_locked_hidden(summary))
+    }
+
     pub fn select_community(&mut self, community: ChatId) {
+        if self.is_community_id_locked_hidden(&community) {
+            return;
+        }
         self.communities
             .selected_community
             .select(community.clone());
@@ -61,6 +92,9 @@ impl AppUiState {
     }
 
     pub fn open_community_chat(&mut self, chat: ChatId) {
+        if self.is_chat_locked_hidden(&chat) {
+            return;
+        }
         self.chat_list.nav_section = NavSection::Chats;
         self.select_chat(chat);
     }
@@ -104,6 +138,9 @@ impl AppUiState {
     }
 
     pub fn request_deactivate_community(&mut self, community: ChatId) {
+        if self.is_community_id_locked_hidden(&community) {
+            return;
+        }
         self.communities
             .confirm_deactivate_community
             .open(community);
@@ -117,6 +154,9 @@ impl AppUiState {
         let Some(community) = self.communities.confirm_deactivate_community.take() else {
             return;
         };
+        if self.is_community_id_locked_hidden(&community) {
+            return;
+        }
         if self.communities.selected_community.is_selected(&community) {
             self.communities.selected_community.clear();
         }
@@ -125,6 +165,9 @@ impl AppUiState {
     }
 
     pub fn open_create_subgroup(&mut self, community: ChatId) {
+        if self.is_community_id_locked_hidden(&community) {
+            return;
+        }
         let mut name = TextEdit::default();
         name.focused = true;
         self.communities
@@ -144,6 +187,18 @@ impl AppUiState {
     }
 
     pub fn submit_create_subgroup(&mut self) {
+        let Some(community) = self
+            .communities
+            .create_subgroup_dialog
+            .as_ref()
+            .map(|dialog| dialog.community.clone())
+        else {
+            return;
+        };
+        if self.is_community_id_locked_hidden(&community) {
+            self.communities.create_subgroup_dialog.close();
+            return;
+        }
         let Some(dialog) = self.communities.create_subgroup_dialog.as_ref() else {
             return;
         };
@@ -152,7 +207,6 @@ impl AppUiState {
             self.push_toast("Enter a group name", true);
             return;
         }
-        let community = dialog.community.clone();
         let hidden = dialog.hidden;
         let mut participants: Vec<UserId> = self
             .contacts
@@ -179,6 +233,9 @@ impl AppUiState {
     }
 
     pub fn open_link_subgroup(&mut self, community: ChatId) {
+        if self.is_community_id_locked_hidden(&community) {
+            return;
+        }
         self.communities
             .link_subgroup_dialog
             .open(LinkSubgroupDialogState {
@@ -192,6 +249,10 @@ impl AppUiState {
     }
 
     pub fn link_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
+        if self.is_community_id_locked_hidden(&community) || self.is_chat_locked_hidden(&subgroup) {
+            self.communities.link_subgroup_dialog.close();
+            return;
+        }
         let hidden = self
             .communities
             .link_subgroup_dialog
@@ -206,6 +267,9 @@ impl AppUiState {
     }
 
     pub fn open_community_members(&mut self, community: ChatId) {
+        if self.is_community_id_locked_hidden(&community) {
+            return;
+        }
         let mut query = TextEdit::default();
         query.focused = true;
         self.communities
@@ -227,6 +291,9 @@ impl AppUiState {
         user: UserId,
         name: String,
     ) {
+        if self.is_community_id_locked_hidden(&community) {
+            return;
+        }
         self.communities
             .confirm_remove_member
             .open((community, user, name));
@@ -241,6 +308,10 @@ impl AppUiState {
         else {
             return;
         };
+        if self.is_community_id_locked_hidden(&community) {
+            self.communities.confirm_remove_member.close();
+            return;
+        }
         if !self.begin_destructive(DestructiveAction::RemoveCommunityMember(
             community.clone(),
             user.clone(),
@@ -251,6 +322,9 @@ impl AppUiState {
     }
 
     pub fn unlink_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
+        if self.is_community_id_locked_hidden(&community) || self.is_chat_locked_hidden(&subgroup) {
+            return;
+        }
         self.dispatch(UiCommand::UnlinkCommunitySubgroup {
             community,
             subgroup,
@@ -258,6 +332,9 @@ impl AppUiState {
     }
 
     pub fn join_subgroup(&mut self, community: ChatId, subgroup: ChatId) {
+        if self.is_community_id_locked_hidden(&community) || self.is_chat_locked_hidden(&subgroup) {
+            return;
+        }
         self.dispatch(UiCommand::JoinCommunitySubgroup {
             community,
             subgroup,
@@ -265,6 +342,9 @@ impl AppUiState {
     }
 
     pub fn open_comments(&mut self, chat: ChatId, parent_message_id: MessageId) {
+        if self.is_chat_locked_hidden(&chat) {
+            return;
+        }
         let parent_preview = self
             .message(&chat, &parent_message_id)
             .map(|message| message.kind.preview())
@@ -290,6 +370,18 @@ impl AppUiState {
     }
 
     pub fn submit_comment_dialog(&mut self) {
+        let Some(chat) = self
+            .communities
+            .comments_dialog
+            .as_ref()
+            .map(|dialog| dialog.chat.clone())
+        else {
+            return;
+        };
+        if self.is_chat_locked_hidden(&chat) {
+            self.communities.comments_dialog.close();
+            return;
+        }
         let Some(dialog) = self.communities.comments_dialog.as_mut() else {
             return;
         };
@@ -297,7 +389,6 @@ impl AppUiState {
         if text.is_empty() {
             return;
         }
-        let chat = dialog.chat.clone();
         let parent_message_id = dialog.parent_message_id.clone();
         dialog.input = TextEdit::default();
         dialog.input.focused = true;
@@ -309,6 +400,9 @@ impl AppUiState {
     }
 
     pub fn comment_count(&self, chat: &ChatId, message_id: &MessageId) -> usize {
+        if self.is_chat_locked_hidden(chat) {
+            return 0;
+        }
         self.communities
             .comment_counts
             .get(&(chat.clone(), message_id.clone()))

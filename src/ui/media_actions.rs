@@ -164,7 +164,11 @@ fn copy_files_to_folder(dir: PathBuf, files: Vec<(PathBuf, String)>) {
 fn save_selected_dialog(s: &mut AppUiState, tx: &mut Tx) {
     let messages = selected_messages(s);
     let mut files: Vec<(PathBuf, String)> = Vec::new();
+    let mut chat_ids: Vec<ChatId> = Vec::new();
     for message in messages {
+        if s.is_chat_locked_hidden(&message.chat_id) {
+            continue;
+        }
         let Some(media) = message.kind.media() else {
             continue;
         };
@@ -174,6 +178,9 @@ fn save_selected_dialog(s: &mut AppUiState, tx: &mut Tx) {
         let Some(path) = media.local_path.as_ref().filter(|path| path.is_file()) else {
             continue;
         };
+        if !chat_ids.contains(&message.chat_id) {
+            chat_ids.push(message.chat_id.clone());
+        }
         files.push((path.clone(), suggested_file_name(&message, path)));
     }
     if files.is_empty() {
@@ -184,20 +191,29 @@ fn save_selected_dialog(s: &mut AppUiState, tx: &mut Tx) {
         title: "Save media to".into(),
         ..FileDialogOptions::new()
     };
-    tx.open_folder(options, move |s: &mut AppUiState, result, _tx| match result {
-        Ok(Some(dir)) => {
-            let count = files.len();
-            copy_files_to_folder(dir, files);
-            s.push_toast(
-                format!(
-                    "Saving {}…",
-                    crate::ui::format::pluralize(count as u64, "file", "files")
-                ),
-                false,
-            );
+    tx.open_folder(options, move |s: &mut AppUiState, result, _tx| {
+        if s.is_app_lock_locked()
+            || chat_ids
+                .iter()
+                .any(|chat_id| s.is_chat_locked_hidden(chat_id))
+        {
+            return;
         }
-        Ok(None) => {}
-        Err(error) => s.push_toast(format!("Couldn't choose a folder: {error}"), true),
+        match result {
+            Ok(Some(dir)) => {
+                let count = files.len();
+                copy_files_to_folder(dir, files);
+                s.push_toast(
+                    format!(
+                        "Saving {}…",
+                        crate::ui::format::pluralize(count as u64, "file", "files")
+                    ),
+                    false,
+                );
+            }
+            Ok(None) => {}
+            Err(error) => s.push_toast(format!("Couldn't choose a folder: {error}"), true),
+        }
     });
 }
 

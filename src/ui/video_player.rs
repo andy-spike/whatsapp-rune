@@ -235,12 +235,16 @@ fn save_path_label(path: &Path, is_gif: bool) -> String {
         })
 }
 
-fn save_video_button(path: &Path, is_gif: bool) -> El {
+fn save_video_button(chat_id: crate::domain::ChatId, path: &Path, is_gif: bool) -> El {
     let source = path.to_path_buf();
     let name = save_path_label(path, is_gif);
     let title = if is_gif { "Save GIF" } else { "Save video" };
     let filter_name = if is_gif { "GIF" } else { "Video" };
     glass_text_tx(VIDEO_LB_SAVE_KEY, "Save as…", None, move |s, tx| {
+        if s.is_app_lock_locked() || s.is_chat_locked_hidden(&chat_id) {
+            return;
+        }
+        let chat_id = chat_id.clone();
         let source = source.clone();
         let name = name.clone();
         let options = FileDialogOptions {
@@ -257,9 +261,11 @@ fn save_video_button(path: &Path, is_gif: bool) -> El {
                 &["mp4", "m4v", "mov", "3gp", "webm", "mkv"]
             },
         );
-        tx.save_file(
-            options,
-            move |s: &mut AppUiState, result, _tx| match result {
+        tx.save_file(options, move |s: &mut AppUiState, result, _tx| {
+            if s.is_app_lock_locked() || s.is_chat_locked_hidden(&chat_id) {
+                return;
+            }
+            match result {
                 Ok(Some(dest)) => {
                     if dest == source {
                         s.push_toast("Choose a different file name or folder", true);
@@ -277,8 +283,8 @@ fn save_video_button(path: &Path, is_gif: bool) -> El {
                 }
                 Ok(None) => {}
                 Err(error) => s.push_toast(format!("Couldn't save video: {error}"), true),
-            },
-        );
+            }
+        });
     })
 }
 
@@ -480,7 +486,11 @@ pub fn video_lightbox_overlay(
     if !lightbox.view_once {
         let open_path = lightbox.path.clone();
         controls = controls
-            .child(save_video_button(&lightbox.path, lightbox.is_gif))
+            .child(save_video_button(
+                lightbox.chat_id.clone(),
+                &lightbox.path,
+                lightbox.is_gif,
+            ))
             .child(glass_text(
                 VIDEO_LB_OPEN_KEY,
                 "Open externally",

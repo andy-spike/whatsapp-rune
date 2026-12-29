@@ -4,6 +4,15 @@ pub(super) fn comments_dialog_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: 
     let Some(dialog) = s.communities.comments_dialog.as_ref() else {
         return;
     };
+    if s.is_chat_locked_hidden(&dialog.chat)
+        || s.is_community_id_locked_hidden(&dialog.chat)
+        || s.communities
+            .items
+            .iter()
+            .any(|c| c.announcement_chat_id.as_ref() == Some(&dialog.chat) && s.is_community_locked_hidden(c))
+    {
+        return;
+    }
     let k = &t.kit;
     let parent_preview = if dialog.parent_preview.trim().is_empty() {
         "Announcement".to_owned()

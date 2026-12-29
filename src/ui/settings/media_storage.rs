@@ -15,12 +15,18 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
             Button::new("Choose folder…")
                 .variant(ButtonVariant::Outline)
                 .on_press(|s: &mut AppUiState, tx: &mut Tx| {
+                    if s.is_app_lock_locked() {
+                        return;
+                    }
                     let options = FileDialogOptions {
                         title: "Choose download folder".into(),
                         directory: s.settings.download_dir.clone(),
                         ..FileDialogOptions::default()
                     };
                     tx.open_folder(options, |s: &mut AppUiState, result, _tx| {
+                        if s.is_app_lock_locked() {
+                            return;
+                        }
                         if let Ok(Some(path)) = result {
                             update_settings(s, |st| st.download_dir = Some(path));
                         }

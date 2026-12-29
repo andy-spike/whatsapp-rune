@@ -80,7 +80,7 @@ pub fn start(handle: AppHandle<AppUiState>) {
         Some((tray, rx)) => (Some(tray), Some(rx)),
         None => (None, None),
     };
-    let photo_camera = Arc::new(Mutex::new(None));
+    let photo_camera = Arc::new(Mutex::new(camera::SharedPhotoCamera::default()));
     let shared_photo_camera = photo_camera.clone();
     let start_hidden = rune::extra_args().iter().any(|arg| arg == "--hidden") && tray.is_some();
     let mut playback = AudioPlayback::new();
@@ -111,6 +111,7 @@ pub fn start(handle: AppHandle<AppUiState>) {
             audio_speed: 1.0,
             recorder: VoiceRecorder::new(media_cache_dir.clone()),
             photo_camera,
+            camera_worker: camera::PhotoCameraWorker::Idle,
             camera_frame_seq: 0,
             media_cache_dir,
             wake: wake.clone(),
@@ -419,7 +420,7 @@ fn shutdown(s: &mut AppUiState) {
             let _ = std::fs::remove_file(path);
         }
         rt.recorder.cancel();
-        rt.stop_photo_camera();
+        rt.stop_photo_camera_sync();
         rt.tray = None;
         first
     })

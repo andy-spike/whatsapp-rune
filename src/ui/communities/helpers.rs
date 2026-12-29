@@ -39,6 +39,7 @@ pub(super) fn link_candidates<'a>(
         .chats
         .iter()
         .filter(|chat| chat.kind == ChatKind::Group)
+        .filter(|chat| !s.is_chat_locked_hidden(&chat.id))
         .filter(|chat| &chat.id != community)
         .filter(|chat| !linked.contains(&chat.id))
         .filter(|chat| {

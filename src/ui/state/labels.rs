@@ -547,9 +547,69 @@ impl AppUiState {
         }
         if self
             .communities
+            .selected_community
+            .as_ref()
+            .is_some_and(|id| self.is_community_id_locked_hidden(id))
+        {
+            self.communities.selected_community.clear();
+            purged = true;
+        }
+        if self
+            .communities
+            .confirm_deactivate_community
+            .as_ref()
+            .is_some_and(|id| self.is_community_id_locked_hidden(id))
+        {
+            self.communities.confirm_deactivate_community.close();
+            purged = true;
+        }
+        if self
+            .communities
+            .create_subgroup_dialog
+            .as_ref()
+            .is_some_and(|dialog| self.is_community_id_locked_hidden(&dialog.community))
+        {
+            self.communities.create_subgroup_dialog.close();
+            purged = true;
+        }
+        if self
+            .communities
+            .link_subgroup_dialog
+            .as_ref()
+            .is_some_and(|dialog| self.is_community_id_locked_hidden(&dialog.community))
+        {
+            self.communities.link_subgroup_dialog.close();
+            purged = true;
+        }
+        if self
+            .communities
+            .members_dialog
+            .as_ref()
+            .is_some_and(|dialog| self.is_community_id_locked_hidden(&dialog.community))
+        {
+            self.communities.members_dialog.close();
+            purged = true;
+        }
+        if self
+            .communities
+            .confirm_remove_member
+            .as_ref()
+            .is_some_and(|(community, _, _)| self.is_community_id_locked_hidden(community))
+        {
+            self.communities.confirm_remove_member.close();
+            purged = true;
+        }
+        if self
+            .communities
             .comments_dialog
             .as_ref()
-            .is_some_and(|dialog| locked_ids.contains(&dialog.chat))
+            .is_some_and(|dialog| {
+                self.is_community_id_locked_hidden(&dialog.chat)
+                    || self.communities.items.iter().any(|summary| {
+                        summary.announcement_chat_id.as_ref() == Some(&dialog.chat)
+                            && self.is_community_locked_hidden(summary)
+                    })
+            })
         {
             self.communities.comments_dialog.close();
             purged = true;

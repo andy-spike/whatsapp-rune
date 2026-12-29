@@ -46,7 +46,13 @@ pub fn communities_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<A
         .gap(2.0)
         .py(6.0)
         .scroll(ScrollSpec::default()).on_scroll_offset(|_| crate::ui::widgets::note_scroll_activity());
-    if s.communities.items.is_empty() {
+    let visible: Vec<&CommunitySummary> = s
+        .communities
+        .items
+        .iter()
+        .filter(|community| !s.is_community_locked_hidden(community))
+        .collect();
+    if visible.is_empty() {
         let detail = if s.communities.load.is_loaded() {
             "You don't have any communities yet. Create one to bring your groups together."
         } else {
@@ -77,7 +83,7 @@ pub fn communities_sidebar_view(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<A
                 ),
         );
     } else {
-        for community in &s.communities.items {
+        for community in visible {
             list = list.child(community_row(s, t, community, scale));
         }
     }
@@ -100,7 +106,11 @@ pub(super) fn community_row(
     scale: f32,
 ) -> El {
     let selected = s.communities.selected_community.is_selected(&community.id);
-    let subgroup_count = community.subgroups.len();
+    let subgroup_count = community
+        .subgroups
+        .iter()
+        .filter(|subgroup| !s.is_chat_locked_hidden(&subgroup.id))
+        .count();
     let meta = match subgroup_count {
         0 => "No groups yet".to_owned(),
         1 => "1 group".to_owned(),

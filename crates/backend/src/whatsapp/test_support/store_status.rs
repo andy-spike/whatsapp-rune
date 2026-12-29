@@ -232,57 +232,46 @@ impl MemStore {
     ) -> Result<Option<(u32, i64)>> {
         Ok(self.data().contact_disappearing_defaults.get(user).copied())
     }
-    pub(crate) fn save_incoming_scheduled_envelope_impl(
-        &self,
-        env: &IncomingScheduledEnvelope,
-    ) -> Result<()> {
-        self.data()
-            .incoming_scheduled_envelopes
-            .insert(env.reveal_key_id.clone(), env.clone());
+    pub(crate) fn scheduled_key(chat_id: &str, reveal_key_id: &str) -> String {
+        format!("{}:{chat_id}:{reveal_key_id}", chat_id.len())
+    }
+    pub(crate) fn save_incoming_scheduled_envelope_impl(&self, env: &IncomingScheduledEnvelope) -> Result<()> {
+        let key = Self::scheduled_key(env.chat_id.as_str(), &env.reveal_key_id);
+        self.data().incoming_scheduled_envelopes.insert(key, env.clone());
         Ok(())
     }
-    pub(crate) fn get_incoming_scheduled_envelope_impl(
-        &self,
-        key: &str,
-    ) -> Result<Option<IncomingScheduledEnvelope>> {
-        Ok(self.data().incoming_scheduled_envelopes.get(key).cloned())
+    pub(crate) fn get_incoming_scheduled_envelope_impl(&self, key: &str) -> Result<Option<IncomingScheduledEnvelope>> {
+        let mut m: Vec<_> = self.data().incoming_scheduled_envelopes.values().filter(|e| e.reveal_key_id == key).cloned().collect();
+        Ok((m.len() == 1).then(|| m.pop()).flatten())
     }
     pub(crate) fn delete_incoming_scheduled_envelope_impl(&self, key: &str) -> Result<bool> {
-        Ok(self
-            .data()
-            .incoming_scheduled_envelopes
-            .remove(key)
-            .is_some())
+        let mut data = self.data();
+        let keys: Vec<_> = data.incoming_scheduled_envelopes.iter().filter(|(_, e)| e.reveal_key_id == key).map(|(k, _)| k.clone()).collect();
+        Ok(keys.len() == 1 && data.incoming_scheduled_envelopes.remove(&keys[0]).is_some())
     }
-    pub(crate) fn take_incoming_scheduled_envelope_impl(
-        &self,
-        key: &str,
-    ) -> Result<Option<IncomingScheduledEnvelope>> {
-        Ok(self.data().incoming_scheduled_envelopes.remove(key))
+    pub(crate) fn take_incoming_scheduled_envelope_impl(&self, key: &str) -> Result<Option<IncomingScheduledEnvelope>> {
+        let mut data = self.data();
+        let keys: Vec<_> = data.incoming_scheduled_envelopes.iter().filter(|(_, e)| e.reveal_key_id == key).map(|(k, _)| k.clone()).collect();
+        Ok((keys.len() == 1).then(|| data.incoming_scheduled_envelopes.remove(&keys[0])).flatten())
     }
-    pub(crate) fn save_pending_scheduled_reveal_impl(
-        &self,
-        reveal: &PendingScheduledReveal,
-    ) -> Result<()> {
-        self.data()
-            .pending_scheduled_reveals
-            .insert(reveal.reveal_key_id.clone(), reveal.clone());
+    pub(crate) fn save_pending_scheduled_reveal_impl(&self, r: &PendingScheduledReveal) -> Result<()> {
+        let key = Self::scheduled_key(r.chat_id.as_ref().map_or("", ChatId::as_str), &r.reveal_key_id);
+        self.data().pending_scheduled_reveals.insert(key, r.clone());
         Ok(())
     }
-    pub(crate) fn get_pending_scheduled_reveal_impl(
-        &self,
-        key: &str,
-    ) -> Result<Option<PendingScheduledReveal>> {
-        Ok(self.data().pending_scheduled_reveals.get(key).cloned())
+    pub(crate) fn get_pending_scheduled_reveal_impl(&self, key: &str) -> Result<Option<PendingScheduledReveal>> {
+        let mut m: Vec<_> = self.data().pending_scheduled_reveals.values().filter(|r| r.reveal_key_id == key).cloned().collect();
+        Ok((m.len() == 1).then(|| m.pop()).flatten())
     }
     pub(crate) fn delete_pending_scheduled_reveal_impl(&self, key: &str) -> Result<bool> {
-        Ok(self.data().pending_scheduled_reveals.remove(key).is_some())
+        let mut data = self.data();
+        let keys: Vec<_> = data.pending_scheduled_reveals.iter().filter(|(_, r)| r.reveal_key_id == key).map(|(k, _)| k.clone()).collect();
+        Ok(keys.len() == 1 && data.pending_scheduled_reveals.remove(&keys[0]).is_some())
     }
-    pub(crate) fn take_pending_scheduled_reveal_impl(
-        &self,
-        key: &str,
-    ) -> Result<Option<PendingScheduledReveal>> {
-        Ok(self.data().pending_scheduled_reveals.remove(key))
+    pub(crate) fn take_pending_scheduled_reveal_impl(&self, key: &str) -> Result<Option<PendingScheduledReveal>> {
+        let mut data = self.data();
+        let keys: Vec<_> = data.pending_scheduled_reveals.iter().filter(|(_, r)| r.reveal_key_id == key).map(|(k, _)| k.clone()).collect();
+        Ok((keys.len() == 1).then(|| data.pending_scheduled_reveals.remove(&keys[0])).flatten())
     }
     pub(crate) fn get_scheduled_by_reveal_impl(
         &self,

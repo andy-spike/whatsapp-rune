@@ -53,11 +53,16 @@ pub trait ChatStore: Send + Sync {
     fn get_contact_disappearing_default(&self, user: &UserId) -> Result<Option<(u32, i64)>> { let _ = user; Ok(None) }
     fn save_incoming_scheduled_envelope(&self, env: &IncomingScheduledEnvelope) -> Result<()> { let _ = env; Ok(()) }
     fn get_incoming_scheduled_envelope(&self, reveal_key_id: &str) -> Result<Option<IncomingScheduledEnvelope>> { let _ = reveal_key_id; Ok(None) }
+    fn get_incoming_scheduled_envelope_for_chat(&self, chat: &ChatId, reveal_key_id: &str) -> Result<Option<IncomingScheduledEnvelope>> { let _ = (chat, reveal_key_id); Ok(None) }
+    fn list_incoming_scheduled_envelopes_by_key(&self, reveal_key_id: &str) -> Result<Vec<IncomingScheduledEnvelope>> { let _ = reveal_key_id; Ok(Vec::new()) }
     fn delete_incoming_scheduled_envelope(&self, reveal_key_id: &str) -> Result<bool> { let _ = reveal_key_id; Ok(false) }
+    fn delete_incoming_scheduled_envelope_for_chat(&self, chat: &ChatId, reveal_key_id: &str) -> Result<bool> { let _ = (chat, reveal_key_id); Ok(false) }
     fn take_incoming_scheduled_envelope(&self, reveal_key_id: &str) -> Result<Option<IncomingScheduledEnvelope>> { let _ = reveal_key_id; Ok(None) }
     fn save_pending_scheduled_reveal(&self, reveal: &PendingScheduledReveal) -> Result<()> { let _ = reveal; Ok(()) }
     fn get_pending_scheduled_reveal(&self, reveal_key_id: &str) -> Result<Option<PendingScheduledReveal>> { let _ = reveal_key_id; Ok(None) }
+    fn get_pending_scheduled_reveal_for_chat(&self, chat: &ChatId, reveal_key_id: &str) -> Result<Option<PendingScheduledReveal>> { let _ = (chat, reveal_key_id); Ok(None) }
     fn delete_pending_scheduled_reveal(&self, reveal_key_id: &str) -> Result<bool> { let _ = reveal_key_id; Ok(false) }
+    fn delete_pending_scheduled_reveal_for_chat(&self, chat: Option<&ChatId>, reveal_key_id: &str) -> Result<bool> { let _ = (chat, reveal_key_id); Ok(false) }
     fn take_pending_scheduled_reveal(&self, reveal_key_id: &str) -> Result<Option<PendingScheduledReveal>> { let _ = reveal_key_id; Ok(None) }
     fn get_scheduled_by_reveal(&self, reveal_key_id: &str) -> Result<Option<ScheduledMessageItem>> { let _ = reveal_key_id; Ok(None) }
     fn add_pending_read_receipt(&self, chat: &ChatId, sender_jid: Option<&str>, message_ids: &[String], created_at: i64) -> Result<()> { let _ = (chat, sender_jid, message_ids, created_at); Ok(()) }

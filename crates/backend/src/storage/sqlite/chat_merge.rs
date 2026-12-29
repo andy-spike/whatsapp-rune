@@ -412,10 +412,30 @@ pub(super) fn reconcile_duplicate_message(
         )?;
     }
     if message.view_once && !existing.view_once {
+        let upgrade_row: Option<(i64, Option<String>)> = tx
+            .prepare_cached(
+                "SELECT row_id, media_thumbnail_path FROM messages WHERE chat_id = ?1 AND id = ?2",
+            )?
+            .query_row([&into.0, &message.id.0], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
         tx.execute(
-            "UPDATE messages SET view_once = 1 WHERE chat_id = ?1 AND id = ?2",
+            "UPDATE messages
+             SET view_once = 1, media_sha256 = NULL, media_thumbnail_path = NULL
+             WHERE chat_id = ?1 AND id = ?2",
             [&into.0, &message.id.0],
         )?;
+        if let Some((upgrade_row_id, thumb)) = upgrade_row {
+            tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [upgrade_row_id])?;
+            if let Some(thumb) = thumb {
+                let files = vec![crate::storage::PendingDeleteFile {
+                    path: std::path::PathBuf::from(thumb),
+                    owner: None,
+                }];
+                super::pending_files::queue_unreferenced_files(tx, &files, now)?;
+            }
+        }
     }
     if message.view_once_opened && !existing.view_once_opened {
         tx.execute(
@@ -602,10 +622,14 @@ pub(super) fn backfill_media_from(
                  ELSE media_status_json END,
              media_local_path = COALESCE(media_local_path,
                  (SELECT media_local_path FROM messages WHERE chat_id = ?1 AND id = ?3)),
-             media_thumbnail_path = COALESCE(media_thumbnail_path,
-                 (SELECT media_thumbnail_path FROM messages WHERE chat_id = ?1 AND id = ?3)),
-             media_sha256 = COALESCE(media_sha256,
-                 (SELECT media_sha256 FROM messages WHERE chat_id = ?1 AND id = ?3))
+             media_thumbnail_path = CASE
+                 WHEN view_once = 0 THEN COALESCE(media_thumbnail_path,
+                     (SELECT media_thumbnail_path FROM messages WHERE chat_id = ?1 AND id = ?3))
+                 ELSE NULL END,
+             media_sha256 = CASE
+                 WHEN view_once = 0 THEN COALESCE(media_sha256,
+                     (SELECT media_sha256 FROM messages WHERE chat_id = ?1 AND id = ?3))
+                 ELSE NULL END
          WHERE chat_id = ?2 AND id = ?3 AND deleted = 0 AND view_once_opened = 0",
         params![&from.0, &into.0, &id.0],
     )?;

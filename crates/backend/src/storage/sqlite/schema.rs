@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 49;
+pub(super) const SCHEMA_VERSION: u32 = 50;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -338,7 +338,7 @@ CREATE TABLE contact_disappearing_defaults (
 );
 
 CREATE TABLE incoming_scheduled_envelopes (
-    reveal_key_id TEXT PRIMARY KEY NOT NULL,
+    reveal_key_id TEXT NOT NULL,
     chat_id       TEXT NOT NULL,
     message_id    TEXT NOT NULL,
     sender_id     TEXT NOT NULL,
@@ -348,18 +348,24 @@ CREATE TABLE incoming_scheduled_envelopes (
     timestamp     INTEGER NOT NULL,
     scheduled_at  INTEGER NOT NULL DEFAULT 0,
     raw_proto     BLOB NOT NULL,
-    created_at    INTEGER NOT NULL
+    created_at    INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, reveal_key_id)
 );
 CREATE INDEX incoming_scheduled_envelopes_chat
     ON incoming_scheduled_envelopes (chat_id);
+CREATE INDEX incoming_scheduled_envelopes_reveal
+    ON incoming_scheduled_envelopes (reveal_key_id);
 
 CREATE TABLE pending_scheduled_reveals (
-    reveal_key_id TEXT PRIMARY KEY NOT NULL,
-    chat_id       TEXT,
+    reveal_key_id TEXT NOT NULL,
+    chat_id       TEXT NOT NULL DEFAULT '',
     reveal_key    BLOB NOT NULL,
     scheduled_at  INTEGER,
-    created_at    INTEGER NOT NULL
+    created_at    INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, reveal_key_id)
 );
+CREATE INDEX pending_scheduled_reveals_reveal
+    ON pending_scheduled_reveals (reveal_key_id);
 
 CREATE TABLE pending_read_receipts (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,

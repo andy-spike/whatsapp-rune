@@ -81,11 +81,11 @@ impl ChatStore for MemStore {
     fn set_contact_disappearing_default(&self, u: &UserId, d: u32, ts: i64) -> Result<bool> { self.set_contact_disappearing_default_impl(u, d, ts) }
     fn get_contact_disappearing_default(&self, u: &UserId) -> Result<Option<(u32, i64)>> { self.get_contact_disappearing_default_impl(u) }
     fn save_incoming_scheduled_envelope(&self, env: &IncomingScheduledEnvelope) -> Result<()> {
+        let key = Self::scheduled_key(env.chat_id.as_str(), &env.reveal_key_id);
         let mut data = self.data();
-        match data.incoming_scheduled_envelopes.get_mut(&env.reveal_key_id) {
+        match data.incoming_scheduled_envelopes.get_mut(&key) {
             Some(cur)
-                if cur.chat_id == env.chat_id
-                    && cur.sender_id == env.sender_id
+                if cur.sender_id == env.sender_id
                     && cur.message_id == env.message_id
                     && cur.outgoing == env.outgoing =>
             {
@@ -98,18 +98,29 @@ impl ChatStore for MemStore {
             }
             Some(_) => {}
             None => {
-                data.incoming_scheduled_envelopes
-                    .insert(env.reveal_key_id.clone(), env.clone());
+                data.incoming_scheduled_envelopes.insert(key, env.clone());
             }
         }
         Ok(())
     }
     fn get_incoming_scheduled_envelope(&self, k: &str) -> Result<Option<IncomingScheduledEnvelope>> { self.get_incoming_scheduled_envelope_impl(k) }
+    fn get_incoming_scheduled_envelope_for_chat(&self, c: &ChatId, k: &str) -> Result<Option<IncomingScheduledEnvelope>> { Ok(self.data().incoming_scheduled_envelopes.get(&Self::scheduled_key(c.as_str(), k)).cloned()) }
+    fn list_incoming_scheduled_envelopes_by_key(&self, k: &str) -> Result<Vec<IncomingScheduledEnvelope>> {
+        let mut out: Vec<_> = self.data().incoming_scheduled_envelopes.values().filter(|e| e.reveal_key_id == k).cloned().collect();
+        out.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.chat_id.cmp(&b.chat_id)));
+        Ok(out)
+    }
     fn delete_incoming_scheduled_envelope(&self, k: &str) -> Result<bool> { self.delete_incoming_scheduled_envelope_impl(k) }
+    fn delete_incoming_scheduled_envelope_for_chat(&self, c: &ChatId, k: &str) -> Result<bool> { Ok(self.data().incoming_scheduled_envelopes.remove(&Self::scheduled_key(c.as_str(), k)).is_some()) }
     fn take_incoming_scheduled_envelope(&self, k: &str) -> Result<Option<IncomingScheduledEnvelope>> { self.take_incoming_scheduled_envelope_impl(k) }
     fn save_pending_scheduled_reveal(&self, r: &PendingScheduledReveal) -> Result<()> { self.save_pending_scheduled_reveal_impl(r) }
     fn get_pending_scheduled_reveal(&self, k: &str) -> Result<Option<PendingScheduledReveal>> { self.get_pending_scheduled_reveal_impl(k) }
+    fn get_pending_scheduled_reveal_for_chat(&self, c: &ChatId, k: &str) -> Result<Option<PendingScheduledReveal>> {
+        let data = self.data();
+        Ok(data.pending_scheduled_reveals.get(&Self::scheduled_key(c.as_str(), k)).or_else(|| data.pending_scheduled_reveals.get(&Self::scheduled_key("", k))).cloned())
+    }
     fn delete_pending_scheduled_reveal(&self, k: &str) -> Result<bool> { self.delete_pending_scheduled_reveal_impl(k) }
+    fn delete_pending_scheduled_reveal_for_chat(&self, c: Option<&ChatId>, k: &str) -> Result<bool> { Ok(self.data().pending_scheduled_reveals.remove(&Self::scheduled_key(c.map_or("", ChatId::as_str), k)).is_some()) }
     fn take_pending_scheduled_reveal(&self, k: &str) -> Result<Option<PendingScheduledReveal>> { self.take_pending_scheduled_reveal_impl(k) }
     fn get_scheduled_by_reveal(&self, k: &str) -> Result<Option<ScheduledMessageItem>> { self.get_scheduled_by_reveal_impl(k) }
     fn add_pending_read_receipt(&self, c: &ChatId, s: Option<&str>, ids: &[String], at: i64) -> Result<()> { self.add_pending_read_receipt_impl(c, s, ids, at) }

@@ -362,11 +362,27 @@ pub(super) fn merge_aux_tables(
         [&from.0],
     )?;
     tx.execute(
+        "DELETE FROM incoming_scheduled_envelopes
+         WHERE chat_id = ?1
+           AND reveal_key_id IN (
+               SELECT reveal_key_id FROM incoming_scheduled_envelopes WHERE chat_id = ?2
+           )",
+        params![&from.0, &into.0],
+    )?;
+    tx.execute(
         "UPDATE incoming_scheduled_envelopes SET chat_id = ?2 WHERE chat_id = ?1",
         params![&from.0, &into.0],
     )?;
     tx.execute(
         "UPDATE incoming_scheduled_envelopes SET sender_id = ?2 WHERE sender_id = ?1",
+        params![&from.0, &into.0],
+    )?;
+    tx.execute(
+        "DELETE FROM pending_scheduled_reveals
+         WHERE chat_id = ?1
+           AND reveal_key_id IN (
+               SELECT reveal_key_id FROM pending_scheduled_reveals WHERE chat_id = ?2
+           )",
         params![&from.0, &into.0],
     )?;
     tx.execute(

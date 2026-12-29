@@ -117,11 +117,16 @@ impl ChatStore for SqliteChatStore {
     }
     fn save_incoming_scheduled_envelope(&self, env: &IncomingScheduledEnvelope) -> Result<()> { super::pending_queues::save_incoming_scheduled_envelope(self, env) }
     fn get_incoming_scheduled_envelope(&self, key: &str) -> Result<Option<IncomingScheduledEnvelope>> { super::pending_queues::get_incoming_scheduled_envelope(self, key) }
+    fn get_incoming_scheduled_envelope_for_chat(&self, chat: &ChatId, key: &str) -> Result<Option<IncomingScheduledEnvelope>> { super::pending_queues::get_incoming_scheduled_envelope_for_chat(self, chat, key) }
+    fn list_incoming_scheduled_envelopes_by_key(&self, key: &str) -> Result<Vec<IncomingScheduledEnvelope>> { super::pending_queues::list_incoming_scheduled_envelopes_by_key(self, key) }
     fn delete_incoming_scheduled_envelope(&self, key: &str) -> Result<bool> { super::pending_queues::delete_incoming_scheduled_envelope(self, key) }
+    fn delete_incoming_scheduled_envelope_for_chat(&self, chat: &ChatId, key: &str) -> Result<bool> { super::pending_queues::delete_incoming_scheduled_envelope_for_chat(self, chat, key) }
     fn take_incoming_scheduled_envelope(&self, key: &str) -> Result<Option<IncomingScheduledEnvelope>> { super::pending_queues::take_incoming_scheduled_envelope(self, key) }
     fn save_pending_scheduled_reveal(&self, reveal: &PendingScheduledReveal) -> Result<()> { super::pending_queues::save_pending_scheduled_reveal(self, reveal) }
     fn get_pending_scheduled_reveal(&self, key: &str) -> Result<Option<PendingScheduledReveal>> { super::pending_queues::get_pending_scheduled_reveal(self, key) }
+    fn get_pending_scheduled_reveal_for_chat(&self, chat: &ChatId, key: &str) -> Result<Option<PendingScheduledReveal>> { super::pending_queues::get_pending_scheduled_reveal_for_chat(self, chat, key) }
     fn delete_pending_scheduled_reveal(&self, key: &str) -> Result<bool> { super::pending_queues::delete_pending_scheduled_reveal(self, key) }
+    fn delete_pending_scheduled_reveal_for_chat(&self, chat: Option<&ChatId>, key: &str) -> Result<bool> { super::pending_queues::delete_pending_scheduled_reveal_for_chat(self, chat, key) }
     fn take_pending_scheduled_reveal(&self, key: &str) -> Result<Option<PendingScheduledReveal>> { super::pending_queues::take_pending_scheduled_reveal(self, key) }
     fn get_scheduled_by_reveal(&self, reveal_key_id: &str) -> Result<Option<ScheduledMessageItem>> { super::scheduled::get_scheduled_by_reveal(self, reveal_key_id) }
     fn add_pending_read_receipt(&self, chat: &ChatId, sender: Option<&str>, ids: &[String], at: i64) -> Result<()> { super::pending_queues::add_pending_read_receipt(self, chat, sender, ids, at) }

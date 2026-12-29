@@ -229,13 +229,20 @@ fn table_exists(conn: &Connection, name: &str) -> bool {
 }
 
 fn normalize_sql(sql: &str) -> String {
-    sql.split_whitespace()
+    let normalized = sql
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .replace("IF NOT EXISTS ", "")
         .replace("( ", "(")
         .replace(" )", ")")
-        .replace(" ,", ",")
+        .replace(" ,", ",");
+    if let Some(rest) = normalized.strip_prefix("CREATE TABLE \"")
+        && let Some((name, tail)) = rest.split_once('"')
+    {
+        return format!("CREATE TABLE {name}{tail}");
+    }
+    normalized
 }
 
 #[derive(Debug, PartialEq, Eq)]

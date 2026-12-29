@@ -486,7 +486,7 @@ fn scrub_backup_sensitive_content(partial: &Path, clear_transient: bool) -> Resu
             let has_raw_proto = column_exists(&conn, "messages", "raw_proto")?;
             let has_draft_reply = table_exists(&conn, "drafts")? && column_exists(&conn, "drafts", "reply_json")?;
             let has_deleted = column_exists(&conn, "messages", "deleted")?;
-            if cond.is_some() || (has_deleted && (has_reply || has_draft_reply)) {
+            if cond.is_some() || has_raw_proto || (has_deleted && (has_reply || has_draft_reply)) {
                 let tx = conn.transaction().map_err(map_corrupt_error)?;
                 let mut targets: Vec<(String, String, BackupQuoteStub)> = Vec::new();
                 if has_deleted && (has_reply || has_draft_reply) {
@@ -522,6 +522,9 @@ fn scrub_backup_sensitive_content(partial: &Path, clear_transient: bool) -> Resu
                     refresh_scrubbed_chat_previews(&tx, &affected_chats)?;
                 }
                 redact_replies_to_deleted_targets(&tx, &targets, has_reply, has_draft_reply, has_raw_proto)?;
+                if has_raw_proto {
+                    super::messages::wipe_cutoffs::scrub_all_raw_proto_quotes_in_tx(&tx, false)?;
+                }
                 tx.commit().map_err(map_corrupt_error)?;
             }
         }

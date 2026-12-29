@@ -347,12 +347,39 @@ fn migrate_v48_to_v49_backfills_raw_proto_quotes_and_is_idempotent() {
         store.conn().pragma_update(None, "user_version", 48u32).unwrap();
     }
 
+    {
+        let mut conn = Connection::open(&db).unwrap();
+        let tx = conn.transaction().unwrap();
+        migrate_v48_to_v49(&tx).unwrap();
+        tx.commit().unwrap();
+        conn.pragma_update(None, "user_version", 49u32).unwrap();
+    }
+    {
+        let conn = Connection::open(&db).unwrap();
+        let raw_ok: Vec<u8> = conn
+            .query_row(
+                "SELECT raw_proto FROM messages WHERE chat_id = ?1 AND id = ?2",
+                [&c1.0, "r-ok"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(decode_ext_from_any(&raw_ok).context_info.as_option().unwrap().quoted_message.is_set());
+        let raw_miss_ok: Vec<u8> = conn
+            .query_row(
+                "SELECT raw_proto FROM messages WHERE chat_id = ?1 AND id = ?2",
+                [&c1.0, "r-miss-ok"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(decode_ext_from_any(&raw_miss_ok).context_info.as_option().unwrap().quoted_message.is_set());
+    }
+
     let reopened = SqliteChatStore::open(&db).unwrap();
     let version: u32 = reopened
         .conn()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 49);
+    assert_eq!(version, crate::storage::sqlite::test_support::SCHEMA_VERSION);
     for (cid, mid, body) in [
         (&c1, "r-del", "body-del"),
         (&c2, "r-vo", "body-vo"),

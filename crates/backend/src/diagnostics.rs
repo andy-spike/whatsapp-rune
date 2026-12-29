@@ -37,11 +37,24 @@ fn is_opaque_id(token: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || "-_+/".contains(ch))
 }
 
+fn is_pairing_code(token: &str) -> bool {
+    let token = token.trim_matches(|ch: char| ch.is_ascii_punctuation());
+    let bytes = token.as_bytes();
+    bytes.len() == 9
+        && bytes[4] == b'-'
+        && bytes[..4]
+            .iter()
+            .chain(&bytes[5..])
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
 fn redact_token(token: &str) -> &str {
     if token.contains("://") {
         "<url>"
     } else if token.contains('@') || is_opaque_id(token) {
         "<id>"
+    } else if is_pairing_code(token) {
+        "<code>"
     } else {
         token
     }
@@ -191,3 +204,30 @@ impl Write for RedactedLog {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_ronda13 {
+    use super::redact;
+
+    #[test]
+    fn pairing_codes_are_redacted_without_breaking_ordinary_words() {
+        let cases = [
+            ("pairing code=AB12-CD34 sent", "pairing code=<code> sent"),
+            ("enter (WXYZ-1234) on phone", "enter (<code>) on phone"),
+            ("got code ABCD-EFGH.", "got code <code>"),
+            ("digits 1234-5678 ready", "digits <code> ready"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(redact(input), expected);
+        }
+        for line in [
+            "opened read-only handle",
+            "invalid file-name error",
+            "state=Info-Warn count=2",
+            "edition Rust-2024 ok",
+            "level=warn-1234 active",
+        ] {
+            assert_eq!(redact(line), line);
+        }
+    }
+}

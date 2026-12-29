@@ -214,7 +214,18 @@ fn clear_quoted_message(msg: &mut wa::Message, depth: u32) -> bool {
         acp2_setting_message,
         audio_sticker_message,
         bot_group_participant_message,
+        comment_message,
     );
+    if let Some(payment) = msg.send_payment_message.as_option_mut()
+        && let Some(note) = payment.note_message.as_option_mut()
+    {
+        changed |= clear_quoted_message(note, depth + 1);
+    }
+    if let Some(payment) = msg.request_payment_message.as_option_mut()
+        && let Some(note) = payment.note_message.as_option_mut()
+    {
+        changed |= clear_quoted_message(note, depth + 1);
+    }
     if let Some(proto) = msg.protocol_message.as_option_mut()
         && let Some(inner) = proto.edited_message.as_option_mut()
     {
@@ -234,12 +245,69 @@ pub(in crate::storage::sqlite) fn scrub_quoted_message_from_raw_proto(raw: &[u8]
     }
 }
 
-#[cfg(test)]
-pub(in crate::storage::sqlite) fn strip_quoted_message_from_raw_proto(raw: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn strip_quoted_message_from_raw_proto(raw: &[u8]) -> Option<Vec<u8>> {
     match scrub_quoted_message_from_raw_proto(raw) {
         RawQuoteScrub::Scrubbed(bytes) => Some(bytes),
         RawQuoteScrub::Unchanged | RawQuoteScrub::Undecodable => None,
     }
+}
+
+fn conn_has_table(conn: &rusqlite::Connection, table: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |row| row.get(0),
+    )?)
+}
+
+fn conn_has_column(conn: &rusqlite::Connection, table: &str, column: &str) -> Result<bool> {
+    let sql = format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1)");
+    Ok(conn.query_row(&sql, [column], |row| row.get(0))?)
+}
+
+pub(in crate::storage::sqlite) fn scrub_all_raw_proto_quotes_in_tx(
+    conn: &rusqlite::Connection,
+    skip_pending_outgoing: bool,
+) -> Result<usize> {
+    if !conn_has_table(conn, "messages")? || !conn_has_column(conn, "messages", "raw_proto")? {
+        return Ok(0);
+    }
+    let select_sql = if skip_pending_outgoing && conn_has_column(conn, "messages", "outgoing")? {
+        if conn_has_column(conn, "messages", "receipt")? {
+            "SELECT rowid, raw_proto FROM messages
+             WHERE raw_proto IS NOT NULL
+               AND (outgoing = 0 OR COALESCE(receipt, '') != '\"Pending\"')"
+        } else {
+            "SELECT rowid, raw_proto FROM messages
+             WHERE raw_proto IS NOT NULL AND outgoing = 0"
+        }
+    } else {
+        "SELECT rowid, raw_proto FROM messages WHERE raw_proto IS NOT NULL"
+    };
+    let rows: Vec<(i64, Vec<u8>)> = {
+        let mut stmt = conn.prepare(select_sql)?;
+        let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let mut update = conn.prepare("UPDATE messages SET raw_proto = ?2 WHERE rowid = ?1")?;
+    let mut scrubbed_count = 0usize;
+    for (row_id, raw_proto) in rows {
+        match scrub_quoted_message_from_raw_proto(&raw_proto) {
+            RawQuoteScrub::Unchanged => {}
+            RawQuoteScrub::Scrubbed(bytes) => {
+                update.execute(params![row_id, bytes])?;
+                scrubbed_count += 1;
+            }
+            RawQuoteScrub::Undecodable => {
+                update.execute(params![row_id, Option::<Vec<u8>>::None])?;
+                scrubbed_count += 1;
+            }
+        }
+    }
+    Ok(scrubbed_count)
 }
 
 pub(in crate::storage::sqlite) fn redact_replies_and_drafts_in_tx(

@@ -317,18 +317,14 @@ fn pending_deletes_retry_respect_cache_folder_still_referenced_and_missing() {
         .into_iter()
         .map(|entry| entry.path)
         .collect();
-    assert!(pending.contains(&outside));
+    assert!(!pending.contains(&outside));
     assert!(pending.contains(&shared));
     assert!(!pending.contains(&missing));
     store.test_add_pending_delete(&outside, now);
     assert_eq!(expire_messages(&core), 2);
     assert!(outside.exists());
     assert!(!shared.exists());
-    assert!(store
-        .pending_file_deletes()
-        .unwrap()
-        .iter()
-        .all(|entry| entry.path == outside));
+    assert!(store.pending_file_deletes().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

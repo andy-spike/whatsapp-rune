@@ -344,17 +344,22 @@ pub fn delete_message(
     let chat = core.resolve_merged(&chat);
     let message = core.get_message(&chat, &id);
     let in_flight = lock(&core.sending).contains_key(id.as_str());
-    let queued_offline = message.as_ref().is_some_and(|_| {
-        core.checked(core.store.has_queued_offline_send(&chat, &id)) == Some(true)
+    let queued_state = message.as_ref().and_then(|_| {
+        core.checked(core.store.queued_offline_send_state(&chat, &id))
+            .flatten()
     });
     let unsent = message.as_ref().is_some_and(|m| {
-        (queued_offline && !in_flight)
-            || (m.outgoing
-                && match m.receipt {
-                    ReceiptState::Failed => !for_everyone,
-                    ReceiptState::Pending => !in_flight,
-                    _ => false,
-                })
+        if for_everyone {
+            queued_state == Some(false) && !in_flight
+        } else {
+            (queued_state.is_some() && !in_flight)
+                || (m.outgoing
+                    && match m.receipt {
+                        ReceiptState::Failed => true,
+                        ReceiptState::Pending => !in_flight,
+                        _ => false,
+                    })
+        }
     });
     let delete_for_me_kind = message
         .as_ref()
@@ -404,6 +409,7 @@ pub(crate) fn apply_revoke_result(
         ) {
             ActionAckState::Nacked(code) => (Some((chat, code)), None, false),
             ack_state @ (ActionAckState::Pending | ActionAckState::Acked) => {
+                let _ = core.checked(core.store.delete_offline_send_for_message(&chat, id));
                 let updated = (core.checked(core.store.mark_deleted(&chat, id)) == Some(true))
                     .then_some(chat.clone());
                 let scrubbed = matches!(ack_state, ActionAckState::Acked)

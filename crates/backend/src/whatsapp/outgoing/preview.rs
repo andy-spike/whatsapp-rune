@@ -35,13 +35,40 @@ pub(crate) fn is_public_ip(ip: IpAddr) -> bool {
                 return is_public_ip(IpAddr::V4(v4));
             }
             let segments = v6.segments();
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || v6.is_unique_local()
-                || v6.is_unicast_link_local()
-                || segments[..6] == [0; 6]
-                || (segments[0] == 0x2001 && segments[1] == 0x0db8))
+            let is_global_unicast = (segments[0] & 0xe000) == 0x2000;
+            let is_nat64_well_known = segments[0] == 0x0064
+                && segments[1] == 0xff9b
+                && segments[2..6] == [0; 4];
+            let is_nat64_local =
+                segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 0x0001;
+            let is_ipv4_translated =
+                segments[..4] == [0; 4] && segments[4] == 0xffff && segments[5] == 0;
+            let is_6to4 = segments[0] == 0x2002;
+            let is_teredo = segments[0] == 0x2001 && segments[1] == 0x0000;
+            let is_benchmarking =
+                segments[0] == 0x2001 && segments[1] == 0x0002 && segments[2] == 0;
+            let is_doc = segments[0] == 0x2001 && segments[1] == 0x0db8;
+            let is_orchid = segments[0] == 0x2001
+                && ((segments[1] & 0xfff0) == 0x0010 || (segments[1] & 0xfff0) == 0x0020);
+            let is_site_local = (segments[0] & 0xffc0) == 0xfec0;
+            let is_discard = segments[0] == 0x0100 && segments[1..4] == [0; 3];
+            is_global_unicast
+                && !(v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || v6.is_unique_local()
+                    || v6.is_unicast_link_local()
+                    || segments[..6] == [0; 6]
+                    || is_nat64_well_known
+                    || is_nat64_local
+                    || is_ipv4_translated
+                    || is_6to4
+                    || is_teredo
+                    || is_benchmarking
+                    || is_doc
+                    || is_orchid
+                    || is_site_local
+                    || is_discard)
         }
     }
 }
@@ -375,4 +402,33 @@ pub fn parse_open_graph(html: &str) -> (Option<String>, Option<String>) {
         clean_preview_text(&html[open_end + 1..close])
     });
     (title, og_description)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn m9_is_public_ip_blocks_ipv6_transition_and_special_use_prefixes() {
+        for blocked in [
+            "64:ff9b::10.0.0.1",
+            "64:ff9b:1::1",
+            "::ffff:0:10.0.0.1",
+            "2002:7f00:1::1",
+            "2001:0:4136:e378::1",
+            "fec0::1",
+            "100::1",
+            "2001:2::1",
+            "2001:db8::1",
+            "2001:10::1",
+            "2001:20::1",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(!is_public_ip(ip), "expected blocked IPv6: {blocked}");
+        }
+        for allowed in ["2606:4700:4700::1111", "2001:4860:4860::8888"] {
+            let ip: IpAddr = allowed.parse().unwrap();
+            assert!(is_public_ip(ip), "expected public IPv6: {allowed}");
+        }
+    }
 }

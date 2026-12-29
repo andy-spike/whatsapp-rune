@@ -92,7 +92,7 @@ fn apply_delivery_effects(
                     {
                         let kind = crate::storage::OfflineActionKind::SendMessage {
                             message_id: id.clone(),
-                            handed_to_socket: false,
+                            handed_to_socket: true,
                         };
                         let _ = core.checked(core.store.enqueue_offline_action(chat, &kind, now()));
                     }

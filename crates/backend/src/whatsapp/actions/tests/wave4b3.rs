@@ -309,7 +309,7 @@ async fn clear_chat_removes_queued_offline_sends_only_for_that_chat() {
 }
 
 #[test]
-fn record_sent_creation_uses_zero_ephemeral_and_effective_now() {
+fn record_sent_creation_inherits_chat_ephemeral_and_effective_now() {
     let (_dir, core, store, _app) = sqlite_rig();
     let chat = ChatId::new(ANA);
     let mut summary = core.blank_chat(&chat);
@@ -330,7 +330,7 @@ fn record_sent_creation_uses_zero_ephemeral_and_effective_now() {
     };
     actions::record_sent_creation(&core, &chat, id.clone(), kind, &raw, &[7u8; 32], &creator);
     let stored = store.get_message(&chat, &id).unwrap().unwrap();
-    assert_eq!(stored.ephemeral_expiration, 0);
+    assert_eq!(stored.ephemeral_expiration, 604_800);
     assert_eq!(stored.ephemeral_start, 0);
     assert!((stored.timestamp - server_now).abs() <= 5);
 }
@@ -679,4 +679,100 @@ async fn outgoing_view_once_image_skips_local_and_embedded_thumbnail() {
             .jpeg_thumbnail
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn m1_delete_for_everyone_respects_handed_to_socket() {
+    let (_dir, core, store, app) = sqlite_rig();
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+
+    let handed = outgoing::text(&core, &chat, "in flight".into(), None, Vec::new()).unwrap();
+    let handed_id = handed.id.clone();
+    outgoing::deliver_with(core.clone(), handed, |_, _, _, _| async { Ok(()) }).await;
+    assert_eq!(
+        store.queued_offline_send_state(&chat, &handed_id).unwrap(),
+        Some(true)
+    );
+    lock(&core.sending).remove(handed_id.as_str());
+    actions::delete_message(core.clone(), None, chat.clone(), handed_id.clone(), true).await;
+    assert!(store.get_message(&chat, &handed_id).unwrap().is_some());
+    assert_eq!(
+        store.queued_offline_send_state(&chat, &handed_id).unwrap(),
+        Some(true)
+    );
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("offline")
+    )));
+
+    let unhanded = outgoing::text(&core, &chat, "queued".into(), None, Vec::new()).unwrap();
+    let unhanded_id = unhanded.id.clone();
+    outgoing::deliver_with(core.clone(), unhanded, |_, _, _, _| async {
+        Err("connection reset".to_owned())
+    })
+    .await;
+    assert_eq!(
+        store
+            .queued_offline_send_state(&chat, &unhanded_id)
+            .unwrap(),
+        Some(false)
+    );
+    actions::delete_message(core.clone(), None, chat.clone(), unhanded_id.clone(), true).await;
+    assert!(store.get_message(&chat, &unhanded_id).unwrap().is_none());
+    assert_eq!(
+        store
+            .queued_offline_send_state(&chat, &unhanded_id)
+            .unwrap(),
+        None
+    );
+
+    let revoked = outgoing::text(&core, &chat, "revoked".into(), None, Vec::new()).unwrap();
+    let revoked_id = revoked.id.clone();
+    outgoing::deliver_with(core.clone(), revoked, |_, _, _, _| async { Ok(()) }).await;
+    let item = store.get_message(&chat, &revoked_id).unwrap().unwrap();
+    actions::apply_revoke_result(&core, &chat, &revoked_id, "REV-M1".into(), item);
+    assert_eq!(
+        store.queued_offline_send_state(&chat, &revoked_id).unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn m5_offline_flush_preserves_message_ephemeral_when_chat_timer_cleared() {
+    let (_dir, core, store, _app) = sqlite_rig();
+    let chat = ChatId::new(ANA);
+    let mut summary = core.blank_chat(&chat);
+    summary.ephemeral_expiration = 86_400;
+    store.upsert_chat(&summary).unwrap();
+    let send = outgoing::text(&core, &chat, "disappearing".into(), None, Vec::new()).unwrap();
+    lock(&core.sending).remove(send.id.as_str());
+    store
+        .enqueue_offline_action(
+            &chat,
+            &OfflineActionKind::SendMessage {
+                message_id: send.id.clone(),
+                handed_to_socket: false,
+            },
+            1,
+        )
+        .unwrap();
+    summary.ephemeral_expiration = 0;
+    store.upsert_chat(&summary).unwrap();
+
+    let seen_ephemeral = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = seen_ephemeral.clone();
+    actions::flush_offline_queue_with(core, || true, move |_, _, payload, _| {
+        let captured = captured.clone();
+        async move {
+            if let Some((_, ephemeral)) = payload {
+                lock(&captured).push(ephemeral);
+            }
+            actions::OfflineExecResult::Succeeded
+        }
+    })
+    .await;
+    assert_eq!(*lock(&seen_ephemeral), vec![86_400]);
 }

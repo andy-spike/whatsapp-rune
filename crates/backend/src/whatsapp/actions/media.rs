@@ -524,15 +524,18 @@ pub async fn download(
             );
             return Err(());
         }
-        let siblings = core
-            .checked(
+        let siblings = if message.view_once {
+            Vec::new()
+        } else {
+            core.checked(
                 core.store
                     .find_media_by_sha256(&expected_sha256, &chat, &id, 8),
             )
-            .unwrap_or_default();
+            .unwrap_or_default()
+        };
         if !path.is_file() {
-            let reused =
-                reuse_local_media(&core, &message, &expected_sha256, &siblings, &path).await;
+            let reused = !message.view_once
+                && reuse_local_media(&core, &message, &expected_sha256, &siblings, &path).await;
             if reused {
                 let (next, _) = step_download(phase.clone(), DownloadEvent::PrimarySucceeded);
                 phase = next;
@@ -554,25 +557,29 @@ pub async fn download(
                         let current_direct_path = downloadable(&raw)
                             .and_then(|source| source.direct_path())
                             .map(str::to_owned);
-                        let sibling_ok = match client.as_ref() {
-                            Some(client) => {
-                                try_sibling_downloads(
-                                    &core,
-                                    client,
-                                    &chat,
-                                    &id,
-                                    &message,
-                                    &expected_sha256,
-                                    current_direct_path.as_deref(),
-                                    &siblings,
-                                    &path,
-                                    media,
-                                    cap,
-                                    timeout,
-                                )
-                                .await
+                        let sibling_ok = if message.view_once {
+                            false
+                        } else {
+                            match client.as_ref() {
+                                Some(client) => {
+                                    try_sibling_downloads(
+                                        &core,
+                                        client,
+                                        &chat,
+                                        &id,
+                                        &message,
+                                        &expected_sha256,
+                                        current_direct_path.as_deref(),
+                                        &siblings,
+                                        &path,
+                                        media,
+                                        cap,
+                                        timeout,
+                                    )
+                                    .await
+                                }
+                                None => false,
                             }
-                            None => false,
                         };
                         if sibling_ok {
                             let (next, _) =

@@ -169,6 +169,7 @@ pub fn retry_pending_file_deletes(core: &Core) -> usize {
             Err(_) => continue,
         };
         if !canonical.starts_with(&cache_root) {
+            let _ = core.checked(core.store.remove_pending_file_delete(&path));
             continue;
         }
         let referenced_original = core
@@ -539,5 +540,61 @@ mod tests {
         assert_eq!(expire_messages(&core), 1);
         assert_eq!(store.test_message_rows(&chat, &MessageId::new("TRULY-EXP")), 0);
         assert_eq!(store.test_message_rows(&chat, &MessageId::new("ONLY-LOCAL-EXP")), 1);
+    }
+
+    #[test]
+    fn retry_pending_file_deletes_removes_out_of_cache_row_without_deleting_file() {
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let (_app, worker) = bridge::channel(None);
+        let dir = crate::media::test_dir::TestDir::new();
+        let cache_dir = dir.path().join("cache");
+        let core = Core::new(store.clone(), worker.sink(), cache_dir);
+        std::fs::create_dir_all(&core.media_dir).unwrap();
+        let external = dir.path().join("user-file.jpg");
+        std::fs::write(&external, b"keep-me").unwrap();
+        let chat = ChatId::new("15550005555@s.whatsapp.net");
+        store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+        let ts = now();
+        store
+            .upsert_message(&MessageItem {
+                id: MessageId::new("EXT-DEL"),
+                chat_id: chat.clone(),
+                sender_id: UserId::new("15550005555@s.whatsapp.net"),
+                sender_name: "Eve".into(),
+                outgoing: false,
+                timestamp: ts,
+                seq: 0,
+                kind: MessageKind::Image {
+                    media: crate::domain::MediaMeta {
+                        mime_type: "image/jpeg".into(),
+                        local_path: Some(external.clone()),
+                        status: crate::domain::MediaStatus::Ready,
+                        ..crate::domain::MediaMeta::default()
+                    },
+                    caption: None,
+                },
+                reply_to: None,
+                reactions: Vec::new(),
+                receipt: ReceiptState::Delivered,
+                edited: false,
+                deleted: false,
+                starred: false,
+                forwarded: false,
+                mentions: Vec::new(),
+                view_once: false,
+                view_once_opened: false,
+                kept: false,
+                ephemeral_expiration: 0,
+                ephemeral_start: 0,
+                link_preview: None,
+                label_ids: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(store.clear_messages_before(&chat, ts + 1, true).unwrap(), 1);
+        assert_eq!(store.pending_file_deletes().unwrap().len(), 1);
+
+        assert_eq!(retry_pending_file_deletes(&core), 0);
+        assert!(external.exists());
+        assert!(store.pending_file_deletes().unwrap().is_empty());
     }
 }

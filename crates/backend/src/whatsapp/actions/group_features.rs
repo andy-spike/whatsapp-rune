@@ -522,7 +522,7 @@ pub fn reported_messages_from_wire(
                 })
                 .collect();
             ReportedGroupMessageEntry {
-                preview: message.as_ref().map(|message| message.kind.preview()),
+                preview: message.as_ref().map(|message| message.preview()),
                 timestamp: message.map(|message| message.timestamp),
                 message_id: report.message_id.clone(),
                 reporters,

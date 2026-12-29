@@ -409,9 +409,14 @@ where
                     );
                     continue;
                 };
-                let ephemeral = core
+                let chat_ephemeral = core
                     .get_chat(&chat)
                     .map_or(0, |summary| summary.ephemeral_expiration);
+                let ephemeral = if message.ephemeral_expiration > 0 {
+                    message.ephemeral_expiration
+                } else {
+                    chat_ephemeral
+                };
                 Some((proto, ephemeral))
             }
             _ => None,

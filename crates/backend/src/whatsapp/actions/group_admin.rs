@@ -375,17 +375,19 @@ pub async fn handle_group_join_request(
 }
 
 pub async fn resolve_group_lids(core: Arc<Core>, client: Arc<Client>, chat: ChatId) -> bool {
-    let Some(mut group) = core.get_group(&chat) else {
-        return false;
+    let unresolved: Vec<_> = {
+        let Some(group) = core.get_group(&chat) else {
+            return false;
+        };
+        group
+            .participants
+            .iter()
+            .map(|p| &p.id)
+            .chain(group.owner.iter())
+            .filter_map(|id| jid::parse(id.as_str()))
+            .filter(|jid| jid.is_lid() && !core.knows_lid(&jid.to_non_ad_string()))
+            .collect()
     };
-    let unresolved: Vec<_> = group
-        .participants
-        .iter()
-        .map(|p| &p.id)
-        .chain(group.owner.iter())
-        .filter_map(|id| jid::parse(id.as_str()))
-        .filter(|jid| jid.is_lid() && !core.knows_lid(&jid.to_non_ad_string()))
-        .collect();
     let mut learned = false;
     for jid in &unresolved {
         crate::whatsapp::worker::learn_lid(&core, &client, jid).await;
@@ -394,24 +396,43 @@ pub async fn resolve_group_lids(core: Arc<Core>, client: Arc<Client>, chat: Chat
     if !learned {
         return false;
     }
-    let own = core.own();
-    for p in &mut group.participants {
-        let id = core.canonical_str(p.id.as_str());
-        if id != p.id.as_str() {
-            p.name = Some(if own.is(&id) {
-                "You".to_owned()
-            } else {
-                core.name_of(&id)
-            });
-            p.id = UserId::new(id);
+    let needs_update = core.get_group(&chat).is_some_and(|group| {
+        group
+            .participants
+            .iter()
+            .any(|p| core.canonical_str(p.id.as_str()) != p.id.as_str())
+            || group
+                .owner
+                .as_ref()
+                .is_some_and(|owner| core.canonical_str(owner.as_str()) != owner.as_str())
+    });
+    if !needs_update {
+        return false;
+    }
+    let mut changed = false;
+    super::groups::update_group_cache(&core, &chat, |group| {
+        let own = core.own();
+        for p in &mut group.participants {
+            let id = core.canonical_str(p.id.as_str());
+            if id != p.id.as_str() {
+                p.name = Some(if own.is(&id) {
+                    "You".to_owned()
+                } else {
+                    core.name_of(&id)
+                });
+                p.id = UserId::new(id);
+                changed = true;
+            }
         }
-    }
-    if let Some(owner) = &mut group.owner {
-        *owner = UserId::new(core.canonical_str(owner.as_str()));
-    }
-    core.checked(core.store.upsert_group(&group));
-    core.emit(BackendEvent::GroupInfoLoaded(group));
-    true
+        if let Some(owner) = &mut group.owner {
+            let id = core.canonical_str(owner.as_str());
+            if id != owner.as_str() {
+                *owner = UserId::new(id);
+                changed = true;
+            }
+        }
+    });
+    changed
 }
 
 pub async fn sync_groups(core: Arc<Core>, client: Arc<Client>) {

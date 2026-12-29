@@ -2,16 +2,17 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::domain::{
-    AppSettings, CallRecord, ChatDraft, ChatFilter, ChatId, ChatLabel, ChatPin, ChatNotify,
-    ChatSummary, ChatTheme, ChatThemeEntry, ContactInfo, DraftEntry, GroupInfo, MediaStatus,
-    MessageCursor, MessageId, MessageItem, MessageKind, MessageReceiptEntry, QuickReply,
-    Reaction, ReceiptState, ScheduledMessageItem, ScheduledState, SearchHit, SearchMediaFilter,
-    StatusItem, StatusViewerEntry, UserId,
+    AppSettings, CallRecord, ChatDraft, ChatFilter, ChatId, ChatLabel, ChatNotify, ChatPin,
+    ChatSummary, ChatTheme, ChatThemeEntry, ContactInfo, DatabaseBackupInfo, DatabaseBackupKind,
+    DraftEntry, GroupInfo, MediaStatus, MessageCursor, MessageId, MessageItem, MessageKind,
+    MessageReceiptEntry, QuickReply, Reaction, ReceiptState, ScheduledMessageItem, ScheduledState,
+    SearchHit, SearchMediaFilter, StatusItem, StatusViewerEntry, UserId,
 };
 use crate::storage::{
-    ChatStore, ExpiredMessage, HistoryExistingUpdate, MediaShaSibling, PendingDeleteFile,
-    PendingFileDelete, PendingMutation, Result, StagedHistoryChunk, StagedHistoryKey,
-    StagedHistoryMeta, StagedHistoryNotification,
+    AccountOwner, ChatStore, ExpiredMessage, HistoryExistingUpdate, IncomingScheduledEnvelope,
+    MediaShaSibling, OfflineActionKind, OfflineQueueItem, PendingDeleteFile, PendingFileDelete,
+    PendingMutation, PendingReadReceiptRow, PendingScheduledReveal, Result, StagedHistoryChunk,
+    StagedHistoryKey, StagedHistoryMeta, StagedHistoryNotification, StoredChatFlags,
 };
 
 use super::SqliteChatStore;
@@ -73,6 +74,101 @@ impl ChatStore for SqliteChatStore {
     }
     fn replace_favorite_chats(&self, chats: &[ChatId]) -> Result<()> {
         super::labels::replace_favorite_chats(self, chats)
+    }
+    fn list_favorite_chat_ids(&self) -> Result<Vec<ChatId>> {
+        super::labels::list_favorite_chat_ids(self)
+    }
+    fn save_deferred_chat_flags(&self, chat: &ChatId, flags: &StoredChatFlags) -> Result<()> {
+        super::deferred_flags::save_deferred_chat_flags(self, chat, flags)
+    }
+    fn take_deferred_chat_flags(&self, chat: &ChatId) -> Result<Option<StoredChatFlags>> {
+        super::deferred_flags::take_deferred_chat_flags(self, chat)
+    }
+    fn delete_deferred_chat_flags(&self, chat: &ChatId) -> Result<()> {
+        super::deferred_flags::delete_deferred_chat_flags(self, chat)
+    }
+    fn get_deferred_chat_flags(&self, chat: &ChatId) -> Result<Option<StoredChatFlags>> {
+        super::deferred_flags::get_deferred_chat_flags(self, chat)
+    }
+    fn upsert_chat_clearing_deferred(&self, chat: &ChatSummary) -> Result<()> {
+        super::deferred_flags::upsert_chat_clearing_deferred(self, chat)
+    }
+    fn set_marked_unread(&self, chat: &ChatId, marked: bool) -> Result<bool> {
+        super::chats::set_marked_unread(self, chat, marked)
+    }
+    fn is_marked_unread(&self, chat: &ChatId) -> Result<bool> {
+        super::chats::is_marked_unread(self, chat)
+    }
+    fn remap_user_in_group_messages(&self, from_lid: &UserId, into_pn: &UserId) -> Result<()> {
+        super::chat_merge_aux::remap_user_in_group_messages(self, from_lid, into_pn)
+    }
+    fn get_app_state_needs_resync(&self) -> Result<bool> {
+        super::pending_queues::get_app_state_needs_resync(self)
+    }
+    fn set_app_state_needs_resync(&self, needs: bool) -> Result<()> {
+        super::pending_queues::set_app_state_needs_resync(self, needs)
+    }
+    fn set_contact_disappearing_default(&self, user: &UserId, duration: u32, ts: i64) -> Result<bool> {
+        super::pending_queues::set_contact_disappearing_default(self, user, duration, ts)
+    }
+    fn get_contact_disappearing_default(&self, user: &UserId) -> Result<Option<(u32, i64)>> {
+        super::pending_queues::get_contact_disappearing_default(self, user)
+    }
+    fn save_incoming_scheduled_envelope(&self, env: &IncomingScheduledEnvelope) -> Result<()> {
+        super::pending_queues::save_incoming_scheduled_envelope(self, env)
+    }
+    fn take_incoming_scheduled_envelope(&self, key: &str) -> Result<Option<IncomingScheduledEnvelope>> {
+        super::pending_queues::take_incoming_scheduled_envelope(self, key)
+    }
+    fn save_pending_scheduled_reveal(&self, reveal: &PendingScheduledReveal) -> Result<()> {
+        super::pending_queues::save_pending_scheduled_reveal(self, reveal)
+    }
+    fn take_pending_scheduled_reveal(&self, key: &str) -> Result<Option<PendingScheduledReveal>> {
+        super::pending_queues::take_pending_scheduled_reveal(self, key)
+    }
+    fn get_scheduled_by_reveal(&self, reveal_key_id: &str) -> Result<Option<ScheduledMessageItem>> {
+        super::scheduled::get_scheduled_by_reveal(self, reveal_key_id)
+    }
+    fn add_pending_read_receipt(&self, chat: &ChatId, sender: Option<&str>, ids: &[String], at: i64) -> Result<()> {
+        super::pending_queues::add_pending_read_receipt(self, chat, sender, ids, at)
+    }
+    fn list_pending_read_receipts(&self) -> Result<Vec<PendingReadReceiptRow>> {
+        super::pending_queues::list_pending_read_receipts(self)
+    }
+    fn delete_pending_read_receipt(&self, id: i64) -> Result<()> {
+        super::pending_queues::delete_pending_read_receipt(self, id)
+    }
+    fn delete_pending_read_receipts_for_chat(&self, chat: &ChatId) -> Result<()> {
+        super::pending_queues::delete_pending_read_receipts_for_chat(self, chat)
+    }
+    fn add_pending_unread_mark(&self, chat: &ChatId, created_at: i64) -> Result<()> {
+        super::pending_queues::add_pending_unread_mark(self, chat, created_at)
+    }
+    fn list_pending_unread_marks(&self) -> Result<Vec<ChatId>> {
+        super::pending_queues::list_pending_unread_marks(self)
+    }
+    fn delete_pending_unread_mark(&self, chat: &ChatId) -> Result<()> { super::pending_queues::delete_pending_unread_mark(self, chat) }
+    fn enqueue_offline_action(&self, chat: &ChatId, kind: &OfflineActionKind, created_at: i64) -> Result<i64> { super::pending_queues::enqueue_offline_action(self, chat, kind, created_at) }
+    fn list_offline_actions(&self) -> Result<Vec<OfflineQueueItem>> { super::pending_queues::list_offline_actions(self) }
+    fn delete_offline_action(&self, id: i64) -> Result<bool> { super::pending_queues::delete_offline_action(self, id) }
+    fn record_offline_action_attempt(&self, id: i64, error: &str) -> Result<u32> { super::pending_queues::record_offline_action_attempt(self, id, error) }
+    fn delete_offline_send_for_message(&self, chat: &ChatId, message_id: &MessageId) -> Result<usize> { super::pending_queues::delete_offline_send_for_message(self, chat, message_id) }
+    fn has_queued_offline_send(&self, chat: &ChatId, message_id: &MessageId) -> Result<bool> { super::pending_queues::has_queued_offline_send(self, chat, message_id) }
+    fn check_integrity(&self) -> Result<()> { super::store::check_integrity(self) }
+    fn create_backup(&self, kind: DatabaseBackupKind, now: i64) -> Result<Option<DatabaseBackupInfo>> { super::store::create_backup(self, kind, now) }
+    fn create_routine_backup_if_due(&self, now: i64) -> Result<Option<DatabaseBackupInfo>> { super::store::create_routine_backup_if_due(self, now) }
+    fn list_backups(&self) -> Result<Vec<DatabaseBackupInfo>> { super::store::list_backups(self) }
+    fn upsert_community_comment(&self, comment: &crate::domain::CommentItem) -> Result<bool> {
+        super::community_comments::upsert_community_comment(self, comment)
+    }
+    fn list_community_comments(&self, chat: &ChatId, parent: &MessageId) -> Result<Vec<crate::domain::CommentItem>> {
+        super::community_comments::list_community_comments(self, chat, parent)
+    }
+    fn count_community_comments(&self, chat: &ChatId) -> Result<Vec<(MessageId, usize)>> {
+        super::community_comments::count_community_comments(self, chat)
+    }
+    fn delete_community_comments_for_chat(&self, chat: &ChatId) -> Result<usize> {
+        super::community_comments::delete_community_comments_for_chat(self, chat)
     }
     fn set_chat_locked(&self, chat: &ChatId, locked: bool) -> Result<bool> {
         super::labels::set_chat_locked(self, chat, locked)
@@ -252,6 +348,12 @@ impl ChatStore for SqliteChatStore {
     fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool> {
         super::messages::update_body(self, chat, id, body)
     }
+    fn update_body_at(&self, chat: &ChatId, id: &MessageId, body: &str, at: i64) -> Result<bool> {
+        super::messages::update_body_at(self, chat, id, body, at)
+    }
+    fn get_message_edited_at(&self, chat: &ChatId, id: &MessageId) -> Result<Option<i64>> {
+        super::messages::get_message_edited_at(self, chat, id)
+    }
     fn update_message_kind(
         &self,
         chat: &ChatId,
@@ -312,8 +414,14 @@ impl ChatStore for SqliteChatStore {
     fn prune_pending_mutations_before(&self, cutoff_ts: i64) -> Result<usize> {
         super::mutations::prune_pending_mutations_before(self, cutoff_ts)
     }
+    fn list_pending_mutation_targets_for_existing_messages(&self) -> Result<Vec<(ChatId, MessageId)>> {
+        super::mutations::list_pending_mutation_targets_for_existing_messages(self)
+    }
     fn set_reaction(&self, chat: &ChatId, id: &MessageId, reaction: &Reaction) -> Result<bool> {
         super::message_state::set_reaction(self, chat, id, reaction)
+    }
+    fn set_reaction_at(&self, chat: &ChatId, id: &MessageId, r: &Reaction, ts: i64) -> Result<bool> {
+        super::message_state::set_reaction_at(self, chat, id, r, ts)
     }
     fn set_starred(&self, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool> {
         super::message_state::set_starred(self, chat, id, starred)
@@ -539,6 +647,9 @@ impl ChatStore for SqliteChatStore {
     fn clear_media_path(&self, path: &Path) -> Result<usize> {
         super::media::clear_media_path(self, path)
     }
+    fn clear_media_path_returning(&self, path: &Path) -> Result<Vec<(ChatId, MessageId)>> {
+        super::media::clear_media_path_returning(self, path)
+    }
     fn irreplaceable_media_paths(&self) -> Result<Vec<PathBuf>> {
         super::media::irreplaceable_media_paths(self)
     }
@@ -588,6 +699,12 @@ impl ChatStore for SqliteChatStore {
     }
     fn save_settings(&self, settings: &AppSettings) -> Result<()> {
         super::settings::save_settings(self, settings)
+    }
+    fn get_account_owner(&self) -> Result<Option<AccountOwner>> {
+        super::store::get_account_owner(self)
+    }
+    fn set_account_owner(&self, owner: &AccountOwner) -> Result<()> {
+        super::store::set_account_owner(self, owner)
     }
     fn upsert_call_log(&self, record: &CallRecord) -> Result<()> {
         super::calls::upsert_call_log(self, record)
@@ -645,6 +762,10 @@ impl ChatStore for SqliteChatStore {
         created_before: i64,
     ) -> Result<Vec<StagedHistoryNotification>> {
         super::history_staging::list_pending_staged_history_notifications(self, created_before)
+    }
+    fn set_clock_offset_secs(&self, offset: i64) {
+        self.clock_offset_secs
+            .store(offset, std::sync::atomic::Ordering::SeqCst);
     }
     fn clear_account_data(&self) -> Result<()> {
         super::store::clear_account_data(self)

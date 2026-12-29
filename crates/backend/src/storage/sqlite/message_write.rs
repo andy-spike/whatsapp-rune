@@ -49,15 +49,17 @@ pub(super) fn merge_with_existing(
     if let Some((old_receipt, old_path, old_status, old_seq)) = stored {
         existing_seq = Some(old_seq);
         receipt = serde_json::from_str::<ReceiptState>(&old_receipt)?.advance(receipt);
-        let old_was_deleted = old_status
+        let old_parsed = old_status
             .as_deref()
-            .and_then(|status| serde_json::from_str::<MediaStatus>(status).ok())
-            .is_some_and(MediaStatus::is_deleted);
-        if media.local_path.is_none()
-            && media.status == Some(MediaStatus::NotDownloaded)
-            && old_status.is_some()
-            && (old_path.is_some() || old_was_deleted)
-        {
+            .and_then(|status| serde_json::from_str::<MediaStatus>(status).ok());
+        let old_was_downloading = matches!(old_parsed, Some(MediaStatus::Downloading(_)));
+        let old_was_deleted = old_parsed.is_some_and(MediaStatus::is_deleted);
+        let preserve_old_status = media.status.is_none()
+            || (media.local_path.is_none()
+                && media.status == Some(MediaStatus::NotDownloaded)
+                && old_status.is_some()
+                && (old_path.is_some() || old_was_deleted || old_was_downloading));
+        if preserve_old_status && old_status.is_some() {
             status_json = old_status;
         }
     }
@@ -88,9 +90,9 @@ const MERGE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
      ON CONFLICT (chat_id, id) DO UPDATE SET
          timestamp = CASE
-             WHEN messages.outgoing = 1 AND messages.kind_json != '\"Unavailable\"' THEN excluded.timestamp
              WHEN messages.timestamp <= 0 THEN excluded.timestamp
              WHEN excluded.timestamp <= 0 THEN messages.timestamp
+             WHEN messages.outgoing = 1 AND messages.kind_json != '\"Unavailable\"' THEN excluded.timestamp
              WHEN excluded.timestamp < messages.timestamp THEN excluded.timestamp
              ELSE messages.timestamp END,
          sender_id = excluded.sender_id,
@@ -108,7 +110,7 @@ const MERGE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, sender
          starred = MAX(messages.starred, excluded.starred),
          media_local_path = COALESCE(excluded.media_local_path, media_local_path),
          media_thumbnail_path = COALESCE(excluded.media_thumbnail_path, media_thumbnail_path),
-         media_status_json = excluded.media_status_json,
+         media_status_json = COALESCE(excluded.media_status_json, messages.media_status_json),
          forwarded = MAX(forwarded, excluded.forwarded),
          mentions_json = COALESCE(excluded.mentions_json, messages.mentions_json),
          view_once = MAX(messages.view_once, excluded.view_once),
@@ -139,7 +141,7 @@ const REPLACE_UPSERT: &str = "INSERT INTO messages (chat_id, id, timestamp, send
          starred = excluded.starred,
          media_local_path = COALESCE(excluded.media_local_path, media_local_path),
          media_thumbnail_path = COALESCE(excluded.media_thumbnail_path, media_thumbnail_path),
-         media_status_json = excluded.media_status_json,
+         media_status_json = COALESCE(excluded.media_status_json, messages.media_status_json),
          forwarded = MAX(forwarded, excluded.forwarded),
          mentions_json = excluded.mentions_json,
          view_once = excluded.view_once,
@@ -251,11 +253,28 @@ pub(super) fn write_reaction(
     id: &MessageId,
     reaction: &Reaction,
 ) -> Result<()> {
+    write_reaction_at(conn, chat, id, reaction, 0)
+}
+
+pub(super) fn write_reaction_at(
+    conn: &Connection,
+    chat: &ChatId,
+    id: &MessageId,
+    reaction: &Reaction,
+    timestamp: i64,
+) -> Result<()> {
     conn.prepare_cached(
-        "INSERT INTO message_reactions (chat_id, message_id, sender_id, emoji, sender_name)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO message_reactions
+             (chat_id, message_id, sender_id, emoji, sender_name, timestamp)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (chat_id, message_id, sender_id)
-         DO UPDATE SET emoji = excluded.emoji, sender_name = excluded.sender_name",
+         DO UPDATE SET
+             emoji = excluded.emoji,
+             sender_name = excluded.sender_name,
+             timestamp = CASE
+                 WHEN excluded.timestamp > 0 THEN excluded.timestamp
+                 ELSE message_reactions.timestamp
+             END",
     )?
     .execute(params![
         chat.0,
@@ -263,6 +282,7 @@ pub(super) fn write_reaction(
         reaction.sender_id.0,
         reaction.emoji,
         reaction.sender_name,
+        timestamp,
     ])?;
     Ok(())
 }
@@ -312,6 +332,7 @@ pub(super) fn apply_body_edit(kind: &mut MessageKind, body: &str) -> bool {
         | MessageKind::GroupInvite { .. }
         | MessageKind::System(_)
         | MessageKind::Unavailable
+        | MessageKind::Unsupported
         | MessageKind::Call { .. }
         | MessageKind::Interactive { .. }
         | MessageKind::Product(_)

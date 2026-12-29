@@ -317,54 +317,71 @@ pub fn record_receipts(
 }
 
 pub fn read_elsewhere(core: &Core, chat: &ChatId, ids: &[MessageId], at: i64) {
-    let self_author = Author {
-        id: core.own().id(),
-        from_me: true,
-    };
-    let mut max_matched_ts = 0i64;
-    for id in ids {
-        match core.get_message(chat, id) {
-            Some(message) => {
-                max_matched_ts = max_matched_ts.max(message.timestamp);
-                core.checked(core.store.update_receipt(chat, id, ReceiptState::Read));
-            }
-            None => {
-                stage_pending_mutation(
-                    core,
-                    chat,
-                    id,
-                    &self_author,
-                    at,
-                    PendingMutationKind::ReadSelf,
-                );
+    let updated = {
+        let _guard = super::core::lock(&core.writes);
+        let self_author = Author {
+            id: core.own().id(),
+            from_me: true,
+        };
+        let mut max_matched_ts = 0i64;
+        for id in ids {
+            match core.get_message(chat, id) {
+                Some(message) => {
+                    max_matched_ts = max_matched_ts.max(message.timestamp);
+                    core.checked(core.store.update_receipt(chat, id, ReceiptState::Read));
+                }
+                None => {
+                    stage_pending_mutation(
+                        core,
+                        chat,
+                        id,
+                        &self_author,
+                        at,
+                        PendingMutationKind::ReadSelf,
+                    );
+                }
             }
         }
-    }
-    if max_matched_ts > 0 {
-        core.record_read_inclusive(chat, max_matched_ts);
-    }
-    if at > 0 {
-        core.record_read_strict_before(chat, at);
-    }
-    let Some(summary) = core.get_chat(chat) else {
-        return;
+        if max_matched_ts > 0 {
+            core.record_read_inclusive(chat, max_matched_ts);
+        }
+        if at > 0 {
+            core.record_read_strict_before(chat, at);
+        }
+        let Some(mut summary) = core.get_chat(chat) else {
+            return;
+        };
+        let next = if max_matched_ts > 0 {
+            if max_matched_ts < summary.last_message_ts {
+                core.checked(core.store.mark_incoming_read_up_to(chat, max_matched_ts));
+                core.checked(core.store.count_unread_incoming_after(chat, max_matched_ts))
+                    .unwrap_or(summary.unread_count)
+            } else {
+                core.checked(core.store.mark_incoming_read(chat));
+                0
+            }
+        } else if at > 0 {
+            let cutoff = at.saturating_sub(1);
+            core.checked(core.store.mark_incoming_read_up_to(chat, cutoff));
+            let remaining = core
+                .checked(core.store.count_unread_incoming_after(chat, cutoff))
+                .unwrap_or(summary.unread_count);
+            summary.unread_count.min(remaining)
+        } else {
+            summary.unread_count
+        };
+        if next == 0 {
+            let _ = core.checked(core.store.set_marked_unread(chat, false));
+        }
+        if summary.unread_count != next {
+            summary.unread_count = next;
+            core.checked(core.store.upsert_chat(&summary))
+                .map(|()| summary)
+        } else {
+            None
+        }
     };
-    if max_matched_ts > 0 && max_matched_ts < summary.last_message_ts {
-        core.checked(core.store.mark_incoming_read_up_to(chat, max_matched_ts));
-        let remaining = core
-            .checked(core.store.count_unread_incoming_after(chat, max_matched_ts))
-            .unwrap_or(summary.unread_count);
-        core.update_chat(chat, |summary| {
-            let changed = summary.unread_count != remaining;
-            summary.unread_count = remaining;
-            changed
-        });
-    } else {
-        core.checked(core.store.mark_incoming_read(chat));
-        core.update_chat(chat, |summary| {
-            let changed = summary.unread_count != 0;
-            summary.unread_count = 0;
-            changed
-        });
+    if let Some(summary) = updated {
+        core.emit_chat(summary);
     }
 }

@@ -1,56 +1,24 @@
 use super::*;
-use std::collections::HashMap;
 use whatsapp_rust::wacore_binary::JidExt;
-
-pub fn apply_history_metadata(core: &Core, data: &wa::HistorySync) {
-    let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
-    let mut pairs: Vec<(Jid, Jid)> = Vec::new();
-    for mapping in &data.phone_number_to_lid_mappings {
-        if let (Some(pn), Some(lid)) = (
-            mapping.pn_jid.as_deref().and_then(jid::parse),
-            mapping.lid_jid.as_deref().and_then(jid::parse),
-        ) && seen_pairs.insert((pn.to_non_ad_string(), lid.to_non_ad_string()))
-            && !core.knows_mapping(&pn, &lid)
-        {
-            pairs.push((pn, lid));
-        }
-    }
-    core.learn_batch(&pairs);
-    let mut pushnames: HashMap<String, String> = HashMap::new();
-    for entry in &data.pushnames {
-        if let (Some(id), Some(name)) = (&entry.id, &entry.pushname)
-            && !name.is_empty()
-        {
-            pushnames.insert(core.canonical_str(id), name.clone());
-        }
-    }
-    core.update_pushnames_batch(pushnames.into_iter().collect());
-}
-
-pub fn canonical_history_chats(core: &Core, synced: Vec<(ChatId, usize)>) -> Vec<(ChatId, usize)> {
-    let mut merged: Vec<(ChatId, usize)> = Vec::new();
-    for (chat, added) in synced {
-        let chat = core.resolve_merged(&chat);
-        if let Some((_, total)) = merged.iter_mut().find(|(existing, _)| *existing == chat) {
-            *total = total.saturating_add(added);
-        } else {
-            merged.push((chat, added));
-        }
-    }
-    merged
-}
 
 pub fn history_stream(
     core: &Core,
     compressed: &[u8],
     max_decompressed: u64,
 ) -> Result<Vec<(ChatId, usize)>, whatsapp_rust::wacore::history_sync::HistorySyncError> {
+    let mut meta_stream =
+        whatsapp_rust::wacore::history_sync::HistorySyncStream::new(compressed, max_decompressed);
+    while meta_stream.next_conversation_bytes()?.is_some() {}
+    let remainder = meta_stream.remainder()?;
+    apply_history_metadata(core, &remainder);
+    let sync_type = Some(remainder.sync_type);
+
     let mut stream =
         whatsapp_rust::wacore::history_sync::HistorySyncStream::new(compressed, max_decompressed);
     let mut conversation = wa::Conversation::default();
     let mut synced = Vec::new();
     while stream.next_conversation_into(&mut conversation)? {
-        if let Some(entry) = history_conversation(core, &conversation) {
+        if let Some(entry) = history_conversation_for_sync(core, &conversation, sync_type) {
             synced.push(entry);
         }
     }
@@ -61,67 +29,47 @@ pub fn history_stream(
             "skipped undecodable conversations in a history sync chunk"
         );
     }
-    let remainder = stream.remainder()?;
-    apply_history_metadata(core, &remainder);
+    sweep_pending_mutations(core);
     Ok(canonical_history_chats(core, synced))
 }
 
 #[allow(dead_code)]
 pub fn history(core: &Core, data: &wa::HistorySync) -> Vec<(ChatId, usize)> {
     apply_history_metadata(core, data);
+    let sync_type = Some(data.sync_type);
     let mut synced = Vec::new();
     for conversation in &data.conversations {
-        if let Some(entry) = history_conversation(core, conversation) {
+        if let Some(entry) = history_conversation_for_sync(core, conversation, sync_type) {
             synced.push(entry);
         }
     }
+    sweep_pending_mutations(core);
     synced
 }
 
-pub fn history_existing_timestamp(existing: &MessageItem, entry_ts: i64) -> Option<i64> {
-    if entry_ts <= 0 || existing.timestamp == entry_ts {
-        return None;
-    }
-    match existing.kind {
-        MessageKind::Unavailable => {
-            let corrected = placeholder_timestamp(existing.timestamp, entry_ts);
-            (corrected != existing.timestamp).then_some(corrected)
-        }
-        _ if existing.outgoing || existing.timestamp <= 0 || entry_ts < existing.timestamp => {
-            Some(entry_ts)
-        }
-        _ => None,
-    }
-}
-
-pub fn history_effective_timestamp(existing: Option<&MessageItem>, entry_ts: i64) -> i64 {
-    let Some(existing) = existing else {
-        return entry_ts;
+fn sweep_pending_mutations(core: &Core) {
+    let Some(targets) =
+        core.checked(core.store.list_pending_mutation_targets_for_existing_messages())
+    else {
+        return;
     };
-    if entry_ts <= 0 {
-        return existing.timestamp;
-    }
-    match existing.kind {
-        MessageKind::Unavailable => placeholder_timestamp(existing.timestamp, entry_ts),
-        _ if existing.outgoing || existing.timestamp <= 0 => entry_ts,
-        _ => entry_ts.min(existing.timestamp),
+    for (chat, target) in targets {
+        apply_pending_mutations(core, &chat, &target);
     }
 }
 
-pub fn history_receipt(status: Option<wa::web_message_info::Status>) -> ReceiptState {
-    use wa::web_message_info::Status;
-    match status {
-        Some(Status::ERROR) => ReceiptState::Failed,
-        Some(Status::PENDING) => ReceiptState::Pending,
-        Some(Status::DELIVERY_ACK) => ReceiptState::Delivered,
-        Some(Status::READ | Status::PLAYED) => ReceiptState::Read,
-        _ => ReceiptState::Sent,
-    }
-}
-
+#[allow(dead_code)]
 pub fn history_conversation(
     core: &Core,
     conversation: &wa::Conversation,
+) -> Option<(ChatId, usize)> {
+    history_conversation_for_sync(core, conversation, None)
+}
+
+pub fn history_conversation_for_sync(
+    core: &Core,
+    conversation: &wa::Conversation,
+    sync_type: Option<wa::history_sync::HistorySyncType>,
 ) -> Option<(ChatId, usize)> {
     let address = jid::parse(&conversation.id).filter(jid::is_chat)?;
     let pn = conversation.pn_jid.as_deref().and_then(jid::parse);
@@ -159,43 +107,100 @@ pub fn history_conversation(
     }
 
     let unread_count = conversation.unread_count.unwrap_or(0) as usize;
-    let prepared = prepare_history_entries(core, &initial_chat, group, &entries, unread_count)?;
-    let PreparedHistory {
-        new: new_items,
-        raw,
+    let conversation_timestamp = conversation
+        .conversation_timestamp
+        .or(conversation.last_msg_timestamp)
+        .and_then(normalize_secs)
+        .unwrap_or(0);
+    let is_initial_bootstrap = is_initial_bootstrap_sync(sync_type);
+
+    let (
+        chat,
+        summary,
+        updated_ids,
+        added,
+        new_ids,
+        existing_chat_existed,
         media_sha256,
-        wire_senders,
-        changes,
-        existing_updates,
         secrets,
-    } = prepared;
-    let (chat, summary, updated_ids, added, new_ids) = {
+        changes,
+        scheduled_changed,
+    ) = {
         let _guard = super::core::lock(&core.writes);
         let chat = core.resolve_merged(&initial_chat);
         if super::core::lock(&core.deleted_chats).contains(&chat) {
             return None;
         }
-        let mut new = new_items;
-        let added = new.len();
-        let new_ids: Vec<MessageId> = new.iter().map(|m| m.id.clone()).collect();
-        for msg in &mut new {
+        let existing_chat = core.checked(core.store.get_chat(&chat))?;
+        let existing_chat_existed = existing_chat.is_some();
+        let PreparedHistory {
+            new: mut new_items,
+            raw,
+            media_sha256,
+            wire_senders,
+            changes,
+            existing_updates,
+            existing_reactions,
+            secrets,
+            scheduled_changed,
+        } = prepare_history_entries(
+            core,
+            &chat,
+            group,
+            &entries,
+            unread_count,
+            is_initial_bootstrap,
+            existing_chat.as_ref(),
+            conversation_timestamp,
+        )?;
+        let added = new_items.len();
+        let new_ids: Vec<MessageId> = new_items.iter().map(|m| m.id.clone()).collect();
+        for msg in &mut new_items {
             msg.chat_id = chat.clone();
         }
-        let updated_ids = core.checked(core.store.commit_history_conversation(
+        let mut updated_ids = core.checked(core.store.commit_history_conversation(
             &chat,
             &existing_updates,
-            &new,
+            &new_items,
             &raw,
             &wire_senders,
         ))?;
-        let summary = write_history_summary_locked(core, &chat, group, conversation);
-        (chat, summary, updated_ids, added, new_ids)
+        for (id, reaction, ts) in existing_reactions {
+            if core.checked(core.store.set_reaction_at(&chat, &id, &reaction, ts)) == Some(true)
+                && !updated_ids.contains(&id)
+            {
+                updated_ids.push(id);
+            }
+        }
+        let summary = write_history_summary_locked(
+            core,
+            &chat,
+            group,
+            conversation,
+            is_initial_bootstrap,
+            existing_chat,
+        );
+        (
+            chat,
+            summary,
+            updated_ids,
+            added,
+            new_ids,
+            existing_chat_existed,
+            media_sha256,
+            secrets,
+            changes,
+            scheduled_changed,
+        )
     };
     if let Some(summary) = summary {
         core.emit_chat(summary);
     }
-    for id in updated_ids {
-        core.emit_message_and_preview(&chat, &id);
+    if scheduled_changed {
+        actions::emit_scheduled(core, None);
+    }
+    for id in &updated_ids {
+        core.emit_message_and_preview(&chat, id);
     }
     if !media_sha256.is_empty() {
         let entries: Vec<(ChatId, MessageId, Vec<u8>)> = media_sha256
@@ -210,10 +215,16 @@ pub fn history_conversation(
     for id in &new_ids {
         apply_pending_mutations(core, &chat, id);
     }
+    for id in &updated_ids {
+        apply_pending_mutations(core, &chat, id);
+    }
     for (author, change, admin, ts) in changes {
         match change {
-            Content::Edit { target, body } => {
+            Content::Edit { target, body, .. } => {
                 edit(core, &chat, &MessageId::new(target), &author, &body, ts);
+            }
+            Content::EventEdit { target, kind } => {
+                event_edit(core, &chat, &MessageId::new(target), &author, kind, ts);
             }
             Content::Revoke { target } => {
                 revoke(core, &chat, &MessageId::new(target), &author, admin, ts);
@@ -258,12 +269,15 @@ pub fn history_conversation(
                 pin,
                 duration_secs,
             } => {
-                pin_changed(core, &chat, &MessageId::new(target), pin, duration_secs);
+                apply_pin_event(core, &chat, &MessageId::new(target), pin, duration_secs, ts);
             }
             Content::Keep { target, keep } => {
                 keep_changed(core, &chat, &MessageId::new(target), keep);
             }
             Content::EphemeralSetting { duration_secs } => {
+                if existing_chat_existed && !is_initial_bootstrap {
+                    continue;
+                }
                 core.set_chat_ephemeral(&chat, duration_secs);
             }
             Content::LiveLocationUpdate {
@@ -283,7 +297,7 @@ pub fn history_conversation(
             Content::LiveLocationEnded { target } => {
                 live_location_ended(core, &chat, &MessageId::new(target));
             }
-            Content::Message { .. } | Content::Ignore => {}
+            Content::Message { .. } | Content::ScheduledEnvelope { .. } | Content::Ignore => {}
         }
     }
     Some((chat, added))
@@ -296,15 +310,21 @@ pub struct PreparedHistory {
     pub wire_senders: Vec<(MessageId, String)>,
     pub changes: Vec<(Author, Content, bool, i64)>,
     pub existing_updates: Vec<HistoryExistingUpdate>,
+    pub existing_reactions: Vec<(MessageId, Reaction, i64)>,
     pub secrets: Vec<(MessageId, Vec<u8>)>,
+    pub scheduled_changed: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_history_entries(
     core: &Core,
     chat: &ChatId,
     group: bool,
     entries: &[(&wa::HistorySyncMsg, &wa::WebMessageInfo)],
     unread_count: usize,
+    is_initial_bootstrap: bool,
+    existing_chat: Option<&ChatSummary>,
+    conversation_timestamp: i64,
 ) -> Option<PreparedHistory> {
     let own = core.own();
     let author_of = |from_me: bool, participant: Option<&str>| -> Author {
@@ -344,7 +364,9 @@ pub fn prepare_history_entries(
     let mut wire_senders: Vec<(MessageId, String)> = Vec::new();
     let mut changes: Vec<(Author, Content, bool, i64)> = Vec::new();
     let mut existing_updates: Vec<HistoryExistingUpdate> = Vec::new();
+    let mut existing_reactions: Vec<(MessageId, Reaction, i64)> = Vec::new();
     let mut secrets: Vec<(MessageId, Vec<u8>)> = Vec::new();
+    let mut scheduled_changed = false;
     for (_, entry) in entries {
         let Some(key) = entry.key.as_option() else {
             continue;
@@ -365,13 +387,70 @@ pub fn prepare_history_entries(
             .and_then(jid::parse)
             .map(|jid| jid.to_non_ad_string());
         let message = entry.message.as_option();
+        if let Some(meta) =
+            whatsapp_rust::wacore::scheduled::ScheduledMessageMetadata::from_history(entry)
+            && core
+                .checked(
+                    core.store
+                        .get_scheduled_by_reveal(meta.reveal_key_id.as_str()),
+                )
+                .flatten()
+                .is_none()
+        {
+            let preview = message
+                .and_then(|msg| match convert::classify(msg) {
+                    Content::Message { kind, .. } => Some(kind.preview()),
+                    Content::ScheduledEnvelope { .. } => {
+                        let key = meta.reveal_key.as_ref()?;
+                        let env =
+                            whatsapp_rust::wacore::scheduled::ScheduledMessage::from_message(msg)?;
+                        let opened = env.open(key).ok()?;
+                        match convert::classify(&opened) {
+                            Content::Message { kind, .. } => Some(kind.preview()),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                })
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| "Scheduled message".to_owned());
+            let scheduled = crate::domain::ScheduledMessageItem {
+                id: id.clone(),
+                chat_id: chat.clone(),
+                preview,
+                send_at: meta.scheduled_at as i64,
+                reveal_key_id: meta.reveal_key_id.to_string(),
+                reveal_key: meta
+                    .reveal_key
+                    .as_ref()
+                    .map(|k| k.as_bytes().to_vec())
+                    .unwrap_or_default(),
+                created_at: entry
+                    .message_timestamp
+                    .and_then(normalize_secs)
+                    .unwrap_or_else(now),
+                state: crate::domain::ScheduledState::Scheduled,
+            };
+            if core
+                .checked(core.store.save_scheduled_message(&scheduled))
+                .is_some()
+            {
+                scheduled_changed = true;
+            }
+        }
         if let Some(message) = message
             && let Some(secret) = convert::message_secret(message)
         {
             secrets.push((id.clone(), secret));
         }
         let revoked = message.is_none()
-            && entry.message_stub_type == Some(wa::web_message_info::StubType::REVOKE);
+            && matches!(
+                entry.message_stub_type,
+                Some(
+                    wa::web_message_info::StubType::REVOKE
+                        | wa::web_message_info::StubType::ADMIN_REVOKE
+                )
+            );
         let content = match message {
             Some(message) => convert::classify(message),
             None if revoked => Content::Message {
@@ -384,7 +463,7 @@ pub fn prepare_history_entries(
                     view_once: false,
                 }
             }
-            None => stub_content(entry.message_stub_type),
+            None => stub_content(core, entry),
         };
         match content {
             Content::Message {
@@ -400,33 +479,35 @@ pub fn prepare_history_entries(
                     .message_timestamp
                     .and_then(normalize_secs)
                     .unwrap_or(0);
-                let mut carried_receipt = None;
-                if let Some(existing) = existing_map.get(&id) {
-                    if existing.kind != MessageKind::Unavailable && entry.reactions.is_empty() {
-                        let timestamp = history_existing_timestamp(existing, entry_ts);
-                        let mark_deleted = revoked && !existing.deleted;
-                        let mark_starred = entry.starred == Some(true) && !existing.starred;
-                        let receipt = if existing.outgoing {
-                            let next = history_receipt(entry.status);
-                            (existing.receipt.advance(next) != existing.receipt).then_some(next)
-                        } else {
-                            None
-                        };
-                        if timestamp.is_some() || mark_deleted || mark_starred || receipt.is_some()
+                if let Some(existing) = existing_map.get(&id)
+                    && existing.kind != MessageKind::Unavailable
+                {
+                    let timestamp = history_existing_timestamp(existing, entry_ts);
+                    let mark_deleted = revoked && !existing.deleted;
+                    let mark_starred = entry.starred == Some(true) && !existing.starred;
+                    let receipt = if existing.outgoing {
+                        let next = history_receipt(entry.status);
+                        (existing.receipt.advance(next) != existing.receipt).then_some(next)
+                    } else {
+                        None
+                    };
+                    if timestamp.is_some() || mark_deleted || mark_starred || receipt.is_some() {
+                        existing_updates.push(HistoryExistingUpdate {
+                            id: id.clone(),
+                            timestamp,
+                            mark_deleted,
+                            mark_starred,
+                            receipt,
+                        });
+                    }
+                    if !entry.reactions.is_empty() {
+                        for (reaction, r_ts) in
+                            build_history_reactions(core, &entry.reactions, &author_of)
                         {
-                            existing_updates.push(HistoryExistingUpdate {
-                                id,
-                                timestamp,
-                                mark_deleted,
-                                mark_starred,
-                                receipt,
-                            });
+                            existing_reactions.push((id.clone(), reaction, r_ts));
                         }
-                        continue;
                     }
-                    if existing.kind != MessageKind::Unavailable {
-                        carried_receipt = Some(existing.receipt);
-                    }
+                    continue;
                 }
                 let name = sender_name(
                     core,
@@ -476,15 +557,23 @@ pub fn prepare_history_entries(
                         .and_then(normalize_secs)
                         .unwrap_or(0);
                 }
-                new_item.receipt = match carried_receipt {
-                    Some(receipt) if from_me => receipt.advance(history_receipt(entry.status)),
-                    Some(receipt) => receipt,
-                    None if from_me => history_receipt(entry.status),
-                    None => ReceiptState::Read,
+                new_item.receipt = if from_me {
+                    history_receipt(entry.status)
+                } else {
+                    ReceiptState::Read
                 };
                 new_item.deleted = revoked;
                 new_item.starred = entry.starred.unwrap_or(false);
                 apply_history_reactions(core, &mut new_item, &entry.reactions, &author_of);
+                if !entry.reactions.is_empty() {
+                    for (reaction, r_ts) in
+                        build_history_reactions(core, &entry.reactions, &author_of)
+                    {
+                        if r_ts > 0 {
+                            existing_reactions.push((id.clone(), reaction, r_ts));
+                        }
+                    }
+                }
                 if group
                     && !from_me
                     && let Some(wire) = wire_participant.as_deref()
@@ -501,10 +590,12 @@ pub fn prepare_history_entries(
                 }
                 new.push(new_item);
             }
-            Content::Ignore => {}
-            Content::Edit { target, body }
-                if target == id.as_str() && !existing_map.contains_key(&id) =>
-            {
+            Content::Ignore | Content::ScheduledEnvelope { .. } => {}
+            Content::Edit {
+                target,
+                body,
+                edited_kind,
+            } if target == id.as_str() && !existing_map.contains_key(&id) => {
                 let entry_ts = entry
                     .message_timestamp
                     .and_then(normalize_secs)
@@ -517,6 +608,11 @@ pub fn prepare_history_entries(
                     from_me,
                     entry.push_name.as_deref().unwrap_or(""),
                 );
+                let edited_msg = message
+                    .and_then(|m| m.get_base_message().protocol_message.as_option())
+                    .and_then(|p| p.edited_message.as_option());
+                let content_msg = edited_msg.or(message);
+                let kind = edited_kind.unwrap_or(MessageKind::Text(body));
                 let mut new_item = item(
                     core,
                     chat,
@@ -524,11 +620,12 @@ pub fn prepare_history_entries(
                     (&author.id, &name),
                     from_me,
                     effective_ts,
-                    MessageKind::Text(body),
-                    message,
+                    kind,
+                    content_msg,
                 );
                 new_item.edited = true;
-                new_item.view_once = message.is_some_and(|m| m.is_view_once());
+                new_item.view_once = message.is_some_and(|m| m.is_view_once())
+                    || content_msg.is_some_and(|m| m.is_view_once());
                 if new_item.ephemeral_expiration == 0 {
                     new_item.ephemeral_expiration = entry.ephemeral_duration.unwrap_or(0);
                 }
@@ -545,6 +642,15 @@ pub fn prepare_history_entries(
                 };
                 new_item.starred = entry.starred.unwrap_or(false);
                 apply_history_reactions(core, &mut new_item, &entry.reactions, &author_of);
+                if !entry.reactions.is_empty() {
+                    for (reaction, r_ts) in
+                        build_history_reactions(core, &entry.reactions, &author_of)
+                    {
+                        if r_ts > 0 {
+                            existing_reactions.push((id.clone(), reaction, r_ts));
+                        }
+                    }
+                }
                 if group
                     && !from_me
                     && let Some(wire) = wire_participant.as_deref()
@@ -552,9 +658,9 @@ pub fn prepare_history_entries(
                 {
                     wire_senders.push((id.clone(), wire.to_owned()));
                 }
-                if let Some(message) = message {
-                    let bytes = message.get_base_message().encode_to_vec();
-                    if let Some(hash) = actions::media_file_sha256(message) {
+                if let Some(content_msg) = content_msg {
+                    let bytes = content_msg.get_base_message().encode_to_vec();
+                    if let Some(hash) = actions::media_file_sha256(content_msg) {
                         media_sha256.push((id.clone(), hash.to_vec()));
                     }
                     raw.push((id, bytes));
@@ -577,12 +683,37 @@ pub fn prepare_history_entries(
             }
         }
     }
-    if unread_count > 0 {
+    let mark_unread_delivered = is_initial_bootstrap
+        || existing_chat.is_none_or(|chat| conversation_timestamp >= chat.last_message_ts);
+    if unread_count > 0 && mark_unread_delivered {
+        let existing_unread = entries
+            .iter()
+            .filter_map(|(_, entry)| {
+                entry
+                    .key
+                    .as_option()
+                    .and_then(|key| key.id.as_deref())
+                    .filter(|id| !id.is_empty())
+            })
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .filter(|id| {
+                existing_map
+                    .get(&MessageId::new(*id))
+                    .is_some_and(|existing| {
+                        existing.kind != MessageKind::Unavailable
+                            && !existing.outgoing
+                            && !existing.deleted
+                            && existing.receipt != ReceiptState::Read
+                    })
+            })
+            .count();
+        let to_mark = unread_count.saturating_sub(existing_unread);
         for item in new
             .iter_mut()
             .rev()
             .filter(|m| !m.outgoing)
-            .take(unread_count)
+            .take(to_mark)
         {
             item.receipt = ReceiptState::Delivered;
         }
@@ -595,170 +726,8 @@ pub fn prepare_history_entries(
         wire_senders,
         changes,
         existing_updates,
+        existing_reactions,
         secrets,
+        scheduled_changed,
     })
-}
-
-fn stub_content(stub: Option<wa::web_message_info::StubType>) -> Content {
-    use wa::web_message_info::StubType;
-    let (kind, view_once) = match stub {
-        Some(StubType::CALL_MISSED_VOICE) => (
-            MessageKind::Call {
-                call_id: None,
-                is_video: false,
-                is_group: false,
-                outcome: CallOutcome::Missed,
-                duration_secs: None,
-            },
-            false,
-        ),
-        Some(StubType::CALL_MISSED_VIDEO) => (
-            MessageKind::Call {
-                call_id: None,
-                is_video: true,
-                is_group: false,
-                outcome: CallOutcome::Missed,
-                duration_secs: None,
-            },
-            false,
-        ),
-        Some(StubType::CALL_MISSED_GROUP_VOICE) => (
-            MessageKind::Call {
-                call_id: None,
-                is_video: false,
-                is_group: true,
-                outcome: CallOutcome::Missed,
-                duration_secs: None,
-            },
-            false,
-        ),
-        Some(StubType::CALL_MISSED_GROUP_VIDEO) => (
-            MessageKind::Call {
-                call_id: None,
-                is_video: true,
-                is_group: true,
-                outcome: CallOutcome::Missed,
-                duration_secs: None,
-            },
-            false,
-        ),
-        Some(StubType::SCHEDULED_CALL_START_MESSAGE) => {
-            (MessageKind::System("Scheduled call started".to_owned()), false)
-        }
-        Some(StubType::LINKED_GROUP_CALL_START) => {
-            (MessageKind::System("Group call started".to_owned()), false)
-        }
-        Some(StubType::SCHEDULED_CALL_CANCEL) => {
-            (MessageKind::System("Scheduled call canceled".to_owned()), false)
-        }
-        _ => return Content::Ignore,
-    };
-    Content::Message { kind, view_once }
-}
-
-pub fn apply_history_reactions(
-    core: &Core,
-    item: &mut MessageItem,
-    reactions: &[wa::Reaction],
-    author_of: &impl Fn(bool, Option<&str>) -> Author,
-) {
-    for reaction in reactions {
-        let Some(key) = reaction.key.as_option() else {
-            continue;
-        };
-        let who = author_of(key.from_me.unwrap_or(false), key.participant.as_deref());
-        let emoji = reaction.text.clone().unwrap_or_default();
-        let sender_id = UserId::new(who.id.as_str());
-        item.reactions.retain(|r| r.sender_id != sender_id);
-        if !emoji.is_empty() {
-            item.reactions.push(Reaction {
-                emoji,
-                sender_name: Some(sender_name(core, &who.id, who.from_me, "")),
-                sender_id,
-            });
-        }
-    }
-}
-
-pub fn normalize_secs(raw: u64) -> Option<i64> {
-    if raw == 0 {
-        return None;
-    }
-    let secs = if raw >= 100_000_000_000 {
-        raw / 1_000
-    } else {
-        raw
-    };
-    let secs = i64::try_from(secs).ok()?;
-    let ceiling = now().saturating_add(86_400);
-    Some(secs.min(ceiling))
-}
-
-pub fn write_history_summary_locked(
-    core: &Core,
-    chat: &ChatId,
-    group: bool,
-    conversation: &wa::Conversation,
-) -> Option<ChatSummary> {
-    let newest = core
-        .checked(core.store.list_messages(chat, None, 1))
-        .and_then(|mut page| page.pop());
-    let newest = newest.as_ref();
-    let timestamp = conversation
-        .conversation_timestamp
-        .or(conversation.last_msg_timestamp)
-        .and_then(normalize_secs)
-        .unwrap_or(0);
-    let has_state = conversation.pinned.is_some_and(|p| p > 0)
-        || conversation.archived == Some(true)
-        || conversation.mute_end_time.is_some()
-        || conversation.unread_count.is_some_and(|u| u > 0)
-        || conversation.marked_as_unread == Some(true)
-        || conversation.ephemeral_expiration.is_some_and(|e| e > 0);
-    let existing = core.checked(core.store.get_chat(chat))?;
-    if existing.is_none() && newest.is_none() && !has_state {
-        return None;
-    }
-    let name = conversation
-        .name
-        .as_deref()
-        .or(conversation.display_name.as_deref())
-        .filter(|n| !n.is_empty());
-    let has_address_book_name = !group && core.contact(&chat.0).is_some_and(|c| c.name.is_some());
-    let mut summary = existing.unwrap_or_else(|| core.blank_chat(chat));
-    if let Some(name) = name.filter(|_| !has_address_book_name) {
-        summary.title = name.to_owned();
-        summary.initials = jid::initials(name);
-    }
-    if timestamp >= summary.last_message_ts
-        && let Some(unread) = conversation.unread_count
-    {
-        if timestamp > summary.last_message_ts || summary.last_message_ts == 0 {
-            summary.unread_count = unread;
-        } else {
-            summary.unread_count = summary.unread_count.max(unread);
-        }
-    }
-    if conversation.marked_as_unread == Some(true) {
-        summary.unread_count = summary.unread_count.max(1);
-    }
-    if let Some(newest) = newest {
-        set_last(&mut summary, newest);
-    } else {
-        summary.last_message_ts = 0;
-    }
-    if let Some(pinned) = conversation.pinned {
-        summary.pinned = pinned > 0;
-    }
-    if let Some(archived) = conversation.archived {
-        summary.archived = archived;
-    }
-    if conversation.mute_end_time.is_some() {
-        summary.muted_until = convert::history_muted_until(conversation.mute_end_time);
-    }
-    if let Some(expiration) = conversation.ephemeral_expiration {
-        summary.ephemeral_expiration = expiration;
-    }
-    core.checked(core.store.upsert_chat(&summary))?;
-    Some(summary)
 }

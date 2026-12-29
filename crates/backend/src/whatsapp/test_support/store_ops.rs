@@ -40,6 +40,28 @@ impl MemStore {
             }
         }
         target_labels.sort();
+        if data.favorite_chats.remove(from) {
+            data.favorite_chats.insert(into.clone());
+        }
+        if let Some(from_flags) = data.deferred_chat_flags.remove(from) {
+            let mut merged_flags = from_flags;
+            if let Some(into_flags) = data.deferred_chat_flags.get(into).copied() {
+                merged_flags.merge_with(into_flags);
+            }
+            if !merged_flags.is_empty() {
+                data.deferred_chat_flags.insert(into.clone(), merged_flags);
+            }
+        }
+        let moved_msg_labels: Vec<(MessageId, String)> = data
+            .message_labels
+            .iter()
+            .filter(|(c, _, _)| c == from)
+            .map(|(_, id, label)| (id.clone(), label.clone()))
+            .collect();
+        data.message_labels.retain(|(c, _, _)| c != from);
+        for (id, label) in moved_msg_labels {
+            data.message_labels.insert((into.clone(), id, label));
+        }
         let moved_secrets: Vec<(MessageId, Vec<u8>)> = data
             .message_secrets
             .iter()
@@ -299,7 +321,10 @@ impl MemStore {
             .messages
             .values()
             .filter(|m| !m.deleted)
-            .filter(|m| chat.is_none_or(|c| &m.chat_id == c))
+            .filter(|m| match chat {
+                Some(c) => &m.chat_id == c,
+                None => data.chats.get(&m.chat_id).is_none_or(|c| !c.locked),
+            })
             .filter(|m| filter.is_none_or(|f| f.matches(m)))
             .filter(|m| {
                 needle.is_empty()
@@ -336,11 +361,18 @@ impl MemStore {
         chat: Option<&ChatId>,
         limit: usize,
     ) -> Result<Vec<MessageItem>> {
-        let mut list: Vec<MessageItem> = self
-            .data()
+        let data = self.data();
+        let mut list: Vec<MessageItem> = data
             .messages
             .values()
-            .filter(|m| m.starred && !m.deleted && chat.is_none_or(|c| &m.chat_id == c))
+            .filter(|m| {
+                m.starred
+                    && !m.deleted
+                    && match chat {
+                        Some(c) => &m.chat_id == c,
+                        None => data.chats.get(&m.chat_id).is_none_or(|c| !c.locked),
+                    }
+            })
             .cloned()
             .collect();
         list.sort_by_key(|m| std::cmp::Reverse(m.cursor()));
@@ -435,6 +467,127 @@ impl MemStore {
 }
 
 impl MemStore {
+    pub(crate) fn set_chat_favorite_impl(&self, chat: &ChatId, favorite: bool) -> Result<bool> {
+        let mut data = self.data();
+        if favorite {
+            data.favorite_chats.insert(chat.clone());
+        } else {
+            data.favorite_chats.remove(chat);
+        }
+        Ok(data
+            .chats
+            .get_mut(chat)
+            .map(|c| c.favorite = favorite)
+            .is_some())
+    }
+    pub(crate) fn replace_favorite_chats_impl(&self, chats: &[ChatId]) -> Result<()> {
+        let mut data = self.data();
+        data.favorite_chats.clear();
+        for chat in data.chats.values_mut() {
+            chat.favorite = false;
+        }
+        let mut empty_deferred = Vec::new();
+        for (chat_id, flags) in &mut data.deferred_chat_flags {
+            flags.favorite = None;
+            if flags.is_empty() {
+                empty_deferred.push(chat_id.clone());
+            }
+        }
+        for chat_id in empty_deferred {
+            data.deferred_chat_flags.remove(&chat_id);
+        }
+        for id in chats {
+            data.favorite_chats.insert(id.clone());
+            if let Some(chat) = data.chats.get_mut(id) {
+                chat.favorite = true;
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn list_favorite_chat_ids_impl(&self) -> Result<Vec<ChatId>> {
+        Ok(self.data().favorite_chats.iter().cloned().collect())
+    }
+    pub(crate) fn save_deferred_chat_flags_impl(
+        &self,
+        chat: &ChatId,
+        flags: &StoredChatFlags,
+    ) -> Result<()> {
+        if flags.is_empty() {
+            return Ok(());
+        }
+        let mut data = self.data();
+        let entry = data.deferred_chat_flags.entry(chat.clone()).or_default();
+        entry.merge_with(*flags);
+        Ok(())
+    }
+    pub(crate) fn take_deferred_chat_flags_impl(
+        &self,
+        chat: &ChatId,
+    ) -> Result<Option<StoredChatFlags>> {
+        Ok(self.data().deferred_chat_flags.remove(chat))
+    }
+    pub(crate) fn delete_deferred_chat_flags_impl(&self, chat: &ChatId) -> Result<()> {
+        self.data().deferred_chat_flags.remove(chat);
+        Ok(())
+    }
+    pub(crate) fn delete_label_impl(&self, label_id: &str) -> Result<()> {
+        let mut data = self.data();
+        data.labels.remove(label_id);
+        for labels in data.chat_labels.values_mut() {
+            labels.retain(|id| id != label_id);
+        }
+        data.message_labels.retain(|(_, _, id)| id != label_id);
+        Ok(())
+    }
+    pub(crate) fn replace_labels_snapshot_impl(
+        &self,
+        labels: &[ChatLabel],
+        memberships: &[(ChatId, String)],
+    ) -> Result<()> {
+        let mut data = self.data();
+        data.labels.clear();
+        for label in labels {
+            data.labels.insert(label.id.clone(), label.clone());
+        }
+        data.chat_labels.clear();
+        for (chat, label_id) in memberships {
+            let list = data.chat_labels.entry(chat.clone()).or_default();
+            if !list.contains(label_id) {
+                list.push(label_id.clone());
+            }
+        }
+        for list in data.chat_labels.values_mut() {
+            list.sort();
+        }
+        let valid: std::collections::HashSet<String> = data.labels.keys().cloned().collect();
+        data.message_labels.retain(|(_, _, id)| valid.contains(id));
+        Ok(())
+    }
+    pub(crate) fn set_message_label_impl(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        label_id: &str,
+        labeled: bool,
+    ) -> Result<bool> {
+        let mut data = self.data();
+        let entry = (chat.clone(), id.clone(), label_id.to_owned());
+        Ok(if labeled {
+            data.message_labels.insert(entry)
+        } else {
+            data.message_labels.remove(&entry)
+        })
+    }
+    pub(crate) fn attach_message_labels_mem(data: &Data, msg: &mut MessageItem) {
+        let mut labels: Vec<String> = data
+            .message_labels
+            .iter()
+            .filter(|(c, m, _)| c == &msg.chat_id && m == &msg.id)
+            .map(|(_, _, label)| label.clone())
+            .collect();
+        labels.sort();
+        msg.label_ids = labels;
+    }
     pub(crate) fn quick_reply_list(&self) -> Result<Vec<QuickReply>> {
         Ok(self.data().quick_replies.values().cloned().collect())
     }

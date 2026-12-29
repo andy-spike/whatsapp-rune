@@ -41,14 +41,20 @@ pub fn set_sticker_favorite(
         .and_then(|m| m.local_path.clone())
         .filter(|p| p.is_file());
     let mut filehash = String::new();
+    let mut previous_entry = None;
+    let mut changed = false;
     if let (Some(message), Some(path)) = (&message, path) {
         match crate::media::sticker_filehash_of_path(&path) {
             Some(hash) => {
                 filehash = hash;
+                previous_entry = core
+                    .sticker_entries()
+                    .into_iter()
+                    .find(|entry| entry.filehash == filehash);
                 let width = message.kind.media().and_then(|m| m.width);
                 let height = message.kind.media().and_then(|m| m.height);
                 let timestamp = now();
-                core.update_sticker_catalog(|catalog| {
+                changed = core.update_sticker_catalog(|catalog| {
                     catalog.set_favorite(
                         &filehash,
                         favorite,
@@ -74,7 +80,39 @@ pub fn set_sticker_favorite(
         let Some(message) = message else {
             return;
         };
+        let rollback = |core: &Core| {
+            if !changed {
+                return;
+            }
+            let was_favorite = previous_entry
+                .as_ref()
+                .is_some_and(|entry| entry.favorite);
+            let prev_ts = previous_entry.as_ref().map_or(0, |entry| entry.last_used);
+            let prev_path = previous_entry.as_ref().map(|entry| entry.path.clone());
+            let prev_width = previous_entry.as_ref().and_then(|entry| entry.width);
+            let prev_height = previous_entry.as_ref().and_then(|entry| entry.height);
+            core.update_sticker_catalog(|catalog| {
+                if let Some(prev) = &previous_entry
+                    && let Some(current) = catalog
+                        .entries
+                        .iter_mut()
+                        .find(|entry| entry.filehash == filehash)
+                {
+                    *current = prev.clone();
+                    return true;
+                }
+                catalog.set_favorite(
+                    &filehash,
+                    was_favorite,
+                    prev_ts,
+                    prev_path,
+                    prev_width,
+                    prev_height,
+                )
+            });
+        };
         let Some(client) = client else {
+            rollback(&core);
             offline(&core, &chat, "sync the sticker favorite");
             return;
         };
@@ -118,6 +156,7 @@ pub fn set_sticker_favorite(
             )
             .await;
         if let Err(error) = result {
+            rollback(&core);
             tracing::warn!(error = %error, "could not sync sticker favorite");
             core.error(
                 Some(chat),

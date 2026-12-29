@@ -1,5 +1,5 @@
-use rune::{Anim, Cx, El, Key, KeyEvent, Tx, col, el, row};
-use rune_kit::{IconButton, IconButtonVariant};
+use rune::{Anim, Cx, El, Key, KeyEvent, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, glyphs};
 
 use crate::domain::{AppSettings, AuthPrompt, ConnectionState};
 use crate::theme::WhatsAppTheme;
@@ -11,7 +11,7 @@ use crate::ui::state::{
 use crate::ui::{
     active_call, app_lock, camera, calls, channels, chat, communities, composer, contacts, export,
     gallery, global_media, group_admin, info_drawer, labels, linking, media, media_actions, menus,
-    profile, rich_cards, search, settings, shortcuts, sidebar, starred, status, storage,
+    profile, rich_cards, search, settings, shortcuts, sidebar, starred, status, storage, typo,
     video_player,
 };
 
@@ -150,11 +150,10 @@ fn sidebar_resize_handle(t: &WhatsAppTheme, current: f32, win_w: f32) -> El {
 }
 
 pub fn shows_linking(s: &AppUiState) -> bool {
-    s.chat_list.chats.is_empty()
-        && (matches!(
-            s.session.connection,
-            ConnectionState::Unlinked | ConnectionState::Linking
-        ) || !matches!(s.session.auth, AuthPrompt::None))
+    matches!(s.session.connection, ConnectionState::Linking)
+        || !matches!(s.session.auth, AuthPrompt::None)
+        || (s.chat_list.chats.is_empty()
+            && matches!(s.session.connection, ConnectionState::Unlinked))
 }
 
 pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
@@ -178,6 +177,7 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
 
     settings::settings_overlay(s, t, &mut layer);
     app_lock::password_setup_overlay(s, t, &mut layer);
+    account_switch_overlay(s, t, &mut layer);
     camera::camera_overlay(s, t, &mut layer);
     export::export_overlay(s, t, &mut layer);
     menus::overlays_view(s, t, cx, &mut layer);
@@ -214,8 +214,11 @@ pub fn root_view(s: &AppUiState, cx: &mut Cx<AppUiState>) -> El {
         .key(SHELL_HOST_KEY)
         .w_full()
         .h_full()
-        .min_h(0.0)
-        .child(body);
+        .min_h(0.0);
+    if let Some(detail) = &s.session.reachout_timelock {
+        host = host.child(reachout_timelock_banner(detail, t));
+    }
+    host = host.child(body);
     for overlay in layer {
         host = host.child(scope_modals(overlay));
     }
@@ -252,6 +255,77 @@ fn scope_modals(el: El) -> El {
     let children = std::mem::take(&mut el.children);
     el.children = children.into_iter().map(scope_modals).collect();
     el
+}
+
+fn reachout_timelock_banner(detail: &str, t: &WhatsAppTheme) -> El {
+    col()
+        .key("reachout-timelock-banner")
+        .role("status")
+        .label(detail.to_owned())
+        .w_full()
+        .child(
+            row()
+                .w_full()
+                .px(14.0)
+                .py(7.0)
+                .gap(8.0)
+                .center_y()
+                .fill(t.warning.alpha(if t.dark { 0.14 } else { 0.12 }))
+                .child(icon(&glyphs::WARNING, 15.0).color(t.warning))
+                .child(
+                    text(detail.to_owned())
+                        .font(typo::CAPTION)
+                        .color(t.text)
+                        .wrap()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                ),
+        )
+        .child(el().w_full().h(1.0).fill(t.warning.alpha(0.32)))
+}
+
+fn account_switch_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    let Some(prompt) = s.dialogs.account_switch.state() else {
+        return;
+    };
+    let body = text(format!(
+        "The newly linked account ({}) is different from the chats stored on this computer ({}). \
+         Replacing them will permanently erase the previous account's local chats and media.",
+        prompt.new_label, prompt.previous_label
+    ))
+    .key("account-switch-body")
+    .font(typo::UI)
+    .color(t.text_secondary)
+    .wrap()
+    .w_full();
+    let footer = row()
+        .w_full()
+        .gap(8.0)
+        .child(el().grow(1.0))
+        .child(
+            Button::new("Keep existing chats")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut AppUiState| s.resolve_account_switch(false))
+                .build(&t.kit)
+                .key("account-switch-keep"),
+        )
+        .child(
+            Button::new("Replace local chats")
+                .variant(ButtonVariant::Danger)
+                .on_press(|s: &mut AppUiState| s.resolve_account_switch(true))
+                .build(&t.kit)
+                .key("account-switch-replace"),
+        );
+    Dialog::new("account-switch-confirm", "Different WhatsApp account")
+        .open(true)
+        .width(440.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(|s: &mut AppUiState| s.resolve_account_switch(false))
+        .build(&t.kit, layer);
 }
 
 pub(crate) fn close_transient_popovers(s: &mut AppUiState) {
@@ -428,6 +502,8 @@ pub(crate) fn toggle_switcher(s: &mut AppUiState) {
 pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
     if s.calls.active.is_fullscreen() {
         s.calls_step(CallEvent::SetViewMode(CallViewMode::Expanded));
+    } else if s.dialogs.account_switch.is_some() {
+        s.resolve_account_switch(false);
     } else if s.settings_ui.privacy_exceptions_dialog.is_some() {
         s.close_privacy_exceptions();
     } else if s.status.status_viewers_dialog.is_some() {
@@ -567,6 +643,8 @@ pub fn close_topmost_overlay(s: &mut AppUiState) -> bool {
         s.dialogs.forward_dialog.close();
     } else if s.search.quick_switcher.is_open() {
         search::close_switcher(s);
+    } else if s.settings_ui.db_recovery.confirm_reset_session.is_open() {
+        s.settings_step(SettingsEvent::CancelResetSession);
     } else if s.settings_ui.confirm_logout.is_open() {
         s.settings_step(SettingsEvent::CancelLogout);
     } else if s.settings_ui.is_open() {
@@ -614,6 +692,10 @@ pub(crate) fn step_active_chat(s: &mut AppUiState, delta: isize) {
 pub fn handle_global_key(s: &mut AppUiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.is_app_lock_locked() {
         if ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt {
+            if s.app_lock.confirm_restore_backup.is_open() {
+                s.app_lock.confirm_restore_backup = crate::ui::state::ConfirmPhase::Closed;
+                return true;
+            }
             return s.app_lock_step(crate::ui::state::AppLockEvent::CancelForgot);
         }
         return false;

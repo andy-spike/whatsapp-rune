@@ -9,3 +9,5 @@ mod ordering;
 mod privacy;
 mod receipts;
 mod statuses;
+mod wave22;
+mod wave3;

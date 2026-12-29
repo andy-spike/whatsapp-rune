@@ -41,6 +41,7 @@ pub fn load_messages(
     before: Option<crate::domain::MessageCursor>,
     limit: usize,
 ) {
+    let _guard = lock(&core.writes);
     let chat = core.resolve_merged(&chat);
     let Some(mut messages) = core.checked(core.store.list_messages(
         &chat,
@@ -96,7 +97,11 @@ pub async fn fetch_remote_history(
     let chat = core.resolve_merged(&chat);
     let Some(client) = client else {
         offline(&core, &chat, "load older messages");
-        core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+        core.emit(BackendEvent::RemoteHistoryFetched {
+            chat,
+            added: 0,
+            exhausted: false,
+        });
         return None;
     };
     let chat_jid = match jid_of(chat.as_str()) {
@@ -110,7 +115,11 @@ pub async fn fetch_remote_history(
                     &error,
                 ),
             );
-            core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+            core.emit(BackendEvent::RemoteHistoryFetched {
+                chat,
+                added: 0,
+                exhausted: false,
+            });
             return None;
         }
     };
@@ -136,7 +145,11 @@ pub async fn fetch_remote_history(
                     &error.to_string(),
                 ),
             );
-            core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+            core.emit(BackendEvent::RemoteHistoryFetched {
+                chat,
+                added: 0,
+                exhausted: false,
+            });
             None
         }
     }
@@ -323,6 +336,17 @@ pub fn target_for_id(core: &Core, chat: &ChatId, id: &MessageId) -> Result<Targe
     })
 }
 
+fn restore_chat_pins(core: &Core, chat: &ChatId, previous: Option<ChatSummary>) {
+    if let Some(previous) = previous {
+        core.update_chat(chat, |current| {
+            current.pinned_messages = previous.pinned_messages;
+            current.pinned_message_id = previous.pinned_message_id;
+            current.pinned_until = previous.pinned_until;
+            true
+        });
+    }
+}
+
 pub async fn pin_message(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
@@ -341,13 +365,7 @@ pub async fn pin_message(
     let previous = core.get_chat(&chat);
     core.pin_chat_message(&chat, &id, duration_secs, now());
     let Some(client) = client else {
-        if let (Some(previous), Some(mut current)) = (previous, core.get_chat(&chat)) {
-            current.pinned_messages = previous.pinned_messages;
-            current.pinned_message_id = previous.pinned_message_id;
-            current.pinned_until = previous.pinned_until;
-            let _ = core.checked(core.store.upsert_chat(&current));
-            core.emit_chat(current);
-        }
+        restore_chat_pins(&core, &chat, previous);
         return offline(&core, &chat, "pin the message");
     };
     let sent = async {
@@ -360,13 +378,7 @@ pub async fn pin_message(
     }
     .await;
     if let Err(error) = sent {
-        if let (Some(previous), Some(mut current)) = (previous, core.get_chat(&chat)) {
-            current.pinned_messages = previous.pinned_messages;
-            current.pinned_message_id = previous.pinned_message_id;
-            current.pinned_until = previous.pinned_until;
-            let _ = core.checked(core.store.upsert_chat(&current));
-            core.emit_chat(current);
-        }
+        restore_chat_pins(&core, &chat, previous);
         tracing::warn!(error = %error, "could not pin the message");
         core.error(
             Some(chat),
@@ -382,21 +394,14 @@ pub async fn unpin_message(
     id: MessageId,
 ) {
     let chat = core.resolve_merged(&chat);
-    let target = target_for_id(&core, &chat, &id);
-    let previous = core.get_chat(&chat);
-    core.unpin_chat_message(&chat, &id);
-    let target = match target {
+    let target = match target_for_id(&core, &chat, &id) {
         Ok(target) => target,
         Err(error) => return core.error(Some(chat), errors::sanitize_user_error(&error)),
     };
+    let previous = core.get_chat(&chat);
+    core.unpin_chat_message(&chat, &id);
     let Some(client) = client else {
-        if let (Some(previous), Some(mut current)) = (previous, core.get_chat(&chat)) {
-            current.pinned_messages = previous.pinned_messages;
-            current.pinned_message_id = previous.pinned_message_id;
-            current.pinned_until = previous.pinned_until;
-            let _ = core.checked(core.store.upsert_chat(&current));
-            core.emit_chat(current);
-        }
+        restore_chat_pins(&core, &chat, previous);
         return offline(&core, &chat, "unpin the message");
     };
     let sent = async {
@@ -409,13 +414,7 @@ pub async fn unpin_message(
     }
     .await;
     if let Err(error) = sent {
-        if let (Some(previous), Some(mut current)) = (previous, core.get_chat(&chat)) {
-            current.pinned_messages = previous.pinned_messages;
-            current.pinned_message_id = previous.pinned_message_id;
-            current.pinned_until = previous.pinned_until;
-            let _ = core.checked(core.store.upsert_chat(&current));
-            core.emit_chat(current);
-        }
+        restore_chat_pins(&core, &chat, previous);
         tracing::warn!(error = %error, "could not unpin the message");
         core.error(
             Some(chat),
@@ -505,11 +504,21 @@ pub async fn keep_message(
     let Some(message) = core.get_message(&chat, &id) else {
         return;
     };
-    if core.checked(core.store.set_message_kept(&chat, &id, keep)) == Some(true) {
+    let previous = message.kept;
+    let changed = previous != keep
+        && core.checked(core.store.set_message_kept(&chat, &id, keep)) == Some(true);
+    if changed {
         core.emit_message(&chat, &id);
         core.wake_expiry();
     }
+    let rollback = |core: &Core| {
+        if changed && core.checked(core.store.set_message_kept(&chat, &id, previous)) == Some(true) {
+            core.emit_message(&chat, &id);
+            core.wake_expiry();
+        }
+    };
     let Some(client) = client else {
+        rollback(&core);
         return offline(
             &core,
             &chat,
@@ -531,6 +540,7 @@ pub async fn keep_message(
     }
     .await;
     if let Err(error) = sent {
+        rollback(&core);
         tracing::warn!(error = %error, keep, "could not update message keep state");
         let fallback = if keep {
             "Couldn't keep the message. Try again."

@@ -1,9 +1,6 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use super::super::message_query::message_from_row;
-use super::super::schema::MESSAGE_COLUMNS;
 use super::super::sql::to_json;
-use crate::domain::MediaPreview;
 use crate::storage::Result;
 
 pub(super) fn migrate_v2_to_v3(tx: &Transaction<'_>) -> Result<()> {
@@ -73,39 +70,41 @@ pub(super) fn migrate_v1_to_v2(tx: &Transaction<'_>) -> Result<()> {
         }
         ids
     };
-    let latest_sql = format!(
-        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 ORDER BY timestamp DESC, id DESC LIMIT 1"
-    );
+    let latest_sql = "SELECT id, timestamp, outgoing, kind_json, receipt, deleted
+         FROM messages WHERE chat_id = ?1 ORDER BY timestamp DESC, id DESC LIMIT 1";
     for chat_id in chat_ids {
-        let newest = tx
-            .query_row(&latest_sql, [&chat_id], |row| Ok(message_from_row(row)))
-            .optional()?
-            .transpose()?;
-        if let Some(msg) = newest {
-            let preview = if msg.deleted {
+        let newest: Option<(String, i64, bool, String, String, bool)> = tx
+            .query_row(latest_sql, [&chat_id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .optional()?;
+        if let Some((_id, timestamp, outgoing, kind_json, receipt_json, deleted)) = newest {
+            let preview = if deleted {
                 "This message was deleted".to_owned()
             } else {
-                msg.kind.preview()
+                serde_json::from_str::<crate::domain::MessageKind>(&kind_json)?.preview()
             };
-            let receipt_json = msg.outgoing.then(|| to_json(&msg.receipt)).transpose()?;
+            let receipt_value = if outgoing {
+                let receipt: crate::domain::ReceiptState = serde_json::from_str(&receipt_json)?;
+                Some(to_json(&receipt)?)
+            } else {
+                None
+            };
             tx.execute(
                 "UPDATE chats
                  SET last_message_ts = ?2,
                      last_message_preview = ?3,
                      last_message_outgoing = ?4,
-                     last_receipt = ?5,
-                     last_sender = ?6,
-                     last_media = ?7
+                     last_receipt = ?5
                  WHERE id = ?1",
-                params![
-                    chat_id,
-                    msg.timestamp,
-                    preview,
-                    msg.outgoing,
-                    receipt_json,
-                    crate::domain::last_sender_of(&msg),
-                    MediaPreview::of(&msg).map(MediaPreview::as_str),
-                ],
+                params![chat_id, timestamp, preview, outgoing, receipt_value],
             )?;
         }
     }
@@ -172,6 +171,14 @@ pub(super) fn migrate_v5_to_v6(tx: &Transaction<'_>) -> Result<()> {
 }
 
 pub(super) fn migrate_v6_to_v7(tx: &Transaction<'_>) -> Result<()> {
+    let has_raw_proto: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'raw_proto')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_raw_proto {
+        tx.execute("ALTER TABLE messages ADD COLUMN raw_proto BLOB", [])?;
+    }
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS messages_irreplaceable_media
              ON messages (media_local_path)

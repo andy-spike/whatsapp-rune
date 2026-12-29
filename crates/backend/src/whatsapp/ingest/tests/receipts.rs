@@ -221,3 +221,26 @@ fn old_mark_unread_update_does_not_clobber_newer_read_state() {
     ingest::handle(&rig.core, &mark_chat_as_read(ANA, false, Some(300), 320));
     assert_eq!(rig.chat(ANA).unread_count, 1);
 }
+
+#[test]
+fn read_elsewhere_for_unknown_old_message_keeps_newer_unread() {
+    use whatsapp_rust::types::presence::ReceiptType;
+    let rig = Rig::new();
+    rig.receive_at(dm("OLD"), 100, wa::Message::text("old"));
+    rig.receive_at(dm("NEW"), 250, wa::Message::text("new"));
+    assert_eq!(rig.chat(ANA).unread_count, 2);
+    ingest::handle(
+        &rig.core,
+        &receipt_event(ANA, ANA, None, true, ReceiptType::ReadSelf, &["MISSING"], 150),
+    );
+    assert_eq!(rig.stored(ANA, "OLD").unwrap().receipt, ReceiptState::Read);
+    assert_ne!(rig.stored(ANA, "NEW").unwrap().receipt, ReceiptState::Read);
+    assert_eq!(rig.chat(ANA).unread_count, 1);
+
+    ingest::handle(
+        &rig.core,
+        &receipt_event(ANA, ANA, None, true, ReceiptType::ReadSelf, &["MISSING2"], 0),
+    );
+    assert_ne!(rig.stored(ANA, "NEW").unwrap().receipt, ReceiptState::Read);
+    assert_eq!(rig.chat(ANA).unread_count, 1);
+}

@@ -237,11 +237,28 @@ pub async fn set_keep_chats_archived(
     keep_archived: bool,
 ) {
     let mut settings = core.settings();
-    if settings.keep_chats_archived != keep_archived {
+    let previous = settings.keep_chats_archived;
+    let changed = previous != keep_archived;
+    if changed {
         settings.keep_chats_archived = keep_archived;
         core.set_settings(settings);
     }
+    let rollback = |core: &Core| {
+        if changed {
+            let mut restored = core.settings();
+            restored.keep_chats_archived = previous;
+            core.set_settings(restored);
+        }
+    };
     let Some(client) = client else {
+        rollback(&core);
+        core.error(
+            None,
+            errors::friendly_action_error(
+                "Couldn't sync the archived chats setting. Try again.",
+                NOT_CONNECTED,
+            ),
+        );
         return;
     };
     let mut value = wa::SyncActionValue::default();
@@ -257,6 +274,7 @@ pub async fn set_keep_chats_archived(
         )
         .await
     {
+        rollback(&core);
         tracing::warn!(error = %error, "could not sync archived chats setting");
         core.error(
             None,

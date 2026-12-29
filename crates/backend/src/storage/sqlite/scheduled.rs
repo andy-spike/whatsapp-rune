@@ -116,6 +116,22 @@ pub(super) fn get_scheduled_message(
     Ok(item)
 }
 
+pub(super) fn get_scheduled_by_reveal(
+    store: &SqliteChatStore,
+    reveal_key_id: &str,
+) -> Result<Option<ScheduledMessageItem>> {
+    let conn = store.read_conn();
+    let item = conn
+        .prepare_cached(
+            "SELECT id, chat_id, preview, send_at, reveal_key_id, reveal_key, created_at, state
+             FROM scheduled_messages WHERE reveal_key_id = ?1
+             ORDER BY created_at DESC, id DESC LIMIT 1",
+        )?
+        .query_row([reveal_key_id], item_from_row)
+        .optional()?;
+    Ok(item)
+}
+
 pub(super) fn list_scheduled_messages(
     store: &SqliteChatStore,
     chat: Option<&ChatId>,
@@ -171,6 +187,11 @@ mod tests {
             store.get_scheduled_message(&MessageId::new("S1")).unwrap(),
             Some(first.clone())
         );
+        assert_eq!(
+            store.get_scheduled_by_reveal("rk1").unwrap(),
+            Some(first.clone())
+        );
+        assert_eq!(store.get_scheduled_by_reveal("missing").unwrap(), None);
         assert_eq!(
             store
                 .list_scheduled_messages(Some(&ChatId::new("c1")))

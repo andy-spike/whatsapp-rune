@@ -1,6 +1,22 @@
 use super::*;
 use whatsapp_rust::pair_code::CompanionOs;
 
+#[cfg(test)]
+pub(super) fn app_state_sync_after_session_end(
+    current: AppStateSyncHealth,
+    drain: bool,
+    pump_timed_out: bool,
+) -> AppStateSyncHealth {
+    step_app_state_sync(
+        current,
+        AppStateSyncEvent::SessionEnded {
+            drain,
+            pump_timed_out,
+        },
+    )
+    .0
+}
+
 pub(super) struct Session {
     pub(super) client: Arc<Client>,
     pub(super) handle: whatsapp_rust::bot::BotHandle,
@@ -8,8 +24,16 @@ pub(super) struct Session {
     pub(super) pump: JoinHandle<()>,
     pub(super) outbox: mpsc::UnboundedSender<Job>,
     pub(super) outbox_task: JoinHandle<()>,
-    pub(super) started_at: i64,
     pub(super) replay: SessionReplay,
+}
+
+pub(super) enum StartSessionResult {
+    Started(Session),
+    AccountSwitchRequired {
+        pn: Option<String>,
+        lid: Option<String>,
+        prompt: AccountSwitchPrompt,
+    },
 }
 
 fn platform_os() -> &'static str {
@@ -53,8 +77,7 @@ pub(super) async fn start_session(
     session_db: &Path,
     generation: u64,
     signals: mpsc::UnboundedSender<(u64, Signal)>,
-) -> Result<Session, String> {
-    let started_at = super::core::now();
+) -> Result<StartSessionResult, String> {
     if let Some(parent) = session_db.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -62,6 +85,7 @@ pub(super) async fn start_session(
         .to_str()
         .ok_or("The session path is not valid UTF-8")?;
     let store = SqliteStore::open(path).await.map_err(|e| e.to_string())?;
+    crate::domain::platform_fs::restrict_database_files(session_db);
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let bot = Bot::builder()
         .with_backend(store)
@@ -73,7 +97,40 @@ pub(super) async fn start_session(
         .await
         .map_err(|e| e.to_string())?;
     let client = bot.client();
-    core.set_own(client.pn().as_ref(), client.lid().as_ref());
+    let pn = client.pn();
+    let lid = client.lid();
+    if pn.is_some() || lid.is_some() {
+        match core.account_owner_mismatch(pn.as_ref(), lid.as_ref()) {
+            Err(()) => {
+                drop(bot);
+                return Err("Could not verify local account owner".to_owned());
+            }
+            Ok(Some(prompt)) => {
+                let pn_str = pn
+                    .as_ref()
+                    .map(Jid::to_non_ad_string)
+                    .filter(|s| !s.is_empty());
+                let lid_str = lid
+                    .as_ref()
+                    .map(Jid::to_non_ad_string)
+                    .filter(|s| !s.is_empty());
+                drop(bot);
+                return Ok(StartSessionResult::AccountSwitchRequired {
+                    pn: pn_str,
+                    lid: lid_str,
+                    prompt,
+                });
+            }
+            Ok(None) => {
+                if core.ensure_account_owner(pn.as_ref(), lid.as_ref())
+                    == super::core::AccountOwnerOutcome::WipeFailed
+                {
+                    drop(bot);
+                    return Err("Could not erase previous account data".to_owned());
+                }
+            }
+        }
+    }
     core.reset_linking();
 
     let (stop, stop_rx) = oneshot::channel();
@@ -91,16 +148,15 @@ pub(super) async fn start_session(
             job.await;
         }
     });
-    Ok(Session {
+    Ok(StartSessionResult::Started(Session {
         handle: bot.spawn(),
         client,
         stop,
         pump,
         outbox,
         outbox_task,
-        started_at,
-        replay: SessionReplay::Fresh,
-    })
+        replay: SessionReplay::Ready,
+    }))
 }
 
 impl Worker {
@@ -140,8 +196,10 @@ impl Worker {
             self.signals.clone(),
         );
         match started.await {
-            Ok(session) => {
+            Ok(StartSessionResult::Started(session)) => {
                 let linked = session.client.pn().is_some();
+                *lock(&self.active_session) =
+                    Some((session.client.clone(), session.outbox.clone()));
                 self.session = Some(session);
                 let (next, effects) =
                     step_worker(self.lifecycle, WorkerEvent::SessionStarted { linked });
@@ -151,6 +209,14 @@ impl Worker {
                         self.core.emit(BackendEvent::ConnectionChanged(state));
                     }
                 }
+            }
+            Ok(StartSessionResult::AccountSwitchRequired { pn, lid, prompt }) => {
+                self.pending_account_switch = Some((pn, lid));
+                self.lifecycle = WorkerPhase::Idle;
+                self.core
+                    .emit(BackendEvent::ConnectionChanged(ConnectionState::Unlinked));
+                self.core
+                    .emit(BackendEvent::AccountSwitchConfirmRequired(prompt));
             }
             Err(error) => {
                 tracing::warn!(error = %error, "could not start WhatsApp session");
@@ -179,6 +245,10 @@ impl Worker {
                 .core
                 .get_message(&chat, &id)
                 .is_some_and(|m| m.receipt == crate::domain::ReceiptState::Pending)
+                && self
+                    .core
+                    .checked(self.core.store.has_queued_offline_send(&chat, &id))
+                    != Some(true)
             {
                 self.core
                     .receipts(&chat, &[id], crate::domain::ReceiptState::Failed);
@@ -195,6 +265,7 @@ impl Worker {
             });
         }
         self.core.linking_event(LinkingEvent::SessionEnded);
+        *lock(&self.active_session) = None;
         let Some(session) = self.session.take() else {
             self.tasks.shutdown().await;
             self.fail_inflight_sends();
@@ -253,12 +324,27 @@ impl Worker {
         }
         drop(client);
         let _ = stop.send(drain);
-        if tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut pump)
+        let pump_timed_out = tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut pump)
             .await
-            .is_err()
-        {
+            .is_err();
+        if pump_timed_out {
             tracing::warn!("event pump did not finish saving queued events in time");
             pump.abort();
+        }
+        let (next_sync, sync_effects) = step_app_state_sync(
+            self.app_state_sync,
+            AppStateSyncEvent::SessionEnded {
+                drain,
+                pump_timed_out,
+            },
+        );
+        self.app_state_sync = next_sync;
+        for effect in sync_effects {
+            if let AppStateSyncEffect::PersistNeedsResync(needs) = effect {
+                let _ = self
+                    .core
+                    .checked(self.core.store.set_app_state_needs_resync(needs));
+            }
         }
     }
 
@@ -270,26 +356,61 @@ impl Worker {
         cancels.clear();
     }
 
-    pub(super) async fn logged_out(&mut self) {
+    pub(super) async fn user_logout(&mut self) {
         self.cancel_exports();
-        let (next, effects) = step_worker(self.lifecycle, WorkerEvent::LoggedOut);
+        let (next, effects) = step_worker(self.lifecycle, WorkerEvent::UserLogout);
         self.lifecycle = next;
+        let mut wipe_ok = true;
         for effect in effects {
             match effect {
                 WorkerEffect::StopSession { drain } => self.end_session(drain).await,
-                WorkerEffect::RemoveSessionFiles => remove_session_files(&self.session_db),
                 WorkerEffect::WipeCore => {
                     clear_drafts(&self.draft_writes);
-                    self.core.wipe();
+                    wipe_ok = self.core.wipe();
+                }
+                WorkerEffect::RemoveSessionFiles => {
+                    if wipe_ok {
+                        remove_session_files(&self.session_db);
+                    }
                 }
                 WorkerEffect::ClearOpenChat => self.open_chat = None,
-                WorkerEffect::EmitLoggedOut => self.core.emit(BackendEvent::LoggedOut),
+                WorkerEffect::EmitLoggedOut => {
+                    self.core.emit(BackendEvent::LoggedOut);
+                    self.core
+                        .emit(BackendEvent::ScheduledMessagesLoaded(Vec::new()));
+                    self.core.emit(BackendEvent::ChatThemesLoaded(Vec::new()));
+                }
                 WorkerEffect::EmitAuthNone => {
                     self.core.emit(BackendEvent::Auth(AuthPrompt::None));
                 }
                 WorkerEffect::EmitConnection(state) => {
                     self.core.emit(BackendEvent::ConnectionChanged(state));
                 }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) async fn server_logged_out(&mut self, reason: String, remove_session: bool) {
+        let (next, effects) = step_worker(
+            self.lifecycle,
+            WorkerEvent::ServerLoggedOut {
+                reason,
+                remove_session,
+            },
+        );
+        self.lifecycle = next;
+        for effect in effects {
+            match effect {
+                WorkerEffect::StopSession { drain } => self.end_session(drain).await,
+                WorkerEffect::RemoveSessionFiles => remove_session_files(&self.session_db),
+                WorkerEffect::EmitAuthNone => {
+                    self.core.emit(BackendEvent::Auth(AuthPrompt::None));
+                }
+                WorkerEffect::EmitConnection(state) => {
+                    self.core.emit(BackendEvent::ConnectionChanged(state));
+                }
+                WorkerEffect::EmitError(message) => self.core.error(None, message),
                 _ => {}
             }
         }
@@ -308,12 +429,93 @@ impl Worker {
                 }),
             None => false,
         };
-        self.logged_out().await;
+        self.user_logout().await;
         if !removed {
             self.core.error(
                 None,
                 "Logged out here. Also remove this device under Linked devices on your phone.",
             );
+        }
+    }
+
+    pub(super) fn clear_session_caches(&mut self) {
+        self.open_chat = None;
+        clear_drafts(&self.draft_writes);
+        lock(&self.avatar_checked).clear();
+        lock(&self.avatar_in_flight).clear();
+        lock(&self.group_info_in_flight).clear();
+        lock(&self.downloads).clear();
+        lock(&self.status_downloads).clear();
+        lock(&self.remote_history_in_flight).clear();
+    }
+
+    pub(super) async fn prepare_session_reset(&mut self) {
+        self.end_session(false).await;
+        remove_session_files(&self.session_db);
+        self.lifecycle = WorkerPhase::Idle;
+        self.core.reset_linking();
+        self.pending_account_switch = None;
+        self.core.emit(BackendEvent::Auth(AuthPrompt::None));
+        self.core
+            .emit(BackendEvent::ConnectionChanged(ConnectionState::Unlinked));
+        self.core.emit(BackendEvent::Toast {
+            message:
+                "WhatsApp session reset. Link your phone to reconnect — your local chats were kept."
+                    .to_owned(),
+            is_error: false,
+        });
+    }
+
+    pub(super) async fn reset_whatsapp_session(&mut self) {
+        self.prepare_session_reset().await;
+        self.connect().await;
+    }
+
+    pub(super) fn apply_account_switch_resolution(&mut self, confirm_replace: bool) -> bool {
+        let Some((pn, lid)) = self.pending_account_switch.take() else {
+            return false;
+        };
+        if !confirm_replace {
+            remove_session_files(&self.session_db);
+            self.core
+                .emit(BackendEvent::ConnectionChanged(ConnectionState::Unlinked));
+            self.core.emit(BackendEvent::Toast {
+                message: "Kept your existing local chats.".to_owned(),
+                is_error: false,
+            });
+            return false;
+        }
+        if !self.core.wipe() {
+            self.core.error(
+                None,
+                "Couldn't erase the previous account's data. Try again.",
+            );
+            self.pending_account_switch = Some((pn, lid));
+            return false;
+        }
+        self.clear_session_caches();
+        if pn.is_some() || lid.is_some() {
+            let owner = crate::storage::AccountOwner {
+                pn: pn.clone(),
+                lid: lid.clone(),
+            };
+            let _ = self.core.checked(self.core.store.set_account_owner(&owner));
+        }
+        self.core.emit(BackendEvent::LoggedOut);
+        self.core
+            .emit(BackendEvent::ScheduledMessagesLoaded(Vec::new()));
+        self.core.emit(BackendEvent::ChatThemesLoaded(Vec::new()));
+        if pn.is_some() || lid.is_some() {
+            let pn_jid = pn.as_deref().and_then(jid::parse);
+            let lid_jid = lid.as_deref().and_then(jid::parse);
+            self.core.set_own(pn_jid.as_ref(), lid_jid.as_ref());
+        }
+        true
+    }
+
+    pub(super) async fn resolve_account_switch(&mut self, confirm_replace: bool) {
+        if self.apply_account_switch_resolution(confirm_replace) {
+            self.connect().await;
         }
     }
 }

@@ -371,13 +371,26 @@ pub async fn set_status_muted(
 ) {
     let canonical = core.canonical_str(user.as_str());
     let user = UserId::new(canonical);
-    if core
+    let previous = core
+        .checked(core.store.list_muted_status_users())
+        .is_some_and(|users| users.contains(&user));
+    let updated = core
         .checked(core.store.set_status_muted(&user, muted))
-        .is_some()
-    {
+        .is_some();
+    if updated {
         load_statuses(&core);
     }
+    let rollback = |core: &Core| {
+        if updated
+            && core
+                .checked(core.store.set_status_muted(&user, previous))
+                .is_some()
+        {
+            load_statuses(core);
+        }
+    };
     let Some(client) = client else {
+        rollback(&core);
         status_toast(
             &core,
             errors::friendly_action_error("Couldn't update status mute. Try again.", NOT_CONNECTED),
@@ -386,6 +399,7 @@ pub async fn set_status_muted(
         return;
     };
     let Ok(address) = jid_of(user.as_str()) else {
+        rollback(&core);
         status_toast(&core, "Invalid contact address", true);
         return;
     };
@@ -404,6 +418,7 @@ pub async fn set_status_muted(
             false,
         ),
         Err(error) => {
+            rollback(&core);
             tracing::warn!(error = %error, "could not update status mute");
             status_toast(
                 &core,

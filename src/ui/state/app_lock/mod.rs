@@ -174,6 +174,8 @@ pub struct AppLockUi {
     pub crypto_rx: Option<Receiver<AppLockCryptoResult>>,
     pub crypto_generation: u64,
     pub settings_error: Option<String>,
+    pub startup_backup: Option<DatabaseBackupInfo>,
+    pub confirm_restore_backup: ConfirmPhase,
 }
 
 impl Default for AppLockUi {
@@ -188,6 +190,8 @@ impl Default for AppLockUi {
             crypto_rx: None,
             crypto_generation: 0,
             settings_error: None,
+            startup_backup: None,
+            confirm_restore_backup: ConfirmPhase::default(),
         }
     }
 }
@@ -222,7 +226,11 @@ impl AppLockUi {
     pub fn step(&mut self, event: AppLockEvent) -> Effect {
         match event {
             AppLockEvent::SettingsLoaded { has_password } => {
-                let error_cleared = self.settings_error.take().is_some();
+                let cleared_error = self.settings_error.take().is_some();
+                let cleared_backup = self.startup_backup.take().is_some();
+                let closed_confirm = self.confirm_restore_backup.is_open();
+                self.confirm_restore_backup = ConfirmPhase::Closed;
+                let error_cleared = cleared_error || cleared_backup || closed_confirm;
                 if !has_password {
                     if matches!(self.state, AppLockState::Unknown | AppLockState::Disabled) {
                         return Effect::changed(self.disable() || error_cleared);

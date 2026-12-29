@@ -131,6 +131,21 @@ impl StickerCatalog {
         write_private(cache_dir, &Self::file_path(cache_dir), &bytes)
     }
 
+    pub fn wipe(cache_dir: &Path) {
+        let path = Self::file_path(cache_dir);
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => tracing::warn!(%error, "could not remove cached sticker catalog"),
+        }
+        let dir = cache_dir.join(STICKERS_DIR);
+        match fs::remove_dir_all(dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => tracing::warn!(%error, "could not remove cached stickers"),
+        }
+    }
+
     fn sanitize(&mut self) {
         let mut seen = std::collections::HashSet::new();
         self.entries

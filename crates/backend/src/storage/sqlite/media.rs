@@ -32,17 +32,37 @@ pub(super) fn update_media(
 }
 
 pub(super) fn clear_media_path(store: &SqliteChatStore, path: &Path) -> Result<usize> {
+    Ok(clear_media_path_returning(store, path)?.len())
+}
+
+pub(super) fn clear_media_path_returning(
+    store: &SqliteChatStore,
+    path: &Path,
+) -> Result<Vec<(ChatId, MessageId)>> {
     let Some(text) = path_text(Some(path))? else {
-        return Ok(0);
+        return Ok(Vec::new());
     };
     let status = to_json(&MediaStatus::NotDownloaded)?;
-    let updated = store.conn().execute(
-        "UPDATE messages
-         SET media_local_path = NULL, media_status_json = ?2
-         WHERE media_local_path = ?1",
-        params![text, status],
-    )?;
-    Ok(updated)
+    store.with_tx(|tx| {
+        let affected: Vec<(ChatId, MessageId)> = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT chat_id, id FROM messages WHERE media_local_path = ?1",
+            )?;
+            let mapped = stmt.query_map([text], |row| {
+                Ok((ChatId(row.get(0)?), MessageId(row.get(1)?)))
+            })?;
+            mapped.collect::<rusqlite::Result<_>>()?
+        };
+        if !affected.is_empty() {
+            tx.execute(
+                "UPDATE messages
+                 SET media_local_path = NULL, media_status_json = ?2
+                 WHERE media_local_path = ?1",
+                params![text, status],
+            )?;
+        }
+        Ok(affected)
+    })
 }
 
 pub(super) fn set_media_sha256(
@@ -169,15 +189,45 @@ pub(super) fn list_unindexed_media_raw_after(
 
 pub(super) fn irreplaceable_media_paths(store: &SqliteChatStore) -> Result<Vec<PathBuf>> {
     let conn = store.read_conn();
-    let mut stmt = conn.prepare_cached(
-        "SELECT media_local_path FROM messages
-         WHERE media_local_path IS NOT NULL AND raw_proto IS NULL",
-    )?;
-    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
     let mut out = Vec::new();
-    for row in rows {
-        out.push(PathBuf::from(row?));
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT media_local_path FROM messages
+             WHERE media_local_path IS NOT NULL AND (raw_proto IS NULL OR outgoing = 1)",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            out.push(PathBuf::from(row?));
+        }
     }
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT json_extract(link_preview_json, '$.thumbnail_path') FROM messages
+             WHERE link_preview_json IS NOT NULL
+               AND json_extract(link_preview_json, '$.thumbnail_path') IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            out.push(PathBuf::from(row?));
+        }
+    }
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT kind_json, media_local_path FROM messages
+             WHERE media_local_path IS NOT NULL AND kind_json LIKE '{\"Sticker\"%'",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (kind_json, local_path) = row?;
+            if let Some(sound) = super::pending_files::sticker_sound_path(&kind_json, &local_path) {
+                out.push(sound);
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
     Ok(out)
 }
 
@@ -370,5 +420,66 @@ mod tests {
         let unindexed = store.list_unindexed_media_raw(2).unwrap();
         let unindexed_ids: Vec<&str> = unindexed.iter().map(|(_, id, _)| id.as_str()).collect();
         assert_eq!(unindexed_ids, ["unindexed-c", "unindexed-b"]);
+    }
+
+    #[test]
+    fn irreplaceable_media_protects_outgoing_link_thumbs_and_sticker_sounds() {
+        use crate::domain::*;
+        let store = store();
+        let mut out_img = image("out", "mine");
+        out_img.outgoing = true;
+        out_img.kind.media_mut().unwrap().local_path = Some("/m/out.jpg".into());
+        let mut in_raw = image("in-raw", "theirs");
+        in_raw.outgoing = false;
+        in_raw.kind.media_mut().unwrap().local_path = Some("/m/in-raw.jpg".into());
+        let mut link_msg = text("lnk", 2, "https://example.com");
+        link_msg.link_preview = Some(LinkPreview {
+            url: "https://example.com".into(),
+            title: None,
+            description: None,
+            canonical_url: None,
+            thumbnail_path: Some("/m/preview.link.jpg".into()),
+        });
+        let stk = message(
+            "stk",
+            3,
+            MessageKind::Sticker {
+                media: MediaMeta {
+                    local_path: Some("/m/s.webp".into()),
+                    status: MediaStatus::Ready,
+                    ..Default::default()
+                },
+                sound: Some(StickerSound {
+                    mime_type: "audio/ogg".into(),
+                    duration_secs: None,
+                }),
+            },
+        );
+        store
+            .upsert_messages(&[out_img, in_raw, link_msg, stk])
+            .unwrap();
+        store.set_raw_message(&c(), &m("out"), b"raw").unwrap();
+        store.set_raw_message(&c(), &m("in-raw"), b"raw").unwrap();
+        let protected = store.irreplaceable_media_paths().unwrap();
+        assert!(protected.contains(&PathBuf::from("/m/out.jpg")));
+        assert!(protected.contains(&PathBuf::from("/m/preview.link.jpg")));
+        assert!(protected.contains(&PathBuf::from("/m/s.sound.ogg")));
+        assert!(!protected.contains(&PathBuf::from("/m/in-raw.jpg")));
+
+        let cleared = store
+            .clear_media_path_returning(Path::new("/m/in-raw.jpg"))
+            .unwrap();
+        assert_eq!(cleared, vec![(c(), m("in-raw"))]);
+        assert_eq!(
+            store
+                .get_message(&c(), &m("in-raw"))
+                .unwrap()
+                .unwrap()
+                .kind
+                .media()
+                .unwrap()
+                .status,
+            MediaStatus::NotDownloaded
+        );
     }
 }

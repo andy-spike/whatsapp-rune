@@ -445,3 +445,23 @@ pub fn clear_archived_statuses_removes_only_expired_own_statuses() {
     assert!(store.list_status_viewers(&MessageId::new("old-1")).unwrap().is_empty());
     assert!(store.get_status(&MessageId::new("recent")).unwrap().is_some());
 }
+
+#[tokio::test]
+pub async fn set_status_muted_rolls_back_when_offline() {
+    let (core, store, app) = status_core();
+    let user = UserId::new("15550001111@s.whatsapp.net");
+    assert!(!store.list_muted_status_users().unwrap().contains(&user));
+
+    set_status_muted(core.clone(), None, user.clone(), true).await;
+    assert!(!store.list_muted_status_users().unwrap().contains(&user));
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Toast { message, is_error: true } if message.contains("offline")
+    )));
+
+    store.set_status_muted(&user, true).unwrap();
+    set_status_muted(core, None, user.clone(), false).await;
+    assert!(store.list_muted_status_users().unwrap().contains(&user));
+}

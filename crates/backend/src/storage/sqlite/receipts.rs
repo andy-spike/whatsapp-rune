@@ -159,11 +159,24 @@ pub(super) fn fail_all_pending_outgoing(store: &SqliteChatStore) -> Result<usize
     let failed_json = to_json(&ReceiptState::Failed)?;
     store.with_tx(|tx| {
         let updated = tx.execute(
-            "UPDATE messages SET receipt = ?2 WHERE outgoing = 1 AND receipt = ?1",
+            "UPDATE messages SET receipt = ?2
+             WHERE outgoing = 1 AND receipt = ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM offline_queue q
+                   WHERE q.chat_id = messages.chat_id
+                     AND json_extract(q.kind_json, '$.SendMessage.message_id') = messages.id
+               )",
             params![&pending_json, &failed_json],
         )?;
         tx.execute(
-            "UPDATE chats SET last_receipt = ?2 WHERE last_message_outgoing = 1 AND last_receipt = ?1",
+            "UPDATE chats SET last_receipt = ?2
+             WHERE last_message_outgoing = 1 AND last_receipt = ?1
+               AND COALESCE((
+                   SELECT m.receipt FROM messages m
+                   WHERE m.chat_id = chats.id
+                   ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC
+                   LIMIT 1
+               ), '') != ?1",
             params![&pending_json, &failed_json],
         )?;
         Ok(updated)
@@ -301,5 +314,54 @@ mod tests {
         assert_eq!(count(&store, "message_receipts"), 1);
         assert!(store.delete_message(&c(), &m("new")).unwrap());
         assert_eq!(count(&store, "message_receipts"), 0);
+    }
+    #[test]
+    fn fail_all_pending_outgoing_skips_queued_offline_sends() {
+        use crate::storage::OfflineActionKind;
+        let store = store();
+        let queued_chat = ChatId::new("queued-chat");
+        let failed_chat = ChatId::new("failed-chat");
+        let mut s_queued = chat("queued-chat", 20);
+        s_queued.last_receipt = Some(ReceiptState::Pending);
+        let mut s_failed = chat("failed-chat", 20);
+        s_failed.last_receipt = Some(ReceiptState::Pending);
+        store.upsert_chat(&s_queued).unwrap();
+        store.upsert_chat(&s_failed).unwrap();
+
+        let mut queued_msg = text("q1", 20, "queued");
+        queued_msg.chat_id = queued_chat.clone();
+        queued_msg.receipt = ReceiptState::Pending;
+        let mut unqueued_msg = text("u1", 20, "unqueued");
+        unqueued_msg.chat_id = failed_chat.clone();
+        unqueued_msg.receipt = ReceiptState::Pending;
+        store.upsert_messages(&[queued_msg, unqueued_msg]).unwrap();
+
+        store
+            .enqueue_offline_action(
+                &queued_chat,
+                &OfflineActionKind::SendMessage {
+                    message_id: m("q1"),
+                },
+                20,
+            )
+            .unwrap();
+
+        assert_eq!(store.fail_all_pending_outgoing().unwrap(), 1);
+        assert_eq!(
+            store.get_message(&queued_chat, &m("q1")).unwrap().unwrap().receipt,
+            ReceiptState::Pending
+        );
+        assert_eq!(
+            store.get_chat(&queued_chat).unwrap().unwrap().last_receipt,
+            Some(ReceiptState::Pending)
+        );
+        assert_eq!(
+            store.get_message(&failed_chat, &m("u1")).unwrap().unwrap().receipt,
+            ReceiptState::Failed
+        );
+        assert_eq!(
+            store.get_chat(&failed_chat).unwrap().unwrap().last_receipt,
+            Some(ReceiptState::Failed)
+        );
     }
 }

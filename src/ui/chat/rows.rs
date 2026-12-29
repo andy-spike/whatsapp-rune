@@ -389,6 +389,7 @@ fn hash_message_kind(kind: &MessageKind, h: &mut impl Hasher) {
             body.hash(h);
         }
         MessageKind::Unavailable => 7u8.hash(h),
+        MessageKind::Unsupported => 15u8.hash(h),
         MessageKind::Call {
             call_id,
             is_video,

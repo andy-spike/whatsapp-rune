@@ -30,7 +30,18 @@ where
     core.finish_interactive_response(&id, result.is_ok());
     let event = match result {
         Ok(()) => DeliveryEvent::SendSucceeded,
-        Err(error) => DeliveryEvent::SendFailed { error },
+        Err(error) => {
+            let can_queue = crate::whatsapp::actions::is_transient_offline_error(&error)
+                && core
+                    .checked(core.store.get_raw_message(&chat, &id))
+                    .flatten()
+                    .is_some();
+            if can_queue {
+                DeliveryEvent::SendDeferredOffline
+            } else {
+                DeliveryEvent::SendFailed { error }
+            }
+        }
     };
     let (_, effects) = step_delivery(phase, event);
     apply_delivery_effects(&core, &chat, &id, effects);
@@ -55,12 +66,28 @@ fn apply_delivery_effects(
                     core.receipts(chat, std::slice::from_ref(id), ReceiptState::Sent);
                 }
             }
+            DeliveryEffect::QueueOffline => {
+                let kind = crate::storage::OfflineActionKind::SendMessage {
+                    message_id: id.clone(),
+                };
+                if core
+                    .checked(core.store.enqueue_offline_action(chat, &kind, now()))
+                    .is_some()
+                {
+                    core.emit(BackendEvent::Toast {
+                        message: "Message queued — will send when connected".to_owned(),
+                        is_error: false,
+                    });
+                } else {
+                    fail(core, chat, id, NOT_CONNECTED);
+                }
+            }
             DeliveryEffect::Fail { error } => fail(core, chat, id, &error),
         }
     }
 }
 pub fn fail(core: &Core, chat: &ChatId, id: &MessageId, error: &str) {
-    tracing::warn!(error = %error, chat = %chat, message_id = %id, "message send failed");
+    tracing::warn!(error = %crate::diagnostics::redact(error), "message send failed");
     lock(&core.sending).remove(id.as_str());
     core.receipts(chat, std::slice::from_ref(id), ReceiptState::Failed);
     core.error(Some(chat.clone()), errors::friendly_send_error(error));

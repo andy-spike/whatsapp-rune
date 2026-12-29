@@ -95,7 +95,7 @@ pub(super) fn attach_reactions(conn: &Connection, messages: &mut [MessageItem]) 
         let message = &mut messages[0];
         let mut stmt = conn.prepare_cached(
             "SELECT emoji, sender_id, sender_name FROM message_reactions
-             WHERE chat_id = ?1 AND message_id = ?2 ORDER BY rowid",
+             WHERE chat_id = ?1 AND message_id = ?2 AND emoji != '' ORDER BY rowid",
         )?;
         message.reactions = stmt
             .query_map([&message.chat_id.0, &message.id.0], |row| {
@@ -120,7 +120,7 @@ pub(super) fn attach_reactions(conn: &Connection, messages: &mut [MessageItem]) 
             let placeholders = vec!["?"; chunk.len()].join(", ");
             let sql = format!(
                 "SELECT message_id, emoji, sender_id, sender_name FROM message_reactions
-                 WHERE chat_id = ? AND message_id IN ({placeholders}) ORDER BY rowid"
+                 WHERE chat_id = ? AND message_id IN ({placeholders}) AND emoji != '' ORDER BY rowid"
             );
             let mut lookup: HashMap<&str, usize> = HashMap::with_capacity(chunk.len());
             for &index in chunk {

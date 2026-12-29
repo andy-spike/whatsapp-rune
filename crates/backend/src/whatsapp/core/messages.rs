@@ -85,11 +85,15 @@ impl Core {
         lock(&self.deleted_chats).remove(&chat);
         item.chat_id = chat.clone();
         self.canonicalize_message(&mut item);
-        let mut summary = self
-            .checked(self.store.get_chat(&chat))?
-            .unwrap_or_else(|| self.blank_chat(&chat));
+        let existing_chat = self.checked(self.store.get_chat(&chat))?;
+        let is_new_chat = existing_chat.is_none();
+        let mut summary = existing_chat.unwrap_or_else(|| self.blank_chat(&chat));
         change(&mut summary, &mut item);
         self.checked(self.store.save_message_with_chat(&item, raw, &summary))?;
+        if is_new_chat {
+            let _ = self.checked(self.store.delete_deferred_chat_flags(&chat));
+            lock(&self.deferred).remove(&chat);
+        }
         let item = self
             .checked(self.store.get_message(&chat, &item.id))
             .flatten()
@@ -98,9 +102,9 @@ impl Core {
         if track_sending {
             lock(&self.sending).insert(item.id.0.clone(), chat.clone());
         }
-        drop(_guard);
         self.emit(BackendEvent::MessageUpserted(item.clone()));
         self.emit_chat(summary.clone());
+        drop(_guard);
         Some((item, summary))
     }
 
@@ -141,7 +145,11 @@ impl Core {
             return;
         }
         let _guard = lock(&self.writes);
+        let Some(outcome) = self.checked(self.store.merge_chat_atomic(from, into)) else {
+            return;
+        };
         lock(&self.merged_to).insert(from.clone(), into.clone());
+        lock(&self.committed_live).migrate_chat(from, into);
         {
             let mut eph = lock(&self.ephemeral);
             if let Some(old_watermark) = eph.read_watermarks.remove(from) {
@@ -171,44 +179,41 @@ impl Core {
                 }
             }
         }
-        let outcome = self
-            .checked(self.store.merge_chat_atomic(from, into))
-            .flatten();
-        if outcome.is_some() {
-            for chat in lock(&self.sending).values_mut() {
-                if chat == from {
-                    *chat = into.clone();
-                }
+        for chat in lock(&self.sending).values_mut() {
+            if chat == from {
+                *chat = into.clone();
             }
-            {
-                let mut pending_reads = lock(&self.pending_reads);
-                if let Some(batches) = pending_reads.remove(from) {
-                    pending_reads
-                        .entry(into.clone())
-                        .or_default()
-                        .extend(batches);
-                }
+        }
+        {
+            let mut pending_reads = lock(&self.pending_reads);
+            if let Some(batches) = pending_reads.remove(from) {
+                pending_reads
+                    .entry(into.clone())
+                    .or_default()
+                    .extend(batches);
             }
-            {
-                let mut pending_unreads = lock(&self.pending_unreads);
-                if pending_unreads.remove(from) {
-                    pending_unreads.insert(into.clone());
-                }
+        }
+        {
+            let mut pending_unreads = lock(&self.pending_unreads);
+            if pending_unreads.remove(from) {
+                pending_unreads.insert(into.clone());
             }
-            {
-                let mut eph = lock(&self.ephemeral);
-                let moved: Vec<(MessageId, String)> = eph
-                    .wire_senders
-                    .iter()
-                    .filter(|((chat, _), _)| chat == from)
-                    .map(|((_, id), sender)| (id.clone(), sender.clone()))
-                    .collect();
-                for (id, sender) in moved {
-                    eph.wire_senders.remove(&(from.clone(), id.clone()));
-                    eph.wire_senders.entry((into.clone(), id)).or_insert(sender);
-                }
-                eph.readers.retain(|(c, _), _| c != from);
+        }
+        {
+            let mut eph = lock(&self.ephemeral);
+            let moved: Vec<(MessageId, String)> = eph
+                .wire_senders
+                .iter()
+                .filter(|((chat, _), _)| chat == from)
+                .map(|((_, id), sender)| (id.clone(), sender.clone()))
+                .collect();
+            for (id, sender) in moved {
+                eph.wire_senders.remove(&(from.clone(), id.clone()));
+                eph.wire_senders.entry((into.clone(), id)).or_insert(sender);
             }
+            let from_user = UserId::new(from.as_str());
+            eph.readers
+                .retain(|(c, _), seen| c != from && !seen.contains(&from_user));
         }
         drop(_guard);
         if let Some((chat, moved_any)) = outcome {
@@ -285,10 +290,37 @@ impl Core {
         ids: &[MessageId],
         reader: &UserId,
     ) -> (Vec<MessageId>, bool) {
-        let group = self.get_group(chat);
+        let chat = self.resolve_merged(chat);
+        let group = self.get_group(&chat);
+        let missing: Vec<MessageId> = {
+            let eph = lock(&self.ephemeral);
+            ids.iter()
+                .filter(|id| !eph.readers.contains_key(&(chat.clone(), (*id).clone())))
+                .cloned()
+                .collect()
+        };
+        let hydrated: Vec<(MessageId, Vec<UserId>)> = missing
+            .into_iter()
+            .map(|id| {
+                let users = self
+                    .checked(self.store.list_message_receipts(&chat, &id))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|entry| entry.read_at.is_some())
+                    .map(|entry| entry.user_id)
+                    .collect();
+                (id, users)
+            })
+            .collect();
         let mut eph = lock(&self.ephemeral);
         if eph.readers.len() > 2048 {
-            eph.readers.retain(|(c, _), _| c == chat);
+            eph.readers.retain(|(c, _), _| c == &chat);
+        }
+        for (id, users) in hydrated {
+            eph.readers
+                .entry((chat.clone(), id))
+                .or_default()
+                .extend(users);
         }
         for id in ids {
             eph.readers

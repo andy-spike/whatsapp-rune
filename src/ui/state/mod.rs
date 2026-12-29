@@ -51,12 +51,13 @@ use rune::{Image, ImageCache, ImageId, Live, PointerPress, TextEdit, Tx, WakeKey
 
 use crate::bridge::{AppBridge, BackendEvent, OutgoingMediaKind, UiCommand};
 use crate::domain::{
-    AccountNotices, ActiveCallState, AppSettings, ArchivedStatus, AuthPrompt, CHANNEL_PAGE_SIZE,
-    CallCamera, CallLinkPreviewInfo, CallOutcome, CallRecord, ChannelAdminInfo, ChannelFollower,
-    ChannelInvitePreview,
+    AccountNotices, AccountSwitchPrompt, ActiveCallState, AppSettings, ArchivedStatus, AuthPrompt,
+    CHANNEL_PAGE_SIZE, CallCamera, CallLinkPreviewInfo, CallOutcome, CallRecord, ChannelAdminInfo,
+    ChannelFollower, ChannelInvitePreview,
     ChannelPost, ChannelPostKind, ChannelReactionCount, ChannelSummary, ChatFilter, ChatId,
     ChatDraft, ChatLabel, ChatSummary, ChatTheme, CommentItem, CommunitySubgroup, CommunitySummary,
-    ConnectionState, ContactInfo, Coordinates, DraftEntry, DraftMention, ExportOutcome, GroupInfo,
+    ConnectionState, ContactInfo, Coordinates, DatabaseBackupInfo, DatabaseHealth, DraftEntry,
+    DraftMention, ExportOutcome, GroupInfo,
     GroupInvitePreview, GroupJoinRequest, GroupParticipant, IncomingCallAlert, LocationParseError,
     MediaMeta, MediaStatus, MediaViewCursor, MediaViewFilter, MediaViewSort, Mention,
     parse_location_input, MessageId, MessageItem, MessageKind,
@@ -170,8 +171,8 @@ pub use search::{
 pub use selection::{SelectionEvent, SelectionState, message_selectable};
 pub use session::{LinkNotice, PairingPhase, SessionEvent, SessionState};
 pub use settings::{
-    ClearChatMode, DeleteStarredChoice, SettingsDrawerPhase, SettingsEvent, SettingsTab,
-    SettingsUiState,
+    ClearChatMode, DatabaseRecoveryPhase, DatabaseRecoveryUiState, DeleteStarredChoice,
+    SettingsDrawerPhase, SettingsEvent, SettingsTab, SettingsUiState,
 };
 pub use composer_actions::{
     LocationDialogState, LocationLookupPhase, PendingSchedule, ScheduleSendDialogState,

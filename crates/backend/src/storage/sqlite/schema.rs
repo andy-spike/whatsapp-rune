@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 38;
+pub(super) const SCHEMA_VERSION: u32 = 42;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (
@@ -24,7 +24,8 @@ CREATE TABLE chats (
     is_locked             INTEGER NOT NULL DEFAULT 0,
     last_mentions_json    TEXT,
     notify_for_json       TEXT NOT NULL DEFAULT '\"All\"',
-    pinned_messages_json  TEXT
+    pinned_messages_json  TEXT,
+    marked_unread         INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX chats_order ON chats (archived, pinned DESC, last_message_ts DESC, id);
 CREATE INDEX chats_extras
@@ -74,6 +75,7 @@ CREATE TABLE messages (
     link_preview_json    TEXT,
     ephemeral_start      INTEGER NOT NULL DEFAULT 0,
     seq                  INTEGER NOT NULL DEFAULT 0,
+    edited_at            INTEGER NOT NULL DEFAULT 0,
     UNIQUE (chat_id, id)
 );
 CREATE INDEX messages_page ON messages (chat_id, timestamp, seq, id);
@@ -144,6 +146,7 @@ CREATE TABLE message_reactions (
     sender_id   TEXT NOT NULL,
     emoji       TEXT NOT NULL,
     sender_name TEXT,
+    timestamp   INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (chat_id, message_id, sender_id),
     FOREIGN KEY (chat_id, message_id) REFERENCES messages (chat_id, id) ON DELETE CASCADE
 );
@@ -208,6 +211,12 @@ CREATE INDEX message_labels_by_label ON message_labels (label_id);
 CREATE TABLE contacts (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);
 CREATE TABLE groups (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);
 CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
+CREATE TABLE account_meta (
+    id                     INTEGER PRIMARY KEY CHECK (id = 1),
+    pn                     TEXT,
+    lid                    TEXT,
+    app_state_needs_resync INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE lid_pn_map (
     lid TEXT PRIMARY KEY NOT NULL,
     pn  TEXT NOT NULL
@@ -220,7 +229,8 @@ CREATE TABLE pending_mutations (
     author_id  TEXT NOT NULL,
     from_me    INTEGER NOT NULL,
     timestamp  INTEGER NOT NULL,
-    kind_json  TEXT NOT NULL
+    kind_json  TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX pending_mutations_target ON pending_mutations (chat_id, target_id, seq);
 
@@ -299,6 +309,84 @@ CREATE TABLE quick_replies (
     keywords_json TEXT NOT NULL DEFAULT '[]',
     count         INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE favorite_chats (
+    chat_id TEXT PRIMARY KEY NOT NULL
+);
+
+CREATE TABLE deferred_chat_flags (
+    chat_id    TEXT PRIMARY KEY NOT NULL,
+    flags_json TEXT NOT NULL
+);
+
+CREATE TABLE contact_disappearing_defaults (
+    user_id           TEXT PRIMARY KEY NOT NULL,
+    duration          INTEGER NOT NULL DEFAULT 0,
+    setting_timestamp INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE incoming_scheduled_envelopes (
+    reveal_key_id TEXT PRIMARY KEY NOT NULL,
+    chat_id       TEXT NOT NULL,
+    message_id    TEXT NOT NULL,
+    sender_id     TEXT NOT NULL,
+    sender_name   TEXT NOT NULL,
+    wire_sender   TEXT,
+    outgoing      INTEGER NOT NULL DEFAULT 0,
+    timestamp     INTEGER NOT NULL,
+    scheduled_at  INTEGER NOT NULL DEFAULT 0,
+    raw_proto     BLOB NOT NULL,
+    created_at    INTEGER NOT NULL
+);
+CREATE INDEX incoming_scheduled_envelopes_chat
+    ON incoming_scheduled_envelopes (chat_id);
+
+CREATE TABLE pending_scheduled_reveals (
+    reveal_key_id TEXT PRIMARY KEY NOT NULL,
+    chat_id       TEXT,
+    reveal_key    BLOB NOT NULL,
+    scheduled_at  INTEGER,
+    created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE pending_read_receipts (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id     TEXT NOT NULL,
+    sender_jid  TEXT,
+    message_ids TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+);
+CREATE INDEX pending_read_receipts_chat
+    ON pending_read_receipts (chat_id);
+
+CREATE TABLE pending_unread_marks (
+    chat_id    TEXT PRIMARY KEY NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE community_comments (
+    chat_id           TEXT NOT NULL,
+    parent_message_id TEXT NOT NULL,
+    id                TEXT NOT NULL,
+    sender_id         TEXT NOT NULL,
+    sender_name       TEXT NOT NULL,
+    outgoing          INTEGER NOT NULL DEFAULT 0,
+    timestamp         INTEGER NOT NULL,
+    text              TEXT NOT NULL,
+    PRIMARY KEY (chat_id, parent_message_id, id)
+);
+CREATE INDEX community_comments_thread
+    ON community_comments (chat_id, parent_message_id, timestamp, id);
+
+CREATE TABLE offline_queue (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id    TEXT NOT NULL,
+    kind_json  TEXT NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    last_error TEXT
+);
+CREATE INDEX offline_queue_chat ON offline_queue (chat_id, id);
 ";
 
 pub(super) const CHAT_COLUMNS: &str = "id, kind, title, avatar_path, initials, last_message_preview, \

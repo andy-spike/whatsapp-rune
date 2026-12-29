@@ -9,26 +9,37 @@ pub async fn clear_chat(
     let chat = core.resolve_merged(&chat);
     super::ingest::remove_chat(&core, &chat, now(), true, delete_starred);
     let chat = core.resolve_merged(&chat);
-    let Some(client) = client else {
-        offline(&core, &chat, "clear the chat on your other devices");
+    let kind = crate::storage::OfflineActionKind::ClearChat { delete_starred };
+    let toast = "Chat cleared locally — will sync when connected";
+    let Some(client) = client.filter(|c| c.is_socket_connected()) else {
+        if !queue_offline_action(&core, &chat, &kind, toast) {
+            offline(&core, &chat, "clear the chat on your other devices");
+        }
         return;
     };
-    run_remote(&core, Some(client), &chat, "clear the chat", |client| {
-        let chat = chat.clone();
-        async move {
-            let options = ClearChatOptions::default().with_starred_messages(if delete_starred {
-                StarredMessages::Delete
-            } else {
-                StarredMessages::Keep
-            });
-            client
-                .chat_actions()
-                .clear_chat_with_options(&jid_of(chat.as_str())?, options, None)
-                .await
-                .map_err(|e| e.to_string())
-        }
-    })
+    let result = async {
+        let options = ClearChatOptions::default().with_starred_messages(if delete_starred {
+            StarredMessages::Delete
+        } else {
+            StarredMessages::Keep
+        });
+        client
+            .chat_actions()
+            .clear_chat_with_options(&jid_of(chat.as_str())?, options, None)
+            .await
+            .map_err(|e| e.to_string())
+    }
     .await;
+    if let Err(error) = result {
+        if is_transient_offline_error(&error) && queue_offline_action(&core, &chat, &kind, toast) {
+            return;
+        }
+        tracing::warn!(error = %error, "remote action failed");
+        core.error(
+            Some(chat),
+            errors::friendly_action_error("Couldn't clear the chat. Try again.", &error),
+        );
+    }
 }
 
 pub fn merge_pending_reads(core: &Core, chat: ChatId, batches: PendingReadBatches) {
@@ -48,8 +59,23 @@ pub fn merge_pending_reads(core: &Core, chat: ChatId, batches: PendingReadBatche
     }
 }
 
+fn persist_pending_reads(core: &Core, chat: &ChatId, batches: &PendingReadBatches) {
+    let created_at = now();
+    if batches.is_empty() {
+        let _ = core.checked(core.store.add_pending_read_receipt(chat, None, &[], created_at));
+        return;
+    }
+    for (sender, ids) in batches {
+        let _ = core.checked(
+            core.store
+                .add_pending_read_receipt(chat, sender.as_deref(), ids, created_at),
+        );
+    }
+}
+
 pub fn mark_read_locally(core: &Core, chat: &ChatId) -> Option<PendingReadBatches> {
-    let summary = core.get_chat(chat).filter(|c| c.unread_count > 0)?;
+    let _guard = lock(&core.writes);
+    let mut summary = core.get_chat(chat).filter(|c| c.unread_count > 0)?;
     let recent = core
         .checked(core.store.list_messages(chat, None, 200))
         .unwrap_or_default();
@@ -69,10 +95,11 @@ pub fn mark_read_locally(core: &Core, chat: &ChatId) -> Option<PendingReadBatche
         }
     }
     let _ = core.checked(core.store.mark_incoming_read(chat));
-    core.update_chat(chat, |c| {
-        c.unread_count = 0;
-        true
-    });
+    let _ = core.checked(core.store.set_marked_unread(chat, false));
+    summary.unread_count = 0;
+    if core.checked(core.store.upsert_chat(&summary)).is_some() {
+        core.emit_chat(summary);
+    }
     Some(by_sender)
 }
 
@@ -90,6 +117,8 @@ pub fn mark_read(
         let chat = core.resolve_merged(&chat);
         let (Some(client), Ok(address)) = (client, jid_of(chat.as_str())) else {
             lock(&core.pending_unreads).remove(&chat);
+            let _ = core.checked(core.store.delete_pending_unread_mark(&chat));
+            persist_pending_reads(&core, &chat, &by_sender);
             merge_pending_reads(&core, chat, by_sender);
             return;
         };
@@ -120,8 +149,12 @@ pub fn mark_read(
         if failed_batches.is_empty() && sync_ok {
             lock(&core.pending_reads).remove(&chat);
             lock(&core.pending_unreads).remove(&chat);
+            let _ = core.checked(core.store.delete_pending_read_receipts_for_chat(&chat));
+            let _ = core.checked(core.store.delete_pending_unread_mark(&chat));
         } else {
             lock(&core.pending_unreads).remove(&chat);
+            let _ = core.checked(core.store.delete_pending_unread_mark(&chat));
+            persist_pending_reads(&core, &chat, &failed_batches);
             merge_pending_reads(&core, chat, failed_batches);
         }
     }
@@ -172,15 +205,23 @@ pub fn mark_unread(
     chat: ChatId,
 ) -> impl Future<Output = ()> + Send + 'static {
     let chat = core.resolve_merged(&chat);
-    core.update_chat(&chat, |c| {
-        c.unread_count = c.unread_count.max(1);
-        true
-    });
+    {
+        let _guard = lock(&core.writes);
+        if let Some(mut summary) = core.get_chat(&chat) {
+            let _ = core.checked(core.store.set_marked_unread(&chat, true));
+            summary.unread_count = summary.unread_count.max(1);
+            if core.checked(core.store.upsert_chat(&summary)).is_some() {
+                core.emit_chat(summary);
+            }
+        }
+    }
     async move {
         let chat = core.resolve_merged(&chat);
         let Some(client) = client else {
             lock(&core.pending_reads).remove(&chat);
+            let _ = core.checked(core.store.delete_pending_read_receipts_for_chat(&chat));
             lock(&core.pending_unreads).insert(chat.clone());
+            let _ = core.checked(core.store.add_pending_unread_mark(&chat, now()));
             return offline(&core, &chat, "mark the chat unread");
         };
         let ok = run_remote(
@@ -204,22 +245,96 @@ pub fn mark_unread(
         if ok {
             lock(&core.pending_reads).remove(&chat);
             lock(&core.pending_unreads).remove(&chat);
+            let _ = core.checked(core.store.delete_pending_read_receipts_for_chat(&chat));
+            let _ = core.checked(core.store.delete_pending_unread_mark(&chat));
         } else {
             lock(&core.pending_reads).remove(&chat);
-            lock(&core.pending_unreads).insert(chat);
+            let _ = core.checked(core.store.delete_pending_read_receipts_for_chat(&chat));
+            lock(&core.pending_unreads).insert(chat.clone());
+            let _ = core.checked(core.store.add_pending_unread_mark(&chat, now()));
         }
     }
 }
 
 pub async fn flush_pending_reads(core: Arc<Core>, client: Arc<Client>) {
-    let reads: Vec<(ChatId, PendingReadBatches)> = lock(&core.pending_reads).drain().collect();
-    for (raw_chat, batches) in reads {
+    let mem_reads: Vec<(ChatId, PendingReadBatches)> =
+        lock(&core.pending_reads).drain().collect();
+    let stored_reads = core
+        .checked(core.store.list_pending_read_receipts())
+        .unwrap_or_default();
+    let mut by_chat: std::collections::BTreeMap<
+        String,
+        (
+            ChatId,
+            Vec<crate::storage::PendingReadReceiptRow>,
+            PendingReadBatches,
+        ),
+    > = std::collections::BTreeMap::new();
+    for row in stored_reads {
+        let chat = core.resolve_merged(&row.chat_id);
+        by_chat
+            .entry(chat.0.clone())
+            .or_insert_with(|| (chat, Vec::new(), Vec::new()))
+            .1
+            .push(row);
+    }
+    for (raw_chat, batches) in mem_reads {
         let chat = core.resolve_merged(&raw_chat);
+        let entry = by_chat
+            .entry(chat.0.clone())
+            .or_insert_with(|| (chat, Vec::new(), Vec::new()));
+        for (sender, ids) in batches {
+            let missing: Vec<String> = ids
+                .into_iter()
+                .filter(|id| {
+                    !entry
+                        .1
+                        .iter()
+                        .any(|row| row.sender_jid == sender && row.message_ids.contains(id))
+                })
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            match entry.2.iter_mut().find(|(s, _)| *s == sender) {
+                Some((_, existing)) => {
+                    for id in missing {
+                        if !existing.contains(&id) {
+                            existing.push(id);
+                        }
+                    }
+                }
+                None => entry.2.push((sender, missing)),
+            }
+        }
+    }
+    for (_, (chat, stored_rows, extra_batches)) in by_chat {
         let Ok(address) = jid_of(chat.as_str()) else {
             continue;
         };
+        let mut row_results: Vec<(i64, bool)> = Vec::with_capacity(stored_rows.len());
+        let had_stored_rows = !stored_rows.is_empty();
+        for row in stored_rows {
+            let ok = if row.message_ids.is_empty() {
+                true
+            } else {
+                let sender_jid = row.sender_jid.as_deref().and_then(jid::parse);
+                let id_refs: Vec<&str> = row.message_ids.iter().map(String::as_str).collect();
+                match client
+                    .mark_as_read(&address, sender_jid.as_ref(), &id_refs)
+                    .await
+                {
+                    Ok(()) => true,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not flush read receipts");
+                        false
+                    }
+                }
+            };
+            row_results.push((row.id, ok));
+        }
         let mut remaining: PendingReadBatches = Vec::new();
-        for (sender, ids) in batches {
+        for (sender, ids) in extra_batches {
             let sender_jid = sender.as_deref().and_then(jid::parse);
             let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
             if let Err(error) = client
@@ -235,14 +350,41 @@ pub async fn flush_pending_reads(core: Arc<Core>, client: Arc<Client>) {
             .mark_chat_as_read(&address, true, None)
             .await
             .is_ok();
-        if !remaining.is_empty() || !sync_ok {
+        for (row_id, row_ok) in row_results {
+            if row_ok && sync_ok {
+                let _ = core.checked(core.store.delete_pending_read_receipt(row_id));
+            }
+        }
+        if !remaining.is_empty() {
             let chat = core.resolve_merged(&chat);
             merge_pending_reads(&core, chat, remaining);
+        } else if !sync_ok && !had_stored_rows {
+            let chat = core.resolve_merged(&chat);
+            lock(&core.pending_reads).entry(chat).or_default();
         }
     }
-    let unreads: Vec<ChatId> = lock(&core.pending_unreads).drain().collect();
-    for raw_chat in unreads {
+    let mem_unreads: Vec<ChatId> = lock(&core.pending_unreads).drain().collect();
+    let stored_unreads = core
+        .checked(core.store.list_pending_unread_marks())
+        .unwrap_or_default();
+    let mut unread_chats: std::collections::BTreeMap<String, (ChatId, Vec<ChatId>)> =
+        std::collections::BTreeMap::new();
+    for raw_chat in stored_unreads {
         let chat = core.resolve_merged(&raw_chat);
+        let entry = unread_chats
+            .entry(chat.0.clone())
+            .or_insert_with(|| (chat, Vec::new()));
+        if !entry.1.contains(&raw_chat) {
+            entry.1.push(raw_chat);
+        }
+    }
+    for raw_chat in mem_unreads {
+        let chat = core.resolve_merged(&raw_chat);
+        unread_chats
+            .entry(chat.0.clone())
+            .or_insert_with(|| (chat, Vec::new()));
+    }
+    for (_, (chat, stored_keys)) in unread_chats {
         let Ok(address) = jid_of(chat.as_str()) else {
             continue;
         };
@@ -250,8 +392,13 @@ pub async fn flush_pending_reads(core: Arc<Core>, client: Arc<Client>) {
             .chat_actions()
             .mark_chat_as_read(&address, false, None)
             .await
-            .is_err()
+            .is_ok()
         {
+            for key in stored_keys {
+                let _ = core.checked(core.store.delete_pending_unread_mark(&key));
+            }
+            let _ = core.checked(core.store.delete_pending_unread_mark(&chat));
+        } else {
             let chat = core.resolve_merged(&chat);
             lock(&core.pending_unreads).insert(chat);
         }
@@ -265,17 +412,53 @@ pub fn set_flags(
     flags: ChatFlags,
 ) -> impl Future<Output = ()> + Send + 'static {
     let chat = core.resolve_merged(&chat);
+    let previous = core.get_chat(&chat).map(|current| ChatFlags {
+        pinned: flags.pinned.map(|_| current.pinned),
+        muted_until: flags.muted_until.map(|_| current.muted_until),
+        archived: flags.archived.map(|_| current.archived),
+        favorite: None,
+        locked: None,
+    });
     core.set_flags(&chat, flags);
-    sync_flags(core, client, chat, flags)
+    async move {
+        let ok = sync_flags_remote(&core, client, &chat, flags).await;
+        if !ok
+            && let Some(previous) = previous
+        {
+            let chat = core.resolve_merged(&chat);
+            core.update_chat(&chat, |current| {
+                let mut changed = false;
+                if let Some(pinned) = previous.pinned
+                    && current.pinned != pinned
+                {
+                    current.pinned = pinned;
+                    changed = true;
+                }
+                if let Some(until) = previous.muted_until
+                    && current.muted_until != until
+                {
+                    current.muted_until = until;
+                    changed = true;
+                }
+                if let Some(archived) = previous.archived
+                    && current.archived != archived
+                {
+                    current.archived = archived;
+                    changed = true;
+                }
+                changed
+            });
+        }
+    }
 }
 
-pub async fn sync_flags(
-    core: Arc<Core>,
+async fn sync_flags_remote(
+    core: &Core,
     client: Option<Arc<Client>>,
-    chat: ChatId,
+    chat: &ChatId,
     flags: ChatFlags,
-) {
-    run_remote(&core, client, &chat, "sync the chat setting", |client| {
+) -> bool {
+    run_remote(core, client, chat, "sync the chat setting", |client| {
         let chat = chat.clone();
         async move {
             let address = jid_of(chat.as_str())?;
@@ -311,12 +494,19 @@ pub async fn sync_flags(
             Ok(())
         }
     })
-    .await;
+    .await
 }
 
 pub fn favorite_chat_ids(core: &Core) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut ids = Vec::new();
+    if let Some(stored) = core.checked(core.store.list_favorite_chat_ids()) {
+        for chat_id in stored {
+            if seen.insert(chat_id.clone()) {
+                ids.push(chat_id.0);
+            }
+        }
+    }
     for filter in [ChatFilter::All, ChatFilter::Archived, ChatFilter::Locked] {
         let Some(chats) = core.checked(core.store.list_chats(filter)) else {
             continue;
@@ -337,10 +527,25 @@ pub fn set_favorite(
     favorite: bool,
 ) -> impl Future<Output = ()> + Send + 'static {
     let chat = core.resolve_merged(&chat);
+    let previous = core
+        .get_chat(&chat)
+        .map(|current| current.favorite)
+        .unwrap_or_else(|| {
+            core.checked(core.store.list_favorite_chat_ids())
+                .is_some_and(|ids| ids.contains(&chat))
+        });
+    let changed = previous != favorite;
     core.set_chat_favorite(&chat, favorite);
     async move {
+        let rollback = |core: &Core| {
+            let chat = core.resolve_merged(&chat);
+            if changed {
+                core.set_chat_favorite(&chat, previous);
+            }
+        };
         let Some(client) = client else {
-            return;
+            rollback(&core);
+            return offline(&core, &chat, "update favorites");
         };
         let ids = favorite_chat_ids(&core);
         let mut value = wa::SyncActionValue::default();
@@ -359,6 +564,7 @@ pub fn set_favorite(
             .send_app_state_action(&whatsapp_rust::schemas::FAVORITES, &[], &value)
             .await
         {
+            rollback(&core);
             tracing::warn!(error = %error, "could not sync favorites");
             core.error(
                 Some(chat),
@@ -378,12 +584,22 @@ pub fn set_chat_locked(
     locked: bool,
 ) -> impl Future<Output = ()> + Send + 'static {
     let chat = core.resolve_merged(&chat);
+    let previous = core.get_chat(&chat).map(|current| current.locked);
     core.set_chat_locked(&chat, locked);
     async move {
-        let Some(client) = client else {
-            return;
+        let rollback = |core: &Core| {
+            let chat = core.resolve_merged(&chat);
+            if let Some(old) = previous
+                && old != locked
+            {
+                core.set_chat_locked(&chat, old);
+            }
         };
-        let result = run_remote(&core, Some(client), &chat, "sync the chat lock", |client| {
+        let Some(client) = client else {
+            rollback(&core);
+            return offline(&core, &chat, "sync the chat lock");
+        };
+        let ok = run_remote(&core, Some(client), &chat, "sync the chat lock", |client| {
             let chat = chat.clone();
             async move {
                 let address = jid_of(chat.as_str())?;
@@ -397,7 +613,9 @@ pub fn set_chat_locked(
             }
         })
         .await;
-        let _ = result;
+        if !ok {
+            rollback(&core);
+        }
     }
 }
 
@@ -407,28 +625,111 @@ pub fn delete_chat(
     chat: ChatId,
 ) -> impl Future<Output = ()> + Send + 'static {
     let chat = core.resolve_merged(&chat);
-    let deleted = core.delete_chat(&chat);
-    if deleted {
-        core.emit(BackendEvent::ChatRemoved(chat.clone()));
-    }
+    let scheduled = core
+        .checked(core.store.list_scheduled_messages(Some(&chat)))
+        .unwrap_or_default();
+    let active_scheduled: Vec<ScheduledMessageItem> = scheduled
+        .into_iter()
+        .filter(|item| item.state != ScheduledState::Rejected)
+        .collect();
     async move {
-        if !deleted {
+        let online_client = client.filter(|c| c.is_socket_connected());
+        let mut pending_cancels = Vec::new();
+        let mut failed_scheduled = Vec::new();
+        if let Some(client) = &online_client {
+            if !active_scheduled.is_empty() {
+                match jid_of(chat.as_str()) {
+                    Ok(address) => {
+                        for item in active_scheduled {
+                            match cancel_scheduled_for_delete(client, &address, &item).await {
+                                Ok(true) => {}
+                                Ok(false) => failed_scheduled.push(item),
+                                Err(err) if is_transient_offline_error(&err) => {
+                                    pending_cancels.push(item);
+                                }
+                                Err(err) => {
+                                    tracing::warn!(%err, "could not cancel scheduled message during chat delete");
+                                    failed_scheduled.push(item);
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "could not resolve chat to cancel scheduled messages");
+                        failed_scheduled = active_scheduled;
+                    }
+                }
+            }
+        } else {
+            pending_cancels = active_scheduled;
+        }
+        if !core.delete_chat(&chat) {
             return;
         }
-        let Some(client) = client else {
-            return offline(&core, &chat, "delete the chat on your other devices");
-        };
-        run_remote(&core, Some(client), &chat, "delete the chat", |client| {
-            let chat = chat.clone();
-            async move {
-                client
-                    .chat_actions()
-                    .delete_chat(&jid_of(chat.as_str())?, true, None)
-                    .await
-                    .map_err(|e| e.to_string())
+        core.emit(BackendEvent::ChatRemoved(chat.clone()));
+        let had_scheduled = !pending_cancels.is_empty() || !failed_scheduled.is_empty();
+        for item in pending_cancels.iter().chain(failed_scheduled.iter()) {
+            let _ = core.checked(core.store.save_scheduled_message(item));
+        }
+        if had_scheduled {
+            emit_scheduled(&core, None);
+        }
+        let mut cancel_queue_failed = false;
+        for item in &pending_cancels {
+            let kind = crate::storage::OfflineActionKind::CancelScheduled {
+                message_id: item.id.clone(),
+                reveal_key_id: item.reveal_key_id.clone(),
+            };
+            cancel_queue_failed |= core
+                .checked(core.store.enqueue_offline_action(&chat, &kind, now()))
+                .is_none();
+        }
+        if !failed_scheduled.is_empty() || cancel_queue_failed {
+            let failed = failed_scheduled.len()
+                + usize::from(cancel_queue_failed) * pending_cancels.len();
+            let noun = if failed == 1 { "1 scheduled message" } else { "scheduled messages" };
+            core.error(
+                Some(chat.clone()),
+                format!("Chat deleted locally, but {noun} couldn't be canceled and may still send."),
+            );
+        }
+        let toast = "Chat deleted locally — will sync when connected";
+        let delete_kind = crate::storage::OfflineActionKind::DeleteChat;
+        let Some(client) = online_client else {
+            if !queue_offline_action(&core, &chat, &delete_kind, toast) {
+                offline(&core, &chat, "delete the chat on your other devices");
             }
-        })
+            return;
+        };
+        let result = async {
+            client
+                .chat_actions()
+                .delete_chat(&jid_of(chat.as_str())?, true, None)
+                .await
+                .map_err(|e| e.to_string())
+        }
         .await;
+        match result {
+            Ok(()) if !pending_cancels.is_empty() && !cancel_queue_failed => {
+                core.emit(BackendEvent::Toast {
+                    message: toast.to_owned(),
+                    is_error: false,
+                });
+            }
+            Ok(()) => {}
+            Err(error) => {
+                if is_transient_offline_error(&error)
+                    && queue_offline_action(&core, &chat, &delete_kind, toast)
+                {
+                    return;
+                }
+                tracing::warn!(error = %error, "remote action failed");
+                core.error(
+                    Some(chat),
+                    errors::friendly_action_error("Couldn't delete the chat. Try again.", &error),
+                );
+            }
+        }
     }
 }
 

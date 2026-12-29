@@ -1,11 +1,14 @@
 use crate::domain::{
-    CallOutcome, EventRsvp, LinkPreview, MUTED_FOREVER, MediaMeta,
-    MessageKind, PollOption, PollVote, SharedContact, StatusContent, StickerSound,
-    extract_vcard_phones,
+    CallOutcome, EventRsvp, MediaMeta, MessageKind, PollOption, PollVote, SharedContact,
+    StatusContent, StickerSound, extract_vcard_phones,
 };
 use whatsapp_rust::prelude::{MessageExt, wa};
+use whatsapp_rust::waproto::protobuf::MessageField;
 
 mod interactive;
+mod meta;
+
+pub use meta::{first_https_url, history_muted_until, link_preview, muted_until};
 
 #[derive(Debug, PartialEq)]
 pub enum Content {
@@ -16,6 +19,14 @@ pub enum Content {
     Edit {
         target: String,
         body: String,
+        edited_kind: Option<MessageKind>,
+    },
+    EventEdit {
+        target: String,
+        kind: MessageKind,
+    },
+    ScheduledEnvelope {
+        reveal_key_id: String,
     },
     Revoke {
         target: String,
@@ -119,22 +130,53 @@ pub fn classify(message: &wa::Message) -> Content {
         return match (protocol.r#type, target) {
             (Some(Type::REVOKE), Some(target)) => Content::Revoke { target },
             (Some(Type::MESSAGE_EDIT), Some(target)) => {
-                if let Some(location) = protocol
-                    .edited_message
-                    .as_option()
-                    .and_then(|edited| edited.get_base_message().live_location_message.as_option())
-                {
+                let Some(edited) = protocol.edited_message.as_option() else {
+                    return Content::Ignore;
+                };
+                let edited_base = edited.get_base_message();
+                if let Some(location) = edited_base.live_location_message.as_option() {
                     return Content::LiveLocationUpdate {
                         target,
                         latitude: location.degrees_latitude.unwrap_or(0.0),
                         longitude: location.degrees_longitude.unwrap_or(0.0),
                     };
                 }
-                protocol
-                    .edited_message
-                    .as_option()
-                    .and_then(edited_body)
-                    .map_or(Content::Ignore, |body| Content::Edit { target, body })
+                if edited_base.event_message.as_option().is_some()
+                    && let Some(kind @ MessageKind::Event { .. }) = kind_of(edited_base)
+                {
+                    return Content::EventEdit { target, kind };
+                }
+                match kind_of(edited_base) {
+                    Some(MessageKind::Text(body)) => Content::Edit {
+                        target,
+                        body,
+                        edited_kind: None,
+                    },
+                    Some(
+                        kind @ (MessageKind::Image { .. }
+                        | MessageKind::Video { .. }
+                        | MessageKind::Document { .. }),
+                    ) => {
+                        let body = match &kind {
+                            MessageKind::Image { caption, .. }
+                            | MessageKind::Video { caption, .. }
+                            | MessageKind::Document { caption, .. } => {
+                                caption.clone().unwrap_or_default()
+                            }
+                            _ => String::new(),
+                        };
+                        Content::Edit {
+                            target,
+                            body,
+                            edited_kind: Some(kind),
+                        }
+                    }
+                    _ => edited_body(edited).map_or(Content::Ignore, |body| Content::Edit {
+                        target,
+                        body,
+                        edited_kind: None,
+                    }),
+                }
             }
             (Some(Type::EPHEMERAL_SETTING), _) => Content::EphemeralSetting {
                 duration_secs: protocol.ephemeral_expiration.unwrap_or(0),
@@ -234,15 +276,60 @@ pub fn classify(message: &wa::Message) -> Content {
         }
         return Content::Ignore;
     }
-    kind_of(base).map_or(Content::Ignore, |kind| Content::Message { kind, view_once })
+    if let Some(env) = whatsapp_rust::wacore::scheduled::ScheduledMessage::from_message(message) {
+        return Content::ScheduledEnvelope {
+            reveal_key_id: env.reveal_key_id().to_owned(),
+        };
+    }
+    match kind_of(base) {
+        Some(kind) => Content::Message { kind, view_once },
+        None => {
+            if has_unrecognized_user_payload(base) {
+                tracing::debug!("retained unrecognized WhatsApp message payload as unsupported");
+                Content::Message {
+                    kind: MessageKind::Unsupported,
+                    view_once,
+                }
+            } else {
+                Content::Ignore
+            }
+        }
+    }
+}
+fn has_unrecognized_user_payload(base: &wa::Message) -> bool {
+    let mut stripped = base.clone();
+    stripped.message_context_info = MessageField::none();
+    stripped.sender_key_distribution_message = MessageField::none();
+    stripped.fast_ratchet_key_sender_key_distribution_message = MessageField::none();
+    stripped.protocol_message = MessageField::none();
+    stripped.reaction_message = MessageField::none();
+    stripped.enc_reaction_message = MessageField::none();
+    stripped.poll_update_message = MessageField::none();
+    stripped.enc_event_response_message = MessageField::none();
+    stripped.pin_in_chat_message = MessageField::none();
+    stripped.keep_in_chat_message = MessageField::none();
+    stripped.request_location_update_message = MessageField::none();
+    stripped.chat = MessageField::none();
+    stripped.call = MessageField::none();
+    whatsapp_rust::waproto::protobuf::Message::encoded_len(&stripped) > 0
 }
 fn edited_body(message: &wa::Message) -> Option<String> {
+    let base = message.get_base_message();
     message
         .text_content()
         .or_else(|| message.get_caption())
         .map(str::to_owned)
+        .or_else(|| {
+            (base.conversation.as_deref() == Some("")
+                || base
+                    .extended_text_message
+                    .as_option()
+                    .and_then(|ext| ext.text.as_deref())
+                    == Some(""))
+            .then(String::new)
+        })
 }
-fn non_empty(text: &Option<String>) -> Option<String> {
+pub(super) fn non_empty(text: &Option<String>) -> Option<String> {
     text.as_ref().filter(|t| !t.is_empty()).cloned()
 }
 fn media(
@@ -483,10 +570,7 @@ fn poll_kind(m: &wa::message::PollCreationMessage) -> MessageKind {
         .as_option()
         .and_then(|answer| non_empty(&answer.option_name));
     let is_quiz = m.poll_type == Some(wa::message::PollType::QUIZ) || correct_option.is_some();
-    let selectable_count = match m.selectable_options_count.unwrap_or(1) {
-        0 => 1,
-        count => count,
-    };
+    let selectable_count = m.selectable_options_count.unwrap_or(0);
     MessageKind::Poll {
         question: m.name.clone().unwrap_or_default(),
         options,
@@ -659,84 +743,13 @@ pub fn message_secret(message: &wa::Message) -> Option<Vec<u8>> {
             .cloned()
     })
 }
-#[derive(Debug, PartialEq)]
-pub struct ParsedLinkPreview {
-    pub preview: LinkPreview,
-    pub thumbnail: Option<Vec<u8>>,
-}
-pub fn first_url(text: &str) -> Option<String> {
-    let lower = text.to_ascii_lowercase();
-    let (start, scheme_len) = if let Some(at) = lower.find("https://") {
-        (at, "https://".len())
-    } else {
-        let at = lower.find("http://")?;
-        (at, "http://".len())
-    };
-    let tail = &text[start..];
-    let end = tail
-        .char_indices()
-        .find(|(_, c)| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | ')' | ']' | '}'))
-        .map_or(tail.len(), |(at, _)| at);
-    let mut url = &tail[..end];
-    while url.ends_with(['.', ',', ';', ':', '!', '?']) {
-        url = &url[..url.len() - 1];
-    }
-    (url.len() > scheme_len).then(|| url.to_owned())
-}
-pub fn first_https_url(text: &str) -> Option<String> {
-    first_url(text).filter(|url| url.to_ascii_lowercase().starts_with("https://"))
-}
-pub fn link_preview(message: &wa::Message) -> Option<ParsedLinkPreview> {
-    let base = message.get_base_message();
-    let ext = base.extended_text_message.as_option()?;
-    let matched =
-        non_empty(&ext.matched_text).or_else(|| first_url(base.text_content().unwrap_or_default()));
-    let title = non_empty(&ext.title)
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty());
-    let description = non_empty(&ext.description)
-        .map(|text| text.trim().to_owned())
-        .filter(|text| !text.is_empty());
-    let thumbnail = ext
-        .jpeg_thumbnail
-        .as_deref()
-        .filter(|bytes| !bytes.is_empty())
-        .map(<[u8]>::to_vec);
-    let url = matched?;
-    if title.is_none() && description.is_none() && thumbnail.is_none() {
-        return None;
-    }
-    Some(ParsedLinkPreview {
-        preview: LinkPreview {
-            url,
-            title,
-            description,
-            canonical_url: None,
-            thumbnail_path: None,
-        },
-        thumbnail,
-    })
-}
-pub fn muted_until(muted: Option<bool>, end_ms: Option<i64>) -> Option<i64> {
-    if !muted.unwrap_or(false) {
-        return None;
-    }
-    match end_ms {
-        Some(ms) if ms > 0 => Some(ms / 1000),
-        _ => Some(MUTED_FOREVER),
-    }
-}
-pub fn history_muted_until(end: Option<u64>) -> Option<i64> {
-    match end? {
-        0 => None,
-        end if end >= i64::MAX as u64 => Some(MUTED_FOREVER),
-        end if end >= 100_000_000_000 => Some((end / 1000) as i64),
-        end => Some(end as i64),
-    }
-}
 #[cfg(test)]
 mod location_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_interactive;
+#[cfg(test)]
+mod tests_wave22;
+#[cfg(test)]
+mod tests_wave3;

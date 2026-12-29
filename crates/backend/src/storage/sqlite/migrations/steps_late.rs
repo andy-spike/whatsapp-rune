@@ -727,3 +727,14 @@ pub(super) fn migrate_v37_to_v38_message_seq(tx: &Transaction<'_>) -> Result<()>
     )?;
     Ok(())
 }
+
+pub(super) fn migrate_v38_to_v39_account_meta(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS account_meta (
+             id  INTEGER PRIMARY KEY CHECK (id = 1),
+             pn  TEXT,
+             lid TEXT
+         );",
+    )?;
+    Ok(())
+}

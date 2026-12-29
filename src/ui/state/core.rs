@@ -93,8 +93,6 @@ impl AppUiState {
         let old = std::mem::take(self);
         let toasts = old.toasts;
         let updates = old.updates;
-        let chat_themes = old.chat_themes;
-        let scheduled = old.scheduled;
         let search_request_id = old.search.search_request_id;
         let mut media = MediaState::default();
         media.media_cache_dir = old.media.media_cache_dir;
@@ -109,8 +107,6 @@ impl AppUiState {
         };
         *self = Self {
             settings: old.settings,
-            chat_themes,
-            scheduled,
             toasts,
             updates,
             media,

@@ -3,6 +3,7 @@ pub enum DeliveryPhase {
     Queued,
     Sending,
     Sent,
+    QueuedOffline,
     Failed { error: String },
     Dismissed,
 }
@@ -12,6 +13,7 @@ pub enum DeliveryEvent {
     MessageMissing,
     BeginSend,
     SendSucceeded,
+    SendDeferredOffline,
     SendFailed { error: String },
 }
 
@@ -19,6 +21,7 @@ pub enum DeliveryEvent {
 pub enum DeliveryEffect {
     ClearSending,
     MarkSent,
+    QueueOffline,
     Fail { error: String },
 }
 
@@ -34,6 +37,10 @@ pub fn step_delivery(
         (DeliveryPhase::Sending, DeliveryEvent::SendSucceeded) => (
             DeliveryPhase::Sent,
             vec![DeliveryEffect::ClearSending, DeliveryEffect::MarkSent],
+        ),
+        (DeliveryPhase::Sending, DeliveryEvent::SendDeferredOffline) => (
+            DeliveryPhase::QueuedOffline,
+            vec![DeliveryEffect::ClearSending, DeliveryEffect::QueueOffline],
         ),
         (DeliveryPhase::Sending, DeliveryEvent::SendFailed { error }) => (
             DeliveryPhase::Failed {

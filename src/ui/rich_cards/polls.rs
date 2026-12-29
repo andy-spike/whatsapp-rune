@@ -20,11 +20,15 @@ pub fn poll_card(msg: &MessageItem, s: &AppUiState, t: &WhatsAppTheme, max_w: f3
         .map(|vote| vote.selected.clone())
         .unwrap_or_default();
     let total = votes.len();
-    let max_choices = (*selectable_count).max(1) as usize;
-    let multiple = max_choices > 1 && !*is_quiz;
+    let max_choices = if *selectable_count == 0 {
+        options.len().max(1)
+    } else {
+        *selectable_count as usize
+    };
+    let multiple = !*is_quiz && (*selectable_count == 0 || *selectable_count > 1);
     let subtitle = if *is_quiz {
         "Quiz"
-    } else if *selectable_count > 1 {
+    } else if multiple {
         "Select one or more"
     } else {
         "Select one"

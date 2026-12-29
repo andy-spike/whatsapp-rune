@@ -40,6 +40,7 @@ impl MediaPreview {
             | MessageKind::GroupInvite { .. }
             | MessageKind::System(_)
             | MessageKind::Unavailable
+            | MessageKind::Unsupported
             | MessageKind::Interactive { .. }
             | MessageKind::Product(_)
             | MessageKind::Order(_) => None,

@@ -1,5 +1,8 @@
 mod steps_early;
 mod steps_late;
+mod steps_v40;
+mod steps_v41;
+mod steps_v42;
 
 #[cfg(test)]
 mod tests_early;
@@ -11,6 +14,8 @@ mod tests_late_composer;
 mod tests_late_tail;
 #[cfg(test)]
 mod tests_integration;
+#[cfg(test)]
+mod tests_v42;
 
 use rusqlite::{Connection, Transaction};
 
@@ -67,6 +72,10 @@ pub(super) enum MigrationStep {
     ScheduledStateColumn,
     GlobalMediaIndexes,
     AddMessageSeq,
+    AddAccountMeta,
+    AddDurableAppState,
+    Wave2DurableState,
+    OfflineQueue,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -107,6 +116,10 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::ScheduledStateColumn,
     MigrationStep::GlobalMediaIndexes,
     MigrationStep::AddMessageSeq,
+    MigrationStep::AddAccountMeta,
+    MigrationStep::AddDurableAppState,
+    MigrationStep::Wave2DurableState,
+    MigrationStep::OfflineQueue,
 ];
 
 impl MigrationStep {
@@ -149,6 +162,10 @@ impl MigrationStep {
             Self::ScheduledStateColumn => 36,
             Self::GlobalMediaIndexes => 37,
             Self::AddMessageSeq => 38,
+            Self::AddAccountMeta => 39,
+            Self::AddDurableAppState => 40,
+            Self::Wave2DurableState => 41,
+            Self::OfflineQueue => 42,
         }
     }
 
@@ -193,6 +210,10 @@ impl MigrationStep {
             Self::ScheduledStateColumn => steps_late::migrate_v35_to_v36_scheduled_state(tx),
             Self::GlobalMediaIndexes => steps_late::migrate_v36_to_v37_global_media_indexes(tx),
             Self::AddMessageSeq => steps_late::migrate_v37_to_v38_message_seq(tx),
+            Self::AddAccountMeta => steps_late::migrate_v38_to_v39_account_meta(tx),
+            Self::AddDurableAppState => steps_v40::migrate_v39_to_v40_durable_app_state(tx),
+            Self::Wave2DurableState => steps_v41::migrate_v40_to_v41(tx),
+            Self::OfflineQueue => steps_v42::migrate_v41_to_v42(tx),
         }
     }
 }

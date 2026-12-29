@@ -82,7 +82,7 @@ impl Worker {
         };
         let seq = lock(&self.draft_writes).schedule(chat.clone(), draft);
         let queue = self.draft_writes.clone();
-        self.tasks.spawn(async move {
+        self.bg_tasks.spawn(async move {
             tokio::time::sleep(DRAFT_DEBOUNCE).await;
             let ready = lock(&queue).take(&chat, seq);
             if let Some(draft) = ready {

@@ -456,3 +456,95 @@ fn migrate_v9_to_v10_keeps_messages_and_stores_mentions() {
     drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn migrate_genuine_minimal_v1_database_all_the_way_to_current_version() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v1-full-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("app.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE chats (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 kind TEXT NOT NULL,
+                 title TEXT NOT NULL,
+                 avatar_path TEXT,
+                 initials TEXT NOT NULL,
+                 last_message_preview TEXT NOT NULL,
+                 last_message_ts INTEGER NOT NULL,
+                 last_message_outgoing INTEGER NOT NULL,
+                 last_receipt TEXT,
+                 unread_count INTEGER NOT NULL,
+                 pinned INTEGER NOT NULL,
+                 muted_until INTEGER,
+                 archived INTEGER NOT NULL
+             );
+             CREATE TABLE messages (
+                 row_id INTEGER PRIMARY KEY,
+                 chat_id TEXT NOT NULL,
+                 id TEXT NOT NULL,
+                 timestamp INTEGER NOT NULL,
+                 sender_id TEXT NOT NULL,
+                 sender_name TEXT NOT NULL,
+                 outgoing INTEGER NOT NULL,
+                 kind_json TEXT NOT NULL,
+                 reply_json TEXT,
+                 receipt TEXT NOT NULL,
+                 edited INTEGER NOT NULL,
+                 deleted INTEGER NOT NULL,
+                 starred INTEGER NOT NULL,
+                 media_local_path TEXT,
+                 media_thumbnail_path TEXT,
+                 media_status_json TEXT,
+                 raw_proto BLOB,
+                 UNIQUE (chat_id, id)
+             );
+             CREATE TABLE message_reactions (
+                 chat_id TEXT NOT NULL,
+                 message_id TEXT NOT NULL,
+                 sender_id TEXT NOT NULL,
+                 emoji TEXT NOT NULL,
+                 sender_name TEXT,
+                 PRIMARY KEY (chat_id, message_id, sender_id)
+             );
+             CREATE VIRTUAL TABLE messages_fts USING fts5 (
+                 chat_id UNINDEXED,
+                 message_id UNINDEXED,
+                 body,
+                 tokenize = 'unicode61 remove_diacritics 2'
+             );
+             CREATE TABLE contacts (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);
+             CREATE TABLE groups (id TEXT PRIMARY KEY NOT NULL, json TEXT NOT NULL);
+             CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
+             INSERT INTO chats VALUES ('ghost', '\"Direct\"', 'Ghost', NULL, 'G', 'old', 50, 0, NULL, 0, 0, NULL, 0);
+             INSERT INTO chats VALUES ('real', '\"Direct\"', 'Ana', NULL, 'A', 'stale', 1, 0, NULL, 1, 0, NULL, 0);
+             INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name, outgoing, kind_json, reply_json, receipt, edited, deleted, starred, media_status_json)
+             VALUES ('real', 'm1', 500, 'u', 'Ana', 0, '{\"Image\":{\"media\":{\"mime_type\":\"image/jpeg\",\"size_bytes\":10,\"width\":null,\"height\":null,\"local_path\":null,\"thumbnail_path\":null,\"status\":\"NotDownloaded\"},\"caption\":\"pic\"}}', NULL, '\"Delivered\"', 0, 0, 0, '{\"Downloading\":0.5}');
+             INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name, outgoing, kind_json, reply_json, receipt, edited, deleted, starred)
+             VALUES ('real', 'm2', 200, 'u', 'Ana', 1, '{\"Text\":\"reply\"}', '{\"message_id\":\"m1\",\"sender_name\":\"Ana\",\"preview\":\"pic\",\"thumbnail_path\":null}', '\"Sent\"', 0, 0, 0);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    let version: u32 = reopened
+        .conn()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    assert!(reopened.get_chat(&ChatId::new("ghost")).unwrap().is_none());
+    let real = reopened.get_chat(&ChatId::new("real")).unwrap().unwrap();
+    assert_eq!(real.last_message_ts, 200);
+    assert_eq!(real.last_message_preview, "reply");
+    assert_eq!(real.last_receipt, Some(ReceiptState::Sent));
+    let m1 = reopened
+        .get_message(&ChatId::new("real"), &MessageId::new("m1"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(m1.timestamp, 199);
+    assert_eq!(m1.kind.media().unwrap().status, MediaStatus::NotDownloaded);
+    drop(reopened);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

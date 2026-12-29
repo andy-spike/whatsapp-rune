@@ -4,10 +4,13 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use super::chats::{chat_from_row, write_chat};
 use super::labels::label_ids_for_chat;
 use super::message_query::{query_messages, read_message};
-use super::message_write::{reindex, write_message};
+use super::message_write::{reindex, take_media_columns, write_message};
 use super::schema::{CHAT_COLUMNS, MESSAGE_COLUMNS};
-use super::sql::to_json;
-use crate::domain::{ChatId, ChatSummary, MessageId, MessageItem, ReceiptState, UserId};
+use super::sql::{path_text, to_json};
+use crate::domain::{
+    ChatId, ChatSummary, MediaPreview, MessageId, MessageItem, MessageKind, ReceiptState, UserId,
+    last_sender_of,
+};
 use crate::storage::Result;
 
 pub(super) fn merge_chat_atomic(
@@ -20,41 +23,65 @@ pub(super) fn merge_chat_atomic(
     }
     store.with_tx(|tx| {
         let chat_sql = format!("SELECT {CHAT_COLUMNS} FROM chats WHERE id = ?1");
-        let Some(mut old) = tx
+        let old_opt = tx
             .prepare_cached(&chat_sql)?
             .query_row([&from.0], |row| Ok(chat_from_row(row)))
             .optional()?
-            .transpose()?
-        else {
-            return Ok(None);
-        };
+            .transpose()?;
         let mut existing_target = tx
             .prepare_cached(&chat_sql)?
             .query_row([&into.0], |row| Ok(chat_from_row(row)))
             .optional()?
             .transpose()?;
+        let Some(mut old) = old_opt else {
+            let outcome = super::chat_merge_aux::merge_aux_tables(
+                tx,
+                from,
+                into,
+                existing_target.is_none(),
+            )?;
+            super::chat_merge_aux::remap_user_in_group_messages_in_tx(tx, &from.0, &into.0)?;
+            let Some(mut target) = existing_target else {
+                return Ok(None);
+            };
+            let gained_deferred = outcome
+                .deferred_from
+                .is_some_and(|flags| !flags.is_empty());
+            if !(outcome.gained_favorite || outcome.gained_labels || gained_deferred) {
+                return Ok(None);
+            }
+            if let Some(flags) = outcome.deferred_from {
+                super::chat_merge_aux::apply_deferred_flags(&mut target, flags);
+                if flags.favorite == Some(true) {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO favorite_chats (chat_id) VALUES (?1)",
+                        [&into.0],
+                    )?;
+                } else if flags.favorite == Some(false) {
+                    tx.execute("DELETE FROM favorite_chats WHERE chat_id = ?1", [&into.0])?;
+                }
+            }
+            if outcome.gained_favorite && outcome.deferred_from.and_then(|f| f.favorite).is_none() {
+                target.favorite = true;
+            }
+            write_chat(tx, &target)?;
+            target.label_ids = label_ids_for_chat(tx, &into.0)?;
+            return Ok(Some((target, false)));
+        };
+        let from_marked_unread: bool = tx
+            .prepare_cached("SELECT marked_unread FROM chats WHERE id = ?1")?
+            .query_row([&from.0], |row| row.get(0))
+            .optional()?
+            .unwrap_or(false);
+        let into_marked_unread: bool = tx
+            .prepare_cached("SELECT marked_unread FROM chats WHERE id = ?1")?
+            .query_row([&into.0], |row| row.get(0))
+            .optional()?
+            .unwrap_or(false);
         old.label_ids = label_ids_for_chat(tx, &from.0)?;
         if let Some(chat) = existing_target.as_mut() {
             chat.label_ids = label_ids_for_chat(tx, &into.0)?;
         }
-        tx.execute(
-            "INSERT OR IGNORE INTO chat_labels (chat_id, label_id)
-             SELECT ?2, label_id FROM chat_labels WHERE chat_id = ?1",
-            params![&from.0, &into.0],
-        )?;
-        tx.execute("DELETE FROM chat_labels WHERE chat_id = ?1", [&from.0])?;
-        tx.execute(
-            "INSERT OR IGNORE INTO message_labels (chat_id, message_id, label_id)
-             SELECT ?2, message_id, label_id FROM message_labels WHERE chat_id = ?1",
-            params![&from.0, &into.0],
-        )?;
-        tx.execute("DELETE FROM message_labels WHERE chat_id = ?1", [&from.0])?;
-        super::drafts::merge_drafts(tx, from, into)?;
-        tx.execute(
-            "UPDATE OR IGNORE chat_themes SET chat_id = ?2 WHERE chat_id = ?1",
-            params![&from.0, &into.0],
-        )?;
-        tx.execute("DELETE FROM chat_themes WHERE chat_id = ?1", [&from.0])?;
         let msgs_sql = format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 ORDER BY timestamp, seq, id"
         );
@@ -86,7 +113,14 @@ pub(super) fn merge_chat_atomic(
                 if !message.outgoing && message.receipt != ReceiptState::Read {
                     dup_unread = dup_unread.saturating_add(1);
                 }
-                reconcile_duplicate_message(tx, into, &message, &existing, raw.as_deref())?;
+                reconcile_duplicate_message(
+                    tx,
+                    into,
+                    &message,
+                    &existing,
+                    raw.as_deref(),
+                    wire.as_deref(),
+                )?;
                 backfill_media_from(tx, from, into, &message.id)?;
                 continue;
             }
@@ -118,22 +152,16 @@ pub(super) fn merge_chat_atomic(
             }
         }
         tx.execute(
-            "UPDATE pending_mutations SET chat_id = ?2 WHERE chat_id = ?1",
+            "INSERT OR IGNORE INTO message_labels (chat_id, message_id, label_id)
+             SELECT ?2, message_id, label_id FROM message_labels WHERE chat_id = ?1",
             params![&from.0, &into.0],
         )?;
-        tx.execute(
-            "UPDATE pending_mutations SET author_id = ?2 WHERE author_id = ?1",
-            params![&from.0, &into.0],
-        )?;
-        tx.execute(
-            "INSERT OR REPLACE INTO message_secrets (chat_id, message_id, secret)
-             SELECT ?2, message_id, secret FROM message_secrets WHERE chat_id = ?1",
-            params![&from.0, &into.0],
-        )?;
+        tx.execute("DELETE FROM message_labels WHERE chat_id = ?1", [&from.0])?;
         tx.execute(
             "INSERT INTO message_receipts
                  (chat_id, message_id, user_id, delivered_at, read_at, played_at)
-             SELECT ?2, message_id, user_id, delivered_at, read_at, played_at
+             SELECT ?2, message_id, CASE WHEN user_id = ?1 THEN ?2 ELSE user_id END,
+                    delivered_at, read_at, played_at
              FROM message_receipts WHERE chat_id = ?1
              ON CONFLICT (chat_id, message_id, user_id) DO UPDATE SET
                  delivered_at = CASE
@@ -153,9 +181,28 @@ pub(super) fn merge_chat_atomic(
                  END",
             params![&from.0, &into.0],
         )?;
-        let merged = merge_chat_summaries(old, existing_target, into, dup_unread);
+        super::chat_merge_aux::merge_aux_tables(tx, from, into, true)?;
+        let mut merged = merge_chat_summaries(old, existing_target, into, dup_unread);
+        let filter = super::expiry::not_expired_sql("", store.query_now());
+        let latest_sql = format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages
+             WHERE chat_id = ?1 AND {filter}
+             ORDER BY timestamp DESC, seq DESC, id DESC LIMIT 1"
+        );
+        if let Some(newest) = query_messages(tx, &latest_sql, [&into.0])?.pop() {
+            apply_last_message(&mut merged, &newest);
+        }
+        let merged_marked_unread = from_marked_unread || into_marked_unread;
+        if merged_marked_unread {
+            merged.unread_count = merged.unread_count.max(1);
+        }
         write_chat(tx, &merged)?;
-        tx.execute("DELETE FROM message_secrets WHERE chat_id = ?1", [&from.0])?;
+        if merged_marked_unread {
+            tx.execute(
+                "UPDATE chats SET marked_unread = 1 WHERE id = ?1",
+                [&into.0],
+            )?;
+        }
         tx.execute(
             "DELETE FROM message_reactions WHERE chat_id = ?1",
             [&from.0],
@@ -164,6 +211,7 @@ pub(super) fn merge_chat_atomic(
         tx.execute("DELETE FROM messages_fts WHERE chat_id = ?1", [&from.0])?;
         tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&from.0])?;
         tx.execute("DELETE FROM chats WHERE id = ?1", [&from.0])?;
+        super::chat_merge_aux::remap_user_in_group_messages_in_tx(tx, &from.0, &into.0)?;
         Ok(Some((merged, moved_any)))
     })
 }
@@ -174,6 +222,7 @@ pub(super) fn reconcile_duplicate_message(
     message: &MessageItem,
     existing: &MessageItem,
     raw: Option<&[u8]>,
+    wire: Option<&str>,
 ) -> Result<()> {
     if message.starred && !existing.starred {
         tx.execute(
@@ -238,6 +287,63 @@ pub(super) fn reconcile_duplicate_message(
         )?;
         if let Some(row_id) = row_id {
             tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
+        }
+    } else if existing.kind == MessageKind::Unavailable
+        && message.kind != MessageKind::Unavailable
+        && !existing.deleted
+    {
+        let mut kind = message.kind.clone();
+        let media = take_media_columns(&mut kind);
+        let kind_json = to_json(&kind)?;
+        let next_timestamp = if message.timestamp > 0 {
+            placeholder_timestamp(existing.timestamp, message.timestamp)
+        } else {
+            existing.timestamp
+        };
+        let reply_json = message.reply_to.as_ref().map(to_json).transpose()?;
+        let mentions_json = (!message.mentions.is_empty())
+            .then(|| to_json(&message.mentions))
+            .transpose()?;
+        let status_json = media.status.as_ref().map(to_json).transpose()?;
+        tx.execute(
+            "UPDATE messages SET
+                 timestamp = ?3,
+                 kind_json = ?4,
+                 reply_json = COALESCE(?5, reply_json),
+                 mentions_json = COALESCE(?6, mentions_json),
+                 edited = MAX(edited, ?7),
+                 media_local_path = COALESCE(?8, media_local_path),
+                 media_thumbnail_path = COALESCE(?9, media_thumbnail_path),
+                 media_status_json = COALESCE(?10, media_status_json)
+             WHERE chat_id = ?1 AND id = ?2",
+            params![
+                &into.0,
+                &message.id.0,
+                next_timestamp,
+                &kind_json,
+                reply_json,
+                mentions_json,
+                message.edited,
+                path_text(media.local_path.as_deref())?,
+                path_text(media.thumbnail_path.as_deref())?,
+                status_json,
+            ],
+        )?;
+        if let Some(raw) = raw {
+            tx.execute(
+                "UPDATE messages SET raw_proto = ?3 WHERE chat_id = ?1 AND id = ?2",
+                params![&into.0, &message.id.0, raw],
+            )?;
+        }
+        if let Some(wire) = wire {
+            tx.execute(
+                "UPDATE messages SET wire_sender = COALESCE(?3, wire_sender)
+                 WHERE chat_id = ?1 AND id = ?2",
+                params![&into.0, &message.id.0, wire],
+            )?;
+        }
+        if let Some(row_id) = row_id {
+            reindex(tx, row_id, into, &message.id, &message.kind, message.deleted)?;
         }
     } else if message.edited && !existing.edited && !existing.deleted {
         tx.execute(
@@ -306,6 +412,62 @@ pub(super) fn backfill_media_from(
     Ok(())
 }
 
+fn apply_last_message(chat: &mut ChatSummary, message: &MessageItem) {
+    chat.last_message_preview = if message.deleted {
+        "This message was deleted".to_owned()
+    } else {
+        message.preview()
+    };
+    chat.last_mentions = if message.deleted {
+        Vec::new()
+    } else {
+        message.mentions.clone()
+    };
+    chat.last_sender = last_sender_of(message);
+    chat.last_media = MediaPreview::of(message);
+    chat.last_message_ts = message.timestamp;
+    chat.last_message_outgoing = message.outgoing;
+    chat.last_receipt = message.outgoing.then_some(message.receipt);
+}
+
+fn placeholder_timestamp(placeholder_ts: i64, new_ts: i64) -> i64 {
+    if placeholder_ts > 0 && placeholder_ts <= new_ts {
+        placeholder_ts
+    } else {
+        new_ts
+    }
+}
+
+fn fallback_name(jid: &str) -> String {
+    if let Some(phone) = jid
+        .strip_suffix("@s.whatsapp.net")
+        .filter(|user| !user.is_empty() && user.bytes().all(|b| b.is_ascii_digit()))
+    {
+        format!("+{phone}")
+    } else if jid.ends_with("@g.us") {
+        "Group".to_owned()
+    } else {
+        jid.split('@').next().unwrap_or(jid).to_owned()
+    }
+}
+
+fn is_fallback_title(title: &str, chat_id: &ChatId, other_id: &ChatId) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let local = chat_id.0.split('@').next().unwrap_or(&chat_id.0);
+    let other_local = other_id.0.split('@').next().unwrap_or(&other_id.0);
+    let is_plus_digits = trimmed
+        .strip_prefix('+')
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    trimmed == fallback_name(&chat_id.0)
+        || trimmed == chat_id.0
+        || trimmed == local
+        || trimmed == other_local
+        || is_plus_digits
+}
+
 pub(super) fn merge_chat_summaries(
     old: ChatSummary,
     existing_target: Option<ChatSummary>,
@@ -314,6 +476,12 @@ pub(super) fn merge_chat_summaries(
 ) -> ChatSummary {
     match existing_target {
         Some(mut chat) => {
+            if is_fallback_title(&chat.title, into, &old.id)
+                && !is_fallback_title(&old.title, &old.id, into)
+            {
+                chat.title = old.title.clone();
+                chat.initials = old.initials.clone();
+            }
             if old.last_message_ts > chat.last_message_ts {
                 chat.last_message_ts = old.last_message_ts;
                 chat.last_message_preview = old.last_message_preview.clone();

@@ -1,11 +1,85 @@
 use std::path::{Path, PathBuf};
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::SqliteChatStore;
 use super::expiry::{expiry_deadline_sql, expiry_start_sql, path_referenced};
-use crate::domain::{ChatId, MessageId};
+use crate::domain::{ChatId, LinkPreview, MessageId, MessageKind};
 use crate::storage::{PendingDeleteFile, PendingFileDelete, Result};
+
+pub(super) fn sticker_sound_path(kind_json: &str, local_path: &str) -> Option<PathBuf> {
+    if !kind_json.starts_with("{\"Sticker\"") {
+        return None;
+    }
+    let mut kind: MessageKind = serde_json::from_str(kind_json).ok()?;
+    if let Some(media) = kind.media_mut() {
+        media.local_path = Some(PathBuf::from(local_path));
+    }
+    kind.sound_path()
+}
+
+pub(super) fn collect_message_delete_files(
+    kind_json: &str,
+    local_path: Option<&str>,
+    thumbnail_path: Option<&str>,
+    link_preview_json: Option<&str>,
+) -> Vec<PendingDeleteFile> {
+    let mut files = Vec::new();
+    if let Some(local) = local_path {
+        let local_buf = PathBuf::from(local);
+        if let Some(sound) = sticker_sound_path(kind_json, local) {
+            files.push(PendingDeleteFile {
+                path: sound,
+                owner: Some(local_buf.clone()),
+            });
+        }
+        files.push(PendingDeleteFile {
+            path: local_buf,
+            owner: None,
+        });
+    }
+    if let Some(thumb) = thumbnail_path {
+        files.push(PendingDeleteFile {
+            path: PathBuf::from(thumb),
+            owner: None,
+        });
+    }
+    if let Some(link_json) = link_preview_json
+        && let Ok(preview) = serde_json::from_str::<LinkPreview>(link_json)
+        && let Some(thumb) = preview.thumbnail_path
+    {
+        files.push(PendingDeleteFile {
+            path: thumb,
+            owner: None,
+        });
+    }
+    files
+}
+
+pub(super) fn queue_unreferenced_files(
+    tx: &Transaction<'_>,
+    files: &[PendingDeleteFile],
+    now: i64,
+) -> Result<()> {
+    for file in files {
+        if path_referenced(tx, &file.path, None)? {
+            continue;
+        }
+        if let Some(owner) = &file.owner
+            && path_referenced(tx, owner, None)?
+        {
+            continue;
+        }
+        let Some(text) = file.path.to_str() else {
+            continue;
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO pending_file_deletes (path, queued_at) VALUES (?1, ?2)",
+            params![text, now],
+        )?;
+    }
+    Ok(())
+}
 
 pub(super) fn delete_expired_message(
     store: &SqliteChatStore,
@@ -50,24 +124,7 @@ pub(super) fn delete_expired_message(
             "DELETE FROM message_labels WHERE chat_id = ?1 AND message_id = ?2",
             [&chat.0, &id.0],
         )?;
-        for file in files {
-            if path_referenced(tx, &file.path, None)? {
-                continue;
-            }
-            if let Some(owner) = &file.owner
-                && path_referenced(tx, owner, None)?
-            {
-                continue;
-            }
-            let Some(text) = file.path.to_str() else {
-                continue;
-            };
-            tx.execute(
-                "INSERT INTO pending_file_deletes (path, queued_at) VALUES (?1, ?2)
-                 ON CONFLICT(path) DO NOTHING",
-                params![text, now],
-            )?;
-        }
+        queue_unreferenced_files(tx, files, now)?;
         Ok(true)
     })
 }

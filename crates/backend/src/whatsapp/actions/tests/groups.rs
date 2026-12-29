@@ -206,3 +206,64 @@ fn group_settings_and_participant_notifications_update_cached_metadata() {
     );
     assert_eq!(group().description.as_deref(), Some("Notes"));
 }
+
+#[tokio::test]
+async fn set_subject_and_set_description_roll_back_when_offline() {
+    let rig = Rig::new();
+    let chat = ChatId::new(GROUP);
+    let mut summary = rig.core.blank_chat(&chat);
+    summary.kind = ChatKind::Group;
+    summary.title = "Original Name".into();
+    rig.store.upsert_chat(&summary).unwrap();
+    rig.store
+        .upsert_group(&GroupInfo {
+            id: chat.clone(),
+            subject: "Original Name".into(),
+            description: Some("Original Desc".into()),
+            owner: None,
+            created_at: None,
+            participants: Vec::new(),
+            admins_only: false,
+            ephemeral_expiration: 0,
+            locked: false,
+            membership_approval: false,
+            member_add_mode_all: false,
+            invite_link: None,
+            is_community: false,
+            is_announcement_group: false,
+            linked_parent_id: None,
+            member_link_mode_all: false,
+            member_share_history_all: false,
+            allow_admin_reports: false,
+            limit_sharing: false,
+            has_group_history: false,
+            participant_label_enabled: false,
+            join_request_pending: false,
+        })
+        .unwrap();
+    let _ = rig.events();
+
+    set_subject(rig.core.clone(), None, chat.clone(), "New Name".into()).await;
+    assert_eq!(
+        rig.store.get_group(&chat).unwrap().unwrap().subject,
+        "Original Name"
+    );
+    assert_eq!(rig.chat(GROUP).title, "Original Name");
+
+    set_description(
+        rig.core.clone(),
+        None,
+        chat.clone(),
+        Some("New Desc".into()),
+    )
+    .await;
+    assert_eq!(
+        rig.store
+            .get_group(&chat)
+            .unwrap()
+            .unwrap()
+            .description
+            .as_deref(),
+        Some("Original Desc")
+    );
+}

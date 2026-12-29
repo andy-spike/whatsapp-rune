@@ -53,10 +53,11 @@ pub(super) fn upsert_status(
 }
 
 pub(super) fn delete_status(store: &SqliteChatStore, id: &MessageId) -> Result<bool> {
-    let conn = store.conn();
-    conn.execute("DELETE FROM status_viewers WHERE status_id = ?1", [&id.0])?;
-    let removed = conn.execute("DELETE FROM status_items WHERE id = ?1", [&id.0])?;
-    Ok(removed > 0)
+    store.with_tx(|tx| {
+        tx.execute("DELETE FROM status_viewers WHERE status_id = ?1", [&id.0])?;
+        let removed = tx.execute("DELETE FROM status_items WHERE id = ?1", [&id.0])?;
+        Ok(removed > 0)
+    })
 }
 
 pub(super) fn list_active_statuses(

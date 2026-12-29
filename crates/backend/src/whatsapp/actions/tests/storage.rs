@@ -593,3 +593,88 @@ fn status_items_and_storage_keep_each_others_media_files() {
     assert!(!message_file.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sticker_sound_sidecars_are_deleted_when_sticker_is_cleared_and_kept_when_shared() {
+    let (core, store, app, dir, media_dir) = rig("sticker-sound");
+    store.upsert_chat(&summary("c1", "Alpha", false)).unwrap();
+    store.upsert_chat(&summary("c2", "Beta", false)).unwrap();
+    let sticker_item = |chat: &str, id: &str, path: &Path| MessageItem {
+        id: MessageId::new(id),
+        chat_id: ChatId::new(chat),
+        sender_id: UserId::new("15550001111@s.whatsapp.net"),
+        sender_name: "Ana".into(),
+        outgoing: false,
+        timestamp: 10,
+        seq: 0,
+        kind: MessageKind::Sticker {
+            media: MediaMeta {
+                mime_type: "image/webp".into(),
+                size_bytes: Some(100),
+                local_path: Some(path.to_path_buf()),
+                status: MediaStatus::Ready,
+                ..MediaMeta::default()
+            },
+            sound: Some(StickerSound {
+                mime_type: "audio/ogg".into(),
+                duration_secs: Some(3),
+            }),
+        },
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Read,
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
+        link_preview: None,
+        label_ids: Vec::new(),
+    };
+    let solo = write_file(&media_dir, "solo.webp", 100);
+    let solo_sound = write_file(&media_dir, "solo.sound.ogg", 40);
+    let solo_ogg = write_file(&media_dir, "solo.ogg", 25);
+    let shared = write_file(&media_dir, "shared.webp", 80);
+    let shared_sound = write_file(&media_dir, "shared.sound.ogg", 30);
+    store
+        .upsert_messages(&[
+            sticker_item("c1", "s1", &solo),
+            sticker_item("c1", "sh1", &shared),
+            sticker_item("c2", "sh2", &shared),
+        ])
+        .unwrap();
+    for (chat, id) in [("c1", "s1"), ("c1", "sh1"), ("c2", "sh2")] {
+        store
+            .set_raw_message(&ChatId::new(chat), &MessageId::new(id), b"raw")
+            .unwrap();
+    }
+
+    actions::clear_chat_media(&core, ChatId::new("c1"));
+    let events = drain(&app);
+    let (_, deleted, freed, skipped) = deleted_event(&events);
+    assert_eq!((deleted, freed, skipped), (3, 165, 0));
+    assert!(!solo.exists());
+    assert!(!solo_sound.exists());
+    assert!(!solo_ogg.exists());
+    assert!(shared.exists());
+    assert!(shared_sound.exists());
+
+    actions::delete_storage_media(
+        &core,
+        vec![StorageMediaRef {
+            chat_id: ChatId::new("c2"),
+            path: shared.clone(),
+        }],
+    );
+    let events = drain(&app);
+    let (_, deleted, freed, skipped) = deleted_event(&events);
+    assert_eq!((deleted, freed, skipped), (2, 110, 0));
+    assert!(!shared.exists());
+    assert!(!shared_sound.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

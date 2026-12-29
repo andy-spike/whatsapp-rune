@@ -176,11 +176,34 @@ async fn set_favorite_sticker_and_sent_sticker_update_catalog() {
     };
     core.store.upsert_message(&message).unwrap();
     actions::set_sticker_favorite(core.clone(), None, chat.clone(), message.id.clone(), true).await;
+    assert!(core.sticker_entries().is_empty());
+    let mut offline_events = Vec::new();
+    app.drain_events(&mut offline_events);
+    assert!(offline_events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("offline")
+    )));
+
+    core.update_sticker_catalog(|catalog| {
+        catalog.set_favorite(
+            &filehash,
+            true,
+            1_700_000_000,
+            Some(local.clone()),
+            Some(6),
+            Some(4),
+        )
+    });
     let entries = core.sticker_entries();
     assert_eq!(entries.len(), 1);
     assert!(entries[0].favorite);
     assert_eq!(entries[0].path, local);
     assert_eq!(entries[0].filehash, filehash);
+
+    actions::set_sticker_favorite(core.clone(), None, chat.clone(), message.id.clone(), false).await;
+    let entries = core.sticker_entries();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].favorite);
 
     let delivery = outgoing::attachment(
         core.clone(),

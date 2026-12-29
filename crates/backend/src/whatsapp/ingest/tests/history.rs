@@ -40,7 +40,7 @@ fn history_sync_ingests_conversations_and_keeps_early_flags() {
 
     let summary = rig.chat(ANA);
     assert_eq!(summary.title, "Ana Pérez");
-    assert_eq!(summary.unread_count, 2);
+    assert_eq!(summary.unread_count, 1);
     assert_eq!(summary.last_message_ts, 200);
     assert_eq!(summary.last_message_preview, "This message was deleted");
     assert_eq!(summary.muted_until, Some(MUTED_FOREVER));
@@ -345,7 +345,8 @@ fn history_stream_ingests_conversations_applies_lid_mappings_and_marks_staged_ch
             .is_empty()
     );
     let chat = ChatId::new(ANA);
-    assert_eq!(core.resolve_merged(&ChatId::new(lid)), chat);
+    assert_eq!(core.canonical_str(lid), ANA);
+    assert!(core.get_chat(&ChatId::new(lid)).is_none());
     let stored = core.get_message(&chat, &MessageId::new("LH1")).unwrap();
     assert_eq!(stored.kind, MessageKind::Text("hello from lid".into()));
     assert_eq!(stored.sender_id, UserId::new(ANA));
@@ -465,10 +466,11 @@ fn history_sync_ingests_ephemeral_timers_and_pin_keep_actions() {
     let mut conversation = wa::Conversation::default();
     conversation.id = ANA.into();
     conversation.ephemeral_expiration = Some(86_400);
+    let base = crate::whatsapp::core::now() as u64;
     conversation.messages = vec![
-        entry("H1", 100, wa::Message::text("first")),
-        entry("H2", 150, pin_message),
-        entry("H3", 160, keep_message),
+        entry("H1", base - 100, wa::Message::text("first")),
+        entry("H2", base - 50, pin_message),
+        entry("H3", base - 40, keep_message),
     ];
     let mut sync = wa::HistorySync::default();
     sync.conversations = vec![conversation];
@@ -614,5 +616,160 @@ fn history_same_second_ties_are_saved_oldest_first_from_newest_first_stream() {
     assert_eq!(
         page.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         vec!["first", "no-order", "third"]
+    );
+}
+
+#[test]
+fn history_stream_prepass_resolves_lid_participants_and_pushnames_before_conversations() {
+    use whatsapp_rust::waproto::protobuf::Message as _;
+
+    let rig = Rig::new();
+    let lid = "888222@lid";
+    let mut key = wa::MessageKey::default();
+    key.id = Some("G-LID".into());
+    key.from_me = Some(false);
+    key.participant = Some(lid.into());
+    let mut info = wa::WebMessageInfo::default();
+    info.key = MessageField::some(key);
+    info.message = MessageField::some(wa::Message::text("from lid participant"));
+    info.message_timestamp = Some(1_700_000_500);
+    let mut entry = wa::HistorySyncMsg::default();
+    entry.message = MessageField::some(info);
+    let mut conversation = wa::Conversation::default();
+    conversation.id = GROUP.into();
+    conversation.messages = vec![entry];
+    let mut mapping = wa::PhoneNumberToLIDMapping::default();
+    mapping.pn_jid = Some(ANA.into());
+    mapping.lid_jid = Some(lid.into());
+    let mut pushname = wa::Pushname::default();
+    pushname.id = Some(lid.into());
+    pushname.pushname = Some("Ana Prepass".into());
+    let mut sync = wa::HistorySync::default();
+    sync.conversations = vec![conversation];
+    sync.phone_number_to_lid_mappings = vec![mapping];
+    sync.pushnames = vec![pushname];
+    let raw = sync.encode_to_vec();
+    let compressed = zlib_stored(&raw);
+    ingest::history_stream(&rig.core, &compressed, raw.len() as u64).unwrap();
+    let stored = rig.stored(GROUP, "G-LID").unwrap();
+    assert_eq!(stored.sender_id, UserId::new(ANA));
+    assert_eq!(stored.sender_name, "Ana Prepass");
+}
+
+#[test]
+fn older_history_preserves_app_state_poll_votes_event_rsvps_and_skips_expired_pins() {
+    let rig = Rig::new();
+    let base = crate::whatsapp::core::now();
+    let chat = ChatId::new(ANA);
+    let secret = [42u8; 32];
+    rig.receive_at(dm("P1"), base - 300, poll_message(&secret));
+    rig.receive_at(dm("PV1"), base - 290, poll_update("P1", &secret, ANA, ANA, &["Yes"]));
+    rig.receive_at(dm("EV1"), base - 280, event_message(&secret));
+    rig.receive_at(
+        dm("ER1"),
+        base - 270,
+        event_response(
+            "EV1",
+            &secret,
+            ANA,
+            ANA,
+            wa::message::event_response_message::EventResponseType::Going,
+            (base - 260) * 1000,
+            2,
+        ),
+    );
+    rig.receive_at(dm("LATEST"), base - 10, wa::Message::text("latest"));
+    rig.core.set_flags(
+        &chat,
+        ChatFlags {
+            pinned: Some(true),
+            archived: Some(true),
+            muted_until: Some(Some(MUTED_FOREVER)),
+            ..ChatFlags::default()
+        },
+    );
+    rig.core.set_chat_ephemeral(&chat, 604_800);
+    let wrap = |id: &str, ts: u64, msg: wa::Message, emoji: Option<&str>| {
+        let mut msg_key = wa::MessageKey::default();
+        msg_key.id = Some(id.into());
+        msg_key.from_me = Some(false);
+        let mut info = wa::WebMessageInfo::default();
+        info.key = MessageField::some(msg_key);
+        info.message = MessageField::some(msg);
+        info.message_timestamp = Some(ts);
+        if let Some(text) = emoji {
+            let mut r = wa::Reaction::default();
+            r.key = key(id);
+            r.text = Some(text.into());
+            info.reactions = vec![r];
+        }
+        let mut entry = wa::HistorySyncMsg::default();
+        entry.message = MessageField::some(info);
+        entry
+    };
+    let mut expired_pin = wa::message::PinInChatMessage::default();
+    expired_pin.key = key("OLD1");
+    expired_pin.r#type = Some(wa::message::pin_in_chat_message::Type::PinForAll);
+    let mut expired_pin_msg = wa::Message::default();
+    expired_pin_msg.pin_in_chat_message = MessageField::some(expired_pin);
+    let mut pin_ctx = wa::MessageContextInfo::default();
+    pin_ctx.message_add_on_duration_in_secs = Some(60);
+    expired_pin_msg.message_context_info = MessageField::some(pin_ctx);
+    let mut ephemeral = wa::message::ProtocolMessage::default();
+    ephemeral.r#type = Some(wa::message::protocol_message::Type::EPHEMERAL_SETTING);
+    ephemeral.ephemeral_expiration = Some(3_600);
+    let mut eph_msg = wa::Message::default();
+    eph_msg.protocol_message = MessageField::some(ephemeral);
+    let mut conv = wa::Conversation::default();
+    conv.id = ANA.into();
+    conv.conversation_timestamp = Some((base - 400) as u64);
+    conv.pinned = Some(0);
+    conv.archived = Some(false);
+    conv.mute_end_time = Some(0);
+    conv.ephemeral_expiration = Some(3_600);
+    conv.unread_count = Some(9);
+    conv.messages = vec![
+        wrap("OLD1", (base - 500) as u64, wa::Message::text("old"), None),
+        wrap("EXPPIN", (base - 450) as u64, expired_pin_msg, None),
+        wrap("EPH1", (base - 440) as u64, eph_msg, None),
+        wrap("P1", (base - 300) as u64, poll_message(&secret), Some("👍")),
+        wrap("EV1", (base - 280) as u64, event_message(&secret), Some("🎉")),
+    ];
+    let mut sync = wa::HistorySync::default();
+    sync.sync_type = wa::history_sync::HistorySyncType::ON_DEMAND;
+    sync.conversations = vec![conv];
+    ingest::history(&rig.core, &sync);
+    let summary = rig.chat(ANA);
+    assert!(summary.pinned);
+    assert!(summary.archived);
+    assert_eq!(summary.muted_until, Some(MUTED_FOREVER));
+    assert_eq!(summary.ephemeral_expiration, 604_800);
+    assert_eq!(summary.unread_count, 3);
+    assert_eq!(summary.pinned_message_id, None);
+    assert_eq!(rig.stored(ANA, "OLD1").unwrap().receipt, ReceiptState::Read);
+    let poll = rig.stored(ANA, "P1").unwrap();
+    assert_eq!(poll.reactions[0].emoji, "👍");
+    assert!(matches!(&poll.kind, MessageKind::Poll { votes, .. } if votes.len() == 1));
+    let event = rig.stored(ANA, "EV1").unwrap();
+    assert_eq!(event.reactions[0].emoji, "🎉");
+    assert!(matches!(&event.kind, MessageKind::Event { responses, .. } if responses.len() == 1));
+    let empty_rig = Rig::new();
+    let mut only_chat = empty_rig.core.blank_chat(&chat);
+    only_chat.last_message_ts = base - 10;
+    empty_rig.store.upsert_chat(&only_chat).unwrap();
+    let mut empty_conv = wa::Conversation::default();
+    empty_conv.id = ANA.into();
+    assert_eq!(
+        ingest::write_history_summary_locked(
+            &empty_rig.core,
+            &chat,
+            false,
+            &empty_conv,
+            false,
+            Some(only_chat),
+        )
+        .unwrap()
+        .last_message_ts,
+        base - 10
     );
 }

@@ -2,11 +2,12 @@ use rune::{El, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, TextInput, glyphs};
 
 use crate::bridge::UiCommand;
+use crate::domain::DatabaseBackupInfo;
 use crate::theme::WhatsAppTheme;
 use crate::ui::active_call::{HANGUP_ICON, VOICE_CALL_ICON};
-use crate::ui::format::format_duration;
+use crate::ui::format::{format_duration, format_file_size};
 use crate::ui::state::{
-    AppLockSetupAction, AppLockSetupPhase, AppLockState, AppUiState, CallEvent,
+    AppLockSetupAction, AppLockSetupPhase, AppLockState, AppUiState, CallEvent, ConfirmPhase,
 };
 use crate::ui::typo;
 
@@ -22,6 +23,95 @@ pub fn lock_screen_view(s: &AppUiState, t: &WhatsAppTheme) -> El {
                 .h_full()
                 .fill(t.chat_bg);
         };
+        let title = if s.runtime.bridge.is_none() {
+            "Couldn't open message database"
+        } else {
+            "Couldn't load settings"
+        };
+        let available_backup = if s.runtime.bridge.is_none() {
+            s.app_lock.startup_backup.as_ref()
+        } else {
+            None
+        };
+        let card_width = if available_backup.is_some() {
+            420.0
+        } else {
+            380.0
+        };
+        let mut card = col()
+            .key("app-lock-card")
+            .w(card_width)
+            .gap(12.0)
+            .padding(28.0)
+            .radius(16.0)
+            .fill(t.sidebar)
+            .border(1.0, t.separator)
+            .shadow(12.0, 40.0, t.tok.shadow_soft)
+            .items_center()
+            .child(icon(&glyphs::WARNING, 28.0).color(t.danger))
+            .child(
+                text(title)
+                    .key("app-lock-settings-error-title")
+                    .font(typo::TITLE)
+                    .color(t.text),
+            )
+            .child(
+                text(message.clone())
+                    .key("app-lock-settings-error")
+                    .role("alert")
+                    .label(message.clone())
+                    .font(typo::UI)
+                    .color(t.text_secondary)
+                    .align(rune::Align::Center)
+                    .wrap()
+                    .w_full(),
+            );
+        if let Some(backup) = available_backup {
+            if s.app_lock.confirm_restore_backup.is_open() {
+                card = card.child(restore_backup_confirm_panel(backup, t));
+            } else {
+                card = card.child(
+                    row()
+                        .gap(8.0)
+                        .justify_center()
+                        .child(
+                            Button::new("Retry")
+                                .variant(ButtonVariant::Submit)
+                                .on_press(|s: &mut AppUiState| {
+                                    s.app_lock.settings_error = None;
+                                    s.app_lock.confirm_restore_backup = ConfirmPhase::Closed;
+                                    crate::app::retry_startup(s);
+                                })
+                                .build(k)
+                                .key("app-lock-retry"),
+                        )
+                        .child(
+                            Button::new("Restore latest backup")
+                                .variant(ButtonVariant::Outline)
+                                .on_press(|s: &mut AppUiState| {
+                                    s.app_lock.confirm_restore_backup = ConfirmPhase::Confirming;
+                                })
+                                .build(k)
+                                .key("app-lock-restore-latest"),
+                        ),
+                );
+            }
+        } else {
+            card = card.child(
+                Button::new("Retry")
+                    .variant(ButtonVariant::Submit)
+                    .on_press(|s: &mut AppUiState| {
+                        s.app_lock.settings_error = None;
+                        if s.runtime.bridge.is_none() {
+                            crate::app::retry_startup(s);
+                        } else {
+                            s.dispatch(UiCommand::ReloadSettings);
+                        }
+                    })
+                    .build(k)
+                    .key("app-lock-retry"),
+            );
+        }
         return col()
             .key("app-lock-root")
             .w_full()
@@ -29,46 +119,7 @@ pub fn lock_screen_view(s: &AppUiState, t: &WhatsAppTheme) -> El {
             .fill(t.chat_bg)
             .padding(24.0)
             .center()
-            .child(
-                col()
-                    .key("app-lock-card")
-                    .w(380.0)
-                    .gap(12.0)
-                    .padding(28.0)
-                    .radius(16.0)
-                    .fill(t.sidebar)
-                    .border(1.0, t.separator)
-                    .shadow(12.0, 40.0, t.tok.shadow_soft)
-                    .items_center()
-                    .child(icon(&glyphs::WARNING, 28.0).color(t.danger))
-                    .child(
-                        text("Couldn't load settings")
-                            .key("app-lock-settings-error-title")
-                            .font(typo::TITLE)
-                            .color(t.text),
-                    )
-                    .child(
-                        text(message.clone())
-                            .key("app-lock-settings-error")
-                            .role("alert")
-                            .label(message.clone())
-                            .font(typo::UI)
-                            .color(t.text_secondary)
-                            .align(rune::Align::Center)
-                            .wrap()
-                            .w_full(),
-                    )
-                    .child(
-                        Button::new("Retry")
-                            .variant(ButtonVariant::Submit)
-                            .on_press(|s: &mut AppUiState| {
-                                s.app_lock.settings_error = None;
-                                s.dispatch(UiCommand::ReloadSettings);
-                            })
-                            .build(k)
-                            .key("app-lock-retry"),
-                    ),
-            );
+            .child(card);
     }
     if matches!(s.app_lock.state, AppLockState::LoggingOut) {
         return col()
@@ -224,6 +275,61 @@ pub fn lock_screen_view(s: &AppUiState, t: &WhatsAppTheme) -> El {
         })
         .child(card);
     root.child(lock_call_card(s, t))
+}
+
+fn restore_backup_confirm_panel(backup: &DatabaseBackupInfo, t: &WhatsAppTheme) -> El {
+    let k = &t.kit;
+    let details = format!(
+        "{} ({})\nThe current database file will be moved aside before restoring.",
+        backup.file_name,
+        format_file_size(backup.size_bytes),
+    );
+    col()
+        .key("app-lock-restore-confirm-panel")
+        .role("alertdialog")
+        .label("Confirm restore backup")
+        .w_full()
+        .gap(12.0)
+        .padding(12.0)
+        .radius(12.0)
+        .fill(t.danger.alpha(if t.dark { 0.12 } else { 0.07 }))
+        .border(1.0, t.danger.alpha(0.35))
+        .child(
+            text("Restore latest backup?")
+                .font(typo::BODY_STRONG)
+                .color(t.text)
+                .wrap()
+                .w_full(),
+        )
+        .child(
+            text(details)
+                .font(typo::CAPTION)
+                .color(t.text_secondary)
+                .wrap()
+                .w_full(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(el().grow(1.0))
+                .child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut AppUiState| {
+                            s.app_lock.confirm_restore_backup = ConfirmPhase::Closed;
+                        })
+                        .build(k)
+                        .key("app-lock-restore-cancel"),
+                )
+                .child(
+                    Button::new("Restore backup")
+                        .variant(ButtonVariant::Danger)
+                        .on_press(crate::app::restore_latest_backup)
+                        .build(k)
+                        .key("app-lock-restore-confirm"),
+                ),
+        )
 }
 
 fn forgot_confirm_panel(t: &WhatsAppTheme) -> El {

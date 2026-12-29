@@ -358,7 +358,7 @@ fn failed_wipe_keeps_app_lock_hash_and_reports_error() {
     std::fs::create_dir_all(&core.media_dir).unwrap();
     let cached = core.media_dir.join("cached.bin");
     std::fs::write(&cached, b"fixture").unwrap();
-    core.wipe();
+    assert!(!core.wipe());
     let stored = store.load_settings().unwrap();
     assert_eq!(stored.app_lock_hash.as_deref(), Some("$argon2id$fixture"));
     assert_eq!(stored.app_lock_failed_attempts, 2);
@@ -496,5 +496,164 @@ async fn worker_logout_cancels_a_running_export() {
     assert!(!target.exists());
     assert!(app.send(crate::bridge::UiCommand::Shutdown));
     handle.await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wipe_clears_sticker_catalog_and_removes_files_on_disk() {
+    use crate::bridge;
+    use crate::media::stickers::{STICKERS_DIR, StickerCatalog};
+    use crate::storage::SqliteChatStore;
+    use crate::whatsapp::core::Core;
+
+    let dir = std::env::temp_dir().join(format!(
+        "whatsapp-rune-sticker-wipe-{}-{}",
+        std::process::id(),
+        crate::whatsapp::core::now()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache_dir = dir.join("cache");
+    let stickers_dir = cache_dir.join(STICKERS_DIR);
+    std::fs::create_dir_all(&stickers_dir).unwrap();
+    let sticker_file = stickers_dir.join("sample.webp");
+    std::fs::write(&sticker_file, b"RIFF0000WEBP").unwrap();
+
+    let store = std::sync::Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (_app, worker) = bridge::channel(None);
+    let core = Core::new(store, worker.sink(), cache_dir.clone());
+    core.update_sticker_catalog(|catalog| {
+        catalog.record_sent("hash-1", sticker_file.clone(), 100, Some(64), Some(64))
+    });
+    assert_eq!(core.sticker_entries().len(), 1);
+    assert!(StickerCatalog::file_path(&cache_dir).exists());
+    assert!(sticker_file.exists());
+
+    assert!(core.wipe());
+    assert!(core.sticker_entries().is_empty());
+    assert!(!StickerCatalog::file_path(&cache_dir).exists());
+    assert!(!stickers_dir.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ensure_account_owner_preserves_same_account_and_wipes_on_switch() {
+    use crate::bridge::{self, BackendEvent};
+    use crate::domain::{ChatKind, ChatSummary};
+    use crate::media::StickerCatalog;
+    use crate::storage::{AccountOwner, ChatStore, SqliteChatStore};
+    use crate::whatsapp::core::Core;
+    use crate::whatsapp::jid;
+
+    let dir = std::env::temp_dir().join(format!(
+        "whatsapp-rune-owner-switch-{}-{}",
+        std::process::id(),
+        crate::whatsapp::core::now()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache_dir = dir.join("cache");
+    let store = std::sync::Arc::new(SqliteChatStore::open(dir.join("app.db")).unwrap());
+    let (app, worker) = bridge::channel(None);
+    let core = Core::new(store.clone(), worker.sink(), cache_dir.clone());
+
+    let pn_a = jid::parse("15550001111@s.whatsapp.net").unwrap();
+    let pn_a_dev = jid::parse("15550001111:3@s.whatsapp.net").unwrap();
+    let pn_a_new = jid::parse("15550003333@s.whatsapp.net").unwrap();
+    let lid_a = jid::parse("100000000000001@lid").unwrap();
+    let pn_b = jid::parse("15550002222@s.whatsapp.net").unwrap();
+    let lid_b = jid::parse("100000000000002@lid").unwrap();
+
+    use crate::whatsapp::core::AccountOwnerOutcome;
+    assert_eq!(
+        core.ensure_account_owner(Some(&pn_a), Some(&lid_a)),
+        AccountOwnerOutcome::Matched
+    );
+    assert_eq!(
+        store.get_account_owner().unwrap(),
+        Some(AccountOwner {
+            pn: Some("15550001111@s.whatsapp.net".into()),
+            lid: Some("100000000000001@lid".into()),
+        })
+    );
+
+    let chat_id = ChatId::new("15559990000@s.whatsapp.net");
+    store
+        .upsert_chat(&ChatSummary {
+            id: chat_id.clone(),
+            kind: ChatKind::Direct,
+            title: "Friend".into(),
+            avatar_path: None,
+            initials: "F".into(),
+            last_message_preview: "old account".into(),
+            last_mentions: Vec::new(),
+            last_sender: None,
+            last_media: None,
+            last_message_ts: 100,
+            last_message_outgoing: false,
+            last_receipt: None,
+            unread_count: 0,
+            pinned: false,
+            muted_until: None,
+            archived: false,
+            typing_users: Vec::new(),
+            ephemeral_expiration: 0,
+            pinned_message_id: None,
+            pinned_until: None,
+            favorite: false,
+            locked: false,
+            label_ids: Vec::new(),
+            notify_for: Default::default(),
+            pinned_messages: Vec::new(),
+        })
+        .unwrap();
+    core.update_sticker_catalog(|catalog| {
+        catalog.record_sent("hash-a", cache_dir.join("stickers/a.webp"), 100, None, None)
+    });
+
+    assert_eq!(
+        core.ensure_account_owner(Some(&pn_a_dev), None),
+        AccountOwnerOutcome::Matched
+    );
+    assert!(store.get_chat(&chat_id).unwrap().is_some());
+    assert_eq!(
+        core.ensure_account_owner(Some(&pn_a_new), Some(&lid_a)),
+        AccountOwnerOutcome::Matched
+    );
+    assert!(store.get_chat(&chat_id).unwrap().is_some());
+    assert_eq!(
+        store.get_account_owner().unwrap(),
+        Some(AccountOwner {
+            pn: Some("15550003333@s.whatsapp.net".into()),
+            lid: Some("100000000000001@lid".into()),
+        })
+    );
+
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    assert_eq!(
+        core.ensure_account_owner(Some(&pn_b), Some(&lid_b)),
+        AccountOwnerOutcome::Switched
+    );
+    assert!(store.get_chat(&chat_id).unwrap().is_none());
+    assert!(core.sticker_entries().is_empty());
+    assert!(!StickerCatalog::file_path(&cache_dir).exists());
+    assert_eq!(
+        store.get_account_owner().unwrap(),
+        Some(AccountOwner {
+            pn: Some("15550002222@s.whatsapp.net".into()),
+            lid: Some("100000000000002@lid".into()),
+        })
+    );
+    assert_eq!(core.own().pn.as_deref(), Some("15550002222@s.whatsapp.net"));
+    assert_eq!(core.own().lid.as_deref(), Some("100000000000002@lid"));
+    app.drain_events(&mut events);
+    let logged_out_idx = events
+        .iter()
+        .position(|e| matches!(e, BackendEvent::LoggedOut))
+        .expect("LoggedOut event");
+    let own_idx = events
+        .iter()
+        .position(|e| matches!(e, BackendEvent::OwnUserLoaded(id) if id.as_str() == "15550002222@s.whatsapp.net"))
+        .expect("OwnUserLoaded event for new account");
+    assert!(logged_out_idx < own_idx);
     let _ = std::fs::remove_dir_all(&dir);
 }

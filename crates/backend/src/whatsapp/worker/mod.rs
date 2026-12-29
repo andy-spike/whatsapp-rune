@@ -6,8 +6,8 @@ use super::{actions, outgoing};
 use super::{core, errors, jid};
 use crate::bridge::{BackendEvent, OutgoingMediaKind, UiCommand, WorkerBridge};
 use crate::domain::{
-    AuthPrompt, ChatDraft, ChatFilter, ChatId, ConnectionState, MessageCursor, MessageId,
-    full_avatar_path,
+    AccountSwitchPrompt, AuthPrompt, ChatDraft, ChatFilter, ChatId, ConnectionState, MessageCursor,
+    MessageId, full_avatar_path,
 };
 use crate::storage::{ChatStore, StagedHistoryKey, StagedHistoryMeta};
 use std::collections::{HashMap, HashSet};
@@ -26,7 +26,7 @@ use whatsapp_rust::prelude::{Bot, Client, SqliteStore};
 use whatsapp_rust::types::events::{Event, EventHandler, InboundMessage};
 use whatsapp_rust::wacore::store::device::{DevicePropsOverride, default_history_sync_config};
 use whatsapp_rust::wacore_binary::JidExt;
-use whatsapp_rust::{HistorySyncDurabilityHook, HistorySyncKey, HistorySyncMetadata};
+use whatsapp_rust::{HistorySyncDurabilityHook, HistorySyncKey, HistorySyncMetadata, Jid};
 
 const SYNC_IDLE: Duration = Duration::from_secs(20);
 const INITIAL_SYNC_IDLE: Duration = Duration::from_secs(45);
@@ -37,6 +37,7 @@ const AVATAR_CONCURRENCY: usize = 4;
 const DOWNLOAD_CONCURRENCY: usize = 3;
 const PRIORITY_CONCURRENCY: usize = 4;
 const AVATAR_BATCH_LIMIT: usize = 80;
+const ROUTINE_BACKUP_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
 mod commands;
 mod drafts;
@@ -65,14 +66,84 @@ use self::session::*;
 use self::sync::*;
 use self::tasks::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AppStateSyncHealth {
+    Clean,
+    NeedsResync,
+    Resyncing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AppStateSyncEvent {
+    SessionEnded {
+        drain: bool,
+        pump_timed_out: bool,
+    },
+    Connected,
+    ResyncFinished {
+        ok: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AppStateSyncEffect {
+    PersistNeedsResync(bool),
+    StartResync,
+}
+
+pub(super) fn step_app_state_sync(
+    current: AppStateSyncHealth,
+    event: AppStateSyncEvent,
+) -> (AppStateSyncHealth, Vec<AppStateSyncEffect>) {
+    match event {
+        AppStateSyncEvent::SessionEnded {
+            drain,
+            pump_timed_out,
+        } => {
+            if !drain || pump_timed_out || current == AppStateSyncHealth::Resyncing {
+                (
+                    AppStateSyncHealth::NeedsResync,
+                    vec![AppStateSyncEffect::PersistNeedsResync(true)],
+                )
+            } else {
+                (current, Vec::new())
+            }
+        }
+        AppStateSyncEvent::Connected => {
+            if current == AppStateSyncHealth::NeedsResync {
+                (
+                    AppStateSyncHealth::Resyncing,
+                    vec![AppStateSyncEffect::StartResync],
+                )
+            } else {
+                (current, Vec::new())
+            }
+        }
+        AppStateSyncEvent::ResyncFinished { ok } => {
+            if ok {
+                (
+                    AppStateSyncHealth::Clean,
+                    vec![AppStateSyncEffect::PersistNeedsResync(false)],
+                )
+            } else {
+                (AppStateSyncHealth::NeedsResync, Vec::new())
+            }
+        }
+    }
+}
+
 struct Worker {
     core: Arc<Core>,
     session_db: PathBuf,
     session: Option<Session>,
+    active_session: ActiveSession,
     signals: mpsc::UnboundedSender<(u64, Signal)>,
     generation: u64,
     lifecycle: WorkerPhase,
+    app_state_sync: AppStateSyncHealth,
     tasks: JoinSet<()>,
+    bg_tasks: JoinSet<()>,
+    offline_outbox: mpsc::UnboundedSender<Job>,
     downloads: Downloads,
     status_downloads: Arc<Mutex<HashSet<MessageId>>>,
     export_cancels: Arc<Mutex<HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>>,
@@ -88,6 +159,7 @@ struct Worker {
     online: bool,
     open_chat: Option<ChatId>,
     pairing_phone: Option<String>,
+    pending_account_switch: Option<(Option<String>, Option<String>)>,
     startup_housekeeping: Option<oneshot::Receiver<()>>,
     startup_reads: Option<oneshot::Receiver<()>>,
     voip: VoipManager,
@@ -95,7 +167,7 @@ struct Worker {
 }
 
 fn startup_housekeeping(core: &Core) {
-    let _ = core.checked(core.store.fail_all_pending_outgoing());
+    core.reconcile_unmerged_lid_chats();
     let _ = core.checked(
         core.store
             .expire_stale_ongoing_calls(super::core::now().saturating_sub(120)),
@@ -105,6 +177,14 @@ fn startup_housekeeping(core: &Core) {
             .prune_pending_mutations_before(super::core::now().saturating_sub(30 * 86_400)),
     );
     recover_staged_chunks(core);
+    if let Some(targets) =
+        core.checked(core.store.list_pending_mutation_targets_for_existing_messages())
+    {
+        for (chat, id) in targets {
+            ingest::apply_pending_mutations(core, &chat, &id);
+        }
+    }
+    actions::retry_pending_file_deletes(core);
 }
 
 fn load_secondary_startup_data(core: &Core) {
@@ -126,6 +206,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     } else {
         core.emit(BackendEvent::SettingsLoaded(core.settings()));
     }
+    let _ = core.checked(core.store.fail_all_pending_outgoing());
     core.load_chats(ChatFilter::All);
     actions::load_contacts(&core);
     core.emit_labels();
@@ -148,15 +229,29 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         core.emit(BackendEvent::ChatThemesLoaded(themes));
     }
 
+    let app_state_sync = if core
+        .checked(core.store.get_app_state_needs_resync())
+        .unwrap_or(false)
+    {
+        AppStateSyncHealth::NeedsResync
+    } else {
+        AppStateSyncHealth::Clean
+    };
+    let mut bg_tasks = JoinSet::new();
+    let offline_outbox = spawn_offline_outbox(&mut bg_tasks);
     let (signals, mut signal_rx) = mpsc::unbounded_channel();
     let mut worker = Worker {
         core,
         session_db: config.session_db_path,
         session: None,
+        active_session: Arc::new(Mutex::new(None)),
         signals,
         generation: 0,
         lifecycle: WorkerPhase::Idle,
+        app_state_sync,
         tasks: JoinSet::new(),
+        bg_tasks,
+        offline_outbox,
         downloads: Downloads::default(),
         status_downloads: Arc::new(Mutex::new(HashSet::new())),
         export_cancels: Arc::new(Mutex::new(HashMap::new())),
@@ -172,6 +267,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         online: false,
         open_chat: None,
         pairing_phone: None,
+        pending_account_switch: None,
         startup_housekeeping: None,
         startup_reads: None,
         voip: VoipManager::with_media_and_screen(
@@ -182,23 +278,51 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         draft_writes: DraftWrites::default(),
     };
     let (housekeeping_done, housekeeping_rx) = oneshot::channel();
+    let (housekeeping_bg_done, housekeeping_bg_rx) = oneshot::channel();
     let (reads_done, reads_rx) = oneshot::channel();
     let housekeeping_core = worker.core.clone();
     let reads_core = worker.core.clone();
     worker.spawn_blocking_read(move || {
         startup_housekeeping(&housekeeping_core);
         let _ = housekeeping_done.send(());
+        let _ = housekeeping_bg_done.send(());
         load_secondary_startup_data(&reads_core);
         let _ = reads_done.send(());
+    });
+    let prune_core = worker.core.clone();
+    worker.bg_tasks.spawn(async move {
+        let _ = housekeeping_bg_rx.await;
+        let _ = tokio::task::spawn_blocking(move || {
+            prune_core.prune_media_cache(core::MEDIA_CACHE_MAX_BYTES);
+        })
+        .await;
     });
     worker.startup_housekeeping = Some(housekeeping_rx);
     worker.startup_reads = Some(reads_rx);
     worker.spawn_expiry_scheduler();
     worker.spawn_update_checks(config.updates);
     let backfill_core = worker.core.clone();
-    worker.tasks.spawn(async move {
+    worker.bg_tasks.spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;
         let _ = tokio::task::spawn_blocking(move || backfill_media_sha256(&backfill_core)).await;
+    });
+    let backup_core = worker.core.clone();
+    worker.bg_tasks.spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        loop {
+            let step_core = backup_core.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                step_core.store.create_routine_backup_if_due(core::now())
+            })
+            .await;
+            match result {
+                Ok(Ok(Some(_))) => tracing::info!("created routine database backup"),
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "could not create routine database backup"),
+                Err(error) => tracing::warn!(%error, "routine database backup task failed"),
+            }
+            tokio::time::sleep(ROUTINE_BACKUP_INTERVAL).await;
+        }
     });
     loop {
         tokio::select! {
@@ -212,6 +336,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
                 }
             }
             Some(_) = worker.tasks.join_next() => {}
+            Some(_) = worker.bg_tasks.join_next() => {}
         }
     }
     if let Some(done) = worker.startup_housekeeping.take() {
@@ -222,6 +347,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     }
     flush_drafts(&worker.core, &worker.draft_writes);
     worker.end_session(true).await;
+    worker.bg_tasks.shutdown().await;
 }
 
 pub(crate) fn backfill_media_sha256(core: &Core) {
@@ -258,3 +384,7 @@ pub(crate) fn backfill_media_sha256(core: &Core) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_wave2;
+#[cfg(test)]
+mod tests_wave3;

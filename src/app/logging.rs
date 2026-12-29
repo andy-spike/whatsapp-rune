@@ -35,16 +35,51 @@ fn record_crashes() {
     }));
 }
 
+struct RedactedStdout;
+
+struct RedactedConsoleWriter {
+    inner: io::Stdout,
+}
+
+impl<'a> fmt::MakeWriter<'a> for RedactedStdout {
+    type Writer = RedactedConsoleWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        RedactedConsoleWriter {
+            inner: io::stdout(),
+        }
+    }
+}
+
+impl io::Write for RedactedConsoleWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let redacted = whatsapp_rune_backend::diagnostics::redact(&String::from_utf8_lossy(bytes));
+        self.inner.write_all(redacted.as_bytes())?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 pub fn init_console() {
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(CONSOLE_FILTER));
-    let _ = fmt().with_env_filter(filter).try_init();
+    let _ = fmt()
+        .with_ansi(false)
+        .with_writer(RedactedStdout)
+        .with_env_filter(filter)
+        .try_init();
 }
 
 pub fn init() {
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(CONSOLE_FILTER));
-    let console = fmt::layer().with_filter(filter);
+    let console = fmt::layer()
+        .with_ansi(false)
+        .with_writer(RedactedStdout)
+        .with_filter(filter);
     let (file, failure) = match open_log_file() {
         Ok(log) => (
             Some(

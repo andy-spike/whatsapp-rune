@@ -11,6 +11,7 @@ mod features;
 mod group_admin;
 mod groups;
 mod interactive;
+mod message_ops;
 mod moderation;
 mod privacy;
 mod status;

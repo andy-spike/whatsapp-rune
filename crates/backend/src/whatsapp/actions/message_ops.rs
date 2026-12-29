@@ -39,28 +39,60 @@ pub async fn react(
             );
         }
     };
-    if let Some(code) = core.take_nack_or_register(
+    apply_react_result(
+        &core,
+        &chat,
+        &id,
         res.message_id.to_string(),
-        PendingAction::React {
-            chat: chat.clone(),
-            id: id.clone(),
-            previous,
-            own_sender: own_sender.clone(),
-        },
-    ) {
+        emoji,
+        previous,
+        own_sender,
+    );
+}
+
+pub(crate) fn apply_react_result(
+    core: &Core,
+    chat: &ChatId,
+    id: &MessageId,
+    stanza_id: String,
+    emoji: String,
+    previous: Option<Reaction>,
+    own_sender: UserId,
+) {
+    let (rejected, updated) = {
+        let _guard = lock(&core.writes);
+        let chat = core.resolve_merged(chat);
+        if let Some(code) = core.take_nack_or_register(
+            stanza_id,
+            PendingAction::React {
+                chat: chat.clone(),
+                id: id.clone(),
+                previous,
+                own_sender: own_sender.clone(),
+            },
+        ) {
+            (Some((chat, code)), None)
+        } else {
+            let reaction = Reaction {
+                emoji,
+                sender_id: own_sender,
+                sender_name: Some("You".to_owned()),
+            };
+            let updated =
+                (core.checked(core.store.set_reaction(&chat, id, &reaction)) == Some(true))
+                    .then_some(chat);
+            (None, updated)
+        }
+    };
+    if let Some((chat, code)) = rejected {
         tracing::warn!(code = %code, "reaction rejected by server");
         return core.error(
             Some(chat),
             errors::friendly_action_error("Couldn't react. Try again.", &format!("code={code}")),
         );
     }
-    let reaction = Reaction {
-        emoji,
-        sender_id: own_sender,
-        sender_name: Some("You".to_owned()),
-    };
-    if core.checked(core.store.set_reaction(&chat, &id, &reaction)) == Some(true) {
-        core.emit_message(&chat, &id);
+    if let Some(chat) = updated {
+        core.emit_message(&chat, id);
     }
 }
 
@@ -143,6 +175,73 @@ pub async fn retry_placeholder(
     }
 }
 
+pub(crate) fn edited_message_content(
+    kind: &MessageKind,
+    raw: Option<wa::Message>,
+    text: &str,
+) -> Option<wa::Message> {
+    match kind {
+        MessageKind::Text(_) => Some(wa::Message::text(text)),
+        MessageKind::Image { .. } | MessageKind::Video { .. } => {
+            raw.and_then(|raw| raw.media_with_caption(text))
+        }
+        MessageKind::Document { .. } => raw.and_then(|raw| {
+            let mut document = raw.get_base_message().document_message.as_option()?.clone();
+            document.caption = Some(text.to_owned());
+            let mut message = wa::Message::default();
+            message.document_message = MessageField::some(document);
+            Some(message)
+        }),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_edit_result(
+    core: &Core,
+    chat: &ChatId,
+    id: &MessageId,
+    stanza_id: String,
+    text: &str,
+    encoded_raw: &[u8],
+    old_body: String,
+    old_raw: Option<Vec<u8>>,
+) {
+    let (rejected, updated) = {
+        let _guard = lock(&core.writes);
+        let chat = core.resolve_merged(chat);
+        if let Some(code) = core.take_nack_or_register(
+            stanza_id,
+            PendingAction::Edit {
+                chat: chat.clone(),
+                id: id.clone(),
+                old_body,
+                old_raw,
+            },
+        ) {
+            (Some((chat, code)), None)
+        } else if core.checked(core.store.update_body(&chat, id, text)) == Some(true) {
+            let _ = core.checked(core.store.set_raw_message(&chat, id, encoded_raw));
+            (None, Some(chat))
+        } else {
+            (None, None)
+        }
+    };
+    if let Some((chat, code)) = rejected {
+        tracing::warn!(code = %code, "message edit rejected by server");
+        return core.error(
+            Some(chat),
+            errors::friendly_action_error(
+                "Couldn't edit the message. Try again.",
+                &format!("code={code}"),
+            ),
+        );
+    }
+    if let Some(chat) = updated {
+        core.emit_message_and_preview(&chat, id);
+    }
+}
+
 pub async fn edit(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
@@ -162,22 +261,18 @@ pub async fn edit(
     }
     let old_body = match &message.kind {
         MessageKind::Text(body) => body.clone(),
-        MessageKind::Image { caption, .. } | MessageKind::Video { caption, .. } => {
-            caption.clone().unwrap_or_default()
-        }
+        MessageKind::Image { caption, .. }
+        | MessageKind::Video { caption, .. }
+        | MessageKind::Document { caption, .. } => caption.clone().unwrap_or_default(),
         _ => return core.error(Some(chat), "This message cannot be edited"),
     };
     let old_raw = core
         .checked(core.store.get_raw_message(&chat, &id))
         .flatten();
-    let content = match &message.kind {
-        MessageKind::Text(_) => Some(wa::Message::text(text.as_str())),
-        MessageKind::Image { .. } | MessageKind::Video { .. } => {
-            raw_message(&core, &chat, &id).and_then(|raw| raw.media_with_caption(&text))
-        }
-        _ => None,
-    };
-    let Some(content) = content else {
+    let decoded_raw = old_raw
+        .as_deref()
+        .and_then(|bytes| whatsapp_rust::waproto::codec::message_decode(bytes).ok());
+    let Some(content) = edited_message_content(&message.kind, decoded_raw, &text) else {
         return core.error(Some(chat), "This message cannot be edited");
     };
     let encoded_raw = whatsapp_rust::waproto::protobuf::Message::encode_to_vec(&content);
@@ -203,28 +298,16 @@ pub async fn edit(
             );
         }
     };
-    if let Some(code) = core.take_nack_or_register(
+    apply_edit_result(
+        &core,
+        &chat,
+        &id,
         res.message_id.to_string(),
-        PendingAction::Edit {
-            chat: chat.clone(),
-            id: id.clone(),
-            old_body,
-            old_raw,
-        },
-    ) {
-        tracing::warn!(code = %code, "message edit rejected by server");
-        return core.error(
-            Some(chat),
-            errors::friendly_action_error(
-                "Couldn't edit the message. Try again.",
-                &format!("code={code}"),
-            ),
-        );
-    }
-    if core.checked(core.store.update_body(&chat, &id, &text)) == Some(true) {
-        let _ = core.checked(core.store.set_raw_message(&chat, &id, &encoded_raw));
-        core.emit_message_and_preview(&chat, &id);
-    }
+        &text,
+        &encoded_raw,
+        old_body,
+        old_raw,
+    );
 }
 
 pub fn delete_message(
@@ -236,21 +319,67 @@ pub fn delete_message(
 ) -> impl Future<Output = ()> + Send + 'static {
     let chat = core.resolve_merged(&chat);
     let message = core.get_message(&chat, &id);
+    let in_flight = lock(&core.sending).contains_key(id.as_str());
+    let queued_offline = message.as_ref().is_some_and(|_| {
+        core.checked(core.store.has_queued_offline_send(&chat, &id)) == Some(true)
+    });
     let unsent = message.as_ref().is_some_and(|m| {
-        m.outgoing
-            && match m.receipt {
-                ReceiptState::Failed => true,
-                ReceiptState::Pending => !lock(&core.sending).contains_key(id.as_str()),
-                _ => false,
-            }
+        (queued_offline && !in_flight)
+            || (m.outgoing
+                && match m.receipt {
+                    ReceiptState::Failed => !for_everyone,
+                    ReceiptState::Pending => !in_flight,
+                    _ => false,
+                })
     });
     if message.is_some() && (unsent || !for_everyone) {
+        let _ = core.checked(core.store.delete_offline_send_for_message(&chat, &id));
         super::ingest::remove_message(&core, &chat, &id);
     }
     async move {
         if let Some(message) = message.filter(|_| !unsent) {
             delete_remote(core, client, chat, id, message, for_everyone).await;
         }
+    }
+}
+
+pub(crate) fn apply_revoke_result(
+    core: &Core,
+    chat: &ChatId,
+    id: &MessageId,
+    stanza_id: String,
+    message: MessageItem,
+) {
+    let (rejected, updated) = {
+        let _guard = lock(&core.writes);
+        let chat = core.resolve_merged(chat);
+        if let Some(code) = core.take_nack_or_register(
+            stanza_id,
+            PendingAction::Revoke {
+                chat: chat.clone(),
+                id: id.clone(),
+                old_item: Box::new(message),
+            },
+        ) {
+            (Some((chat, code)), None)
+        } else {
+            let updated =
+                (core.checked(core.store.mark_deleted(&chat, id)) == Some(true)).then_some(chat);
+            (None, updated)
+        }
+    };
+    if let Some((chat, code)) = rejected {
+        tracing::warn!(code = %code, "message delete rejected by server");
+        return core.error(
+            Some(chat),
+            errors::friendly_action_error(
+                "Couldn't delete the message for everyone. Try again.",
+                &format!("code={code}"),
+            ),
+        );
+    }
+    if let Some(chat) = updated {
+        core.emit_message_and_preview(&chat, id);
     }
 }
 
@@ -273,10 +402,10 @@ pub async fn delete_remote(
             "Messages can only be deleted for everyone within 2 days and 12 hours",
         );
     }
-    let Some(client) = client else {
-        return offline(&core, &chat, "delete the message");
-    };
     if for_everyone {
+        let Some(client) = client else {
+            return offline(&core, &chat, "delete the message");
+        };
         let sent = async {
             let target = Target::of(&core, &message)?;
             let target = target.as_ref()?;
@@ -297,41 +426,45 @@ pub async fn delete_remote(
                 );
             }
         };
-        if let Some(code) = core.take_nack_or_register(
-            res.message_id.to_string(),
-            PendingAction::Revoke {
-                chat: chat.clone(),
-                id: id.clone(),
-                old_item: Box::new(message),
-            },
-        ) {
-            tracing::warn!(code = %code, "message delete rejected by server");
-            return core.error(
+        apply_revoke_result(&core, &chat, &id, res.message_id.to_string(), message);
+    } else {
+        let wire_sender = (!message.outgoing).then(|| core.wire_sender(&message));
+        let kind = crate::storage::OfflineActionKind::DeleteMessageForMe {
+            message_id: id,
+            timestamp: message.timestamp,
+            from_me: message.outgoing,
+            wire_sender,
+        };
+        let toast = "Deleted locally — will sync when connected";
+        let Some(client) = client.filter(|c| c.is_socket_connected()) else {
+            if !queue_offline_action(&core, &chat, &kind, toast) {
+                offline(&core, &chat, "delete the message");
+            }
+            return;
+        };
+        let result = async {
+            let target = Target::of(&core, &message)?;
+            let target = target.as_ref()?;
+            client
+                .chat_actions()
+                .delete_message_for_me(&target, true, Some(message.timestamp))
+                .await
+                .map_err(|e| e.to_string())
+        }
+        .await;
+        let chat = core.resolve_merged(&chat);
+        if let Err(error) = result {
+            if is_transient_offline_error(&error)
+                && queue_offline_action(&core, &chat, &kind, toast)
+            {
+                return;
+            }
+            tracing::warn!(error = %error, "remote action failed");
+            core.error(
                 Some(chat),
-                errors::friendly_action_error(
-                    "Couldn't delete the message for everyone. Try again.",
-                    &format!("code={code}"),
-                ),
+                errors::friendly_action_error("Couldn't delete the message. Try again.", &error),
             );
         }
-        if core.checked(core.store.mark_deleted(&chat, &id)) == Some(true) {
-            core.emit_message_and_preview(&chat, &id);
-        }
-    } else {
-        run_remote(&core, Some(client), &chat, "delete the message", |client| {
-            let core = core.clone();
-            let message = message.clone();
-            async move {
-                let target = Target::of(&core, &message)?;
-                let target = target.as_ref()?;
-                client
-                    .chat_actions()
-                    .delete_message_for_me(&target, true, Some(message.timestamp))
-                    .await
-                    .map_err(|e| e.to_string())
-            }
-        })
-        .await;
     }
 }
 
@@ -343,30 +476,65 @@ pub fn set_starred(
     starred: bool,
 ) -> impl Future<Output = ()> + Send + 'static {
     let chat = core.resolve_merged(&chat);
-    let message = core
-        .get_message(&chat, &id)
-        .filter(|_| core.checked(core.store.set_starred(&chat, &id, starred)) == Some(true));
+    let original = core.get_message(&chat, &id);
+    let previous = original.as_ref().map(|m| m.starred);
+    let changed = original
+        .as_ref()
+        .is_some_and(|_| core.checked(core.store.set_starred(&chat, &id, starred)) == Some(true));
+    let message = original.filter(|_| changed);
     if message.is_some() {
         core.emit_message(&chat, &id);
     }
     async move {
-        let Some(message) = message else {
+        let (Some(message), Some(previous)) = (message, previous) else {
             return;
         };
-        run_remote(&core, client, &chat, "sync the star", |client| {
-            let core = core.clone();
-            async move {
-                let target = Target::of(&core, &message)?;
-                let target = target.as_ref()?;
-                let actions = client.chat_actions();
-                if starred {
-                    actions.star_message(&target).await
-                } else {
-                    actions.unstar_message(&target).await
-                }
-                .map_err(|e| e.to_string())
+        let wire_sender = (!message.outgoing).then(|| core.wire_sender(&message));
+        let kind = crate::storage::OfflineActionKind::SetStarred {
+            message_id: id.clone(),
+            starred,
+            from_me: message.outgoing,
+            wire_sender,
+        };
+        let toast = "Saved locally — will sync when connected";
+        let rollback = |core: &Core| {
+            let chat = core.resolve_merged(&chat);
+            if core.checked(core.store.set_starred(&chat, &id, previous)) == Some(true) {
+                core.emit_message(&chat, &id);
             }
-        })
+        };
+        let Some(client) = client.filter(|c| c.is_socket_connected()) else {
+            if !queue_offline_action(&core, &chat, &kind, toast) {
+                rollback(&core);
+                offline(&core, &chat, "sync the star");
+            }
+            return;
+        };
+        let result = async {
+            let target = Target::of(&core, &message)?;
+            let target = target.as_ref()?;
+            let actions = client.chat_actions();
+            if starred {
+                actions.star_message(&target).await
+            } else {
+                actions.unstar_message(&target).await
+            }
+            .map_err(|e| e.to_string())
+        }
         .await;
+        if let Err(error) = result {
+            let chat = core.resolve_merged(&chat);
+            if is_transient_offline_error(&error)
+                && queue_offline_action(&core, &chat, &kind, toast)
+            {
+                return;
+            }
+            rollback(&core);
+            tracing::warn!(error = %error, "remote action failed");
+            core.error(
+                Some(chat),
+                errors::friendly_action_error("Couldn't sync the star. Try again.", &error),
+            );
+        }
     }
 }

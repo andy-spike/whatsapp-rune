@@ -266,6 +266,20 @@ pub(crate) fn rich_media_body_scaled(
                 )
                 .child(footer(FooterTone::Bubble).ml(4.0))
         }
+        MessageKind::Unsupported => row()
+            .key(format!("unsupported/{}", msg.id))
+            .gap(6.0)
+            .center_y()
+            .child(icon(&rune_kit::glyphs::INFO, 14.0).color(t.text_secondary))
+            .child(
+                text(crate::domain::UNSUPPORTED_TEXT)
+                    .font(typo::BODY.italic())
+                    .color(t.text_secondary)
+                    .wrap()
+                    .grow(1.0)
+                    .shrink(),
+            )
+            .child(footer(FooterTone::Bubble).ml(4.0)),
     }
 }
 

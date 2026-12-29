@@ -231,7 +231,28 @@ pub(super) fn delete_message(
     chat: &ChatId,
     id: &MessageId,
 ) -> Result<bool> {
+    let now = store.query_now();
     store.with_tx(|tx| {
+        type MediaRow = (String, Option<String>, Option<String>, Option<String>);
+        let row: Option<MediaRow> = tx
+            .prepare_cached(
+                "SELECT kind_json, media_local_path, media_thumbnail_path, link_preview_json
+                 FROM messages WHERE chat_id = ?1 AND id = ?2",
+            )?
+            .query_row([&chat.0, &id.0], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .optional()?;
+        let files = row
+            .map(|(kind_json, local, thumb, link)| {
+                super::pending_files::collect_message_delete_files(
+                    &kind_json,
+                    local.as_deref(),
+                    thumb.as_deref(),
+                    link.as_deref(),
+                )
+            })
+            .unwrap_or_default();
         tx.execute(
             "DELETE FROM message_secrets WHERE chat_id = ?1 AND message_id = ?2",
             [&chat.0, &id.0],
@@ -252,6 +273,9 @@ pub(super) fn delete_message(
             "DELETE FROM messages WHERE chat_id = ?1 AND id = ?2",
             [&chat.0, &id.0],
         )?;
+        if changed > 0 && !files.is_empty() {
+            super::pending_files::queue_unreferenced_files(tx, &files, now)?;
+        }
         Ok(changed > 0)
     })
 }
@@ -266,29 +290,64 @@ pub(super) fn update_body(
     id: &MessageId,
     body: &str,
 ) -> Result<bool> {
+    update_body_at(store, chat, id, body, 0)
+}
+
+pub(super) fn update_body_at(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    body: &str,
+    edited_at: i64,
+) -> Result<bool> {
     store.with_tx(|tx| {
-        let stored: Option<(i64, String, bool)> = tx
+        let stored: Option<(i64, String, bool, i64)> = tx
             .prepare_cached(
-                "SELECT row_id, kind_json, deleted FROM messages WHERE chat_id = ?1 AND id = ?2",
+                "SELECT row_id, kind_json, deleted, edited_at
+                 FROM messages WHERE chat_id = ?1 AND id = ?2",
             )?
             .query_row([&chat.0, &id.0], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })
             .optional()?;
-        let Some((row_id, kind_json, deleted)) = stored else {
+        let Some((row_id, kind_json, deleted, existing_edited_at)) = stored else {
             return Ok(false);
         };
+        if edited_at > 0 && existing_edited_at > edited_at {
+            return Ok(false);
+        }
         let mut kind: MessageKind = serde_json::from_str(&kind_json)?;
         if !apply_body_edit(&mut kind, body) {
             return Ok(true);
         }
-        tx.execute(
-            "UPDATE messages SET kind_json = ?2, edited = 1 WHERE row_id = ?1",
-            params![row_id, to_json(&kind)?],
-        )?;
+        if edited_at > 0 {
+            tx.execute(
+                "UPDATE messages SET kind_json = ?2, edited = 1,
+                     edited_at = MAX(edited_at, ?3)
+                 WHERE row_id = ?1",
+                params![row_id, to_json(&kind)?, edited_at],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE messages SET kind_json = ?2, edited = 1 WHERE row_id = ?1",
+                params![row_id, to_json(&kind)?],
+            )?;
+        }
         reindex(tx, row_id, chat, id, &kind, deleted)?;
         Ok(true)
     })
+}
+
+pub(super) fn get_message_edited_at(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<Option<i64>> {
+    Ok(store
+        .read_conn()
+        .prepare_cached("SELECT edited_at FROM messages WHERE chat_id = ?1 AND id = ?2")?
+        .query_row([&chat.0, &id.0], |row| row.get(0))
+        .optional()?)
 }
 
 pub(super) fn update_message_kind(

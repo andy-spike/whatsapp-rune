@@ -214,18 +214,50 @@ fn dropped_profile_and_sync_events_update_caches_or_are_intentionally_ignored() 
         Some("New Me")
     );
 
-    let group = ChatId::new(GROUP);
-    rig.core
-        .add_joined_groups(vec![(group.clone(), Some("Design".into()))]);
+    let ana_chat = ChatId::new(ANA);
+    let ana_user = UserId::new(ANA);
+    rig.receive(dm("D1"), wa::Message::text("hi"));
+    rig.core.set_chat_ephemeral(&ana_chat, 86_400);
+    let ts = now();
     let disappearing = Event::DisappearingModeChanged(
         whatsapp_rust::types::events::DisappearingModeChanged::builder()
-            .from(crate::whatsapp::jid::parse(GROUP).unwrap())
+            .from(crate::whatsapp::jid::parse(ANA).unwrap())
             .duration(604_800)
-            .setting_timestamp(whatsapp_rust::Timestamp::from_secs(now()).unwrap())
+            .setting_timestamp(whatsapp_rust::Timestamp::from_secs(ts).unwrap())
             .build(),
     );
     ingest::handle(&rig.core, &disappearing);
-    assert_eq!(rig.chat(GROUP).ephemeral_expiration, 604_800);
+    assert_eq!(rig.chat(ANA).ephemeral_expiration, 86_400);
+    assert_eq!(
+        rig.store.get_contact_disappearing_default(&ana_user).unwrap(),
+        Some((604_800, ts))
+    );
+    let stale = Event::DisappearingModeChanged(
+        whatsapp_rust::types::events::DisappearingModeChanged::builder()
+            .from(crate::whatsapp::jid::parse(ANA).unwrap())
+            .duration(3_600)
+            .setting_timestamp(whatsapp_rust::Timestamp::from_secs(ts - 10).unwrap())
+            .build(),
+    );
+    ingest::handle(&rig.core, &stale);
+    assert_eq!(rig.chat(ANA).ephemeral_expiration, 86_400);
+    assert_eq!(
+        rig.store.get_contact_disappearing_default(&ana_user).unwrap(),
+        Some((604_800, ts))
+    );
+    let newer = Event::DisappearingModeChanged(
+        whatsapp_rust::types::events::DisappearingModeChanged::builder()
+            .from(crate::whatsapp::jid::parse(ANA).unwrap())
+            .duration(0)
+            .setting_timestamp(whatsapp_rust::Timestamp::from_secs(ts + 10).unwrap())
+            .build(),
+    );
+    ingest::handle(&rig.core, &newer);
+    assert_eq!(rig.chat(ANA).ephemeral_expiration, 86_400);
+    assert_eq!(
+        rig.store.get_contact_disappearing_default(&ana_user).unwrap(),
+        Some((0, ts + 10))
+    );
 
     for ignored in [
         Event::OfflineSyncPreview(

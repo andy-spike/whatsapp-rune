@@ -136,6 +136,8 @@ impl AppUiState {
             || self.contacts.security_code.is_some()
             || self.contacts.confirm_block_user.is_some()
             || self.dialogs.report_dialog.is_some()
+            || self.dialogs.account_switch.is_some()
+            || self.settings_ui.db_recovery.confirm_reset_session.is_open()
             || self.settings_ui.confirm_delete_chat.is_open()
             || self.settings_ui.confirm_clear_chat.is_open()
             || self.settings_ui.confirm_delete_for_everyone.is_open()
@@ -210,11 +212,17 @@ impl AppUiState {
             block_after: dialog.block_after.is_block(),
         });
     }
+    pub fn resolve_account_switch(&mut self, confirm_replace: bool) {
+        if self.dialogs.account_switch.take().is_some() {
+            self.dispatch(UiCommand::ResolveAccountSwitch { confirm_replace });
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct DialogsState {
     pub report_dialog: DialogSlot<ReportSpamState>,
+    pub account_switch: DialogSlot<AccountSwitchPrompt>,
     pub pin_picker_for: DialogSlot<(ChatId, MessageId)>,
     pub context_menu: DialogSlot<ContextMenuState>,
     pub forward_dialog: DialogSlot<ForwardDialogState>,

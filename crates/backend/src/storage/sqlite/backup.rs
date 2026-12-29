@@ -1,17 +1,24 @@
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 
+use super::migrations;
+use crate::domain::{DatabaseBackupInfo, DatabaseBackupKind, platform_fs};
 use crate::storage::{Result, StorageError};
 
 const BACKUP_MARKER: &str = ".backup-";
 const PARTIAL_SUFFIX: &str = ".backup-partial";
+const RESTORE_PARTIAL_SUFFIX: &str = ".restore-partial";
 const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const ROUTINE_INTERVAL_SECS: i64 = 24 * 60 * 60;
+const KEEP_AUTOMATIC: usize = 3;
+const KEEP_MANUAL: usize = 3;
+const KEEP_PRE_ACCOUNT_SWITCH: usize = 2;
 
 fn with_suffix(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.as_os_str().to_owned();
@@ -21,6 +28,67 @@ fn with_suffix(db: &Path, suffix: &str) -> PathBuf {
 
 pub(super) fn backup_path(db: &Path, version: u32) -> PathBuf {
     with_suffix(db, &format!("{BACKUP_MARKER}v{version}"))
+}
+
+fn kind_path(db: &Path, conn: &Connection, kind: DatabaseBackupKind, now: i64) -> Result<PathBuf> {
+    let stamp = now.max(0);
+    Ok(match kind {
+        DatabaseBackupKind::Migration => {
+            let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            backup_path(db, version)
+        }
+        DatabaseBackupKind::Automatic => with_suffix(db, &format!("{BACKUP_MARKER}auto-{stamp}")),
+        DatabaseBackupKind::Manual => with_suffix(db, &format!("{BACKUP_MARKER}manual-{stamp}")),
+        DatabaseBackupKind::PreAccountSwitch => {
+            with_suffix(db, &format!("{BACKUP_MARKER}switch-{stamp}"))
+        }
+    })
+}
+
+fn retention_limit(kind: DatabaseBackupKind) -> usize {
+    match kind {
+        DatabaseBackupKind::Migration => 1,
+        DatabaseBackupKind::Automatic => KEEP_AUTOMATIC,
+        DatabaseBackupKind::Manual => KEEP_MANUAL,
+        DatabaseBackupKind::PreAccountSwitch => KEEP_PRE_ACCOUNT_SWITCH,
+    }
+}
+
+fn is_all_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn parse_backup_suffix(suffix: &str) -> Option<(DatabaseBackupKind, Option<i64>)> {
+    if let Some(rest) = suffix.strip_prefix('v') {
+        return is_all_digits(rest).then_some((DatabaseBackupKind::Migration, None));
+    }
+    if let Some(rest) = suffix.strip_prefix("auto-") {
+        return is_all_digits(rest)
+            .then(|| rest.parse::<i64>().ok().map(|ts| (DatabaseBackupKind::Automatic, Some(ts))))
+            .flatten();
+    }
+    if let Some(rest) = suffix.strip_prefix("manual-") {
+        return is_all_digits(rest)
+            .then(|| rest.parse::<i64>().ok().map(|ts| (DatabaseBackupKind::Manual, Some(ts))))
+            .flatten();
+    }
+    if let Some(rest) = suffix.strip_prefix("switch-") {
+        return is_all_digits(rest)
+            .then(|| {
+                rest.parse::<i64>()
+                    .ok()
+                    .map(|ts| (DatabaseBackupKind::PreAccountSwitch, Some(ts)))
+            })
+            .flatten();
+    }
+    None
+}
+
+fn modified_unix_secs(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
 }
 
 fn existing(db: &Path) -> io::Result<Vec<PathBuf>> {
@@ -64,7 +132,23 @@ pub(super) fn remove_all(db: &Path) -> io::Result<()> {
 }
 
 pub(super) fn remove_expired(db: &Path, now: SystemTime) -> io::Result<()> {
+    let Some(db_name) = db.file_name().and_then(|name| name.to_str()) else {
+        return Ok(());
+    };
+    let prefix = format!("{db_name}{BACKUP_MARKER}");
     for path in existing(db)? {
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(suffix) = file_name.strip_prefix(&prefix) else {
+            continue;
+        };
+        if !matches!(
+            parse_backup_suffix(suffix),
+            Some((DatabaseBackupKind::Migration, _))
+        ) {
+            continue;
+        }
         let modified = fs::metadata(&path)?.modified()?;
         if now
             .duration_since(modified)
@@ -74,6 +158,133 @@ pub(super) fn remove_expired(db: &Path, now: SystemTime) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+pub fn map_corrupt_error(error: rusqlite::Error) -> StorageError {
+    match &error {
+        rusqlite::Error::SqliteFailure(ffi, _)
+            if matches!(
+                ffi.code,
+                ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase
+            ) =>
+        {
+            StorageError::Corrupt(error.to_string())
+        }
+        _ => StorageError::Database(error),
+    }
+}
+
+pub fn quick_check_connection(conn: &Connection) -> Result<()> {
+    let result: String = conn
+        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+        .map_err(map_corrupt_error)?;
+    if result.eq_ignore_ascii_case("ok") {
+        Ok(())
+    } else {
+        Err(StorageError::Corrupt(result))
+    }
+}
+
+const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+pub fn verify_sqlite_header(path: &Path) -> Result<()> {
+    use std::io::Read as _;
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let len = file.metadata()?.len();
+    if len == 0 {
+        return Ok(());
+    }
+    if len < SQLITE_HEADER.len() as u64 {
+        return Err(StorageError::Corrupt(
+            "database file is truncated".into(),
+        ));
+    }
+    let mut header = [0u8; 16];
+    file.read_exact(&mut header)?;
+    if &header != SQLITE_HEADER {
+        return Err(StorageError::Corrupt(
+            "file does not have a valid SQLite header".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn verify_backup_file(path: &Path) -> Result<()> {
+    let meta = fs::metadata(path).map_err(|error| {
+        StorageError::Corrupt(format!("cannot read backup file: {error}"))
+    })?;
+    if !meta.is_file() {
+        return Err(StorageError::Corrupt("backup path is not a file".into()));
+    }
+    if meta.len() == 0 {
+        return Err(StorageError::Corrupt("backup file is empty".into()));
+    }
+    verify_sqlite_header(path)?;
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(map_corrupt_error)?;
+    conn.busy_timeout(Duration::from_millis(2000))
+        .map_err(map_corrupt_error)?;
+    quick_check_connection(&conn)?;
+    migrations::check_version(&conn).map_err(|error| match error {
+        StorageError::Database(db_err) => map_corrupt_error(db_err),
+        other => other,
+    })?;
+    Ok(())
+}
+
+pub fn list_backups(db: &Path) -> Vec<DatabaseBackupInfo> {
+    let Some(db_name) = db.file_name().and_then(|name| name.to_str()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{db_name}{BACKUP_MARKER}");
+    let Ok(paths) = existing(db) else {
+        return Vec::new();
+    };
+    let mut backups = Vec::new();
+    for path in paths {
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(suffix) = file_name.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some((kind, parsed_ts)) = parse_backup_suffix(suffix) else {
+            continue;
+        };
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let created_at = parsed_ts.unwrap_or_else(|| modified_unix_secs(&meta));
+        backups.push(DatabaseBackupInfo {
+            file_name: file_name.to_owned(),
+            path,
+            created_at,
+            size_bytes: meta.len(),
+            kind,
+        });
+    }
+    backups.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.file_name.cmp(&a.file_name))
+    });
+    backups
+}
+
+pub fn latest_valid_backup(db: &Path) -> Option<DatabaseBackupInfo> {
+    list_backups(db)
+        .into_iter()
+        .find(|info| verify_backup_file(&info.path).is_ok())
 }
 
 fn write_copy(conn: &Connection, partial: &Path) -> Result<()> {
@@ -90,24 +301,157 @@ fn write_copy(conn: &Connection, partial: &Path) -> Result<()> {
         )
     })?;
     conn.execute("VACUUM INTO ?1", [target])?;
-    fs::File::open(partial)?.sync_all()?;
+    File::open(partial)?.sync_all()?;
     Ok(())
+}
+
+fn prune_kind(db: &Path, kind: DatabaseBackupKind, keep_target: &Path) -> io::Result<()> {
+    let keep_older = retention_limit(kind).saturating_sub(1);
+    let mut others: Vec<DatabaseBackupInfo> = list_backups(db)
+        .into_iter()
+        .filter(|info| info.kind == kind && info.path != keep_target)
+        .collect();
+    if others.len() <= keep_older {
+        return Ok(());
+    }
+    for info in others.drain(keep_older..) {
+        remove(&info.path)?;
+    }
+    Ok(())
+}
+
+fn write_verified(conn: &Connection, partial: &Path, target: &Path) -> Result<()> {
+    let copied = write_copy(conn, partial).and_then(|()| {
+        verify_backup_file(partial)?;
+        fs::rename(partial, target)?;
+        Ok(())
+    });
+    if let Err(error) = copied {
+        let _ = remove(partial);
+        return Err(StorageError::Backup(error.to_string()));
+    }
+    Ok(())
+}
+
+pub fn create_kind(
+    conn: &Connection,
+    db: &Path,
+    kind: DatabaseBackupKind,
+    now: i64,
+) -> Result<DatabaseBackupInfo> {
+    let partial = with_suffix(db, PARTIAL_SUFFIX);
+    let target = kind_path(db, conn, kind, now)?;
+    write_verified(conn, &partial, &target)?;
+    if let Err(error) = prune_kind(db, kind, &target) {
+        tracing::warn!(%error, "could not prune old database backups");
+    }
+    let size_bytes = fs::metadata(&target).map(|meta| meta.len()).unwrap_or(0);
+    let file_name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let created_at = match kind {
+        DatabaseBackupKind::Migration => now,
+        DatabaseBackupKind::Automatic
+        | DatabaseBackupKind::Manual
+        | DatabaseBackupKind::PreAccountSwitch => now.max(0),
+    };
+    Ok(DatabaseBackupInfo {
+        file_name,
+        path: target,
+        created_at,
+        size_bytes,
+        kind,
+    })
+}
+
+pub fn create_routine_if_due(
+    conn: &Connection,
+    db: &Path,
+    now: i64,
+) -> Result<Option<DatabaseBackupInfo>> {
+    let has_recent = list_backups(db).into_iter().any(|info| {
+        matches!(
+            info.kind,
+            DatabaseBackupKind::Automatic | DatabaseBackupKind::Manual
+        ) && now.saturating_sub(info.created_at) < ROUTINE_INTERVAL_SECS
+    });
+    if has_recent {
+        return Ok(None);
+    }
+    create_kind(conn, db, DatabaseBackupKind::Automatic, now).map(Some)
 }
 
 pub(super) fn create(conn: &Connection, db: &Path, version: u32) -> Result<PathBuf> {
     let partial = with_suffix(db, PARTIAL_SUFFIX);
     let target = backup_path(db, version);
-    let copied = write_copy(conn, &partial).and_then(|()| Ok(fs::rename(&partial, &target)?));
-    if let Err(error) = copied {
-        let _ = remove(&partial);
-        return Err(StorageError::Backup(error.to_string()));
-    }
-    for path in existing(db)? {
-        if path != target {
-            remove(&path)?;
-        }
+    write_verified(conn, &partial, &target)?;
+    if let Err(error) = prune_kind(db, DatabaseBackupKind::Migration, &target) {
+        tracing::warn!(%error, "could not prune old migration backups");
     }
     Ok(target)
+}
+
+fn next_corrupt_path(db: &Path, stamp: i64) -> PathBuf {
+    let base = with_suffix(db, &format!(".corrupt-{stamp}"));
+    if !base.exists() {
+        return base;
+    }
+    let mut seq = 1u32;
+    loop {
+        let candidate = with_suffix(db, &format!(".corrupt-{stamp}-{seq}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+        seq = seq.saturating_add(1);
+    }
+}
+
+fn copy_to_staging(backup_path: &Path, staging: &Path) -> Result<()> {
+    remove(staging)?;
+    let mut src = File::open(backup_path)?;
+    let mut dst = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(staging)?;
+    io::copy(&mut src, &mut dst)?;
+    dst.sync_all()?;
+    Ok(())
+}
+
+pub fn restore_backup(db: &Path, backup_path: &Path, now: i64) -> Result<()> {
+    verify_backup_file(backup_path)?;
+    if let Some(parent) = db.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let staging = with_suffix(db, RESTORE_PARTIAL_SUFFIX);
+    if let Err(error) = copy_to_staging(backup_path, &staging).and_then(|()| verify_backup_file(&staging)) {
+        let _ = remove(&staging);
+        return Err(error);
+    }
+    let moved_aside = if db.exists() {
+        let corrupt = next_corrupt_path(db, now.max(0));
+        if let Err(error) = fs::rename(db, &corrupt) {
+            let _ = remove(&staging);
+            return Err(error.into());
+        }
+        Some(corrupt)
+    } else {
+        None
+    };
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let _ = remove(&with_suffix(db, suffix));
+    }
+    if let Err(error) = fs::rename(&staging, db) {
+        if let Some(corrupt) = moved_aside {
+            let _ = fs::rename(&corrupt, db);
+        }
+        let _ = remove(&staging);
+        return Err(error.into());
+    }
+    platform_fs::restrict_database_files(db);
+    Ok(())
 }
 
 #[cfg(test)]

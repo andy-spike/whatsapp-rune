@@ -410,14 +410,73 @@ pub async fn cancel_scheduled(
 }
 
 pub fn scheduled_posted(core: &Core, reveal_key_id: &str, was_posted: bool) {
-    if core
-        .checked(core.store.delete_scheduled_by_reveal(reveal_key_id))
-        .unwrap_or(false)
-    {
-        emit_scheduled(core, None);
-    }
-    if !was_posted {
-        core.error(None, "A scheduled message couldn't be sent");
+    let item = core
+        .checked(core.store.get_scheduled_by_reveal(reveal_key_id))
+        .flatten();
+    if was_posted {
+        if let Some(item) = &item {
+            let chat_id = core.resolve_merged(&item.chat_id);
+            if core.get_message(&chat_id, &item.id).is_none() {
+                let msg = MessageItem {
+                    id: item.id.clone(),
+                    chat_id,
+                    sender_id: UserId::new(core.own().id()),
+                    sender_name: "You".to_owned(),
+                    outgoing: true,
+                    timestamp: item.send_at.max(now()),
+                    seq: 0,
+                    kind: MessageKind::Text(item.preview.clone()),
+                    reply_to: None,
+                    reactions: Vec::new(),
+                    receipt: ReceiptState::Sent,
+                    edited: false,
+                    deleted: false,
+                    starred: false,
+                    forwarded: false,
+                    mentions: Vec::new(),
+                    view_once: false,
+                    view_once_opened: false,
+                    kept: false,
+                    ephemeral_expiration: 0,
+                    ephemeral_start: 0,
+                    link_preview: None,
+                    label_ids: Vec::new(),
+                };
+                let encoded = whatsapp_rust::waproto::protobuf::Message::encode_to_vec(
+                    &wa::Message::text(&item.preview),
+                );
+                let _ = core.insert_message_with_chat(
+                    msg,
+                    Some(&encoded),
+                    false,
+                    |summary, saved| {
+                        if saved.timestamp >= summary.last_message_ts {
+                            set_last(summary, saved);
+                            summary.unread_count = 0;
+                        }
+                    },
+                );
+            }
+        }
+        if core
+            .checked(core.store.delete_scheduled_by_reveal(reveal_key_id))
+            .unwrap_or(false)
+        {
+            emit_scheduled(core, None);
+        }
+    } else {
+        let chat_id = item.as_ref().map(|item| core.resolve_merged(&item.chat_id));
+        if let Some(item) = item
+            && core
+                .checked(
+                    core.store
+                        .update_scheduled_state(&item.id, ScheduledState::Rejected),
+                )
+                .unwrap_or(false)
+        {
+            emit_scheduled(core, None);
+        }
+        core.error(chat_id, "A scheduled message couldn't be sent");
     }
 }
 
@@ -509,12 +568,12 @@ mod tests {
         use crate::storage::{ChatStore, SqliteChatStore};
         let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
         let (app, worker) = crate::bridge::channel(None);
-        let dir = std::env::temp_dir().join(format!("wr-sched-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("wr-sched-fail-test-{}", std::process::id()));
         let core = Arc::new(Core::new(store.clone(), worker.sink(), dir));
         let chat = ChatId::new("15550001111@s.whatsapp.net");
         let item = ScheduledMessageItem {
             id: MessageId::new("S1"),
-            chat_id: chat,
+            chat_id: chat.clone(),
             preview: "later".into(),
             send_at: 9_999_999_999,
             reveal_key_id: "rk1".into(),
@@ -524,17 +583,66 @@ mod tests {
         };
         store.save_scheduled_message(&item).unwrap();
         scheduled_posted(&core, "rk1", false);
-        assert!(store.list_scheduled_messages(None).unwrap().is_empty());
+        let remaining = store.list_scheduled_messages(None).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].state, ScheduledState::Rejected);
+        assert_eq!(remaining[0].preview, "later");
+        assert!(store.get_message(&chat, &MessageId::new("S1")).unwrap().is_none());
         let mut events = Vec::new();
         app.drain_events(&mut events);
         assert!(events.iter().any(|event| matches!(
             event,
-            BackendEvent::ScheduledMessagesLoaded(items) if items.is_empty()
+            BackendEvent::ScheduledMessagesLoaded(items)
+                if items.len() == 1
+                    && items[0].state == ScheduledState::Rejected
+                    && items[0].preview == "later"
         )));
         assert!(events.iter().any(|event| matches!(
             event,
-            BackendEvent::Error { message, .. }
-                if message == "A scheduled message couldn't be sent"
+            BackendEvent::Error { chat: Some(c), message }
+                if c == &chat && message == "A scheduled message couldn't be sent"
+        )));
+    }
+
+    #[test]
+    fn scheduled_posted_true_inserts_history_message_and_deletes_row() {
+        use crate::storage::{ChatStore, SqliteChatStore};
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let (app, worker) = crate::bridge::channel(None);
+        let dir = std::env::temp_dir().join(format!("wr-sched-ok-test-{}", std::process::id()));
+        let core = Arc::new(Core::new(store.clone(), worker.sink(), dir));
+        core.set_own(jid::parse("15559999999@s.whatsapp.net").as_ref(), None);
+        let chat = ChatId::new("15550001111@s.whatsapp.net");
+        let item = ScheduledMessageItem {
+            id: MessageId::new("S2"),
+            chat_id: chat.clone(),
+            preview: "on time".into(),
+            send_at: 9_999_999_999,
+            reveal_key_id: "rk2".into(),
+            reveal_key: vec![2; 32],
+            created_at: 1,
+            state: ScheduledState::Scheduled,
+        };
+        store.save_scheduled_message(&item).unwrap();
+        scheduled_posted(&core, "rk2", true);
+        assert!(store.list_scheduled_messages(None).unwrap().is_empty());
+        let saved = store.get_message(&chat, &MessageId::new("S2")).unwrap().unwrap();
+        assert!(saved.outgoing);
+        assert_eq!(saved.receipt, ReceiptState::Sent);
+        assert_eq!(saved.kind, MessageKind::Text("on time".into()));
+        assert!(store.get_raw_message(&chat, &MessageId::new("S2")).unwrap().is_some());
+        let summary = store.get_chat(&chat).unwrap().unwrap();
+        assert_eq!(summary.last_message_preview, "on time");
+        assert_eq!(summary.unread_count, 0);
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::MessageUpserted(msg) if msg.id == MessageId::new("S2")
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            BackendEvent::ScheduledMessagesLoaded(items) if items.is_empty()
         )));
     }
 

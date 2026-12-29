@@ -1,5 +1,5 @@
 use super::SqliteChatStore;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::sql::to_json;
 use crate::domain::{ChatId, MessageId, UserId};
@@ -10,25 +10,31 @@ pub(super) fn save_pending_mutation(
     mutation: &PendingMutation,
 ) -> Result<()> {
     let kind_json = to_json(&mutation.kind)?;
+    let created_at = store.query_now();
     store.with_tx(|tx| {
-        let exists = tx
+        let latest: Option<String> = tx
             .prepare_cached(
-                "SELECT 1 FROM pending_mutations
+                "SELECT kind_json FROM pending_mutations
                  WHERE chat_id = ?1 AND target_id = ?2 AND author_id = ?3
-                   AND from_me = ?4 AND kind_json = ?5",
+                   AND from_me = ?4
+                 ORDER BY timestamp DESC, seq DESC
+                 LIMIT 1",
             )?
-            .exists(params![
-                mutation.chat_id.0,
-                mutation.target_id.0,
-                mutation.author_id.0,
-                mutation.from_me,
-                &kind_json,
-            ])?;
-        if !exists {
+            .query_row(
+                params![
+                    mutation.chat_id.0,
+                    mutation.target_id.0,
+                    mutation.author_id.0,
+                    mutation.from_me,
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if latest.as_deref() != Some(kind_json.as_str()) {
             tx.execute(
                 "INSERT INTO pending_mutations
-                     (chat_id, target_id, author_id, from_me, timestamp, kind_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                     (chat_id, target_id, author_id, from_me, timestamp, kind_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     mutation.chat_id.0,
                     mutation.target_id.0,
@@ -36,6 +42,7 @@ pub(super) fn save_pending_mutation(
                     mutation.from_me,
                     mutation.timestamp,
                     &kind_json,
+                    created_at,
                 ],
             )?;
         }
@@ -90,10 +97,32 @@ pub(super) fn prune_pending_mutations_before(
     cutoff_ts: i64,
 ) -> Result<usize> {
     let deleted = store.conn().execute(
-        "DELETE FROM pending_mutations WHERE timestamp > 0 AND timestamp < ?1",
+        "DELETE FROM pending_mutations
+         WHERE (CASE WHEN created_at > 0 THEN created_at ELSE timestamp END) > 0
+           AND (CASE WHEN created_at > 0 THEN created_at ELSE timestamp END) < ?1",
         [cutoff_ts],
     )?;
     Ok(deleted)
+}
+
+pub(super) fn list_pending_mutation_targets_for_existing_messages(
+    store: &SqliteChatStore,
+) -> Result<Vec<(ChatId, MessageId)>> {
+    let conn = store.read_conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT pm.chat_id, pm.target_id
+         FROM pending_mutations pm
+         JOIN messages m ON m.chat_id = pm.chat_id AND m.id = pm.target_id
+         WHERE m.kind_json != '\"Unavailable\"'
+         ORDER BY pm.chat_id, pm.target_id",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            ChatId::new(row.get::<_, String>(0)?),
+            MessageId::new(row.get::<_, String>(1)?),
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 #[cfg(test)]
@@ -208,6 +237,10 @@ mod tests {
                 })
                 .unwrap();
         }
+        store
+            .conn()
+            .execute("UPDATE pending_mutations SET created_at = 0", [])
+            .unwrap();
         assert_eq!(store.prune_pending_mutations_before(100).unwrap(), 1);
         assert!(
             store
@@ -226,6 +259,92 @@ mod tests {
                 .take_pending_mutations(&cid, &m("new"))
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn pending_mutations_preserve_repeated_reaction_after_removal() {
+        let store = store();
+        let cid = c();
+        let target = m("rx1");
+        let author = UserId::new("u");
+        let react = |timestamp: i64, emoji: &str| PendingMutation {
+            chat_id: cid.clone(),
+            target_id: target.clone(),
+            author_id: author.clone(),
+            from_me: false,
+            timestamp,
+            kind: PendingMutationKind::React {
+                emoji: emoji.into(),
+            },
+        };
+        let add_first = react(100, "👍");
+        let add_dup = react(110, "👍");
+        let remove = react(200, "");
+        let remove_dup = react(210, "");
+        let re_add = react(300, "👍");
+        let re_add_dup = react(310, "👍");
+        for mutation in [
+            &add_first,
+            &add_dup,
+            &remove,
+            &remove_dup,
+            &re_add,
+            &re_add_dup,
+        ] {
+            store.save_pending_mutation(mutation).unwrap();
+        }
+        assert_eq!(
+            store.take_pending_mutations(&cid, &target).unwrap(),
+            vec![add_first, remove, re_add]
+        );
+    }
+
+    #[test]
+    fn pending_mutations_prune_by_arrival_time_and_list_existing_targets() {
+        let store = store();
+        let cid = c();
+        store.set_test_now(5_000_000);
+        let old_msg_recent_arrival = PendingMutation {
+            chat_id: cid.clone(),
+            target_id: m("recent"),
+            author_id: UserId::new("u"),
+            from_me: false,
+            timestamp: 100,
+            kind: PendingMutationKind::Edit {
+                body: "keep".into(),
+            },
+        };
+        store.save_pending_mutation(&old_msg_recent_arrival).unwrap();
+        assert_eq!(store.prune_pending_mutations_before(4_000_000).unwrap(), 0);
+        assert_eq!(
+            store.take_pending_mutations(&cid, &m("recent")).unwrap(),
+            vec![old_msg_recent_arrival]
+        );
+
+        store.upsert_message(&text("real", 10, "hi")).unwrap();
+        let mut unavailable = text("ph", 11, "");
+        unavailable.kind = crate::domain::MessageKind::Unavailable;
+        store.upsert_message(&unavailable).unwrap();
+        for target_id in ["real", "real", "ph", "missing"] {
+            store
+                .save_pending_mutation(&PendingMutation {
+                    chat_id: cid.clone(),
+                    target_id: m(target_id),
+                    author_id: UserId::new(if target_id == "real" { "u1" } else { "u2" }),
+                    from_me: false,
+                    timestamp: 10,
+                    kind: PendingMutationKind::React {
+                        emoji: target_id.to_owned(),
+                    },
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .list_pending_mutation_targets_for_existing_messages()
+                .unwrap(),
+            vec![(cid, m("real"))]
         );
     }
 }

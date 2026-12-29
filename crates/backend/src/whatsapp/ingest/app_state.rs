@@ -92,6 +92,7 @@ pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
                 .checked(core.store.replace_favorite_chats(&ids))
                 .is_some()
             {
+                core.clear_deferred_favorites();
                 core.refresh_all_chats();
             }
         }
@@ -198,16 +199,38 @@ pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
         Event::MessageLabelAssociationUpdate(update) => {
             let chat = chat_id(core, &update.chat_jid);
             let id = MessageId::new(update.message_id.as_str());
-            if core
-                .checked(core.store.set_message_label(
-                    &chat,
-                    &id,
-                    &update.label_id,
-                    update.action.labeled.unwrap_or(false),
-                ))
-                == Some(true)
-            {
-                core.emit_message(&chat, &id);
+            let labeled = update.action.labeled.unwrap_or(false);
+            match core.checked(core.store.get_message(&chat, &id)) {
+                Some(Some(_)) => {
+                    if core.checked(core.store.set_message_label(
+                        &chat,
+                        &id,
+                        &update.label_id,
+                        labeled,
+                    )) == Some(true)
+                    {
+                        core.emit_message(&chat, &id);
+                    }
+                }
+                Some(None) => {
+                    let author = app_state_author(core, &chat, true, None);
+                    let ts = update
+                        .action_timestamp
+                        .unwrap_or(update.timestamp)
+                        .as_secs();
+                    stage_pending_mutation(
+                        core,
+                        &chat,
+                        &id,
+                        &author,
+                        ts,
+                        PendingMutationKind::MessageLabel {
+                            label_id: update.label_id.clone(),
+                            labeled,
+                        },
+                    );
+                }
+                None => {}
             }
         }
         Event::ChatThemeUpdate(update) => {
@@ -254,52 +277,116 @@ pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
                         .unwrap_or(update.timestamp)
                         .as_secs()
                 });
-            if read {
-                if range_ts > 0 {
-                    core.record_read_inclusive(&chat, range_ts);
-                    core.checked(core.store.mark_incoming_read_up_to(&chat, range_ts));
-                } else {
-                    core.checked(core.store.mark_incoming_read(&chat));
-                }
-                let remaining = if range_ts > 0 {
-                    core.checked(core.store.count_unread_incoming_after(&chat, range_ts))
+            let updated = {
+                let _guard = super::core::lock(&core.writes);
+                if read {
+                    if range_ts > 0 {
+                        core.record_read_inclusive(&chat, range_ts);
+                        core.checked(core.store.mark_incoming_read_up_to(&chat, range_ts));
+                    } else {
+                        core.checked(core.store.mark_incoming_read(&chat));
+                    }
+                    let remaining = if range_ts > 0 {
+                        core.checked(core.store.count_unread_incoming_after(&chat, range_ts))
+                    } else {
+                        None
+                    };
+                    if let Some(mut summary) = core.get_chat(&chat) {
+                        let clears_all = range_ts == 0 || range_ts >= summary.last_message_ts;
+                        let next = if clears_all {
+                            0
+                        } else {
+                            remaining.unwrap_or(summary.unread_count)
+                        };
+                        if clears_all || next == 0 {
+                            let _ = core.checked(core.store.set_marked_unread(&chat, false));
+                        }
+                        if summary.unread_count != next {
+                            summary.unread_count = next;
+                            core.checked(core.store.upsert_chat(&summary))
+                                .map(|()| summary)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else if let Some(mut summary) = core.get_chat(&chat)
+                    && (range_ts == 0 || range_ts >= summary.last_message_ts)
+                {
+                    let next = summary.unread_count.max(1);
+                    let _ = core.checked(core.store.set_marked_unread(&chat, true));
+                    if summary.unread_count != next {
+                        summary.unread_count = next;
+                        core.checked(core.store.upsert_chat(&summary))
+                            .map(|()| summary)
+                    } else {
+                        None
+                    }
                 } else {
                     None
-                };
-                core.update_chat(&chat, |summary| {
-                    let next = if range_ts == 0 || range_ts >= summary.last_message_ts {
-                        0
-                    } else {
-                        remaining.unwrap_or(summary.unread_count)
-                    };
-                    let changed = summary.unread_count != next;
-                    summary.unread_count = next;
-                    changed
-                });
-            } else {
-                core.update_chat(&chat, |summary| {
-                    if range_ts == 0 || range_ts >= summary.last_message_ts {
-                        let next = summary.unread_count.max(1);
-                        let changed = summary.unread_count != next;
-                        summary.unread_count = next;
-                        changed
-                    } else {
-                        false
-                    }
-                });
+                }
+            };
+            if let Some(summary) = updated {
+                core.emit_chat(summary);
             }
         }
         Event::StarUpdate(update) => {
             let chat = chat_id(core, &update.chat_jid);
             let id = MessageId::new(update.message_id.as_str());
             let starred = update.action.starred.unwrap_or(false);
-            if core.checked(core.store.set_starred(&chat, &id, starred)) == Some(true) {
-                core.emit_message(&chat, &id);
+            match core.checked(core.store.set_starred(&chat, &id, starred)) {
+                Some(true) => core.emit_message(&chat, &id),
+                Some(false) => {
+                    let author = app_state_author(
+                        core,
+                        &chat,
+                        update.from_me,
+                        update.participant_jid.as_ref(),
+                    );
+                    let ts = update
+                        .action_timestamp
+                        .unwrap_or(update.timestamp)
+                        .as_secs();
+                    stage_pending_mutation(
+                        core,
+                        &chat,
+                        &id,
+                        &author,
+                        ts,
+                        PendingMutationKind::Star { starred },
+                    );
+                }
+                None => {}
             }
         }
         Event::DeleteMessageForMeUpdate(update) => {
             let chat = chat_id(core, &update.chat_jid);
-            remove_message(core, &chat, &MessageId::new(update.message_id.as_str()));
+            let id = MessageId::new(update.message_id.as_str());
+            match core.checked(core.store.get_message(&chat, &id)) {
+                Some(Some(_)) => remove_message(core, &chat, &id),
+                Some(None) => {
+                    let author = app_state_author(
+                        core,
+                        &chat,
+                        update.from_me,
+                        update.participant_jid.as_ref(),
+                    );
+                    let ts = update
+                        .action_timestamp
+                        .unwrap_or(update.timestamp)
+                        .as_secs();
+                    stage_pending_mutation(
+                        core,
+                        &chat,
+                        &id,
+                        &author,
+                        ts,
+                        PendingMutationKind::DeleteForMe,
+                    );
+                }
+                None => {}
+            }
         }
         Event::DeleteChatUpdate(update) => {
             let at = update
@@ -460,10 +547,12 @@ pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
             }];
         }
         Event::DisappearingModeChanged(update) => {
-            let chat = ChatId::new(core.canonical(&update.from, None));
-            if core.get_chat(&chat).is_some() {
-                core.set_chat_ephemeral(&chat, update.duration);
-            }
+            let user = UserId::new(core.canonical(&update.from, None));
+            let setting_ts = update.setting_timestamp.as_secs();
+            let _ = core.checked(
+                core.store
+                    .set_contact_disappearing_default(&user, update.duration, setting_ts),
+            );
         }
         Event::ClientExpirationChanged(update) => {
             tracing::warn!(
@@ -517,9 +606,131 @@ pub fn handle_app_state_event(core: &Core, event: &Event) -> Vec<Signal> {
                 super::actions::load_statuses(core);
             }
         }
+        Event::StatusPrivacyUpdate(update) => {
+            let sync = status_audience_sync_from_action(core, &update.action);
+            core.emit(BackendEvent::StatusAudienceLoaded(sync));
+        }
+        Event::UsernameSet(update) => {
+            let user = core.canonical(&update.lid, None);
+            let username = update.username.trim();
+            if !username.is_empty() {
+                let mut contact = core.contact(&user).unwrap_or_else(|| blank_contact(&user));
+                contact.username = Some(username.to_owned());
+                if core.checked(core.store.upsert_contact(&contact)).is_some() {
+                    core.emit(BackendEvent::ContactInfoLoaded(contact));
+                }
+            }
+        }
+        Event::UsernameDelete(update) => {
+            let user = core.canonical(&update.lid, None);
+            let display_name = update
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned);
+            let old = core.contact(&user);
+            if old.is_some() || display_name.is_some() {
+                let mut contact = old.unwrap_or_else(|| blank_contact(&user));
+                contact.username = None;
+                if contact.push_name.is_none() {
+                    contact.push_name = display_name;
+                }
+                if core.checked(core.store.upsert_contact(&contact)).is_some() {
+                    let title = contact.display_name();
+                    core.emit(BackendEvent::ContactInfoLoaded(contact));
+                    core.rename_chat(&ChatId::new(user), &title);
+                }
+            }
+        }
+        Event::ReachoutTimelockUpdate(update) => match update.state.is_active {
+            Some(true) => {
+                let ends = update
+                    .state
+                    .time_enforcement_ends
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                let detail = match ends {
+                    Some(ends) => format!(
+                        "WhatsApp temporarily restricted messaging new contacts on this account until {ends}."
+                    ),
+                    None => "WhatsApp temporarily restricted messaging new contacts on this account.".to_owned(),
+                };
+                core.emit(BackendEvent::ReachoutTimelockUpdated { active: true, detail: Some(detail) });
+            }
+            Some(false) => {
+                core.emit(BackendEvent::ReachoutTimelockUpdated { active: false, detail: None });
+            }
+            None => tracing::debug!("reachout timelock update carried no active state"),
+        },
+        Event::EncDecryptFailed(_) => {
+            tracing::warn!("failed to decrypt encrypted message payload");
+        }
         _ => {}
     }
     Vec::new()
+}
+
+fn blank_contact(user: &str) -> crate::domain::ContactInfo {
+    crate::domain::ContactInfo {
+        id: UserId::new(user),
+        name: None,
+        push_name: None,
+        phone: jid::phone_of(user),
+        about: None,
+        avatar_path: None,
+        username: None,
+    }
+}
+
+pub fn status_audience_sync_from_action(
+    core: &Core,
+    action: &wa::sync_action_value::StatusPrivacyAction,
+) -> crate::domain::StatusAudienceSync {
+    use crate::domain::{StatusAudience, StatusAudienceMode, StatusAudienceSync};
+    use wa::sync_action_value::status_privacy_action::StatusDistributionMode as Mode;
+
+    let mode = match action.mode.and_then(|value| value.as_known()) {
+        Some(Mode::CONTACTS) => StatusAudienceMode::Contacts,
+        Some(Mode::DENY_LIST) => StatusAudienceMode::ContactsExcept,
+        Some(Mode::ALLOW_LIST | Mode::CLOSE_FRIENDS | Mode::CUSTOM_LIST) => {
+            StatusAudienceMode::OnlyWith
+        }
+        Some(_) | None => return StatusAudienceSync::Unknown,
+    };
+    let mut users: Vec<UserId> = Vec::new();
+    let custom_jids = action
+        .custom_lists
+        .iter()
+        .filter(|list| list.is_selected.unwrap_or(false))
+        .flat_map(|list| list.user_jid.iter());
+    for raw in action.user_jid.iter().chain(custom_jids) {
+        let Some(parsed) = jid::parse(raw).filter(|parsed| {
+            !parsed.is_group()
+                && !parsed.is_status_broadcast()
+                && !parsed.is_broadcast_list()
+                && !parsed.is_newsletter()
+        }) else {
+            continue;
+        };
+        let user = UserId::new(core.canonical_str(&parsed.to_non_ad_string()));
+        if !users.contains(&user) {
+            users.push(user);
+        }
+    }
+    StatusAudienceSync::Known(StatusAudience { mode, users })
+}
+
+fn app_state_author(core: &Core, chat: &ChatId, from_me: bool, participant: Option<&Jid>) -> Author {
+    let id = if from_me {
+        core.own().id()
+    } else {
+        participant
+            .map(|jid| core.canonical(jid, None))
+            .unwrap_or_else(|| chat.0.clone())
+    };
+    Author { id, from_me }
 }
 
 pub fn is_custom_label_action(

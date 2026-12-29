@@ -1,5 +1,5 @@
 use super::SqliteChatStore;
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::labels::attach_label_ids;
 use super::schema::{CHAT_BASE_COLUMNS, CHAT_COLUMNS};
@@ -89,7 +89,32 @@ pub(super) fn get_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<Option<
 }
 
 pub(super) fn delete_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<bool> {
+    let now = store.query_now();
     store.with_tx(|tx| {
+        let mut files = Vec::new();
+        {
+            let mut stmt = tx.prepare_cached(
+                "SELECT kind_json, media_local_path, media_thumbnail_path, link_preview_json
+                 FROM messages WHERE chat_id = ?1",
+            )?;
+            let rows = stmt.query_map([&chat.0], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (kind_json, local, thumb, link) = row?;
+                files.extend(super::pending_files::collect_message_delete_files(
+                    &kind_json,
+                    local.as_deref(),
+                    thumb.as_deref(),
+                    link.as_deref(),
+                ));
+            }
+        }
         tx.execute(
             "DELETE FROM pending_mutations WHERE chat_id = ?1",
             [&chat.0],
@@ -101,11 +126,36 @@ pub(super) fn delete_chat(store: &SqliteChatStore, chat: &ChatId) -> Result<bool
         )?;
         tx.execute("DELETE FROM message_receipts WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM chat_labels WHERE chat_id = ?1", [&chat.0])?;
+        tx.execute("DELETE FROM favorite_chats WHERE chat_id = ?1", [&chat.0])?;
+        tx.execute(
+            "DELETE FROM deferred_chat_flags WHERE chat_id = ?1",
+            [&chat.0],
+        )?;
         tx.execute("DELETE FROM drafts WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM scheduled_messages WHERE chat_id = ?1", [&chat.0])?;
+        tx.execute(
+            "DELETE FROM incoming_scheduled_envelopes WHERE chat_id = ?1",
+            [&chat.0],
+        )?;
+        tx.execute(
+            "DELETE FROM pending_read_receipts WHERE chat_id = ?1",
+            [&chat.0],
+        )?;
+        tx.execute(
+            "DELETE FROM pending_unread_marks WHERE chat_id = ?1",
+            [&chat.0],
+        )?;
+        tx.execute(
+            "DELETE FROM community_comments WHERE chat_id = ?1",
+            [&chat.0],
+        )?;
+        tx.execute("DELETE FROM offline_queue WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM chat_themes WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM message_labels WHERE chat_id = ?1", [&chat.0])?;
         tx.execute("DELETE FROM messages WHERE chat_id = ?1", [&chat.0])?;
+        if !files.is_empty() {
+            super::pending_files::queue_unreferenced_files(tx, &files, now)?;
+        }
         Ok(tx.execute("DELETE FROM chats WHERE id = ?1", [&chat.0])? > 0)
     })
 }
@@ -116,16 +166,35 @@ pub(super) fn clear_messages_before(
     up_to_ts: i64,
     delete_starred: bool,
 ) -> Result<usize> {
+    let now = store.query_now();
     store.with_tx(|tx| {
         let mut stmt = tx.prepare_cached(
-            "SELECT row_id, id FROM messages
+            "SELECT row_id, id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
+             FROM messages
              WHERE chat_id = ?1 AND timestamp <= ?2 AND (?3 = 1 OR starred = 0)",
         )?;
-        let victims: Vec<(i64, String)> = stmt
-            .query_map(params![&chat.0, up_to_ts, delete_starred], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let rows = stmt.query_map(params![&chat.0, up_to_ts, delete_starred], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        })?;
+        let mut victims = Vec::new();
+        let mut files = Vec::new();
+        for row in rows {
+            let (row_id, msg_id, kind_json, local, thumb, link) = row?;
+            files.extend(super::pending_files::collect_message_delete_files(
+                &kind_json,
+                local.as_deref(),
+                thumb.as_deref(),
+                link.as_deref(),
+            ));
+            victims.push((row_id, msg_id));
+        }
         drop(stmt);
         for (row_id, msg_id) in &victims {
             tx.execute(
@@ -146,6 +215,9 @@ pub(super) fn clear_messages_before(
             )?;
             tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
             tx.execute("DELETE FROM messages WHERE row_id = ?1", [row_id])?;
+        }
+        if !files.is_empty() {
+            super::pending_files::queue_unreferenced_files(tx, &files, now)?;
         }
         Ok(victims.len())
     })
@@ -168,7 +240,35 @@ pub(super) fn set_archived(store: &SqliteChatStore, chat: &ChatId, archived: boo
 }
 
 pub(super) fn set_unread_count(store: &SqliteChatStore, chat: &ChatId, count: u32) -> Result<bool> {
-    store.update_chat_column("unread_count", chat, count)
+    let changed = if count == 0 {
+        store
+            .conn()
+            .prepare_cached("UPDATE chats SET unread_count = 0, marked_unread = 0 WHERE id = ?1")?
+            .execute([&chat.0])?
+    } else {
+        store
+            .conn()
+            .prepare_cached("UPDATE chats SET unread_count = ?2 WHERE id = ?1")?
+            .execute(params![&chat.0, count])?
+    };
+    Ok(changed > 0)
+}
+
+pub(super) fn set_marked_unread(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    marked: bool,
+) -> Result<bool> {
+    store.update_chat_column("marked_unread", chat, marked)
+}
+
+pub(super) fn is_marked_unread(store: &SqliteChatStore, chat: &ChatId) -> Result<bool> {
+    Ok(store
+        .read_conn()
+        .prepare_cached("SELECT marked_unread FROM chats WHERE id = ?1")?
+        .query_row([&chat.0], |row| row.get::<_, bool>(0))
+        .optional()?
+        .unwrap_or(false))
 }
 
 pub(super) fn set_chat_ephemeral(
@@ -324,8 +424,35 @@ fn attach_chat_extras(conn: &Connection, chats: &mut [ChatSummary]) -> Result<()
 
 pub(super) fn write_chat(conn: &Connection, chat: &ChatSummary) -> Result<()> {
     let sql = format!(
-        "INSERT OR REPLACE INTO chats ({CHAT_COLUMNS})
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)"
+        "INSERT INTO chats ({CHAT_COLUMNS})
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+         ON CONFLICT (id) DO UPDATE SET
+             kind = excluded.kind,
+             title = excluded.title,
+             avatar_path = excluded.avatar_path,
+             initials = excluded.initials,
+             last_message_preview = excluded.last_message_preview,
+             last_message_ts = excluded.last_message_ts,
+             last_message_outgoing = excluded.last_message_outgoing,
+             last_receipt = excluded.last_receipt,
+             unread_count = excluded.unread_count,
+             pinned = excluded.pinned,
+             muted_until = excluded.muted_until,
+             archived = excluded.archived,
+             last_sender = excluded.last_sender,
+             last_media = excluded.last_media,
+             ephemeral_expiration = excluded.ephemeral_expiration,
+             pinned_message_id = excluded.pinned_message_id,
+             pinned_until = excluded.pinned_until,
+             is_favorite = excluded.is_favorite,
+             is_locked = excluded.is_locked,
+             last_mentions_json = excluded.last_mentions_json,
+             notify_for_json = excluded.notify_for_json,
+             pinned_messages_json = excluded.pinned_messages_json,
+             marked_unread = CASE
+                 WHEN excluded.unread_count = 0 THEN 0
+                 ELSE chats.marked_unread
+             END"
     );
     conn.prepare_cached(&sql)?.execute(params![
         chat.id.0,
@@ -469,5 +596,105 @@ mod tests {
         assert!(store.list_messages(&c(), None, 10).unwrap().is_empty());
         assert_eq!(count(&store, "message_reactions"), 0);
         assert_eq!(count(&store, "messages_fts"), 1);
+    }
+
+    #[test]
+    fn delete_chat_and_clear_before_queue_unreferenced_media_and_clean_aux_tables() {
+        use crate::storage::{IncomingScheduledEnvelope, StoredChatFlags};
+        let store = store();
+        let cid = c();
+        let other = ChatId::new("other");
+        store.upsert_chat(&chat("c", 20)).unwrap();
+        store.upsert_chat(&chat("other", 20)).unwrap();
+        let mut m_old = image("old", "o");
+        m_old.timestamp = 10;
+        m_old.kind.media_mut().unwrap().local_path = Some("/m/old.jpg".into());
+        let mut m_shared = image("shared", "s");
+        m_shared.timestamp = 10;
+        m_shared.kind.media_mut().unwrap().local_path = Some("/m/shared.jpg".into());
+        let mut m_keep = image("keep", "k");
+        m_keep.timestamp = 30;
+        m_keep.kind.media_mut().unwrap().local_path = Some("/m/keep.jpg".into());
+        let mut m_other = image("other-shared", "s");
+        m_other.chat_id = other.clone();
+        m_other.kind.media_mut().unwrap().local_path = Some("/m/shared.jpg".into());
+        store
+            .upsert_messages(&[m_old, m_shared, m_keep, m_other])
+            .unwrap();
+        assert_eq!(store.clear_messages_before(&cid, 20, true).unwrap(), 2);
+        let queued: Vec<_> = store
+            .pending_file_deletes()
+            .unwrap()
+            .into_iter()
+            .map(|p| p.path.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(queued, vec!["/m/old.jpg"]);
+
+        store.set_chat_favorite(&cid, true).unwrap();
+        store
+            .save_deferred_chat_flags(
+                &cid,
+                &StoredChatFlags {
+                    pinned: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store
+            .save_incoming_scheduled_envelope(&IncomingScheduledEnvelope {
+                reveal_key_id: "del-rk".into(),
+                chat_id: cid.clone(),
+                message_id: m("del-m"),
+                sender_id: UserId::new("u"),
+                sender_name: "Ana".into(),
+                wire_sender: None,
+                outgoing: false,
+                timestamp: 1,
+                scheduled_at: 2,
+                raw_proto: vec![1],
+                created_at: 1,
+            })
+            .unwrap();
+        store
+            .add_pending_read_receipt(&cid, None, &["m".into()], 1)
+            .unwrap();
+        store.add_pending_unread_mark(&cid, 1).unwrap();
+        store
+            .upsert_community_comment(&CommentItem {
+                id: m("dc"),
+                chat_id: cid.clone(),
+                parent_message_id: m("dp"),
+                sender_id: UserId::new("u"),
+                sender_name: "Ana".into(),
+                outgoing: false,
+                timestamp: 1,
+                text: "bye".into(),
+            })
+            .unwrap();
+        store
+            .enqueue_offline_action(
+                &cid,
+                &crate::storage::OfflineActionKind::SendMessage {
+                    message_id: m("del-m"),
+                },
+                1,
+            )
+            .unwrap();
+        assert!(store.delete_chat(&cid).unwrap());
+        let queued: Vec<_> = store
+            .pending_file_deletes()
+            .unwrap()
+            .into_iter()
+            .map(|p| p.path.to_string_lossy().into_owned())
+            .collect();
+        assert!(queued.contains(&"/m/keep.jpg".to_owned()));
+        assert!(!queued.contains(&"/m/shared.jpg".to_owned()));
+        assert!(!store.list_favorite_chat_ids().unwrap().contains(&cid));
+        assert_eq!(store.get_deferred_chat_flags(&cid).unwrap(), None);
+        assert_eq!(store.take_incoming_scheduled_envelope("del-rk").unwrap(), None);
+        assert!(store.list_pending_read_receipts().unwrap().is_empty());
+        assert!(store.list_pending_unread_marks().unwrap().is_empty());
+        assert!(store.list_community_comments(&cid, &m("dp")).unwrap().is_empty());
+        assert!(store.list_offline_actions().unwrap().is_empty());
     }
 }

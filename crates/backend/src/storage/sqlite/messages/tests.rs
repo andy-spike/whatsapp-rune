@@ -501,3 +501,127 @@ fn ordered_views_tie_break_by_seq_before_id() {
         .unwrap();
     assert_eq!(exported, ["z", "a", "m"]);
 }
+
+#[test]
+fn merge_upsert_preserves_downloading_ready_media_and_outgoing_timestamp() {
+    let store = store();
+    let mut dl = image("dl", "pic");
+    store.upsert_message(&dl).unwrap();
+    assert!(
+        store
+            .update_media(&c(), &m("dl"), &MediaStatus::Downloading(0.5), None, None)
+            .unwrap()
+    );
+    dl.kind.media_mut().unwrap().status = MediaStatus::NotDownloaded;
+    store.upsert_message(&dl).unwrap();
+    assert_eq!(
+        store
+            .get_message(&c(), &m("dl"))
+            .unwrap()
+            .unwrap()
+            .kind
+            .media()
+            .unwrap()
+            .status,
+        MediaStatus::Downloading(0.5)
+    );
+
+    let mut ready = image("ready", "pic");
+    ready.kind.media_mut().unwrap().local_path = Some("/m/r.jpg".into());
+    ready.kind.media_mut().unwrap().status = MediaStatus::Ready;
+    store.upsert_message(&ready).unwrap();
+    let mut unavailable = text("ready", 1, "");
+    unavailable.kind = MessageKind::Unavailable;
+    store.upsert_message(&unavailable).unwrap();
+    let loaded = store.get_message(&c(), &m("ready")).unwrap().unwrap();
+    assert_eq!(loaded.kind.media().unwrap().status, MediaStatus::Ready);
+
+    let mut out = text("out", 500, "sent");
+    out.outgoing = true;
+    store.upsert_message(&out).unwrap();
+    let mut zero_ts = text("out", 0, "sent");
+    zero_ts.outgoing = true;
+    store.upsert_message(&zero_ts).unwrap();
+    assert_eq!(
+        store.get_message(&c(), &m("out")).unwrap().unwrap().timestamp,
+        500
+    );
+}
+
+#[test]
+fn out_of_order_edits_and_reactions_respect_timestamps_and_tombstones() {
+    let store = store();
+    store.upsert_message(&text("e1", 10, "orig")).unwrap();
+    assert!(store.update_body_at(&c(), &m("e1"), "second", 200).unwrap());
+    assert!(!store.update_body_at(&c(), &m("e1"), "first", 150).unwrap());
+    assert_eq!(
+        store.get_message(&c(), &m("e1")).unwrap().unwrap().kind,
+        MessageKind::Text("second".into())
+    );
+    assert_eq!(store.get_message_edited_at(&c(), &m("e1")).unwrap(), Some(200));
+
+    assert!(store.set_reaction_at(&c(), &m("e1"), &reaction("u1", "🔥"), 200).unwrap());
+    assert!(!store.set_reaction_at(&c(), &m("e1"), &reaction("u1", "👍"), 150).unwrap());
+    let reactions = store.get_message(&c(), &m("e1")).unwrap().unwrap().reactions;
+    assert_eq!(reactions, vec![reaction("u1", "🔥")]);
+
+    assert!(store.set_reaction_at(&c(), &m("e1"), &reaction("u2", ""), 200).unwrap());
+    assert!(!store.set_reaction_at(&c(), &m("e1"), &reaction("u2", "❤️"), 150).unwrap());
+    assert_eq!(
+        store.get_message(&c(), &m("e1")).unwrap().unwrap().reactions,
+        vec![reaction("u1", "🔥")]
+    );
+    assert!(store.set_reaction_at(&c(), &m("e1"), &reaction("u2", "🎉"), 250).unwrap());
+    assert_eq!(
+        store.get_message(&c(), &m("e1")).unwrap().unwrap().reactions.len(),
+        2
+    );
+}
+
+#[test]
+fn delete_message_queues_unreferenced_media_and_sticker_sounds() {
+    let store = store();
+    let mut shared = image("shared1", "s");
+    shared.kind.media_mut().unwrap().local_path = Some("/m/shared.jpg".into());
+    let mut shared2 = image("shared2", "s2");
+    shared2.kind.media_mut().unwrap().local_path = Some("/m/shared.jpg".into());
+    let mut sticker = message(
+        "stk",
+        2,
+        MessageKind::Sticker {
+            media: MediaMeta {
+                local_path: Some("/m/stk.webp".into()),
+                thumbnail_path: Some("/m/stk.thumb.jpg".into()),
+                status: MediaStatus::Ready,
+                ..Default::default()
+            },
+            sound: Some(StickerSound {
+                mime_type: "audio/ogg".into(),
+                duration_secs: None,
+            }),
+        },
+    );
+    sticker.link_preview = Some(LinkPreview {
+        url: "https://example.com".into(),
+        title: None,
+        description: None,
+        canonical_url: None,
+        thumbnail_path: Some("/m/stk.link.jpg".into()),
+    });
+    store.upsert_messages(&[shared, shared2, sticker]).unwrap();
+
+    assert!(store.delete_message(&c(), &m("shared1")).unwrap());
+    assert!(store.pending_file_deletes().unwrap().is_empty());
+
+    assert!(store.delete_message(&c(), &m("stk")).unwrap());
+    let queued: Vec<String> = store
+        .pending_file_deletes()
+        .unwrap()
+        .into_iter()
+        .map(|p| p.path.to_string_lossy().into_owned())
+        .collect();
+    assert!(queued.contains(&"/m/stk.webp".to_owned()));
+    assert!(queued.contains(&"/m/stk.sound.ogg".to_owned()));
+    assert!(queued.contains(&"/m/stk.thumb.jpg".to_owned()));
+    assert!(queued.contains(&"/m/stk.link.jpg".to_owned()));
+}

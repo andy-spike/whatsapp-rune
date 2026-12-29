@@ -214,10 +214,30 @@ impl AppUiState {
         self.note_own_from_messages(&messages);
         self.chat.loading_older.remove(&chat);
         self.chat.has_more.insert(chat.clone(), has_more);
-        if !is_older_page {
+        let was_around = if !is_older_page {
             self.chat.history_loaded.insert(chat.clone());
-            let was_around = self.chat.viewing_around.remove(&chat);
-            if messages.is_empty() {
+            self.chat.viewing_around.remove(&chat)
+        } else {
+            false
+        };
+        let mut merged_messages = messages;
+        if !is_older_page && !was_around && !merged_messages.is_empty() {
+            merged_messages.sort_by_key(MessageItem::cursor);
+            if let Some(newest_cursor) = merged_messages.last().map(MessageItem::cursor)
+                && let Some(existing_list) = self.chat.messages.get(&chat)
+            {
+                let newer: Vec<MessageItem> = existing_list
+                    .iter()
+                    .filter(|existing| existing.cursor() > newest_cursor)
+                    .cloned()
+                    .collect();
+                for msg in newer {
+                    upsert_message_vec(&mut merged_messages, msg);
+                }
+            }
+        }
+        if !is_older_page {
+            if merged_messages.is_empty() {
                 self.invalidate_message_targets(&chat, None);
             } else if !has_more || !was_around {
                 let targets = [
@@ -230,7 +250,7 @@ impl AppUiState {
                         .flatten(),
                 ];
                 for id in targets.into_iter().flatten() {
-                    if !messages.iter().any(|m| m.id == id) {
+                    if !merged_messages.iter().any(|m| m.id == id) {
                         self.invalidate_message_targets(&chat, Some(&id));
                     }
                 }
@@ -238,11 +258,11 @@ impl AppUiState {
         }
         let entry = self.chat.messages.entry(chat.clone()).or_default();
         if is_older_page {
-            for msg in messages {
+            for msg in merged_messages {
                 upsert_message_vec(entry, msg);
             }
         } else {
-            *entry = messages;
+            *entry = merged_messages;
         }
         entry.sort_by_key(MessageItem::cursor);
         self.bump_messages_version(&chat);
@@ -396,6 +416,7 @@ impl AppUiState {
                 .first()
                 .is_some_and(|oldest| msg.cursor() < oldest.cursor())
         {
+            self.chat.has_more.insert(chat_id, true);
             return starred_changed;
         }
         let announcement = (visible && incoming && was_new && self.runtime.window.is_visible())

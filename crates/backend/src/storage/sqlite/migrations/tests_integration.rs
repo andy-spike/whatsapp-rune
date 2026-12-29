@@ -36,10 +36,25 @@ fn downgrade_to_v23(store: &SqliteChatStore) {
              DROP TABLE message_labels;
              DROP TABLE chat_themes;
              DROP TABLE scheduled_messages;
+             DROP TABLE message_seq;
+             DROP TABLE account_meta;
+             DROP TABLE favorite_chats;
+             DROP TABLE deferred_chat_flags;
+             DROP TABLE contact_disappearing_defaults;
+             DROP TABLE incoming_scheduled_envelopes;
+             DROP TABLE pending_scheduled_reveals;
+             DROP TABLE pending_read_receipts;
+             DROP TABLE pending_unread_marks;
+             DROP TABLE community_comments;
+             DROP TABLE offline_queue;
              ALTER TABLE chats DROP COLUMN notify_for_json;
              ALTER TABLE chats DROP COLUMN pinned_messages_json;
+             ALTER TABLE chats DROP COLUMN marked_unread;
              ALTER TABLE messages DROP COLUMN ephemeral_start;
              ALTER TABLE messages DROP COLUMN seq;
+             ALTER TABLE messages DROP COLUMN edited_at;
+             ALTER TABLE message_reactions DROP COLUMN timestamp;
+             ALTER TABLE pending_mutations DROP COLUMN created_at;
              ALTER TABLE status_items DROP COLUMN audience_json;
              PRAGMA user_version = 23;",
         )
@@ -315,6 +330,7 @@ fn v23_database_with_rows_migrates_to_v36_and_keeps_all_rows() {
         "message_labels",
         "chat_themes",
         "scheduled_messages",
+        "offline_queue",
     ] {
         assert!(table_exists(&conn, added), "missing table {added}");
         assert_eq!(migrated_counts.get(added), Some(&0));
@@ -449,7 +465,21 @@ fn migrate_v37_to_v38_backfills_seq_reversing_history_runs_and_matches_new_schem
                  DROP INDEX messages_global_media_ts;
                  DROP INDEX messages_global_media_size;
                  DROP TABLE message_seq;
+                 DROP TABLE account_meta;
+                 DROP TABLE favorite_chats;
+                 DROP TABLE deferred_chat_flags;
+                 DROP TABLE contact_disappearing_defaults;
+                 DROP TABLE incoming_scheduled_envelopes;
+                 DROP TABLE pending_scheduled_reveals;
+                 DROP TABLE pending_read_receipts;
+                 DROP TABLE pending_unread_marks;
+                 DROP TABLE community_comments;
+                 DROP TABLE offline_queue;
+                 ALTER TABLE chats DROP COLUMN marked_unread;
                  ALTER TABLE messages DROP COLUMN seq;
+                 ALTER TABLE messages DROP COLUMN edited_at;
+                 ALTER TABLE message_reactions DROP COLUMN timestamp;
+                 ALTER TABLE pending_mutations DROP COLUMN created_at;
                  PRAGMA user_version = 37;",
             )
             .unwrap();

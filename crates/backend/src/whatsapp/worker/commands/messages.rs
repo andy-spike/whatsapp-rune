@@ -16,9 +16,19 @@ impl Worker {
                 reply_chat,
                 mentions,
             } => {
-                self.prepare_then_send(outgoing::text_with_preview(
-                    core, chat, text, reply_to, reply_chat, mentions,
-                ));
+                if let Some(delivery) = outgoing::prepare_text(
+                    &core,
+                    &chat,
+                    text,
+                    reply_to.as_ref(),
+                    reply_chat.as_ref(),
+                    mentions,
+                ) {
+                    self.enqueue(async move {
+                        let delivery = outgoing::attach_link_preview(&core, delivery).await;
+                        outgoing::deliver(core, client, delivery).await;
+                    });
+                }
             }
             UiCommand::SendMedia {
                 chat,
@@ -379,5 +389,48 @@ impl Worker {
             }
             other => self.command_groups(other, core, client).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::tests::test_worker;
+    use super::*;
+    use crate::whatsapp::test_support::*;
+
+    #[tokio::test]
+    async fn send_text_persists_pending_immediately_in_order() {
+        let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+        let (_app, bridge_worker) = bridge::channel(None);
+        let cache_dir = std::env::temp_dir().join(format!("wr-h5-{}", std::process::id()));
+        let core = Arc::new(Core::new(store.clone(), bridge_worker.sink(), cache_dir));
+        let mut worker = test_worker(core.clone(), PathBuf::from("/nonexistent/h5.db"));
+        let chat = ChatId::new(ANA);
+        for text in ["https://example.invalid/slow", "second"] {
+            worker
+                .command_messages(
+                    UiCommand::SendText {
+                        chat: chat.clone(),
+                        text: text.into(),
+                        reply_to: None,
+                        reply_chat: None,
+                        mentions: Vec::new(),
+                    },
+                    core.clone(),
+                    None,
+                )
+                .await;
+        }
+        let messages = store.list_messages(&chat, None, 10).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].receipt, ReceiptState::Pending);
+        assert_eq!(messages[1].receipt, ReceiptState::Pending);
+        assert_eq!(
+            messages[0].kind,
+            MessageKind::Text("https://example.invalid/slow".into())
+        );
+        assert_eq!(messages[1].kind, MessageKind::Text("second".into()));
+        assert!(messages[0].seq < messages[1].seq);
+        worker.tasks.shutdown().await;
     }
 }

@@ -32,6 +32,7 @@ impl AppUiState {
             BackendEvent::ConnectionChanged(state) => {
                 if matches!(state, ConnectionState::Connected) {
                     self.media.auto_retried_media.clear();
+                    self.chat.remote_history_exhausted.clear();
                 }
                 let disconnected = matches!(
                     state,
@@ -133,9 +134,13 @@ impl AppUiState {
                 anchor,
                 messages,
             } => self.on_messages_around_loaded(chat, anchor, messages),
-            BackendEvent::RemoteHistoryFetched { chat, added } => {
+            BackendEvent::RemoteHistoryFetched {
+                chat,
+                added: _,
+                exhausted,
+            } => {
                 self.chat.fetching_remote_history.remove(&chat);
-                if added == 0 {
+                if exhausted {
                     self.chat.remote_history_exhausted.insert(chat.clone());
                 }
                 self.chat.active_chat.id() == Some(&chat)
@@ -657,6 +662,27 @@ impl AppUiState {
             }
             BackendEvent::PrivacySettingsLoaded(settings) => {
                 self.settings_step(SettingsEvent::PrivacyLoaded(settings))
+            }
+            BackendEvent::DatabaseHealthLoaded(health) => {
+                self.settings_step(SettingsEvent::DatabaseHealthLoaded(health))
+            }
+            BackendEvent::AccountSwitchConfirmRequired(prompt) => {
+                self.dialogs.account_switch.open(prompt);
+                true
+            }
+            BackendEvent::ReachoutTimelockUpdated { active, detail } => {
+                let was_active = self.session.reachout_timelock.is_some();
+                let next = active.then(|| {
+                    detail.unwrap_or_else(|| {
+                        "WhatsApp temporarily restricted messaging new contacts.".to_owned()
+                    })
+                });
+                let changed = self.session.reachout_timelock != next;
+                self.session.reachout_timelock = next;
+                if active && !was_active && let Some(msg) = self.session.reachout_timelock.clone() {
+                    self.push_toast(msg, true);
+                }
+                changed
             }
             BackendEvent::ChannelsLoaded(channels) => {
                 let was_loaded = self.channels.load.is_loaded();

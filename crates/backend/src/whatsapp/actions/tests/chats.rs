@@ -26,7 +26,7 @@ fn paging_around_a_message() {
 }
 
 #[tokio::test]
-async fn sending_while_offline_fails_visibly_and_can_be_deleted() {
+async fn sending_while_offline_queues_as_pending_and_can_be_deleted() {
     let rig = Rig::new();
     let chat = ChatId::new(ANA);
     let delivery = outgoing::text(&rig.core, &chat, "hello".into(), None, Vec::new()).unwrap();
@@ -38,11 +38,18 @@ async fn sending_while_offline_fails_visibly_and_can_be_deleted() {
     outgoing::deliver(rig.core.clone(), None, delivery).await;
     assert_eq!(
         rig.stored(ANA, id.as_str()).unwrap().receipt,
-        ReceiptState::Failed
+        ReceiptState::Pending
     );
-    assert_eq!(rig.chat(ANA).last_receipt, Some(ReceiptState::Failed));
-    actions::delete_message(rig.core.clone(), None, chat, id.clone(), true).await;
+    assert_eq!(rig.chat(ANA).last_receipt, Some(ReceiptState::Pending));
+    assert!(rig.store.has_queued_offline_send(&chat, &id).unwrap());
+    assert!(rig.events().iter().any(|event| matches!(
+        event,
+        BackendEvent::Toast { message, is_error: false }
+            if message.contains("queued")
+    )));
+    actions::delete_message(rig.core.clone(), None, chat.clone(), id.clone(), true).await;
     assert!(rig.stored(ANA, id.as_str()).is_none());
+    assert!(rig.store.list_offline_actions().unwrap().is_empty());
 }
 
 #[test]
@@ -134,8 +141,20 @@ async fn clear_chat_keeps_row_and_respects_starred_policy() {
     assert!(rig.stored(ANA, "keep").is_some());
     assert!(events.iter().any(|event| matches!(
         event,
-        BackendEvent::Error { message, .. } if message.contains("offline")
+        BackendEvent::Toast { message, is_error: false }
+            if message == "Chat cleared locally — will sync when connected"
     )));
+    assert_eq!(
+        rig.store
+            .list_offline_actions()
+            .unwrap()
+            .into_iter()
+            .map(|item| item.kind)
+            .collect::<Vec<_>>(),
+        vec![crate::storage::OfflineActionKind::ClearChat {
+            delete_starred: false
+        }]
+    );
 
     actions::clear_chat(rig.core.clone(), None, chat_id.clone(), true).await;
     let events = rig.events();
@@ -149,6 +168,22 @@ async fn clear_chat_keeps_row_and_respects_starred_policy() {
     assert_eq!(chat.last_message_ts, 0);
     assert_eq!(chat.unread_count, 0);
     assert!(rig.store.get_chat(&chat_id).unwrap().is_some());
+    assert_eq!(
+        rig.store
+            .list_offline_actions()
+            .unwrap()
+            .into_iter()
+            .map(|item| item.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            crate::storage::OfflineActionKind::ClearChat {
+                delete_starred: false
+            },
+            crate::storage::OfflineActionKind::ClearChat {
+                delete_starred: true
+            },
+        ]
+    );
 }
 
 #[test]
@@ -396,4 +431,278 @@ fn load_message_info_resolves_group_participant_and_contact_names() {
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].user_name.as_deref(), Some("Ada Contact"));
     assert_eq!(loaded[0].delivered_at, Some(1_000));
+}
+
+#[tokio::test]
+async fn keep_message_rolls_back_when_offline() {
+    let rig = Rig::new();
+    let chat = ChatId::new(ANA);
+    let id = MessageId::new("KP1");
+    rig.receive(dm("KP1"), wa::Message::text("keep me"));
+    rig.store.set_message_kept(&chat, &id, true).unwrap();
+    let _ = rig.events();
+
+    actions::keep_message(rig.core.clone(), None, chat.clone(), id.clone(), false).await;
+    assert!(rig.stored(ANA, "KP1").unwrap().kept);
+    let events = rig.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::MessageUpserted(msg) if msg.id == id && msg.kept
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("offline")
+    )));
+
+    actions::keep_message(rig.core.clone(), None, chat.clone(), id.clone(), true).await;
+    assert!(rig.stored(ANA, "KP1").unwrap().kept);
+
+    rig.store.set_message_kept(&chat, &id, false).unwrap();
+    let _ = rig.events();
+    actions::keep_message(rig.core.clone(), None, chat, id.clone(), true).await;
+    assert!(!rig.stored(ANA, "KP1").unwrap().kept);
+    assert!(rig.events().iter().any(|event| matches!(
+        event,
+        BackendEvent::MessageUpserted(msg) if msg.id == id && !msg.kept
+    )));
+}
+
+#[tokio::test]
+async fn favorite_flags_and_lock_roll_back_when_offline() {
+    let rig = Rig::new();
+    let chat = ChatId::new(ANA);
+    let mut summary = rig.core.blank_chat(&chat);
+    summary.title = "Ana".into();
+    summary.archived = true;
+    summary.pinned = false;
+    summary.muted_until = None;
+    summary.favorite = false;
+    summary.locked = false;
+    rig.store.upsert_chat(&summary).unwrap();
+    let _ = rig.events();
+
+    actions::set_favorite(rig.core.clone(), None, chat.clone(), true).await;
+    assert!(!rig.chat(ANA).favorite);
+    assert!(rig.events().iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("offline")
+    )));
+
+    rig.store.set_chat_favorite(&chat, true).unwrap();
+    let _ = rig.events();
+    actions::set_favorite(rig.core.clone(), None, chat.clone(), false).await;
+    assert!(rig.chat(ANA).favorite);
+
+    actions::set_flags(rig.core.clone(), None, chat.clone(), ChatFlags::pinned(true)).await;
+    let saved = rig.chat(ANA);
+    assert!(!saved.pinned);
+    assert!(saved.archived);
+    assert!(rig.events().iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("offline")
+    )));
+
+    actions::set_flags(
+        rig.core.clone(),
+        None,
+        chat.clone(),
+        ChatFlags::muted(Some(MUTED_FOREVER)),
+    )
+    .await;
+    assert_eq!(rig.chat(ANA).muted_until, None);
+
+    actions::set_chat_locked(rig.core.clone(), None, chat.clone(), true).await;
+    assert!(!rig.chat(ANA).locked);
+    assert!(rig.events().iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("offline")
+    )));
+}
+
+#[tokio::test]
+async fn delete_chat_offline_warns_about_active_scheduled_messages_only() {
+    let store = Arc::new(crate::storage::SqliteChatStore::open_in_memory().unwrap());
+    let (app, worker) = crate::bridge::channel(None);
+    let core = Arc::new(crate::whatsapp::core::Core::new(
+        store.clone(),
+        worker.sink(),
+        std::env::temp_dir().join("whatsapp-rune-delete-scheduled-test"),
+    ));
+    let active_chat = ChatId::new(ANA);
+    let rejected_chat = ChatId::new(BOB);
+    for chat in [&active_chat, &rejected_chat] {
+        store.upsert_chat(&core.blank_chat(chat)).unwrap();
+    }
+    store
+        .save_scheduled_message(&ScheduledMessageItem {
+            id: MessageId::new("SCHED-1"),
+            chat_id: active_chat.clone(),
+            preview: "later".into(),
+            send_at: 2_000_000_000,
+            reveal_key_id: "rk-1".into(),
+            reveal_key: vec![1, 2, 3],
+            created_at: 1_900_000_000,
+            state: ScheduledState::Scheduled,
+        })
+        .unwrap();
+    store
+        .save_scheduled_message(&ScheduledMessageItem {
+            id: MessageId::new("SCHED-2"),
+            chat_id: rejected_chat.clone(),
+            preview: "nope".into(),
+            send_at: 2_000_000_000,
+            reveal_key_id: "rk-2".into(),
+            reveal_key: vec![4, 5, 6],
+            created_at: 1_900_000_000,
+            state: ScheduledState::Rejected,
+        })
+        .unwrap();
+    let mut events = Vec::new();
+    app.drain_events(&mut events);
+    events.clear();
+
+    actions::delete_chat(core.clone(), None, active_chat.clone()).await;
+    assert!(store.get_chat(&active_chat).unwrap().is_none());
+    let kept_scheduled = store.list_scheduled_messages(Some(&active_chat)).unwrap();
+    assert_eq!(kept_scheduled.len(), 1);
+    assert_eq!(kept_scheduled[0].id, MessageId::new("SCHED-1"));
+    assert_eq!(kept_scheduled[0].reveal_key_id, "rk-1");
+    app.drain_events(&mut events);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::ScheduledMessagesLoaded(items)
+            if items.iter().any(|item| item.id == MessageId::new("SCHED-1"))
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Toast { message, is_error: false }
+            if message == "Chat deleted locally — will sync when connected"
+    )));
+    assert_eq!(
+        store
+            .list_offline_actions()
+            .unwrap()
+            .into_iter()
+            .map(|item| item.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            crate::storage::OfflineActionKind::CancelScheduled {
+                message_id: MessageId::new("SCHED-1"),
+                reveal_key_id: "rk-1".into(),
+            },
+            crate::storage::OfflineActionKind::DeleteChat,
+        ]
+    );
+    events.clear();
+
+    actions::delete_chat(core, None, rejected_chat.clone()).await;
+    assert!(store.get_chat(&rejected_chat).unwrap().is_none());
+    assert!(
+        store
+            .list_scheduled_messages(Some(&rejected_chat))
+            .unwrap()
+            .is_empty()
+    );
+    app.drain_events(&mut events);
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Error { message, .. } if message.contains("scheduled messages")
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::Toast { message, is_error: false }
+            if message == "Chat deleted locally — will sync when connected"
+    )));
+    assert_eq!(
+        store
+            .list_offline_actions()
+            .unwrap()
+            .into_iter()
+            .map(|item| item.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            crate::storage::OfflineActionKind::CancelScheduled {
+                message_id: MessageId::new("SCHED-1"),
+                reveal_key_id: "rk-1".into(),
+            },
+            crate::storage::OfflineActionKind::DeleteChat,
+            crate::storage::OfflineActionKind::DeleteChat,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn offline_mark_read_and_mark_unread_persist_across_core_restart() {
+    let store = Arc::new(crate::storage::SqliteChatStore::open_in_memory().unwrap());
+    let (_app, worker) = crate::bridge::channel(None);
+    let dir = std::env::temp_dir().join("whatsapp-rune-pending-reads-test");
+    let core = Arc::new(crate::whatsapp::core::Core::new(
+        store.clone(),
+        worker.sink(),
+        dir.clone(),
+    ));
+    let chat = ChatId::new(ANA);
+    let mut summary = core.blank_chat(&chat);
+    summary.unread_count = 1;
+    store.upsert_chat(&summary).unwrap();
+    let incoming = MessageItem {
+        id: MessageId::new("UR1"),
+        chat_id: chat.clone(),
+        sender_id: UserId::new(ANA),
+        sender_name: "Ana".into(),
+        outgoing: false,
+        timestamp: 1_700_000_000,
+        seq: 0,
+        kind: MessageKind::Text("hi".into()),
+        reply_to: None,
+        reactions: Vec::new(),
+        receipt: ReceiptState::Delivered,
+        edited: false,
+        deleted: false,
+        starred: false,
+        forwarded: false,
+        mentions: Vec::new(),
+        view_once: false,
+        view_once_opened: false,
+        kept: false,
+        ephemeral_expiration: 0,
+        ephemeral_start: 0,
+        link_preview: None,
+        label_ids: Vec::new(),
+    };
+    store.upsert_message(&incoming).unwrap();
+    store.set_marked_unread(&chat, true).unwrap();
+    store.add_pending_unread_mark(&chat, 10).unwrap();
+
+    actions::mark_read(core.clone(), None, chat.clone()).await;
+    assert_eq!(store.get_chat(&chat).unwrap().unwrap().unread_count, 0);
+    assert!(!store.is_marked_unread(&chat).unwrap());
+    assert!(store.list_pending_unread_marks().unwrap().is_empty());
+
+    let (_app2, worker2) = crate::bridge::channel(None);
+    let restarted = Arc::new(crate::whatsapp::core::Core::new(
+        store.clone(),
+        worker2.sink(),
+        dir.clone(),
+    ));
+    let persisted_reads = restarted.store.list_pending_read_receipts().unwrap();
+    assert_eq!(persisted_reads.len(), 1);
+    assert_eq!(persisted_reads[0].chat_id, chat);
+    assert_eq!(persisted_reads[0].message_ids, vec!["UR1".to_owned()]);
+
+    actions::mark_unread(restarted.clone(), None, chat.clone()).await;
+    assert!(store.is_marked_unread(&chat).unwrap());
+    assert!(store.get_chat(&chat).unwrap().unwrap().unread_count >= 1);
+    assert!(store.list_pending_read_receipts().unwrap().is_empty());
+
+    let (_app3, worker3) = crate::bridge::channel(None);
+    let restarted_again = Arc::new(crate::whatsapp::core::Core::new(
+        store,
+        worker3.sink(),
+        dir,
+    ));
+    assert_eq!(
+        restarted_again.store.list_pending_unread_marks().unwrap(),
+        vec![chat]
+    );
 }

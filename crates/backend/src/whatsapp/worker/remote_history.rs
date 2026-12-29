@@ -89,8 +89,11 @@ impl Worker {
         for (chat, request) in interrupted {
             let (_, outcome) = step_remote_history(request.phase, RemoteHistoryEvent::Disconnected);
             if matches!(outcome, RemoteHistoryOutcome::Complete) {
-                self.core
-                    .emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+                self.core.emit(BackendEvent::RemoteHistoryFetched {
+                    chat,
+                    added: 0,
+                    exhausted: false,
+                });
             }
         }
     }
@@ -191,8 +194,104 @@ impl Worker {
                 }
             };
             if timed_out {
-                core.emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+                core.emit(BackendEvent::RemoteHistoryFetched {
+                    chat,
+                    added: 0,
+                    exhausted: false,
+                });
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::test_worker;
+    use super::*;
+    use crate::whatsapp::test_support::*;
+
+    #[tokio::test]
+    async fn remote_history_exhausted_reflects_failure_vs_empty_sync() {
+        let store = Arc::new(MemStore::default());
+        let (app, bridge_worker) = bridge::channel(None);
+        let cache_dir = std::env::temp_dir().join(format!("wr-h8-{}", std::process::id()));
+        let core = Arc::new(Core::new(store, bridge_worker.sink(), cache_dir));
+        let worker = &mut test_worker(core.clone(), PathBuf::from("/nonexistent/h8.db"));
+        let (c1, c2, c3) = (ChatId::new(ANA), ChatId::new(BOB), ChatId::new(GROUP));
+        assert!(
+            actions::fetch_remote_history(
+                core,
+                None,
+                c1.clone(),
+                MessageId::new("M1"),
+                false,
+                100,
+                50,
+            )
+            .await
+            .is_none()
+        );
+        lock(&worker.remote_history_in_flight).insert(
+            c2.clone(),
+            RemoteHistoryRequest {
+                phase: RemoteHistoryPhase::Requesting,
+                before: MessageCursor {
+                    timestamp: 100,
+                    seq: 0,
+                    id: MessageId::new("M2"),
+                },
+                limit: 50,
+            },
+        );
+        worker.fail_inflight_remote_history();
+        worker
+            .signal(Signal::OnDemandHistorySynced {
+                session_id: "s1".into(),
+                chats: vec![(c1.clone(), 3), (c2.clone(), 0)],
+            })
+            .await;
+        lock(&worker.remote_history_in_flight).insert(
+            c3.clone(),
+            RemoteHistoryRequest {
+                phase: RemoteHistoryPhase::Awaiting {
+                    session_id: "s2".into(),
+                },
+                before: MessageCursor {
+                    timestamp: 100,
+                    seq: 0,
+                    id: MessageId::new("M3"),
+                },
+                limit: 50,
+            },
+        );
+        worker
+            .signal(Signal::OnDemandHistorySynced {
+                session_id: "s2".into(),
+                chats: Vec::new(),
+            })
+            .await;
+        let mut events = Vec::new();
+        app.drain_events(&mut events);
+        let fetched: Vec<(ChatId, usize, bool)> = events
+            .into_iter()
+            .filter_map(|e| match e {
+                BackendEvent::RemoteHistoryFetched {
+                    chat,
+                    added,
+                    exhausted,
+                } => Some((chat, added, exhausted)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fetched,
+            vec![
+                (c1.clone(), 0, false),
+                (c2.clone(), 0, false),
+                (c1, 3, false),
+                (c2, 0, true),
+                (c3, 0, true),
+            ]
+        );
     }
 }

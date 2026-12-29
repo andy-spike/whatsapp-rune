@@ -4,7 +4,7 @@ use rusqlite::{OptionalExtension, params};
 use super::media::message_in_gallery;
 use super::expiry::not_expired_sql;
 use super::message_query::{attach_reactions, message_from_row};
-use super::message_write::write_reaction;
+use super::message_write::write_reaction_at;
 use super::schema::MESSAGE_COLUMNS;
 use super::sql::{query_rows, sql_limit};
 use crate::domain::{ChatId, MessageId, MessageItem, Reaction};
@@ -18,6 +18,16 @@ pub(super) fn set_reaction(
     id: &MessageId,
     reaction: &Reaction,
 ) -> Result<bool> {
+    set_reaction_at(store, chat, id, reaction, 0)
+}
+
+pub(super) fn set_reaction_at(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    reaction: &Reaction,
+    ts: i64,
+) -> Result<bool> {
     store.with_tx(|tx| {
         let exists = tx
             .prepare_cached("SELECT 1 FROM messages WHERE chat_id = ?1 AND id = ?2")?
@@ -25,14 +35,37 @@ pub(super) fn set_reaction(
         if !exists {
             return Ok(false);
         }
+        if ts > 0 {
+            let existing_ts: Option<i64> = tx
+                .prepare_cached(
+                    "SELECT timestamp FROM message_reactions
+                     WHERE chat_id = ?1 AND message_id = ?2 AND sender_id = ?3",
+                )?
+                .query_row([&chat.0, &id.0, &reaction.sender_id.0], |row| row.get(0))
+                .optional()?;
+            if existing_ts.is_some_and(|existing| existing > ts) {
+                return Ok(false);
+            }
+        }
         if reaction.emoji.is_empty() {
-            tx.execute(
-                "DELETE FROM message_reactions
-                 WHERE chat_id = ?1 AND message_id = ?2 AND sender_id = ?3",
-                [&chat.0, &id.0, &reaction.sender_id.0],
-            )?;
+            if ts > 0 {
+                tx.execute(
+                    "INSERT INTO message_reactions
+                         (chat_id, message_id, sender_id, emoji, sender_name, timestamp)
+                     VALUES (?1, ?2, ?3, '', NULL, ?4)
+                     ON CONFLICT (chat_id, message_id, sender_id)
+                     DO UPDATE SET emoji = '', sender_name = NULL, timestamp = excluded.timestamp",
+                    params![&chat.0, &id.0, &reaction.sender_id.0, ts],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM message_reactions
+                     WHERE chat_id = ?1 AND message_id = ?2 AND sender_id = ?3",
+                    [&chat.0, &id.0, &reaction.sender_id.0],
+                )?;
+            }
         } else {
-            write_reaction(tx, chat, id, reaction)?;
+            write_reaction_at(tx, chat, id, reaction, ts)?;
         }
         Ok(true)
     })
@@ -228,7 +261,6 @@ pub(super) fn list_chat_gallery(
             out.push(message);
             if out.len() >= limit {
                 attach_reactions(&conn, &mut out)?;
-    super::labels::attach_message_labels(&conn, &mut out)?;
                 super::labels::attach_message_labels(&conn, &mut out)?;
                 return Ok(out);
             }
@@ -594,5 +626,21 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn list_chat_gallery_with_limit_does_not_duplicate_label_ids() {
+        let store = store();
+        store.upsert_chat(&chat("c", 10)).unwrap();
+        let mut first = image("img1", "one");
+        first.timestamp = 100;
+        let mut second = image("img2", "two");
+        second.timestamp = 200;
+        store.upsert_messages(&[first, second]).unwrap();
+        store.set_message_label(&c(), &m("img1"), "work", true).unwrap();
+        store.set_message_label(&c(), &m("img2"), "work", true).unwrap();
+        let limited = store.list_chat_gallery(&c(), 1).unwrap();
+        assert_eq!(ids(&limited), ["img2"]);
+        assert_eq!(limited[0].label_ids, vec!["work".to_owned()]);
     }
 }

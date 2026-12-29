@@ -2,7 +2,48 @@ use super::*;
 
 pub(super) type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
 
+pub(super) type SessionDelivery<C = Arc<Client>> = (C, mpsc::UnboundedSender<Job>);
+
+pub(super) type ActiveSession<C = Arc<Client>> = Arc<Mutex<Option<SessionDelivery<C>>>>;
+
 pub(super) type Downloads = Arc<Mutex<HashSet<(ChatId, MessageId)>>>;
+
+pub(super) async fn dispatch_to_active_session<C, F, Fut>(
+    active_session: ActiveSession<C>,
+    prepare: impl Future<Output = Option<outgoing::Delivery>> + Send + 'static,
+    make_job: F,
+) where
+    C: Clone + Send + 'static,
+    F: FnOnce(Option<C>, outgoing::Delivery) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let Some(delivery) = prepare.await else {
+        return;
+    };
+    let (client, outbox) = match lock(&active_session).clone() {
+        Some((client, outbox)) => (Some(client), Some(outbox)),
+        None => (None, None),
+    };
+    let job = make_job(client, delivery);
+    match outbox {
+        Some(outbox) => {
+            if let Err(rejected) = outbox.send(Box::pin(job)) {
+                rejected.0.await;
+            }
+        }
+        None => job.await,
+    }
+}
+
+pub(super) fn spawn_offline_outbox(bg_tasks: &mut JoinSet<()>) -> mpsc::UnboundedSender<Job> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
+    bg_tasks.spawn(async move {
+        while let Some(job) = rx.recv().await {
+            job.await;
+        }
+    });
+    tx
+}
 
 impl Worker {
     pub(super) fn enqueue(&mut self, job: impl Future<Output = ()> + Send + 'static) {
@@ -11,7 +52,7 @@ impl Worker {
                 let _ = session.outbox.send(Box::pin(job));
             }
             None => {
-                self.tasks.spawn(job);
+                let _ = self.offline_outbox.send(Box::pin(job));
             }
         }
     }
@@ -34,22 +75,12 @@ impl Worker {
         prepare: impl Future<Output = Option<outgoing::Delivery>> + Send + 'static,
     ) {
         let core = self.core.clone();
-        let client = self.client();
-        let outbox = self.session.as_ref().map(|s| s.outbox.clone());
-        self.tasks.spawn(async move {
-            let Some(delivery) = prepare.await else {
-                return;
-            };
-            let job = outgoing::deliver(core, client, delivery);
-            match outbox {
-                Some(outbox) => {
-                    if let Err(rejected) = outbox.send(Box::pin(job)) {
-                        rejected.0.await;
-                    }
-                }
-                None => job.await,
-            }
-        });
+        let active_session = self.active_session.clone();
+        self.tasks.spawn(dispatch_to_active_session(
+            active_session,
+            prepare,
+            move |client, delivery| outgoing::deliver(core, client, delivery),
+        ));
     }
 
     pub(super) fn download(&mut self, chat: ChatId, message_id: MessageId, auto: bool) {

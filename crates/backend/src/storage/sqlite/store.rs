@@ -2,16 +2,17 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::{backup, migrations};
-use crate::domain::{ChatId, MessageId};
-use crate::storage::Result;
+use crate::domain::{ChatId, DatabaseBackupInfo, DatabaseBackupKind, MessageId};
+use crate::storage::{AccountOwner, Result, StorageError};
 
 pub struct SqliteChatStore {
-    conn: Mutex<Connection>,
     read_conn: Option<Mutex<Connection>>,
+    conn: Mutex<Connection>,
     pub(super) test_now: std::sync::atomic::AtomicI64,
+    pub(super) clock_offset_secs: std::sync::atomic::AtomicI64,
 }
 
 impl SqliteChatStore {
@@ -20,9 +21,16 @@ impl SqliteChatStore {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
+        backup::verify_sqlite_header(path)?;
         let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_millis(5000))?;
-        let version = migrations::check_version(&conn)?;
+        let version = migrations::check_version(&conn).map_err(|err| match err {
+            StorageError::Database(db_err) => backup::map_corrupt_error(db_err),
+            other => other,
+        })?;
+        if version > 0 {
+            backup::quick_check_connection(&conn)?;
+        }
         if migrations::is_pending(version) {
             backup::create(&conn, path, version)?;
             tracing::info!(version, "backed up the message database before updating it");
@@ -56,8 +64,9 @@ impl SqliteChatStore {
         migrations::check_version(&conn)?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
+             PRAGMA synchronous = FULL;
              PRAGMA foreign_keys = ON;
+             PRAGMA secure_delete = ON;
              PRAGMA temp_store = MEMORY;
              PRAGMA cache_size = -32768;
              PRAGMA mmap_size = 268435456;",
@@ -76,6 +85,7 @@ impl SqliteChatStore {
             conn: Mutex::new(conn),
             read_conn: None,
             test_now: std::sync::atomic::AtomicI64::new(0),
+            clock_offset_secs: std::sync::atomic::AtomicI64::new(0),
         })
     }
 
@@ -157,6 +167,27 @@ impl SqliteChatStore {
     }
 }
 
+pub(super) fn get_account_owner(store: &SqliteChatStore) -> Result<Option<AccountOwner>> {
+    Ok(store
+        .read_conn()
+        .query_row("SELECT pn, lid FROM account_meta WHERE id = 1", [], |row| {
+            Ok(AccountOwner {
+                pn: row.get(0)?,
+                lid: row.get(1)?,
+            })
+        })
+        .optional()?)
+}
+
+pub(super) fn set_account_owner(store: &SqliteChatStore, owner: &AccountOwner) -> Result<()> {
+    store.conn().execute(
+        "INSERT INTO account_meta (id, pn, lid) VALUES (1, ?1, ?2)
+         ON CONFLICT (id) DO UPDATE SET pn = excluded.pn, lid = excluded.lid",
+        params![owner.pn, owner.lid],
+    )?;
+    Ok(())
+}
+
 pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
     let db = store.conn().path().map(std::path::PathBuf::from);
     if let Some(db) = db.filter(|db| !db.as_os_str().is_empty()) {
@@ -175,6 +206,15 @@ pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
              DELETE FROM drafts;
              DELETE FROM scheduled_messages;
              DELETE FROM chat_themes;
+             DELETE FROM favorite_chats;
+             DELETE FROM deferred_chat_flags;
+             DELETE FROM contact_disappearing_defaults;
+             DELETE FROM incoming_scheduled_envelopes;
+             DELETE FROM pending_scheduled_reveals;
+             DELETE FROM pending_read_receipts;
+             DELETE FROM pending_unread_marks;
+             DELETE FROM community_comments;
+             DELETE FROM offline_queue;
              DELETE FROM chats;
              DELETE FROM labels;
              DELETE FROM contacts;
@@ -187,10 +227,49 @@ pub(super) fn clear_account_data(store: &SqliteChatStore) -> Result<()> {
              DELETE FROM status_viewers;
              DELETE FROM pending_file_deletes;
              DELETE FROM quick_replies;
-             DELETE FROM call_logs;",
+             DELETE FROM call_logs;
+             DELETE FROM account_meta;",
         )?;
         Ok(())
-    })
+    })?;
+    store
+        .conn()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+    Ok(())
+}
+
+pub(super) fn check_integrity(store: &SqliteChatStore) -> Result<()> {
+    backup::quick_check_connection(&store.read_conn())
+}
+
+pub(super) fn create_backup(
+    store: &SqliteChatStore,
+    kind: DatabaseBackupKind,
+    now: i64,
+) -> Result<Option<DatabaseBackupInfo>> {
+    let conn = store.conn();
+    let Some(db) = conn.path().map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(None);
+    };
+    backup::create_kind(&conn, &db, kind, now).map(Some)
+}
+
+pub(super) fn create_routine_backup_if_due(
+    store: &SqliteChatStore,
+    now: i64,
+) -> Result<Option<DatabaseBackupInfo>> {
+    let conn = store.conn();
+    let Some(db) = conn.path().map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(None);
+    };
+    backup::create_routine_if_due(&conn, &db, now)
+}
+
+pub(super) fn list_backups(store: &SqliteChatStore) -> Result<Vec<DatabaseBackupInfo>> {
+    let Some(db) = store.conn().path().map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    Ok(backup::list_backups(&db))
 }
 
 #[cfg(test)]
@@ -211,6 +290,14 @@ mod tests {
                 .query_row("PRAGMA journal_mode", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(mode, "wal");
+            let synchronous: i64 = conn
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(synchronous, 2);
+            let secure_delete: i64 = conn
+                .query_row("PRAGMA secure_delete", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(secure_delete, 1);
         }
         let reopened = SqliteChatStore::open(&path).unwrap();
         assert!(reopened.get_chat(&ChatId::new("a")).unwrap().is_some());
@@ -362,6 +449,11 @@ mod tests {
         })
         .unwrap();
         db.save_settings(&AppSettings::default()).unwrap();
+        db.set_account_owner(&AccountOwner {
+            pn: Some("15550009999@s.whatsapp.net".into()),
+            lid: Some("100000000000099@lid".into()),
+        })
+        .unwrap();
         db.upsert_lid_pn("100000000000001@lid", "15550001111@s.whatsapp.net")
             .unwrap();
         db.save_pending_mutation(&PendingMutation {
@@ -417,10 +509,74 @@ mod tests {
             count: 0,
         })
         .unwrap();
+        db.set_chat_favorite(&chat_id, true).unwrap();
+        db.save_deferred_chat_flags(
+            &ChatId::new("deferred"),
+            &crate::storage::StoredChatFlags {
+                pinned: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        db.set_contact_disappearing_default(&UserId::new("u"), 86_400, 16)
+            .unwrap();
+        db.save_incoming_scheduled_envelope(&crate::storage::IncomingScheduledEnvelope {
+            reveal_key_id: "env-1".into(),
+            chat_id: chat_id.clone(),
+            message_id: MessageId::new("env-m1"),
+            sender_id: UserId::new("u"),
+            sender_name: "Ana".into(),
+            wire_sender: None,
+            outgoing: false,
+            timestamp: 16,
+            scheduled_at: 200,
+            raw_proto: vec![1, 2],
+            created_at: 16,
+        })
+        .unwrap();
+        db.save_pending_scheduled_reveal(&crate::storage::PendingScheduledReveal {
+            reveal_key_id: "rev-1".into(),
+            chat_id: Some(chat_id.clone()),
+            reveal_key: vec![3; 32],
+            scheduled_at: Some(200),
+            created_at: 16,
+        })
+        .unwrap();
+        db.add_pending_read_receipt(&chat_id, Some("u@lid"), &["m1".into()], 16)
+            .unwrap();
+        db.add_pending_unread_mark(&chat_id, 16).unwrap();
+        db.upsert_community_comment(&CommentItem {
+            id: MessageId::new("cm1"),
+            chat_id: chat_id.clone(),
+            parent_message_id: message_id.clone(),
+            sender_id: UserId::new("u"),
+            sender_name: "Ana".into(),
+            outgoing: false,
+            timestamp: 16,
+            text: "hi".into(),
+        })
+        .unwrap();
+        db.enqueue_offline_action(
+            &chat_id,
+            &crate::storage::OfflineActionKind::SendMessage {
+                message_id: message_id.clone(),
+            },
+            17,
+        )
+        .unwrap();
         for table in [
             "chats",
             "labels",
             "chat_labels",
+            "favorite_chats",
+            "deferred_chat_flags",
+            "contact_disappearing_defaults",
+            "incoming_scheduled_envelopes",
+            "pending_scheduled_reveals",
+            "pending_read_receipts",
+            "pending_unread_marks",
+            "community_comments",
+            "offline_queue",
             "messages",
             "message_labels",
             "drafts",
@@ -440,6 +596,7 @@ mod tests {
             "call_logs",
             "pending_file_deletes",
             "quick_replies",
+            "account_meta",
         ] {
             assert!(db.test_count(table) > 0, "table {table} was not seeded");
         }

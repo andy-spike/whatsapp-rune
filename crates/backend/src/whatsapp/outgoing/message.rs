@@ -188,39 +188,64 @@ pub fn text_replying(
 ) -> Option<Delivery> {
     build_text(core, chat, body, reply_to, reply_chat, mentions, None)
 }
-pub async fn text_with_preview(
-    core: Arc<Core>,
-    chat: ChatId,
+pub fn prepare_text(
+    core: &Core,
+    chat: &ChatId,
     body: String,
-    reply_to: Option<MessageId>,
-    reply_chat: Option<ChatId>,
+    reply_to: Option<&MessageId>,
+    reply_chat: Option<&ChatId>,
     mentions: Vec<Mention>,
 ) -> Option<Delivery> {
-    if body.trim().is_empty() {
-        return None;
+    build_text(core, chat, body, reply_to, reply_chat, mentions, None)
+}
+pub async fn attach_link_preview(core: &Core, mut delivery: Delivery) -> Delivery {
+    if core.settings().disable_link_previews {
+        return delivery;
     }
-    let preview = if !core.settings().disable_link_previews {
-        if let Some(url) = convert::first_https_url(&body) {
-            fetch_link_metadata(&url).await.map(|metadata| LinkPreview {
-                url: url.clone(),
-                title: metadata.title,
-                description: metadata.description,
-                canonical_url: Some(url),
-                thumbnail_path: None,
-            })
-        } else {
-            None
-        }
-    } else {
-        None
+    let Some(text) = delivery.message.text_content().map(str::to_owned) else {
+        return delivery;
     };
-    build_text(
-        &core,
-        &chat,
-        body,
-        reply_to.as_ref(),
-        reply_chat.as_ref(),
-        mentions,
-        preview,
-    )
+    let Some(url) = convert::first_https_url(&text) else {
+        return delivery;
+    };
+    let Some(metadata) = fetch_link_metadata(&url).await else {
+        return delivery;
+    };
+    let preview = LinkPreview {
+        url: url.clone(),
+        title: metadata.title,
+        description: metadata.description,
+        canonical_url: Some(url),
+        thumbnail_path: None,
+    };
+    let chat = core.resolve_merged(&delivery.chat);
+    delivery.chat = chat.clone();
+    let context = delivery
+        .message
+        .extended_text_message
+        .as_option()
+        .and_then(|ext| ext.context_info.as_option().cloned());
+    let updated_message = text_message_with_preview(&text, context, Some(&preview));
+    let encoded = updated_message.encode_to_vec();
+    let saved = {
+        let _guard = lock(&core.writes);
+        let Some(mut item) = core.get_message(&chat, &delivery.id) else {
+            return delivery;
+        };
+        if item.deleted
+            || item.receipt != ReceiptState::Pending
+            || !matches!(&item.kind, MessageKind::Text(current) if current == &text)
+        {
+            return delivery;
+        }
+        item.link_preview = Some(preview);
+        core.checked(core.store.replace_message(&item)).is_some()
+            && core.checked(core.store.set_raw_message(&chat, &delivery.id, &encoded))
+                == Some(true)
+    };
+    if saved {
+        delivery.message = updated_message;
+        core.emit_message_and_preview(&chat, &delivery.id);
+    }
+    delivery
 }

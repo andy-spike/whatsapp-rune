@@ -26,7 +26,8 @@ pub(super) fn search_messages(
          FROM messages_fts
          JOIN messages m ON m.row_id = messages_fts.rowid
          LEFT JOIN chats c ON c.id = m.chat_id
-         WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2) AND {filter}
+         WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2)
+           AND (?2 IS NOT NULL OR COALESCE(c.is_locked, 0) = 0) AND {filter}
          ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC
          LIMIT ?3"
     );
@@ -72,7 +73,8 @@ pub(super) fn search_messages_filtered(
                         m.kind_json, m.link_preview_json
                  FROM messages m
                  LEFT JOIN chats c ON c.id = m.chat_id
-                 WHERE m.deleted = 0 AND {predicate} AND {expiry}
+                 WHERE m.deleted = 0 AND COALESCE(c.is_locked, 0) = 0
+                   AND {predicate} AND {expiry}
                  ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC"
             )
         };
@@ -114,7 +116,8 @@ pub(super) fn search_messages_filtered(
          FROM messages_fts
          JOIN messages m ON m.row_id = messages_fts.rowid
          LEFT JOIN chats c ON c.id = m.chat_id
-         WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2) AND m.deleted = 0
+         WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat_id = ?2)
+           AND (?2 IS NOT NULL OR COALESCE(c.is_locked, 0) = 0) AND m.deleted = 0
            AND {predicate} AND {expiry}
          ORDER BY m.timestamp DESC, m.seq DESC, m.id DESC"
     );
@@ -172,7 +175,10 @@ pub(super) fn list_starred_messages(
         &store.read_conn(),
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
-             WHERE starred = 1 AND deleted = 0 AND (?1 IS NULL OR chat_id = ?1) AND {filter}
+             WHERE starred = 1 AND deleted = 0 AND (?1 IS NULL OR chat_id = ?1)
+               AND (?1 IS NOT NULL OR NOT EXISTS (
+                   SELECT 1 FROM chats lc WHERE lc.id = messages.chat_id AND lc.is_locked = 1
+               )) AND {filter}
              ORDER BY timestamp DESC, seq DESC, id DESC LIMIT ?2"
         ),
         params![chat.map(ChatId::as_str), sql_limit(limit)],
@@ -193,6 +199,9 @@ pub(super) fn list_labeled_messages(
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages
              WHERE deleted = 0 AND {filter}
+               AND NOT EXISTS (
+                   SELECT 1 FROM chats lc WHERE lc.id = messages.chat_id AND lc.is_locked = 1
+               )
                AND EXISTS (
                    SELECT 1 FROM message_labels
                    WHERE message_labels.chat_id = messages.chat_id
@@ -648,5 +657,96 @@ mod tests {
         assert_eq!(ids_of(SearchMediaFilter::Photos), ["photo"]);
         assert_eq!(ids_of(SearchMediaFilter::Videos), ["video"]);
         assert_eq!(ids_of(SearchMediaFilter::Links), ["preview", "domain"]);
+    }
+
+    #[test]
+    fn locked_chats_are_hidden_from_global_search_starred_and_labeled_queries() {
+        let store = store();
+        let locked = ChatId::new("locked");
+        let open = ChatId::new("open");
+        let mut locked_chat = chat("locked", 20);
+        locked_chat.locked = true;
+        store.upsert_chat(&locked_chat).unwrap();
+        store.upsert_chat(&chat("open", 10)).unwrap();
+
+        let mut secret = text("s1", 20, "secretword");
+        secret.chat_id = locked.clone();
+        secret.starred = true;
+        let mut secret_img = image("s2", "secretword photo");
+        secret_img.chat_id = locked.clone();
+        secret_img.timestamp = 25;
+
+        let mut public = text("p1", 10, "secretword");
+        public.chat_id = open.clone();
+        public.starred = true;
+        let mut public_img = image("p2", "secretword photo");
+        public_img.chat_id = open.clone();
+        public_img.timestamp = 15;
+
+        store
+            .upsert_messages(&[secret, secret_img, public, public_img])
+            .unwrap();
+        store
+            .set_message_label(&locked, &m("s1"), "vip", true)
+            .unwrap();
+        store
+            .set_message_label(&open, &m("p1"), "vip", true)
+            .unwrap();
+
+        assert_eq!(hits(&store, "secretword"), ["p2", "p1"]);
+        assert_eq!(
+            store
+                .search_messages("secretword", Some(&locked), 10)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            store
+                .search_messages_filtered("", None, Some(SearchMediaFilter::Photos), 10)
+                .unwrap()
+                .into_iter()
+                .map(|h| h.message_id.0)
+                .collect::<Vec<_>>(),
+            ["p2"]
+        );
+        assert_eq!(
+            store
+                .search_messages_filtered("", Some(&locked), Some(SearchMediaFilter::Photos), 10)
+                .unwrap()
+                .into_iter()
+                .map(|h| h.message_id.0)
+                .collect::<Vec<_>>(),
+            ["s2"]
+        );
+        assert_eq!(
+            store
+                .search_messages_filtered("secretword", None, Some(SearchMediaFilter::Photos), 10)
+                .unwrap()
+                .into_iter()
+                .map(|h| h.message_id.0)
+                .collect::<Vec<_>>(),
+            ["p2"]
+        );
+        assert_eq!(
+            store
+                .search_messages_filtered(
+                    "secretword",
+                    Some(&locked),
+                    Some(SearchMediaFilter::Photos),
+                    10
+                )
+                .unwrap()
+                .into_iter()
+                .map(|h| h.message_id.0)
+                .collect::<Vec<_>>(),
+            ["s2"]
+        );
+        assert_eq!(ids(&store.list_starred_messages(None, 10).unwrap()), ["p1"]);
+        assert_eq!(
+            ids(&store.list_starred_messages(Some(&locked), 10).unwrap()),
+            ["s1"]
+        );
+        assert_eq!(ids(&store.list_labeled_messages("vip", 10).unwrap()), ["p1"]);
     }
 }

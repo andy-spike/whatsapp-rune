@@ -516,7 +516,7 @@ fn responding_to_missing_deleted_or_unsupported_messages_fails_cleanly() {
 }
 
 #[tokio::test]
-async fn offline_delivery_marks_interactive_response_failed_with_friendly_error() {
+async fn offline_delivery_queues_interactive_response_as_pending() {
     let fx = fixture(vec![quick_action(
         crate::domain::InteractiveSource::Buttons,
         "yes-id",
@@ -528,11 +528,12 @@ async fn offline_delivery_marks_interactive_response_failed_with_friendly_error(
     let _ = fx.events();
     deliver(fx.core.clone(), None, delivery).await;
     let stored = fx.store.get_message(&fx.chat, &sent_id).unwrap().unwrap();
-    assert_eq!(stored.receipt, ReceiptState::Failed);
+    assert_eq!(stored.receipt, ReceiptState::Pending);
+    assert!(fx.store.has_queued_offline_send(&fx.chat, &sent_id).unwrap());
     let events = fx.events();
     assert!(events.iter().any(|event| matches!(
         event,
-        BackendEvent::Error { message, .. } if message.contains("offline")
+        BackendEvent::Toast { message, is_error: false } if message.contains("queued")
     )));
     assert!(fx.core.get_message(&fx.chat, &sent_id).is_some());
     let retry = respond(&fx.core, &fx.chat, &fx.original, 0, 0, None).unwrap();

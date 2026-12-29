@@ -1,161 +1,21 @@
 pub mod comments;
 pub mod sqlite;
+mod types;
 pub use comments::CommentCatalog;
-pub use sqlite::SqliteChatStore;
+pub use sqlite::{SqliteChatStore, backup};
+pub use types::*;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
 use crate::domain::{
-    AppSettings, CallRecord, ChatDraft, ChatFilter, ChatId, ChatLabel, ChatPin, ChatSummary,
-    ChatNotify, ChatTheme, ChatThemeEntry, ContactInfo, DraftEntry, GroupInfo, MediaStatus,
-    MessageCursor, MessageId, MessageItem, MessageReceiptEntry, MediaViewCursor, MediaViewFilter,
-    MediaViewPage, MediaViewSort, QuickReply, Reaction, ReceiptState, ScheduledMessageItem,
-    ScheduledState, SearchHit, SearchMediaFilter, StatusItem, StatusViewerEntry, UserId,
+    AppSettings, CallRecord, ChatDraft, ChatFilter, ChatId, ChatLabel, ChatNotify, ChatPin,
+    ChatSummary, ChatTheme, ChatThemeEntry, ContactInfo, DatabaseBackupInfo, DatabaseBackupKind,
+    DraftEntry, GroupInfo, MediaStatus, MediaViewCursor, MediaViewFilter, MediaViewPage,
+    MediaViewSort, MessageCursor, MessageId, MessageItem, MessageReceiptEntry, QuickReply,
+    Reaction, ReceiptState, ScheduledMessageItem, ScheduledState, SearchHit, SearchMediaFilter,
+    StatusItem, StatusViewerEntry, UserId,
 };
-
-#[derive(Debug, thiserror::Error)]
-pub enum StorageError {
-    #[error("database error: {0}")]
-    Database(#[from] rusqlite::Error),
-    #[error("could not encode or decode stored data: {0}")]
-    Serialization(#[from] serde_json::Error),
-    #[error("storage i/o error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("database schema version {found} is newer than supported version {supported}")]
-    UnsupportedSchema { found: u32, supported: u32 },
-    #[error("messages could not be backed up before updating the database: {0}")]
-    Backup(String),
-    #[error("stored data is corrupt: {0}")]
-    Corrupt(String),
-}
-
-pub type Result<T> = std::result::Result<T, StorageError>;
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum PendingMutationKind {
-    Edit {
-        body: String,
-    },
-    Revoke {
-        admin: bool,
-    },
-    React {
-        emoji: String,
-    },
-    PollVote {
-        enc_payload: Vec<u8>,
-        enc_iv: Vec<u8>,
-        voter_wire: String,
-    },
-    EventResponse {
-        enc_payload: Vec<u8>,
-        enc_iv: Vec<u8>,
-        responder_wire: String,
-    },
-    Receipt {
-        receipt: ReceiptState,
-        played: bool,
-    },
-    ReadSelf,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ExpiredMessage {
-    pub row_id: i64,
-    pub message: MessageItem,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PendingFileDelete {
-    pub path: PathBuf,
-    pub queued_at: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PendingDeleteFile {
-    pub path: PathBuf,
-    pub owner: Option<PathBuf>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct PendingMutation {
-    pub chat_id: ChatId,
-    pub target_id: MessageId,
-    pub author_id: UserId,
-    pub from_me: bool,
-    pub timestamp: i64,
-    pub kind: PendingMutationKind,
-}
-
-pub type UnindexedMediaRawRow = (i64, ChatId, MessageId, Vec<u8>);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MediaShaSibling {
-    pub chat_id: ChatId,
-    pub message_id: MessageId,
-    pub local_path: Option<PathBuf>,
-    pub raw_proto: Option<Vec<u8>>,
-    pub timestamp: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HistoryExistingUpdate {
-    pub id: MessageId,
-    pub timestamp: Option<i64>,
-    pub mark_deleted: bool,
-    pub mark_starred: bool,
-    pub receipt: Option<ReceiptState>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StagedHistoryKey {
-    pub chat: String,
-    pub sender: String,
-    pub id: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StagedHistoryMeta {
-    pub sync_type: Option<i32>,
-    pub chunk_order: Option<u32>,
-    pub progress: Option<u32>,
-    pub session_id: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StagedHistoryNotification {
-    pub key: StagedHistoryKey,
-    pub notification: Vec<u8>,
-    pub created_at: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StagedHistoryChunk {
-    pub key: StagedHistoryKey,
-    pub meta: StagedHistoryMeta,
-    pub compressed: Vec<u8>,
-}
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
-}
-
-pub fn fts5_query(input: &str) -> Option<String> {
-    let terms: Vec<String> = input
-        .split_whitespace()
-        .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
-        .collect();
-    (!terms.is_empty()).then(|| terms.join(" "))
-}
 
 pub trait ChatStore: Send + Sync {
     fn upsert_chat(&self, chat: &ChatSummary) -> Result<()>;
@@ -178,6 +38,45 @@ pub trait ChatStore: Send + Sync {
     fn set_archived(&self, chat: &ChatId, archived: bool) -> Result<bool>;
     fn set_chat_favorite(&self, chat: &ChatId, favorite: bool) -> Result<bool>;
     fn replace_favorite_chats(&self, chats: &[ChatId]) -> Result<()>;
+    fn list_favorite_chat_ids(&self) -> Result<Vec<ChatId>> { Ok(Vec::new()) }
+    fn save_deferred_chat_flags(&self, chat: &ChatId, flags: &StoredChatFlags) -> Result<()> { let _ = (chat, flags); Ok(()) }
+    fn take_deferred_chat_flags(&self, chat: &ChatId) -> Result<Option<StoredChatFlags>> { let _ = chat; Ok(None) }
+    fn delete_deferred_chat_flags(&self, chat: &ChatId) -> Result<()> { let _ = chat; Ok(()) }
+    fn get_deferred_chat_flags(&self, chat: &ChatId) -> Result<Option<StoredChatFlags>> { let _ = chat; Ok(None) }
+    fn upsert_chat_clearing_deferred(&self, chat: &ChatSummary) -> Result<()> { self.upsert_chat(chat) }
+    fn set_marked_unread(&self, chat: &ChatId, marked: bool) -> Result<bool> { let _ = (chat, marked); Ok(false) }
+    fn is_marked_unread(&self, chat: &ChatId) -> Result<bool> { let _ = chat; Ok(false) }
+    fn remap_user_in_group_messages(&self, from_lid: &UserId, into_pn: &UserId) -> Result<()> { let _ = (from_lid, into_pn); Ok(()) }
+    fn get_app_state_needs_resync(&self) -> Result<bool> { Ok(false) }
+    fn set_app_state_needs_resync(&self, needs: bool) -> Result<()> { let _ = needs; Ok(()) }
+    fn set_contact_disappearing_default(&self, user: &UserId, duration: u32, setting_timestamp: i64) -> Result<bool> { let _ = (user, duration, setting_timestamp); Ok(false) }
+    fn get_contact_disappearing_default(&self, user: &UserId) -> Result<Option<(u32, i64)>> { let _ = user; Ok(None) }
+    fn save_incoming_scheduled_envelope(&self, env: &IncomingScheduledEnvelope) -> Result<()> { let _ = env; Ok(()) }
+    fn take_incoming_scheduled_envelope(&self, reveal_key_id: &str) -> Result<Option<IncomingScheduledEnvelope>> { let _ = reveal_key_id; Ok(None) }
+    fn save_pending_scheduled_reveal(&self, reveal: &PendingScheduledReveal) -> Result<()> { let _ = reveal; Ok(()) }
+    fn take_pending_scheduled_reveal(&self, reveal_key_id: &str) -> Result<Option<PendingScheduledReveal>> { let _ = reveal_key_id; Ok(None) }
+    fn get_scheduled_by_reveal(&self, reveal_key_id: &str) -> Result<Option<ScheduledMessageItem>> { let _ = reveal_key_id; Ok(None) }
+    fn add_pending_read_receipt(&self, chat: &ChatId, sender_jid: Option<&str>, message_ids: &[String], created_at: i64) -> Result<()> { let _ = (chat, sender_jid, message_ids, created_at); Ok(()) }
+    fn list_pending_read_receipts(&self) -> Result<Vec<PendingReadReceiptRow>> { Ok(Vec::new()) }
+    fn delete_pending_read_receipt(&self, id: i64) -> Result<()> { let _ = id; Ok(()) }
+    fn delete_pending_read_receipts_for_chat(&self, chat: &ChatId) -> Result<()> { let _ = chat; Ok(()) }
+    fn add_pending_unread_mark(&self, chat: &ChatId, created_at: i64) -> Result<()> { let _ = (chat, created_at); Ok(()) }
+    fn list_pending_unread_marks(&self) -> Result<Vec<ChatId>> { Ok(Vec::new()) }
+    fn delete_pending_unread_mark(&self, chat: &ChatId) -> Result<()> { let _ = chat; Ok(()) }
+    fn enqueue_offline_action(&self, chat: &ChatId, kind: &OfflineActionKind, created_at: i64) -> Result<i64> { let _ = (chat, kind, created_at); Ok(0) }
+    fn list_offline_actions(&self) -> Result<Vec<OfflineQueueItem>> { Ok(Vec::new()) }
+    fn delete_offline_action(&self, id: i64) -> Result<bool> { let _ = id; Ok(false) }
+    fn record_offline_action_attempt(&self, id: i64, error: &str) -> Result<u32> { let _ = (id, error); Ok(0) }
+    fn delete_offline_send_for_message(&self, chat: &ChatId, message_id: &MessageId) -> Result<usize> { let _ = (chat, message_id); Ok(0) }
+    fn has_queued_offline_send(&self, chat: &ChatId, message_id: &MessageId) -> Result<bool> { let _ = (chat, message_id); Ok(false) }
+    fn check_integrity(&self) -> Result<()> { Ok(()) }
+    fn create_backup(&self, kind: DatabaseBackupKind, now: i64) -> Result<Option<DatabaseBackupInfo>> { let _ = (kind, now); Ok(None) }
+    fn create_routine_backup_if_due(&self, now: i64) -> Result<Option<DatabaseBackupInfo>> { let _ = now; Ok(None) }
+    fn list_backups(&self) -> Result<Vec<DatabaseBackupInfo>> { Ok(Vec::new()) }
+    fn upsert_community_comment(&self, comment: &crate::domain::CommentItem) -> Result<bool> { let _ = comment; Ok(false) }
+    fn list_community_comments(&self, chat: &ChatId, parent_message_id: &MessageId) -> Result<Vec<crate::domain::CommentItem>> { let _ = (chat, parent_message_id); Ok(Vec::new()) }
+    fn count_community_comments(&self, chat: &ChatId) -> Result<Vec<(MessageId, usize)>> { let _ = chat; Ok(Vec::new()) }
+    fn delete_community_comments_for_chat(&self, chat: &ChatId) -> Result<usize> { let _ = chat; Ok(0) }
     fn set_chat_locked(&self, chat: &ChatId, locked: bool) -> Result<bool>;
     fn list_labels(&self) -> Result<Vec<ChatLabel>>;
     fn upsert_label(&self, label: &ChatLabel) -> Result<()>;
@@ -375,6 +274,20 @@ pub trait ChatStore: Send + Sync {
     fn delete_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool>;
+    fn update_body_at(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        body: &str,
+        edited_at: i64,
+    ) -> Result<bool> {
+        let _ = edited_at;
+        self.update_body(chat, id, body)
+    }
+    fn get_message_edited_at(&self, chat: &ChatId, id: &MessageId) -> Result<Option<i64>> {
+        let _ = (chat, id);
+        Ok(None)
+    }
     fn update_message_kind(
         &self,
         chat: &ChatId,
@@ -418,7 +331,22 @@ pub trait ChatStore: Send + Sync {
         let _ = cutoff_ts;
         Ok(0)
     }
+    fn list_pending_mutation_targets_for_existing_messages(
+        &self,
+    ) -> Result<Vec<(ChatId, MessageId)>> {
+        Ok(Vec::new())
+    }
     fn set_reaction(&self, chat: &ChatId, id: &MessageId, reaction: &Reaction) -> Result<bool>;
+    fn set_reaction_at(
+        &self,
+        chat: &ChatId,
+        id: &MessageId,
+        reaction: &Reaction,
+        ts: i64,
+    ) -> Result<bool> {
+        let _ = ts;
+        self.set_reaction(chat, id, reaction)
+    }
     fn set_starred(&self, chat: &ChatId, id: &MessageId, starred: bool) -> Result<bool>;
     fn set_message_kept(&self, chat: &ChatId, id: &MessageId, kept: bool) -> Result<bool>;
     fn mark_view_once_opened(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
@@ -625,6 +553,10 @@ pub trait ChatStore: Send + Sync {
         limit: usize,
     ) -> Result<Vec<UnindexedMediaRawRow>>;
     fn clear_media_path(&self, path: &Path) -> Result<usize>;
+    fn clear_media_path_returning(&self, path: &Path) -> Result<Vec<(ChatId, MessageId)>> {
+        let _ = self.clear_media_path(path)?;
+        Ok(Vec::new())
+    }
     fn irreplaceable_media_paths(&self) -> Result<Vec<PathBuf>> {
         Ok(Vec::new())
     }
@@ -681,6 +613,14 @@ pub trait ChatStore: Send + Sync {
     fn load_settings(&self) -> Result<AppSettings>;
     fn save_settings(&self, settings: &AppSettings) -> Result<()>;
 
+    fn get_account_owner(&self) -> Result<Option<AccountOwner>> {
+        Ok(None)
+    }
+    fn set_account_owner(&self, owner: &AccountOwner) -> Result<()> {
+        let _ = owner;
+        Ok(())
+    }
+
     fn upsert_call_log(&self, record: &CallRecord) -> Result<()>;
     fn list_call_logs(&self, limit: usize) -> Result<Vec<CallRecord>>;
     fn get_call_log(&self, call_id: &str) -> Result<Option<CallRecord>> {
@@ -735,37 +675,9 @@ pub trait ChatStore: Send + Sync {
         Ok(Vec::new())
     }
 
-    fn clear_account_data(&self) -> Result<()>;
-}
-
-#[cfg(test)]
-mod tests {
-    use rusqlite::Connection;
-
-    use super::*;
-
-    #[test]
-    fn bundled_sqlite_runs_fts5_with_safely_quoted_input() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            "CREATE VIRTUAL TABLE m USING fts5(body, tokenize = 'unicode61 remove_diacritics 2');
-             INSERT INTO m(body) VALUES ('Reunión mañana a las 5'), ('say \"hi\" OR NEAR(bye)');",
-        )
-        .unwrap();
-
-        let search = |input: &str| -> Vec<String> {
-            db.prepare("SELECT snippet(m, 0, '[', ']', '…', 8) FROM m WHERE m MATCH ?1")
-                .unwrap()
-                .query_map([fts5_query(input).unwrap()], |row| row.get(0))
-                .unwrap()
-                .collect::<rusqlite::Result<_>>()
-                .unwrap()
-        };
-
-        assert_eq!(search("reunion man"), ["[Reunión] [mañana] a las 5"]);
-        assert_eq!(search("\"hi\" OR").len(), 1);
-        assert_eq!(search("NEAR(bye)").len(), 1);
-        assert!(search("*").is_empty());
-        assert_eq!(fts5_query("  "), None);
+    fn set_clock_offset_secs(&self, offset: i64) {
+        let _ = offset;
     }
+
+    fn clear_account_data(&self) -> Result<()>;
 }

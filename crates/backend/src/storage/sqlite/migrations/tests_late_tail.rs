@@ -564,3 +564,218 @@ fn migrate_v36_to_v37_adds_global_media_indexes_and_queries_work() {
     drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn migrate_v38_to_v39_adds_account_meta_with_roundtrip() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v39-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        store
+            .conn()
+            .execute_batch(
+                "DROP TABLE account_meta;
+                 PRAGMA user_version = 38;",
+            )
+            .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    {
+        let conn = reopened.conn();
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_meta')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(exists);
+    }
+    assert_eq!(reopened.get_account_owner().unwrap(), None);
+    let owner = crate::storage::AccountOwner {
+        pn: Some("15550001111@s.whatsapp.net".into()),
+        lid: Some("100000000000001@lid".into()),
+    };
+    reopened.set_account_owner(&owner).unwrap();
+    drop(reopened);
+    let reloaded = SqliteChatStore::open(&path).unwrap();
+    assert_eq!(reloaded.get_account_owner().unwrap(), Some(owner));
+    reloaded.clear_account_data().unwrap();
+    assert_eq!(reloaded.get_account_owner().unwrap(), None);
+    drop(reloaded);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn migrate_v39_to_v40_backfills_favorite_chats_and_roundtrips_deferred_flags() {
+    use crate::storage::StoredChatFlags;
+    let dir = std::env::temp_dir().join(format!("wr-mig-v40-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("app.db");
+    {
+        let store = SqliteChatStore::open(&path).unwrap();
+        let mut fav = chat("fav", 10);
+        fav.favorite = true;
+        store.upsert_chat(&fav).unwrap();
+        store.upsert_chat(&chat("plain", 20)).unwrap();
+        store
+            .conn()
+            .execute_batch(
+                "DROP TABLE favorite_chats;
+                 DROP TABLE deferred_chat_flags;
+                 PRAGMA user_version = 39;",
+            )
+            .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    {
+        let conn = reopened.conn();
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        for table in ["favorite_chats", "deferred_chat_flags"] {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(exists, "missing table {table}");
+        }
+    }
+    assert_eq!(
+        reopened.list_favorite_chat_ids().unwrap(),
+        vec![ChatId::new("fav")]
+    );
+    let pending = ChatId::new("pending");
+    reopened
+        .save_deferred_chat_flags(
+            &pending,
+            &StoredChatFlags {
+                pinned: Some(true),
+                muted_until: Some(Some(999)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    reopened
+        .save_deferred_chat_flags(
+            &pending,
+            &StoredChatFlags {
+                muted_until: Some(None),
+                archived: Some(true),
+                locked: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let taken = reopened.take_deferred_chat_flags(&pending).unwrap().unwrap();
+    assert_eq!(
+        taken,
+        StoredChatFlags {
+            pinned: Some(true),
+            muted_until: Some(None),
+            archived: Some(true),
+            favorite: None,
+            locked: Some(true),
+        }
+    );
+    assert_eq!(reopened.take_deferred_chat_flags(&pending).unwrap(), None);
+    drop(reopened);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn migrate_v40_to_v41_preserves_data_and_adds_new_columns_and_tables() {
+    let dir = std::env::temp_dir().join(format!("wr-mig-v41-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("app.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE chats (id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, avatar_path TEXT, initials TEXT NOT NULL, last_message_preview TEXT NOT NULL, last_message_ts INTEGER NOT NULL, last_message_outgoing INTEGER NOT NULL, last_receipt TEXT, unread_count INTEGER NOT NULL, pinned INTEGER NOT NULL, muted_until INTEGER, archived INTEGER NOT NULL, last_sender TEXT, last_media TEXT, ephemeral_expiration INTEGER NOT NULL DEFAULT 0, pinned_message_id TEXT, pinned_until INTEGER, is_favorite INTEGER NOT NULL DEFAULT 0, is_locked INTEGER NOT NULL DEFAULT 0, last_mentions_json TEXT, notify_for_json TEXT NOT NULL DEFAULT '\"All\"', pinned_messages_json TEXT);
+             CREATE TABLE messages (row_id INTEGER PRIMARY KEY, chat_id TEXT NOT NULL, id TEXT NOT NULL, timestamp INTEGER NOT NULL, sender_id TEXT NOT NULL, sender_name TEXT NOT NULL, outgoing INTEGER NOT NULL, kind_json TEXT NOT NULL, reply_json TEXT, receipt TEXT NOT NULL, edited INTEGER NOT NULL, deleted INTEGER NOT NULL, starred INTEGER NOT NULL, forwarded INTEGER NOT NULL DEFAULT 0, media_local_path TEXT, media_thumbnail_path TEXT, media_status_json TEXT, media_sha256 BLOB, raw_proto BLOB, wire_sender TEXT, mentions_json TEXT, view_once INTEGER NOT NULL DEFAULT 0, view_once_opened INTEGER NOT NULL DEFAULT 0, kept INTEGER NOT NULL DEFAULT 0, ephemeral_expiration INTEGER NOT NULL DEFAULT 0, link_preview_json TEXT, ephemeral_start INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, UNIQUE (chat_id, id));
+             CREATE TABLE message_reactions (chat_id TEXT NOT NULL, message_id TEXT NOT NULL, sender_id TEXT NOT NULL, emoji TEXT NOT NULL, sender_name TEXT, PRIMARY KEY (chat_id, message_id, sender_id));
+             CREATE TABLE pending_mutations (seq INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, target_id TEXT NOT NULL, author_id TEXT NOT NULL, from_me INTEGER NOT NULL, timestamp INTEGER NOT NULL, kind_json TEXT NOT NULL);
+             CREATE TABLE account_meta (id INTEGER PRIMARY KEY CHECK (id = 1), pn TEXT, lid TEXT);
+             CREATE TABLE chat_labels (chat_id TEXT NOT NULL, label_id TEXT NOT NULL, PRIMARY KEY (chat_id, label_id));
+             CREATE TABLE message_labels (chat_id TEXT NOT NULL, message_id TEXT NOT NULL, label_id TEXT NOT NULL, PRIMARY KEY (chat_id, message_id, label_id));
+             INSERT INTO chats (id, kind, title, initials, last_message_preview, last_message_ts, last_message_outgoing, unread_count, pinned, archived) VALUES ('c', '\"Direct\"', 'Ana', 'A', 'hi', 10, 0, 1, 0, 0);
+             INSERT INTO messages (chat_id, id, timestamp, sender_id, sender_name, outgoing, kind_json, receipt, edited, deleted, starred) VALUES ('c', 'm1', 10, 'u', 'Ana', 0, '{\"Text\":\"hi\"}', '\"Delivered\"', 0, 0, 0);
+             INSERT INTO message_reactions VALUES ('c', 'm1', 'u', '👍', 'Ana');
+             INSERT INTO pending_mutations (chat_id, target_id, author_id, from_me, timestamp, kind_json) VALUES ('c', 'm1', 'u', 0, 10, '\"ReadSelf\"');
+             INSERT INTO account_meta VALUES (1, '1555@s.whatsapp.net', '100@lid');
+             PRAGMA user_version = 40;",
+        )
+        .unwrap();
+    }
+    let reopened = SqliteChatStore::open(&path).unwrap();
+    {
+        let conn = reopened.conn();
+        let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        for (table, col) in [
+            ("account_meta", "app_state_needs_resync"),
+            ("messages", "edited_at"),
+            ("message_reactions", "timestamp"),
+            ("pending_mutations", "created_at"),
+            ("chats", "marked_unread"),
+        ] {
+            let ok: bool = conn
+                .query_row(
+                    &format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1)"),
+                    [col],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(ok, "missing {table}.{col}");
+        }
+        for table in [
+            "contact_disappearing_defaults",
+            "incoming_scheduled_envelopes",
+            "pending_scheduled_reveals",
+            "pending_read_receipts",
+            "pending_unread_marks",
+            "community_comments",
+        ] {
+            let ok: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(ok, "missing table {table}");
+        }
+        for idx in [
+            "incoming_scheduled_envelopes_chat",
+            "pending_read_receipts_chat",
+            "community_comments_thread",
+        ] {
+            let ok: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+                    [idx],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(ok, "missing index {idx}");
+        }
+    }
+    assert_eq!(reopened.get_chat(&c()).unwrap().unwrap().title, "Ana");
+    assert_eq!(reopened.get_message(&c(), &m("m1")).unwrap().unwrap().reactions.len(), 1);
+    assert_eq!(reopened.get_message_edited_at(&c(), &m("m1")).unwrap(), Some(0));
+    assert!(!reopened.get_app_state_needs_resync().unwrap());
+    assert!(!reopened.is_marked_unread(&c()).unwrap());
+    assert_eq!(reopened.get_account_owner().unwrap().unwrap().pn.as_deref(), Some("1555@s.whatsapp.net"));
+    drop(reopened);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

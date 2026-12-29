@@ -83,6 +83,21 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
                 );
             }
             PendingMutationKind::ReadSelf => replay_read_self(core, chat, target),
+            PendingMutationKind::Star { starred } => {
+                if core.checked(core.store.set_starred(chat, target, starred)) == Some(true) {
+                    core.emit_message(chat, target);
+                }
+            }
+            PendingMutationKind::DeleteForMe => {
+                remove_message(core, chat, target);
+            }
+            PendingMutationKind::MessageLabel { label_id, labeled } => {
+                if core.checked(core.store.set_message_label(chat, target, &label_id, labeled))
+                    == Some(true)
+                {
+                    core.emit_message(chat, target);
+                }
+            }
         }
     }
 }
@@ -144,12 +159,20 @@ pub fn edit(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, bod
     if original.deleted || !author.wrote(core, &original) {
         return;
     }
-    if core.checked(core.store.update_body(chat, target, body)) == Some(true) {
+    if core.checked(core.store.update_body_at(chat, target, body, ts)) == Some(true) {
         let updated_raw = match &original.kind {
             MessageKind::Text(_) => Some(wa::Message::text(body)),
             MessageKind::Image { .. } | MessageKind::Video { .. } => {
                 super::outgoing::raw_message(core, chat, target)
                     .and_then(|raw| raw.media_with_caption(body))
+            }
+            MessageKind::Document { .. } => {
+                super::outgoing::raw_message(core, chat, target).and_then(|raw| {
+                    let mut base = raw.get_base_message().clone();
+                    let doc = base.document_message.as_option_mut()?;
+                    doc.caption = (!body.is_empty()).then(|| body.to_owned());
+                    Some(base)
+                })
             }
             _ => None,
         };
@@ -160,6 +183,55 @@ pub fn edit(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, bod
                 &updated_raw.encode_to_vec(),
             ));
         }
+        core.emit_message_and_preview(chat, target);
+    }
+}
+
+pub fn event_edit(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    kind: MessageKind,
+    _ts: i64,
+) {
+    let Some(original) = core.get_message(chat, target) else {
+        return;
+    };
+    if original.deleted || !author.wrote(core, &original) {
+        return;
+    }
+    let MessageKind::Event { responses, .. } = original.kind else {
+        return;
+    };
+    let MessageKind::Event {
+        name,
+        description,
+        start_time,
+        end_time,
+        location_name,
+        location_address,
+        join_link,
+        canceled,
+        extra_guests_allowed,
+        ..
+    } = kind
+    else {
+        return;
+    };
+    let updated = MessageKind::Event {
+        name,
+        description,
+        start_time,
+        end_time,
+        location_name,
+        location_address,
+        join_link,
+        canceled,
+        extra_guests_allowed,
+        responses,
+    };
+    if core.checked(core.store.update_message_kind(chat, target, &updated)) == Some(true) {
         core.emit_message_and_preview(chat, target);
     }
 }
@@ -187,15 +259,40 @@ pub fn revoke(
         return;
     }
     if core.checked(core.store.mark_deleted(chat, target)) == Some(true) {
-        core.emit_message_and_preview(chat, target);
-    }
-}
-
-pub fn pin_changed(core: &Core, chat: &ChatId, target: &MessageId, pin: bool, duration_secs: u32) {
-    if pin {
-        core.pin_chat_message(chat, target, duration_secs, now());
-    } else {
-        core.unpin_chat_message(chat, target);
+        core.emit_message(chat, target);
+        if !original.outgoing && original.receipt != ReceiptState::Read && !original.deleted {
+            core.update_chat(chat, |summary| {
+                let newest = core
+                    .checked(core.store.list_messages(chat, None, 1))
+                    .and_then(|mut page| page.pop());
+                match newest {
+                    Some(message) => set_last(summary, &message),
+                    None => {
+                        summary.last_message_ts = 0;
+                        summary.last_message_preview.clear();
+                        summary.last_mentions.clear();
+                        summary.last_sender = None;
+                        summary.last_media = None;
+                        summary.last_message_outgoing = false;
+                        summary.last_receipt = None;
+                    }
+                }
+                let remaining = core
+                    .checked(core.store.count_unread_incoming_after(chat, 0))
+                    .unwrap_or(summary.unread_count);
+                let marked = core
+                    .checked(core.store.is_marked_unread(chat))
+                    .unwrap_or(false);
+                summary.unread_count = if marked {
+                    summary.unread_count.min(remaining.max(1))
+                } else {
+                    summary.unread_count.min(remaining)
+                };
+                true
+            });
+        } else {
+            core.refresh_preview(chat);
+        }
     }
 }
 
@@ -232,7 +329,7 @@ pub fn react(
         sender_id: UserId::new(author.id.as_str()),
         sender_name: Some(reactor_name.clone()),
     };
-    if core.checked(core.store.set_reaction(chat, target, &reaction)) == Some(true) {
+    if core.checked(core.store.set_reaction_at(chat, target, &reaction, ts)) == Some(true) {
         core.emit_message(chat, target);
         if live && !author.from_me && !emoji.is_empty() && original.outgoing {
             let updated = core.get_message(chat, target).unwrap_or(original);

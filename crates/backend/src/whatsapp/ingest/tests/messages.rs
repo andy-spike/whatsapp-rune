@@ -6,45 +6,17 @@ fn a_new_message_updates_the_chat_and_notifies_once() {
     let rig = Rig::new();
     rig.receive(dm("M1"), wa::Message::text("hi"));
     let events = rig.events();
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, BackendEvent::MessageUpserted(m) if m.sender_name == "Ana"))
-    );
-    assert!(events.iter().any(|e| matches!(
-        e,
-        BackendEvent::Notify(n) if n.body == "hi" && n.title == "Ana"
-    )));
+    assert!(events.iter().any(|e| matches!(e, BackendEvent::MessageUpserted(m) if m.sender_name == "Ana")));
+    assert!(events.iter().any(|e| matches!(e, BackendEvent::Notify(n) if n.body == "hi" && n.title == "Ana")));
     let chat = rig.chat(ANA);
     assert_eq!((chat.unread_count, chat.title.as_str()), (1, "Ana"));
-    assert!(
-        rig.store
-            .get_raw_message(&chat.id, &MessageId::new("M1"))
-            .unwrap()
-            .is_some()
-    );
-
+    assert!(rig.store.get_raw_message(&chat.id, &MessageId::new("M1")).unwrap().is_some());
     rig.receive(dm("M1"), wa::Message::text("hi"));
-    assert!(
-        !rig.events()
-            .iter()
-            .any(|e| matches!(e, BackendEvent::Notify(_)))
-    );
+    assert!(!rig.events().iter().any(|e| matches!(e, BackendEvent::Notify(_))));
     assert_eq!(rig.chat(ANA).unread_count, 1);
-
-    rig.core.set_flags(
-        &ChatId::new(ANA),
-        ChatFlags {
-            muted_until: Some(Some(MUTED_FOREVER)),
-            ..ChatFlags::default()
-        },
-    );
+    rig.core.set_flags(&ChatId::new(ANA), ChatFlags { muted_until: Some(Some(MUTED_FOREVER)), ..ChatFlags::default() });
     rig.receive(dm("M2"), wa::Message::text("again"));
-    assert!(
-        !rig.events()
-            .iter()
-            .any(|e| matches!(e, BackendEvent::Notify(_)))
-    );
+    assert!(!rig.events().iter().any(|e| matches!(e, BackendEvent::Notify(_))));
 }
 
 #[test]
@@ -593,22 +565,17 @@ fn incoming_mentions_resolve_lids_and_everyone() {
 }
 
 
-fn undecryptable_event(
-    chat: &str,
-    sender: &str,
-    id: &str,
-    ts: i64,
-    from_me: bool,
-) -> Event {
+fn undecryptable_event(chat: &str, sender: &str, id: &str, ts: i64, from_me: bool) -> Event {
     use whatsapp_rust::types::events::{DecryptFailMode, UnavailableType, UndecryptableMessage};
+    let source = MessageSource {
+        chat: jid::parse(chat).unwrap(),
+        sender: jid::parse(sender).unwrap(),
+        is_from_me: from_me,
+        is_group: chat.ends_with("@g.us"),
+        ..MessageSource::default()
+    };
     let info = Arc::new(MessageInfo {
-        source: MessageSource {
-            chat: jid::parse(chat).unwrap(),
-            sender: jid::parse(sender).unwrap(),
-            is_from_me: from_me,
-            is_group: chat.ends_with("@g.us"),
-            ..MessageSource::default()
-        },
+        source,
         id: id.into(),
         push_name: "Ana".into(),
         timestamp: whatsapp_rust::Timestamp::from_secs(ts).unwrap(),
@@ -633,25 +600,14 @@ fn resent_placeholder_keeps_original_time_and_chat_order_in_direct_chat() {
     rig.receive_at(dm("N2"), base + 16, wa::Message::text("sixteen"));
     assert_eq!(rig.chat(ANA).last_message_preview, "sixteen");
     assert_eq!(rig.chat(ANA).last_message_ts, base + 16);
-
     let _ = rig.events();
     rig.receive_at(dm("U1"), base + 10_000, wa::Message::text("original greeting"));
-
     let stored = rig.stored(ANA, "U1").unwrap();
     assert_eq!(stored.kind, MessageKind::Text("original greeting".into()));
     assert_eq!(stored.timestamp, base);
-    let page = rig
-        .store
-        .list_messages(&ChatId::new(ANA), None, 10)
-        .unwrap();
-    let ordering: Vec<(&str, i64)> = page
-        .iter()
-        .map(|m| (m.id.as_str(), m.timestamp))
-        .collect();
-    assert_eq!(
-        ordering,
-        vec![("U1", base), ("N1", base + 5), ("N2", base + 16)]
-    );
+    let page = rig.store.list_messages(&ChatId::new(ANA), None, 10).unwrap();
+    let ordering: Vec<(&str, i64)> = page.iter().map(|m| (m.id.as_str(), m.timestamp)).collect();
+    assert_eq!(ordering, vec![("U1", base), ("N1", base + 5), ("N2", base + 16)]);
     let summary = rig.chat(ANA);
     assert_eq!(summary.last_message_preview, "sixteen");
     assert_eq!(summary.last_message_ts, base + 16);
@@ -680,10 +636,7 @@ fn resent_placeholder_keeps_original_time_in_group_chat() {
     let stored = rig.stored(GROUP, "UG").unwrap();
     assert_eq!(stored.kind, MessageKind::Text("group hi".into()));
     assert_eq!(stored.timestamp, base);
-    let page = rig
-        .store
-        .list_messages(&ChatId::new(GROUP), None, 10)
-        .unwrap();
+    let page = rig.store.list_messages(&ChatId::new(GROUP), None, 10).unwrap();
     assert_eq!(
         page.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         vec!["UG", "NG1", "NG2"]
@@ -697,56 +650,16 @@ fn resent_placeholder_keeps_original_time_in_group_chat() {
 fn resent_own_placeholder_keeps_original_time_and_existing_own_message_ignores_late_resend() {
     let rig = Rig::new();
     let base = 1_700_000_000i64;
+    let mine = |id| Incoming { id, chat: ANA, sender: ANA, sender_alt: None, from_me: true };
     ingest::handle(&rig.core, &undecryptable_event(ANA, ANA, "UO", base, true));
-    rig.receive_at(
-        Incoming {
-            id: "UO",
-            chat: ANA,
-            sender: ANA,
-            sender_alt: None,
-            from_me: true,
-        },
-        base + 10_000,
-        wa::Message::text("my message"),
-    );
+    rig.receive_at(mine("UO"), base + 10_000, wa::Message::text("my message"));
     let stored = rig.stored(ANA, "UO").unwrap();
     assert_eq!(stored.kind, MessageKind::Text("my message".into()));
     assert_eq!(stored.timestamp, base);
-
-    rig.receive_at(
-        Incoming {
-            id: "MINE",
-            chat: ANA,
-            sender: ANA,
-            sender_alt: None,
-            from_me: true,
-        },
-        base,
-        wa::Message::text("sent"),
-    );
-    rig.receive_at(
-        Incoming {
-            id: "MINE",
-            chat: ANA,
-            sender: ANA,
-            sender_alt: None,
-            from_me: true,
-        },
-        base + 10_000,
-        wa::Message::text("sent"),
-    );
+    rig.receive_at(mine("MINE"), base, wa::Message::text("sent"));
+    rig.receive_at(mine("MINE"), base + 10_000, wa::Message::text("sent"));
     assert_eq!(rig.stored(ANA, "MINE").unwrap().timestamp, base);
-    rig.receive_at(
-        Incoming {
-            id: "MINE",
-            chat: ANA,
-            sender: ANA,
-            sender_alt: None,
-            from_me: true,
-        },
-        base + 120,
-        wa::Message::text("sent"),
-    );
+    rig.receive_at(mine("MINE"), base + 120, wa::Message::text("sent"));
     assert_eq!(rig.stored(ANA, "MINE").unwrap().timestamp, base + 120);
 }
 
@@ -757,11 +670,117 @@ fn placeholder_later_than_resend_or_with_zero_time_uses_new_time() {
     ingest::handle(&rig.core, &undecryptable_event(ANA, ANA, "LATE", base + 50, false));
     rig.receive_at(dm("LATE"), base, wa::Message::text("earlier"));
     assert_eq!(rig.stored(ANA, "LATE").unwrap().timestamp, base);
-
     ingest::handle(&rig.core, &undecryptable_event(ANA, ANA, "ZERO", 0, false));
     rig.receive_at(dm("ZERO"), base + 3, wa::Message::text("fresh"));
     let zero = rig.stored(ANA, "ZERO").unwrap();
     assert_eq!(zero.timestamp, base + 3);
     assert_eq!(rig.chat(ANA).last_message_preview, "fresh");
     assert_eq!(rig.chat(ANA).last_message_ts, base + 3);
+}
+
+#[test]
+fn undecryptable_ignores_hide_mode_and_respects_read_watermarks() {
+    use whatsapp_rust::types::events::{DecryptFailMode, UnavailableType, UndecryptableMessage};
+    let rig = Rig::new();
+    let make = |id: &str, ts: i64, mode: DecryptFailMode| {
+        let info = Arc::new(MessageInfo {
+            source: MessageSource {
+                chat: jid::parse(ANA).unwrap(),
+                sender: jid::parse(ANA).unwrap(),
+                ..MessageSource::default()
+            },
+            id: id.into(),
+            push_name: "Ana".into(),
+            timestamp: whatsapp_rust::Timestamp::from_secs(ts).unwrap(),
+            ..MessageInfo::default()
+        });
+        Event::UndecryptableMessage(
+            UndecryptableMessage::builder()
+                .info(info)
+                .is_unavailable(true)
+                .unavailable_type(UnavailableType::Unknown)
+                .decrypt_fail_mode(mode)
+                .build(),
+        )
+    };
+    ingest::handle(&rig.core, &make("HIDE1", 200, DecryptFailMode::Hide));
+    assert!(rig.stored(ANA, "HIDE1").is_none());
+    assert!(rig.store.get_chat(&ChatId::new(ANA)).unwrap().is_none());
+    rig.core.record_read_inclusive(&ChatId::new(ANA), 300);
+    ingest::handle(&rig.core, &make("READ1", 250, DecryptFailMode::Show));
+    assert_eq!(rig.stored(ANA, "READ1").unwrap().receipt, ReceiptState::Read);
+    assert_eq!(rig.chat(ANA).unread_count, 0);
+}
+
+#[test]
+fn committed_live_dedupes_skips_revoked_and_notifies_reactions() {
+    use whatsapp_rust::types::events::{BatchOrigin, InboundMessage, MessageBatch};
+    let rig = Rig::new();
+    let make = |id: &str, msg: wa::Message, from_me: bool| {
+        let info = MessageInfo {
+            source: MessageSource {
+                chat: jid::parse(ANA).unwrap(),
+                sender: jid::parse(ANA).unwrap(),
+                is_from_me: from_me,
+                ..MessageSource::default()
+            },
+            id: id.into(),
+            push_name: "Ana".into(),
+            ..MessageInfo::default()
+        };
+        InboundMessage::builder().message(Arc::new(msg)).info(Arc::new(info)).build()
+    };
+    let commit = |msg: InboundMessage, origin: BatchOrigin| {
+        ingest::handle(
+            &rig.core,
+            &Event::Messages(
+                MessageBatch::builder()
+                    .messages(Arc::from(vec![msg]))
+                    .origin(origin)
+                    .hook_committed(true)
+                    .build(),
+            ),
+        )
+    };
+    let m1 = make("C1", wa::Message::text("once"), false);
+    ingest::persist_batch(&rig.core, std::slice::from_ref(&m1));
+    let _ = rig.events();
+    commit(m1.clone(), BatchOrigin::Live);
+    assert_eq!(
+        rig.events().iter().filter(|e| matches!(e, BackendEvent::Notify(_))).count(),
+        1
+    );
+    ingest::persist_batch(&rig.core, std::slice::from_ref(&m1));
+    let _ = rig.events();
+    commit(m1, BatchOrigin::Live);
+    assert!(!rig.events().iter().any(|e| matches!(e, BackendEvent::Notify(_))));
+    let m2 = make("C2", wa::Message::text("revoked"), false);
+    ingest::persist_batch(&rig.core, std::slice::from_ref(&m2));
+    rig.receive(dm("REV-C2"), revoke("C2"));
+    let _ = rig.events();
+    commit(m2, BatchOrigin::Live);
+    assert!(!rig.events().iter().any(|e| matches!(e, BackendEvent::Notify(_))));
+    let m3 = make("C3", wa::Message::text("offline"), false);
+    ingest::persist_batch(&rig.core, std::slice::from_ref(&m3));
+    let _ = rig.events();
+    commit(m3.clone(), BatchOrigin::OfflineDrain);
+    assert!(!rig.events().iter().any(|e| matches!(e, BackendEvent::Notify(_))));
+    ingest::persist_batch(&rig.core, std::slice::from_ref(&m3));
+    commit(m3, BatchOrigin::Live);
+    assert!(!rig.events().iter().any(|e| matches!(e, BackendEvent::Notify(_))));
+    let own = make("OUT-C", wa::Message::text("mine"), true);
+    ingest::persist_batch(&rig.core, std::slice::from_ref(&own));
+    let _ = rig.events();
+    let rx = make("RX-C", reaction("OUT-C", "🔥"), false);
+    ingest::persist_batch(&rig.core, std::slice::from_ref(&rx));
+    assert!(!rig.events().iter().any(|e| matches!(e, BackendEvent::Notify(_))));
+    commit(rx.clone(), BatchOrigin::Live);
+    assert!(
+        rig.events()
+            .iter()
+            .any(|e| matches!(e, BackendEvent::Notify(n) if n.body.contains("reacted 🔥")))
+    );
+    ingest::persist_batch(&rig.core, std::slice::from_ref(&rx));
+    commit(rx, BatchOrigin::Live);
+    assert!(!rig.events().iter().any(|e| matches!(e, BackendEvent::Notify(_))));
 }

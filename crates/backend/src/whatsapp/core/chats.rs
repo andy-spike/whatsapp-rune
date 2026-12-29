@@ -1,8 +1,33 @@
 use super::*;
 
+fn to_stored_flags(flags: ChatFlags) -> crate::storage::StoredChatFlags {
+    crate::storage::StoredChatFlags {
+        pinned: flags.pinned,
+        muted_until: flags.muted_until,
+        archived: flags.archived,
+        favorite: flags.favorite,
+        locked: flags.locked,
+    }
+}
+
+fn apply_stored_flags(flags: crate::storage::StoredChatFlags, chat: &mut ChatSummary) {
+    ChatFlags {
+        pinned: flags.pinned,
+        muted_until: flags.muted_until,
+        archived: flags.archived,
+        favorite: flags.favorite,
+        locked: flags.locked,
+    }
+    .apply(chat);
+}
+
 impl Core {
     pub fn delete_chat(&self, chat: &ChatId) -> bool {
         let _guard = lock(&self.writes);
+        self.delete_chat_locked(chat)
+    }
+
+    pub fn delete_chat_locked(&self, chat: &ChatId) -> bool {
         let removed = self.checked(self.store.delete_chat(chat)) == Some(true);
         lock(&self.deleted_chats).insert(chat.clone());
         lock(&self.deferred).remove(chat);
@@ -12,7 +37,10 @@ impl Core {
         lock(&self.pending_reads).remove(chat);
         lock(&self.pending_unreads).remove(chat);
         if removed {
-            self.remove_chat_comments(chat);
+            self.emit(BackendEvent::CommentCountsUpdated {
+                chat: chat.clone(),
+                counts: Vec::new(),
+            });
         }
         removed
     }
@@ -97,9 +125,20 @@ impl Core {
         let _ = self.checked(self.store.upsert_lid_pn_batch(&learned));
         for (lid, pn) in learned {
             let from = ChatId::new(lid);
-            if self.get_chat(&from).is_some() {
-                self.merge_chats(&from, &ChatId::new(pn));
+            self.merge_chats(&from, &ChatId::new(pn));
+        }
+    }
+
+    pub fn reconcile_unmerged_lid_chats(&self) {
+        let Some(entries) = self.checked(self.store.load_lid_pn_map()) else {
+            return;
+        };
+        for (lid, pn) in entries {
+            if lid.is_empty() || pn.is_empty() {
+                continue;
             }
+            let from = ChatId::new(lid);
+            self.merge_chats(&from, &ChatId::new(pn));
         }
     }
 
@@ -185,7 +224,8 @@ impl Core {
         if title.is_empty() {
             return;
         }
-        self.update_chat(chat, |chat| {
+        let chat = self.resolve_merged(chat);
+        self.update_chat(&chat, |chat| {
             if chat.title == title {
                 return false;
             }
@@ -235,8 +275,32 @@ impl Core {
             notify_for: Default::default(),
             pinned_messages: Vec::new(),
         };
-        if let Some(flags) = lock(&self.deferred).remove(id) {
+        if kind == crate::domain::ChatKind::Direct
+            && chat.ephemeral_expiration == 0
+            && let Some((duration, _)) = self
+                .checked(
+                    self.store
+                        .get_contact_disappearing_default(&UserId::new(id.as_str())),
+                )
+                .flatten()
+        {
+            chat.ephemeral_expiration = duration;
+        }
+        if let Some(stored) = self
+            .checked(self.store.get_deferred_chat_flags(id))
+            .flatten()
+        {
+            apply_stored_flags(stored, &mut chat);
+        }
+        if let Some(flags) = lock(&self.deferred).get(id).copied() {
             flags.apply(&mut chat);
+        }
+        if !chat.favorite
+            && self
+                .checked(self.store.list_favorite_chat_ids())
+                .is_some_and(|ids| ids.contains(id))
+        {
+            chat.favorite = true;
         }
         chat
     }
@@ -268,9 +332,13 @@ impl Core {
             chat.title = subject;
         }
         chat.last_message_ts = joined_at;
-        if self.checked(self.store.upsert_chat(&chat)).is_none() {
+        if self
+            .checked(self.store.upsert_chat_clearing_deferred(&chat))
+            .is_none()
+        {
             return false;
         }
+        lock(&self.deferred).remove(id);
         self.emit_chat(chat);
         true
     }
@@ -281,8 +349,9 @@ impl Core {
     }
 
     pub fn update_chat(&self, id: &ChatId, change: impl FnOnce(&mut ChatSummary) -> bool) {
+        let id = self.resolve_merged(id);
         let _guard = lock(&self.writes);
-        let Some(Some(mut chat)) = self.checked(self.store.get_chat(id)) else {
+        let Some(Some(mut chat)) = self.checked(self.store.get_chat(&id)) else {
             return;
         };
         if change(&mut chat) && self.checked(self.store.upsert_chat(&chat)).is_some() {
@@ -291,22 +360,27 @@ impl Core {
     }
 
     pub fn set_chat_ephemeral(&self, id: &ChatId, secs: u32) {
+        let id = self.resolve_merged(id);
         let mut updated = None;
         {
             let _guard = lock(&self.writes);
-            match self.checked(self.store.get_chat(id)) {
+            match self.checked(self.store.get_chat(&id)) {
                 Some(Some(mut chat)) => {
                     if chat.ephemeral_expiration != secs
-                        && self.checked(self.store.set_chat_ephemeral(id, secs)) == Some(true)
+                        && self.checked(self.store.set_chat_ephemeral(&id, secs)) == Some(true)
                     {
                         chat.ephemeral_expiration = secs;
                         updated = Some(chat);
                     }
                 }
                 Some(None) => {
-                    let mut chat = self.blank_chat(id);
+                    let mut chat = self.blank_chat(&id);
                     chat.ephemeral_expiration = secs;
-                    if self.checked(self.store.upsert_chat(&chat)).is_some() {
+                    if self
+                        .checked(self.store.upsert_chat_clearing_deferred(&chat))
+                        .is_some()
+                    {
+                        lock(&self.deferred).remove(&id);
                         updated = Some(chat);
                     }
                 }
@@ -325,8 +399,9 @@ impl Core {
         duration_secs: u32,
         at: i64,
     ) {
+        let id = self.resolve_merged(id);
         let until = (duration_secs > 0).then(|| at.saturating_add(i64::from(duration_secs)));
-        self.update_chat(id, |chat| {
+        self.update_chat(&id, |chat| {
             chat.pinned_messages.retain(|pin| pin.active(at));
             chat.pinned_messages
                 .retain(|pin| &pin.message_id != message_id);
@@ -351,15 +426,18 @@ impl Core {
     }
 
     pub fn unpin_chat_message(&self, id: &ChatId, message_id: &MessageId) {
-        self.update_chat(id, |chat| {
+        let id = self.resolve_merged(id);
+        self.update_chat(&id, |chat| {
             let before = chat.pinned_messages.len();
+            let had_legacy = chat.pinned_message_id.as_ref() == Some(message_id);
             chat.remove_pin(message_id);
-            before != chat.pinned_messages.len() || chat.pinned_message_id != Some(message_id.clone())
+            before != chat.pinned_messages.len() || had_legacy
         });
     }
 
     pub fn set_chat_notify_for(&self, id: &ChatId, notify_for: crate::domain::ChatNotify) {
-        self.update_chat(id, |chat| {
+        let id = self.resolve_merged(id);
+        self.update_chat(&id, |chat| {
             if chat.notify_for == notify_for {
                 return false;
             }
@@ -368,10 +446,27 @@ impl Core {
         });
     }
 
+    pub fn clear_deferred_favorites(&self) {
+        let mut deferred = lock(&self.deferred);
+        deferred.retain(|_, flags| {
+            flags.favorite = None;
+            flags.pinned.is_some()
+                || flags.muted_until.is_some()
+                || flags.archived.is_some()
+                || flags.locked.is_some()
+        });
+    }
+
     pub fn set_flags(&self, id: &ChatId, flags: ChatFlags) {
+        let id = self.resolve_merged(id);
         {
             let _guard = lock(&self.writes);
-            if let Some(None) = self.checked(self.store.get_chat(id)) {
+            if let Some(None) = self.checked(self.store.get_chat(&id)) {
+                let stored = to_stored_flags(flags);
+                let _ = self.checked(self.store.save_deferred_chat_flags(&id, &stored));
+                if let Some(favorite) = flags.favorite {
+                    let _ = self.checked(self.store.set_chat_favorite(&id, favorite));
+                }
                 let mut deferred = lock(&self.deferred);
                 let entry = deferred.entry(id.clone()).or_default();
                 entry.pinned = flags.pinned.or(entry.pinned);
@@ -382,26 +477,36 @@ impl Core {
                 return;
             }
         }
-        self.update_chat(id, |chat| {
+        self.update_chat(&id, |chat| {
             flags.apply(chat);
+            if let Some(favorite) = flags.favorite {
+                let _ = self.checked(self.store.set_chat_favorite(&id, favorite));
+            }
             true
         });
     }
 
     pub fn set_chat_favorite(&self, id: &ChatId, favorite: bool) {
+        let id = self.resolve_merged(id);
         let mut updated = None;
         {
             let _guard = lock(&self.writes);
-            match self.checked(self.store.get_chat(id)) {
+            match self.checked(self.store.get_chat(&id)) {
                 Some(Some(mut chat)) => {
                     if chat.favorite != favorite
-                        && self.checked(self.store.set_chat_favorite(id, favorite)) == Some(true)
+                        && self.checked(self.store.set_chat_favorite(&id, favorite)) == Some(true)
                     {
                         chat.favorite = favorite;
                         updated = Some(chat);
                     }
                 }
                 Some(None) => {
+                    let stored = crate::storage::StoredChatFlags {
+                        favorite: Some(favorite),
+                        ..Default::default()
+                    };
+                    let _ = self.checked(self.store.save_deferred_chat_flags(&id, &stored));
+                    let _ = self.checked(self.store.set_chat_favorite(&id, favorite));
                     let mut deferred = lock(&self.deferred);
                     deferred.entry(id.clone()).or_default().favorite = Some(favorite);
                 }
@@ -414,19 +519,25 @@ impl Core {
     }
 
     pub fn set_chat_locked(&self, id: &ChatId, locked: bool) {
+        let id = self.resolve_merged(id);
         let mut updated = None;
         {
             let _guard = lock(&self.writes);
-            match self.checked(self.store.get_chat(id)) {
+            match self.checked(self.store.get_chat(&id)) {
                 Some(Some(mut chat)) => {
                     if chat.locked != locked
-                        && self.checked(self.store.set_chat_locked(id, locked)) == Some(true)
+                        && self.checked(self.store.set_chat_locked(&id, locked)) == Some(true)
                     {
                         chat.locked = locked;
                         updated = Some(chat);
                     }
                 }
                 Some(None) => {
+                    let stored = crate::storage::StoredChatFlags {
+                        locked: Some(locked),
+                        ..Default::default()
+                    };
+                    let _ = self.checked(self.store.save_deferred_chat_flags(&id, &stored));
                     let mut deferred = lock(&self.deferred);
                     deferred.entry(id.clone()).or_default().locked = Some(locked);
                 }
@@ -556,8 +667,9 @@ impl Core {
     }
 
     pub fn refresh_preview(&self, chat: &ChatId) {
-        self.update_chat(chat, |summary| {
-            let Some(newest) = self.checked(self.store.list_messages(chat, None, 1)) else {
+        let chat = self.resolve_merged(chat);
+        self.update_chat(&chat, |summary| {
+            let Some(newest) = self.checked(self.store.list_messages(&chat, None, 1)) else {
                 return false;
             };
             match newest.last() {

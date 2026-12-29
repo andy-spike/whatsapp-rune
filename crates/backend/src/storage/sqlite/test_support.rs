@@ -5,7 +5,7 @@ use crate::domain::{
 
 pub(super) use super::SqliteChatStore;
 pub(super) use super::schema::SCHEMA_VERSION;
-pub(super) use crate::storage::{ChatStore, StorageError};
+pub(super) use crate::storage::ChatStore;
 
 pub(super) fn store() -> SqliteChatStore {
     SqliteChatStore::open_in_memory().unwrap()

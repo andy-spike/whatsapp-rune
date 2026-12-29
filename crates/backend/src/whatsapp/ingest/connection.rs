@@ -67,10 +67,41 @@ pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>
             ),
         ),
         Event::PairSuccess(paired) => {
-            core.set_own(Some(&paired.id), Some(&paired.lid));
-            core.reset_linking();
-            auth(core, AuthPrompt::None);
-            return Some(vec![Signal::Paired]);
+            match core.account_owner_mismatch(Some(&paired.id), Some(&paired.lid)) {
+                Err(()) => {
+                    core.error(
+                        None,
+                        "Couldn't verify the existing local account. Disconnecting to keep accounts separate.",
+                    );
+                    return Some(ended(core, "Couldn't verify local account owner"));
+                }
+                Ok(Some(prompt)) => {
+                    return Some(vec![Signal::AccountSwitchConfirmRequired {
+                        pn: Some(paired.id.to_non_ad_string()),
+                        lid: Some(paired.lid.to_non_ad_string()),
+                        prompt,
+                    }]);
+                }
+                Ok(None) => match core.ensure_account_owner(Some(&paired.id), Some(&paired.lid)) {
+                    core::AccountOwnerOutcome::WipeFailed => {
+                        core.error(
+                            None,
+                            "Couldn't erase the previous account's data. Disconnecting to keep accounts separate.",
+                        );
+                        return Some(ended(core, "Couldn't switch accounts safely"));
+                    }
+                    core::AccountOwnerOutcome::Switched => {
+                        core.reset_linking();
+                        auth(core, AuthPrompt::None);
+                        return Some(vec![Signal::AccountSwitched, Signal::Paired]);
+                    }
+                    core::AccountOwnerOutcome::Matched => {
+                        core.reset_linking();
+                        auth(core, AuthPrompt::None);
+                        return Some(vec![Signal::Paired]);
+                    }
+                },
+            }
         }
         Event::PairError(failure) => {
             let text = failure.error.to_string();
@@ -98,7 +129,27 @@ pub fn handle_connection_event(core: &Core, event: &Event) -> Option<Vec<Signal>
             );
             return Some(vec![Signal::Disconnected]);
         }
-        Event::LoggedOut(_) => return Some(vec![Signal::LoggedOut]),
+        Event::LoggedOut(info) => {
+            use whatsapp_rust::types::events::ConnectFailureReason;
+            let (remove_session, reason) = match info.reason {
+                ConnectFailureReason::AccountLocked => (
+                    false,
+                    "Your WhatsApp account is temporarily restricted. Your local chats were kept.",
+                ),
+                ConnectFailureReason::UnknownLogout => (
+                    false,
+                    "WhatsApp closed this session. Try reconnecting or linking again; your local chats were kept.",
+                ),
+                _ => (
+                    true,
+                    "This device was unlinked from WhatsApp. Link again to resume; your local chats were kept.",
+                ),
+            };
+            return Some(vec![Signal::ServerLoggedOut {
+                reason: reason.to_owned(),
+                remove_session,
+            }]);
+        }
         Event::StreamReplaced(_) => return Some(ended(core, "WhatsApp was opened somewhere else")),
         Event::ConnectFailure(failure) => {
             let raw = format!("Connection refused ({:?})", failure.reason);

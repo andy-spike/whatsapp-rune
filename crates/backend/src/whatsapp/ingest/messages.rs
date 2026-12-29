@@ -1,5 +1,4 @@
 use super::*;
-use crate::whatsapp::notifications;
 
 pub struct Author {
     pub id: String,
@@ -184,7 +183,7 @@ pub fn ingest_new_message(
     ts: i64,
     recovered: bool,
     recent_recovered: bool,
-    effective_live: bool,
+    mode: IngestMode,
 ) -> Option<Signal> {
     let info = &inbound.info;
     let source = &info.source;
@@ -237,18 +236,34 @@ pub fn ingest_new_message(
                     core.emit_message(&chat, &id);
                 }
             }
-            return None;
+        } else {
+            let correction_in_range = existing.timestamp <= 0
+                || (ts - existing.timestamp).abs() <= MAX_SERVER_TIMESTAMP_CORRECTION_SECS;
+            if from_me
+                && !recovered
+                && ts > 0
+                && existing.timestamp != ts
+                && correction_in_range
+                && core.checked(core.store.set_message_timestamp(&chat, &id, ts)) == Some(true)
+            {
+                core.emit_message_and_preview(&chat, &id);
+            }
         }
-        let correction_in_range = existing.timestamp <= 0
-            || (ts - existing.timestamp).abs() <= MAX_SERVER_TIMESTAMP_CORRECTION_SECS;
-        if from_me
-            && !recovered
-            && ts > 0
-            && existing.timestamp != ts
-            && correction_in_range
-            && core.checked(core.store.set_message_timestamp(&chat, &id, ts)) == Some(true)
+        apply_pending_mutations(core, &chat, &id);
+        if !from_me
+            && (group
+                || matches!(
+                    &existing.kind,
+                    MessageKind::Poll { .. }
+                        | MessageKind::Event { .. }
+                        | MessageKind::GroupInvite { .. }
+                ))
+            && core
+                .checked(core.store.get_wire_sender(&chat, &id))
+                .flatten()
+                .is_none()
         {
-            core.emit_message_and_preview(&chat, &id);
+            core.remember_wire_sender(&chat, &id, &source.sender);
         }
         return None;
     }
@@ -299,8 +314,13 @@ pub fn ingest_new_message(
                 if saved.timestamp >= summary.last_message_ts {
                     set_last(summary, saved);
                 }
-                if !replacing_placeholder && (!recovered || recent_recovered) && !already_read {
-                    summary.unread_count = summary.unread_count.saturating_add(1);
+                if !replacing_placeholder && (!recovered || recent_recovered) {
+                    if !already_read {
+                        summary.unread_count = summary.unread_count.saturating_add(1);
+                    }
+                    if summary.archived && !core.settings().keep_chats_archived {
+                        summary.archived = false;
+                    }
                 }
             }
         })?;
@@ -324,7 +344,14 @@ pub fn ingest_new_message(
         core.remember_wire_sender(&chat, &new.id, &source.sender);
     }
     core.stopped_typing(&chat, &new.sender_id);
-    if from_me || !effective_live {
+    if from_me {
+        return None;
+    }
+    if mode == IngestMode::PersistForCommit && (!recovered || recent_recovered) {
+        core.record_committed_message(chat.clone(), new.id.clone());
+        return None;
+    }
+    if mode != IngestMode::Live || (recovered && !recent_recovered) {
         return None;
     }
     match core.get_message(&chat, &new.id) {
@@ -334,64 +361,43 @@ pub fn ingest_new_message(
     }
 }
 
-pub fn announce_new(
-    core: &Core,
-    summary: &ChatSummary,
-    new: &MessageItem,
-    name: &str,
-) -> Option<Signal> {
-    let settings = core.settings();
-    if let Some(payload) = notifications::message_payload(
-        core,
-        summary,
-        new,
-        name,
-        core.effective_now(),
-    ) {
-        core.emit(BackendEvent::Notify(payload));
-    }
-    (!new.view_once && settings.should_auto_download(&new.kind))
-        .then(|| Signal::AutoDownload(new.chat_id.clone(), new.id.clone()))
-}
-
-pub fn persist_batch(core: &Core, batch: &[InboundMessage]) {
-    for inbound in batch {
-        let _ = message(core, inbound, false);
-    }
-}
-
-pub fn announce_committed(core: &Core, batch: &[InboundMessage]) -> Vec<Signal> {
-    let mut signals = Vec::new();
-    for inbound in batch {
-        if inbound.info.source.is_from_me
-            || !matches!(convert::classify(&inbound.message), Content::Message { .. })
-        {
-            continue;
-        }
-        let (_, recovered, recent_recovered) = resolve_inbound_timestamp(inbound);
-        if recovered && !recent_recovered {
-            continue;
-        }
-        let Some((chat, _)) = resolve_origin(core, &inbound.info) else {
-            continue;
-        };
-        let chat = core.resolve_merged(&chat);
-        let id = MessageId::new(inbound.info.id.as_str());
-        let (Some(stored), Some(summary)) = (core.get_message(&chat, &id), core.get_chat(&chat))
-        else {
-            continue;
-        };
-        if stored.kind == MessageKind::Unavailable {
-            continue;
-        }
-        let name = stored.sender_name.clone();
-        signals.extend(announce_new(core, &summary, &stored, &name));
-    }
-    signals
-}
-
 pub fn resolve_origin(core: &Core, info: &MessageInfo) -> Option<(ChatId, Author)> {
     let source = &info.source;
+    if source.chat.is_broadcast_list() {
+        let own = core.own();
+        if source.is_from_me {
+            let recipient = source
+                .recipient_alt
+                .as_ref()
+                .filter(|alt| jid::is_chat(alt) && !alt.is_group())?;
+            let chat = ChatId::new(core.canonical(recipient, None));
+            let sender = if !own.id().is_empty() {
+                own.id()
+            } else {
+                core.canonical(&source.sender, source.sender_alt.as_ref())
+            };
+            return Some((
+                chat,
+                Author {
+                    id: sender,
+                    from_me: true,
+                },
+            ));
+        }
+        if let Some(alt) = &source.sender_alt {
+            core.learn(&source.sender, alt);
+        }
+        let sender = core.canonical(&source.sender, source.sender_alt.as_ref());
+        let chat = ChatId::new(sender.clone());
+        core.update_contact(&sender, None, Some(info.push_name.as_str()));
+        return Some((
+            chat,
+            Author {
+                id: sender,
+                from_me: false,
+            },
+        ));
+    }
     if !jid::is_chat(&source.chat) {
         return None;
     }
@@ -427,57 +433,6 @@ pub fn resolve_origin(core: &Core, info: &MessageInfo) -> Option<(ChatId, Author
             from_me,
         },
     ))
-}
-
-pub fn undecryptable(core: &Core, event: &UndecryptableMessage) {
-    let info = &event.info;
-    tracing::warn!(
-        message_id = %info.id,
-        unavailable = event.is_unavailable,
-        unavailable_type = ?event.unavailable_type,
-        decrypt_fail_mode = ?event.decrypt_fail_mode,
-        "a message could not be decrypted; storing a placeholder until it is resent"
-    );
-    let Some((chat, author)) = resolve_origin(core, info) else {
-        return;
-    };
-    let id = MessageId::new(info.id.as_str());
-    if core
-        .checked(core.store.get_message(&chat, &id))
-        .flatten()
-        .is_some()
-    {
-        return;
-    }
-    let raw_ts = info.timestamp.as_secs();
-    let ts = normalize_secs(raw_ts.max(0) as u64).unwrap_or(raw_ts);
-    let name = sender_name(core, &author.id, author.from_me, info.push_name.as_str());
-    let mut placeholder = item(
-        core,
-        &chat,
-        id,
-        (&author.id, &name),
-        author.from_me,
-        ts,
-        MessageKind::Unavailable,
-        None,
-    );
-    placeholder.view_once = event.unavailable_type == UnavailableType::ViewOnce;
-    let from_me = author.from_me;
-    if let Some((saved, _)) =
-        core.insert_message_with_chat(placeholder, None, false, |summary, saved| {
-            if saved.timestamp >= summary.last_message_ts {
-                set_last(summary, saved);
-            }
-            if !from_me {
-                summary.unread_count = summary.unread_count.saturating_add(1);
-            }
-        })
-        && info.source.chat.is_group()
-        && !from_me
-    {
-        core.remember_wire_sender(&saved.chat_id, &saved.id, &info.source.sender);
-    }
 }
 
 pub fn status_message(core: &Core, inbound: &InboundMessage) {
@@ -552,6 +507,19 @@ pub fn status_message(core: &Core, inbound: &InboundMessage) {
 }
 
 pub fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Signal> {
+    let mode = if live {
+        IngestMode::Live
+    } else {
+        IngestMode::Silent
+    };
+    message_with_mode(core, inbound, mode)
+}
+
+pub fn message_with_mode(
+    core: &Core,
+    inbound: &InboundMessage,
+    mode: IngestMode,
+) -> Option<Signal> {
     let info = &inbound.info;
     let source = &info.source;
     if source.chat.is_status_broadcast() {
@@ -559,10 +527,10 @@ pub fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Sign
         return None;
     }
     if source.chat.is_newsletter() {
-        ingest_channel_post(core, inbound, live);
+        ingest_channel_post(core, inbound, mode == IngestMode::Live);
         return None;
     }
-    if !jid::is_chat(&source.chat) {
+    if !jid::is_chat(&source.chat) && !source.chat.is_broadcast_list() {
         return None;
     }
     let group = source.chat.is_group();
@@ -570,7 +538,7 @@ pub fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Sign
     let (chat, author) = resolve_origin(core, info)?;
     let id = MessageId::new(info.id.as_str());
     let (ts, recovered, recent_recovered) = resolve_inbound_timestamp(inbound);
-    let effective_live = live && (!recovered || recent_recovered);
+    let effective_live = mode == IngestMode::Live && (!recovered || recent_recovered);
     let wire = source.sender.to_non_ad_string();
     if let Some(target) = inbound.comment_target.as_deref()
         && let Some(parent) = target.id.as_deref().filter(|id| !id.is_empty())
@@ -594,11 +562,18 @@ pub fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Sign
             ts,
             recovered,
             recent_recovered,
-            effective_live,
+            mode,
         ),
-        Content::Edit { target, body } => {
+        Content::Edit { target, body, .. } => {
             edit(core, &chat, &MessageId::new(target), &author, &body, ts);
             None
+        }
+        Content::EventEdit { target, kind } => {
+            event_edit(core, &chat, &MessageId::new(target), &author, kind, ts);
+            None
+        }
+        Content::ScheduledEnvelope { reveal_key_id } => {
+            scheduled_envelope(core, inbound, &chat, id, &author, ts, reveal_key_id, mode)
         }
         Content::Revoke { target } => {
             let admin = group && info.edit == EditAttribute::AdminRevoke;
@@ -606,15 +581,30 @@ pub fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Sign
             None
         }
         Content::Reaction { target, emoji } => {
-            react(
-                core,
-                &chat,
-                &MessageId::new(target),
-                &author,
-                emoji,
-                ts,
-                effective_live,
-            );
+            let target_id = MessageId::new(target);
+            let target_chat = core.resolve_merged(&chat);
+            let sender_id = UserId::new(author.id.as_str());
+            let should_record = mode == IngestMode::PersistForCommit
+                && !author.from_me
+                && !emoji.is_empty()
+                && (!recovered || recent_recovered)
+                && core
+                    .get_message(&target_chat, &target_id)
+                    .is_some_and(|original| {
+                        original.outgoing
+                            && !original.deleted
+                            && !original
+                                .reactions
+                                .iter()
+                                .any(|r| r.sender_id == sender_id && r.emoji == emoji)
+                    });
+            let reactor_name =
+                should_record.then(|| sender_name(core, &author.id, author.from_me, ""));
+            let emoji_for_commit = should_record.then(|| emoji.clone());
+            react(core, &chat, &target_id, &author, emoji, ts, effective_live);
+            if let (Some(reactor_name), Some(emoji)) = (reactor_name, emoji_for_commit) {
+                core.record_committed_reaction(target_chat, target_id, reactor_name, emoji);
+            }
             None
         }
         Content::PollVote {
@@ -656,7 +646,7 @@ pub fn message(core: &Core, inbound: &InboundMessage, live: bool) -> Option<Sign
             pin,
             duration_secs,
         } => {
-            pin_changed(core, &chat, &MessageId::new(target), pin, duration_secs);
+            apply_pin_event(core, &chat, &MessageId::new(target), pin, duration_secs, ts);
             None
         }
         Content::Keep { target, keep } => {

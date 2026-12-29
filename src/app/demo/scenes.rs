@@ -187,6 +187,45 @@ pub fn settings(s: &mut AppUiState) {
     chat_dark(s);
     let _ = s.settings_step(SettingsEvent::Open);
     s.settings.auto_download_images = true;
+    let now = now_ts();
+    let latest = crate::domain::DatabaseBackupInfo {
+        file_name: "whatsapp.db.backup-auto-20261229".into(),
+        path: std::path::PathBuf::from("/tmp/whatsapp.db.backup-auto-20261229"),
+        created_at: now - 3_600,
+        size_bytes: 4_820_000,
+        kind: crate::domain::DatabaseBackupKind::Automatic,
+    };
+    let older = crate::domain::DatabaseBackupInfo {
+        file_name: "whatsapp.db.backup-auto-20261228".into(),
+        path: std::path::PathBuf::from("/tmp/whatsapp.db.backup-auto-20261228"),
+        created_at: now - 90_000,
+        size_bytes: 4_610_000,
+        kind: crate::domain::DatabaseBackupKind::Automatic,
+    };
+    s.settings_ui.db_recovery.health = Some(crate::domain::DatabaseHealth {
+        integrity_ok: true,
+        detail: None,
+        last_checked_at: Some(now - 1_200),
+        backups: vec![latest, older],
+    });
+    s.settings_ui.db_recovery.load = LoadState::Loaded;
+}
+
+pub fn db_recovery(s: &mut AppUiState) {
+    workspace(s);
+    s.settings.theme = ThemePreference::Dark;
+    s.app_lock.state = crate::ui::state::AppLockState::Unknown;
+    s.app_lock.startup_backup = Some(crate::domain::DatabaseBackupInfo {
+        file_name: "whatsapp.db.backup-auto-20261229".into(),
+        path: std::path::PathBuf::from("/tmp/whatsapp.db.backup-auto-20261229"),
+        created_at: now_ts() - 3_600,
+        size_bytes: 4_820_000,
+        kind: crate::domain::DatabaseBackupKind::Automatic,
+    });
+    s.app_lock.settings_error = Some(
+        "Couldn't open the message database (file is not a database). A verified backup (whatsapp.db.backup-auto-20261229) is available. Check disk space and permissions, or restore the backup and retry."
+            .to_owned(),
+    );
 }
 
 pub fn profile(s: &mut AppUiState) {

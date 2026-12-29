@@ -199,16 +199,17 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
             thumbnail_path = Some(thumb_path);
         }
     }
-    if copied && is_app_temp_file(core, &path) {
-        let _ = tokio::fs::remove_file(&path).await;
-    }
     let media = MediaMeta {
         mime_type: mime.to_owned(),
         size_bytes: Some(size),
         width: dimensions.map(|d| d.0),
         height: dimensions.map(|d| d.1),
-        local_path: Some(if copied { cached } else { path }),
-        thumbnail_path,
+        local_path: Some(if copied {
+            cached.clone()
+        } else {
+            path.clone()
+        }),
+        thumbnail_path: thumbnail_path.clone(),
         status: MediaStatus::Ready,
         ..MediaMeta::default()
     };
@@ -217,7 +218,18 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
     item.view_once = view_once
         && (matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video)
             || view_once_voice);
-    let saved_chat = record(core, &item, None)?;
+    let Some(saved_chat) = record(core, &item, None) else {
+        if copied {
+            let _ = tokio::fs::remove_file(&cached).await;
+            if let Some(thumb) = thumbnail_path {
+                let _ = tokio::fs::remove_file(&thumb).await;
+            }
+        }
+        return None;
+    };
+    if copied && is_app_temp_file(core, &path) {
+        let _ = tokio::fs::remove_file(&path).await;
+    }
     item.chat_id = saved_chat;
     Some(item)
 }
@@ -519,10 +531,67 @@ pub fn media_message_fields(
         | MessageKind::GroupInvite { .. }
         | MessageKind::System(_)
         | MessageKind::Unavailable
+        | MessageKind::Unsupported
         | MessageKind::Call { .. }
         | MessageKind::Interactive { .. }
         | MessageKind::Product(_)
         | MessageKind::Order(_) => return None,
     }
     Some(message)
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::*;
+    use crate::media::test_dir::TestDir;
+    use crate::storage::{ChatStore, SqliteChatStore};
+
+    #[tokio::test]
+    async fn stage_attachment_removes_cached_files_when_storage_fails() {
+        let dir = TestDir::new();
+        let app_db = dir.path().join("app.db");
+        let cache_dir = dir.path().join("cache");
+        let store = Arc::new(SqliteChatStore::open(&app_db).unwrap());
+        let (_app, worker) = crate::bridge::channel(None);
+        let core = Core::new(store.clone(), worker.sink(), cache_dir);
+        let chat = ChatId::new("15550001111@s.whatsapp.net");
+        store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+        let source = dir.path().join("photo.png");
+        image::RgbaImage::from_pixel(20, 10, image::Rgba([20, 140, 90, 255]))
+            .save(&source)
+            .unwrap();
+        let conn = rusqlite::Connection::open(&app_db).unwrap();
+        conn.execute(
+            "CREATE TRIGGER fail_msg_insert BEFORE INSERT ON messages
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let staged = stage_attachment(
+            &core,
+            Attachment {
+                chat,
+                path: source.clone(),
+                kind: OutgoingMediaKind::Image,
+                caption: None,
+                reply_to: None,
+                reply_chat: None,
+                voice: None,
+                view_once: false,
+                hd: false,
+                gif_playback: false,
+                video_note: false,
+            },
+        )
+        .await;
+        assert!(staged.is_none());
+        assert!(source.exists());
+        let remaining: Vec<_> = std::fs::read_dir(&core.media_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .collect();
+        assert!(remaining.is_empty());
+    }
 }

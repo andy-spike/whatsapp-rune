@@ -196,7 +196,8 @@ pub async fn group_info(core: Arc<Core>, client: Option<Arc<Client>>, chat: Chat
         {
             Ok(Ok(meta)) => meta,
             Ok(Err(error)) => {
-                tracing::warn!(error = %error, chat = %chat, "could not load group info");
+                let redacted = crate::diagnostics::redact(&error.to_string());
+                tracing::warn!(error = %redacted, "could not load group info");
                 return core.error(
                     Some(chat),
                     errors::friendly_action_error(
@@ -206,7 +207,7 @@ pub async fn group_info(core: Arc<Core>, client: Option<Arc<Client>>, chat: Chat
                 );
             }
             Err(_) => {
-                tracing::warn!(chat = %chat, "loading group info timed out");
+                tracing::warn!("loading group info timed out");
                 return core.error(
                     Some(chat),
                     errors::friendly_action_error(
@@ -239,7 +240,8 @@ pub async fn create_group(
     let subject = match GroupSubject::new(subject) {
         Ok(subject) => subject.into_string(),
         Err(error) => {
-            tracing::warn!(error = %error, "invalid group subject");
+            let redacted = crate::diagnostics::redact(&error.to_string());
+            tracing::warn!(error = %redacted, "invalid group subject");
             core.error(
                 None,
                 errors::friendly_action_error(
@@ -281,7 +283,8 @@ pub async fn create_group(
     let result = match client.groups().create_group(options).await {
         Ok(result) => result,
         Err(error) => {
-            tracing::warn!(error = %error, "could not create group");
+            let redacted = crate::diagnostics::redact(&error.to_string());
+            tracing::warn!(error = %redacted, "could not create group");
             core.error(
                 None,
                 errors::friendly_action_error(
@@ -311,7 +314,8 @@ pub async fn create_group(
                     fetch_avatar(core.clone(), client.clone(), chat, false).await;
                 }
                 Err(error) => {
-                    tracing::warn!(error = %error, "could not set group photo");
+                    let redacted = crate::diagnostics::redact(&error.to_string());
+                    tracing::warn!(error = %redacted, "could not set group photo");
                     core.error(
                         Some(chat),
                         errors::friendly_action_error(
@@ -340,7 +344,8 @@ pub async fn set_subject(
     let subject = match GroupSubject::new(subject) {
         Ok(subject) => subject,
         Err(error) => {
-            tracing::warn!(error = %error, "invalid group subject");
+            let redacted = crate::diagnostics::redact(&error.to_string());
+            tracing::warn!(error = %redacted, "invalid group subject");
             core.error(
                 Some(chat),
                 errors::friendly_action_error(
@@ -352,22 +357,42 @@ pub async fn set_subject(
         }
     };
     let text = subject.as_str().to_owned();
-    if update_group_cache(&core, &chat, |group| group.subject = text.clone()) {
+    let previous_subject = core.get_group(&chat).map(|group| group.subject);
+    let previous_title = core.get_chat(&chat).map(|summary| summary.title);
+    let updated = update_group_cache(&core, &chat, |group| group.subject = text.clone());
+    if updated {
         core.rename_chat(&chat, &text);
     }
+    let rollback = |core: &Core| {
+        if updated
+            && let Some(prev) = &previous_subject
+            && update_group_cache(core, &chat, |group| group.subject = prev.clone())
+        {
+            let title = if prev.is_empty() {
+                previous_title.as_deref().unwrap_or("")
+            } else {
+                prev.as_str()
+            };
+            core.rename_chat(&chat, title);
+        }
+    };
     let Some(client) = client else {
+        rollback(&core);
         offline(&core, &chat, "change the group name");
         return;
     };
     let address = match jid_of(chat.as_str()) {
         Ok(address) => address,
         Err(error) => {
+            rollback(&core);
             core.error(Some(chat), error);
             return;
         }
     };
     if let Err(error) = client.groups().set_subject(address, subject).await {
-        tracing::warn!(error = %error, "could not change group name");
+        rollback(&core);
+        let redacted = crate::diagnostics::redact(&error.to_string());
+        tracing::warn!(error = %redacted, "could not change group name");
         core.error(
             Some(chat),
             errors::friendly_action_error(
@@ -392,7 +417,8 @@ pub async fn set_description(
     {
         Ok(description) => description,
         Err(error) => {
-            tracing::warn!(error = %error, "invalid group description");
+            let redacted = crate::diagnostics::redact(&error.to_string());
+            tracing::warn!(error = %redacted, "invalid group description");
             core.error(
                 Some(chat),
                 errors::friendly_action_error(
@@ -403,14 +429,22 @@ pub async fn set_description(
             return;
         }
     };
-    update_group_cache(&core, &chat, |group| group.description = cleaned);
+    let previous_description = core.get_group(&chat).map(|group| group.description);
+    let updated = update_group_cache(&core, &chat, |group| group.description = cleaned);
+    let rollback = |core: &Core| {
+        if updated && let Some(prev) = &previous_description {
+            update_group_cache(core, &chat, |group| group.description = prev.clone());
+        }
+    };
     let Some(client) = client else {
+        rollback(&core);
         offline(&core, &chat, "change the group description");
         return;
     };
     let address = match jid_of(chat.as_str()) {
         Ok(address) => address,
         Err(error) => {
+            rollback(&core);
             core.error(Some(chat), error);
             return;
         }
@@ -420,7 +454,9 @@ pub async fn set_description(
         .set_description(address, description, PreviousDescription::Resolve)
         .await
     {
-        tracing::warn!(error = %error, "could not change group description");
+        rollback(&core);
+        let redacted = crate::diagnostics::redact(&error.to_string());
+        tracing::warn!(error = %redacted, "could not change group description");
         let message = if matches!(&error, GroupError::DescriptionConflict) {
             "The group description changed on another device. Try again.".to_owned()
         } else {
@@ -465,7 +501,8 @@ pub async fn set_group_avatar(
                     fetch_avatar(core.clone(), client.clone(), chat.clone(), false).await;
                 }
                 Err(error) => {
-                    tracing::warn!(error = %error, "could not change group photo");
+                    let redacted = crate::diagnostics::redact(&error.to_string());
+                    tracing::warn!(error = %redacted, "could not change group photo");
                     core.error(
                         Some(chat),
                         errors::friendly_action_error(
@@ -485,7 +522,8 @@ pub async fn set_group_avatar(
                 });
             }
             Err(error) => {
-                tracing::warn!(error = %error, "could not remove group photo");
+                let redacted = crate::diagnostics::redact(&error.to_string());
+                tracing::warn!(error = %redacted, "could not remove group photo");
                 core.error(
                     Some(chat),
                     errors::friendly_action_error(
@@ -579,7 +617,7 @@ pub async fn update_group_participants(
             let failures = participant_errors(&responses);
             if !failures.is_empty() {
                 let raw = failures.join(", ");
-                tracing::warn!(failures = %raw, what, "group participant action reported failures");
+                tracing::warn!(failure_count = failures.len(), what, "group participant action reported failures");
                 core.error(
                     Some(chat),
                     errors::friendly_action_error(
@@ -590,7 +628,8 @@ pub async fn update_group_participants(
             }
         }
         Err(error) => {
-            tracing::warn!(error = %error, what, "group participant action failed");
+            let redacted = crate::diagnostics::redact(&error.to_string());
+            tracing::warn!(error = %redacted, what, "group participant action failed");
             core.error(
                 Some(chat),
                 errors::friendly_action_error(

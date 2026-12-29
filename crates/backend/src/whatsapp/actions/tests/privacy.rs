@@ -238,14 +238,19 @@ pub async fn offline_privacy_actions_emit_errors_and_cached_settings() {
 #[tokio::test]
 pub async fn set_keep_chats_archived_persists_locally_and_emits_settings() {
     let (core, store, app) = core_with_store();
+    assert!(core.settings().keep_chats_archived);
     set_keep_chats_archived(core.clone(), None, false).await;
-    assert!(!core.settings().keep_chats_archived);
-    assert!(!store.load_settings().unwrap().keep_chats_archived);
+    assert!(core.settings().keep_chats_archived);
+    assert!(store.load_settings().unwrap().keep_chats_archived);
     let mut events = Vec::new();
     app.drain_events(&mut events);
     assert!(events.iter().any(|event| matches!(
         event,
-        BackendEvent::SettingsLoaded(settings) if !settings.keep_chats_archived
+        BackendEvent::Error { message, .. } if message.contains("offline")
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BackendEvent::SettingsLoaded(settings) if settings.keep_chats_archived
     )));
     assert!(!core.privacy_settings().loaded);
 }

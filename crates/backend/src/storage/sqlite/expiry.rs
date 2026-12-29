@@ -46,7 +46,10 @@ impl SqliteChatStore {
         if override_now > 0 {
             override_now
         } else {
-            current_secs()
+            let offset = self
+                .clock_offset_secs
+                .load(std::sync::atomic::Ordering::SeqCst);
+            current_secs().saturating_add(offset).max(0)
         }
     }
 }
@@ -269,7 +272,13 @@ pub(super) fn refresh_chat_previews(
             params![chat.id.0, &read_json],
             |row| row.get(0),
         )?;
-        chat.unread_count = unread.max(0).min(i64::from(u32::MAX)) as u32;
+        let marked_unread: bool = conn
+            .prepare_cached("SELECT marked_unread FROM chats WHERE id = ?1")?
+            .query_row([&chat.id.0], |row| row.get(0))
+            .optional()?
+            .unwrap_or(false);
+        let unread = unread.max(0).min(i64::from(u32::MAX)) as u32;
+        chat.unread_count = if marked_unread { unread.max(1) } else { unread };
     }
     Ok(())
 }
@@ -505,6 +514,30 @@ mod tests {
         assert!(after.last_message_preview.is_empty());
         assert_eq!(after.unread_count, 0);
         assert!(store.list_chats(ChatFilter::Unread).unwrap().is_empty());
+    }
+
+    #[test]
+    fn expiring_last_message_keeps_unread_for_manually_marked_unread_chat() {
+        let store = store();
+        let mut summary = chat("c", 100);
+        summary.unread_count = 1;
+        store.upsert_chat(&summary).unwrap();
+        assert!(store.set_marked_unread(&c(), true).unwrap());
+        assert!(store.is_marked_unread(&c()).unwrap());
+        store.upsert_chat(&summary).unwrap();
+        assert!(store.is_marked_unread(&c()).unwrap());
+
+        let mut incoming = expiring("last", 100, 100);
+        incoming.outgoing = false;
+        store.upsert_message(&incoming).unwrap();
+        store.set_test_now(200);
+        let after = store.get_chat(&c()).unwrap().unwrap();
+        assert_eq!(after.unread_count, 1);
+        assert_eq!(store.list_chats(ChatFilter::Unread).unwrap().len(), 1);
+
+        assert!(store.set_unread_count(&c(), 0).unwrap());
+        assert!(!store.is_marked_unread(&c()).unwrap());
+        assert_eq!(store.get_chat(&c()).unwrap().unwrap().unread_count, 0);
     }
 
     #[test]

@@ -178,7 +178,32 @@ impl EventHandler for Forward {
     }
 }
 
+fn observe_event_clock(core: &Core, event: &Event) {
+    match event {
+        Event::ServerAck(ack) => {
+            if let Some(ts) = ack.timestamp {
+                core.observe_server_timestamp(ts.as_secs());
+            }
+        }
+        Event::Receipt(receipt) => {
+            core.observe_server_timestamp(receipt.timestamp.as_secs());
+        }
+        Event::Messages(batch)
+            if matches!(
+                batch.origin,
+                whatsapp_rust::types::events::BatchOrigin::Live
+            ) =>
+        {
+            for inbound in batch.iter() {
+                core.observe_server_timestamp(inbound.info.timestamp.as_secs());
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(super) async fn process_event(core: &Arc<Core>, event: Arc<Event>) -> Vec<Signal> {
+    observe_event_clock(core, &event);
     if matches!(&*event, Event::HistorySync(_)) {
         let core = core.clone();
         tokio::task::spawn_blocking(move || ingest::handle(&core, &event))

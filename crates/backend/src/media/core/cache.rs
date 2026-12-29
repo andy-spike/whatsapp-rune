@@ -54,11 +54,36 @@ pub fn prune_cache(cache_dir: &Path, max_bytes: u64) -> Result<usize> {
 
 const PRUNE_GRACE: std::time::Duration = std::time::Duration::from_secs(600);
 
+fn sticker_sound_beside(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    for suffix in [
+        ".sound.ogg",
+        ".sound.m4a",
+        ".sound.mp3",
+        ".sound.aac",
+        ".sound.wav",
+        ".sound.webm",
+        ".ogg",
+    ] {
+        if let Some(stem) = name.strip_suffix(suffix)
+            && path.with_file_name(format!("{stem}.webp")).is_file()
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn never_prune(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     name.ends_with(".thumb.jpg")
+        || name.ends_with(".link.jpg")
         || name.ends_with(".part")
         || name == super::stickers::STICKERS_FILE
+        || name == crate::storage::comments::COMMENTS_FILE
+        || sticker_sound_beside(path)
         || path
             .components()
             .any(|c| c.as_os_str() == "avatars" || c.as_os_str() == super::stickers::STICKERS_DIR)
@@ -155,4 +180,64 @@ fn starts_like_program(path: &Path) -> bool {
     let read = file.read(&mut head).unwrap_or(0);
     let head = &head[..read];
     head.starts_with(b"\x7fELF") || head.starts_with(b"#!") || head.starts_with(b"MZ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::test_dir::TestDir;
+
+    #[test]
+    fn prune_cache_paths_never_deletes_comments_json() {
+        let dir = TestDir::new();
+        let old = SystemTime::now() - std::time::Duration::from_secs(3600);
+        let comments = dir.path().join(crate::storage::comments::COMMENTS_FILE);
+        let stale = dir.path().join("old.jpg");
+        fs::write(&comments, b"{\"threads\":[]}").unwrap();
+        fs::write(&stale, b"stale-bytes").unwrap();
+        File::options()
+            .write(true)
+            .open(&comments)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let removed = prune_cache_paths(dir.path(), 0, &|_| false).unwrap();
+        assert_eq!(removed, vec![stale.clone()]);
+        assert!(comments.exists());
+        assert!(!stale.exists());
+    }
+
+    #[test]
+    fn prune_cache_paths_protects_link_previews_and_sticker_sounds() {
+        let dir = TestDir::new();
+        let old = SystemTime::now() - std::time::Duration::from_secs(3600);
+        let link = dir.path().join("abc.link.jpg");
+        let sticker = dir.path().join("stk.webp");
+        let sound_sidecar = dir.path().join("stk.sound.ogg");
+        let plain_sound = dir.path().join("stk.ogg");
+        let voice = dir.path().join("voice.ogg");
+        for file in [&link, &sticker, &sound_sidecar, &plain_sound, &voice] {
+            fs::write(file, b"bytes").unwrap();
+            File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        let removed = prune_cache_paths(dir.path(), 0, &|_| false).unwrap();
+        assert!(link.exists());
+        assert!(sound_sidecar.exists());
+        assert!(plain_sound.exists());
+        assert!(!voice.exists());
+        assert!(removed.contains(&voice));
+        assert!(removed.contains(&sticker));
+    }
 }

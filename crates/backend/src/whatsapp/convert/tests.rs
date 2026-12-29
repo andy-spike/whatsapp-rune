@@ -2,6 +2,7 @@ use whatsapp_rust::prelude::MessageBuilderExt;
 use whatsapp_rust::waproto::protobuf::MessageField;
 
 use super::*;
+use crate::domain::MUTED_FOREVER;
 
 fn key(id: &str) -> MessageField<wa::MessageKey> {
     let mut key = wa::MessageKey::default();
@@ -312,7 +313,8 @@ fn classifies_reactions_edits_and_revokes() {
         classify(&message),
         Content::Edit {
             target: "T2".into(),
-            body: "fixed".into()
+            body: "fixed".into(),
+            edited_kind: None,
         }
     );
 

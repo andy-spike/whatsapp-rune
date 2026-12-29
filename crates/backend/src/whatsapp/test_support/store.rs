@@ -15,6 +15,9 @@ impl ChatStore for MemStore {
             data.chat_labels
                 .insert(chat.id.clone(), chat.label_ids.clone());
         }
+        if chat.unread_count == 0 {
+            data.marked_unread.remove(&chat.id);
+        }
         data.chats.insert(chat.id.clone(), chat.clone());
         Ok(())
     }
@@ -40,19 +43,7 @@ impl ChatStore for MemStore {
             summary
         }))
     }
-    fn delete_chat(&self, chat: &ChatId) -> Result<bool> {
-        let mut data = self.data();
-        data.messages.retain(|k, _| &k.0 != chat);
-        data.raw.retain(|k, _| &k.0 != chat);
-        data.media_sha256.retain(|k, _| &k.0 != chat);
-        data.row_ids.retain(|k, _| &k.0 != chat);
-        data.message_secrets.retain(|k, _| &k.0 != chat);
-        data.receipts.retain(|k, _| &k.0 != chat);
-        data.wire_senders.retain(|k, _| &k.0 != chat);
-        data.pending_mutations.retain(|m| &m.chat_id != chat);
-        data.chat_labels.remove(chat);
-        Ok(data.chats.remove(chat).is_some())
-    }
+    fn delete_chat(&self, chat: &ChatId) -> Result<bool> { self.delete_chat_impl(chat) }
     fn merge_chat_atomic(
         &self,
         from: &ChatId,
@@ -77,21 +68,48 @@ impl ChatStore for MemStore {
     fn set_archived(&self, chat: &ChatId, archived: bool) -> Result<bool> {
         self.chat(chat, |c| c.archived = archived)
     }
-    fn set_chat_favorite(&self, chat: &ChatId, favorite: bool) -> Result<bool> {
-        self.chat(chat, |c| c.favorite = favorite)
-    }
-    fn replace_favorite_chats(&self, chats: &[ChatId]) -> Result<()> {
-        let mut data = self.data();
-        for chat in data.chats.values_mut() {
-            chat.favorite = false;
-        }
-        for id in chats {
-            if let Some(chat) = data.chats.get_mut(id) {
-                chat.favorite = true;
-            }
-        }
-        Ok(())
-    }
+    fn set_chat_favorite(&self, chat: &ChatId, favorite: bool) -> Result<bool> { self.set_chat_favorite_impl(chat, favorite) }
+    fn replace_favorite_chats(&self, chats: &[ChatId]) -> Result<()> { self.replace_favorite_chats_impl(chats) }
+    fn list_favorite_chat_ids(&self) -> Result<Vec<ChatId>> { self.list_favorite_chat_ids_impl() }
+    fn save_deferred_chat_flags(&self, chat: &ChatId, flags: &StoredChatFlags) -> Result<()> { self.save_deferred_chat_flags_impl(chat, flags) }
+    fn take_deferred_chat_flags(&self, chat: &ChatId) -> Result<Option<StoredChatFlags>> { self.take_deferred_chat_flags_impl(chat) }
+    fn delete_deferred_chat_flags(&self, chat: &ChatId) -> Result<()> { self.delete_deferred_chat_flags_impl(chat) }
+    fn get_deferred_chat_flags(&self, chat: &ChatId) -> Result<Option<StoredChatFlags>> { self.get_deferred_chat_flags_impl(chat) }
+    fn upsert_chat_clearing_deferred(&self, chat: &ChatSummary) -> Result<()> { self.upsert_chat_clearing_deferred_impl(chat) }
+    fn set_marked_unread(&self, chat: &ChatId, marked: bool) -> Result<bool> { self.set_marked_unread_impl(chat, marked) }
+    fn is_marked_unread(&self, chat: &ChatId) -> Result<bool> { self.is_marked_unread_impl(chat) }
+    fn remap_user_in_group_messages(&self, from: &UserId, into: &UserId) -> Result<()> { self.remap_user_in_group_messages_impl(from, into) }
+    fn get_app_state_needs_resync(&self) -> Result<bool> { self.get_app_state_needs_resync_impl() }
+    fn set_app_state_needs_resync(&self, needs: bool) -> Result<()> { self.set_app_state_needs_resync_impl(needs) }
+    fn set_contact_disappearing_default(&self, u: &UserId, d: u32, ts: i64) -> Result<bool> { self.set_contact_disappearing_default_impl(u, d, ts) }
+    fn get_contact_disappearing_default(&self, u: &UserId) -> Result<Option<(u32, i64)>> { self.get_contact_disappearing_default_impl(u) }
+    fn save_incoming_scheduled_envelope(&self, env: &IncomingScheduledEnvelope) -> Result<()> { self.save_incoming_scheduled_envelope_impl(env) }
+    fn take_incoming_scheduled_envelope(&self, k: &str) -> Result<Option<IncomingScheduledEnvelope>> { self.take_incoming_scheduled_envelope_impl(k) }
+    fn save_pending_scheduled_reveal(&self, r: &PendingScheduledReveal) -> Result<()> { self.save_pending_scheduled_reveal_impl(r) }
+    fn take_pending_scheduled_reveal(&self, k: &str) -> Result<Option<PendingScheduledReveal>> { self.take_pending_scheduled_reveal_impl(k) }
+    fn get_scheduled_by_reveal(&self, k: &str) -> Result<Option<ScheduledMessageItem>> { self.get_scheduled_by_reveal_impl(k) }
+    fn add_pending_read_receipt(&self, c: &ChatId, s: Option<&str>, ids: &[String], at: i64) -> Result<()> { self.add_pending_read_receipt_impl(c, s, ids, at) }
+    fn list_pending_read_receipts(&self) -> Result<Vec<PendingReadReceiptRow>> { self.list_pending_read_receipts_impl() }
+    fn delete_pending_read_receipt(&self, id: i64) -> Result<()> { self.delete_pending_read_receipt_impl(id) }
+    fn delete_pending_read_receipts_for_chat(&self, c: &ChatId) -> Result<()> { self.delete_pending_read_receipts_for_chat_impl(c) }
+    fn add_pending_unread_mark(&self, c: &ChatId, at: i64) -> Result<()> { self.add_pending_unread_mark_impl(c, at) }
+    fn list_pending_unread_marks(&self) -> Result<Vec<ChatId>> { self.list_pending_unread_marks_impl() }
+    fn delete_pending_unread_mark(&self, c: &ChatId) -> Result<()> { self.delete_pending_unread_mark_impl(c) }
+    fn enqueue_offline_action(&self, c: &ChatId, k: &OfflineActionKind, at: i64) -> Result<i64> { self.enqueue_offline_action_impl(c, k, at) }
+    fn list_offline_actions(&self) -> Result<Vec<OfflineQueueItem>> { self.list_offline_actions_impl() }
+    fn delete_offline_action(&self, id: i64) -> Result<bool> { self.delete_offline_action_impl(id) }
+    fn record_offline_action_attempt(&self, id: i64, e: &str) -> Result<u32> { self.record_offline_action_attempt_impl(id, e) }
+    fn delete_offline_send_for_message(&self, c: &ChatId, m: &MessageId) -> Result<usize> { self.delete_offline_send_for_message_impl(c, m) }
+    fn has_queued_offline_send(&self, c: &ChatId, m: &MessageId) -> Result<bool> { self.has_queued_offline_send_impl(c, m) }
+    fn upsert_community_comment(&self, cm: &CommentItem) -> Result<bool> { self.upsert_community_comment_impl(cm) }
+    fn list_community_comments(&self, c: &ChatId, p: &MessageId) -> Result<Vec<CommentItem>> { self.list_community_comments_impl(c, p) }
+    fn count_community_comments(&self, c: &ChatId) -> Result<Vec<(MessageId, usize)>> { self.count_community_comments_impl(c) }
+    fn delete_community_comments_for_chat(&self, c: &ChatId) -> Result<usize> { self.delete_community_comments_for_chat_impl(c) }
+    fn update_body_at(&self, c: &ChatId, id: &MessageId, b: &str, at: i64) -> Result<bool> { self.update_body_at_impl(c, id, b, at) }
+    fn get_message_edited_at(&self, c: &ChatId, id: &MessageId) -> Result<Option<i64>> { self.get_message_edited_at_impl(c, id) }
+    fn set_reaction_at(&self, c: &ChatId, id: &MessageId, r: &Reaction, ts: i64) -> Result<bool> { self.set_reaction_at_impl(c, id, r, ts) }
+    fn clear_media_path_returning(&self, p: &Path) -> Result<Vec<(ChatId, MessageId)>> { self.clear_media_path_returning_impl(p) }
+    fn list_pending_mutation_targets_for_existing_messages(&self) -> Result<Vec<(ChatId, MessageId)>> { self.list_pending_mutation_targets_for_existing_messages_impl() }
     fn set_chat_locked(&self, chat: &ChatId, locked: bool) -> Result<bool> {
         self.chat(chat, |c| c.locked = locked)
     }
@@ -108,14 +126,8 @@ impl ChatStore for MemStore {
         self.data().labels.insert(label.id.clone(), label.clone());
         Ok(())
     }
-    fn delete_label(&self, label_id: &str) -> Result<()> {
-        let mut data = self.data();
-        data.labels.remove(label_id);
-        for labels in data.chat_labels.values_mut() {
-            labels.retain(|id| id != label_id);
-        }
-        Ok(())
-    }
+    fn delete_label(&self, label_id: &str) -> Result<()> { self.delete_label_impl(label_id) }
+    fn set_message_label(&self, chat: &ChatId, id: &MessageId, label_id: &str, labeled: bool) -> Result<bool> { self.set_message_label_impl(chat, id, label_id, labeled) }
     fn set_chat_label(&self, chat: &ChatId, label_id: &str, labeled: bool) -> Result<()> {
         let mut data = self.data();
         let labels = data.chat_labels.entry(chat.clone()).or_default();
@@ -129,34 +141,17 @@ impl ChatStore for MemStore {
         labels.sort();
         Ok(())
     }
-    fn replace_labels_snapshot(
-        &self,
-        labels: &[ChatLabel],
-        memberships: &[(ChatId, String)],
-    ) -> Result<()> {
-        let mut data = self.data();
-        data.labels.clear();
-        for label in labels {
-            data.labels.insert(label.id.clone(), label.clone());
-        }
-        data.chat_labels.clear();
-        for (chat, label_id) in memberships {
-            let list = data.chat_labels.entry(chat.clone()).or_default();
-            if !list.contains(label_id) {
-                list.push(label_id.clone());
-            }
-        }
-        for list in data.chat_labels.values_mut() {
-            list.sort();
-        }
-        Ok(())
-    }
+    fn replace_labels_snapshot(&self, labels: &[ChatLabel], memberships: &[(ChatId, String)]) -> Result<()> { self.replace_labels_snapshot_impl(labels, memberships) }
     fn list_quick_replies(&self) -> Result<Vec<QuickReply>> { self.quick_reply_list() }
     fn upsert_quick_reply(&self, reply: &QuickReply) -> Result<()> { self.quick_reply_upsert(reply) }
     fn delete_quick_reply(&self, id: &str) -> Result<()> { self.quick_reply_delete(id) }
 
     fn set_unread_count(&self, chat: &ChatId, count: u32) -> Result<bool> {
-        self.chat(chat, |c| c.unread_count = count)
+        let mut data = self.data();
+        if count == 0 {
+            data.marked_unread.remove(chat);
+        }
+        Ok(data.chats.get_mut(chat).map(|c| c.unread_count = count).is_some())
     }
     fn set_chat_ephemeral(&self, chat: &ChatId, secs: u32) -> Result<bool> {
         self.chat(chat, |c| c.ephemeral_expiration = secs)
@@ -201,13 +196,16 @@ impl ChatStore for MemStore {
         before: Option<&MessageCursor>,
         limit: usize,
     ) -> Result<Vec<MessageItem>> {
-        let mut list: Vec<_> = self
-            .data()
+        let data = self.data();
+        let mut list: Vec<_> = data
             .messages
             .values()
             .filter(|m| &m.chat_id == chat && before.is_none_or(|b| m.cursor() < *b))
             .cloned()
             .collect();
+        for msg in &mut list {
+            Self::attach_message_labels_mem(&data, msg);
+        }
         list.sort_by_key(MessageItem::cursor);
         list.drain(..list.len().saturating_sub(limit));
         Ok(list)
@@ -221,11 +219,11 @@ impl ChatStore for MemStore {
         self.list_messages_around_impl(chat, id, limit)
     }
     fn get_message(&self, chat: &ChatId, id: &MessageId) -> Result<Option<MessageItem>> {
-        Ok(self
-            .data()
-            .messages
-            .get(&(chat.clone(), id.clone()))
-            .cloned())
+        let data = self.data();
+        Ok(data.messages.get(&(chat.clone(), id.clone())).cloned().map(|mut msg| {
+            Self::attach_message_labels_mem(&data, &mut msg);
+            msg
+        }))
     }
     fn has_nearby_call_message(
         &self,
@@ -259,6 +257,7 @@ impl ChatStore for MemStore {
         data.raw.remove(&key);
         data.media_sha256.remove(&key);
         data.row_ids.remove(&key);
+        data.message_labels.retain(|(c, m, _)| !(c == chat && m == id));
         Ok(data.messages.remove(&key).is_some())
     }
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
@@ -360,22 +359,7 @@ impl ChatStore for MemStore {
             .count();
         Ok(count as u32)
     }
-    fn fail_all_pending_outgoing(&self) -> Result<usize> {
-        let mut data = self.data();
-        let mut count = 0;
-        for msg in data.messages.values_mut() {
-            if msg.outgoing && msg.receipt == ReceiptState::Pending {
-                msg.receipt = ReceiptState::Failed;
-                count += 1;
-            }
-        }
-        for chat in data.chats.values_mut() {
-            if chat.last_message_outgoing && chat.last_receipt == Some(ReceiptState::Pending) {
-                chat.last_receipt = Some(ReceiptState::Failed);
-            }
-        }
-        Ok(count)
-    }
+    fn fail_all_pending_outgoing(&self) -> Result<usize> { self.fail_all_pending_outgoing_impl() }
     fn save_pending_mutation(&self, mutation: &PendingMutation) -> Result<()> {
         let mut data = self.data();
         let duplicate = data.pending_mutations.iter().any(|m| {
@@ -734,6 +718,8 @@ impl ChatStore for MemStore {
         self.data().settings = settings.clone();
         Ok(())
     }
+    fn get_account_owner(&self) -> Result<Option<AccountOwner>> { Ok(self.data().account_owner.clone()) }
+    fn set_account_owner(&self, owner: &AccountOwner) -> Result<()> { self.data().account_owner = Some(owner.clone()); Ok(()) }
     fn upsert_call_log(&self, record: &CallRecord) -> Result<()> {
         self.data()
             .call_logs

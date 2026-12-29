@@ -37,9 +37,21 @@ use super::outgoing;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Signal {
     Paired,
+    AccountSwitched,
+    AccountSwitchConfirmRequired {
+        pn: Option<String>,
+        lid: Option<String>,
+        prompt: crate::domain::AccountSwitchPrompt,
+    },
+    AppStateResyncFinished {
+        ok: bool,
+    },
     Connected,
     Disconnected,
-    LoggedOut,
+    ServerLoggedOut {
+        reason: String,
+        remove_session: bool,
+    },
     Ended,
     OfflineSyncCompleted,
     Syncing {
@@ -100,6 +112,7 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
                 return if live {
                     announce_committed(core, &batch.messages)
                 } else {
+                    drain_committed(core, &batch.messages);
                     Vec::new()
                 };
             }
@@ -114,14 +127,23 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
                 .filter(|&p| p > 0 && p < 100)
                 .map(|p| (p as f32) / 100.0);
             state(core, ConnectionState::Syncing { progress });
+            let failures_before = core.storage_failures();
             let synced = match history_stream(
                 core,
                 sync.compressed_bytes(),
                 sync.decompressed_size() as u64,
             ) {
                 Ok(synced) => {
-                    let hash = crate::storage::sha256_hex(sync.compressed_bytes());
-                    let _ = core.checked(core.store.mark_staged_history_ingested_by_hash(&hash));
+                    if core.storage_failures() == failures_before {
+                        let hash = crate::storage::sha256_hex(sync.compressed_bytes());
+                        let _ = core.checked(core.store.mark_staged_history_ingested_by_hash(&hash));
+                    } else {
+                        tracing::warn!(
+                            sync_type = sync.sync_type(),
+                            chunk_order = ?sync.chunk_order(),
+                            "left staged history chunk pending after storage failure"
+                        );
+                    }
                     synced
                 }
                 Err(error) => {
@@ -175,6 +197,9 @@ pub fn handle(core: &Core, event: &Event) -> Vec<Signal> {
                 posted.was_posted(),
             );
         }
+        Event::ScheduledMessageRevealed(revealed) => {
+            return scheduled_revealed(core, revealed).into_iter().collect();
+        }
         _ => return handle_app_state_event(core, event),
     }
     Vec::new()
@@ -185,8 +210,10 @@ mod call_events;
 mod calls;
 mod channel_posts;
 mod chats;
+mod committed;
 mod connection;
 mod history;
+mod history_summary;
 mod messages;
 mod mutations;
 mod polls;
@@ -198,8 +225,10 @@ pub use self::call_events::*;
 pub use self::calls::*;
 pub use self::channel_posts::*;
 pub use self::chats::*;
+pub use self::committed::*;
 pub use self::connection::*;
 pub use self::history::*;
+pub use self::history_summary::*;
 pub use self::messages::*;
 pub use self::mutations::*;
 pub use self::polls::*;

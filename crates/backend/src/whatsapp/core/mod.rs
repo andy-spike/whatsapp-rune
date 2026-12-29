@@ -4,7 +4,7 @@ use std::hash::RandomState;
 
 use std::path::PathBuf;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -21,16 +21,162 @@ use super::jid::{self, LidMap};
 use crate::bridge::{BackendEvent, EventSink};
 
 use crate::domain::{
-    AppLockTimeout, AppSettings, ChannelPost, ChannelSummary, ChatFilter, ChatId, ChatLabel,
-    ChatSummary, CommentItem, ContactInfo, Mention, MessageId, MessageItem, PresenceState,
-    PrivacySettings, ReceiptState, StickerEntry, UserId,
+    AccountSwitchPrompt, AppLockTimeout, AppSettings, ChannelPost, ChannelSummary, ChatFilter,
+    ChatId, ChatLabel, ChatSummary, CommentItem, ContactInfo, Mention, MessageId, MessageItem,
+    PresenceState, PrivacySettings, ReceiptState, StickerEntry, UserId,
 };
 
 use crate::media::StickerCatalog;
 
-use crate::storage::{ChatStore, CommentCatalog, StorageError};
+use crate::storage::{AccountOwner, ChatStore, CommentCatalog, StorageError};
 
 const RECENT_JOIN_LIMIT: usize = 3;
+
+const MAX_COMMITTED_LIVE_ENTRIES: usize = 2048;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountOwnerOutcome {
+    Matched,
+    Switched,
+    WipeFailed,
+}
+
+pub struct OfflineFlushGuard<'a>(&'a AtomicBool);
+
+impl Drop for OfflineFlushGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+pub fn mask_owner_label(owner: &AccountOwner) -> String {
+    if let Some(pn) = owner.pn.as_deref().filter(|s| !s.is_empty()) {
+        let user = pn.split('@').next().unwrap_or(pn);
+        let user = user.split(':').next().unwrap_or(user);
+        let digits: String = user.chars().filter(char::is_ascii_digit).collect();
+        if digits.len() >= 4 {
+            return format!("+•••{}", &digits[digits.len() - 4..]);
+        }
+        if !digits.is_empty() {
+            return "+•••".to_owned();
+        }
+        return "linked account".to_owned();
+    }
+    if let Some(lid) = owner.lid.as_deref().filter(|s| !s.is_empty()) {
+        let user = lid.split('@').next().unwrap_or(lid);
+        let user = user.split(':').next().unwrap_or(user);
+        if user.len() >= 4 {
+            return format!("ID •••{}", &user[user.len() - 4..]);
+        }
+        return "ID •••".to_owned();
+    }
+    "unknown account".to_owned()
+}
+
+#[derive(Default)]
+struct CommittedLive {
+    messages: HashSet<MessageKey>,
+    message_order: std::collections::VecDeque<MessageKey>,
+    reactions: HashMap<MessageKey, Vec<(String, String)>>,
+    reaction_order: std::collections::VecDeque<MessageKey>,
+}
+
+impl CommittedLive {
+    fn record_message(&mut self, chat: ChatId, id: MessageId) {
+        let key = (chat, id);
+        if self.messages.insert(key.clone()) {
+            while self.message_order.len() >= MAX_COMMITTED_LIVE_ENTRIES {
+                if let Some(oldest) = self.message_order.pop_front() {
+                    self.messages.remove(&oldest);
+                }
+            }
+            self.message_order.push_back(key);
+        }
+    }
+
+    fn take_message(&mut self, chat: &ChatId, id: &MessageId) -> bool {
+        let key = (chat.clone(), id.clone());
+        if self.messages.remove(&key) {
+            self.message_order.retain(|existing| existing != &key);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn record_reaction(&mut self, chat: ChatId, id: MessageId, reactor: String, emoji: String) {
+        let key = (chat, id);
+        if !self.reactions.contains_key(&key) {
+            while self.reaction_order.len() >= MAX_COMMITTED_LIVE_ENTRIES {
+                if let Some(oldest) = self.reaction_order.pop_front() {
+                    self.reactions.remove(&oldest);
+                }
+            }
+            self.reaction_order.push_back(key.clone());
+        }
+        self.reactions
+            .entry(key)
+            .or_default()
+            .push((reactor, emoji));
+    }
+
+    fn take_reactions(&mut self, chat: &ChatId, id: &MessageId) -> Vec<(String, String)> {
+        let key = (chat.clone(), id.clone());
+        if let Some(entries) = self.reactions.remove(&key) {
+            self.reaction_order.retain(|existing| existing != &key);
+            entries
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn migrate_chat(&mut self, from: &ChatId, into: &ChatId) {
+        if from == into {
+            return;
+        }
+        let mut next_msg_order = std::collections::VecDeque::with_capacity(self.message_order.len());
+        let mut next_messages = HashSet::with_capacity(self.messages.len());
+        for (chat, id) in self.message_order.drain(..) {
+            let key = if &chat == from {
+                (into.clone(), id)
+            } else {
+                (chat, id)
+            };
+            if next_messages.insert(key.clone()) {
+                next_msg_order.push_back(key);
+            }
+        }
+        self.messages = next_messages;
+        self.message_order = next_msg_order;
+
+        let mut next_rxn_order = std::collections::VecDeque::with_capacity(self.reaction_order.len());
+        let mut next_reactions: HashMap<MessageKey, Vec<(String, String)>> =
+            HashMap::with_capacity(self.reactions.len());
+        for key in self.reaction_order.drain(..) {
+            let Some(entries) = self.reactions.remove(&key) else {
+                continue;
+            };
+            let new_key = if &key.0 == from {
+                (into.clone(), key.1)
+            } else {
+                key
+            };
+            if !next_reactions.contains_key(&new_key) {
+                next_rxn_order.push_back(new_key.clone());
+            }
+            next_reactions.entry(new_key).or_default().extend(entries);
+        }
+        self.reactions = next_reactions;
+        self.reaction_order = next_rxn_order;
+    }
+
+    fn clear(&mut self) {
+        self.messages.clear();
+        self.message_order.clear();
+        self.reactions.clear();
+        self.reaction_order.clear();
+    }
+}
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -203,8 +349,8 @@ pub struct Core {
     pub media_dir: PathBuf,
     pub cache_dir: PathBuf,
     sticker_catalog: Mutex<StickerCatalog>,
-    comment_catalog: Mutex<CommentCatalog>,
     storage_failures: std::sync::atomic::AtomicU64,
+    server_clock: Mutex<Option<(i64, std::time::Instant)>>,
     settings: Mutex<AppSettings>,
     settings_load_error: Mutex<Option<String>>,
     privacy: Mutex<PrivacySettings>,
@@ -222,12 +368,14 @@ pub struct Core {
     pub pending_reads: Mutex<HashMap<ChatId, PendingReadBatches>>,
     pub pending_unreads: Mutex<HashSet<ChatId>>,
     ephemeral: Mutex<EphemeralState>,
+    committed_live: Mutex<CommittedLive>,
     linking: Mutex<LinkingPhase>,
     channels: Mutex<Vec<ChannelSummary>>,
     channel_posts: Mutex<HashMap<ChatId, Vec<ChannelPost>>>,
     incoming_calls: Mutex<HashMap<String, IncomingCall>>,
     expiry_wake: tokio::sync::Notify,
     interactive_guard: Mutex<InteractiveGuard>,
+    offline_flush_active: AtomicBool,
 }
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -255,15 +403,14 @@ impl Core {
             }
         };
         let sticker_catalog = StickerCatalog::load(&media_cache_dir);
-        let comment_catalog = CommentCatalog::load(&media_cache_dir);
-        Self {
+        let core = Self {
             store,
             sink,
             media_dir: media_cache_dir.join("wa"),
             cache_dir: media_cache_dir,
             sticker_catalog: Mutex::new(sticker_catalog),
-            comment_catalog: Mutex::new(comment_catalog),
             storage_failures: std::sync::atomic::AtomicU64::new(0),
+            server_clock: Mutex::new(None),
             settings: Mutex::new(settings),
             settings_load_error: Mutex::new(settings_load_error),
             privacy: Mutex::default(),
@@ -281,17 +428,43 @@ impl Core {
             pending_reads: Mutex::default(),
             pending_unreads: Mutex::default(),
             ephemeral: Mutex::default(),
+            committed_live: Mutex::default(),
             linking: Mutex::new(LinkingPhase::default()),
             channels: Mutex::default(),
             channel_posts: Mutex::default(),
             incoming_calls: Mutex::default(),
             expiry_wake: tokio::sync::Notify::new(),
             interactive_guard: Mutex::default(),
-        }
+            offline_flush_active: AtomicBool::new(false),
+        };
+        core.migrate_legacy_comments();
+        core
     }
 
     pub fn take_voip_incoming_call(&self, call_id: &str) -> Option<IncomingCall> {
         lock(&self.incoming_calls).remove(call_id)
+    }
+
+    pub fn record_committed_message(&self, chat: ChatId, id: MessageId) {
+        lock(&self.committed_live).record_message(chat, id);
+    }
+
+    pub fn take_committed_message(&self, chat: &ChatId, id: &MessageId) -> bool {
+        lock(&self.committed_live).take_message(chat, id)
+    }
+
+    pub fn record_committed_reaction(
+        &self,
+        chat: ChatId,
+        id: MessageId,
+        reactor_name: String,
+        emoji: String,
+    ) {
+        lock(&self.committed_live).record_reaction(chat, id, reactor_name, emoji);
+    }
+
+    pub fn take_committed_reactions(&self, chat: &ChatId, id: &MessageId) -> Vec<(String, String)> {
+        lock(&self.committed_live).take_reactions(chat, id)
     }
 
     pub fn emit(&self, event: BackendEvent) {
@@ -301,7 +474,7 @@ impl Core {
     pub fn error(&self, chat: Option<ChatId>, message: impl Into<String>) {
         let message = message.into();
         let message = if super::errors::looks_technical(&message) {
-            tracing::warn!(raw = %message, "sanitized technical error before emitting to UI");
+            tracing::warn!(raw = %crate::diagnostics::redact(&message), "sanitized technical error before emitting to UI");
             super::errors::sanitize_user_error(&message)
         } else {
             message
@@ -309,7 +482,7 @@ impl Core {
         self.emit(BackendEvent::Error { chat, message });
     }
 
-    pub fn wipe(&self) {
+    pub fn wipe(&self) -> bool {
         let wiped = {
             let _guard = lock(&self.writes);
             match self.store.clear_account_data() {
@@ -323,13 +496,16 @@ impl Core {
             }
         };
         if !wiped {
-            return;
+            return false;
         }
         if let Err(error) = std::fs::remove_dir_all(&self.media_dir)
             && error.kind() != std::io::ErrorKind::NotFound
         {
             tracing::warn!(%error, "could not remove cached media");
         }
+        clean_temp_cache_dir(&self.cache_dir);
+        *lock(&self.server_clock) = None;
+        self.store.set_clock_offset_secs(0);
         lock(&self.lids).clear();
         *lock(&self.own) = Own::default();
         *lock(&self.own_username) = None;
@@ -342,8 +518,10 @@ impl Core {
         lock(&self.pending_reads).clear();
         lock(&self.pending_unreads).clear();
         lock(&self.ephemeral).clear();
+        lock(&self.committed_live).clear();
         lock(&self.community_parents).clear();
-        lock(&self.comment_catalog).threads.clear();
+        lock(&self.sticker_catalog).entries.clear();
+        StickerCatalog::wipe(&self.cache_dir);
         CommentCatalog::wipe(&self.cache_dir);
         *lock(&self.privacy) = PrivacySettings::default();
         lock(&self.channels).clear();
@@ -352,17 +530,110 @@ impl Core {
         lock(&self.interactive_guard).clear();
         self.reset_linking();
         let mut settings = self.settings();
-        if settings.app_lock_hash.is_some()
-            || settings.app_lock_failed_attempts != 0
-            || settings.app_lock_lockout_until != 0
-            || settings.app_lock_timeout != AppLockTimeout::default()
-        {
-            settings.app_lock_hash = None;
-            settings.app_lock_timeout = AppLockTimeout::default();
-            settings.app_lock_failed_attempts = 0;
-            settings.app_lock_lockout_until = 0;
+        settings.app_lock_hash = None;
+        settings.app_lock_timeout = AppLockTimeout::default();
+        settings.app_lock_failed_attempts = 0;
+        settings.app_lock_lockout_until = 0;
+        settings.chat_lock_passcode_hash = None;
+        settings.chat_lock_passcode_salt = None;
+        settings.channel_notifications.clear();
+        settings.call_favorite_contacts.clear();
+        settings.keep_chats_archived = true;
+        settings.disable_link_previews = false;
+        if lock(&self.settings_load_error).is_none() {
             self.set_settings(settings);
+        } else {
+            *lock(&self.settings) = settings;
+            self.emit(BackendEvent::SettingsLoaded(self.settings()));
         }
+        true
+    }
+
+    pub fn begin_offline_flush(&self) -> Option<OfflineFlushGuard<'_>> {
+        self.offline_flush_active
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| OfflineFlushGuard(&self.offline_flush_active))
+    }
+
+    pub fn account_owner_mismatch(
+        &self,
+        pn: Option<&Jid>,
+        lid: Option<&Jid>,
+    ) -> Result<Option<AccountSwitchPrompt>, ()> {
+        let pn_str = pn.map(Jid::to_non_ad_string).filter(|s| !s.is_empty());
+        let lid_str = lid.map(Jid::to_non_ad_string).filter(|s| !s.is_empty());
+        if pn_str.is_none() && lid_str.is_none() {
+            return Ok(None);
+        }
+        let existing = self.checked(self.store.get_account_owner()).ok_or(())?;
+        let Some(existing) = existing.filter(|owner| !owner.is_empty()) else {
+            return Ok(None);
+        };
+        if existing.matches(pn_str.as_deref(), lid_str.as_deref()) {
+            return Ok(None);
+        }
+        let incoming = AccountOwner {
+            pn: pn_str,
+            lid: lid_str,
+        };
+        Ok(Some(AccountSwitchPrompt {
+            previous_label: mask_owner_label(&existing),
+            new_label: mask_owner_label(&incoming),
+        }))
+    }
+
+    pub fn ensure_account_owner(&self, pn: Option<&Jid>, lid: Option<&Jid>) -> AccountOwnerOutcome {
+        let pn_str = pn.map(Jid::to_non_ad_string).filter(|s| !s.is_empty());
+        let lid_str = lid.map(Jid::to_non_ad_string).filter(|s| !s.is_empty());
+        if pn_str.is_none() && lid_str.is_none() {
+            return AccountOwnerOutcome::Matched;
+        }
+        let Some(existing) = self.checked(self.store.get_account_owner()) else {
+            return AccountOwnerOutcome::WipeFailed;
+        };
+        if let Some(existing) = existing.as_ref().filter(|owner| !owner.is_empty())
+            && !existing.matches(pn_str.as_deref(), lid_str.as_deref())
+        {
+            tracing::warn!("linked WhatsApp account changed; wiping local account data");
+            let wiped = self.wipe();
+            if !wiped {
+                return AccountOwnerOutcome::WipeFailed;
+            }
+            let owner = AccountOwner {
+                pn: pn_str,
+                lid: lid_str,
+            };
+            let _ = self.checked(self.store.set_account_owner(&owner));
+            self.emit(BackendEvent::LoggedOut);
+            self.emit(BackendEvent::ScheduledMessagesLoaded(Vec::new()));
+            self.emit(BackendEvent::ChatThemesLoaded(Vec::new()));
+            self.set_own(pn, lid);
+            return AccountOwnerOutcome::Switched;
+        }
+        let merged = match existing {
+            Some(mut owner) => {
+                let mut changed = false;
+                if pn_str.is_some() && owner.pn != pn_str {
+                    owner.pn = pn_str;
+                    changed = true;
+                }
+                if lid_str.is_some() && owner.lid != lid_str {
+                    owner.lid = lid_str;
+                    changed = true;
+                }
+                changed.then_some(owner)
+            }
+            None => Some(AccountOwner {
+                pn: pn_str,
+                lid: lid_str,
+            }),
+        };
+        if let Some(owner) = merged {
+            let _ = self.checked(self.store.set_account_owner(&owner));
+        }
+        self.set_own(pn, lid);
+        AccountOwnerOutcome::Matched
     }
 }
 
@@ -391,16 +662,75 @@ mod messages;
 mod paths;
 mod quick_replies;
 
+pub use self::assets::MEDIA_CACHE_MAX_BYTES;
 pub use self::interactive_guard::*;
 pub use self::linking::*;
 pub use self::paths::jid_of;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_wave2;
+
+fn clean_temp_cache_dir(cache_dir: &std::path::Path) {
+    for sub in ["video-posters", "paste"] {
+        if let Err(error) = std::fs::remove_dir_all(cache_dir.join(sub))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "could not remove temporary cache directory");
+        }
+    }
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("tmp-") {
+            continue;
+        }
+        let path = entry.path();
+        let is_dir = entry.file_type().is_ok_and(|ft| ft.is_dir());
+        let result = if is_dir {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(error) = result
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "could not remove temporary cache entry");
+        }
+    }
+}
 
 impl Core {
+    pub fn observe_server_timestamp(&self, ts: i64) {
+        if ts > 1_577_836_800 && ts < 4_102_444_800 {
+            *lock(&self.server_clock) = Some((ts, std::time::Instant::now()));
+            let diff = ts.saturating_sub(now());
+            self.store
+                .set_clock_offset_secs(if diff.abs() > 300 { diff } else { 0 });
+        }
+    }
+
     pub fn effective_now(&self) -> i64 {
-        now()
+        let local = now();
+        if let Some((ts, at)) = *lock(&self.server_clock) {
+            let server_now = ts.saturating_add(at.elapsed().as_secs() as i64);
+            if (local - server_now).abs() > 300 {
+                return server_now;
+            }
+        }
+        local
+    }
+
+    #[allow(dead_code)]
+    pub fn clock_ahead(&self) -> bool {
+        if let Some((ts, at)) = *lock(&self.server_clock) {
+            let server_now = ts.saturating_add(at.elapsed().as_secs() as i64);
+            return now() > server_now.saturating_add(86_400);
+        }
+        false
     }
 
     pub fn wake_expiry(&self) {

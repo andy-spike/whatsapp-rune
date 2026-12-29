@@ -79,7 +79,8 @@ pub async fn find_by_username(
         Ok(lookup) => lookup,
         Err(error) => {
             let raw = error.to_string();
-            tracing::warn!(%raw, "username lookup failed");
+            let redacted = crate::diagnostics::redact(&raw);
+            tracing::warn!(error = %redacted, "username lookup failed");
             let message = friendly_username_error(&raw);
             core.emit(BackendEvent::UsernameLookupFinished {
                 username,

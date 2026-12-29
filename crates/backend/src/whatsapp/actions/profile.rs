@@ -42,7 +42,8 @@ pub async fn contact_info(core: Arc<Core>, client: Option<Arc<Client>>, user: Us
             core.emit(BackendEvent::ContactInfoLoaded(contact));
         }
         Err(error) => {
-            tracing::warn!(error = %error, "could not load contact info");
+            let redacted = crate::diagnostics::redact(&error.to_string());
+            tracing::warn!(error = %redacted, "could not load contact info");
             core.error(
                 None,
                 errors::friendly_action_error(
@@ -72,7 +73,9 @@ pub async fn lookup_picture(
     {
         Ok(outcome) => Some(outcome),
         Err(error) => {
-            tracing::debug!(%error, chat = %chat, "profile picture lookup failed");
+            let redacted = crate::diagnostics::redact(&error.to_string());
+            tracing::debug!(error = %redacted, "profile picture lookup failed");
+            let _ = chat;
             None
         }
     }
@@ -134,7 +137,8 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
             {
                 Ok(resp) => resp,
                 Err(error) => {
-                    tracing::debug!(%error, chat = %chat, "profile picture download failed");
+                    let redacted = crate::diagnostics::redact(&error.to_string());
+                    tracing::debug!(error = %redacted, "profile picture download failed");
                     return false;
                 }
             };
@@ -145,7 +149,6 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
                 tracing::debug!(
                     status = response.status_code,
                     bytes = response.body.len(),
-                    chat = %chat,
                     "ignoring unexpected profile picture response"
                 );
                 return false;
@@ -153,14 +156,16 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
             if let Some(parent) = path.parent()
                 && let Err(error) = tokio::fs::create_dir_all(parent).await
             {
-                tracing::warn!(%error, "could not create avatar cache directory");
+                let redacted = crate::diagnostics::redact(&error.to_string());
+                tracing::warn!(error = %redacted, "could not create avatar cache directory");
                 return false;
             }
             let seq = AVATAR_PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let partial = path.with_extension(format!("{seq}.part"));
             if let Err(error) = tokio::fs::write(&partial, &response.body).await {
                 let _ = tokio::fs::remove_file(&partial).await;
-                tracing::warn!(%error, "could not write avatar cache file");
+                let redacted = crate::diagnostics::redact(&error.to_string());
+                tracing::warn!(error = %redacted, "could not write avatar cache file");
                 return false;
             }
             if let Err(error) = tokio::fs::rename(&partial, &path).await {
@@ -169,7 +174,8 @@ pub async fn fetch_avatar(core: Arc<Core>, client: Arc<Client>, chat: ChatId, fu
                     finish(path);
                     return true;
                 }
-                tracing::warn!(%error, "could not finalize avatar cache file");
+                let redacted = crate::diagnostics::redact(&error.to_string());
+                tracing::warn!(error = %redacted, "could not finalize avatar cache file");
                 return false;
             }
             finish(path);
@@ -335,7 +341,10 @@ pub async fn load_own_profile(core: Arc<Core>, client: Option<Arc<Client>>) {
     {
         match client.mex().get_username().await {
             Ok(found) => core.set_own_username(found.and_then(|username| username.username)),
-            Err(error) => tracing::debug!(%error, "could not load own username"),
+            Err(error) => {
+                let redacted = crate::diagnostics::redact(&error.to_string());
+                tracing::debug!(error = %redacted, "could not load own username");
+            }
         }
     }
     emit_own_profile(&core, client.as_deref());
@@ -361,7 +370,8 @@ pub async fn set_own_push_name(core: Arc<Core>, client: Option<Arc<Client>>, nam
         }),
         Ok(_) => {}
         Err(error) => {
-            tracing::warn!(error = %error, "could not change display name");
+            let redacted = crate::diagnostics::redact(&error.to_string());
+            tracing::warn!(error = %redacted, "could not change display name");
             core.error(
                 None,
                 errors::friendly_action_error(
@@ -409,7 +419,8 @@ pub async fn set_own_text_status(
         .set_text_status(&trimmed, emoji.as_deref(), expiry)
         .await
     {
-        tracing::warn!(error = %error, "could not update text status");
+        let redacted = crate::diagnostics::redact(&error.to_string());
+        tracing::warn!(error = %redacted, "could not update text status");
         core.error(
             None,
             errors::friendly_action_error(
@@ -442,7 +453,8 @@ pub async fn clear_own_text_status(core: Arc<Core>, client: Option<Arc<Client>>)
         return;
     };
     if let Err(error) = client.profile().clear_text_status().await {
-        tracing::warn!(error = %error, "could not clear text status");
+        let redacted = crate::diagnostics::redact(&error.to_string());
+        tracing::warn!(error = %redacted, "could not clear text status");
         core.error(
             None,
             errors::friendly_action_error(
@@ -472,7 +484,8 @@ pub async fn set_own_profile_picture(core: Arc<Core>, client: Option<Arc<Client>
         return;
     };
     if let Err(error) = client.profile().set_profile_picture(bytes.clone()).await {
-        tracing::warn!(error = %error, "could not change profile photo");
+        let redacted = crate::diagnostics::redact(&error.to_string());
+        tracing::warn!(error = %redacted, "could not change profile photo");
         core.error(
             None,
             errors::friendly_action_error(
@@ -500,7 +513,8 @@ pub async fn remove_own_profile_picture(core: Arc<Core>, client: Option<Arc<Clie
         return;
     };
     if let Err(error) = client.profile().remove_profile_picture().await {
-        tracing::warn!(error = %error, "could not remove profile photo");
+        let redacted = crate::diagnostics::redact(&error.to_string());
+        tracing::warn!(error = %redacted, "could not remove profile photo");
         core.error(
             None,
             errors::friendly_action_error(

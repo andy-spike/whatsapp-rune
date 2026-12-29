@@ -9,18 +9,44 @@ pub(super) fn set_chat_favorite(
     chat: &ChatId,
     favorite: bool,
 ) -> Result<bool> {
-    store.update_chat_column("is_favorite", chat, favorite)
+    store.with_tx(|tx| {
+        if favorite {
+            tx.prepare_cached("INSERT OR IGNORE INTO favorite_chats (chat_id) VALUES (?1)")?
+                .execute([&chat.0])?;
+        } else {
+            tx.prepare_cached("DELETE FROM favorite_chats WHERE chat_id = ?1")?
+                .execute([&chat.0])?;
+        }
+        let changed = tx
+            .prepare_cached("UPDATE chats SET is_favorite = ?2 WHERE id = ?1")?
+            .execute(params![&chat.0, favorite])?;
+        Ok(changed > 0)
+    })
 }
 
 pub(super) fn replace_favorite_chats(store: &SqliteChatStore, chats: &[ChatId]) -> Result<()> {
     store.with_tx(|tx| {
+        tx.execute("DELETE FROM favorite_chats", [])?;
         tx.execute("UPDATE chats SET is_favorite = 0", [])?;
-        let mut stmt = tx.prepare_cached("UPDATE chats SET is_favorite = 1 WHERE id = ?1")?;
+        super::deferred_flags::clear_deferred_favorites_in_tx(tx)?;
+        let mut insert_fav =
+            tx.prepare_cached("INSERT OR IGNORE INTO favorite_chats (chat_id) VALUES (?1)")?;
+        let mut update_chat =
+            tx.prepare_cached("UPDATE chats SET is_favorite = 1 WHERE id = ?1")?;
         for chat in chats {
-            stmt.execute([&chat.0])?;
+            insert_fav.execute([&chat.0])?;
+            update_chat.execute([&chat.0])?;
         }
         Ok(())
     })
+}
+
+pub(super) fn list_favorite_chat_ids(store: &SqliteChatStore) -> Result<Vec<ChatId>> {
+    let conn = store.read_conn();
+    let mut stmt =
+        conn.prepare_cached("SELECT chat_id FROM favorite_chats ORDER BY chat_id ASC")?;
+    let rows = stmt.query_map([], |row| Ok(ChatId::new(row.get::<_, String>(0)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub(super) fn set_chat_locked(
@@ -66,6 +92,7 @@ pub(super) fn upsert_label(store: &SqliteChatStore, label: &ChatLabel) -> Result
 
 pub(super) fn delete_label(store: &SqliteChatStore, label_id: &str) -> Result<()> {
     store.with_tx(|tx| {
+        tx.execute("DELETE FROM message_labels WHERE label_id = ?1", [label_id])?;
         tx.execute("DELETE FROM chat_labels WHERE label_id = ?1", [label_id])?;
         tx.execute("DELETE FROM labels WHERE id = ?1", [label_id])?;
         Ok(())
@@ -208,6 +235,10 @@ pub(super) fn replace_labels_snapshot(
                 stmt.execute(params![&chat.0, label_id])?;
             }
         }
+        tx.execute(
+            "DELETE FROM message_labels WHERE label_id NOT IN (SELECT id FROM labels)",
+            [],
+        )?;
         Ok(())
     })
 }
@@ -387,5 +418,135 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM message_labels", [], |row| row.get(0))
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn durable_favorites_and_label_orphan_cleanup_and_merge() {
+        use crate::storage::StoredChatFlags;
+        let store = store();
+        let unfetched = ChatId::new("unfetched@s.whatsapp.net");
+        let ana = ChatId::new("ana@s.whatsapp.net");
+        store.upsert_chat(&chat("ana@s.whatsapp.net", 10)).unwrap();
+
+        store
+            .save_deferred_chat_flags(
+                &unfetched,
+                &StoredChatFlags {
+                    pinned: Some(true),
+                    favorite: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store
+            .replace_favorite_chats(&[unfetched.clone(), ana.clone()])
+            .unwrap();
+        assert_eq!(
+            store.list_favorite_chat_ids().unwrap(),
+            vec![ana.clone(), unfetched.clone()]
+        );
+        assert_eq!(
+            store.take_deferred_chat_flags(&unfetched).unwrap(),
+            Some(StoredChatFlags {
+                pinned: Some(true),
+                ..Default::default()
+            })
+        );
+        assert!(!store.set_chat_favorite(&ChatId::new("ghost@s.whatsapp.net"), true).unwrap());
+        assert!(store
+            .list_favorite_chat_ids()
+            .unwrap()
+            .contains(&ChatId::new("ghost@s.whatsapp.net")));
+        assert!(!store.set_chat_favorite(&ChatId::new("ghost@s.whatsapp.net"), false).unwrap());
+        assert!(!store
+            .list_favorite_chat_ids()
+            .unwrap()
+            .contains(&ChatId::new("ghost@s.whatsapp.net")));
+
+        let lid = ChatId::new("100@lid");
+        let pn = ChatId::new("200@s.whatsapp.net");
+        store.upsert_chat(&chat("100@lid", 5)).unwrap();
+        store.upsert_chat(&chat("200@s.whatsapp.net", 6)).unwrap();
+        store.set_chat_favorite(&lid, true).unwrap();
+        store
+            .save_deferred_chat_flags(
+                &lid,
+                &StoredChatFlags {
+                    archived: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store
+            .save_deferred_chat_flags(
+                &pn,
+                &StoredChatFlags {
+                    pinned: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store.merge_chat_atomic(&lid, &pn).unwrap().unwrap();
+        let favs = store.list_favorite_chat_ids().unwrap();
+        assert!(!favs.contains(&lid));
+        assert!(favs.contains(&pn));
+        assert_eq!(
+            store.take_deferred_chat_flags(&pn).unwrap(),
+            Some(StoredChatFlags {
+                pinned: Some(true),
+                archived: Some(true),
+                ..Default::default()
+            })
+        );
+        assert_eq!(store.take_deferred_chat_flags(&lid).unwrap(), None);
+
+        store
+            .upsert_label(&ChatLabel {
+                id: "keep".into(),
+                name: "Keep".into(),
+                color: 1,
+                order_index: 0,
+            })
+            .unwrap();
+        store
+            .upsert_label(&ChatLabel {
+                id: "drop".into(),
+                name: "Drop".into(),
+                color: 2,
+                order_index: 1,
+            })
+            .unwrap();
+        store
+            .upsert_label(&ChatLabel {
+                id: "snap_drop".into(),
+                name: "SnapDrop".into(),
+                color: 3,
+                order_index: 2,
+            })
+            .unwrap();
+        let mut msg = text("m1", 10, "hi");
+        msg.chat_id = ana.clone();
+        store.upsert_message(&msg).unwrap();
+        for label in ["keep", "drop", "snap_drop"] {
+            store
+                .set_message_label(&ana, &MessageId::new("m1"), label, true)
+                .unwrap();
+        }
+        store.delete_label("drop").unwrap();
+        let after_delete = store.get_message(&ana, &MessageId::new("m1")).unwrap().unwrap();
+        assert_eq!(after_delete.label_ids, vec!["keep".to_owned(), "snap_drop".to_owned()]);
+        store
+            .replace_labels_snapshot(
+                &[ChatLabel {
+                    id: "keep".into(),
+                    name: "Keep".into(),
+                    color: 1,
+                    order_index: 0,
+                }],
+                &[],
+            )
+            .unwrap();
+        let after_snapshot = store.get_message(&ana, &MessageId::new("m1")).unwrap().unwrap();
+        assert_eq!(after_snapshot.label_ids, vec!["keep".to_owned()]);
     }
 }

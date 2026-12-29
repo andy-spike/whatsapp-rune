@@ -177,6 +177,7 @@ pub enum MessageKind {
     },
     System(String),
     Unavailable,
+    Unsupported,
     Call {
         #[serde(default)]
         call_id: Option<String>,
@@ -211,6 +212,7 @@ pub struct CommentItem {
 pub const VIEW_ONCE_RECEIVED_TEXT: &str = "View once message. Open it on your phone.";
 pub const VIEW_ONCE_SENT_TEXT: &str = "You sent a view once message";
 pub const UNAVAILABLE_TEXT: &str = "Waiting for this message. This may take a while.";
+pub const UNSUPPORTED_TEXT: &str = "This message isn't supported here. Open it on your phone.";
 
 impl MessageKind {
     pub fn media(&self) -> Option<&MediaMeta> {
@@ -230,6 +232,7 @@ impl MessageKind {
             | Self::GroupInvite { .. }
             | Self::System(_)
             | Self::Unavailable
+            | Self::Unsupported
             | Self::Call { .. }
             | Self::Order(_) => None,
         }
@@ -254,6 +257,7 @@ impl MessageKind {
             | Self::GroupInvite { .. }
             | Self::System(_)
             | Self::Unavailable
+            | Self::Unsupported
             | Self::Call { .. }
             | Self::Order(_) => None,
         }
@@ -521,6 +525,7 @@ impl MessageKind {
             | Self::Sticker { .. }
             | Self::System(_)
             | Self::Unavailable
+            | Self::Unsupported
             | Self::Call { .. } => None,
         }
     }
@@ -602,6 +607,7 @@ impl MessageKind {
                 text.unwrap_or_else(|| "Order".to_owned())
             }
             Self::Unavailable => UNAVAILABLE_TEXT.into(),
+            Self::Unsupported => UNSUPPORTED_TEXT.into(),
             Self::Call {
                 is_video,
                 is_group,

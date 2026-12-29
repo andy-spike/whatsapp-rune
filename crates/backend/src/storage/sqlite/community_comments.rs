@@ -1,0 +1,146 @@
+use rusqlite::params;
+
+use super::SqliteChatStore;
+use crate::domain::{ChatId, CommentItem, MessageId, UserId};
+use crate::storage::Result;
+
+pub(super) fn upsert_community_comment(
+    store: &SqliteChatStore,
+    comment: &CommentItem,
+) -> Result<bool> {
+    let changed = store
+        .conn()
+        .prepare_cached(
+            "INSERT INTO community_comments
+                 (chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (chat_id, parent_message_id, id) DO UPDATE SET
+                 sender_id = excluded.sender_id,
+                 sender_name = excluded.sender_name,
+                 outgoing = excluded.outgoing,
+                 timestamp = excluded.timestamp,
+                 text = excluded.text
+             WHERE excluded.sender_id != community_comments.sender_id
+                OR excluded.sender_name != community_comments.sender_name
+                OR excluded.outgoing != community_comments.outgoing
+                OR excluded.timestamp != community_comments.timestamp
+                OR excluded.text != community_comments.text",
+        )?
+        .execute(params![
+            &comment.chat_id.0,
+            &comment.parent_message_id.0,
+            &comment.id.0,
+            &comment.sender_id.0,
+            &comment.sender_name,
+            comment.outgoing,
+            comment.timestamp,
+            &comment.text,
+        ])?;
+    Ok(changed > 0)
+}
+
+pub(super) fn list_community_comments(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    parent_message_id: &MessageId,
+) -> Result<Vec<CommentItem>> {
+    let conn = store.read_conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text
+         FROM community_comments
+         WHERE chat_id = ?1 AND parent_message_id = ?2
+         ORDER BY timestamp ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([&chat.0, &parent_message_id.0], |row| {
+        Ok(CommentItem {
+            chat_id: ChatId::new(row.get::<_, String>(0)?),
+            parent_message_id: MessageId::new(row.get::<_, String>(1)?),
+            id: MessageId::new(row.get::<_, String>(2)?),
+            sender_id: UserId::new(row.get::<_, String>(3)?),
+            sender_name: row.get(4)?,
+            outgoing: row.get(5)?,
+            timestamp: row.get(6)?,
+            text: row.get(7)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn count_community_comments(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+) -> Result<Vec<(MessageId, usize)>> {
+    let conn = store.read_conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT parent_message_id, COUNT(*)
+         FROM community_comments
+         WHERE chat_id = ?1
+         GROUP BY parent_message_id
+         ORDER BY parent_message_id ASC",
+    )?;
+    let rows = stmt.query_map([&chat.0], |row| {
+        let count: i64 = row.get(1)?;
+        Ok((MessageId::new(row.get::<_, String>(0)?), count.max(0) as usize))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn delete_community_comments_for_chat(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+) -> Result<usize> {
+    let changed = store
+        .conn()
+        .prepare_cached("DELETE FROM community_comments WHERE chat_id = ?1")?
+        .execute([&chat.0])?;
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::domain::*;
+    use crate::storage::sqlite::test_support::*;
+
+    fn comment(chat: &str, parent: &str, id: &str, ts: i64, text: &str) -> CommentItem {
+        CommentItem {
+            id: MessageId::new(id),
+            chat_id: ChatId::new(chat),
+            parent_message_id: MessageId::new(parent),
+            sender_id: UserId::new("u1"),
+            sender_name: "Ana".into(),
+            outgoing: false,
+            timestamp: ts,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn community_comments_upsert_list_count_and_delete() {
+        let store = store();
+        let chat_id = ChatId::new("comm@g.us");
+        let p1 = MessageId::new("p1");
+        let p2 = MessageId::new("p2");
+        let c1 = comment("comm@g.us", "p1", "c1", 200, "second");
+        let c2 = comment("comm@g.us", "p1", "c2", 100, "first");
+        let c3 = comment("comm@g.us", "p2", "c3", 150, "other thread");
+
+        assert!(store.upsert_community_comment(&c1).unwrap());
+        assert!(!store.upsert_community_comment(&c1).unwrap());
+        assert!(store.upsert_community_comment(&c2).unwrap());
+        assert!(store.upsert_community_comment(&c3).unwrap());
+
+        let mut edited = c1.clone();
+        edited.text = "updated".into();
+        assert!(store.upsert_community_comment(&edited).unwrap());
+
+        let listed = store.list_community_comments(&chat_id, &p1).unwrap();
+        assert_eq!(listed, vec![c2, edited]);
+        assert_eq!(
+            store.count_community_comments(&chat_id).unwrap(),
+            vec![(p1.clone(), 2), (p2, 1)]
+        );
+        assert_eq!(store.delete_community_comments_for_chat(&chat_id).unwrap(), 3);
+        assert!(store.list_community_comments(&chat_id, &p1).unwrap().is_empty());
+        assert!(store.count_community_comments(&chat_id).unwrap().is_empty());
+    }
+}

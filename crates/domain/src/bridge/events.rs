@@ -1,10 +1,9 @@
 use crate::domain::{
-    AccountNotices, ActiveCallState, AppSettings, AuthPrompt, BusinessProfile, CallCamera,
-    CallLinkPreviewInfo, CallRecord, ChannelAdminInfo, ChannelFollower, ChannelInvitePreview,
-    ChannelPost,
-    ChannelSummary, ChatFilter, ChatId, ChatLabel, ChatSummary, ChatThemeEntry, CommentItem,
-    CommunitySubgroup, CommunitySummary, ConnectionState, ContactInfo, DraftEntry, ExportOutcome,
-    GroupInfo,
+    AccountNotices, AccountSwitchPrompt, ActiveCallState, AppSettings, AuthPrompt,
+    BusinessProfile, CallCamera, CallLinkPreviewInfo, CallRecord, ChannelAdminInfo,
+    ChannelFollower, ChannelInvitePreview, ChannelPost, ChannelSummary, ChatFilter, ChatId,
+    ChatLabel, ChatSummary, ChatThemeEntry, CommentItem, CommunitySubgroup, CommunitySummary,
+    ConnectionState, ContactInfo, DatabaseHealth, DraftEntry, ExportOutcome, GroupInfo,
     GroupInvitePreview, GroupJoinRequest, GroupParticipant, IncomingCallAlert, MediaMeta,
     MessageCursor, MessageId, MessageItem, MessageReceiptEntry, NotificationPayload, OrderDetails,
     OwnProfile, PresenceState, PrivacySettings, QuickReply, ReceiptState,
@@ -48,6 +47,7 @@ pub enum BackendEvent {
     RemoteHistoryFetched {
         chat: ChatId,
         added: usize,
+        exhausted: bool,
     },
     MessageInfoLoaded {
         chat: ChatId,
@@ -208,6 +208,12 @@ pub enum BackendEvent {
     },
     PrivacySettingsLoaded(PrivacySettings),
     AccountNoticesLoaded(AccountNotices),
+    DatabaseHealthLoaded(DatabaseHealth),
+    AccountSwitchConfirmRequired(AccountSwitchPrompt),
+    ReachoutTimelockUpdated {
+        active: bool,
+        detail: Option<String>,
+    },
     ChannelsLoaded(Vec<ChannelSummary>),
     ChannelPostsLoaded {
         channel: ChatId,

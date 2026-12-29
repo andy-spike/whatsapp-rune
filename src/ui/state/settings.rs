@@ -95,6 +95,28 @@ impl SettingsDrawerPhase {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DatabaseRecoveryPhase {
+    #[default]
+    Idle,
+    CheckingIntegrity,
+    BackingUp,
+}
+
+impl DatabaseRecoveryPhase {
+    pub fn is_busy(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+}
+
+#[derive(Default)]
+pub struct DatabaseRecoveryUiState {
+    pub health: Option<DatabaseHealth>,
+    pub load: LoadState,
+    pub phase: DatabaseRecoveryPhase,
+    pub confirm_reset_session: ConfirmPhase,
+}
+
 #[allow(clippy::large_enum_variant)]
 pub enum SettingsEvent {
     Open,
@@ -109,6 +131,12 @@ pub enum SettingsEvent {
         scope: PrivacyScope,
     },
     SetDefaultDisappearingSecs(u32),
+    DatabaseHealthLoaded(DatabaseHealth),
+    CheckDatabaseIntegrity,
+    CreateDatabaseBackup,
+    RequestResetSession,
+    CancelResetSession,
+    ConfirmResetSession,
     RequestLogout,
     CancelLogout,
     RequestDeleteChat(ChatId),
@@ -129,6 +157,7 @@ pub struct SettingsUiState {
     pub privacy: PrivacySettings,
     pub privacy_load: LoadState,
     pub privacy_exceptions_dialog: DialogSlot<PrivacyExceptionsDialogState>,
+    pub db_recovery: DatabaseRecoveryUiState,
     pub confirm_logout: ConfirmPhase,
     pub confirm_delete_chat: DialogSlot<ChatId>,
     pub confirm_clear_chat: DialogSlot<ChatId>,
@@ -146,6 +175,7 @@ impl Default for SettingsUiState {
             privacy: PrivacySettings::default(),
             privacy_load: LoadState::Idle,
             privacy_exceptions_dialog: DialogSlot::default(),
+            db_recovery: DatabaseRecoveryUiState::default(),
             confirm_logout: ConfirmPhase::default(),
             confirm_delete_chat: DialogSlot::default(),
             confirm_clear_chat: DialogSlot::default(),
@@ -177,16 +207,23 @@ impl SettingsUiState {
         match event {
             SettingsEvent::Open => {
                 self.drawer = SettingsDrawerPhase::Open { synced: false };
-                Effect::changed(true)
+                let mut effect = Effect::changed(true)
                     .command(UiCommand::LoadCallCameras)
-                    .command(UiCommand::LoadStorageOverview)
+                    .command(UiCommand::LoadStorageOverview);
+                if self.settings_tab == SettingsTab::Media {
+                    self.db_recovery.load = LoadState::Loading;
+                    effect = effect.command(UiCommand::LoadDatabaseHealth);
+                }
+                effect
             }
             SettingsEvent::Close => {
                 let changed = self.drawer.is_open()
                     || self.confirm_logout.is_open()
+                    || self.db_recovery.confirm_reset_session.is_open()
                     || self.privacy_load.is_loading();
                 self.drawer = SettingsDrawerPhase::Closed;
                 self.confirm_logout = ConfirmPhase::Closed;
+                self.db_recovery.confirm_reset_session = ConfirmPhase::Closed;
                 self.privacy_load = LoadState::Idle;
                 self.privacy_exceptions_dialog.close();
                 Effect::changed(changed)
@@ -210,9 +247,11 @@ impl SettingsUiState {
                     return effect;
                 }
                 if tab == SettingsTab::Media {
+                    self.db_recovery.load = LoadState::Loading;
                     return Effect::changed(changed)
                         .command(UiCommand::LoadCallCameras)
-                        .command(UiCommand::LoadStorageOverview);
+                        .command(UiCommand::LoadStorageOverview)
+                        .command(UiCommand::LoadDatabaseHealth);
                 }
                 Effect::changed(changed)
             }
@@ -246,6 +285,42 @@ impl SettingsUiState {
             SettingsEvent::SetDefaultDisappearingSecs(secs) => {
                 self.privacy.default_disappearing_secs = secs;
                 Effect::changed(true).command(UiCommand::SetDefaultDisappearingTimer { secs })
+            }
+            SettingsEvent::DatabaseHealthLoaded(health) => {
+                let changed = self.db_recovery.health.as_ref() != Some(&health)
+                    || self.db_recovery.phase != DatabaseRecoveryPhase::Idle
+                    || self.db_recovery.load != LoadState::Loaded;
+                self.db_recovery.health = Some(health);
+                self.db_recovery.phase = DatabaseRecoveryPhase::Idle;
+                self.db_recovery.load = LoadState::Loaded;
+                Effect::changed(changed)
+            }
+            SettingsEvent::CheckDatabaseIntegrity => {
+                if self.db_recovery.phase.is_busy() {
+                    return Effect::none();
+                }
+                self.db_recovery.phase = DatabaseRecoveryPhase::CheckingIntegrity;
+                Effect::changed(true).command(UiCommand::CheckDatabaseIntegrity)
+            }
+            SettingsEvent::CreateDatabaseBackup => {
+                if self.db_recovery.phase.is_busy() {
+                    return Effect::none();
+                }
+                self.db_recovery.phase = DatabaseRecoveryPhase::BackingUp;
+                Effect::changed(true).command(UiCommand::CreateDatabaseBackup)
+            }
+            SettingsEvent::RequestResetSession => self
+                .db_recovery
+                .confirm_reset_session
+                .step(ConfirmEvent::Request),
+            SettingsEvent::CancelResetSession => self
+                .db_recovery
+                .confirm_reset_session
+                .step(ConfirmEvent::Cancel),
+            SettingsEvent::ConfirmResetSession => {
+                let changed = self.db_recovery.confirm_reset_session.is_open();
+                self.db_recovery.confirm_reset_session = ConfirmPhase::Closed;
+                Effect::changed(changed).command(UiCommand::ResetWhatsAppSession)
             }
             SettingsEvent::RequestLogout => self.confirm_logout.step(ConfirmEvent::Request),
             SettingsEvent::CancelLogout => self.confirm_logout.step(ConfirmEvent::Cancel),

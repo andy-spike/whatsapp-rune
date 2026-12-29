@@ -30,8 +30,8 @@ use crate::storage::SqliteChatStore;
 use crate::ui::chat::{TIMELINE_KEY, message_key};
 use crate::ui::composer::COMPOSER_INPUT_KEY;
 use crate::ui::state::{
-    ActiveChatEvent, AudioEvent, DEFAULT_MESSAGE_PAGE_SIZE, InfoDrawerEvent, SettingsEvent,
-    TypingEvent, TypingPhase, WindowEvent,
+    ActiveChatEvent, AudioEvent, ConfirmPhase, DEFAULT_MESSAGE_PAGE_SIZE, InfoDrawerEvent,
+    SettingsEvent, TypingEvent, TypingPhase, WindowEvent,
 };
 use crate::ui::{AppUiState, VoiceRecordingAction};
 use crate::whatsapp::{self, WorkerConfig};
@@ -68,8 +68,13 @@ pub fn start(handle: AppHandle<AppUiState>) {
     let wake_handle = handle.clone();
     let wake: rune::Waker = Arc::new(move || wake_handle.wake());
 
-    let (app_bridge, media_cache_dir, startup_error, video_display) =
-        worker::init_worker_and_cache(&wake);
+    let worker::StartupInitResult {
+        bridge: app_bridge,
+        media_cache_dir,
+        startup_error,
+        available_backup,
+        video_display,
+    } = worker::init_worker_and_cache(&wake);
     let (notifier, notify_rx) = DesktopNotifier::register(Some(wake.clone()));
     let (tray, tray_rx) = match desktop::spawn_tray(0, false, false, Some(wake.clone())) {
         Some((tray, rx)) => (Some(tray), Some(rx)),
@@ -140,31 +145,116 @@ pub fn start(handle: AppHandle<AppUiState>) {
             camera::stop_shared_photo_camera(&stop_camera);
         }));
         if let Some(app_bridge) = app_bridge {
-            s.runtime.bridge = Some(app_bridge);
-            s.dispatch(UiCommand::Connect);
-            s.dispatch(UiCommand::LoadStickers);
-            s.dispatch(UiCommand::LoadOwnProfile);
-            s.dispatch(UiCommand::SetOnline(s.runtime.window.is_focused()));
-            if s.chat_list.filter != ChatFilter::All {
-                s.dispatch(UiCommand::LoadChats {
-                    filter: s.chat_list.filter.clone(),
-                });
-            }
-            if let Some(chat) = s.chat.active_chat.id_cloned() {
-                s.dispatch(UiCommand::OpenChat { chat: chat.clone() });
-                s.dispatch(UiCommand::LoadMessages {
-                    chat,
-                    before: None,
-                    limit: DEFAULT_MESSAGE_PAGE_SIZE,
-                });
-            }
-        }
-        if let Some(message) = startup_error {
-            s.push_toast(message, true);
+            s.app_lock.startup_backup = None;
+            s.app_lock.confirm_restore_backup = ConfirmPhase::Closed;
+            install_bridge_and_bootstrap(s, app_bridge);
+        } else if let Some(message) = startup_error {
+            s.app_lock.startup_backup = available_backup;
+            s.app_lock.confirm_restore_backup = ConfirmPhase::Closed;
+            let _ =
+                s.app_lock_step(crate::ui::state::AppLockEvent::SettingsLoadFailed { message });
         }
     });
     if start_hidden {
         hide_handle.hide();
+    }
+}
+
+fn install_bridge_and_bootstrap(s: &mut AppUiState, app_bridge: AppBridge) {
+    s.runtime.bridge = Some(app_bridge);
+    s.dispatch(UiCommand::Connect);
+    s.dispatch(UiCommand::LoadStickers);
+    s.dispatch(UiCommand::LoadOwnProfile);
+    s.dispatch(UiCommand::SetOnline(s.runtime.window.is_focused()));
+    if s.chat_list.filter != ChatFilter::All {
+        s.dispatch(UiCommand::LoadChats {
+            filter: s.chat_list.filter.clone(),
+        });
+    }
+    if let Some(chat) = s.chat.active_chat.id_cloned() {
+        s.dispatch(UiCommand::OpenChat { chat: chat.clone() });
+        s.dispatch(UiCommand::LoadMessages {
+            chat,
+            before: None,
+            limit: DEFAULT_MESSAGE_PAGE_SIZE,
+        });
+    }
+}
+
+pub fn retry_startup(s: &mut AppUiState) {
+    if s.runtime.bridge.is_some() {
+        return;
+    }
+    let Some(wake) = s.runtime.waker.clone() else {
+        return;
+    };
+    let worker::StartupInitResult {
+        bridge: app_bridge,
+        media_cache_dir,
+        startup_error,
+        available_backup,
+        video_display,
+    } = worker::init_worker_and_cache(&wake);
+    if let Some(app_bridge) = app_bridge {
+        s.media.media_cache_dir = Some(media_cache_dir.clone());
+        with_runtime(|rt| {
+            if rt.media_cache_dir != media_cache_dir {
+                rt.media_cache_dir = media_cache_dir.clone();
+                rt.recorder = VoiceRecorder::new(media_cache_dir);
+            }
+            rt.video_display = video_display;
+        });
+        s.app_lock.startup_backup = None;
+        s.app_lock.confirm_restore_backup = ConfirmPhase::Closed;
+        install_bridge_and_bootstrap(s, app_bridge);
+        s.app_lock.settings_error = None;
+    } else if let Some(message) = startup_error {
+        s.app_lock.startup_backup = available_backup;
+        s.app_lock.confirm_restore_backup = ConfirmPhase::Closed;
+        let _ = s.app_lock_step(crate::ui::state::AppLockEvent::SettingsLoadFailed { message });
+    }
+}
+
+pub fn restore_latest_backup(s: &mut AppUiState) {
+    if s.runtime.bridge.is_some() {
+        return;
+    }
+    let paths = match AppPaths::resolve() {
+        Ok(paths) => paths,
+        Err(error) => {
+            s.app_lock.confirm_restore_backup = ConfirmPhase::Closed;
+            s.app_lock.settings_error = Some(format!("Couldn't restore the backup ({error})."));
+            return;
+        }
+    };
+    let backup = s
+        .app_lock
+        .startup_backup
+        .clone()
+        .or_else(|| crate::storage::backup::latest_valid_backup(&paths.app_db));
+    let Some(backup) = backup else {
+        s.app_lock.confirm_restore_backup = ConfirmPhase::Closed;
+        s.app_lock.startup_backup = None;
+        s.app_lock.settings_error = Some("No verified backup is available to restore.".to_owned());
+        return;
+    };
+    match crate::storage::backup::restore_backup(
+        &paths.app_db,
+        &backup.path,
+        crate::ui::format::now_ts(),
+    ) {
+        Ok(()) => {
+            s.app_lock.confirm_restore_backup = ConfirmPhase::Closed;
+            s.app_lock.startup_backup = None;
+            retry_startup(s);
+            if s.runtime.bridge.is_some() {
+                s.push_toast("Database restored from backup", false);
+            }
+        }
+        Err(error) => {
+            s.app_lock.confirm_restore_backup = ConfirmPhase::Closed;
+            s.app_lock.settings_error = Some(format!("Couldn't restore the backup ({error})."));
+        }
     }
 }
 
@@ -229,6 +319,8 @@ fn apply_view_requests(s: &mut AppUiState, tx: &mut Tx) {
             && s.contacts.security_code.is_none()
             && s.contacts.confirm_block_user.is_none()
             && s.dialogs.report_dialog.is_none()
+            && s.dialogs.account_switch.is_none()
+            && !s.settings_ui.db_recovery.confirm_reset_session.is_open()
             && s.settings_ui.confirm_delete_chat.is_closed()
             && s.settings_ui.confirm_clear_chat.is_closed()
             && !s.calls.confirm_clear.is_open()

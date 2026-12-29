@@ -1,4 +1,6 @@
 use super::*;
+use crate::ui::format::{format_file_size, format_scheduled_time};
+use crate::ui::state::DatabaseRecoveryPhase;
 
 pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
     let autodl = s.settings.auto_download_images;
@@ -300,6 +302,7 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
         "Calls",
         vec![camera_row],
     );
+    let recovery = db_recovery_group(s, t);
     col()
         .key("settings-media")
         .w_full()
@@ -307,4 +310,210 @@ pub(super) fn media(s: &AppUiState, t: &WhatsAppTheme) -> El {
         .child(calls)
         .child(downloads)
         .child(storage)
+        .child(recovery)
+}
+
+fn db_recovery_group(s: &AppUiState, t: &WhatsAppTheme) -> El {
+    let db = &s.settings_ui.db_recovery;
+    let phase = db.phase;
+    let busy = phase.is_busy();
+    let (integrity_note, integrity_color) = if phase == DatabaseRecoveryPhase::CheckingIntegrity {
+        ("Checking local message database…".to_owned(), t.text_secondary)
+    } else if let Some(health) = &db.health {
+        if !health.integrity_ok {
+            let detail = match &health.detail {
+                Some(extra) if !extra.is_empty() => format!("Issues detected: {extra}"),
+                _ => "Issues detected".to_owned(),
+            };
+            (detail, t.danger)
+        } else if let Some(checked_at) = health.last_checked_at {
+            (
+                format!("Verified OK · {}", format_scheduled_time(checked_at)),
+                t.text_secondary,
+            )
+        } else {
+            (
+                "Check the local message database for corruption".to_owned(),
+                t.text_secondary,
+            )
+        }
+    } else if db.load.is_loading() {
+        ("Checking status…".to_owned(), t.text_secondary)
+    } else {
+        (
+            "Check the local message database for corruption".to_owned(),
+            t.text_secondary,
+        )
+    };
+    let backup_note = if phase == DatabaseRecoveryPhase::BackingUp {
+        "Creating verified backup…".to_owned()
+    } else if let Some(health) = &db.health
+        && let Some(latest) = health.backups.first()
+    {
+        let count = health.backups.len();
+        let count_label = if count == 1 {
+            "1 backup".to_owned()
+        } else {
+            format!("{count} backups")
+        };
+        let size_label = format_file_size(latest.size_bytes);
+        if latest.created_at > 0 {
+            format!(
+                "{count_label} · Latest: {} ({}, {size_label})",
+                latest.file_name,
+                format_scheduled_time(latest.created_at),
+            )
+        } else {
+            format!("{count_label} · Latest: {} ({size_label})", latest.file_name)
+        }
+    } else {
+        "Automatic daily backups enabled".to_owned()
+    };
+    let integrity_row = row()
+        .key("set-db-integrity")
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .a11y_hidden()
+                .child(text("Database integrity").font(BODY).color(t.text))
+                .child(
+                    text(integrity_note)
+                        .key("set-db-integrity-status")
+                        .font(NOTE)
+                        .color(integrity_color)
+                        .wrap()
+                        .w_full(),
+                ),
+        )
+        .child(
+            el().key("set-db-integrity-check").child(
+                Button::new(if phase == DatabaseRecoveryPhase::CheckingIntegrity {
+                    "Checking…"
+                } else {
+                    "Check integrity"
+                })
+                .variant(ButtonVariant::Outline)
+                .disabled(busy)
+                .on_press(|s: &mut AppUiState| {
+                    let _ = s.settings_step(SettingsEvent::CheckDatabaseIntegrity);
+                })
+                .build(&t.kit),
+            ),
+        );
+    let backups_row = row()
+        .key("set-db-backups")
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .a11y_hidden()
+                .child(text("Backups").font(BODY).color(t.text))
+                .child(
+                    text(backup_note)
+                        .key("set-db-backups-status")
+                        .font(NOTE)
+                        .color(t.text_secondary)
+                        .wrap()
+                        .w_full(),
+                ),
+        )
+        .child(
+            el().key("set-db-backup-now").child(
+                Button::new(if phase == DatabaseRecoveryPhase::BackingUp {
+                    "Backing up…"
+                } else {
+                    "Back up now"
+                })
+                .variant(ButtonVariant::Outline)
+                .disabled(busy)
+                .on_press(|s: &mut AppUiState| {
+                    let _ = s.settings_step(SettingsEvent::CreateDatabaseBackup);
+                })
+                .build(&t.kit),
+            ),
+        );
+    let reset_row = row()
+        .key("set-db-reset-session")
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(label_copy(
+            t,
+            "Reset WhatsApp session",
+            Some("Re-link this device if syncing gets stuck. Your local chats stay on this computer."),
+        ))
+        .child(
+            el().key("set-db-reset-session-open").child(
+                Button::new("Reset session…")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(|s: &mut AppUiState| {
+                        let _ = s.settings_step(SettingsEvent::RequestResetSession);
+                    })
+                    .build(&t.kit),
+            ),
+        );
+    group(
+        t,
+        "settings-db-recovery",
+        "Database & Recovery",
+        vec![integrity_row, backups_row, reset_row],
+    )
+}
+
+pub(super) fn reset_session_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
+    if !s.settings_ui.db_recovery.confirm_reset_session.is_open() {
+        return;
+    }
+    let body = text(
+        "This unlinks the current WhatsApp session so you can re-link this device. \
+         Your local chats and media stay on this computer.",
+    )
+    .font(BODY)
+    .color(t.text_secondary)
+    .wrap()
+    .w_full();
+    let footer = row()
+        .w_full()
+        .gap(8.0)
+        .child(el().grow(1.0))
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut AppUiState| {
+                    let _ = s.settings_step(SettingsEvent::CancelResetSession);
+                })
+                .build(&t.kit)
+                .key("settings-reset-session-cancel"),
+        )
+        .child(
+            Button::new("Reset session")
+                .variant(ButtonVariant::Danger)
+                .on_press(|s: &mut AppUiState| {
+                    let _ = s.settings_step(SettingsEvent::ConfirmResetSession);
+                })
+                .build(&t.kit)
+                .key("settings-reset-session-confirm"),
+        );
+    Dialog::new("settings-reset-session-dialog", "Reset WhatsApp session?")
+        .open(true)
+        .width(420.0)
+        .fit()
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(|s: &mut AppUiState| {
+            let _ = s.settings_step(SettingsEvent::CancelResetSession);
+        })
+        .build(&t.kit, layer);
 }

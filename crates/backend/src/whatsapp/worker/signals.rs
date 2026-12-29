@@ -1,4 +1,13 @@
 use super::*;
+use whatsapp_rust::{AppStateResyncMode, WAPatchName};
+
+const ALL_COLLECTIONS: [WAPatchName; 5] = [
+    WAPatchName::CriticalBlock,
+    WAPatchName::CriticalUnblockLow,
+    WAPatchName::Regular,
+    WAPatchName::RegularHigh,
+    WAPatchName::RegularLow,
+];
 
 impl Worker {
     pub(super) async fn signal(&mut self, signal: Signal) {
@@ -12,6 +21,10 @@ impl Worker {
                 self.tasks
                     .spawn(actions::set_online(client.clone(), self.online));
                 self.tasks.spawn(actions::flush_pending_reads(
+                    self.core.clone(),
+                    client.clone(),
+                ));
+                self.tasks.spawn(actions::flush_offline_queue(
                     self.core.clone(),
                     client.clone(),
                 ));
@@ -32,27 +45,62 @@ impl Worker {
                     self.core.clone(),
                     Some(client.clone()),
                 ));
+                let (next_sync, sync_effects) =
+                    step_app_state_sync(self.app_state_sync, AppStateSyncEvent::Connected);
+                self.app_state_sync = next_sync;
+                for effect in sync_effects {
+                    if matches!(effect, AppStateSyncEffect::StartResync) {
+                        let client = client.clone();
+                        let signals = self.signals.clone();
+                        let generation = self.generation;
+                        self.tasks.spawn(async move {
+                            let ok = match client
+                                .resync_app_state(ALL_COLLECTIONS, AppStateResyncMode::Snapshot)
+                                .await
+                            {
+                                Ok(report) if report.all_synced() => true,
+                                Ok(report) => {
+                                    let unsynced: Vec<&str> =
+                                        report.unsynced().map(|name| name.as_str()).collect();
+                                    tracing::warn!(
+                                        ?unsynced,
+                                        "app state resync finished with stale collections"
+                                    );
+                                    false
+                                }
+                                Err(error) => {
+                                    tracing::warn!(
+                                        %error,
+                                        "could not resync app state after reconnect"
+                                    );
+                                    false
+                                }
+                            };
+                            let _ =
+                                signals.send((generation, Signal::AppStateResyncFinished { ok }));
+                        });
+                    }
+                }
                 let replay = match &mut self.session {
                     Some(session) => {
                         let (phase, replay) = step_session_replay(
                             session.replay,
                             SessionReplayEvent::SocketConnected,
+                            std::time::Instant::now(),
                         );
                         session.replay = phase;
                         replay
                     }
                     None => false,
                 };
-                if replay
-                    && let Some(started_at) =
-                        self.session.as_ref().map(|session| session.started_at)
-                {
+                if replay {
                     let core = self.core.clone();
                     let client = client.clone();
+                    let created_before = core::now().saturating_sub(30);
                     self.tasks.spawn(async move {
                         let staged = tokio::task::spawn_blocking(move || {
                             core.store
-                                .list_pending_staged_history_notifications(started_at)
+                                .list_pending_staged_history_notifications(created_before)
                         })
                         .await;
                         let staged = match staged {
@@ -92,7 +140,10 @@ impl Worker {
                 let (next, _) = step_worker(self.lifecycle, WorkerEvent::SocketDisconnected);
                 self.lifecycle = next;
             }
-            Signal::LoggedOut => self.logged_out().await,
+            Signal::ServerLoggedOut {
+                reason,
+                remove_session,
+            } => self.server_logged_out(reason, remove_session).await,
             Signal::Ended => {
                 let (next, effects) = step_worker(self.lifecycle, WorkerEvent::SessionEnded);
                 self.lifecycle = next;
@@ -179,12 +230,16 @@ impl Worker {
                     self.core.emit(BackendEvent::RemoteHistoryFetched {
                         chat: chat_id,
                         added,
+                        exhausted: added == 0,
                     });
                 }
                 for (chat, _) in matched {
                     if !handled.contains(&chat) {
-                        self.core
-                            .emit(BackendEvent::RemoteHistoryFetched { chat, added: 0 });
+                        self.core.emit(BackendEvent::RemoteHistoryFetched {
+                            chat,
+                            added: 0,
+                            exhausted: true,
+                        });
                     }
                 }
             }
@@ -194,6 +249,30 @@ impl Worker {
                 }
             }
             Signal::Paired => self.pairing_phone = None,
+            Signal::AccountSwitched => self.clear_session_caches(),
+            Signal::AccountSwitchConfirmRequired { pn, lid, prompt } => {
+                self.end_session(false).await;
+                self.lifecycle = WorkerPhase::Idle;
+                self.pending_account_switch = Some((pn, lid));
+                self.core
+                    .emit(BackendEvent::ConnectionChanged(ConnectionState::Unlinked));
+                self.core
+                    .emit(BackendEvent::AccountSwitchConfirmRequired(prompt));
+            }
+            Signal::AppStateResyncFinished { ok } => {
+                let (next_sync, sync_effects) = step_app_state_sync(
+                    self.app_state_sync,
+                    AppStateSyncEvent::ResyncFinished { ok },
+                );
+                self.app_state_sync = next_sync;
+                for effect in sync_effects {
+                    if let AppStateSyncEffect::PersistNeedsResync(needs) = effect {
+                        let _ = self
+                            .core
+                            .checked(self.core.store.set_app_state_needs_resync(needs));
+                    }
+                }
+            }
             Signal::OfflineSyncCompleted | Signal::Syncing { .. } => {}
         }
     }

@@ -85,6 +85,7 @@ pub fn settings_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) 
         .on_close(close)
         .build(&t.kit, layer);
     privacy_exceptions::privacy_exceptions_overlay(s, t, layer);
+    media_storage::reset_session_overlay(s, t, layer);
 }
 
 fn group_header(t: &WhatsAppTheme, title: &str, trailing: Option<El>) -> El {

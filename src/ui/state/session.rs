@@ -41,6 +41,7 @@ pub struct SessionState {
     pub pairing: PairingPhase,
     pub link_notice: LinkNotice,
     pub phone_input: TextEdit,
+    pub reachout_timelock: Option<String>,
 }
 
 impl Default for SessionState {
@@ -52,6 +53,7 @@ impl Default for SessionState {
             pairing: PairingPhase::Qr,
             link_notice: LinkNotice::Unread,
             phone_input: TextEdit::default(),
+            reachout_timelock: None,
         }
     }
 }

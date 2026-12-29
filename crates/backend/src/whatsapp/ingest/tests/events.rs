@@ -288,3 +288,225 @@ fn event_responses_decrypt_and_last_response_wins_and_pending_applies() {
     assert_eq!(responses[0].status, EventRsvpStatus::NotGoing);
     assert!(rig.store.data().pending_mutations.is_empty());
 }
+
+fn sqlite_core() -> (Arc<SqliteChatStore>, Arc<Core>, AppBridge) {
+    let store = Arc::new(SqliteChatStore::open_in_memory().unwrap());
+    let (app, worker) = bridge::channel(None);
+    static NEXT_DIR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "whatsapp-rune-appstate-test-{}-{}",
+        std::process::id(),
+        NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let core = Arc::new(Core::new(store.clone(), worker.sink(), dir));
+    core.set_own(crate::whatsapp::jid::parse("15559999999@s.whatsapp.net").as_ref(), None);
+    (store, core, app)
+}
+
+#[test]
+fn favorite_chat_ids_preserves_unfetched_favorites_when_toggling_another() {
+    use crate::whatsapp::actions;
+    let rig = Rig::new();
+    let unfetched = ChatId::new("15558888888@s.whatsapp.net");
+    let ana = ChatId::new(ANA);
+    let bob = ChatId::new(BOB);
+    rig.store.upsert_chat(&rig.core.blank_chat(&ana)).unwrap();
+    rig.store.upsert_chat(&rig.core.blank_chat(&bob)).unwrap();
+    rig.store
+        .replace_favorite_chats(&[unfetched.clone(), ana.clone()])
+        .unwrap();
+
+    let mut ids = actions::favorite_chat_ids(&rig.core);
+    ids.sort();
+    assert_eq!(ids, vec![ANA.to_owned(), unfetched.0.clone()]);
+
+    rig.core.set_chat_favorite(&bob, true);
+    let mut after = actions::favorite_chat_ids(&rig.core);
+    after.sort();
+    assert_eq!(
+        after,
+        vec![ANA.to_owned(), BOB.to_owned(), unfetched.0.clone()]
+    );
+}
+
+#[test]
+fn deferred_chat_flags_persist_across_core_recreation() {
+    use whatsapp_rust::types::events::FavoritesUpdate;
+    let (store, core1, _app1) = sqlite_core();
+    let pending = ChatId::new(ANA);
+    core1.set_flags(
+        &pending,
+        ChatFlags {
+            pinned: Some(true),
+            muted_until: Some(None),
+            archived: Some(true),
+            ..ChatFlags::default()
+        },
+    );
+    core1.set_chat_locked(&pending, true);
+    core1.set_chat_favorite(&pending, true);
+    drop(core1);
+
+    let (app2, worker2) = bridge::channel(None);
+    let dir = std::env::temp_dir().join(format!(
+        "whatsapp-rune-appstate-recreate-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let core2 = Arc::new(Core::new(store.clone(), worker2.sink(), dir));
+    let materialized = core2.blank_chat(&pending);
+    assert!(materialized.pinned);
+    assert_eq!(materialized.muted_until, None);
+    assert!(materialized.archived);
+    assert!(materialized.locked);
+    assert!(materialized.favorite);
+    assert!(store.get_deferred_chat_flags(&pending).unwrap().is_some());
+    store.upsert_chat_clearing_deferred(&materialized).unwrap();
+    assert_eq!(store.get_deferred_chat_flags(&pending).unwrap(), None);
+
+    let cleared = ChatId::new(BOB);
+    core2.set_chat_favorite(&cleared, true);
+    let ts = whatsapp_rust::time::from_secs_or_now(1_700_000_000);
+    crate::whatsapp::ingest::handle(
+        &core2,
+        &Event::FavoritesUpdate(
+            FavoritesUpdate::builder()
+                .timestamp(ts)
+                .action(Box::new(wa::sync_action_value::FavoritesAction::default()))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+    let after_clear = core2.blank_chat(&cleared);
+    assert!(!after_clear.favorite);
+    drop(app2);
+}
+
+#[test]
+fn out_of_order_star_delete_for_me_and_message_label_stage_and_apply() {
+    use whatsapp_rust::types::events::{
+        DeleteMessageForMeUpdate, MessageLabelAssociationUpdate, StarUpdate,
+    };
+    let (store, core, _app) = sqlite_core();
+    let ts = whatsapp_rust::time::from_secs_or_now(1_700_000_050);
+    let ana_jid = crate::whatsapp::jid::parse(ANA).unwrap();
+    let ana_chat = ChatId::new(ANA);
+
+    let mut star_action = wa::sync_action_value::StarAction::default();
+    star_action.starred = Some(true);
+    crate::whatsapp::ingest::handle(
+        &core,
+        &Event::StarUpdate(
+            StarUpdate::builder()
+                .chat_jid(ana_jid.clone())
+                .message_id("M-LBL".into())
+                .from_me(false)
+                .timestamp(ts)
+                .action(Box::new(star_action))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+
+    let mut label_action = wa::sync_action_value::LabelAssociationAction::default();
+    label_action.labeled = Some(true);
+    crate::whatsapp::ingest::handle(
+        &core,
+        &Event::MessageLabelAssociationUpdate(
+            MessageLabelAssociationUpdate::builder()
+                .label_id("vip".into())
+                .chat_jid(ana_jid.clone())
+                .message_id("M-LBL".into())
+                .timestamp(ts)
+                .action(Box::new(label_action))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+
+    crate::whatsapp::ingest::handle(
+        &core,
+        &Event::DeleteMessageForMeUpdate(
+            DeleteMessageForMeUpdate::builder()
+                .chat_jid(ana_jid.clone())
+                .message_id("M-DEL".into())
+                .from_me(false)
+                .timestamp(ts)
+                .action(Box::new(wa::sync_action_value::DeleteMessageForMeAction::default()))
+                .from_full_sync(false)
+                .build(),
+        ),
+    );
+
+    assert_eq!(core.storage_failures(), 0);
+    assert!(store.get_message(&ana_chat, &MessageId::new("M-LBL")).unwrap().is_none());
+
+    let receive = |id: &str| {
+        let info = MessageInfo {
+            source: MessageSource {
+                chat: ana_jid.clone(),
+                sender: ana_jid.clone(),
+                is_from_me: false,
+                is_group: false,
+                ..MessageSource::default()
+            },
+            id: id.into(),
+            push_name: "Ana".into(),
+            timestamp: ts,
+            ..MessageInfo::default()
+        };
+        crate::whatsapp::ingest::handle(&core, &batch(wa::Message::text(id), info));
+    };
+
+    receive("M-LBL");
+    let saved = store
+        .get_message(&ana_chat, &MessageId::new("M-LBL"))
+        .unwrap()
+        .unwrap();
+    assert!(saved.starred);
+    assert_eq!(saved.label_ids, vec!["vip".to_owned()]);
+
+    receive("M-DEL");
+    assert!(store.get_message(&ana_chat, &MessageId::new("M-DEL")).unwrap().is_none());
+}
+
+#[test]
+fn stale_edit_and_reaction_timestamps_do_not_clobber_message() {
+    let rig = Rig::new();
+    rig.receive_at(dm("M1"), 200, wa::Message::text("original"));
+
+    rig.receive_at(dm("E-SKEW"), 150, edit("M1", "skew-edit"));
+    rig.receive_at(dm("R-SKEW"), 150, reaction("M1", "👎"));
+    let after_skew = rig.stored(ANA, "M1").unwrap();
+    assert_eq!(after_skew.kind, MessageKind::Text("skew-edit".into()));
+    assert!(after_skew.edited);
+    assert_eq!(after_skew.reactions[0].emoji, "👎");
+
+    rig.receive_at(dm("E-NEW"), 205, edit("M1", "v2"));
+    assert_eq!(
+        rig.stored(ANA, "M1").unwrap().kind,
+        MessageKind::Text("v2".into())
+    );
+
+    rig.receive_at(dm("E-OLD"), 200, edit("M1", "clobber"));
+    assert_eq!(
+        rig.stored(ANA, "M1").unwrap().kind,
+        MessageKind::Text("v2".into())
+    );
+
+    rig.receive_at(dm("E-NEWER"), 210, edit("M1", "v3"));
+    assert_eq!(
+        rig.stored(ANA, "M1").unwrap().kind,
+        MessageKind::Text("v3".into())
+    );
+
+    rig.receive_at(dm("R-NEW"), 200, reaction("M1", "👍"));
+    assert_eq!(rig.stored(ANA, "M1").unwrap().reactions[0].emoji, "👍");
+    rig.receive_at(dm("R-OLD-RM"), 180, reaction("M1", ""));
+    assert_eq!(rig.stored(ANA, "M1").unwrap().reactions[0].emoji, "👍");
+    rig.receive_at(dm("R-RM"), 220, reaction("M1", ""));
+    assert!(rig.stored(ANA, "M1").unwrap().reactions.is_empty());
+    rig.receive_at(dm("R-STALE"), 210, reaction("M1", "🔥"));
+    assert!(rig.stored(ANA, "M1").unwrap().reactions.is_empty());
+}

@@ -71,13 +71,23 @@ pub(crate) fn recover_staged_chunks(core: &Core) {
         return;
     };
     for chunk in chunks {
+        let failures_before = core.storage_failures();
         match ingest::history_stream(
             core,
             &chunk.compressed,
             whatsapp_rust::wacore::history_sync::MAX_DECOMPRESSED,
         ) {
             Ok(_) => {
-                let _ = core.checked(core.store.mark_staged_history_ingested_by_key(&chunk.key));
+                if core.storage_failures() == failures_before {
+                    let _ =
+                        core.checked(core.store.mark_staged_history_ingested_by_key(&chunk.key));
+                } else {
+                    tracing::warn!(
+                        sync_type = ?chunk.meta.sync_type,
+                        chunk_order = ?chunk.meta.chunk_order,
+                        "left staged history chunk pending after storage failure"
+                    );
+                }
             }
             Err(error) => {
                 tracing::error!(

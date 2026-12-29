@@ -20,6 +20,19 @@ impl Worker {
                 core.linking_event(LinkingEvent::CancelCode);
             }
             UiCommand::Logout => self.logout().await,
+            UiCommand::LoadDatabaseHealth => self.spawn_blocking_read(move || {
+                actions::load_database_health(&core);
+            }),
+            UiCommand::CheckDatabaseIntegrity => self.spawn_blocking_read(move || {
+                actions::check_database_integrity(&core);
+            }),
+            UiCommand::CreateDatabaseBackup => self.spawn_blocking_read(move || {
+                actions::create_database_backup(&core);
+            }),
+            UiCommand::ResetWhatsAppSession => self.reset_whatsapp_session().await,
+            UiCommand::ResolveAccountSwitch { confirm_replace } => {
+                self.resolve_account_switch(confirm_replace).await;
+            }
             UiCommand::Shutdown => {}
             other => self.command_chats(other, core, client).await,
         }

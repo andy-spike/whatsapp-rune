@@ -28,7 +28,7 @@ impl Worker {
             return;
         };
         let core = self.core.clone();
-        self.tasks.spawn(async move {
+        self.bg_tasks.spawn(async move {
             let mut last = UpdateCheck::NotStarted;
             loop {
                 tokio::time::sleep(last.next_delay()).await;

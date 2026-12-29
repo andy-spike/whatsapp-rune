@@ -1,5 +1,9 @@
+use std::time::{Duration, Instant};
+
 use crate::domain::ConnectionState;
 use crate::whatsapp::errors;
+
+pub const SESSION_REPLAY_COOLDOWN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkerPhase {
@@ -19,7 +23,11 @@ pub enum WorkerEvent {
     SocketConnected,
     SocketDisconnected,
     SessionEnded,
-    LoggedOut,
+    UserLogout,
+    ServerLoggedOut {
+        reason: String,
+        remove_session: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -78,25 +86,45 @@ pub fn step_worker(phase: WorkerPhase, event: WorkerEvent) -> (WorkerPhase, Vec<
             WorkerPhase::Offline,
             vec![WorkerEffect::StopSession { drain: false }],
         ),
-        WorkerEvent::LoggedOut => (
+        WorkerEvent::UserLogout => (
             WorkerPhase::Unlinked,
             vec![
                 WorkerEffect::StopSession { drain: false },
-                WorkerEffect::RemoveSessionFiles,
                 WorkerEffect::WipeCore,
+                WorkerEffect::RemoveSessionFiles,
                 WorkerEffect::ClearOpenChat,
                 WorkerEffect::EmitLoggedOut,
                 WorkerEffect::EmitAuthNone,
                 WorkerEffect::EmitConnection(ConnectionState::Unlinked),
             ],
         ),
+        WorkerEvent::ServerLoggedOut {
+            reason,
+            remove_session,
+        } => {
+            let mut effects = vec![WorkerEffect::StopSession { drain: false }];
+            if remove_session {
+                effects.push(WorkerEffect::RemoveSessionFiles);
+            }
+            effects.push(WorkerEffect::EmitAuthNone);
+            effects.push(WorkerEffect::EmitConnection(ConnectionState::Disconnected {
+                reason: reason.clone(),
+            }));
+            effects.push(WorkerEffect::EmitError(reason));
+            let next_phase = if remove_session {
+                WorkerPhase::Unlinked
+            } else {
+                WorkerPhase::Offline
+            };
+            (next_phase, effects)
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionReplay {
-    Fresh,
-    Replayed,
+    Ready,
+    CoolingDown { until: Instant },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,13 +135,27 @@ pub enum SessionReplayEvent {
 pub fn step_session_replay(
     phase: SessionReplay,
     event: SessionReplayEvent,
+    now: Instant,
 ) -> (SessionReplay, bool) {
     match (phase, event) {
-        (SessionReplay::Fresh, SessionReplayEvent::SocketConnected) => {
-            (SessionReplay::Replayed, true)
+        (SessionReplay::Ready, SessionReplayEvent::SocketConnected) => (
+            SessionReplay::CoolingDown {
+                until: now + SESSION_REPLAY_COOLDOWN,
+            },
+            true,
+        ),
+        (SessionReplay::CoolingDown { until }, SessionReplayEvent::SocketConnected)
+            if now >= until =>
+        {
+            (
+                SessionReplay::CoolingDown {
+                    until: now + SESSION_REPLAY_COOLDOWN,
+                },
+                true,
+            )
         }
-        (SessionReplay::Replayed, SessionReplayEvent::SocketConnected) => {
-            (SessionReplay::Replayed, false)
+        (phase @ SessionReplay::CoolingDown { .. }, SessionReplayEvent::SocketConnected) => {
+            (phase, false)
         }
     }
 }

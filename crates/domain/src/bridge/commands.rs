@@ -606,6 +606,13 @@ pub enum UiCommand {
     },
     SetKeepChatsArchived(bool),
     LoadAccountNotices,
+    LoadDatabaseHealth,
+    CheckDatabaseIntegrity,
+    CreateDatabaseBackup,
+    ResetWhatsAppSession,
+    ResolveAccountSwitch {
+        confirm_replace: bool,
+    },
 
     LoadChannels,
     LoadChannelPosts {

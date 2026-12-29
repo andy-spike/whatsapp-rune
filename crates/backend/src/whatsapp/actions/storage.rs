@@ -263,6 +263,54 @@ fn thumbnails_by_path(
     out
 }
 
+fn sticker_sound_sidecars(core: &Core, root: &Path, queued: &[PathBuf]) -> Vec<PathBuf> {
+    let mut sidecars = Vec::new();
+    for path in queued {
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("webp"))
+        {
+            continue;
+        }
+        for ext in [
+            "sound.ogg",
+            "sound.m4a",
+            "sound.mp3",
+            "sound.aac",
+            "sound.wav",
+            "sound.webm",
+            "ogg",
+        ] {
+            let candidate = path.with_extension(ext);
+            if canonical_cache_file(root, &candidate).is_some()
+                && !core
+                    .checked(core.store.media_path_referenced_any(&candidate))
+                    .unwrap_or(true)
+            {
+                sidecars.push(candidate);
+            }
+        }
+    }
+    sidecars.sort();
+    sidecars.dedup();
+    sidecars
+}
+
+fn queue_sticker_sidecars(
+    core: &Core,
+    chat: &ChatId,
+    root: &Path,
+    queued: &mut Vec<PathBuf>,
+) {
+    let sidecars = sticker_sound_sidecars(core, root, queued);
+    if sidecars.is_empty() {
+        return;
+    }
+    if let Some(cleared) = core.checked(core.store.clear_media_for_paths(chat, &sidecars, now())) {
+        queued.extend(cleared.queued_paths);
+    }
+}
+
 pub fn delete_storage_media(core: &Core, items: Vec<StorageMediaRef>) {
     let Some(root) = cache_root(core) else {
         core.emit(BackendEvent::StorageMediaDeleted {
@@ -307,9 +355,11 @@ pub fn delete_storage_media(core: &Core, items: Vec<StorageMediaRef>) {
                 continue;
             }
         };
+        let mut chat_queued = cleared.queued_paths;
+        queue_sticker_sidecars(core, &chat, &root, &mut chat_queued);
         emit_media_updated(core, &chat, &cleared.messages);
         touched_chats.push(chat);
-        queued_all.extend(cleared.queued_paths);
+        queued_all.extend(chat_queued);
     }
     let (deleted, freed_bytes, failed) = retry_and_measure(core, &queued_all);
     let chat = if touched_chats.len() == 1 {
@@ -364,8 +414,10 @@ pub fn clear_chat_media(core: &Core, chat: ChatId) {
     let Some(cleared) = core.checked(core.store.clear_media_for_paths(&chat, &paths, now())) else {
         return;
     };
+    let mut queued = cleared.queued_paths;
+    queue_sticker_sidecars(core, &chat, &root, &mut queued);
     emit_media_updated(core, &chat, &cleared.messages);
-    let (deleted, freed_bytes, failed) = retry_and_measure(core, &cleared.queued_paths);
+    let (deleted, freed_bytes, failed) = retry_and_measure(core, &queued);
     core.emit(BackendEvent::StorageMediaDeleted {
         chat: Some(chat),
         deleted,

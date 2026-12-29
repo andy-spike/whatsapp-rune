@@ -1,6 +1,95 @@
 use super::*;
 
+pub const MEDIA_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
 impl Core {
+    pub fn migrate_legacy_comments(&self) {
+        if !CommentCatalog::file_path(&self.cache_dir).is_file() {
+            return;
+        }
+        let catalog = CommentCatalog::load(&self.cache_dir);
+        let mut all_ok = true;
+        for thread in catalog.threads {
+            for comment in thread.comments {
+                if self
+                    .checked(self.store.upsert_community_comment(&comment))
+                    .is_none()
+                {
+                    all_ok = false;
+                }
+            }
+        }
+        if all_ok {
+            CommentCatalog::wipe(&self.cache_dir);
+        }
+    }
+
+    pub fn prune_media_cache(&self, max_bytes: u64) -> usize {
+        let Some(irreplaceable) = self.checked(self.store.irreplaceable_media_paths()) else {
+            return 0;
+        };
+        let mut keep: HashSet<PathBuf> = irreplaceable.into_iter().collect();
+        let since = self
+            .effective_now()
+            .saturating_sub(crate::domain::STATUS_TTL_SECS);
+        let Some(statuses) = self.checked(self.store.list_active_statuses(since)) else {
+            return 0;
+        };
+        for status in statuses {
+            let media = match &status.content {
+                crate::domain::StatusContent::Image { media, .. }
+                | crate::domain::StatusContent::Video { media, .. } => Some(media),
+                crate::domain::StatusContent::Text { .. } => None,
+            };
+            if let Some(media) = media {
+                if let Some(path) = &media.local_path {
+                    keep.insert(path.clone());
+                }
+                if let Some(path) = &media.thumbnail_path {
+                    keep.insert(path.clone());
+                }
+            }
+        }
+        for entry in StickerCatalog::load(&self.cache_dir).entries {
+            if !entry.path.as_os_str().is_empty() {
+                keep.insert(entry.path);
+            }
+        }
+        let removed = match crate::media::prune_cache_paths(
+            &self.cache_dir,
+            max_bytes,
+            &|path| keep.contains(path),
+        ) {
+            Ok(removed) => removed,
+            Err(error) => {
+                tracing::warn!(%error, "media cache prune failed");
+                return 0;
+            }
+        };
+        let count = removed.len();
+        for path in removed {
+            let affected = {
+                let _guard = lock(&self.writes);
+                self.checked(self.store.clear_media_path_returning(&path))
+            };
+            let Some(affected) = affected else {
+                continue;
+            };
+            for (chat, id) in affected {
+                if let Some(msg) = self.get_message(&chat, &id)
+                    && let Some(media) = msg.kind.media().cloned()
+                {
+                    self.emit(BackendEvent::MediaUpdated {
+                        chat,
+                        message_id: id,
+                        media,
+                    });
+                }
+            }
+        }
+        count
+    }
+
     pub fn sticker_entries(&self) -> Vec<StickerEntry> {
         lock(&self.sticker_catalog).entries()
     }
@@ -21,32 +110,26 @@ impl Core {
     }
 
     pub fn upsert_comment(&self, comment: CommentItem) -> bool {
-        let mut catalog = lock(&self.comment_catalog);
-        let changed = catalog.upsert_comment(comment);
-        if changed && let Err(error) = catalog.save(&self.cache_dir) {
-            tracing::warn!(%error, "could not save the comment catalog");
-        }
-        changed
+        self.checked(self.store.upsert_community_comment(&comment))
+            .unwrap_or(false)
     }
 
     pub fn comments(&self, chat: &ChatId, parent: &MessageId) -> Vec<CommentItem> {
-        lock(&self.comment_catalog).comments(chat, parent)
+        self.checked(self.store.list_community_comments(chat, parent))
+            .unwrap_or_default()
     }
 
     pub fn comment_counts(&self, chat: &ChatId) -> Vec<(MessageId, usize)> {
-        lock(&self.comment_catalog).counts(chat)
+        self.checked(self.store.count_community_comments(chat))
+            .unwrap_or_default()
     }
 
+    #[allow(dead_code)]
     pub fn remove_chat_comments(&self, chat: &ChatId) {
-        let changed = {
-            let mut catalog = lock(&self.comment_catalog);
-            let changed = catalog.remove_chat(chat);
-            if changed && let Err(error) = catalog.save(&self.cache_dir) {
-                tracing::warn!(%error, "could not save the comment catalog");
-            }
-            changed
-        };
-        if changed {
+        let deleted = self
+            .checked(self.store.delete_community_comments_for_chat(chat))
+            .unwrap_or(0);
+        if deleted > 0 {
             self.emit(BackendEvent::CommentCountsUpdated {
                 chat: chat.clone(),
                 counts: Vec::new(),
@@ -147,8 +230,9 @@ impl Core {
     pub fn reload_settings(&self) -> Result<(), String> {
         match self.store.load_settings() {
             Ok(settings) => {
+                *lock(&self.settings) = settings;
                 *lock(&self.settings_load_error) = None;
-                self.set_settings(settings);
+                self.emit(BackendEvent::SettingsLoaded(self.settings()));
                 Ok(())
             }
             Err(error) => Err(error.to_string()),
@@ -156,6 +240,10 @@ impl Core {
     }
 
     pub fn set_settings(&self, settings: AppSettings) {
+        if lock(&self.settings_load_error).is_some() {
+            tracing::warn!("ignoring settings save while initial settings failed to load");
+            return;
+        }
         if self.checked(self.store.save_settings(&settings)).is_some() {
             *lock(&self.settings) = settings;
         }

@@ -9,7 +9,11 @@ use crate::domain::{ChatId, MessageCursor, MessageId, MessageItem, MessageKind, 
 use crate::storage::Result;
 
 pub(super) fn message_from_row(row: &Row<'_>) -> Result<MessageItem> {
-    let mut kind: MessageKind = serde_json::from_str(&row.get::<_, String>(6)?)?;
+    let raw_kind: String = row.get(6)?;
+    let mut kind: MessageKind = serde_json::from_str(&raw_kind).unwrap_or_else(|_| {
+        tracing::warn!("falling back to unsupported kind for undecodable stored message");
+        MessageKind::Unsupported
+    });
     if let Some(media) = kind.media_mut() {
         media.local_path = row.get::<_, Option<String>>(12)?.map(Into::into);
         media.thumbnail_path = row.get::<_, Option<String>>(13)?.map(Into::into);

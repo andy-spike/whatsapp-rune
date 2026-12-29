@@ -89,6 +89,11 @@ impl MemStore {
         users.sort();
         Ok(users)
     }
+    pub(crate) fn list_statuses_unpruned_impl(&self, since_ts: i64) -> Result<Vec<StatusItem>> {
+        let mut items: Vec<StatusItem> = self.data().status_items.values().filter(|i| i.timestamp >= since_ts).cloned().collect();
+        items.sort_by(|a, b| a.author.cmp(&b.author).then_with(|| a.timestamp.cmp(&b.timestamp)).then_with(|| a.id.cmp(&b.id)));
+        Ok(items)
+    }
     pub(crate) fn get_status_raw_proto_impl(&self, id: &MessageId) -> Result<Option<Vec<u8>>> {
         Ok(self.data().status_raw.get(id).cloned())
     }
@@ -563,11 +568,24 @@ impl MemStore {
             comment.id.clone(),
         );
         let mut data = self.data();
+        if data.deleted_tombstones.contains_key(&(comment.chat_id.clone(), comment.id.clone())) {
+            return Ok(false);
+        }
         if data.community_comments.get(&key) == Some(comment) {
             return Ok(false);
         }
         data.community_comments.insert(key, comment.clone());
         Ok(true)
+    }
+    pub(crate) fn get_community_comment_impl(&self, chat: &ChatId, id: &MessageId) -> Result<Option<CommentItem>> {
+        Ok(self.data().community_comments.values().filter(|c| &c.chat_id == chat && &c.id == id).max_by_key(|c| c.timestamp).cloned())
+    }
+    pub(crate) fn delete_community_comment_impl(&self, chat: &ChatId, id: &MessageId, deleted_at: i64) -> Result<Option<MessageId>> {
+        let mut data = self.data();
+        let parent = data.community_comments.values().find(|c| &c.chat_id == chat && &c.id == id).map(|c| c.parent_message_id.clone());
+        data.community_comments.retain(|(c, _, mid), _| !(c == chat && mid == id));
+        data.deleted_tombstones.insert((chat.clone(), id.clone()), deleted_at);
+        Ok(parent)
     }
     pub(crate) fn list_community_comments_impl(
         &self,

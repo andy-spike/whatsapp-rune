@@ -170,6 +170,14 @@ fn migrate_messages_and_metadata(
     into: &ChatId,
     now: i64,
 ) -> Result<(bool, u32)> {
+    let into_cutoff = super::chat_merge_aux::merge_cutoffs_and_tombstones(tx, from, into)?;
+    let into_tombstones: std::collections::HashSet<String> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT message_id FROM deleted_message_tombstones WHERE chat_id = ?1",
+        )?;
+        let rows = stmt.query_map([&into.0], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
     let msgs_sql = format!(
         "SELECT {MESSAGE_COLUMNS} FROM messages WHERE chat_id = ?1 ORDER BY timestamp, seq, id"
     );
@@ -178,6 +186,11 @@ fn migrate_messages_and_metadata(
     let mut dup_unread: u32 = 0;
     type ExtraColumns = (Option<Vec<u8>>, Option<String>, Option<Vec<u8>>, i64);
     for mut message in source_msgs {
+        if into_tombstones.contains(&message.id.0)
+            || (into_cutoff > 0 && message.timestamp > 0 && message.timestamp <= into_cutoff)
+        {
+            continue;
+        }
         let extra: Option<ExtraColumns> = tx
             .prepare_cached(
                 "SELECT raw_proto, wire_sender, media_sha256, edited_at
@@ -217,7 +230,8 @@ fn migrate_messages_and_metadata(
             continue;
         }
         message.reactions.clear();
-        write_message(tx, &message)?;
+        let sanitized = super::messages::sanitize_message_for_storage(&message);
+        write_message(tx, &sanitized)?;
         if message.seq > 0 {
             tx.execute(
                 "UPDATE messages SET seq = ?3 WHERE chat_id = ?1 AND id = ?2",
@@ -254,9 +268,11 @@ fn migrate_messages_and_metadata(
     tx.execute(
         "INSERT INTO message_reactions
              (chat_id, message_id, sender_id, emoji, sender_name, timestamp)
-         SELECT ?2, message_id, CASE WHEN sender_id = ?1 THEN ?2 ELSE sender_id END,
-                emoji, sender_name, timestamp
-         FROM message_reactions WHERE chat_id = ?1
+         SELECT ?2, r.message_id, CASE WHEN r.sender_id = ?1 THEN ?2 ELSE r.sender_id END,
+                r.emoji, r.sender_name, r.timestamp
+         FROM message_reactions r
+         WHERE r.chat_id = ?1
+           AND EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = ?2 AND m.id = r.message_id)
          ON CONFLICT (chat_id, message_id, sender_id) DO UPDATE SET
              emoji = CASE
                  WHEN excluded.timestamp > message_reactions.timestamp
@@ -273,16 +289,21 @@ fn migrate_messages_and_metadata(
     )?;
     tx.execute(
         "INSERT OR IGNORE INTO message_labels (chat_id, message_id, label_id)
-         SELECT ?2, message_id, label_id FROM message_labels WHERE chat_id = ?1",
+         SELECT ?2, l.message_id, l.label_id
+         FROM message_labels l
+         WHERE l.chat_id = ?1
+           AND EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = ?2 AND m.id = l.message_id)",
         params![&from.0, &into.0],
     )?;
     tx.execute("DELETE FROM message_labels WHERE chat_id = ?1", [&from.0])?;
     tx.execute(
         "INSERT INTO message_receipts
              (chat_id, message_id, user_id, delivered_at, read_at, played_at)
-         SELECT ?2, message_id, CASE WHEN user_id = ?1 THEN ?2 ELSE user_id END,
-                delivered_at, read_at, played_at
-         FROM message_receipts WHERE chat_id = ?1
+         SELECT ?2, r.message_id, CASE WHEN r.user_id = ?1 THEN ?2 ELSE r.user_id END,
+                r.delivered_at, r.read_at, r.played_at
+         FROM message_receipts r
+         WHERE r.chat_id = ?1
+           AND EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = ?2 AND m.id = r.message_id)
          ON CONFLICT (chat_id, message_id, user_id) DO UPDATE SET
              delivered_at = CASE
                  WHEN message_receipts.delivered_at IS NULL THEN excluded.delivered_at
@@ -435,9 +456,12 @@ pub(super) fn reconcile_duplicate_message(
     } else if existing.kind == MessageKind::Unavailable
         && message.kind != MessageKind::Unavailable
     {
-        let mut kind = message.kind.clone();
+        let mut kind = super::messages::sanitize_kind_for_storage(&message.kind).into_owned();
         let media = take_media_columns(&mut kind);
-        let kind_json = to_json(&kind)?;
+        let kind_json = super::messages::encode_kind_for_storage(&kind)?;
+        if kind_json == "\"Unsupported\"" && !matches!(kind, MessageKind::Unsupported) {
+            kind = MessageKind::Unsupported;
+        }
         let next_timestamp = if message.timestamp > 0 {
             placeholder_timestamp(existing.timestamp, message.timestamp)
         } else {
@@ -494,7 +518,7 @@ pub(super) fn reconcile_duplicate_message(
                 row_id,
                 into,
                 &message.id,
-                &message.kind,
+                &kind,
                 false,
                 final_view_once,
             )?;
@@ -503,15 +527,19 @@ pub(super) fn reconcile_duplicate_message(
         && message.edited
         && (!existing.edited || source_edited_at > existing_edited_at)
     {
-        let mut kind = message.kind.clone();
+        let mut kind = super::messages::sanitize_kind_for_storage(&message.kind).into_owned();
         let _ = take_media_columns(&mut kind);
+        let kind_json = super::messages::encode_kind_for_storage(&kind)?;
+        if kind_json == "\"Unsupported\"" && !matches!(kind, MessageKind::Unsupported) {
+            kind = MessageKind::Unsupported;
+        }
         tx.execute(
             "UPDATE messages SET kind_json = ?3, edited = 1, edited_at = MAX(edited_at, ?4)
              WHERE chat_id = ?1 AND id = ?2",
             params![
                 &into.0,
                 &message.id.0,
-                to_json(&kind)?,
+                kind_json,
                 source_edited_at,
             ],
         )?;

@@ -737,9 +737,9 @@ fn open_removes_partials_migration_scrubs_and_auto_clears_transient_with_plain_l
     let mig_copy = Connection::open(backup_path(&db, SCHEMA_VERSION - 1)).unwrap();
     let msgs: Vec<String> = mig_copy.prepare("SELECT id FROM messages ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
     assert_eq!(msgs, vec!["img1".to_owned(), "kp1".to_owned()]);
-    let transient = ["status_items", "history_sync_staging", "incoming_scheduled_envelopes", "pending_mutations"];
+    let transient = ["status_items", "status_mutes", "status_viewers", "history_sync_staging", "incoming_scheduled_envelopes", "pending_scheduled_reveals", "pending_mutations"];
     for t in transient {
-        assert_eq!(mig_copy.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap(), 1, "mig cleared {t}");
+        assert_eq!(mig_copy.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap(), 0, "mig kept {t}");
     }
     let last_media: Option<String> = mig_copy.query_row("SELECT last_media FROM chats WHERE id = 'c1'", [], |r| r.get(0)).unwrap();
     assert_eq!(last_media.as_deref(), Some("photo"));

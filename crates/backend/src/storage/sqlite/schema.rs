@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_VERSION: u32 = 47;
+pub(super) const SCHEMA_VERSION: u32 = 48;
 
 pub(super) const SCHEMA_V1: &str = "
 CREATE TABLE chats (

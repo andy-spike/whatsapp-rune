@@ -18,6 +18,53 @@ use super::sql::{path_text, query_rows, sql_limit, to_json};
 use crate::domain::{ChatId, ChatSummary, MessageCursor, MessageId, MessageItem, MessageKind};
 use crate::storage::{HistoryExistingUpdate, Result};
 
+pub(super) fn sanitize_kind_for_storage(kind: &MessageKind) -> std::borrow::Cow<'_, MessageKind> {
+    match kind {
+        MessageKind::Location {
+            latitude,
+            longitude,
+            ..
+        } if crate::domain::Coordinates::new(*latitude, *longitude).is_none() => {
+            std::borrow::Cow::Owned(MessageKind::Unsupported)
+        }
+        _ => std::borrow::Cow::Borrowed(kind),
+    }
+}
+
+pub(super) fn encode_kind_for_storage(kind: &MessageKind) -> Result<String> {
+    let sanitized = sanitize_kind_for_storage(kind);
+    let json = to_json(sanitized.as_ref())?;
+    if serde_json::from_str::<MessageKind>(&json).is_ok() {
+        Ok(json)
+    } else {
+        to_json(&MessageKind::Unsupported)
+    }
+}
+
+pub(super) fn sanitize_message_for_storage(
+    message: &MessageItem,
+) -> std::borrow::Cow<'_, MessageItem> {
+    match sanitize_kind_for_storage(&message.kind) {
+        std::borrow::Cow::Owned(new_kind) => {
+            let mut sanitized = message.clone();
+            sanitized.kind = new_kind;
+            std::borrow::Cow::Owned(sanitized)
+        }
+        std::borrow::Cow::Borrowed(kind) => {
+            let ok = to_json(kind)
+                .ok()
+                .is_some_and(|json| serde_json::from_str::<MessageKind>(&json).is_ok());
+            if ok {
+                std::borrow::Cow::Borrowed(message)
+            } else {
+                let mut sanitized = message.clone();
+                sanitized.kind = MessageKind::Unsupported;
+                std::borrow::Cow::Owned(sanitized)
+            }
+        }
+    }
+}
+
 pub(super) fn upsert_messages_with_raw(
     store: &SqliteChatStore,
     messages: &[MessageItem],
@@ -25,7 +72,8 @@ pub(super) fn upsert_messages_with_raw(
 ) -> Result<()> {
     store.with_tx(|tx| {
         for message in messages {
-            write_message(tx, message)?;
+            let message = sanitize_message_for_storage(message);
+            write_message(tx, &message)?;
         }
         if let Some(chat) = messages.first().map(|m| &m.chat_id) {
             let mut stmt = tx.prepare_cached(
@@ -47,7 +95,8 @@ pub(super) fn save_message_with_chat(
     chat: &ChatSummary,
 ) -> Result<()> {
     store.with_tx(|tx| {
-        write_message(tx, message)?;
+        let message = sanitize_message_for_storage(message);
+        write_message(tx, &message)?;
         if let Some(raw) = raw {
             tx.prepare_cached(
                 "UPDATE messages SET raw_proto = ?3
@@ -64,13 +113,17 @@ pub(super) fn upsert_message(store: &SqliteChatStore, message: &MessageItem) -> 
 }
 
 pub(super) fn replace_message(store: &SqliteChatStore, message: &MessageItem) -> Result<()> {
-    store.with_tx(|tx| write_message_as(tx, message, WriteMode::Replace))
+    store.with_tx(|tx| {
+        let message = sanitize_message_for_storage(message);
+        write_message_as(tx, &message, WriteMode::Replace)
+    })
 }
 
 pub(super) fn upsert_messages(store: &SqliteChatStore, messages: &[MessageItem]) -> Result<()> {
     store.with_tx(|tx| {
         for message in messages {
-            write_message(tx, message)?;
+            let message = sanitize_message_for_storage(message);
+            write_message(tx, &message)?;
         }
         Ok(())
     })
@@ -229,7 +282,8 @@ pub(super) fn commit_history_conversation_with_secrets(
             }
         }
         for message in messages {
-            write_message(tx, message)?;
+            let message = sanitize_message_for_storage(message);
+            write_message(tx, &message)?;
         }
         if !raw.is_empty() {
             let mut stmt = tx.prepare_cached(
@@ -392,6 +446,12 @@ pub(super) fn scrub_deleted_in_tx(
     tx.execute(
         "DELETE FROM community_comments WHERE chat_id = ?1 AND parent_message_id = ?2",
         [&chat.0, &id.0],
+    )?;
+    wipe_cutoffs::redact_replies_and_drafts_in_tx(
+        tx,
+        &chat.0,
+        &id.0,
+        "This message was deleted",
     )?;
     if !files.is_empty() {
         super::pending_files::queue_unreferenced_files(tx, &files, now)?;
@@ -606,8 +666,12 @@ pub(super) fn update_message_kind(
         let Some((row_id, deleted, view_once)) = stored else {
             return Ok(false);
         };
-        let mut kind = kind.clone();
+        let mut kind = sanitize_kind_for_storage(kind).into_owned();
         let media = take_media_columns(&mut kind);
+        let kind_json = encode_kind_for_storage(&kind)?;
+        if kind_json == "\"Unsupported\"" && !matches!(kind, MessageKind::Unsupported) {
+            kind = MessageKind::Unsupported;
+        }
         tx.execute(
             "UPDATE messages SET kind_json = ?2,
                  media_local_path = COALESCE(?3, media_local_path),
@@ -616,7 +680,7 @@ pub(super) fn update_message_kind(
              WHERE row_id = ?1",
             params![
                 row_id,
-                to_json(&kind)?,
+                kind_json,
                 path_text(media.local_path.as_deref())?,
                 path_text(media.thumbnail_path.as_deref())?,
                 media.status.as_ref().map(to_json).transpose()?,
@@ -645,3 +709,5 @@ mod tests;
 mod tests_hardening;
 #[cfg(test)]
 mod tests_ronda10;
+#[cfg(test)]
+mod tests_ronda11;

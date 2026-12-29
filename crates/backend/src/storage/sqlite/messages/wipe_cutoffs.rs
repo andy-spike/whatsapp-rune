@@ -80,15 +80,31 @@ pub(in crate::storage::sqlite) fn view_once_stub_preview(kind_json: &str) -> &'s
     }
 }
 
-pub(in crate::storage::sqlite) fn redact_replies_to_view_once_in_tx(
+fn has_draft_reply_json(tx: &Transaction<'_>) -> Result<bool> {
+    let has_table: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'drafts')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_table {
+        return Ok(false);
+    }
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('drafts') WHERE name = 'reply_json')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+pub(in crate::storage::sqlite) fn redact_replies_and_drafts_in_tx(
     tx: &Transaction<'_>,
     chat_id: &str,
     target_id: &str,
     stub_preview: &str,
-) -> Result<usize> {
-    let rows: Vec<(i64, String)> = {
+) -> Result<Vec<(ChatId, MessageId)>> {
+    let rows: Vec<(i64, String, String, String)> = {
         let mut stmt = tx.prepare_cached(
-            "SELECT row_id, reply_json FROM messages
+            "SELECT row_id, chat_id, id, reply_json FROM messages
              WHERE reply_json IS NOT NULL
                AND json_extract(reply_json, '$.message_id') = ?2
                AND (
@@ -97,28 +113,68 @@ pub(in crate::storage::sqlite) fn redact_replies_to_view_once_in_tx(
                )",
         )?;
         let mapped = stmt.query_map([chat_id, target_id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
         mapped.collect::<rusqlite::Result<_>>()?
     };
-    if rows.is_empty() {
-        return Ok(0);
-    }
-    let mut updated = 0usize;
-    let mut stmt = tx.prepare_cached("UPDATE messages SET reply_json = ?2 WHERE row_id = ?1")?;
-    for (row_id, reply_json) in rows {
-        let Ok(mut quote) = serde_json::from_str::<QuotedMessage>(&reply_json) else {
-            continue;
-        };
-        if quote.preview == stub_preview && quote.thumbnail_path.is_none() {
-            continue;
+    let mut redacted = Vec::new();
+    if !rows.is_empty() {
+        let mut stmt = tx.prepare_cached("UPDATE messages SET reply_json = ?2 WHERE row_id = ?1")?;
+        for (row_id, row_chat_id, row_msg_id, reply_json) in rows {
+            let Ok(mut quote) = serde_json::from_str::<QuotedMessage>(&reply_json) else {
+                continue;
+            };
+            if quote.preview == stub_preview && quote.thumbnail_path.is_none() {
+                continue;
+            }
+            quote.preview = stub_preview.to_owned();
+            quote.thumbnail_path = None;
+            stmt.execute(params![row_id, serde_json::to_string(&quote)?])?;
+            redacted.push((ChatId::new(row_chat_id), MessageId::new(row_msg_id)));
         }
-        quote.preview = stub_preview.to_owned();
-        quote.thumbnail_path = None;
-        stmt.execute(params![row_id, serde_json::to_string(&quote)?])?;
-        updated += 1;
     }
-    Ok(updated)
+    if has_draft_reply_json(tx)? {
+        let draft_rows: Vec<(String, String)> = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT chat_id, reply_json FROM drafts
+                 WHERE reply_json IS NOT NULL
+                   AND json_extract(reply_json, '$.message_id') = ?2
+                   AND (
+                       (chat_id = ?1 AND json_extract(reply_json, '$.remote_jid') IS NULL)
+                       OR json_extract(reply_json, '$.remote_jid') = ?1
+                   )",
+            )?;
+            let mapped = stmt.query_map([chat_id, target_id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+            mapped.collect::<rusqlite::Result<_>>()?
+        };
+        if !draft_rows.is_empty() {
+            let mut stmt =
+                tx.prepare_cached("UPDATE drafts SET reply_json = ?2 WHERE chat_id = ?1")?;
+            for (draft_chat_id, reply_json) in draft_rows {
+                let Ok(mut quote) = serde_json::from_str::<QuotedMessage>(&reply_json) else {
+                    continue;
+                };
+                if quote.preview == stub_preview && quote.thumbnail_path.is_none() {
+                    continue;
+                }
+                quote.preview = stub_preview.to_owned();
+                quote.thumbnail_path = None;
+                stmt.execute(params![draft_chat_id, serde_json::to_string(&quote)?])?;
+            }
+        }
+    }
+    Ok(redacted)
+}
+
+pub(in crate::storage::sqlite) fn redact_replies_to_view_once_in_tx(
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    target_id: &str,
+    stub_preview: &str,
+) -> Result<usize> {
+    Ok(redact_replies_and_drafts_in_tx(tx, chat_id, target_id, stub_preview)?.len())
 }
 
 pub(in crate::storage::sqlite) fn sanitize_settings_in_tx(tx: &Transaction<'_>) -> Result<()> {

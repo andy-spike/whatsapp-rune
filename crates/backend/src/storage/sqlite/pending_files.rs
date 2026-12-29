@@ -97,6 +97,17 @@ pub(super) fn delete_expired_message(
     files: &[PendingDeleteFile],
     now: i64,
 ) -> Result<bool> {
+    delete_expired_message_collecting_quotes(store, chat, id, files, now)
+        .map(|(deleted, _)| deleted)
+}
+
+pub(super) fn delete_expired_message_collecting_quotes(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    files: &[PendingDeleteFile],
+    now: i64,
+) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
     let start = expiry_start_sql("");
     let deadline = expiry_deadline_sql("");
     let system = "{\"System\"%";
@@ -114,7 +125,7 @@ pub(super) fn delete_expired_message(
             .query_row(params![chat.0, id.0, now], |row| row.get(0))
             .optional()?;
         let Some(row_id) = row_id else {
-            return Ok(false);
+            return Ok((false, Vec::new()));
         };
         tx.execute("DELETE FROM messages_fts WHERE rowid = ?1", [row_id])?;
         tx.execute(
@@ -137,8 +148,14 @@ pub(super) fn delete_expired_message(
             "DELETE FROM community_comments WHERE chat_id = ?1 AND parent_message_id = ?2",
             [&chat.0, &id.0],
         )?;
+        let redacted = super::messages::wipe_cutoffs::redact_replies_and_drafts_in_tx(
+            tx,
+            &chat.0,
+            &id.0,
+            "Disappearing message",
+        )?;
         queue_unreferenced_files(tx, files, now)?;
-        Ok(true)
+        Ok((true, redacted))
     })
 }
 

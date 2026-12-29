@@ -352,9 +352,9 @@ fn prune_kind(db: &Path, kind: DatabaseBackupKind, keep_target: &Path) -> io::Re
 }
 
 fn should_scrub(_kind: DatabaseBackupKind) -> bool { true }
-fn should_clear_transient(kind: DatabaseBackupKind) -> bool { matches!(kind, DatabaseBackupKind::Automatic | DatabaseBackupKind::Manual) }
+fn should_clear_transient(_kind: DatabaseBackupKind) -> bool { true }
 
-fn refresh_scrubbed_chat_previews(tx: &Connection, chat_ids: &[String]) -> Result<()> {
+pub(super) fn refresh_scrubbed_chat_previews(tx: &Connection, chat_ids: &[String]) -> Result<()> {
     if chat_ids.is_empty() || !table_exists(tx, "chats")? { return Ok(()); }
     let has_seq = column_exists(tx, "messages", "seq")?;
     let mentions_col = if column_exists(tx, "messages", "mentions_json")? { "mentions_json" } else { "NULL" };
@@ -404,28 +404,54 @@ fn refresh_scrubbed_chat_previews(tx: &Connection, chat_ids: &[String]) -> Resul
     Ok(())
 }
 
-fn redact_replies_to_deleted_targets(tx: &Connection, targets: &[(String, String, bool)]) -> Result<()> {
-    if targets.is_empty() { return Ok(()); }
-    let mut map: std::collections::HashMap<(&str, &str), &'static str> = std::collections::HashMap::with_capacity(targets.len());
-    for (chat_id, msg_id, view_once) in targets {
-        let stub = if *view_once { crate::domain::VIEW_ONCE_RECEIVED_TEXT } else { "Disappearing message" };
-        let entry = map.entry((chat_id.as_str(), msg_id.as_str())).or_insert(stub);
-        if *view_once { *entry = crate::domain::VIEW_ONCE_RECEIVED_TEXT; }
+#[derive(Clone, Copy)]
+enum BackupQuoteStub { Disappearing, Deleted, ViewOnce }
+impl BackupQuoteStub {
+    fn text(self) -> &'static str { match self { Self::Disappearing => "Disappearing message", Self::Deleted => "This message was deleted", Self::ViewOnce => crate::domain::VIEW_ONCE_RECEIVED_TEXT } }
+    fn priority(self) -> u8 { match self { Self::Disappearing => 1, Self::Deleted => 2, Self::ViewOnce => 3 } }
+}
+
+fn redact_replies_to_deleted_targets(tx: &Connection, targets: &[(String, String, BackupQuoteStub)], has_reply_json: bool, has_draft_reply: bool) -> Result<()> {
+    if targets.is_empty() || (!has_reply_json && !has_draft_reply) { return Ok(()); }
+    let mut map: std::collections::HashMap<(&str, &str), BackupQuoteStub> = std::collections::HashMap::with_capacity(targets.len());
+    for (chat_id, msg_id, stub) in targets {
+        map.entry((chat_id.as_str(), msg_id.as_str()))
+            .and_modify(|cur| if stub.priority() > cur.priority() { *cur = *stub; })
+            .or_insert(*stub);
     }
-    let rows: Vec<(i64, String, String)> = {
-        let mut stmt = tx.prepare("SELECT row_id, chat_id, reply_json FROM messages WHERE reply_json IS NOT NULL").map_err(map_corrupt_error)?;
-        let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).map_err(map_corrupt_error)?;
-        mapped.collect::<rusqlite::Result<_>>().map_err(map_corrupt_error)?
-    };
-    let mut update = tx.prepare("UPDATE messages SET reply_json = ?2 WHERE row_id = ?1").map_err(map_corrupt_error)?;
-    for (row_id, chat_id, reply_json) in rows {
-        let Ok(mut quote) = serde_json::from_str::<crate::domain::QuotedMessage>(&reply_json) else { continue; };
-        let target_chat = quote.remote_jid.as_ref().map_or(chat_id.as_str(), ChatId::as_str);
-        let Some(&stub) = map.get(&(target_chat, quote.message_id.as_str())) else { continue; };
-        if quote.preview == stub && quote.thumbnail_path.is_none() { continue; }
-        quote.preview = stub.to_owned();
-        quote.thumbnail_path = None;
-        update.execute(rusqlite::params![row_id, serde_json::to_string(&quote)?]).map_err(map_corrupt_error)?;
+    if has_reply_json {
+        let rows: Vec<(i64, String, String)> = {
+            let mut stmt = tx.prepare("SELECT row_id, chat_id, reply_json FROM messages WHERE reply_json IS NOT NULL").map_err(map_corrupt_error)?;
+            let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).map_err(map_corrupt_error)?;
+            mapped.collect::<rusqlite::Result<_>>().map_err(map_corrupt_error)?
+        };
+        let mut update = tx.prepare("UPDATE messages SET reply_json = ?2 WHERE row_id = ?1").map_err(map_corrupt_error)?;
+        for (row_id, chat_id, reply_json) in rows {
+            let Ok(mut quote) = serde_json::from_str::<crate::domain::QuotedMessage>(&reply_json) else { continue; };
+            let target_chat = quote.remote_jid.as_ref().map_or(chat_id.as_str(), ChatId::as_str);
+            let Some(stub) = map.get(&(target_chat, quote.message_id.as_str())).copied().map(BackupQuoteStub::text) else { continue; };
+            if quote.preview == stub && quote.thumbnail_path.is_none() { continue; }
+            quote.preview = stub.to_owned();
+            quote.thumbnail_path = None;
+            update.execute(rusqlite::params![row_id, serde_json::to_string(&quote)?]).map_err(map_corrupt_error)?;
+        }
+    }
+    if has_draft_reply {
+        let rows: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT chat_id, reply_json FROM drafts WHERE reply_json IS NOT NULL").map_err(map_corrupt_error)?;
+            let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).map_err(map_corrupt_error)?;
+            mapped.collect::<rusqlite::Result<_>>().map_err(map_corrupt_error)?
+        };
+        let mut update = tx.prepare("UPDATE drafts SET reply_json = ?2 WHERE chat_id = ?1").map_err(map_corrupt_error)?;
+        for (chat_id, reply_json) in rows {
+            let Ok(mut quote) = serde_json::from_str::<crate::domain::QuotedMessage>(&reply_json) else { continue; };
+            let target_chat = quote.remote_jid.as_ref().map_or(chat_id.as_str(), ChatId::as_str);
+            let Some(stub) = map.get(&(target_chat, quote.message_id.as_str())).copied().map(BackupQuoteStub::text) else { continue; };
+            if quote.preview == stub && quote.thumbnail_path.is_none() { continue; }
+            quote.preview = stub.to_owned();
+            quote.thumbnail_path = None;
+            update.execute(rusqlite::params![chat_id, serde_json::to_string(&quote)?]).map_err(map_corrupt_error)?;
+        }
     }
     Ok(())
 }
@@ -433,16 +459,11 @@ fn redact_replies_to_deleted_targets(tx: &Connection, targets: &[(String, String
 fn scrub_backup_sensitive_content(partial: &Path, clear_transient: bool) -> Result<()> {
     {
         let mut conn = Connection::open(partial).map_err(map_corrupt_error)?;
-        conn.busy_timeout(Duration::from_millis(2000))
-            .map_err(map_corrupt_error)?;
-        conn.execute_batch("PRAGMA secure_delete = ON; PRAGMA foreign_keys = ON;")
-            .map_err(map_corrupt_error)?;
+        conn.busy_timeout(Duration::from_millis(2000)).map_err(map_corrupt_error)?;
+        conn.execute_batch("PRAGMA secure_delete = ON; PRAGMA foreign_keys = ON;").map_err(map_corrupt_error)?;
         if table_exists(&conn, "messages")? {
-            let cond = match (
-                column_exists(&conn, "messages", "view_once")?,
-                column_exists(&conn, "messages", "ephemeral_expiration")?,
-                column_exists(&conn, "messages", "kept")?,
-            ) {
+            let has_vo = column_exists(&conn, "messages", "view_once")?;
+            let cond = match (has_vo, column_exists(&conn, "messages", "ephemeral_expiration")?, column_exists(&conn, "messages", "kept")?) {
                 (true, true, true) => Some("view_once = 1 OR (ephemeral_expiration > 0 AND kept = 0)"),
                 (true, true, false) => Some("view_once = 1 OR ephemeral_expiration > 0"),
                 (true, false, _) => Some("view_once = 1"),
@@ -450,69 +471,45 @@ fn scrub_backup_sensitive_content(partial: &Path, clear_transient: bool) -> Resu
                 (false, true, false) => Some("ephemeral_expiration > 0"),
                 (false, false, _) => None,
             };
-            if let Some(cond) = cond {
+            let has_reply = column_exists(&conn, "messages", "reply_json")?;
+            let has_draft_reply = table_exists(&conn, "drafts")? && column_exists(&conn, "drafts", "reply_json")?;
+            let has_deleted = column_exists(&conn, "messages", "deleted")?;
+            if cond.is_some() || (has_deleted && (has_reply || has_draft_reply)) {
                 let tx = conn.transaction().map_err(map_corrupt_error)?;
-                let has_fts = table_exists(&tx, "messages_fts")?;
-                let has_view_once = column_exists(&tx, "messages", "view_once")?;
-                let has_reply_json = column_exists(&tx, "messages", "reply_json")?;
-                let deleted_targets: Vec<(String, String, bool)> = if has_reply_json {
-                    let vo_expr = if has_view_once { "view_once" } else { "0" };
-                    let mut stmt = tx
-                        .prepare(&format!("SELECT chat_id, id, {vo_expr} FROM messages WHERE {cond}"))
-                        .map_err(map_corrupt_error)?;
-                    let rows = stmt
-                        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-                        .map_err(map_corrupt_error)?;
-                    rows.collect::<rusqlite::Result<_>>().map_err(map_corrupt_error)?
-                } else {
-                    Vec::new()
-                };
-                let affected_chats: Vec<String> = if table_exists(&tx, "chats")? {
-                    let mut stmt = tx
-                        .prepare(&format!("SELECT DISTINCT chat_id FROM messages WHERE {cond}"))
-                        .map_err(map_corrupt_error)?;
-                    let rows = stmt
-                        .query_map([], |row| row.get::<_, String>(0))
-                        .map_err(map_corrupt_error)?;
-                    rows.collect::<rusqlite::Result<_>>().map_err(map_corrupt_error)?
-                } else {
-                    Vec::new()
-                };
-                if has_fts {
-                    let _ = tx.execute(
-                        "INSERT INTO messages_fts(messages_fts, rank) VALUES('secure-delete', 1)",
-                        [],
-                    );
-                    tx.execute(
-                        &format!("DELETE FROM messages_fts WHERE rowid IN (SELECT row_id FROM messages WHERE {cond})"),
-                        [],
-                    ).map_err(map_corrupt_error)?;
+                let mut targets: Vec<(String, String, BackupQuoteStub)> = Vec::new();
+                if has_deleted && (has_reply || has_draft_reply) {
+                    let mut stmt = tx.prepare("SELECT chat_id, id FROM messages WHERE deleted = 1").map_err(map_corrupt_error)?;
+                    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, BackupQuoteStub::Deleted))).map_err(map_corrupt_error)?;
+                    targets.extend(rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_corrupt_error)?);
                 }
-                tx.execute(&format!("DELETE FROM messages WHERE {cond}"), [])
-                    .map_err(map_corrupt_error)?;
-                redact_replies_to_deleted_targets(&tx, &deleted_targets)?;
-                for aux in [
-                    "message_secrets",
-                    "message_reactions",
-                    "message_receipts",
-                    "message_labels",
-                ] {
-                    if table_exists(&tx, aux)? {
-                        tx.execute(
-                            &format!(
-                                "DELETE FROM {aux} WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = {aux}.chat_id AND m.id = {aux}.message_id)"
-                            ),
-                            [],
-                        ).map_err(map_corrupt_error)?;
+                if let Some(cond) = cond {
+                    if has_reply || has_draft_reply {
+                        let vo_expr = if has_vo { "view_once" } else { "0" };
+                        let mut stmt = tx.prepare(&format!("SELECT chat_id, id, {vo_expr} FROM messages WHERE {cond}")).map_err(map_corrupt_error)?;
+                        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, if r.get::<_, bool>(2)? { BackupQuoteStub::ViewOnce } else { BackupQuoteStub::Disappearing }))).map_err(map_corrupt_error)?;
+                        targets.extend(rows.collect::<rusqlite::Result<Vec<_>>>().map_err(map_corrupt_error)?);
                     }
+                    let affected_chats: Vec<String> = if table_exists(&tx, "chats")? {
+                        let mut stmt = tx.prepare(&format!("SELECT DISTINCT chat_id FROM messages WHERE {cond}")).map_err(map_corrupt_error)?;
+                        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(map_corrupt_error)?;
+                        rows.collect::<rusqlite::Result<_>>().map_err(map_corrupt_error)?
+                    } else { Vec::new() };
+                    if table_exists(&tx, "messages_fts")? {
+                        let _ = tx.execute("INSERT INTO messages_fts(messages_fts, rank) VALUES('secure-delete', 1)", []);
+                        tx.execute(&format!("DELETE FROM messages_fts WHERE rowid IN (SELECT row_id FROM messages WHERE {cond})"), []).map_err(map_corrupt_error)?;
+                    }
+                    tx.execute(&format!("DELETE FROM messages WHERE {cond}"), []).map_err(map_corrupt_error)?;
+                    for aux in ["message_secrets", "message_reactions", "message_receipts", "message_labels"] {
+                        if table_exists(&tx, aux)? {
+                            tx.execute(&format!("DELETE FROM {aux} WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = {aux}.chat_id AND m.id = {aux}.message_id)"), []).map_err(map_corrupt_error)?;
+                        }
+                    }
+                    if table_exists(&tx, "community_comments")? {
+                        tx.execute("DELETE FROM community_comments WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = community_comments.chat_id AND m.id = community_comments.parent_message_id)", []).map_err(map_corrupt_error)?;
+                    }
+                    refresh_scrubbed_chat_previews(&tx, &affected_chats)?;
                 }
-                if table_exists(&tx, "community_comments")? {
-                    tx.execute(
-                        "DELETE FROM community_comments WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = community_comments.chat_id AND m.id = community_comments.parent_message_id)",
-                        [],
-                    ).map_err(map_corrupt_error)?;
-                }
-                refresh_scrubbed_chat_previews(&tx, &affected_chats)?;
+                redact_replies_to_deleted_targets(&tx, &targets, has_reply, has_draft_reply)?;
                 tx.commit().map_err(map_corrupt_error)?;
             }
         }
@@ -646,7 +643,7 @@ pub(super) fn create_routine_if_due_checked(conn: &Connection, db: &Path, now: i
 pub(super) fn create(conn: &Connection, db: &Path, version: u32) -> Result<PathBuf> {
     let partial = unique_partial_path(db);
     let target = backup_path(db, version);
-    write_verified(conn, &partial, &target, true, false)?;
+    write_verified(conn, &partial, &target, should_scrub(DatabaseBackupKind::Migration), should_clear_transient(DatabaseBackupKind::Migration))?;
     if let Err(error) = prune_kind(db, DatabaseBackupKind::Migration, &target) {
         tracing::warn!(%error, "could not prune old migration backups");
     }
@@ -736,7 +733,7 @@ fn mark_staging_for_resync(staging: &Path) -> Result<()> {
 pub fn restore_backup(db: &Path, backup_path: &Path, now: i64) -> Result<()> {
     verify_backup_file(backup_path)?;
     if let Some(parent) = db.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
+        platform_fs::create_private_dir(parent)?;
     }
     let staging = with_suffix(db, RESTORE_PARTIAL_SUFFIX);
     if let Err(error) = copy_to_staging(backup_path, &staging)

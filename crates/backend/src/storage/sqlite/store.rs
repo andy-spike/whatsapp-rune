@@ -31,7 +31,7 @@ impl SqliteChatStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
+            crate::domain::platform_fs::create_private_dir(parent)?;
         }
         if !path.exists() && backup::has_interrupted_restore(path) {
             return Err(StorageError::Corrupt(

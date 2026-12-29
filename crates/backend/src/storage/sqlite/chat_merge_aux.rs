@@ -119,7 +119,96 @@ pub(super) fn remap_user_in_group_messages_in_tx(
         "UPDATE messages SET sender_id = ?2 WHERE sender_id = ?1",
         params![from, into],
     )?;
+    remap_user_in_groups_in_tx(tx, from, into)?;
     Ok(())
+}
+
+fn remap_user_in_groups_in_tx(tx: &Transaction<'_>, from: &str, into: &str) -> Result<()> {
+    let rows: Vec<(String, String)> = {
+        let mut stmt =
+            tx.prepare_cached("SELECT id, json FROM groups WHERE instr(json, ?1) > 0")?;
+        let mapped = stmt.query_map([from], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut update = tx.prepare_cached("UPDATE groups SET json = ?2 WHERE id = ?1")?;
+    for (group_id, json) in rows {
+        let Ok(mut group) = serde_json::from_str::<crate::domain::GroupInfo>(&json) else {
+            continue;
+        };
+        let mut changed = false;
+        if group.owner.as_ref().is_some_and(|owner| owner.0 == from) {
+            group.owner = Some(UserId::new(into));
+            changed = true;
+        }
+        let mut merged_participants: Vec<crate::domain::GroupParticipant> =
+            Vec::with_capacity(group.participants.len());
+        for mut participant in group.participants {
+            if participant.id.0 == from {
+                participant.id = UserId::new(into);
+                changed = true;
+            }
+            if let Some(existing) = merged_participants
+                .iter_mut()
+                .find(|p| p.id == participant.id)
+            {
+                existing.is_admin |= participant.is_admin;
+                existing.is_super_admin |= participant.is_super_admin;
+                fill_text(&mut existing.name, participant.name);
+                fill_text(&mut existing.wire, participant.wire);
+                fill_text(&mut existing.label, participant.label);
+                changed = true;
+            } else {
+                merged_participants.push(participant);
+            }
+        }
+        if changed {
+            group.participants = merged_participants;
+            update.execute(params![group_id, to_json(&group)?])?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn merge_cutoffs_and_tombstones(
+    tx: &Transaction<'_>,
+    from: &ChatId,
+    into: &ChatId,
+) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO chat_history_cutoffs (chat_id, cleared_before, deleted_at)
+         SELECT ?2, cleared_before, deleted_at
+         FROM chat_history_cutoffs WHERE chat_id = ?1
+         ON CONFLICT (chat_id) DO UPDATE SET
+             cleared_before = MAX(chat_history_cutoffs.cleared_before, excluded.cleared_before),
+             deleted_at = MAX(chat_history_cutoffs.deleted_at, excluded.deleted_at)",
+        params![&from.0, &into.0],
+    )?;
+    tx.execute(
+        "DELETE FROM chat_history_cutoffs WHERE chat_id = ?1",
+        [&from.0],
+    )?;
+    tx.execute(
+        "INSERT INTO deleted_message_tombstones (chat_id, message_id, deleted_at)
+         SELECT ?2, message_id, deleted_at FROM deleted_message_tombstones WHERE chat_id = ?1
+         ON CONFLICT(chat_id, message_id) DO UPDATE SET
+             deleted_at = MAX(deleted_message_tombstones.deleted_at, excluded.deleted_at)",
+        params![&from.0, &into.0],
+    )?;
+    tx.execute(
+        "DELETE FROM deleted_message_tombstones WHERE chat_id = ?1",
+        [&from.0],
+    )?;
+    let cutoff: i64 = tx
+        .prepare_cached(
+            "SELECT MAX(cleared_before, deleted_at) FROM chat_history_cutoffs WHERE chat_id = ?1",
+        )?
+        .query_row([&into.0], |row| row.get(0))
+        .optional()?
+        .unwrap_or(0);
+    Ok(cutoff)
 }
 
 pub(super) fn apply_deferred_flags(chat: &mut ChatSummary, flags: StoredChatFlags) {
@@ -307,30 +396,7 @@ pub(super) fn merge_aux_tables(
         "DELETE FROM pending_unread_marks WHERE chat_id = ?1",
         [&from.0],
     )?;
-    tx.execute(
-        "INSERT INTO chat_history_cutoffs (chat_id, cleared_before, deleted_at)
-         SELECT ?2, cleared_before, deleted_at
-         FROM chat_history_cutoffs WHERE chat_id = ?1
-         ON CONFLICT (chat_id) DO UPDATE SET
-             cleared_before = MAX(chat_history_cutoffs.cleared_before, excluded.cleared_before),
-             deleted_at = MAX(chat_history_cutoffs.deleted_at, excluded.deleted_at)",
-        params![&from.0, &into.0],
-    )?;
-    tx.execute(
-        "DELETE FROM chat_history_cutoffs WHERE chat_id = ?1",
-        [&from.0],
-    )?;
-    tx.execute(
-        "INSERT INTO deleted_message_tombstones (chat_id, message_id, deleted_at)
-         SELECT ?2, message_id, deleted_at FROM deleted_message_tombstones WHERE chat_id = ?1
-         ON CONFLICT(chat_id, message_id) DO UPDATE SET
-             deleted_at = MAX(deleted_message_tombstones.deleted_at, excluded.deleted_at)",
-        params![&from.0, &into.0],
-    )?;
-    tx.execute(
-        "DELETE FROM deleted_message_tombstones WHERE chat_id = ?1",
-        [&from.0],
-    )?;
+    let _ = merge_cutoffs_and_tombstones(tx, from, into)?;
     tx.execute(
         "INSERT OR IGNORE INTO community_comments
              (chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text)

@@ -147,6 +147,8 @@ impl ChatStore for SqliteChatStore {
     fn upsert_community_comment(&self, comment: &crate::domain::CommentItem) -> Result<bool> {
         super::community_comments::upsert_community_comment(self, comment)
     }
+    fn get_community_comment(&self, chat: &ChatId, id: &MessageId) -> Result<Option<crate::domain::CommentItem>> { super::community_comments::get_community_comment(self, chat, id) }
+    fn delete_community_comment(&self, chat: &ChatId, id: &MessageId, deleted_at: i64) -> Result<Option<MessageId>> { super::community_comments::delete_community_comment(self, chat, id, deleted_at) }
     fn list_community_comments(&self, chat: &ChatId, parent: &MessageId) -> Result<Vec<crate::domain::CommentItem>> {
         super::community_comments::list_community_comments(self, chat, parent)
     }
@@ -558,6 +560,7 @@ impl ChatStore for SqliteChatStore {
     fn list_active_statuses(&self, since_ts: i64) -> Result<Vec<StatusItem>> {
         super::status::list_active_statuses(self, since_ts)
     }
+    fn list_statuses_unpruned(&self, since_ts: i64) -> Result<Vec<StatusItem>> { super::status::list_statuses_unpruned(self, since_ts) }
     fn get_status(&self, id: &MessageId) -> Result<Option<StatusItem>> {
         super::status::get_status(self, id)
     }
@@ -683,6 +686,7 @@ impl ChatStore for SqliteChatStore {
     ) -> Result<bool> {
         super::pending_files::delete_expired_message(self, chat, id, files, now)
     }
+    fn delete_expired_message_collecting_quotes(&self, chat: &ChatId, id: &MessageId, files: &[PendingDeleteFile], now: i64) -> Result<(bool, Vec<(ChatId, MessageId)>)> { super::pending_files::delete_expired_message_collecting_quotes(self, chat, id, files, now) }
     fn pending_file_deletes(&self) -> Result<Vec<PendingFileDelete>> {
         super::pending_files::pending_file_deletes(self)
     }

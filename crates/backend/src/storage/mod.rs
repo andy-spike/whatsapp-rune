@@ -88,6 +88,8 @@ pub trait ChatStore: Send + Sync {
     fn create_routine_backup_if_due(&self, now: i64) -> Result<Option<DatabaseBackupInfo>> { let _ = now; Ok(None) }
     fn list_backups(&self) -> Result<Vec<DatabaseBackupInfo>> { Ok(Vec::new()) }
     fn upsert_community_comment(&self, comment: &crate::domain::CommentItem) -> Result<bool> { let _ = comment; Ok(false) }
+    fn get_community_comment(&self, chat: &ChatId, id: &MessageId) -> Result<Option<crate::domain::CommentItem>> { let _ = (chat, id); Ok(None) }
+    fn delete_community_comment(&self, chat: &ChatId, id: &MessageId, deleted_at: i64) -> Result<Option<MessageId>> { let _ = (chat, id, deleted_at); Ok(None) }
     fn list_community_comments(&self, chat: &ChatId, parent_message_id: &MessageId) -> Result<Vec<crate::domain::CommentItem>> { let _ = (chat, parent_message_id); Ok(Vec::new()) }
     fn count_community_comments(&self, chat: &ChatId) -> Result<Vec<(MessageId, usize)>> { let _ = chat; Ok(Vec::new()) }
     fn delete_community_comments_for_chat(&self, chat: &ChatId) -> Result<usize> { let _ = chat; Ok(0) }
@@ -536,6 +538,7 @@ pub trait ChatStore: Send + Sync {
         let _ = since_ts;
         Ok(Vec::new())
     }
+    fn list_statuses_unpruned(&self, since_ts: i64) -> Result<Vec<StatusItem>> { self.list_active_statuses(since_ts) }
     fn get_status(&self, id: &MessageId) -> Result<Option<StatusItem>> {
         let _ = id;
         Ok(None)
@@ -665,6 +668,7 @@ pub trait ChatStore: Send + Sync {
         let _ = (files, now);
         self.delete_message(chat, id)
     }
+    fn delete_expired_message_collecting_quotes(&self, chat: &ChatId, id: &MessageId, files: &[PendingDeleteFile], now: i64) -> Result<(bool, Vec<(ChatId, MessageId)>)> { Ok((self.delete_expired_message(chat, id, files, now)?, Vec::new())) }
     fn pending_file_deletes(&self) -> Result<Vec<PendingFileDelete>> {
         Ok(Vec::new())
     }

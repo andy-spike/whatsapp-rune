@@ -129,6 +129,8 @@ impl ChatStore for MemStore {
     fn has_queued_offline_send(&self, c: &ChatId, m: &MessageId) -> Result<bool> { self.has_queued_offline_send_impl(c, m) }
     fn queued_offline_send_state(&self, c: &ChatId, m: &MessageId) -> Result<Option<bool>> { self.queued_offline_send_state_impl(c, m) }
     fn upsert_community_comment(&self, cm: &CommentItem) -> Result<bool> { self.upsert_community_comment_impl(cm) }
+    fn get_community_comment(&self, c: &ChatId, id: &MessageId) -> Result<Option<CommentItem>> { self.get_community_comment_impl(c, id) }
+    fn delete_community_comment(&self, c: &ChatId, id: &MessageId, deleted_at: i64) -> Result<Option<MessageId>> { self.delete_community_comment_impl(c, id, deleted_at) }
     fn list_community_comments(&self, c: &ChatId, p: &MessageId) -> Result<Vec<CommentItem>> { self.list_community_comments_impl(c, p) }
     fn count_community_comments(&self, c: &ChatId) -> Result<Vec<(MessageId, usize)>> { self.count_community_comments_impl(c) }
     fn delete_community_comments_for_chat(&self, c: &ChatId) -> Result<usize> { self.delete_community_comments_for_chat_impl(c) }
@@ -683,6 +685,7 @@ impl ChatStore for MemStore {
     fn delete_status(&self, id: &MessageId) -> Result<bool> { self.delete_status_impl(id) }
     fn delete_status_for_author(&self, id: &MessageId, author: &UserId, outgoing: bool) -> Result<bool> { self.delete_status_for_author_impl(id, author, outgoing) }
     fn list_active_statuses(&self, since_ts: i64) -> Result<Vec<StatusItem>> { self.list_active_statuses_impl(since_ts) }
+    fn list_statuses_unpruned(&self, since_ts: i64) -> Result<Vec<StatusItem>> { self.list_statuses_unpruned_impl(since_ts) }
     fn mark_status_viewed(&self, id: &MessageId) -> Result<bool> { self.mark_status_viewed_impl(id) }
     fn set_status_muted(&self, user: &UserId, muted: bool) -> Result<()> { self.set_status_muted_impl(user, muted) }
     fn list_muted_status_users(&self) -> Result<Vec<UserId>> { self.list_muted_status_users_impl() }

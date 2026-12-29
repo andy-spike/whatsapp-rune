@@ -72,8 +72,22 @@ pub(super) fn get_group(store: &SqliteChatStore, id: &ChatId) -> Result<Option<G
 }
 
 pub(super) fn list_common_groups(store: &SqliteChatStore, user: &UserId) -> Result<Vec<GroupInfo>> {
+    let conn = store.read_conn();
+    let mut aliases: std::collections::HashSet<UserId> = std::collections::HashSet::new();
+    aliases.insert(user.clone());
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT lid FROM lid_pn_map WHERE pn = ?1
+             UNION
+             SELECT pn FROM lid_pn_map WHERE lid = ?1",
+        )?;
+        let rows = stmt.query_map([&user.0], |row| Ok(UserId(row.get(0)?)))?;
+        for row in rows {
+            aliases.insert(row?);
+        }
+    }
     let mut groups: Vec<GroupInfo> = query_rows(
-        &store.read_conn(),
+        &conn,
         "SELECT g.json FROM groups g LEFT JOIN chats c ON c.id = g.id WHERE COALESCE(c.is_locked, 0) = 0",
         [],
         |row| {
@@ -81,7 +95,7 @@ pub(super) fn list_common_groups(store: &SqliteChatStore, user: &UserId) -> Resu
             Ok(serde_json::from_str(&json)?)
         },
     )?;
-    groups.retain(|group| group.participants.iter().any(|p| &p.id == user));
+    groups.retain(|group| group.participants.iter().any(|p| aliases.contains(&p.id)));
     groups.sort_by(|a, b| {
         a.subject
             .to_lowercase()

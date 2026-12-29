@@ -1,4 +1,4 @@
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::SqliteChatStore;
 use crate::domain::{ChatId, CommentItem, MessageId, UserId};
@@ -8,33 +8,97 @@ pub(super) fn upsert_community_comment(
     store: &SqliteChatStore,
     comment: &CommentItem,
 ) -> Result<bool> {
-    let changed = store
-        .conn()
-        .prepare_cached(
-            "INSERT INTO community_comments
-                 (chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT (chat_id, parent_message_id, id) DO UPDATE SET
-                 sender_name = excluded.sender_name,
-                 timestamp = excluded.timestamp,
-                 text = excluded.text
-             WHERE community_comments.sender_id = excluded.sender_id
-               AND community_comments.outgoing = excluded.outgoing
-               AND (excluded.sender_name != community_comments.sender_name
-                    OR excluded.timestamp != community_comments.timestamp
-                    OR excluded.text != community_comments.text)",
-        )?
-        .execute(params![
-            &comment.chat_id.0,
-            &comment.parent_message_id.0,
-            &comment.id.0,
-            &comment.sender_id.0,
-            &comment.sender_name,
-            comment.outgoing,
-            comment.timestamp,
-            &comment.text,
-        ])?;
-    Ok(changed > 0)
+    store.with_tx(|tx| {
+        let tombstoned: bool = tx
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM deleted_message_tombstones WHERE chat_id = ?1 AND message_id = ?2)",
+            )?
+            .query_row([&comment.chat_id.0, &comment.id.0], |row| row.get(0))?;
+        if tombstoned {
+            return Ok(false);
+        }
+        let changed = tx
+            .prepare_cached(
+                "INSERT INTO community_comments
+                     (chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (chat_id, parent_message_id, id) DO UPDATE SET
+                     sender_name = excluded.sender_name,
+                     timestamp = excluded.timestamp,
+                     text = excluded.text
+                 WHERE community_comments.sender_id = excluded.sender_id
+                   AND community_comments.outgoing = excluded.outgoing
+                   AND (excluded.sender_name != community_comments.sender_name
+                        OR excluded.timestamp != community_comments.timestamp
+                        OR excluded.text != community_comments.text)",
+            )?
+            .execute(params![
+                &comment.chat_id.0,
+                &comment.parent_message_id.0,
+                &comment.id.0,
+                &comment.sender_id.0,
+                &comment.sender_name,
+                comment.outgoing,
+                comment.timestamp,
+                &comment.text,
+            ])?;
+        Ok(changed > 0)
+    })
+}
+
+pub(super) fn get_community_comment(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<Option<CommentItem>> {
+    let conn = store.read_conn();
+    let mut stmt = conn.prepare_cached(
+        "SELECT chat_id, parent_message_id, id, sender_id, sender_name, outgoing, timestamp, text
+         FROM community_comments
+         WHERE chat_id = ?1 AND id = ?2
+         ORDER BY timestamp DESC
+         LIMIT 1",
+    )?;
+    Ok(stmt
+        .query_row([&chat.0, &id.0], |row| {
+            Ok(CommentItem {
+                chat_id: ChatId::new(row.get::<_, String>(0)?),
+                parent_message_id: MessageId::new(row.get::<_, String>(1)?),
+                id: MessageId::new(row.get::<_, String>(2)?),
+                sender_id: UserId::new(row.get::<_, String>(3)?),
+                sender_name: row.get(4)?,
+                outgoing: row.get(5)?,
+                timestamp: row.get(6)?,
+                text: row.get(7)?,
+            })
+        })
+        .optional()?)
+}
+
+pub(super) fn delete_community_comment(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    deleted_at: i64,
+) -> Result<Option<MessageId>> {
+    store.with_tx(|tx| {
+        let parent: Option<String> = tx
+            .prepare_cached(
+                "SELECT parent_message_id FROM community_comments WHERE chat_id = ?1 AND id = ?2 LIMIT 1",
+            )?
+            .query_row([&chat.0, &id.0], |row| row.get(0))
+            .optional()?;
+        tx.execute(
+            "DELETE FROM community_comments WHERE chat_id = ?1 AND id = ?2",
+            [&chat.0, &id.0],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO deleted_message_tombstones (chat_id, message_id, deleted_at)
+             VALUES (?1, ?2, ?3)",
+            params![&chat.0, &id.0, deleted_at],
+        )?;
+        Ok(parent.map(MessageId::new))
+    })
 }
 
 pub(super) fn list_community_comments(

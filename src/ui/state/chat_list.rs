@@ -551,6 +551,20 @@ impl AppUiState {
         }
         let new_matches = self.chat_list.filter.matches(&chat);
         let new_unread = !chat.archived && chat.unread_count > 0;
+        let lock_enforced = chat.locked && !self.locked_chats_accessible();
+        let became_locked =
+            lock_enforced && !self.chat_by_id(&chat.id).is_some_and(|c| c.locked);
+        let enforce_lock = |state: &mut Self| -> bool {
+            if !lock_enforced {
+                return false;
+            }
+            if became_locked || is_active {
+                state.lock_chat_access();
+                true
+            } else {
+                state.purge_locked_chat_data()
+            }
+        };
         if let Some(existing) = self.chat_by_id(&chat.id) {
             let prev_matches = self.chat_list.filter.matches(existing);
             let prev_unread = !existing.archived && existing.unread_count > 0;
@@ -560,17 +574,21 @@ impl AppUiState {
             }
             let unchanged = existing == &compared;
             if unchanged {
-                return false;
+                return enforce_lock(self);
             }
             upsert_chat_vec(&mut self.chat_list.chats, chat);
             self.sort_chats();
             self.bump_chats_version();
-            return is_active || prev_matches || new_matches || prev_unread != new_unread;
+            return enforce_lock(self)
+                || is_active
+                || prev_matches
+                || new_matches
+                || prev_unread != new_unread;
         }
         self.chat_list.chats.push(chat);
         self.sort_chats();
         self.bump_chats_version();
-        is_active || new_matches || new_unread
+        enforce_lock(self) || is_active || new_matches || new_unread
     }
 
     pub(crate) fn on_chat_removed(&mut self, chat_id: ChatId) -> bool {

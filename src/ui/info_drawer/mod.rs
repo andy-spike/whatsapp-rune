@@ -73,7 +73,7 @@ const LABEL: TextStyle = typo::SECTION;
 const META: TextStyle = typo::CAPTION;
 
 pub fn info_drawer_view(s: &AppUiState, t: &WhatsAppTheme, width: f32) -> Option<El> {
-    if !s.chat.info_drawer.is_open() {
+    if !s.chat.info_drawer.is_open() || !s.active_chat_accessible() {
         return None;
     }
     let chat_id = s.chat.active_chat.as_ref()?;

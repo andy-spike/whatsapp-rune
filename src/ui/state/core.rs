@@ -96,12 +96,20 @@ impl AppUiState {
         let search_request_id = old.search.search_request_id;
         let mut media = MediaState::default();
         media.media_cache_dir = old.media.media_cache_dir;
+        let waker = old.runtime.waker;
+        let image_cache = old.runtime.image_cache.map(|_| {
+            ImageCache::new(
+                waker
+                    .clone()
+                    .unwrap_or_else(|| std::sync::Arc::new(|| {})),
+            )
+        });
         let runtime = RuntimeState {
-            image_cache: old.runtime.image_cache,
+            image_cache,
             window: old.runtime.window,
             bridge: old.runtime.bridge,
             dispatched_commands: old.runtime.dispatched_commands,
-            waker: old.runtime.waker,
+            waker,
             stop_photo_camera: old.runtime.stop_photo_camera,
             ..RuntimeState::default()
         };

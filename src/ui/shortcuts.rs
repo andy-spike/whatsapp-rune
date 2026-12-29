@@ -395,7 +395,7 @@ pub fn composer_format_marker(ev: &KeyEvent) -> Option<char> {
 }
 
 fn open_picker_panel(s: &mut AppUiState, tx: &mut Tx, tab: ComposerPickerTab) -> bool {
-    if s.chat.active_chat.is_none() || s.search.quick_switcher.is_open() {
+    if !s.active_chat_accessible() || s.search.quick_switcher.is_open() {
         return false;
     }
     if s.composer.emoji_picker.is_open() && s.composer.composer_picker_tab == tab {
@@ -410,6 +410,9 @@ fn open_picker_panel(s: &mut AppUiState, tx: &mut Tx, tab: ComposerPickerTab) ->
 }
 
 fn toggle_active_chat_mute(s: &mut AppUiState) -> bool {
+    if !s.active_chat_accessible() {
+        return false;
+    }
     let Some((id, muted)) = s
         .active_chat_summary()
         .map(|chat| (chat.id.clone(), chat.is_muted(crate::ui::format::now_ts())))
@@ -453,7 +456,7 @@ fn execute_shortcut(
             if s.search.quick_switcher.is_open() {
                 return false;
             }
-            if s.chat.active_chat.is_some() {
+            if s.active_chat_accessible() {
                 chat::open_chat_search(s, tx);
             } else {
                 s.chat_list.nav_section = NavSection::Chats;
@@ -471,6 +474,9 @@ fn execute_shortcut(
         }
         ShortcutAction::Mute => toggle_active_chat_mute(s),
         ShortcutAction::Archive => {
+            if !s.active_chat_accessible() {
+                return false;
+            }
             let Some((id, archived)) = s
                 .active_chat_summary()
                 .map(|chat| (chat.id.clone(), chat.archived))
@@ -481,6 +487,9 @@ fn execute_shortcut(
             true
         }
         ShortcutAction::Pin => {
+            if !s.active_chat_accessible() {
+                return false;
+            }
             let Some((id, pinned)) = s
                 .active_chat_summary()
                 .map(|chat| (chat.id.clone(), chat.pinned))
@@ -491,6 +500,9 @@ fn execute_shortcut(
             true
         }
         ShortcutAction::MarkUnread => {
+            if !s.active_chat_accessible() {
+                return false;
+            }
             let Some((id, unread)) = s.active_chat_summary().map(|chat| {
                 (
                     chat.id.clone(),
@@ -508,6 +520,9 @@ fn execute_shortcut(
             true
         }
         ShortcutAction::DeleteChat => {
+            if !s.active_chat_accessible() {
+                return false;
+            }
             let Some(id) = s.chat.active_chat.id_cloned() else {
                 return false;
             };
@@ -549,7 +564,7 @@ fn execute_shortcut(
             if s.search.quick_switcher.is_open() {
                 return false;
             }
-            if s.chat.active_chat.is_some() {
+            if s.active_chat_accessible() {
                 let is_group = s.is_active_chat_group();
                 chat::toggle_info_drawer(s, is_group);
             }

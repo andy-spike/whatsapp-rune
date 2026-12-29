@@ -87,6 +87,9 @@ pub fn gallery_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
     let Some(gallery) = s.media.gallery.state() else {
         return;
     };
+    if s.chat_by_id(&gallery.chat).is_some_and(|c| c.locked) && !s.locked_chats_accessible() {
+        return;
+    }
     let k = &t.kit;
     let now = now_ts();
     let media_count = gallery

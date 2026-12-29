@@ -113,8 +113,9 @@ impl DesktopRuntime {
         if !app_bridge.drain_events(&mut self.events) {
             return false;
         }
+        let mut events = std::mem::take(&mut self.events);
         let mut changed = false;
-        for event in self.events.drain(..) {
+        for event in events.drain(..) {
             if let Some(n) = &self.notifier {
                 match &event {
                     BackendEvent::Notify(payload) => {
@@ -122,7 +123,7 @@ impl DesktopRuntime {
                             && s.runtime.window.is_visible()
                             && s.chat.timeline.is_at_bottom()
                             && !s.chat.viewing_around.contains(&payload.chat_id);
-                        let formatted = if s.is_app_lock_locked() {
+                        let formatted = if s.is_app_lock_locked() || payload.private {
                             None
                         } else if payload.message_id.as_str().starts_with("call-ringing-")
                             || payload.message_id.as_str().starts_with("call-missed-")
@@ -175,12 +176,36 @@ impl DesktopRuntime {
                 }
             }
             let logged_out = matches!(event, BackendEvent::LoggedOut);
-            changed |= s.apply_event(event);
             if logged_out {
+                self.stop_media_for_logout(s);
+            }
+            changed |= s.apply_event(event);
+            if logged_out && !s.is_app_lock_locked() {
                 s.dispatch(UiCommand::Connect);
             }
         }
+        self.events = events;
         changed
+    }
+
+    fn stop_media_for_logout(&mut self, s: &mut AppUiState) {
+        s.stop_audio_playback();
+        s.close_video_lightbox();
+        self.playback.stop();
+        self.playing = None;
+        self.audio_paused = false;
+        self.download_requested = None;
+        self.preview.stop();
+        self.preview_playing = false;
+        if let Some(path) = self.preview_file.take() {
+            let _ = std::fs::remove_file(path);
+        }
+        self.video_audio.stop();
+        self.video_audio_track = None;
+        self.recorder.cancel();
+        self.recording_chat = None;
+        self.recording_secs = 0;
+        self.last_active_chat = None;
     }
 
     fn drain_notifications(&mut self, s: &mut AppUiState) -> bool {

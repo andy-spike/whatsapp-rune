@@ -150,6 +150,12 @@ impl AppUiState {
         !self.has_chat_lock_passcode() || self.labels.lock_access.is_unlocked()
     }
 
+    pub fn active_chat_accessible(&self) -> bool {
+        self.chat.active_chat.id().is_some()
+            && !(self.active_chat_summary().is_some_and(|c| c.locked)
+                && !self.locked_chats_accessible())
+    }
+
     pub(crate) fn verify_chat_lock_passcode_checked(
         &mut self,
         passcode: &str,
@@ -216,8 +222,12 @@ impl AppUiState {
         let effect = self.labels.lock_access.step(LockAccessEvent::Lock);
         self.apply_effect(effect);
         clear_secret_text(&mut self.labels.lock_gate_input);
+        let _ = self.purge_locked_chat_data();
+    }
+
+    pub(crate) fn purge_locked_chat_data(&mut self) -> bool {
         if self.locked_chats_accessible() {
-            return;
+            return false;
         }
         let locked_ids: HashSet<ChatId> = self
             .chat_list
@@ -226,6 +236,7 @@ impl AppUiState {
             .filter(|c| c.locked)
             .map(|c| c.id.clone())
             .collect();
+        let mut purged = false;
         if self.active_chat_summary().is_some_and(|c| c.locked) {
             if let Some(active_id) = self.chat.active_chat.id_cloned() {
                 self.sync_draft_for(&active_id);
@@ -233,54 +244,337 @@ impl AppUiState {
             self.cancel_voice_recording(false);
             self.stop_audio_playback();
             self.close_video_lightbox();
+            self.scheduled.schedule_dialog.close();
             let effect = self.chat.active_chat.step(ActiveChatEvent::Close);
             self.apply_effect(effect);
             let effect = self.chat.info_drawer.step(InfoDrawerEvent::Close);
             self.apply_effect(effect);
             self.reset_active_chat_ephemeral();
             self.composer.composer_draft = TextEdit::default();
+            purged = true;
         }
-        if !locked_ids.is_empty() {
-            self.chat.messages.retain(|id, _| !locked_ids.contains(id));
-            self.chat
-                .messages_version
-                .retain(|id, _| !locked_ids.contains(id));
-            self.chat.history_loaded.retain(|id| !locked_ids.contains(id));
-            self.chat
-                .history_prefetched
-                .retain(|id| !locked_ids.contains(id));
-            self.chat.viewing_around.retain(|id| !locked_ids.contains(id));
-            self.chat.has_more.retain(|id, _| !locked_ids.contains(id));
-            self.chat.loading_older.retain(|id| !locked_ids.contains(id));
-            self.chat
-                .fetching_remote_history
-                .retain(|id| !locked_ids.contains(id));
-            self.chat
-                .remote_history_exhausted
-                .retain(|id| !locked_ids.contains(id));
+        if locked_ids.is_empty() {
+            return purged;
+        }
+        if self
+            .media
+            .lightbox
+            .state()
+            .is_some_and(|lb| locked_ids.contains(&lb.chat_id))
+        {
+            self.close_lightbox();
+            purged = true;
+        }
+        if locked_ids
+            .iter()
+            .any(|id| self.media.video_lightbox.is_for_chat(id))
+        {
+            self.close_video_lightbox();
+            purged = true;
+        }
+        if self
+            .media
+            .video_playback
+            .status()
+            .is_some_and(|status| locked_ids.contains(&status.chat_id))
+        {
+            self.stop_video_playback();
+            purged = true;
+        }
+        if self
+            .media
+            .pending_video_decode
+            .pending()
+            .is_some_and(|pending| locked_ids.contains(&pending.job.chat_id))
+        {
+            self.media.pending_video_decode.clear();
+            purged = true;
+        }
+        if matches!(
+            &self.media.pending_view_once_open,
+            ViewOnceRequest::Waiting { chat, .. } if locked_ids.contains(chat)
+        ) {
+            self.media.pending_view_once_open.clear();
+            purged = true;
+        }
+        if self
+            .audio
+            .playing_target()
+            .is_some_and(|(chat, _)| locked_ids.contains(chat))
+        {
+            self.stop_audio_playback();
+            purged = true;
+        }
+        if matches!(
+            &self.audio.pending,
+            PendingPlayback::Waiting { chat, .. } if locked_ids.contains(chat)
+        ) {
+            self.audio_step(AudioEvent::ClearPendingPlayback);
+            purged = true;
+        }
+        let messages_len = self.chat.messages.len();
+        self.chat.messages.retain(|id, _| !locked_ids.contains(id));
+        purged |= self.chat.messages.len() != messages_len;
+        self.chat
+            .messages_version
+            .retain(|id, _| !locked_ids.contains(id));
+        self.chat.history_loaded.retain(|id| !locked_ids.contains(id));
+        self.chat
+            .history_prefetched
+            .retain(|id| !locked_ids.contains(id));
+        self.chat.viewing_around.retain(|id| !locked_ids.contains(id));
+        self.chat.has_more.retain(|id, _| !locked_ids.contains(id));
+        self.chat.loading_older.retain(|id| !locked_ids.contains(id));
+        self.chat
+            .fetching_remote_history
+            .retain(|id| !locked_ids.contains(id));
+        self.chat
+            .remote_history_exhausted
+            .retain(|id| !locked_ids.contains(id));
+        let gallery_cache_len = self.media.gallery_cache.len();
+        self.media
+            .gallery_cache
+            .retain(|id, _| !locked_ids.contains(id));
+        purged |= self.media.gallery_cache.len() != gallery_cache_len;
+        if locked_ids
+            .iter()
+            .any(|id| self.media.gallery.is_for_chat(id))
+        {
+            self.close_gallery();
+            purged = true;
+        }
+        let gif_cache_len = self.media.inline_gif_cache.len();
+        for id in &locked_ids {
+            self.media.inline_gif_cache.remove_chat(id);
+        }
+        purged |= self.media.inline_gif_cache.len() != gif_cache_len;
+        let gif_attempted_len = self.media.inline_gif_attempted.len();
+        self.media
+            .inline_gif_attempted
+            .retain(|(chat, _, _)| !locked_ids.contains(chat));
+        purged |= self.media.inline_gif_attempted.len() != gif_attempted_len;
+        if self
+            .export
+            .phase
+            .chat()
+            .is_some_and(|chat| locked_ids.contains(chat))
+            && !matches!(self.export.phase, ExportDialogPhase::Cancelling { .. })
+        {
+            self.cancel_export_dialog();
+            purged = true;
+        }
+        if matches!(
+            &self.storage.phase,
+            StorageDialogPhase::Chat { chat } if locked_ids.contains(chat)
+        ) {
+            self.storage_step(StorageEvent::Close);
+            purged = true;
+        }
+        if self
+            .storage
+            .chat_files
+            .as_ref()
+            .is_some_and(|files| locked_ids.contains(&files.chat_id))
+        {
+            self.storage.chat_files = None;
+            self.storage.chat_load = LoadState::Idle;
+            purged = true;
+        }
+        let storage_cache_len = self.storage.chat_cache.len();
+        self.storage
+            .chat_cache
+            .retain(|id, _| !locked_ids.contains(id));
+        purged |= self.storage.chat_cache.len() != storage_cache_len;
+        let storage_selected_len = self.storage.selected.len();
+        self.storage
+            .selected
+            .retain(|(id, _)| !locked_ids.contains(id));
+        if self.storage.selected.len() != storage_selected_len {
+            purged = true;
+            if self.storage.selected.is_empty()
+                && matches!(
+                    self.storage.confirm,
+                    StorageConfirmPhase::DeleteSingle { .. }
+                        | StorageConfirmPhase::DeleteFirst { .. }
+                        | StorageConfirmPhase::DeleteSecond { .. }
+                )
+            {
+                self.storage.confirm = StorageConfirmPhase::Closed;
+            }
+        }
+        if matches!(
+            &self.storage.confirm,
+            StorageConfirmPhase::ClearSingle { chat, .. }
+                | StorageConfirmPhase::ClearFirst { chat, .. }
+                | StorageConfirmPhase::ClearSecond { chat, .. }
+                if locked_ids.contains(chat)
+        ) {
+            self.storage.confirm = StorageConfirmPhase::Closed;
+            purged = true;
+        }
+        if self
+            .dialogs
+            .message_info
+            .as_ref()
+            .is_some_and(|info| locked_ids.contains(&info.chat))
+        {
+            self.close_message_info();
+            purged = true;
+        }
+        if self.dialogs.context_menu.as_ref().is_some_and(|menu| {
+            matches!(
+                &menu.target,
+                ContextMenuTarget::Chat(chat) | ContextMenuTarget::Message { chat_id: chat, .. }
+                    if locked_ids.contains(chat)
+            )
+        }) {
+            self.dialogs.context_menu.close();
+            purged = true;
+        }
+        if self
+            .dialogs
+            .forward_dialog
+            .as_ref()
+            .is_some_and(|fwd| fwd.sources.iter().any(|(chat, _)| locked_ids.contains(chat)))
+        {
+            self.dialogs.forward_dialog.close();
+            purged = true;
+        } else if let Some(fwd) = self.dialogs.forward_dialog.as_mut() {
+            let before = fwd.selected.len();
+            fwd.selected.retain(|id| !locked_ids.contains(id));
+            purged |= fwd.selected.len() != before;
+        }
+        if self
+            .dialogs
+            .pin_picker_for
+            .as_ref()
+            .is_some_and(|(chat, _)| locked_ids.contains(chat))
+        {
+            self.dialogs.pin_picker_for.close();
+            purged = true;
+        }
+        if self
+            .dialogs
+            .report_dialog
+            .as_ref()
+            .is_some_and(|dialog| locked_ids.contains(&dialog.chat))
+        {
+            self.dialogs.report_dialog.close();
+            purged = true;
+        }
+        if self
+            .settings_ui
+            .confirm_delete_chat
+            .state()
+            .is_some_and(|chat| locked_ids.contains(chat))
+        {
+            self.settings_step(SettingsEvent::CancelDeleteChat);
+            purged = true;
+        }
+        if self
+            .settings_ui
+            .confirm_clear_chat
+            .state()
+            .is_some_and(|chat| locked_ids.contains(chat))
+        {
+            self.cancel_clear_chat();
+            purged = true;
+        }
+        if self
+            .settings_ui
+            .confirm_delete_for_everyone
+            .state()
+            .is_some_and(|(chat, _)| locked_ids.contains(chat))
+        {
+            self.settings_step(SettingsEvent::CancelDeleteForEveryone);
+            purged = true;
+        }
+        if self
+            .settings_ui
+            .confirm_bulk_delete_for_everyone
+            .state()
+            .is_some_and(|(chat, _)| locked_ids.contains(chat))
+        {
+            self.settings_step(SettingsEvent::CancelBulkDelete);
+            purged = true;
+        }
+        if self
+            .scheduled
+            .list_dialog
+            .as_ref()
+            .is_some_and(|chat| locked_ids.contains(chat))
+        {
+            self.scheduled.list_dialog.close();
+            purged = true;
+        }
+        if self
+            .labels
+            .chat_labels_dialog
+            .as_ref()
+            .is_some_and(|dialog| locked_ids.contains(&dialog.chat))
+        {
+            self.labels.chat_labels_dialog.close();
+            purged = true;
+        }
+        if self
+            .labels
+            .message_labels_dialog
+            .as_ref()
+            .is_some_and(|dialog| locked_ids.contains(&dialog.chat))
+        {
+            self.labels.message_labels_dialog.close();
+            purged = true;
+        }
+        if matches!(
+            &self.composer.reaction,
+            ReactionOverlay::Picker { chat, .. } if locked_ids.contains(chat)
+        ) {
+            self.close_reaction_picker();
+            purged = true;
+        }
+        if matches!(
+            &self.composer.reaction,
+            ReactionOverlay::Details { chat, .. } if locked_ids.contains(chat)
+        ) {
+            self.close_reaction_details();
+            purged = true;
+        }
+        let locked_pending: Vec<ChatId> = self
+            .composer
+            .pending_attachments_by_chat
+            .keys()
+            .filter(|id| locked_ids.contains(*id))
+            .cloned()
+            .collect();
+        for id in locked_pending {
+            if let Some((attachments, _)) = self.composer.pending_attachments_by_chat.remove(&id) {
+                purged = true;
+                for attachment in attachments {
+                    if attachment.temp_file {
+                        remove_file_async(attachment.path);
+                    }
+                }
+            }
+        }
+        if self
+            .starred
+            .phase
+            .chat()
+            .is_some_and(|chat| locked_ids.contains(chat))
+        {
+            self.close_starred();
+            purged = true;
+        } else {
+            let before = self.starred.messages.len();
+            self.starred
+                .messages
+                .retain(|m| !locked_ids.contains(&m.chat_id));
+            purged |= self.starred.messages.len() != before;
+        }
+        if purged {
             self.chat.timeline_rows_cache.borrow_mut().take();
-            self.media
-                .gallery_cache
-                .retain(|id, _| !locked_ids.contains(id));
-            if locked_ids
-                .iter()
-                .any(|id| self.media.gallery.is_for_chat(id))
-            {
-                self.close_gallery();
-            }
-            if self
-                .starred
-                .phase
-                .chat()
-                .is_some_and(|chat| locked_ids.contains(chat))
-            {
-                self.close_starred();
-            } else {
-                self.starred
-                    .messages
-                    .retain(|m| !locked_ids.contains(&m.chat_id));
-            }
         }
+        purged
     }
 }
 

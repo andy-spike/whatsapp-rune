@@ -159,6 +159,7 @@ pub enum AppLockEvent {
     LoggedOut {
         has_password: bool,
     },
+    LogoutFailed(String),
     SettingsLoadFailed {
         message: String,
     },
@@ -356,6 +357,17 @@ impl AppLockUi {
                     effect
                 } else {
                     Effect::changed(self.disable())
+                }
+            }
+            AppLockEvent::LogoutFailed(message) => {
+                if matches!(self.state, AppLockState::LoggingOut) {
+                    clear_secret_text(&mut self.input);
+                    self.forgot_confirm = ConfirmPhase::Closed;
+                    self.error = Some(message);
+                    self.state = AppLockState::Locked;
+                    Effect::changed(true)
+                } else {
+                    Effect::changed(true).toast(message, true)
                 }
             }
         }

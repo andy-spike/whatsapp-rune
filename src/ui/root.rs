@@ -400,7 +400,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
         .h_full()
         .min_h(0.0)
         .child(center_content);
-    if s.chat.active_chat.is_some() && s.chat_list.nav_section == NavSection::Chats {
+    if s.active_chat_accessible() && s.chat_list.nav_section == NavSection::Chats {
         center =
             center.on_drop_files(|s: &mut AppUiState, paths, _tx| send_dropped_files(s, paths));
     }
@@ -466,7 +466,7 @@ fn shell(s: &AppUiState, t: &WhatsAppTheme, cx: &mut Cx<AppUiState>, layer: &mut
 }
 
 pub fn send_dropped_files(s: &mut AppUiState, paths: &[std::path::PathBuf]) {
-    if s.chat.active_chat.is_none() {
+    if !s.active_chat_accessible() {
         return;
     }
     let files = crate::desktop::classify_dropped_files(paths);

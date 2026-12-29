@@ -105,6 +105,11 @@ pub fn open_passcode_dialog(s: &mut AppUiState) {
 }
 
 pub fn close_passcode_dialog(s: &mut AppUiState) {
+    if let Some(dialog) = s.labels.passcode_dialog.as_mut() {
+        clear_secret_text(&mut dialog.current);
+        clear_secret_text(&mut dialog.next);
+        clear_secret_text(&mut dialog.confirm);
+    }
     s.labels.passcode_dialog.close();
 }
 
@@ -168,7 +173,7 @@ fn save_passcode_dialog(s: &mut AppUiState) {
             s.labels.lock_lockout_until = 0;
             clear_secret_text(&mut s.labels.lock_gate_input);
             let _ = s.labels.lock_access.step(LockAccessEvent::UnlockSuccess);
-            s.labels.passcode_dialog.close();
+            close_passcode_dialog(s);
             s.push_toast("Passcode saved", false);
         }
         PasscodeDialogMode::Remove => {
@@ -182,7 +187,7 @@ fn save_passcode_dialog(s: &mut AppUiState) {
             s.labels.lock_failed_attempts = 0;
             s.labels.lock_lockout_until = 0;
             s.lock_chat_access();
-            s.labels.passcode_dialog.close();
+            close_passcode_dialog(s);
             s.push_toast("Passcode removed", false);
         }
     }
@@ -736,6 +741,7 @@ fn passcode_overlay(s: &AppUiState, t: &WhatsAppTheme, layer: &mut Vec<El>) {
                 Button::new("Remove passcode")
                     .variant(ButtonVariant::Outline)
                     .on_press(|s: &mut AppUiState| {
+                        close_passcode_dialog(s);
                         s.labels.passcode_dialog.open(PasscodeDialogState {
                             mode: PasscodeDialogMode::Remove,
                             current: secret_text_edit(),

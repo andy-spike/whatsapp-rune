@@ -21,6 +21,16 @@ impl ExportDialogPhase {
     pub fn is_open(&self) -> bool {
         !matches!(self, Self::Closed)
     }
+
+    pub fn chat(&self) -> Option<&ChatId> {
+        match self {
+            Self::Closed => None,
+            Self::LockedWarning { chat }
+            | Self::ScopeChoice { chat }
+            | Self::Exporting { chat, .. }
+            | Self::Cancelling { chat, .. } => Some(chat),
+        }
+    }
 }
 
 pub struct ExportState {

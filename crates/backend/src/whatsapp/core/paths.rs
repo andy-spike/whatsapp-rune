@@ -61,6 +61,18 @@ fn remove_file_checked(path: &Path, label: &str) -> bool {
     }
 }
 
+pub(crate) fn remove_session_files_checked(path: &Path) -> bool {
+    let mut ok = true;
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        if !remove_file_checked(Path::new(&file), "session database") {
+            ok = false;
+        }
+    }
+    ok
+}
+
 pub(crate) fn clean_pending_wipe_disk(
     cache_dir: &Path,
     media_dir: &Path,
@@ -93,16 +105,7 @@ pub(crate) fn clean_pending_wipe_disk(
         media_wipe_ok = false;
         tracing::warn!(%error, "could not recreate private media directory");
     }
-    let mut session_wipe_ok = true;
-    if let Some(path) = session_db {
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let mut file = path.as_os_str().to_owned();
-            file.push(suffix);
-            if !remove_file_checked(Path::new(&file), "session database") {
-                session_wipe_ok = false;
-            }
-        }
-    }
+    let session_wipe_ok = session_db.is_none_or(remove_session_files_checked);
     media_wipe_ok && session_wipe_ok
 }
 
@@ -110,40 +113,52 @@ pub(crate) fn finish_pending_wipe_before_init(
     store: &dyn ChatStore,
     cache_dir: &Path,
     session_db: &Path,
-) {
-    let (pending, wipe_session) = match store.get_wipe_state() {
-        Ok(state) => state,
+) -> bool {
+    let flags = match store.get_wipe_flags() {
+        Ok(flags) => flags,
         Err(error) => {
-            tracing::warn!(%error, "could not read pending wipe state");
-            return;
+            tracing::warn!(%error, "could not read pending wipe flags");
+            return false;
         }
     };
-    if !pending {
-        return;
+    if !flags.any() {
+        return true;
     }
-    let media_dir = cache_dir.join("wa");
-    let db_wipe_ok = match if wipe_session {
-        store.clear_account_data()
-    } else {
-        store.clear_account_data_keeping_session()
-    } {
-        Ok(()) => true,
-        Err(error) => {
+    if flags.wipe_db {
+        let db_result = if flags.wipe_session {
+            store.clear_account_data()
+        } else {
+            store.clear_account_data_keeping_session()
+        };
+        if let Err(error) = db_result {
             tracing::warn!(%error, "could not finish pending database wipe");
-            false
+            return false;
         }
-    };
-    let disk_wipe_ok = clean_pending_wipe_disk(
-        cache_dir,
-        &media_dir,
-        wipe_session.then_some(session_db),
-    );
-    if db_wipe_ok
-        && disk_wipe_ok
-        && let Err(error) = store.set_wipe_pending(false)
-    {
-        tracing::warn!(%error, "could not clear pending wipe flag");
     }
+    let mut session_ok = true;
+    if flags.wipe_session {
+        if remove_session_files_checked(session_db) {
+            if let Err(error) = store.clear_wipe_session() {
+                session_ok = false;
+                tracing::warn!(%error, "could not clear pending session wipe flag");
+            }
+        } else {
+            session_ok = false;
+        }
+    }
+    let mut media_ok = true;
+    if flags.wipe_media || flags.wipe_db {
+        let media_dir = cache_dir.join("wa");
+        if clean_pending_wipe_disk(cache_dir, &media_dir, None) {
+            if let Err(error) = store.clear_wipe_media() {
+                media_ok = false;
+                tracing::warn!(%error, "could not clear pending media wipe flag");
+            }
+        } else {
+            media_ok = false;
+        }
+    }
+    session_ok && media_ok
 }
 
 pub fn cache_hash(domain: &str, first: &str, second: &str) -> String {

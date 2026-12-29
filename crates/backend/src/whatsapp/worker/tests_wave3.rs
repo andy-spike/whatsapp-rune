@@ -731,3 +731,66 @@ async fn respawn_background_tasks_restores_update_checker_and_offline_flush_sche
     worker.bg_tasks.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn partial_media_wipe_retries_only_media_and_start_session_fails_closed() {
+    use crate::storage::WipeFlags;
+    let dir = temp_dir("wr-w7b1-partial-media");
+    let app_db = dir.join("app.db");
+    let session_db = dir.join("session.db");
+    let cache = dir.join("cache");
+    std::fs::write(&cache, b"not-a-dir").unwrap();
+    let store = Arc::new(SqliteChatStore::open(&app_db).unwrap());
+    store.clear_account_data().unwrap();
+    store.clear_wipe_session().unwrap();
+    let keep_chat = ChatId::new(ANA);
+    store.upsert_chat(&sample_chat(&keep_chat, "new data")).unwrap();
+    std::fs::write(&session_db, b"new-session").unwrap();
+    let expected = WipeFlags {
+        wipe_db: false,
+        wipe_session: false,
+        wipe_media: true,
+    };
+    assert_eq!(store.get_wipe_flags().unwrap(), expected);
+    assert!(!core::finish_pending_wipe_before_init(store.as_ref(), &cache, &session_db));
+    assert_eq!(store.get_wipe_flags().unwrap(), expected);
+    assert!(store.get_chat(&keep_chat).unwrap().is_some());
+    assert!(session_db.exists());
+    let (_app, bridge_worker) = bridge::channel(None);
+    let core = Arc::new(Core::new(store.clone(), bridge_worker.sink(), cache.clone()));
+    core.set_quarantined(true);
+    let (sig_tx, _sig_rx) = mpsc::unbounded_channel();
+    assert!(start_session(&core, &session_db, 1, sig_tx.clone()).await.is_err());
+    assert!(core.is_quarantined());
+    assert!(store.get_chat(&keep_chat).unwrap().is_some());
+    assert!(session_db.exists());
+    std::fs::remove_file(&cache).unwrap();
+    std::fs::create_dir_all(&cache).unwrap();
+    assert!(core::finish_pending_wipe_before_init(store.as_ref(), &cache, &session_db));
+    assert_eq!(store.get_wipe_flags().unwrap(), WipeFlags::default());
+    assert!(store.get_chat(&keep_chat).unwrap().is_some());
+    assert!(session_db.exists());
+    std::fs::remove_file(&session_db).unwrap();
+    core.set_quarantined(true);
+    let started = start_session(&core, &session_db, 1, sig_tx).await.expect("unlinked start");
+    assert!(!core.is_quarantined());
+    if let StartSessionResult::Started(s) = started {
+        let _ = s.stop.send(false);
+        let _ = s.handle.shutdown().await;
+        s.pump.abort();
+        s.outbox_task.abort();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn observe_live_timestamp_calibrates_negative_offset_when_host_clock_is_ahead() {
+    let rig = Rig::new();
+    let real = core::now() - 6 * 3_600;
+    rig.core.observe_live_timestamp(real);
+    rig.core.observe_live_timestamp(real + 10);
+    assert!(!rig.core.has_server_clock());
+    rig.core.observe_live_timestamp(real + 20);
+    assert!(rig.core.has_server_clock());
+    assert!((rig.core.effective_now() - (real + 10)).abs() <= 5);
+}

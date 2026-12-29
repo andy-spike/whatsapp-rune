@@ -98,13 +98,25 @@ impl Worker {
                     let client = client.clone();
                     let created_before = core::now().saturating_sub(30);
                     self.tasks.spawn(async move {
+                        let read_core = core.clone();
                         let staged = tokio::task::spawn_blocking(move || {
-                            core.store
-                                .list_pending_staged_history_notifications(created_before)
+                            let Some((epoch, _db_guard)) = read_core.begin_blocking_db_work() else {
+                                return Ok(None);
+                            };
+                            if read_core.is_fenced(epoch) {
+                                return Ok(None);
+                            }
+                            let items = read_core
+                                .store
+                                .list_pending_staged_history_notifications(created_before)?;
+                            Ok::<_, crate::storage::StorageError>(
+                                (!read_core.is_fenced(epoch)).then_some((epoch, items)),
+                            )
                         })
                         .await;
-                        let staged = match staged {
-                            Ok(Ok(staged)) => staged,
+                        let (epoch, staged) = match staged {
+                            Ok(Ok(Some(pair))) => pair,
+                            Ok(Ok(None)) => return,
                             Ok(Err(error)) => {
                                 tracing::warn!(
                                     %error,
@@ -121,6 +133,9 @@ impl Worker {
                             }
                         };
                         for item in staged {
+                            if core.is_fenced(epoch) {
+                                return;
+                            }
                             let key =
                                 HistorySyncKey::new(item.key.chat, item.key.sender, item.key.id);
                             if let Err(error) = client
@@ -250,7 +265,10 @@ impl Worker {
                 }
             }
             Signal::Paired => self.pairing_phone = None,
-            Signal::AccountSwitched => self.clear_session_caches(),
+            Signal::AccountSwitched => {
+                self.account_epoch = self.account_epoch.wrapping_add(1);
+                self.clear_session_caches();
+            }
             Signal::AccountSwitchConfirmRequired { pn, lid, prompt } => {
                 self.end_session(false).await;
                 self.lifecycle = WorkerPhase::Idle;

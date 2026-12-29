@@ -557,7 +557,14 @@ impl Core {
         if !wiped {
             return false;
         }
-        let media_wipe_ok = clean_pending_wipe_disk(&self.cache_dir, &self.media_dir, session_db);
+        let session_ok = match session_db {
+            Some(session_path) => {
+                remove_session_files_checked(session_path)
+                    && self.checked(self.store.clear_wipe_session()).is_some()
+            }
+            None => true,
+        };
+        let media_wipe_ok = clean_pending_wipe_disk(&self.cache_dir, &self.media_dir, None);
         lock(&self.lids).clear();
         *lock(&self.own) = Own::default();
         *lock(&self.own_username) = None;
@@ -583,10 +590,8 @@ impl Core {
         settings.reset_account_scoped();
         *lock(&self.settings_load_error) = None;
         self.set_settings(settings);
-        if !media_wipe_ok {
-            return false;
-        }
-        self.checked(self.store.set_wipe_pending(false)).is_some()
+        let media_ok = media_wipe_ok && self.checked(self.store.clear_wipe_media()).is_some();
+        session_ok && media_ok
     }
 
     pub fn begin_offline_flush(&self) -> Option<OfflineFlushGuard<'_>> {
@@ -711,7 +716,9 @@ pub use self::fence::{BlockingDbGuard, HistoryImportGuard, OfflineClaimGuard};
 use self::fence::UPLOAD_MEMORY_LIMIT_MIB;
 pub use self::interactive_guard::*;
 pub use self::linking::*;
-pub(crate) use self::paths::{clean_pending_wipe_disk, finish_pending_wipe_before_init};
+pub(crate) use self::paths::{
+    clean_pending_wipe_disk, finish_pending_wipe_before_init, remove_session_files_checked,
+};
 pub use self::paths::jid_of;
 
 #[cfg(test)]

@@ -263,6 +263,10 @@ async fn server_ack_clears_offline_send_and_disconnect_requeues_only_raw_pending
     );
     assert!(store.has_queued_offline_send(&chat, &m_requeue.id).unwrap());
     assert_eq!(
+        store.queued_offline_send_state(&chat, &m_requeue.id).unwrap(),
+        Some(true)
+    );
+    assert_eq!(
         store
             .get_message(&chat, &m_no_raw.id)
             .unwrap()
@@ -413,8 +417,9 @@ fn finish_pending_wipe_before_init_respects_wipe_session_and_sanitizes_settings(
     )
     .unwrap();
     drop(conn);
+    store.begin_logout_wipe().unwrap();
 
-    core::finish_pending_wipe_before_init(store.as_ref(), &cache, &session_db);
+    assert!(core::finish_pending_wipe_before_init(store.as_ref(), &cache, &session_db));
 
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut file = session_db.as_os_str().to_owned();
@@ -704,5 +709,75 @@ fn notifications_never_leak_view_once_captions() {
     assert!(rxn_notif.body.contains("Photo"));
     assert!(!rxn_notif.body.contains("TOP SECRET"));
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn worker_drops_stale_epoch_commands_queued_before_draining_logged_out() {
+    use crate::domain::{AppSettings, ChatDraft};
+    let dir = temp_dir("wr-w7b1-epoch-gate");
+    let app_db = dir.join("app.db");
+    let store = Arc::new(SqliteChatStore::open(&app_db).unwrap());
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&sample_chat(&chat, "old")).unwrap();
+    let (app, worker_bridge) = bridge::channel(None);
+    let config = WorkerConfig {
+        session_db_path: dir.join("session.db"),
+        media_cache_dir: dir.join("cache"),
+        voip_audio: crate::media::unavailable_voip_audio(),
+        voip_video: crate::media::unavailable_voip_video(),
+        screen_share: crate::media::unavailable_screen_share(),
+        updates: crate::updates::UpdatePolicy::Never,
+    };
+    let handle = tokio::spawn(run_worker(config, store.clone(), worker_bridge));
+    assert!(app.send(UiCommand::Logout));
+    assert!(app.send(UiCommand::SendText {
+        chat: chat.clone(),
+        text: "stale".into(),
+        reply_to: None,
+        reply_chat: None,
+        mentions: Vec::new(),
+    }));
+    assert!(app.send(UiCommand::SaveDraft {
+        chat: chat.clone(),
+        draft: Some(ChatDraft {
+            text: "stale-draft".into(),
+            reply: None,
+            mentions: Vec::new(),
+            updated_at: 1,
+        }),
+    }));
+    assert!(app.send(UiCommand::UpdateSettings(AppSettings {
+        notification_sound: false,
+        ..AppSettings::default()
+    })));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut events = Vec::new();
+    while !events.iter().any(|e| matches!(e, BackendEvent::LoggedOut)) {
+        app.drain_events(&mut events);
+        if !events.iter().any(|e| matches!(e, BackendEvent::LoggedOut)) {
+            assert!(Instant::now() < deadline, "timed out waiting for LoggedOut");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    assert!(app.send(UiCommand::UpdateSettings(AppSettings {
+        notification_preview: false,
+        notification_sound: true,
+        ..AppSettings::default()
+    })));
+    assert!(app.send(UiCommand::Shutdown));
+    handle.await.unwrap();
+    app.drain_events(&mut events);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, BackendEvent::SettingsLoaded(s) if !s.notification_sound))
+    );
+    assert!(store.get_chat(&chat).unwrap().is_none());
+    assert!(store.list_messages(&chat, None, 10).unwrap().is_empty());
+    assert!(store.get_draft(&chat).unwrap().is_none());
+    let loaded = store.load_settings().unwrap();
+    assert!(!loaded.notification_preview);
+    assert!(loaded.notification_sound);
     let _ = std::fs::remove_dir_all(&dir);
 }

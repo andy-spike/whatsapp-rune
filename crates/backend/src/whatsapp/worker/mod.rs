@@ -153,6 +153,7 @@ struct Worker {
     active_session: ActiveSession,
     signals: mpsc::UnboundedSender<(u64, Signal)>,
     generation: u64,
+    account_epoch: u64,
     lifecycle: WorkerPhase,
     app_state_sync: AppStateSyncHealth,
     tasks: JoinSet<()>,
@@ -185,9 +186,13 @@ fn startup_housekeeping(core: &Core) {
     let Some((epoch, _db_guard)) = core.begin_blocking_db_work() else {
         return;
     };
-    if let Some((true, wipe_session)) = core.checked(core.store.get_wipe_state()) {
-        if core.finish_pending_wipe() && !wipe_session {
-            let _ = core.checked(core.store.set_wipe_pending(false));
+    if let Some(flags) = core.checked(core.store.get_wipe_flags())
+        && flags.wipe_media
+        && !flags.wipe_db
+        && !flags.wipe_session
+    {
+        if core.finish_pending_wipe() {
+            let _ = core.checked(core.store.clear_wipe_media());
         }
         if core.is_fenced(epoch) {
             return;
@@ -232,6 +237,7 @@ fn startup_housekeeping(core: &Core) {
         return;
     }
     let _ = crate::media::core::cache::remove_stale_part_files(&core.media_dir, Duration::ZERO);
+    let _ = crate::media::core::cache::remove_stale_part_files(&core.cache_dir, Duration::ZERO);
     actions::retry_pending_file_deletes(core);
 }
 
@@ -255,12 +261,15 @@ fn load_secondary_startup_data(core: &Core) {
 }
 
 pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bridge: WorkerBridge) {
-    core::finish_pending_wipe_before_init(
+    let wipe_clean = core::finish_pending_wipe_before_init(
         store.as_ref(),
         &config.media_cache_dir,
         &config.session_db_path,
     );
     let core = Arc::new(Core::new(store, bridge.sink(), config.media_cache_dir));
+    if !wipe_clean {
+        core.set_quarantined(true);
+    }
     if let Some(error) = core.settings_load_error() {
         core.emit(BackendEvent::SettingsLoadFailed {
             message: errors::friendly_action_error(
@@ -312,6 +321,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
         active_session: Arc::new(Mutex::new(None)),
         signals,
         generation: 0,
+        account_epoch: 0,
         lifecycle: WorkerPhase::Idle,
         app_state_sync,
         tasks: JoinSet::new(),
@@ -382,9 +392,13 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
     worker.spawn_routine_backup_task();
     loop {
         tokio::select! {
-            command = bridge.recv_command() => match command {
-                None | Some(UiCommand::Shutdown) => break,
-                Some(command) => worker.command(command).await,
+            command = bridge.recv_command_with_epoch() => match command {
+                None | Some((_, UiCommand::Shutdown)) => break,
+                Some((epoch, command)) => {
+                    if epoch == worker.account_epoch {
+                        worker.command(command).await;
+                    }
+                }
             },
             Some((generation, signal)) = signal_rx.recv() => {
                 if generation == worker.generation && worker.session.is_some() {
@@ -395,6 +409,7 @@ pub async fn run_worker(config: WorkerConfig, store: Arc<dyn ChatStore>, mut bri
             Some(_) = worker.bg_tasks.join_next() => {}
         }
     }
+    worker.cancel_exports();
     if let Some(done) = worker.startup_housekeeping.take() {
         let _ = done.await;
     }

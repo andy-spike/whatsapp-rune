@@ -351,6 +351,7 @@ pub(super) fn test_worker(core: Arc<Core>, session_db: PathBuf) -> Worker {
         active_session: Arc::new(Mutex::new(None)),
         signals,
         generation: 0,
+        account_epoch: 0,
         lifecycle: WorkerPhase::Online,
         app_state_sync: AppStateSyncHealth::Clean,
         tasks: JoinSet::new(),

@@ -30,8 +30,12 @@ impl Worker {
                 self.tasks.spawn(async move {
                     let read_chat = chat.clone();
                     let read_core = task_core.clone();
-                    let Ok((summary, group, has_full_avatar)) =
+                    let Ok(Some((epoch, summary, group, has_full_avatar))) =
                         tokio::task::spawn_blocking(move || {
+                            let (epoch, _db_guard) = read_core.begin_blocking_db_work()?;
+                            if read_core.is_fenced(epoch) {
+                                return None;
+                            }
                             actions::load_comment_counts(&read_core, read_chat.clone());
                             let summary = read_core.get_chat(&read_chat);
                             let group = read_chat
@@ -45,12 +49,16 @@ impl Worker {
                                 .is_some_and(|path| {
                                     path.is_file() && full_avatar_path(path).is_file()
                                 });
-                            (summary, group, has_full_avatar)
+                            (!read_core.is_fenced(epoch))
+                                .then_some((epoch, summary, group, has_full_avatar))
                         })
                         .await
                     else {
                         return;
                     };
+                    if task_core.is_fenced(epoch) {
+                        return;
+                    }
                     if let Some(summary) = summary {
                         task_core.emit_chat(summary);
                     }

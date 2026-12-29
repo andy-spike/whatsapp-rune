@@ -86,7 +86,7 @@ impl Core {
         let changed_offset = {
             let mut state = lock(&self.server_clock);
             let current_eff = state.effective_now(local);
-            if ts < current_eff.saturating_sub(CLOCK_DEADBAND_SECS) {
+            if state.offset_secs.is_some() && ts < current_eff.saturating_sub(CLOCK_DEADBAND_SECS) {
                 return;
             }
             let candidate_offset = ts.saturating_sub(local);

@@ -339,8 +339,10 @@ impl VoipManager {
             bridge,
             video,
             pump,
+            mut screen_cancel,
             ..
         } = active;
+        screen_cancel.cancel();
         video.stop();
         if let Some(pump) = pump {
             pump.abort();
@@ -372,8 +374,10 @@ impl VoipManager {
             bridge,
             video,
             pump,
+            mut screen_cancel,
             ..
         } = active;
+        screen_cancel.cancel();
         video.stop();
         if let Some(pump) = pump {
             pump.abort();

@@ -724,7 +724,13 @@ pub(super) fn finish_call(
         return;
     };
     record_finished_call(core, &active, local_hangup);
-    let ActiveCall { bridge, video, .. } = active;
+    let ActiveCall {
+        bridge,
+        video,
+        mut screen_cancel,
+        ..
+    } = active;
+    screen_cancel.cancel();
     video.stop();
     bridge.stop();
     core.emit(BackendEvent::ActiveCallUpdated(None));

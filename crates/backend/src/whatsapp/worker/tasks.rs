@@ -215,9 +215,18 @@ impl Worker {
         let generation = self.generation;
         self.tasks.spawn(async move {
             let missing = tokio::task::spawn_blocking(move || {
+                let Some((epoch, _db_guard)) = core.begin_blocking_db_work() else {
+                    return Vec::new();
+                };
+                if core.is_fenced(epoch) {
+                    return Vec::new();
+                }
                 let Some(chats) = core.checked(core.store.list_chats(filter)) else {
                     return Vec::new();
                 };
+                if core.is_fenced(epoch) {
+                    return Vec::new();
+                }
                 let mut missing = Vec::new();
                 for chat in chats {
                     if missing.len() >= AVATAR_BATCH_LIMIT {

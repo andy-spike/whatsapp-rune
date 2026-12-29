@@ -71,6 +71,7 @@ impl Core {
         };
         let count = removed.len();
         for path in removed {
+            crate::media::remove_video_posters_for(&self.cache_dir, &path);
             let affected = {
                 let _guard = lock(&self.writes);
                 self.checked(self.store.clear_media_path_returning(&path))

@@ -78,6 +78,26 @@ pub(super) async fn start_session(
     generation: u64,
     signals: mpsc::UnboundedSender<(u64, Signal)>,
 ) -> Result<StartSessionResult, String> {
+    let pending = match core.store.get_wipe_flags() {
+        Ok(flags) => flags,
+        Err(_) => {
+            core.set_quarantined(true);
+            return Err("Could not verify local account state".to_owned());
+        }
+    };
+    if pending.any()
+        && !core::finish_pending_wipe_before_init(
+            core.store.as_ref(),
+            &core.cache_dir,
+            session_db,
+        )
+    {
+        core.set_quarantined(true);
+        return Err(
+            "Could not finish erasing previous account data. Check disk permissions and try again."
+                .to_owned(),
+        );
+    }
     if let Some(parent) = session_db.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -134,6 +154,8 @@ pub(super) async fn start_session(
                 core.set_quarantined(false);
             }
         }
+    } else {
+        core.set_quarantined(false);
     }
     core.reset_linking();
 
@@ -271,7 +293,7 @@ impl Worker {
             ) {
                 let kind = crate::storage::OfflineActionKind::SendMessage {
                     message_id: id.clone(),
-                    handed_to_socket: false,
+                    handed_to_socket: true,
                 };
                 if self
                     .core
@@ -423,7 +445,7 @@ impl Worker {
         self.spawn_routine_backup_task();
     }
 
-    fn cancel_exports(&self) {
+    pub(super) fn cancel_exports(&self) {
         let mut cancels = lock(&self.export_cancels);
         for cancel in cancels.values() {
             cancel.store(true, Ordering::Release);
@@ -434,6 +456,7 @@ impl Worker {
     pub(super) async fn user_logout(&mut self) -> bool {
         self.core.fence_for_wipe();
         self.cancel_exports();
+        let _ = self.core.checked(self.core.store.begin_logout_wipe());
         let (next, effects) = step_worker(self.lifecycle, WorkerEvent::UserLogout);
         self.lifecycle = next;
         let mut wipe_ok = true;
@@ -471,6 +494,7 @@ impl Worker {
                 }
                 WorkerEffect::ClearOpenChat => self.open_chat = None,
                 WorkerEffect::EmitLoggedOut => {
+                    self.account_epoch = self.account_epoch.wrapping_add(1);
                     self.core.emit(BackendEvent::LoggedOut);
                     self.core
                         .emit(BackendEvent::ScheduledMessagesLoaded(Vec::new()));
@@ -515,6 +539,7 @@ impl Worker {
 
     pub(super) async fn logout(&mut self) {
         const LOGOUT_SERVER_TIMEOUT: Duration = Duration::from_secs(5);
+        let _ = self.core.checked(self.core.store.begin_logout_wipe());
         let removed = match &self.session {
             Some(session) => tokio::time::timeout(LOGOUT_SERVER_TIMEOUT, session.client.logout())
                 .await
@@ -607,6 +632,7 @@ impl Worker {
             };
             let _ = self.core.checked(self.core.store.set_account_owner(&owner));
         }
+        self.account_epoch = self.account_epoch.wrapping_add(1);
         self.core.emit(BackendEvent::LoggedOut);
         self.core
             .emit(BackendEvent::ScheduledMessagesLoaded(Vec::new()));

@@ -80,6 +80,23 @@ pub(crate) enum ScreenStartCancel {
     Active(Arc<ScreenShareCancellation>),
 }
 
+impl ScreenStartCancel {
+    pub(crate) fn cancel(&mut self) {
+        if let Self::Active(cancel) = self {
+            cancel.cancel();
+        }
+        *self = Self::Idle;
+    }
+}
+
+impl Drop for ScreenStartCancel {
+    fn drop(&mut self) {
+        if let Self::Active(cancel) = self {
+            cancel.cancel();
+        }
+    }
+}
+
 pub(super) fn step_local_video(
     state: LocalVideoState,
     event: LocalVideoEvent,

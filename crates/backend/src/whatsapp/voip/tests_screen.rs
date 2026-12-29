@@ -385,3 +385,19 @@ fn late_start_screen_after_io_stop_errors_and_drops_lease() {
     assert_eq!(error.message(), "Video calling is unavailable.");
     assert!(cleanup.load(std::sync::atomic::Ordering::SeqCst));
 }
+
+#[test]
+fn screen_start_cancel_cancels_on_drop_and_explicit_cancel() {
+    let token_drop = Arc::new(crate::media::ScreenShareCancellation::new().expect("token"));
+    let guard_drop = ScreenStartCancel::Active(token_drop.clone());
+    assert!(!token_drop.is_cancelled());
+    drop(guard_drop);
+    assert!(token_drop.is_cancelled());
+
+    let token_explicit = Arc::new(crate::media::ScreenShareCancellation::new().expect("token"));
+    let mut guard_explicit = ScreenStartCancel::Active(token_explicit.clone());
+    assert!(!token_explicit.is_cancelled());
+    guard_explicit.cancel();
+    assert!(token_explicit.is_cancelled());
+    assert!(matches!(guard_explicit, ScreenStartCancel::Idle));
+}

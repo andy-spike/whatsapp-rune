@@ -428,6 +428,19 @@ pub fn sync_call_to_chat_message(core: &Core, record: &CallRecord, allow_create_
         return;
     }
     let id = MessageId::new(format!("call:{}", record.call_id));
+    if core.checked(core.store.is_message_deleted_tombstone(&chat, &id)) == Some(true) {
+        return;
+    }
+    if record.started_at > 0
+        && let Some((cleared_before, deleted_at)) = core
+            .checked(core.store.get_chat_history_cutoff(&chat))
+            .flatten()
+    {
+        let cutoff = cleared_before.max(deleted_at);
+        if cutoff > 0 && record.started_at <= cutoff {
+            return;
+        }
+    }
     let outgoing = record.direction == CallDirection::Outgoing;
     let mut outcome = record.outcome;
     let incoming_duration = record.duration_secs.filter(|&duration| duration > 0);

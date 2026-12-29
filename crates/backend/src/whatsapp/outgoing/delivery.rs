@@ -20,10 +20,15 @@ where
     Fut: Future<Output = Result<(), String>>,
 {
     let epoch = core.wipe_epoch();
-    let Delivery { chat, id, message } = delivery;
+    let Delivery {
+        chat,
+        id,
+        message,
+        mode,
+    } = delivery;
     let chat = core.resolve_merged(&chat);
     let phase = DeliveryPhase::Queued;
-    let (can_send, already_handed) = {
+    let (msg_sendable, already_handed) = {
         let _guard = lock(&core.writes);
         let msg_sendable = matches!(
             core.checked(core.store.get_message(&chat, &id)),
@@ -33,16 +38,16 @@ where
             .checked(core.store.queued_offline_send_state(&chat, &id))
             .flatten()
             == Some(true);
-        (msg_sendable && !handed, handed)
+        (msg_sendable, handed)
     };
-    if already_handed {
-        return DeliveryPhase::AwaitingAck;
-    }
-    if !can_send {
+    if !msg_sendable {
         core.finish_interactive_response(&id, false);
         let (phase, effects) = step_delivery(phase, DeliveryEvent::MessageMissing);
         apply_delivery_effects(&core, &chat, &id, effects, false);
         return phase;
+    }
+    if already_handed && mode == DeliveryMode::Initial {
+        return DeliveryPhase::AwaitingAck;
     }
     let (phase, _) = step_delivery(phase, DeliveryEvent::BeginSend);
     let ephemeral_expiration = core
@@ -65,7 +70,7 @@ where
                     .flatten()
                     .is_some();
             if can_queue {
-                let handed = error.to_ascii_lowercase().contains("timed out");
+                let handed = already_handed || error.to_ascii_lowercase().contains("timed out");
                 (DeliveryEvent::SendDeferredOffline, handed)
             } else {
                 (DeliveryEvent::SendFailed { error }, false)

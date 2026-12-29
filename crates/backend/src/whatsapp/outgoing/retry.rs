@@ -46,7 +46,12 @@ pub async fn retry(
         }
     }
     match phase {
-        ResendPhase::ResentRaw => raw.map(|message| Delivery { chat, id, message }),
+        ResendPhase::ResentRaw => raw.map(|message| Delivery {
+            chat,
+            id,
+            message,
+            mode: DeliveryMode::Retry,
+        }),
         ResendPhase::Reuploading => upload(&core, client, &item).await,
         _ => None,
     }
@@ -143,6 +148,7 @@ pub fn forward(
                     chat: saved_chat,
                     id: item.id,
                     message: outgoing_message,
+                    mode: DeliveryMode::Initial,
                 });
             }
         }

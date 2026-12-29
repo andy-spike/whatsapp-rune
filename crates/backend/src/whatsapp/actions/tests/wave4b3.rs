@@ -575,6 +575,7 @@ async fn deliver_with_skips_already_sent_and_deleted_messages() {
                 chat: chat.clone(),
                 id: MessageId::new(id),
                 message: wa::Message::text("skip me"),
+                mode: outgoing::DeliveryMode::Initial,
             },
             move |_, _, _, _| async move {
                 called_flag.store(true, std::sync::atomic::Ordering::SeqCst);

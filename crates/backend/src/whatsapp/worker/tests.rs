@@ -766,6 +766,7 @@ async fn prepare_then_send_uses_fresh_active_session() {
         chat: ChatId::new(ANA),
         id: MessageId::new("SWAP-1"),
         message: wa::Message::text("hi"),
+        mode: super::outgoing::DeliveryMode::Initial,
     };
     for swapped in [Some("new"), None] {
         let (old_tx, mut old_rx) = mpsc::unbounded_channel();

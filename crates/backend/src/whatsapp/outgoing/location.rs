@@ -64,5 +64,6 @@ pub fn location(core: &Core, request: LocationRequest) -> Option<Delivery> {
         chat: saved_chat,
         id: item.id,
         message,
+        mode: DeliveryMode::Initial,
     })
 }

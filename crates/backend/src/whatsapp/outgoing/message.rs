@@ -4,10 +4,17 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(90);
 pub const UPLOAD_TIMEOUT: Duration = Duration::from_secs(180);
 pub const MAX_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const NOT_CONNECTED: &str = "Not connected to WhatsApp";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryMode {
+    Initial,
+    Retry,
+}
+
 pub struct Delivery {
     pub chat: ChatId,
     pub id: MessageId,
     pub message: wa::Message,
+    pub mode: DeliveryMode,
 }
 pub fn record(core: &Core, item: &MessageItem, raw: Option<&wa::Message>) -> Option<ChatId> {
     let encoded = raw.map(whatsapp_rust::waproto::protobuf::Message::encode_to_vec);
@@ -181,6 +188,7 @@ pub fn build_text(
         chat: saved_chat,
         id: item.id,
         message,
+        mode: DeliveryMode::Initial,
     })
 }
 

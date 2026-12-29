@@ -138,6 +138,7 @@ pub fn respond(
         chat: saved_chat,
         id: item.id,
         message,
+        mode: DeliveryMode::Initial,
     })
 }
 

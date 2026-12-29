@@ -73,5 +73,6 @@ pub fn contact_card(
         chat: saved_chat,
         id: item.id,
         message,
+        mode: DeliveryMode::Initial,
     })
 }

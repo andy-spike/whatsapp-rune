@@ -119,9 +119,7 @@ pub fn item(
         view_once,
         view_once_opened: false,
         kept: false,
-        ephemeral_expiration: message
-            .and_then(|m| m.get_ephemeral_expiration())
-            .unwrap_or(0),
+        ephemeral_expiration: message.map(ephemeral_expiration_of).unwrap_or(0),
         ephemeral_start: 0,
         link_preview: None,
         label_ids: Vec::new(),
@@ -191,7 +189,9 @@ pub(super) fn save_message_secret_if_allowed(
     let allow = match core.checked(core.store.get_message(&chat, id)) {
         Some(None) => true,
         Some(Some(existing)) => {
-            existing.kind == MessageKind::Unavailable || author.wrote(core, &existing)
+            (existing.kind == MessageKind::Unavailable
+                && can_replace_placeholder(core, &chat, &existing, author))
+                || author.wrote(core, &existing)
         }
         None => false,
     };
@@ -205,7 +205,9 @@ pub(super) fn sanitize_synced_outgoing_view_once(item: &mut MessageItem) {
         return;
     }
     item.view_once_opened = true;
+    item.link_preview = None;
     match &mut item.kind {
+        MessageKind::Text(text) => text.clear(),
         MessageKind::Image { caption, .. }
         | MessageKind::Video { caption, .. }
         | MessageKind::Document { caption, .. } => *caption = None,
@@ -255,6 +257,13 @@ pub(super) fn ingest_new_message(
         return None;
     }
     let existing = core.checked(core.store.get_message(&chat, &id))?;
+    if let Some(existing) = existing
+        .as_ref()
+        .filter(|m| m.kind == MessageKind::Unavailable)
+        && !can_replace_placeholder(core, &chat, existing, author)
+    {
+        return None;
+    }
     let placeholder_ts = existing
         .as_ref()
         .filter(|m| m.kind == MessageKind::Unavailable)
@@ -619,7 +628,7 @@ pub(super) fn message_with_mode_at(
             epoch,
         ),
         Content::Edit { target, body, .. } => {
-            edit(core, &chat, &MessageId::new(target), &author, &body, ts);
+            edit_with_source(core, &chat, &MessageId::new(target), &author, &body, ts, MutationSource::Live);
             None
         }
         Content::EventEdit { target, kind } => {
@@ -631,7 +640,7 @@ pub(super) fn message_with_mode_at(
         }
         Content::Revoke { target } => {
             let admin = group && info.edit == EditAttribute::AdminRevoke;
-            revoke(core, &chat, &MessageId::new(target), &author, admin, ts);
+            revoke_with_source(core, &chat, &MessageId::new(target), &author, admin, ts, MutationSource::Live);
             None
         }
         Content::Reaction { target, emoji } => {

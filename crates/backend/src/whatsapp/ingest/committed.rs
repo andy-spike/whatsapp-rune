@@ -218,6 +218,9 @@ pub fn undecryptable(core: &Core, event: &UndecryptableMessage) {
     };
     let chat = core.resolve_merged(&chat);
     let id = MessageId::new(info.id.as_str());
+    if core.checked(core.store.is_message_deleted_tombstone(&chat, &id)) == Some(true) {
+        return;
+    }
     if core
         .checked(core.store.get_message(&chat, &id))
         .flatten()
@@ -402,9 +405,11 @@ pub fn scheduled_revealed(
         timestamp: whatsapp_rust::time::from_secs_or_now(if ts > 0 { ts } else { now() }),
         ..MessageInfo::default()
     };
+    let envelope_expiration = ephemeral_expiration_of(&proto);
     let inbound = InboundMessage::builder()
         .message(Arc::new(opened))
         .info(Arc::new(info))
+        .maybe_ephemeral_expiration((envelope_expiration > 0).then_some(envelope_expiration))
         .build();
     let author = Author {
         id: core.canonical_str(env.sender_id.as_str()),
@@ -450,10 +455,17 @@ fn ingest_opened_scheduled(
     if ts > 0 {
         info.timestamp = whatsapp_rust::time::from_secs_or_now(ts);
     }
+    let envelope_expiration = inbound
+        .ephemeral_expiration
+        .filter(|&exp| exp > 0)
+        .or_else(|| {
+            let exp = ephemeral_expiration_of(&inbound.message);
+            (exp > 0).then_some(exp)
+        });
     let opened_inbound = InboundMessage::builder()
         .message(Arc::new(opened))
         .info(Arc::new(info))
-        .maybe_ephemeral_expiration(inbound.ephemeral_expiration)
+        .maybe_ephemeral_expiration(envelope_expiration)
         .build();
     if let Some(secret) = convert::message_secret(&opened_inbound.message) {
         save_message_secret_if_allowed(core, chat, &id, author, &secret);

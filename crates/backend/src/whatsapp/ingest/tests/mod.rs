@@ -9,6 +9,7 @@ mod ordering;
 mod privacy;
 mod privacy_ronda7;
 mod receipts;
+mod ronda10;
 mod ronda9;
 mod statuses;
 mod wave22;

@@ -8,6 +8,20 @@ pub fn status_media_ended(core: &Core, id: &MessageId, error: String) {
     load_statuses(core);
 }
 
+pub(crate) fn finish_status_media_ready(core: &Core, id: &MessageId, path: &Path) {
+    if core.checked(core.store.update_status_media(id, MediaStatus::Ready, Some(path)))
+        != Some(true)
+        && core.checked(core.store.media_path_referenced_any(path)) == Some(false)
+        && std::fs::canonicalize(path).ok().is_none_or(|canon| {
+            canon == path
+                || core.checked(core.store.media_path_referenced_any(&canon)) == Some(false)
+        })
+    {
+        let _ = std::fs::remove_file(path);
+    }
+    load_statuses(core);
+}
+
 fn status_media_failure(core: &Core, id: &MessageId, failure: DownloadFailure) {
     match failure {
         DownloadFailure::Transient(_) => {
@@ -310,14 +324,7 @@ pub async fn download_status_media(core: Arc<Core>, client: Option<Arc<Client>>,
         }
     };
     match primary {
-        Ok(()) => {
-            let _ = core.checked(core.store.update_status_media(
-                &id,
-                MediaStatus::Ready,
-                Some(&path),
-            ));
-            load_statuses(&core);
-        }
+        Ok(()) => finish_status_media_ready(&core, &id, &path),
         Err(error) => {
             let result = if is_recoverable_error(&error) {
                 recover_status_media(&client, &id, &item, &mut raw, &path).await
@@ -325,14 +332,7 @@ pub async fn download_status_media(core: Arc<Core>, client: Option<Arc<Client>>,
                 Err(classify_download_error(&error))
             };
             match result {
-                Ok(()) => {
-                    let _ = core.checked(core.store.update_status_media(
-                        &id,
-                        MediaStatus::Ready,
-                        Some(&path),
-                    ));
-                    load_statuses(&core);
-                }
+                Ok(()) => finish_status_media_ready(&core, &id, &path),
                 Err(failure) => status_media_failure(&core, &id, failure),
             }
         }

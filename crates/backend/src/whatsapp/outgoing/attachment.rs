@@ -418,6 +418,7 @@ pub async fn upload_with(
             return None;
         }
     };
+    let chat = core.resolve_merged(&chat);
     let context = reply_context(
         core,
         &chat,
@@ -442,6 +443,7 @@ pub async fn upload_with(
                     chat,
                     id: item.id.clone(),
                     message,
+                    mode: DeliveryMode::Initial,
                 })
             } else {
                 None

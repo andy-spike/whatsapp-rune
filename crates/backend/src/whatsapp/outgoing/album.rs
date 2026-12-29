@@ -92,10 +92,10 @@ pub async fn album_with(
         core.error(Some(chat), "Albums can only contain photos and videos");
         return;
     }
-    let Ok(address) = jid_of(chat.as_str()) else {
+    if jid_of(chat.as_str()).is_err() {
         core.error(Some(chat), "Invalid chat address");
         return;
-    };
+    }
     let mut staged: Vec<MessageItem> = Vec::new();
     for item in items {
         let attachment = Attachment {
@@ -181,6 +181,7 @@ pub async fn album_with(
     if core.is_fenced(epoch) {
         return;
     }
+    let chat = core.resolve_merged(&chat);
     let mut successes: Vec<(MessageItem, wa::Message)> = Vec::new();
     for (position, item) in staged.into_iter().enumerate() {
         let result = results[position]
@@ -221,6 +222,7 @@ pub async fn album_with(
                 chat: chat.clone(),
                 id: item.id,
                 message: inner,
+                mode: DeliveryMode::Initial,
             },
         )
         .await;
@@ -237,6 +239,12 @@ pub async fn album_with(
         .iter()
         .filter(|(item, _)| matches!(item.kind, MessageKind::Video { .. }))
         .count() as u32;
+    let Ok(address) = jid_of(chat.as_str()) else {
+        for (item, _) in &successes {
+            fail(&core, &chat, &item.id, "Invalid chat address");
+        }
+        return;
+    };
     let parent_id = new_message_id();
     let mut parent_key = wa::MessageKey::default();
     parent_key.remote_jid = Some(address.to_non_ad_string());
@@ -263,6 +271,7 @@ pub async fn album_with(
     if core.is_fenced(epoch) {
         return;
     }
+    let chat = core.resolve_merged(&chat);
     let mut deliveries: Vec<Delivery> = Vec::with_capacity(successes.len());
     for (item, inner) in successes {
         if !child_sendable(&core, &chat, &item.id) {
@@ -278,6 +287,7 @@ pub async fn album_with(
             chat: chat.clone(),
             id: item.id,
             message: wrapped,
+            mode: DeliveryMode::Initial,
         });
     }
     drop(_upload_guards);

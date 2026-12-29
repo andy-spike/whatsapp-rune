@@ -1,6 +1,37 @@
 use super::*;
 use crate::whatsapp::notifications;
 
+pub(super) const EDIT_WINDOW_SECS: i64 = 1200;
+pub(super) const NEWSLETTER_EDIT_WINDOW_SECS: i64 = 30 * 86_400;
+const RECEIVER_MARGIN_SECS: i64 = 12 * 3600;
+pub(super) const REVOKE_WINDOW_SECS: i64 = 2 * 86_400 + 43_200 + RECEIVER_MARGIN_SECS;
+pub(super) const NEWSLETTER_REVOKE_WINDOW_SECS: i64 = 30 * 86_400 + RECEIVER_MARGIN_SECS;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MutationSource {
+    Live,
+    Replay,
+}
+
+pub(super) fn ephemeral_expiration_of(message: &wa::Message) -> u32 {
+    message
+        .get_ephemeral_expiration()
+        .or_else(|| message.get_base_message().get_ephemeral_expiration())
+        .unwrap_or(0)
+}
+
+pub(super) fn can_replace_placeholder(
+    core: &Core,
+    chat: &ChatId,
+    existing: &MessageItem,
+    author: &Author,
+) -> bool {
+    existing.sender_id.as_str().is_empty()
+        || (jid::parse(chat.as_str()).is_some_and(|j| j.is_group())
+            && existing.sender_id.as_str() == chat.as_str())
+        || author.wrote(core, existing)
+}
+
 pub fn stage_pending_mutation(
     core: &Core,
     chat: &ChatId,
@@ -51,12 +82,26 @@ pub fn apply_pending_mutations(core: &Core, chat: &ChatId, target: &MessageId) {
             from_me: mutation.from_me,
         };
         let (outcome, had_failure) = core.scope_storage_failures(|| match mutation.kind {
-            PendingMutationKind::Edit { body } => {
-                edit_inner(core, chat, target, &author, &body, mutation.timestamp, false)
-            }
-            PendingMutationKind::Revoke { admin } => {
-                revoke_inner(core, chat, target, &author, admin, mutation.timestamp, false)
-            }
+            PendingMutationKind::Edit { body } => edit_inner(
+                core,
+                chat,
+                target,
+                &author,
+                &body,
+                mutation.timestamp,
+                false,
+                MutationSource::Live,
+            ),
+            PendingMutationKind::Revoke { admin } => revoke_inner(
+                core,
+                chat,
+                target,
+                &author,
+                admin,
+                mutation.timestamp,
+                false,
+                MutationSource::Live,
+            ),
             PendingMutationKind::React { emoji } => {
                 react_inner(
                     core,
@@ -201,10 +246,24 @@ fn replay_read_self(core: &Core, chat: &ChatId, target: &MessageId) {
     });
 }
 
+#[cfg(test)]
 pub fn edit(core: &Core, chat: &ChatId, target: &MessageId, author: &Author, body: &str, ts: i64) {
-    let _ = edit_inner(core, chat, target, author, body, ts, true);
+    edit_with_source(core, chat, target, author, body, ts, MutationSource::Live);
 }
 
+pub(super) fn edit_with_source(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    body: &str,
+    ts: i64,
+    source: MutationSource,
+) {
+    let _ = edit_inner(core, chat, target, author, body, ts, true, source);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn edit_inner(
     core: &Core,
     chat: &ChatId,
@@ -213,6 +272,7 @@ fn edit_inner(
     body: &str,
     ts: i64,
     allow_restage: bool,
+    source: MutationSource,
 ) -> ReplayOutcome {
     let chat = core.resolve_merged(chat);
     let chat = &chat;
@@ -246,8 +306,27 @@ fn edit_inner(
         }
         return ReplayOutcome::Deferred;
     }
-    if original.deleted || original.view_once || !author.wrote(core, &original) {
+    if original.deleted
+        || original.view_once
+        || original.forwarded
+        || !author.wrote(core, &original)
+    {
         return ReplayOutcome::Applied;
+    }
+    if source == MutationSource::Live {
+        let is_note_to_self = is_own_user(core, chat.as_str());
+        let window = if jid::parse(chat.as_str()).is_some_and(|j| j.is_newsletter()) {
+            NEWSLETTER_EDIT_WINDOW_SECS
+        } else {
+            EDIT_WINDOW_SECS
+        };
+        if !is_note_to_self
+            && original.timestamp > 0
+            && ts > 0
+            && ts >= original.timestamp.saturating_add(window)
+        {
+            return ReplayOutcome::Applied;
+        }
     }
     if core.checked(core.store.update_body_at(chat, target, body, ts)) == Some(true) {
         let updated_raw = match &original.kind {
@@ -403,6 +482,7 @@ fn event_edit_inner(
     ReplayOutcome::Applied
 }
 
+#[cfg(test)]
 pub fn revoke(
     core: &Core,
     chat: &ChatId,
@@ -411,9 +491,30 @@ pub fn revoke(
     admin: bool,
     ts: i64,
 ) {
-    let _ = revoke_inner(core, chat, target, author, admin, ts, true);
+    revoke_with_source(
+        core,
+        chat,
+        target,
+        author,
+        admin,
+        ts,
+        MutationSource::Live,
+    );
 }
 
+pub(super) fn revoke_with_source(
+    core: &Core,
+    chat: &ChatId,
+    target: &MessageId,
+    author: &Author,
+    admin: bool,
+    ts: i64,
+    source: MutationSource,
+) {
+    let _ = revoke_inner(core, chat, target, author, admin, ts, true, source);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn revoke_inner(
     core: &Core,
     chat: &ChatId,
@@ -422,35 +523,51 @@ fn revoke_inner(
     admin: bool,
     ts: i64,
     allow_restage: bool,
+    source: MutationSource,
 ) -> ReplayOutcome {
-    let chat = core.resolve_merged(chat);
-    let chat = &chat;
-    let Some(original) = core.get_message(chat, target) else {
-        if allow_restage {
-            stage_pending_mutation(
-                core,
-                chat,
-                target,
-                author,
-                ts,
-                PendingMutationKind::Revoke { admin },
-            );
+    let (chat, original, marked, scrubbed) = {
+        let _guard = super::core::lock(&core.writes);
+        let chat = core.resolve_merged(chat);
+        let Some(original) = core.get_message(&chat, target) else {
+            if allow_restage {
+                stage_pending_mutation(
+                    core,
+                    &chat,
+                    target,
+                    author,
+                    ts,
+                    PendingMutationKind::Revoke { admin },
+                );
+            }
+            return ReplayOutcome::Deferred;
+        };
+        if !allow_restage && original.kind == MessageKind::Unavailable {
+            return ReplayOutcome::Deferred;
         }
-        return ReplayOutcome::Deferred;
+        if !admin && !author.wrote(core, &original) {
+            return ReplayOutcome::Applied;
+        }
+        if source == MutationSource::Live && !admin {
+            let window = if jid::parse(chat.as_str()).is_some_and(|j| j.is_newsletter()) {
+                NEWSLETTER_REVOKE_WINDOW_SECS
+            } else {
+                REVOKE_WINDOW_SECS
+            };
+            if original.timestamp > 0 && ts > 0 && ts.saturating_sub(original.timestamp) > window {
+                return ReplayOutcome::Applied;
+            }
+        }
+        let marked = core.checked(core.store.mark_deleted(&chat, target)) == Some(true);
+        let scrubbed =
+            marked && core.checked(core.store.scrub_deleted_message(&chat, target)) == Some(true);
+        (chat, original, marked, scrubbed)
     };
-    if !allow_restage && original.kind == MessageKind::Unavailable {
-        return ReplayOutcome::Deferred;
-    }
-    if !admin && !author.wrote(core, &original) {
-        return ReplayOutcome::Applied;
-    }
-    if core.checked(core.store.mark_deleted(chat, target)) == Some(true) {
-        let scrubbed = core.checked(core.store.scrub_deleted_message(chat, target)) == Some(true);
-        core.emit_message(chat, target);
+    if marked {
+        core.emit_message(&chat, target);
         if !original.outgoing && original.receipt != ReceiptState::Read && !original.deleted {
-            core.update_chat(chat, |summary| {
+            core.update_chat(&chat, |summary| {
                 let newest = core
-                    .checked(core.store.list_messages(chat, None, 1))
+                    .checked(core.store.list_messages(&chat, None, 1))
                     .and_then(|mut page| page.pop());
                 match newest {
                     Some(message) => set_last(summary, &message),
@@ -465,10 +582,10 @@ fn revoke_inner(
                     }
                 }
                 let remaining = core
-                    .checked(core.store.count_unread_incoming_after(chat, 0))
+                    .checked(core.store.count_unread_incoming_after(&chat, 0))
                     .unwrap_or(summary.unread_count);
                 let marked = core
-                    .checked(core.store.is_marked_unread(chat))
+                    .checked(core.store.is_marked_unread(&chat))
                     .unwrap_or(false);
                 summary.unread_count = if marked {
                     summary.unread_count.min(remaining.max(1))
@@ -478,7 +595,7 @@ fn revoke_inner(
                 true
             });
         } else {
-            core.refresh_preview(chat);
+            core.refresh_preview(&chat);
         }
         if scrubbed {
             actions::retry_pending_file_deletes(core);

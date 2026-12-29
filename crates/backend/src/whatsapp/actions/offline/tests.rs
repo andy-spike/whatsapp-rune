@@ -189,6 +189,7 @@ async fn deliver_with_queues_on_transient_error_and_fails_on_terminal_or_missing
             chat: chat.clone(),
             id: MessageId::new("NO-RAW"),
             message: wa::Message::text("no raw"),
+            mode: outgoing::DeliveryMode::Initial,
         },
         |_, _, _, _| async { Err("offline".to_owned()) },
     )

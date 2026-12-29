@@ -271,9 +271,9 @@ fn history_conversation_for_sync_at(
             return None;
         }
         match change {
-            Content::Edit { target, body, .. } => edit(core, &chat, &MessageId::new(target), &author, &body, ts),
+            Content::Edit { target, body, .. } => edit_with_source(core, &chat, &MessageId::new(target), &author, &body, ts, MutationSource::Replay),
             Content::EventEdit { target, kind } => event_edit(core, &chat, &MessageId::new(target), &author, kind, ts),
-            Content::Revoke { target } => revoke(core, &chat, &MessageId::new(target), &author, admin, ts),
+            Content::Revoke { target } => revoke_with_source(core, &chat, &MessageId::new(target), &author, admin, ts, MutationSource::Replay),
             Content::Reaction { target, emoji } => react(core, &chat, &MessageId::new(target), &author, emoji, ts, false),
             Content::PollVote { target, enc_payload, enc_iv } => {
                 poll_vote(core, &chat, &MessageId::new(target), &author, author.id.as_str(), &enc_payload, &enc_iv, ts);

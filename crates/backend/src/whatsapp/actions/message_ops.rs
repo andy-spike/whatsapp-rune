@@ -299,6 +299,9 @@ pub async fn edit(
     else {
         return;
     };
+    if message.view_once {
+        return core.error(Some(chat), "View-once messages cannot be edited");
+    }
     if message.timestamp > 0
         && core.effective_now().saturating_sub(message.timestamp) > EDIT_WINDOW_SECS
     {

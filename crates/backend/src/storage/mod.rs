@@ -88,6 +88,7 @@ pub trait ChatStore: Send + Sync {
     fn create_routine_backup_if_due(&self, now: i64) -> Result<Option<DatabaseBackupInfo>> { let _ = now; Ok(None) }
     fn list_backups(&self) -> Result<Vec<DatabaseBackupInfo>> { Ok(Vec::new()) }
     fn upsert_community_comment(&self, comment: &crate::domain::CommentItem) -> Result<bool> { let _ = comment; Ok(false) }
+    fn update_community_comment_text(&self, chat: &ChatId, id: &MessageId, text: &str) -> Result<Option<MessageId>> { let _ = (chat, id, text); Ok(None) }
     fn get_community_comment(&self, chat: &ChatId, id: &MessageId) -> Result<Option<crate::domain::CommentItem>> { let _ = (chat, id); Ok(None) }
     fn delete_community_comment(&self, chat: &ChatId, id: &MessageId, deleted_at: i64) -> Result<Option<MessageId>> { let _ = (chat, id, deleted_at); Ok(None) }
     fn list_community_comments(&self, chat: &ChatId, parent_message_id: &MessageId) -> Result<Vec<crate::domain::CommentItem>> { let _ = (chat, parent_message_id); Ok(Vec::new()) }
@@ -306,6 +307,7 @@ pub trait ChatStore: Send + Sync {
     fn list_deleted_tombstones(&self, chat: &ChatId) -> Result<std::collections::HashSet<MessageId>> { let _ = chat; Ok(std::collections::HashSet::new()) }
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool>;
     fn scrub_deleted_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { let _ = (chat, id); Ok(false) }
+    fn scrub_deleted_message_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> { Ok((self.scrub_deleted_message(chat, id)?, Vec::new())) }
     fn scrub_all_deleted_messages(&self) -> Result<usize> { Ok(0) }
     fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool>;
     fn update_body_at(

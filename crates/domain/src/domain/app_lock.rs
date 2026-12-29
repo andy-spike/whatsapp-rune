@@ -122,7 +122,9 @@ pub fn app_lock_record_failure(failed_attempts: u32, now: i64) -> (u32, i64) {
 }
 
 pub fn app_lock_lockout_remaining(lockout_until: i64, now: i64) -> i64 {
-    lockout_until.saturating_sub(now).max(0)
+    lockout_until
+        .saturating_sub(now)
+        .clamp(0, APP_LOCK_MAX_BACKOFF_SECS)
 }
 
 pub fn locked_notification_text(is_incoming_call: bool) -> (&'static str, &'static str) {

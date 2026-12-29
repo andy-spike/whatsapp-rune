@@ -577,6 +577,14 @@ impl MemStore {
         data.community_comments.insert(key, comment.clone());
         Ok(true)
     }
+    pub(crate) fn update_community_comment_text_impl(&self, chat: &ChatId, id: &MessageId, text: &str) -> Result<Option<MessageId>> {
+        let mut data = self.data();
+        let Some(key) = data.community_comments.iter().filter(|((c, _, mid), _)| c == chat && mid == id).max_by_key(|(_, v)| v.timestamp).map(|(k, _)| k.clone()) else { return Ok(None); };
+        let entry = data.community_comments.get_mut(&key).unwrap();
+        if entry.text == text { return Ok(None); }
+        entry.text = text.to_owned();
+        Ok(Some(entry.parent_message_id.clone()))
+    }
     pub(crate) fn get_community_comment_impl(&self, chat: &ChatId, id: &MessageId) -> Result<Option<CommentItem>> {
         Ok(self.data().community_comments.values().filter(|c| &c.chat_id == chat && &c.id == id).max_by_key(|c| c.timestamp).cloned())
     }
@@ -737,6 +745,9 @@ impl MemStore {
             }
         }
         Ok(targets.into_iter().collect())
+    }
+    pub(crate) fn scrub_deleted_message_collecting_quotes_impl(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
+        Ok((self.scrub_deleted_message_impl(chat, id)?, Vec::new()))
     }
     pub(crate) fn scrub_deleted_message_impl(&self, chat: &ChatId, id: &MessageId) -> Result<bool> {
         let key = (chat.clone(), id.clone());

@@ -9,6 +9,7 @@ mod steps_v45;
 mod steps_v46;
 mod steps_v47;
 pub(super) mod steps_v48;
+pub(super) mod steps_v49;
 
 #[cfg(test)]
 mod tests_early;
@@ -98,6 +99,7 @@ pub(super) enum MigrationStep {
     WipeDbAndViewOncePrivacy,
     DeletedMessageTombstones,
     RepairInvalidKindsAndDraftReplies,
+    ScrubQuotedRawProto,
 }
 
 const ALL_STEPS: &[MigrationStep] = &[
@@ -148,6 +150,7 @@ const ALL_STEPS: &[MigrationStep] = &[
     MigrationStep::WipeDbAndViewOncePrivacy,
     MigrationStep::DeletedMessageTombstones,
     MigrationStep::RepairInvalidKindsAndDraftReplies,
+    MigrationStep::ScrubQuotedRawProto,
 ];
 
 impl MigrationStep {
@@ -200,6 +203,7 @@ impl MigrationStep {
             Self::WipeDbAndViewOncePrivacy => 46,
             Self::DeletedMessageTombstones => 47,
             Self::RepairInvalidKindsAndDraftReplies => 48,
+            Self::ScrubQuotedRawProto => 49,
         }
     }
 
@@ -254,6 +258,7 @@ impl MigrationStep {
             Self::WipeDbAndViewOncePrivacy => steps_v46::migrate_v45_to_v46(tx),
             Self::DeletedMessageTombstones => steps_v47::migrate_v46_to_v47(tx),
             Self::RepairInvalidKindsAndDraftReplies => steps_v48::migrate_v47_to_v48(tx),
+            Self::ScrubQuotedRawProto => steps_v49::migrate_v48_to_v49(tx),
         }
     }
 }

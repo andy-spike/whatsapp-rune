@@ -129,6 +129,7 @@ impl ChatStore for MemStore {
     fn has_queued_offline_send(&self, c: &ChatId, m: &MessageId) -> Result<bool> { self.has_queued_offline_send_impl(c, m) }
     fn queued_offline_send_state(&self, c: &ChatId, m: &MessageId) -> Result<Option<bool>> { self.queued_offline_send_state_impl(c, m) }
     fn upsert_community_comment(&self, cm: &CommentItem) -> Result<bool> { self.upsert_community_comment_impl(cm) }
+    fn update_community_comment_text(&self, c: &ChatId, id: &MessageId, text: &str) -> Result<Option<MessageId>> { self.update_community_comment_text_impl(c, id, text) }
     fn get_community_comment(&self, c: &ChatId, id: &MessageId) -> Result<Option<CommentItem>> { self.get_community_comment_impl(c, id) }
     fn delete_community_comment(&self, c: &ChatId, id: &MessageId, deleted_at: i64) -> Result<Option<MessageId>> { self.delete_community_comment_impl(c, id, deleted_at) }
     fn list_community_comments(&self, c: &ChatId, p: &MessageId) -> Result<Vec<CommentItem>> { self.list_community_comments_impl(c, p) }
@@ -309,6 +310,7 @@ impl ChatStore for MemStore {
     }
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.message(chat, id, |m| m.deleted = true) }
     fn scrub_deleted_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { self.scrub_deleted_message_impl(chat, id) }
+    fn scrub_deleted_message_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> { self.scrub_deleted_message_collecting_quotes_impl(chat, id) }
     fn scrub_all_deleted_messages(&self) -> Result<usize> { self.scrub_all_deleted_messages_impl() }
     fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool> {
         self.message(chat, id, |m| {

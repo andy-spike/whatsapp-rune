@@ -1,4 +1,6 @@
 use rusqlite::{OptionalExtension, Transaction, params};
+use whatsapp_rust::prelude::wa;
+use whatsapp_rust::waproto::protobuf::{Message as ProtoMessage, MessageField, RECURSION_LIMIT};
 
 use super::super::SqliteChatStore;
 use super::super::sql::to_json;
@@ -96,41 +98,211 @@ fn has_draft_reply_json(tx: &Transaction<'_>) -> Result<bool> {
     )?)
 }
 
+pub(in crate::storage::sqlite) enum RawQuoteScrub {
+    Unchanged,
+    Scrubbed(Vec<u8>),
+    Undecodable,
+}
+
+fn clear_quoted_message(msg: &mut wa::Message, depth: u32) -> bool {
+    if depth >= RECURSION_LIMIT {
+        return false;
+    }
+    let mut changed = false;
+    macro_rules! clear_ctx {
+        ($($field:ident),+ $(,)?) => {
+            $(
+                if let Some(inner) = msg.$field.as_option_mut()
+                    && let Some(ctx) = inner.context_info.as_option_mut()
+                    && ctx.quoted_message.is_set()
+                {
+                    ctx.quoted_message = MessageField::none();
+                    changed = true;
+                }
+            )+
+        };
+    }
+    clear_ctx!(
+        extended_text_message,
+        image_message,
+        video_message,
+        ptv_message,
+        audio_message,
+        document_message,
+        sticker_message,
+        location_message,
+        live_location_message,
+        contact_message,
+        contacts_array_message,
+        buttons_message,
+        buttons_response_message,
+        list_message,
+        list_response_message,
+        template_message,
+        template_button_reply_message,
+        interactive_message,
+        interactive_response_message,
+        poll_creation_message,
+        poll_creation_message_v2,
+        poll_creation_message_v3,
+        product_message,
+        order_message,
+        group_invite_message,
+        event_message,
+        sticker_pack_message,
+        newsletter_admin_invite_message,
+        poll_creation_message_v5,
+        poll_creation_message_v6,
+        call,
+        request_phone_number_message,
+        message_history_bundle,
+        album_message,
+        poll_result_snapshot_message,
+        rich_response_message,
+        message_history_notice,
+        newsletter_follower_invite_message_v2,
+        poll_result_snapshot_message_v3,
+        event_invite_message,
+        split_payment_message,
+        music_message,
+        instant_image_message,
+        request_location_message,
+        instant_video_message,
+        payment_details_message,
+    );
+    macro_rules! recurse_wrapper {
+        ($($wrapper:ident),+ $(,)?) => {
+            $(
+                if let Some(wrapper) = msg.$wrapper.as_option_mut()
+                    && let Some(inner) = wrapper.message.as_option_mut()
+                {
+                    changed |= clear_quoted_message(inner, depth + 1);
+                }
+            )+
+        };
+    }
+    recurse_wrapper!(
+        ephemeral_message,
+        view_once_message,
+        view_once_message_v2,
+        view_once_message_v2_extension,
+        device_sent_message,
+        document_with_caption_message,
+        edited_message,
+        group_mentioned_message,
+        bot_invoke_message,
+        lottie_sticker_message,
+        event_cover_image,
+        status_mention_message,
+        poll_creation_option_image_message,
+        associated_child_message,
+        group_status_mention_message,
+        poll_creation_message_v4,
+        status_add_yours,
+        group_status_message,
+        limit_sharing_message,
+        bot_task_message,
+        question_message,
+        group_status_message_v2,
+        bot_forwarded_message,
+        question_reply_message,
+        newsletter_admin_profile_message,
+        spoiler_message,
+        newsletter_admin_profile_status_message,
+        bot_platform_registration_success_message,
+        newsletter_scheduled_message,
+        acp2_setting_message,
+        audio_sticker_message,
+        bot_group_participant_message,
+    );
+    if let Some(proto) = msg.protocol_message.as_option_mut()
+        && let Some(inner) = proto.edited_message.as_option_mut()
+    {
+        changed |= clear_quoted_message(inner, depth + 1);
+    }
+    changed
+}
+
+pub(in crate::storage::sqlite) fn scrub_quoted_message_from_raw_proto(raw: &[u8]) -> RawQuoteScrub {
+    let Ok(mut msg) = <wa::Message as ProtoMessage>::decode_from_slice(raw) else {
+        return RawQuoteScrub::Undecodable;
+    };
+    if clear_quoted_message(&mut msg, 0) {
+        RawQuoteScrub::Scrubbed(msg.encode_to_vec())
+    } else {
+        RawQuoteScrub::Unchanged
+    }
+}
+
+#[cfg(test)]
+pub(in crate::storage::sqlite) fn strip_quoted_message_from_raw_proto(raw: &[u8]) -> Option<Vec<u8>> {
+    match scrub_quoted_message_from_raw_proto(raw) {
+        RawQuoteScrub::Scrubbed(bytes) => Some(bytes),
+        RawQuoteScrub::Unchanged | RawQuoteScrub::Undecodable => None,
+    }
+}
+
 pub(in crate::storage::sqlite) fn redact_replies_and_drafts_in_tx(
     tx: &Transaction<'_>,
     chat_id: &str,
     target_id: &str,
     stub_preview: &str,
 ) -> Result<Vec<(ChatId, MessageId)>> {
-    let rows: Vec<(i64, String, String, String)> = {
-        let mut stmt = tx.prepare_cached(
-            "SELECT row_id, chat_id, id, reply_json FROM messages
-             WHERE reply_json IS NOT NULL
-               AND json_extract(reply_json, '$.message_id') = ?2
-               AND (
-                   (chat_id = ?1 AND json_extract(reply_json, '$.remote_jid') IS NULL)
-                   OR json_extract(reply_json, '$.remote_jid') = ?1
-               )",
-        )?;
+    let has_raw_proto: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'raw_proto')",
+        [],
+        |row| row.get(0),
+    )?;
+    let raw_col = if has_raw_proto { "raw_proto" } else { "NULL" };
+    let select_sql = format!(
+        "SELECT row_id, chat_id, id, reply_json, {raw_col} FROM messages
+         WHERE reply_json IS NOT NULL
+           AND json_extract(reply_json, '$.message_id') = ?2
+           AND (
+               (chat_id = ?1 AND json_extract(reply_json, '$.remote_jid') IS NULL)
+               OR json_extract(reply_json, '$.remote_jid') = ?1
+           )"
+    );
+    type ReplyRedactRow = (i64, String, String, String, Option<Vec<u8>>);
+    let rows: Vec<ReplyRedactRow> = {
+        let mut stmt = tx.prepare_cached(&select_sql)?;
         let mapped = stmt.query_map([chat_id, target_id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
         })?;
         mapped.collect::<rusqlite::Result<_>>()?
     };
     let mut redacted = Vec::new();
     if !rows.is_empty() {
-        let mut stmt = tx.prepare_cached("UPDATE messages SET reply_json = ?2 WHERE row_id = ?1")?;
-        for (row_id, row_chat_id, row_msg_id, reply_json) in rows {
-            let Ok(mut quote) = serde_json::from_str::<QuotedMessage>(&reply_json) else {
-                continue;
-            };
-            if quote.preview == stub_preview && quote.thumbnail_path.is_none() {
-                continue;
+        let mut update_reply =
+            tx.prepare_cached("UPDATE messages SET reply_json = ?2 WHERE row_id = ?1")?;
+        let mut update_raw =
+            tx.prepare_cached("UPDATE messages SET raw_proto = ?2 WHERE row_id = ?1")?;
+        for (row_id, row_chat_id, row_msg_id, reply_json, raw_proto) in rows {
+            if let Ok(mut quote) = serde_json::from_str::<QuotedMessage>(&reply_json)
+                && (quote.preview != stub_preview || quote.thumbnail_path.is_some())
+            {
+                quote.preview = stub_preview.to_owned();
+                quote.thumbnail_path = None;
+                update_reply.execute(params![row_id, serde_json::to_string(&quote)?])?;
+                redacted.push((ChatId::new(row_chat_id), MessageId::new(row_msg_id)));
             }
-            quote.preview = stub_preview.to_owned();
-            quote.thumbnail_path = None;
-            stmt.execute(params![row_id, serde_json::to_string(&quote)?])?;
-            redacted.push((ChatId::new(row_chat_id), MessageId::new(row_msg_id)));
+            if let Some(bytes) = raw_proto {
+                match scrub_quoted_message_from_raw_proto(&bytes) {
+                    RawQuoteScrub::Unchanged => {}
+                    RawQuoteScrub::Scrubbed(scrubbed) => {
+                        update_raw.execute(params![row_id, scrubbed])?;
+                    }
+                    RawQuoteScrub::Undecodable => {
+                        update_raw.execute(params![row_id, Option::<Vec<u8>>::None])?;
+                    }
+                }
+            }
         }
     }
     if has_draft_reply_json(tx)? {

@@ -46,6 +46,40 @@ pub(super) fn upsert_community_comment(
     })
 }
 
+pub(super) fn update_community_comment_text(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+    text: &str,
+) -> Result<Option<MessageId>> {
+    store.with_tx(|tx| {
+        let row: Option<(String, String)> = tx
+            .prepare_cached(
+                "SELECT parent_message_id, text
+                 FROM community_comments
+                 WHERE chat_id = ?1 AND id = ?2
+                 ORDER BY timestamp DESC
+                 LIMIT 1",
+            )?
+            .query_row([&chat.0, &id.0], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let Some((parent_message_id, current_text)) = row else {
+            return Ok(None);
+        };
+        if current_text == text {
+            return Ok(None);
+        }
+        let changed = tx
+            .prepare_cached(
+                "UPDATE community_comments
+                 SET text = ?4
+                 WHERE chat_id = ?1 AND parent_message_id = ?2 AND id = ?3",
+            )?
+            .execute(params![&chat.0, &parent_message_id, &id.0, text])?;
+        Ok((changed > 0).then(|| MessageId::new(parent_message_id)))
+    })
+}
+
 pub(super) fn get_community_comment(
     store: &SqliteChatStore,
     chat: &ChatId,

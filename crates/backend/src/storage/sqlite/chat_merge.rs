@@ -170,7 +170,14 @@ fn migrate_messages_and_metadata(
     into: &ChatId,
     now: i64,
 ) -> Result<(bool, u32)> {
-    let into_cutoff = super::chat_merge_aux::merge_cutoffs_and_tombstones(tx, from, into)?;
+    let _ = super::chat_merge_aux::merge_cutoffs_and_tombstones(tx, from, into)?;
+    let (cleared_before, deleted_at): (i64, i64) = tx
+        .prepare_cached(
+            "SELECT cleared_before, deleted_at FROM chat_history_cutoffs WHERE chat_id = ?1",
+        )?
+        .query_row([&into.0], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?
+        .unwrap_or((0, 0));
     let into_tombstones: std::collections::HashSet<String> = {
         let mut stmt = tx.prepare_cached(
             "SELECT message_id FROM deleted_message_tombstones WHERE chat_id = ?1",
@@ -186,9 +193,13 @@ fn migrate_messages_and_metadata(
     let mut dup_unread: u32 = 0;
     type ExtraColumns = (Option<Vec<u8>>, Option<String>, Option<Vec<u8>>, i64);
     for mut message in source_msgs {
-        if into_tombstones.contains(&message.id.0)
-            || (into_cutoff > 0 && message.timestamp > 0 && message.timestamp <= into_cutoff)
-        {
+        let deleted_by_cutoff =
+            deleted_at > 0 && message.timestamp > 0 && message.timestamp <= deleted_at;
+        let cleared_by_cutoff = !message.starred
+            && cleared_before > 0
+            && message.timestamp > 0
+            && message.timestamp <= cleared_before;
+        if into_tombstones.contains(&message.id.0) || deleted_by_cutoff || cleared_by_cutoff {
             continue;
         }
         let extra: Option<ExtraColumns> = tx
@@ -681,6 +692,7 @@ pub(super) fn merge_chat_summaries(
                 chat.last_receipt = old.last_receipt;
             }
             chat.pinned |= old.pinned;
+            chat.archived |= old.archived;
             chat.muted_until = match (chat.muted_until, old.muted_until) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),

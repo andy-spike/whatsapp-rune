@@ -268,7 +268,7 @@ pub(super) fn commit_history_conversation_with_secrets(
                     did_change |= update_message_timestamp_in_tx(tx, chat, &update.id, timestamp)?;
                 }
                 if update.mark_deleted {
-                    did_change |= scrub_deleted_in_tx(tx, chat, &update.id, now)?;
+                    did_change |= scrub_deleted_in_tx(tx, chat, &update.id, now)?.0;
                 }
                 if update.mark_starred {
                     did_change |= star_stmt.execute(params![&chat.0, &update.id.0])? > 0;
@@ -415,7 +415,7 @@ pub(super) fn scrub_deleted_in_tx(
     chat: &ChatId,
     id: &MessageId,
     now: i64,
-) -> Result<bool> {
+) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
     let row: Option<ScrubRow> = tx
         .prepare_cached(
             "SELECT row_id, kind_json, media_local_path, media_thumbnail_path, link_preview_json
@@ -432,7 +432,7 @@ pub(super) fn scrub_deleted_in_tx(
         })
         .optional()?;
     let Some((row_id, kind_json, local, thumb, link)) = row else {
-        return Ok(false);
+        return Ok((false, Vec::new()));
     };
     let files = super::pending_files::collect_message_delete_files(
         &kind_json,
@@ -447,7 +447,7 @@ pub(super) fn scrub_deleted_in_tx(
         "DELETE FROM community_comments WHERE chat_id = ?1 AND parent_message_id = ?2",
         [&chat.0, &id.0],
     )?;
-    wipe_cutoffs::redact_replies_and_drafts_in_tx(
+    let redacted = wipe_cutoffs::redact_replies_and_drafts_in_tx(
         tx,
         &chat.0,
         &id.0,
@@ -456,14 +456,14 @@ pub(super) fn scrub_deleted_in_tx(
     if !files.is_empty() {
         super::pending_files::queue_unreferenced_files(tx, &files, now)?;
     }
-    Ok(true)
+    Ok((true, redacted))
 }
 
-pub(super) fn scrub_deleted_message(
+pub(super) fn scrub_deleted_message_collecting_quotes(
     store: &SqliteChatStore,
     chat: &ChatId,
     id: &MessageId,
-) -> Result<bool> {
+) -> Result<(bool, Vec<(ChatId, MessageId)>)> {
     let now = store.query_now();
     store.with_tx(|tx| {
         let is_deleted: bool = tx
@@ -472,10 +472,18 @@ pub(super) fn scrub_deleted_message(
             .optional()?
             .unwrap_or(false);
         if !is_deleted {
-            return Ok(false);
+            return Ok((false, Vec::new()));
         }
         scrub_deleted_in_tx(tx, chat, id, now)
     })
+}
+
+pub(super) fn scrub_deleted_message(
+    store: &SqliteChatStore,
+    chat: &ChatId,
+    id: &MessageId,
+) -> Result<bool> {
+    scrub_deleted_message_collecting_quotes(store, chat, id).map(|(scrubbed, _)| scrubbed)
 }
 
 pub(super) fn scrub_all_deleted_messages(store: &SqliteChatStore) -> Result<usize> {
@@ -711,3 +719,5 @@ mod tests_hardening;
 mod tests_ronda10;
 #[cfg(test)]
 mod tests_ronda11;
+#[cfg(test)]
+mod tests_ronda12;

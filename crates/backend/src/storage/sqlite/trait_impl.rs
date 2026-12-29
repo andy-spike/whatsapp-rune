@@ -147,6 +147,7 @@ impl ChatStore for SqliteChatStore {
     fn upsert_community_comment(&self, comment: &crate::domain::CommentItem) -> Result<bool> {
         super::community_comments::upsert_community_comment(self, comment)
     }
+    fn update_community_comment_text(&self, chat: &ChatId, id: &MessageId, text: &str) -> Result<Option<MessageId>> { super::community_comments::update_community_comment_text(self, chat, id, text) }
     fn get_community_comment(&self, chat: &ChatId, id: &MessageId) -> Result<Option<crate::domain::CommentItem>> { super::community_comments::get_community_comment(self, chat, id) }
     fn delete_community_comment(&self, chat: &ChatId, id: &MessageId, deleted_at: i64) -> Result<Option<MessageId>> { super::community_comments::delete_community_comment(self, chat, id, deleted_at) }
     fn list_community_comments(&self, chat: &ChatId, parent: &MessageId) -> Result<Vec<crate::domain::CommentItem>> {
@@ -338,6 +339,7 @@ impl ChatStore for SqliteChatStore {
     fn list_deleted_tombstones(&self, chat: &ChatId) -> Result<std::collections::HashSet<MessageId>> { super::messages::wipe_cutoffs::list_deleted_tombstones(self, chat) }
     fn mark_deleted(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { super::messages::mark_deleted(self, chat, id) }
     fn scrub_deleted_message(&self, chat: &ChatId, id: &MessageId) -> Result<bool> { super::messages::scrub_deleted_message(self, chat, id) }
+    fn scrub_deleted_message_collecting_quotes(&self, chat: &ChatId, id: &MessageId) -> Result<(bool, Vec<(ChatId, MessageId)>)> { super::messages::scrub_deleted_message_collecting_quotes(self, chat, id) }
     fn scrub_all_deleted_messages(&self) -> Result<usize> { super::messages::scrub_all_deleted_messages(self) }
     fn update_body(&self, chat: &ChatId, id: &MessageId, body: &str) -> Result<bool> {
         super::messages::update_body(self, chat, id, body)

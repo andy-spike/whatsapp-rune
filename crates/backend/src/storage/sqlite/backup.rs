@@ -411,7 +411,8 @@ impl BackupQuoteStub {
     fn priority(self) -> u8 { match self { Self::Disappearing => 1, Self::Deleted => 2, Self::ViewOnce => 3 } }
 }
 
-fn redact_replies_to_deleted_targets(tx: &Connection, targets: &[(String, String, BackupQuoteStub)], has_reply_json: bool, has_draft_reply: bool) -> Result<()> {
+fn redact_replies_to_deleted_targets(tx: &Connection, targets: &[(String, String, BackupQuoteStub)], has_reply_json: bool, has_draft_reply: bool, has_raw_proto: bool) -> Result<()> {
+    use super::messages::wipe_cutoffs::{RawQuoteScrub, scrub_quoted_message_from_raw_proto};
     if targets.is_empty() || (!has_reply_json && !has_draft_reply) { return Ok(()); }
     let mut map: std::collections::HashMap<(&str, &str), BackupQuoteStub> = std::collections::HashMap::with_capacity(targets.len());
     for (chat_id, msg_id, stub) in targets {
@@ -420,20 +421,30 @@ fn redact_replies_to_deleted_targets(tx: &Connection, targets: &[(String, String
             .or_insert(*stub);
     }
     if has_reply_json {
-        let rows: Vec<(i64, String, String)> = {
-            let mut stmt = tx.prepare("SELECT row_id, chat_id, reply_json FROM messages WHERE reply_json IS NOT NULL").map_err(map_corrupt_error)?;
-            let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).map_err(map_corrupt_error)?;
+        let raw_col = if has_raw_proto { "raw_proto" } else { "NULL" };
+        let rows: Vec<(i64, String, String, Option<Vec<u8>>)> = {
+            let mut stmt = tx.prepare(&format!("SELECT row_id, chat_id, reply_json, {raw_col} FROM messages WHERE reply_json IS NOT NULL")).map_err(map_corrupt_error)?;
+            let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).map_err(map_corrupt_error)?;
             mapped.collect::<rusqlite::Result<_>>().map_err(map_corrupt_error)?
         };
-        let mut update = tx.prepare("UPDATE messages SET reply_json = ?2 WHERE row_id = ?1").map_err(map_corrupt_error)?;
-        for (row_id, chat_id, reply_json) in rows {
+        let mut update_reply = tx.prepare("UPDATE messages SET reply_json = ?2 WHERE row_id = ?1").map_err(map_corrupt_error)?;
+        let mut update_raw = tx.prepare("UPDATE messages SET raw_proto = ?2 WHERE row_id = ?1").map_err(map_corrupt_error)?;
+        for (row_id, chat_id, reply_json, raw_proto) in rows {
             let Ok(mut quote) = serde_json::from_str::<crate::domain::QuotedMessage>(&reply_json) else { continue; };
             let target_chat = quote.remote_jid.as_ref().map_or(chat_id.as_str(), ChatId::as_str);
             let Some(stub) = map.get(&(target_chat, quote.message_id.as_str())).copied().map(BackupQuoteStub::text) else { continue; };
-            if quote.preview == stub && quote.thumbnail_path.is_none() { continue; }
-            quote.preview = stub.to_owned();
-            quote.thumbnail_path = None;
-            update.execute(rusqlite::params![row_id, serde_json::to_string(&quote)?]).map_err(map_corrupt_error)?;
+            if quote.preview != stub || quote.thumbnail_path.is_some() {
+                quote.preview = stub.to_owned();
+                quote.thumbnail_path = None;
+                update_reply.execute(rusqlite::params![row_id, serde_json::to_string(&quote)?]).map_err(map_corrupt_error)?;
+            }
+            if let Some(bytes) = raw_proto {
+                match scrub_quoted_message_from_raw_proto(&bytes) {
+                    RawQuoteScrub::Unchanged => {}
+                    RawQuoteScrub::Scrubbed(scrubbed) => { update_raw.execute(rusqlite::params![row_id, scrubbed]).map_err(map_corrupt_error)?; }
+                    RawQuoteScrub::Undecodable => { update_raw.execute(rusqlite::params![row_id, Option::<Vec<u8>>::None]).map_err(map_corrupt_error)?; }
+                }
+            }
         }
     }
     if has_draft_reply {
@@ -472,6 +483,7 @@ fn scrub_backup_sensitive_content(partial: &Path, clear_transient: bool) -> Resu
                 (false, false, _) => None,
             };
             let has_reply = column_exists(&conn, "messages", "reply_json")?;
+            let has_raw_proto = column_exists(&conn, "messages", "raw_proto")?;
             let has_draft_reply = table_exists(&conn, "drafts")? && column_exists(&conn, "drafts", "reply_json")?;
             let has_deleted = column_exists(&conn, "messages", "deleted")?;
             if cond.is_some() || (has_deleted && (has_reply || has_draft_reply)) {
@@ -509,7 +521,7 @@ fn scrub_backup_sensitive_content(partial: &Path, clear_transient: bool) -> Resu
                     }
                     refresh_scrubbed_chat_previews(&tx, &affected_chats)?;
                 }
-                redact_replies_to_deleted_targets(&tx, &targets, has_reply, has_draft_reply)?;
+                redact_replies_to_deleted_targets(&tx, &targets, has_reply, has_draft_reply, has_raw_proto)?;
                 tx.commit().map_err(map_corrupt_error)?;
             }
         }

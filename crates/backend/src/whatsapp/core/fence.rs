@@ -24,7 +24,6 @@ impl Drop for StorageFailureScopeGuard {
     }
 }
 
-#[allow(dead_code)]
 pub struct OfflineClaimGuard {
     core: Arc<Core>,
     id: i64,
@@ -176,7 +175,6 @@ impl Core {
         (result, failed)
     }
 
-    #[allow(dead_code)]
     pub fn claim_offline_id(self: &Arc<Self>, id: i64) -> OfflineClaimGuard {
         lock(&self.in_flight_offline_ids).insert(id);
         OfflineClaimGuard {
@@ -185,7 +183,6 @@ impl Core {
         }
     }
 
-    #[allow(dead_code)]
     pub fn is_offline_id_claimed(&self, id: i64) -> bool {
         lock(&self.in_flight_offline_ids).contains(&id)
     }

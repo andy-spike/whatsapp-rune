@@ -241,7 +241,7 @@ pub async fn post_text_status(
         author_name: "You".to_owned(),
         wire_author: Some(wire_author),
         outgoing: true,
-        timestamp: now(),
+        timestamp: core.effective_now(),
         content: StatusContent::Text {
             text,
             background_argb,
@@ -663,7 +663,7 @@ pub async fn post_media_status(
         author_name: "You".to_owned(),
         wire_author: Some(wire_author),
         outgoing: true,
-        timestamp: now(),
+        timestamp: core.effective_now(),
         content,
         viewed: true,
         raw_proto: Some(raw.clone()),

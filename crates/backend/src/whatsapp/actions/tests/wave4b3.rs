@@ -159,11 +159,14 @@ fn quick_reply_record_preserves_unread_and_mark_read_still_returns_ids() {
 }
 
 #[tokio::test]
-async fn mark_view_once_opened_immediately_unlinks_media_and_thumbnail() {
+async fn mark_view_once_opened_keeps_media_and_finish_scrubs_and_refreshes_preview() {
     let (_dir, core, store, _app) = sqlite_rig();
     std::fs::create_dir_all(&core.media_dir).unwrap();
     let chat = ChatId::new(ANA);
-    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+    let mut summary = core.blank_chat(&chat);
+    summary.last_message_preview = "secret caption".into();
+    summary.last_message_ts = now();
+    store.upsert_chat(&summary).unwrap();
     let media_path = core.media_dir.join("vo.jpg");
     let thumb_path = core.media_dir.join("vo.thumb.jpg");
     std::fs::write(&media_path, b"secret-photo").unwrap();
@@ -179,17 +182,35 @@ async fn mark_view_once_opened_immediately_unlinks_media_and_thumbnail() {
             status: MediaStatus::Ready,
             ..MediaMeta::default()
         },
-        caption: None,
+        caption: Some("secret caption".into()),
     };
     store.upsert_message(&item).unwrap();
 
     actions::mark_view_once_opened(core.clone(), chat.clone(), item.id.clone()).await;
     assert!(media_path.exists());
     assert!(!thumb_path.exists());
+    let opened_preview = store.get_chat(&chat).unwrap().unwrap().last_message_preview;
+    assert!(!opened_preview.contains("secret caption"));
+    let opened = store.get_message(&chat, &item.id).unwrap().unwrap();
+    assert!(opened.view_once_opened);
+    assert_eq!(opened.kind.media().unwrap().status, MediaStatus::Ready);
 
-    assert!(store.scrub_view_once_media(&chat, &item.id).unwrap());
-    actions::retry_pending_file_deletes(&core);
+    actions::finish_view_once_media(core, chat.clone(), item.id.clone()).await;
     assert!(!media_path.exists());
+    let scrubbed = store.get_message(&chat, &item.id).unwrap().unwrap();
+    assert_eq!(
+        scrubbed.kind.media().unwrap().status,
+        MediaStatus::DeletedPermanently
+    );
+    assert!(scrubbed.kind.media().unwrap().local_path.is_none());
+    assert!(
+        !store
+            .get_chat(&chat)
+            .unwrap()
+            .unwrap()
+            .last_message_preview
+            .contains("secret caption")
+    );
 }
 
 #[tokio::test]
@@ -413,4 +434,247 @@ fn h8_finish_media_ready_cleans_up_late_download_for_deleted_or_opened_message()
         None,
     ));
     assert!(shared_file.exists());
+}
+
+#[tokio::test]
+async fn dropped_pre_enqueue_futures_preserve_durable_intents_and_release_claims() {
+    let (_dir, core, store, _app) = sqlite_rig();
+    let chat_read = ChatId::new(ANA);
+    let chat_clear = ChatId::new(BOB);
+    let chat_del = ChatId::new("15550003333@s.whatsapp.net");
+    let chat_ops = ChatId::new("15550004444@s.whatsapp.net");
+    let chat_unread = ChatId::new("15550005555@s.whatsapp.net");
+    for c in [&chat_read, &chat_clear, &chat_del, &chat_ops, &chat_unread] {
+        store.upsert_chat(&core.blank_chat(c)).unwrap();
+    }
+    store
+        .upsert_message(&msg(&chat_read, "RD-1", now(), false, ReceiptState::Delivered))
+        .unwrap();
+    store
+        .upsert_message(&msg(&chat_clear, "CLR-1", now(), false, ReceiptState::Delivered))
+        .unwrap();
+    store
+        .upsert_message(&msg(&chat_del, "DELC-1", now(), false, ReceiptState::Delivered))
+        .unwrap();
+    store
+        .upsert_message(&msg(&chat_ops, "DELM-1", now(), true, ReceiptState::Sent))
+        .unwrap();
+    store
+        .upsert_message(&msg(&chat_ops, "STAR-1", now(), true, ReceiptState::Sent))
+        .unwrap();
+    store
+        .upsert_message(&msg(&chat_unread, "UR-1", now(), false, ReceiptState::Read))
+        .unwrap();
+
+    let f_read = actions::mark_read(core.clone(), None, chat_read.clone());
+    let f_unread = actions::mark_unread(core.clone(), None, chat_unread.clone());
+    let f_clear = actions::clear_chat(core.clone(), None, chat_clear.clone(), true);
+    let f_del_chat = actions::delete_chat(core.clone(), None, chat_del.clone());
+    let f_del_msg = actions::delete_message(
+        core.clone(),
+        None,
+        chat_ops.clone(),
+        MessageId::new("DELM-1"),
+        false,
+    );
+    let f_star = actions::set_starred(
+        core.clone(),
+        None,
+        chat_ops.clone(),
+        MessageId::new("STAR-1"),
+        true,
+    );
+
+    let pending_reads = store.list_pending_read_receipts().unwrap();
+    assert_eq!(pending_reads.len(), 1);
+    assert_eq!(pending_reads[0].chat_id, chat_read);
+    assert_eq!(pending_reads[0].message_ids, vec!["RD-1".to_owned()]);
+    assert_eq!(store.list_pending_unread_marks().unwrap(), vec![chat_unread]);
+
+    let queued_alive = store.list_offline_actions().unwrap();
+    assert_eq!(queued_alive.len(), 4);
+    for item in &queued_alive {
+        assert!(core.is_offline_id_claimed(item.id));
+    }
+    let skipped_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let skipped_exec = skipped_seen.clone();
+    actions::flush_offline_queue_with(core.clone(), || true, move |_, kind, _, _| {
+        let skipped_exec = skipped_exec.clone();
+        async move {
+            lock(&skipped_exec).push(kind);
+            actions::OfflineExecResult::Succeeded
+        }
+    })
+    .await;
+    assert!(lock(&skipped_seen).is_empty());
+
+    drop((f_read, f_unread, f_clear, f_del_chat, f_del_msg, f_star));
+
+    for item in &queued_alive {
+        assert!(!core.is_offline_id_claimed(item.id));
+    }
+    let replayed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let replayed_exec = replayed.clone();
+    actions::flush_offline_queue_with(core.clone(), || true, move |_, kind, _, _| {
+        let replayed_exec = replayed_exec.clone();
+        async move {
+            lock(&replayed_exec).push(kind);
+            actions::OfflineExecResult::Succeeded
+        }
+    })
+    .await;
+    assert_eq!(lock(&replayed).len(), 4);
+    assert!(store.list_offline_actions().unwrap().is_empty());
+    assert!(store.get_message(&chat_clear, &MessageId::new("CLR-1")).unwrap().is_none());
+    assert!(store.get_chat(&chat_del).unwrap().is_none());
+    assert!(store.get_message(&chat_ops, &MessageId::new("DELM-1")).unwrap().is_none());
+    assert!(store.get_message(&chat_ops, &MessageId::new("STAR-1")).unwrap().unwrap().starred);
+}
+
+#[tokio::test]
+async fn clear_chat_with_slow_local_clock_clears_up_to_latest_message_timestamp() {
+    let (_dir, core, store, _app) = sqlite_rig();
+    let chat = ChatId::new(ANA);
+    let ahead_ts = core.effective_now() + 86_400;
+    let mut summary = core.blank_chat(&chat);
+    summary.last_message_ts = ahead_ts;
+    store.upsert_chat(&summary).unwrap();
+    store
+        .upsert_message(&msg(&chat, "SLOW-1", ahead_ts, false, ReceiptState::Delivered))
+        .unwrap();
+
+    actions::clear_chat(core, None, chat.clone(), true).await;
+    assert!(
+        store
+            .get_message(&chat, &MessageId::new("SLOW-1"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn deliver_with_skips_already_sent_and_deleted_messages() {
+    let (_dir, core, store, _app) = sqlite_rig();
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+    store
+        .upsert_message(&msg(&chat, "ALREADY-SENT", now(), true, ReceiptState::Sent))
+        .unwrap();
+    let mut deleted_item = msg(&chat, "ALREADY-DEL", now(), true, ReceiptState::Pending);
+    deleted_item.deleted = true;
+    store.upsert_message(&deleted_item).unwrap();
+
+    for id in ["ALREADY-SENT", "ALREADY-DEL"] {
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called_flag = called.clone();
+        let phase = outgoing::deliver_with(
+            core.clone(),
+            outgoing::Delivery {
+                chat: chat.clone(),
+                id: MessageId::new(id),
+                message: wa::Message::text("skip me"),
+            },
+            move |_, _, _, _| async move {
+                called_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await;
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(phase, outgoing::DeliveryPhase::Dismissed);
+    }
+}
+
+#[test]
+fn retry_pending_file_deletes_removes_cached_video_posters() {
+    let (_dir, core, store, _app) = sqlite_rig();
+    std::fs::create_dir_all(&core.media_dir).unwrap();
+    let video = core.media_dir.join("clip.mp4");
+    std::fs::write(&video, b"video-bytes").unwrap();
+    let posters_dir = core.cache_dir.join(crate::media::VIDEO_POSTER_DIR);
+    std::fs::create_dir_all(&posters_dir).unwrap();
+    let poster = crate::media::video_poster_cache_path(&core.cache_dir, &video);
+    std::fs::write(&poster, b"poster-jpg").unwrap();
+    assert!(poster.exists());
+
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+    let mut item = msg(&chat, "VID-DEL", now(), false, ReceiptState::Delivered);
+    item.kind = MessageKind::Video {
+        media: MediaMeta {
+            mime_type: "video/mp4".into(),
+            local_path: Some(video.clone()),
+            status: MediaStatus::Ready,
+            ..MediaMeta::default()
+        },
+        caption: None,
+        duration_secs: Some(3),
+        gif_playback: false,
+        ptv: false,
+    };
+    store.upsert_message(&item).unwrap();
+    assert!(store.clear_messages_before(&chat, now() + 1, true).unwrap() == 1);
+
+    actions::retry_pending_file_deletes(&core);
+    assert!(!video.exists());
+    assert!(!poster.exists());
+}
+
+#[tokio::test]
+async fn outgoing_view_once_image_skips_local_and_embedded_thumbnail() {
+    let (dir, core, store, _app) = sqlite_rig();
+    let chat = ChatId::new(ANA);
+    store.upsert_chat(&core.blank_chat(&chat)).unwrap();
+    let source = dir.path().join("vo-send.png");
+    image::RgbaImage::from_pixel(40, 20, image::Rgba([20, 140, 90, 255]))
+        .save(&source)
+        .unwrap();
+    let item = outgoing::stage_attachment(
+        &core,
+        outgoing::Attachment {
+            chat,
+            path: source,
+            kind: OutgoingMediaKind::Image,
+            caption: None,
+            reply_to: None,
+            reply_chat: None,
+            voice: None,
+            view_once: true,
+            hd: false,
+            gif_playback: false,
+            video_note: false,
+        },
+    )
+    .await
+    .expect("staged view-once attachment");
+    let media = item.kind.media().unwrap();
+    assert!(item.view_once);
+    assert!(media.thumbnail_path.is_none());
+    let local = media.local_path.as_ref().unwrap();
+    assert!(!local.with_extension("thumb.jpg").exists());
+
+    let built = outgoing::media_message_fields_with_view_once(
+        &item.kind,
+        outgoing::UploadFields {
+            url: "https://example.invalid/vo".into(),
+            direct_path: "/v/vo".into(),
+            media_key: [1u8; 32],
+            file_enc_sha256: [2u8; 32],
+            file_sha256: [3u8; 32],
+            file_length: 123,
+            media_key_timestamp: 456,
+            streaming_sidecar: None,
+        },
+        None,
+        true,
+    )
+    .unwrap();
+    assert!(
+        built
+            .image_message
+            .as_option()
+            .unwrap()
+            .jpeg_thumbnail
+            .is_none()
+    );
 }

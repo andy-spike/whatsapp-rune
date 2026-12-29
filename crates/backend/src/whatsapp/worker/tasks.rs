@@ -57,7 +57,6 @@ impl Worker {
         }
     }
 
-    #[allow(dead_code)]
     pub(super) fn enqueue_local(&mut self, job: impl Future<Output = ()> + Send + 'static) {
         let _ = self.offline_outbox.send(Box::pin(job));
     }

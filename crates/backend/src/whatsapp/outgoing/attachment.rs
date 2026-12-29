@@ -237,8 +237,15 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
     if dimensions.is_none() && matches!(kind, OutgoingMediaKind::Image) {
         dimensions = read_head(&path).await.and_then(|bytes| image_size(&bytes));
     }
+    let view_once_voice = kind == OutgoingMediaKind::Audio && voice.is_some();
+    let is_view_once = view_once
+        && (matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video)
+            || view_once_voice);
     let mut thumbnail_path = None;
-    if copied && let Some(thumbnail) = prepared.as_ref().map(|image| image.thumbnail.as_slice()) {
+    if copied
+        && !is_view_once
+        && let Some(thumbnail) = prepared.as_ref().map(|image| image.thumbnail.as_slice())
+    {
         let thumb_path = cached.with_extension("thumb.jpg");
         if write_private_file(&thumb_path, thumbnail).await.is_ok() {
             thumbnail_path = Some(thumb_path);
@@ -258,11 +265,8 @@ pub async fn stage_attachment(core: &Core, attachment: Attachment) -> Option<Mes
         status: MediaStatus::Ready,
         ..MediaMeta::default()
     };
-    let view_once_voice = kind == OutgoingMediaKind::Audio && voice.is_some();
     item.kind = build_attachment_kind(kind, media, file_name, caption, voice, gif_playback, video_note);
-    item.view_once = view_once
-        && (matches!(kind, OutgoingMediaKind::Image | OutgoingMediaKind::Video)
-            || view_once_voice);
+    item.view_once = is_view_once;
     let Some(saved_chat) = record(core, &item, None) else {
         if copied {
             let _ = tokio::fs::remove_file(&cached).await;
@@ -419,7 +423,7 @@ pub async fn upload_with(
         item.reply_to.as_ref().map(|q| &q.message_id),
         item.reply_to.as_ref().and_then(|q| q.remote_jid.as_ref()),
     );
-    let built = media_message_fields(&item.kind, uploaded, context)
+    let built = media_message_fields_with_view_once(&item.kind, uploaded, context, item.view_once)
         .ok_or_else(|| "Nothing to upload".to_owned())
         .map(|inner| wrap_view_once(inner, item.view_once));
     match built {
@@ -464,8 +468,10 @@ pub fn wrap_view_once(mut inner: wa::Message, view_once: bool) -> wa::Message {
     let is_audio = inner.audio_message.is_set();
     if let Some(image) = inner.image_message.as_option_mut() {
         image.view_once = Some(true);
+        image.jpeg_thumbnail = None;
     } else if let Some(video) = inner.video_message.as_option_mut() {
         video.view_once = Some(true);
+        video.jpeg_thumbnail = None;
     } else if let Some(audio) = inner.audio_message.as_option_mut() {
         audio.view_once = Some(true);
     }
@@ -508,6 +514,15 @@ pub fn media_message_fields(
     up: UploadFields,
     context: Option<wa::ContextInfo>,
 ) -> Option<wa::Message> {
+    media_message_fields_with_view_once(kind, up, context, false)
+}
+
+pub fn media_message_fields_with_view_once(
+    kind: &MessageKind,
+    up: UploadFields,
+    context: Option<wa::ContextInfo>,
+    view_once: bool,
+) -> Option<wa::Message> {
     let context = context.map_or_else(MessageField::none, MessageField::some);
     let mut message = wa::Message::default();
     macro_rules! upload_fields {
@@ -530,7 +545,11 @@ pub fn media_message_fields(
             image.caption = caption.clone();
             image.width = media.width;
             image.height = media.height;
-            image.jpeg_thumbnail = image_thumbnail(media);
+            image.jpeg_thumbnail = if view_once {
+                None
+            } else {
+                image_thumbnail(media)
+            };
             message.image_message = MessageField::some(image);
         }
         MessageKind::Video {
@@ -547,6 +566,9 @@ pub fn media_message_fields(
             video.seconds = *duration_secs;
             video.gif_playback = gif_playback.then_some(true);
             video.streaming_sidecar = up.streaming_sidecar;
+            if view_once {
+                video.jpeg_thumbnail = None;
+            }
             if *ptv {
                 message.ptv_message = MessageField::some(video);
             } else {

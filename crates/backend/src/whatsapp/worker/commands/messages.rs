@@ -363,10 +363,10 @@ impl Worker {
                 keep,
             } => self.enqueue(actions::keep_message(core, client, chat, message_id, keep)),
             UiCommand::MarkViewOnceOpened { chat, message_id } => {
-                self.enqueue(actions::mark_view_once_opened(core, chat, message_id));
+                self.enqueue_local(actions::mark_view_once_opened(core, chat, message_id));
             }
             UiCommand::FinishViewOnceMedia { chat, message_id } => {
-                let _ = (chat, message_id);
+                self.enqueue_local(actions::finish_view_once_media(core, chat, message_id));
             }
 
             UiCommand::MarkRead { chat } => {

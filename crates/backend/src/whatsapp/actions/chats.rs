@@ -1,41 +1,61 @@
 use super::*;
 
-pub async fn clear_chat(
+pub fn clear_chat(
     core: Arc<Core>,
     client: Option<Arc<Client>>,
     chat: ChatId,
     delete_starred: bool,
-) {
+) -> impl Future<Output = ()> + Send + 'static {
     let chat = core.resolve_merged(&chat);
     let range = capture_chat_message_range(&core, &chat);
+    let cutoff = range
+        .as_ref()
+        .map_or(core.effective_now(), |r| core.effective_now().max(r.last_message_timestamp));
     clear_queued_offline_sends(&core, &chat);
-    super::ingest::remove_chat(&core, &chat, core.effective_now(), true, delete_starred);
+    super::ingest::remove_chat(&core, &chat, cutoff, true, delete_starred);
     let chat = core.resolve_merged(&chat);
     let kind = crate::storage::OfflineActionKind::ClearChat { delete_starred };
-    let toast = "Chat cleared locally — will sync when connected";
-    let Some(client) = client.filter(|c| c.is_socket_connected()) else {
-        if !queue_offline_action_with_range(&core, &chat, &kind, range.as_ref(), toast) {
-            offline(&core, &chat, "clear the chat on your other devices");
-        }
-        return;
-    };
-    let result = async {
-        let starred = if delete_starred { StarredMessages::Delete } else { StarredMessages::Keep };
-        let options = ClearChatOptions::default().with_starred_messages(starred);
-        let address = jid_of(chat.as_str())?;
-        let wa_range = range.as_ref().map(|r| to_wa_message_range(&address, r));
-        client.chat_actions().clear_chat_with_options(&address, options, wa_range).await.map_err(|e| e.to_string())
-    }
-    .await;
-    if let Err(error) = result {
-        if is_transient_offline_error(&error) && queue_offline_action_with_range(&core, &chat, &kind, range.as_ref(), toast) {
+    let (queue_id, claim) =
+        persist_claimed_offline_action(&core, &chat, &kind, range.as_ref());
+    async move {
+        let chat = core.resolve_merged(&chat);
+        let toast = "Chat cleared locally — will sync when connected";
+        let Some(client) = client.filter(|c| c.is_socket_connected()) else {
+            if queue_id.is_some() {
+                core.emit(BackendEvent::Toast {
+                    message: toast.to_owned(),
+                    is_error: false,
+                });
+            } else {
+                offline(&core, &chat, "clear the chat on your other devices");
+            }
             return;
+        };
+        let result = async {
+            let starred = if delete_starred {
+                StarredMessages::Delete
+            } else {
+                StarredMessages::Keep
+            };
+            let options = ClearChatOptions::default().with_starred_messages(starred);
+            let address = jid_of(chat.as_str())?;
+            let wa_range = range.as_ref().map(|r| to_wa_message_range(&address, r));
+            client
+                .chat_actions()
+                .clear_chat_with_options(&address, options, wa_range)
+                .await
+                .map_err(|e| e.to_string())
         }
-        tracing::warn!(error = %error, "remote action failed");
-        core.error(
-            Some(chat),
-            errors::friendly_action_error("Couldn't clear the chat. Try again.", &error),
+        .await;
+        finish_claimed_offline_action(
+            &core,
+            &chat,
+            queue_id,
+            result,
+            toast,
+            "Couldn't clear the chat. Try again.",
         );
+        drop(claim);
     }
 }
 
@@ -122,16 +142,18 @@ pub fn mark_read(
     let chat = core.resolve_merged(&chat);
     let range = capture_chat_message_range(&core, &chat);
     let unread = mark_read_locally(&core, &chat);
+    if let Some(by_sender) = &unread {
+        lock(&core.pending_unreads).remove(&chat);
+        let _ = core.checked(core.store.delete_pending_unread_mark(&chat));
+        persist_pending_reads(&core, &chat, by_sender, range.as_ref());
+        merge_pending_reads(&core, chat.clone(), by_sender.clone());
+    }
     async move {
         let Some(by_sender) = unread else {
             return;
         };
         let chat = core.resolve_merged(&chat);
         let (Some(client), Ok(address)) = (client, jid_of(chat.as_str())) else {
-            lock(&core.pending_unreads).remove(&chat);
-            let _ = core.checked(core.store.delete_pending_unread_mark(&chat));
-            persist_pending_reads(&core, &chat, &by_sender, range.as_ref());
-            merge_pending_reads(&core, chat, by_sender);
             return;
         };
         let mut failed_batches: PendingReadBatches = Vec::new();
@@ -165,10 +187,9 @@ pub fn mark_read(
             let _ = core.checked(core.store.delete_pending_read_receipts_for_chat(&chat));
             let _ = core.checked(core.store.delete_pending_unread_mark(&chat));
         } else {
-            lock(&core.pending_unreads).remove(&chat);
-            let _ = core.checked(core.store.delete_pending_unread_mark(&chat));
+            lock(&core.pending_reads).insert(chat.clone(), failed_batches.clone());
+            let _ = core.checked(core.store.delete_pending_read_receipts_for_chat(&chat));
             persist_pending_reads(&core, &chat, &failed_batches, range.as_ref());
-            merge_pending_reads(&core, chat, failed_batches);
         }
     }
 }
@@ -228,13 +249,13 @@ pub fn mark_unread(
             }
         }
     }
+    lock(&core.pending_reads).remove(&chat);
+    let _ = core.checked(core.store.delete_pending_read_receipts_for_chat(&chat));
+    lock(&core.pending_unreads).insert(chat.clone());
+    let _ = core.checked(core.store.add_pending_unread_mark(&chat, now()));
     async move {
         let chat = core.resolve_merged(&chat);
         let Some(client) = client else {
-            lock(&core.pending_reads).remove(&chat);
-            let _ = core.checked(core.store.delete_pending_read_receipts_for_chat(&chat));
-            lock(&core.pending_unreads).insert(chat.clone());
-            let _ = core.checked(core.store.add_pending_unread_mark(&chat, now()));
             return offline(&core, &chat, "mark the chat unread");
         };
         let ok = run_remote(
@@ -254,17 +275,12 @@ pub fn mark_unread(
             },
         )
         .await;
-        let chat = core.resolve_merged(&chat);
         if ok {
+            let chat = core.resolve_merged(&chat);
             lock(&core.pending_reads).remove(&chat);
             lock(&core.pending_unreads).remove(&chat);
             let _ = core.checked(core.store.delete_pending_read_receipts_for_chat(&chat));
             let _ = core.checked(core.store.delete_pending_unread_mark(&chat));
-        } else {
-            lock(&core.pending_reads).remove(&chat);
-            let _ = core.checked(core.store.delete_pending_read_receipts_for_chat(&chat));
-            lock(&core.pending_unreads).insert(chat.clone());
-            let _ = core.checked(core.store.add_pending_unread_mark(&chat, now()));
         }
     }
 }
@@ -475,6 +491,7 @@ async fn sync_flags_remote(
     chat: &ChatId,
     flags: ChatFlags,
 ) -> bool {
+    let current = core.effective_now();
     run_remote(core, client, chat, "sync the chat setting", |client| {
         let chat = chat.clone();
         async move {
@@ -491,7 +508,7 @@ async fn sync_flags_remote(
             if let Some(until) = flags.muted_until {
                 match until {
                     Some(MUTED_FOREVER) => actions.mute_chat(&address).await,
-                    Some(until) if until > now() => {
+                    Some(until) if until > current => {
                         actions
                             .mute_chat_until(&address, until.saturating_mul(1000))
                             .await
@@ -642,106 +659,62 @@ pub fn delete_chat(
     chat: ChatId,
 ) -> impl Future<Output = ()> + Send + 'static {
     let chat = core.resolve_merged(&chat);
-    let scheduled = core
+    let active_scheduled: Vec<ScheduledMessageItem> = core
         .checked(core.store.list_scheduled_messages(Some(&chat)))
-        .unwrap_or_default();
-    let active_scheduled: Vec<ScheduledMessageItem> = scheduled
+        .unwrap_or_default()
         .into_iter()
         .filter(|item| item.state != ScheduledState::Rejected)
         .collect();
+    let range = capture_chat_message_range(&core, &chat);
+    let cutoff = range
+        .as_ref()
+        .map_or(core.effective_now(), |r| core.effective_now().max(r.last_message_timestamp));
+    clear_queued_offline_sends(&core, &chat);
+    super::ingest::remove_chat(&core, &chat, cutoff, false, true);
+    let chat = core.resolve_merged(&chat);
+    let scheduled_claims = persist_scheduled_cancels(&core, &chat, active_scheduled);
+    let delete_kind = crate::storage::OfflineActionKind::DeleteChat;
+    let (delete_queue_id, delete_claim) =
+        persist_claimed_offline_action(&core, &chat, &delete_kind, range.as_ref());
     async move {
-        let online_client = client.filter(|c| c.is_socket_connected());
-        let mut pending_cancels = Vec::new();
-        let mut failed_scheduled = Vec::new();
-        if let Some(client) = &online_client {
-            if !active_scheduled.is_empty() {
-                match jid_of(chat.as_str()) {
-                    Ok(address) => {
-                        for item in active_scheduled {
-                            match cancel_scheduled_for_delete(client, &address, &item).await {
-                                Ok(true) => {}
-                                Ok(false) => failed_scheduled.push(item),
-                                Err(err) if is_transient_offline_error(&err) => {
-                                    pending_cancels.push(item);
-                                }
-                                Err(err) => {
-                                    tracing::warn!(%err, "could not cancel scheduled message during chat delete");
-                                    failed_scheduled.push(item);
-                                }
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        tracing::warn!(%err, "could not resolve chat to cancel scheduled messages");
-                        failed_scheduled = active_scheduled;
-                    }
-                }
-            }
-        } else {
-            pending_cancels = active_scheduled;
-        }
-        let range = capture_chat_message_range(&core, &chat);
-        if !core.delete_chat(&chat) {
-            return;
-        }
-        super::retry_pending_file_deletes(&core);
-        core.emit(BackendEvent::ChatRemoved(chat.clone()));
-        let had_scheduled = !pending_cancels.is_empty() || !failed_scheduled.is_empty();
-        for item in pending_cancels.iter().chain(failed_scheduled.iter()) {
-            let _ = core.checked(core.store.save_scheduled_message(item));
-        }
-        if had_scheduled {
-            emit_scheduled(&core, None);
-        }
-        let mut cancel_queue_failed = false;
-        for item in &pending_cancels {
-            let kind = crate::storage::OfflineActionKind::CancelScheduled {
-                message_id: item.id.clone(),
-                reveal_key_id: item.reveal_key_id.clone(),
-            };
-            cancel_queue_failed |= core
-                .checked(core.store.enqueue_offline_action(&chat, &kind, now()))
-                .is_none();
-        }
-        if !failed_scheduled.is_empty() || cancel_queue_failed {
-            let failed = failed_scheduled.len()
-                + usize::from(cancel_queue_failed) * pending_cancels.len();
-            let noun = if failed == 1 { "1 scheduled message" } else { "scheduled messages" };
-            core.error(
-                Some(chat.clone()),
-                format!("Chat deleted locally, but {noun} couldn't be canceled and may still send."),
-            );
-        }
+        let chat = core.resolve_merged(&chat);
         let toast = "Chat deleted locally — will sync when connected";
-        let delete_kind = crate::storage::OfflineActionKind::DeleteChat;
-        let Some(client) = online_client else {
-            if !queue_offline_action_with_range(&core, &chat, &delete_kind, range.as_ref(), toast) {
+        let Some(client) = client.filter(|c| c.is_socket_connected()) else {
+            let failed = scheduled_claims.iter().filter(|(_, id, _)| id.is_none()).count();
+            report_scheduled_cancel_failures(&core, &chat, failed);
+            if delete_queue_id.is_some() {
+                core.emit(BackendEvent::Toast { message: toast.to_owned(), is_error: false });
+            } else {
                 offline(&core, &chat, "delete the chat on your other devices");
             }
             return;
         };
+        let address = jid_of(chat.as_str());
+        let (pending_cancels, failed_scheduled, cancel_queue_failed) =
+            resolve_scheduled_cancels(&core, &client, address.as_ref(), scheduled_claims).await;
+        report_scheduled_cancel_failures(&core, &chat, failed_scheduled);
         let result = async {
-            let address = jid_of(chat.as_str())?;
+            let address = address.map_err(|e| e.to_owned())?;
             let wa_range = range.as_ref().map(|r| to_wa_message_range(&address, r));
-            client.chat_actions().delete_chat(&address, true, wa_range).await.map_err(|e| e.to_string())
+            client
+                .chat_actions()
+                .delete_chat(&address, true, wa_range)
+                .await
+                .map_err(|e| e.to_string())
         }
         .await;
-        match result {
-            Ok(()) if !pending_cancels.is_empty() && !cancel_queue_failed => {
-                core.emit(BackendEvent::Toast { message: toast.to_owned(), is_error: false });
-            }
-            Ok(()) => {}
-            Err(error) => {
-                if is_transient_offline_error(&error) && queue_offline_action_with_range(&core, &chat, &delete_kind, range.as_ref(), toast) {
-                    return;
-                }
-                tracing::warn!(error = %error, "remote action failed");
-                core.error(
-                    Some(chat),
-                    errors::friendly_action_error("Couldn't delete the chat. Try again.", &error),
-                );
-            }
+        let ok = finish_claimed_offline_action(
+            &core,
+            &chat,
+            delete_queue_id,
+            result,
+            toast,
+            "Couldn't delete the chat. Try again.",
+        );
+        if ok && pending_cancels > 0 && !cancel_queue_failed {
+            core.emit(BackendEvent::Toast { message: toast.to_owned(), is_error: false });
         }
+        drop(delete_claim);
     }
 }
 

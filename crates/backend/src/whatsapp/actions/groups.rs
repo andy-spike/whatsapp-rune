@@ -79,11 +79,14 @@ pub fn group_info_from_metadata(
 }
 
 pub fn update_group_cache(core: &Core, chat: &ChatId, change: impl FnOnce(&mut GroupInfo)) -> bool {
+    let guard = lock(&core.writes);
     let Some(mut group) = core.get_group(chat) else {
         return false;
     };
     change(&mut group);
-    if core.checked(core.store.upsert_group(&group)).is_some() {
+    let saved = core.checked(core.store.upsert_group(&group)).is_some();
+    drop(guard);
+    if saved {
         core.emit(BackendEvent::GroupInfoLoaded(group));
         true
     } else {

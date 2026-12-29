@@ -356,13 +356,30 @@ pub fn delete_message(
                     _ => false,
                 })
     });
+    let delete_for_me_kind = message
+        .as_ref()
+        .filter(|_| !unsent && !for_everyone)
+        .map(|msg| crate::storage::OfflineActionKind::DeleteMessageForMe {
+            message_id: id.clone(),
+            timestamp: msg.timestamp,
+            from_me: msg.outgoing,
+            wire_sender: (!msg.outgoing).then(|| core.wire_sender(msg)),
+        });
     if message.is_some() && (unsent || !for_everyone) {
         let _ = core.checked(core.store.delete_offline_send_for_message(&chat, &id));
         super::ingest::remove_message(&core, &chat, &id);
     }
+    let persisted = delete_for_me_kind
+        .as_ref()
+        .map(|kind| persist_claimed_offline_action(&core, &chat, kind, None));
     async move {
         if let Some(message) = message.filter(|_| !unsent) {
-            delete_remote(core, client, chat, id, message, for_everyone).await;
+            if for_everyone {
+                delete_remote(core, client, chat, id, message, true).await;
+            } else {
+                let (queue_id, claim) = persisted.unwrap_or((None, None));
+                delete_remote_for_me(core, client, chat, message, queue_id, claim).await;
+            }
         }
     }
 }
@@ -465,37 +482,52 @@ pub async fn delete_remote(
             from_me: message.outgoing,
             wire_sender,
         };
-        let toast = "Deleted locally — will sync when connected";
-        let Some(client) = client.filter(|c| c.is_socket_connected()) else {
-            if !queue_offline_action(&core, &chat, &kind, toast) {
-                offline(&core, &chat, "delete the message");
-            }
-            return;
-        };
-        let result = async {
-            let target = Target::of(&core, &message)?;
-            let target = target.as_ref()?;
-            client
-                .chat_actions()
-                .delete_message_for_me(&target, true, Some(message.timestamp))
-                .await
-                .map_err(|e| e.to_string())
-        }
-        .await;
-        let chat = core.resolve_merged(&chat);
-        if let Err(error) = result {
-            if is_transient_offline_error(&error)
-                && queue_offline_action(&core, &chat, &kind, toast)
-            {
-                return;
-            }
-            tracing::warn!(error = %error, "remote action failed");
-            core.error(
-                Some(chat),
-                errors::friendly_action_error("Couldn't delete the message. Try again.", &error),
-            );
-        }
+        let (queue_id, claim) = persist_claimed_offline_action(&core, &chat, &kind, None);
+        delete_remote_for_me(core, client, chat, message, queue_id, claim).await;
     }
+}
+
+async fn delete_remote_for_me(
+    core: Arc<Core>,
+    client: Option<Arc<Client>>,
+    chat: ChatId,
+    message: MessageItem,
+    queue_id: Option<i64>,
+    claim: Option<crate::whatsapp::core::OfflineClaimGuard>,
+) {
+    let chat = core.resolve_merged(&chat);
+    let toast = "Deleted locally — will sync when connected";
+    let Some(client) = client.filter(|c| c.is_socket_connected()) else {
+        if queue_id.is_some() {
+            core.emit(BackendEvent::Toast {
+                message: toast.to_owned(),
+                is_error: false,
+            });
+        } else {
+            offline(&core, &chat, "delete the message");
+        }
+        return;
+    };
+    let result = async {
+        let target = Target::of(&core, &message)?;
+        let target = target.as_ref()?;
+        client
+            .chat_actions()
+            .delete_message_for_me(&target, true, Some(message.timestamp))
+            .await
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    let chat = core.resolve_merged(&chat);
+    finish_claimed_offline_action(
+        &core,
+        &chat,
+        queue_id,
+        result,
+        toast,
+        "Couldn't delete the message. Try again.",
+    );
+    drop(claim);
 }
 
 pub fn set_starred(
@@ -512,20 +544,22 @@ pub fn set_starred(
         .as_ref()
         .is_some_and(|_| core.checked(core.store.set_starred(&chat, &id, starred)) == Some(true));
     let message = original.filter(|_| changed);
-    if message.is_some() {
+    let persisted = message.as_ref().map(|msg| {
         core.emit_message(&chat, &id);
-    }
+        let wire_sender = (!msg.outgoing).then(|| core.wire_sender(msg));
+        let kind = crate::storage::OfflineActionKind::SetStarred {
+            message_id: id.clone(),
+            starred,
+            from_me: msg.outgoing,
+            wire_sender,
+        };
+        persist_claimed_offline_action(&core, &chat, &kind, None)
+    });
     async move {
         let (Some(message), Some(previous)) = (message, previous) else {
             return;
         };
-        let wire_sender = (!message.outgoing).then(|| core.wire_sender(&message));
-        let kind = crate::storage::OfflineActionKind::SetStarred {
-            message_id: id.clone(),
-            starred,
-            from_me: message.outgoing,
-            wire_sender,
-        };
+        let (queue_id, claim) = persisted.unwrap_or((None, None));
         let toast = "Saved locally — will sync when connected";
         let rollback = |core: &Core| {
             let chat = core.resolve_merged(&chat);
@@ -534,7 +568,12 @@ pub fn set_starred(
             }
         };
         let Some(client) = client.filter(|c| c.is_socket_connected()) else {
-            if !queue_offline_action(&core, &chat, &kind, toast) {
+            if queue_id.is_some() {
+                core.emit(BackendEvent::Toast {
+                    message: toast.to_owned(),
+                    is_error: false,
+                });
+            } else {
                 rollback(&core);
                 offline(&core, &chat, "sync the star");
             }
@@ -552,19 +591,32 @@ pub fn set_starred(
             .map_err(|e| e.to_string())
         }
         .await;
-        if let Err(error) = result {
-            let chat = core.resolve_merged(&chat);
-            if is_transient_offline_error(&error)
-                && queue_offline_action(&core, &chat, &kind, toast)
-            {
-                return;
+        let chat = core.resolve_merged(&chat);
+        match result {
+            Ok(()) => {
+                if let Some(qid) = queue_id {
+                    let _ = core.checked(core.store.delete_offline_action(qid));
+                }
             }
-            rollback(&core);
-            tracing::warn!(error = %error, "remote action failed");
-            core.error(
-                Some(chat),
-                errors::friendly_action_error("Couldn't sync the star. Try again.", &error),
-            );
+            Err(error) => {
+                if is_transient_offline_error(&error) && queue_id.is_some() {
+                    core.emit(BackendEvent::Toast {
+                        message: toast.to_owned(),
+                        is_error: false,
+                    });
+                    return;
+                }
+                if let Some(qid) = queue_id {
+                    let _ = core.checked(core.store.delete_offline_action(qid));
+                }
+                rollback(&core);
+                tracing::warn!(error = %error, "remote action failed");
+                core.error(
+                    Some(chat),
+                    errors::friendly_action_error("Couldn't sync the star. Try again.", &error),
+                );
+            }
         }
+        drop(claim);
     }
 }

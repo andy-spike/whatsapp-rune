@@ -23,7 +23,12 @@ where
     let Delivery { chat, id, message } = delivery;
     let chat = core.resolve_merged(&chat);
     let phase = DeliveryPhase::Queued;
-    if core.checked(core.store.get_message(&chat, &id)) == Some(None) {
+    let can_send = match core.checked(core.store.get_message(&chat, &id)) {
+        Some(Some(msg)) => !msg.deleted && msg.receipt == ReceiptState::Pending,
+        Some(None) => false,
+        None => true,
+    };
+    if !can_send {
         core.finish_interactive_response(&id, false);
         let (phase, effects) = step_delivery(phase, DeliveryEvent::MessageMissing);
         apply_delivery_effects(&core, &chat, &id, effects);
@@ -74,6 +79,7 @@ fn apply_delivery_effects(
                 lock(&core.sending).remove(id.as_str());
             }
             DeliveryEffect::AwaitServerAck => {
+                let _guard = lock(&core.writes);
                 let still_pending = core
                     .get_message(chat, id)
                     .is_some_and(|m| !m.deleted && m.receipt == ReceiptState::Pending);

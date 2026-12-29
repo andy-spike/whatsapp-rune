@@ -5,6 +5,9 @@ use crate::storage::{
 };
 use whatsapp_rust::ScheduledAcknowledgement;
 
+mod intent;
+pub(crate) use self::intent::*;
+
 pub const MAX_OFFLINE_ATTEMPTS: u32 = 5;
 const OFFLINE_FLUSH_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_secs(2),
@@ -168,39 +171,6 @@ pub(crate) async fn cancel_scheduled_for_delete(
         .map_err(|e| e.to_string())
 }
 
-pub(crate) fn queue_offline_action_with_range(
-    core: &Core,
-    chat: &ChatId,
-    kind: &OfflineActionKind,
-    message_range: Option<&OfflineMessageRange>,
-    toast: &str,
-) -> bool {
-    if core
-        .checked(
-            core.store
-                .enqueue_offline_action_with_range(chat, kind, message_range, now()),
-        )
-        .is_some()
-    {
-        core.emit(BackendEvent::Toast {
-            message: toast.to_owned(),
-            is_error: false,
-        });
-        true
-    } else {
-        false
-    }
-}
-
-pub(crate) fn queue_offline_action(
-    core: &Core,
-    chat: &ChatId,
-    kind: &OfflineActionKind,
-    toast: &str,
-) -> bool {
-    queue_offline_action_with_range(core, chat, kind, None, toast)
-}
-
 pub(crate) enum OfflineExecResult {
     Succeeded,
     Failed(String),
@@ -360,6 +330,9 @@ where
     for item in items {
         if core.is_fenced(epoch) || !is_connected() {
             return PassOutcome::StoppedOther;
+        }
+        if core.is_offline_id_claimed(item.id) {
+            continue;
         }
         let chat = core.resolve_merged(&item.chat_id);
         let payload = match &item.kind {

@@ -162,6 +162,7 @@ pub fn retry_pending_file_deletes(core: &Core) -> usize {
         let canonical = match std::fs::canonicalize(&path) {
             Ok(canonical) => canonical,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                crate::media::remove_video_posters_for(&core.cache_dir, &path);
                 let _ = core.checked(core.store.remove_pending_file_delete(&path));
                 continue;
             }
@@ -181,10 +182,18 @@ pub fn retry_pending_file_deletes(core: &Core) -> usize {
         }
         match std::fs::remove_file(&canonical) {
             Ok(()) => {
+                crate::media::remove_video_posters_for(&core.cache_dir, &path);
+                if canonical != path {
+                    crate::media::remove_video_posters_for(&core.cache_dir, &canonical);
+                }
                 let _ = core.checked(core.store.remove_pending_file_delete(&path));
                 deleted += 1;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                crate::media::remove_video_posters_for(&core.cache_dir, &path);
+                if canonical != path {
+                    crate::media::remove_video_posters_for(&core.cache_dir, &canonical);
+                }
                 let _ = core.checked(core.store.remove_pending_file_delete(&path));
             }
             Err(error) => {

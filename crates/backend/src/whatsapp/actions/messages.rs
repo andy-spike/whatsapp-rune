@@ -363,7 +363,7 @@ pub async fn pin_message(
         Err(error) => return core.error(Some(chat), errors::sanitize_user_error(&error)),
     };
     let previous = core.get_chat(&chat);
-    core.pin_chat_message(&chat, &id, duration_secs, now());
+    core.pin_chat_message(&chat, &id, duration_secs, core.effective_now());
     let Some(client) = client else {
         restore_chat_pins(&core, &chat, previous);
         return offline(&core, &chat, "pin the message");
@@ -555,6 +555,16 @@ pub async fn mark_view_once_opened(core: Arc<Core>, chat: ChatId, id: MessageId)
     let chat = core.resolve_merged(&chat);
     if core.checked(core.store.mark_view_once_opened(&chat, &id)) == Some(true) {
         super::retry_pending_file_deletes(&core);
+        core.refresh_preview(&chat);
+        core.emit_message(&chat, &id);
+    }
+}
+
+pub async fn finish_view_once_media(core: Arc<Core>, chat: ChatId, id: MessageId) {
+    let chat = core.resolve_merged(&chat);
+    if core.checked(core.store.scrub_view_once_media(&chat, &id)) == Some(true) {
+        super::retry_pending_file_deletes(&core);
+        core.refresh_preview(&chat);
         core.emit_message(&chat, &id);
     }
 }
